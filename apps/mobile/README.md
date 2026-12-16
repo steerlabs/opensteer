@@ -18,9 +18,10 @@ The iPhone app ships on two tracks of one App Store listing, run by
 
 - **Beta (TestFlight, EAS channel `beta`).** Every main push whose CI succeeds and that changes what
   the app is built from (the app, the workspace packages it depends on, the lockfile and patches).
-  If no TestFlight build on the required SDK has the commit's fingerprint, the release builds one
-  and submits it to the internal TestFlight group before publishing.
-  It then publishes the update to `beta`. Merges that land while a beta release runs ship together
+  If no distributed TestFlight build on the required SDK has the commit's fingerprint, the
+  release reuses a matching upload or builds a new IPA. EAS Submit uploads it. A separate job
+  verifies internal access in App Store Connect before publishing the update to `beta`.
+  Merges that land while a beta release runs ship together
   in the next one, from main's newest commit whose CI passed. To force a TestFlight build, run the
   workflow with `build-beta`.
 - **Stable (App Store, EAS channel `stable`).** Only when you run the workflow with
@@ -52,9 +53,30 @@ Versions come from the commit (`0.1.N`, `scripts/release-version.cjs`); EAS coun
 `eas build --local` builds are not listed by EAS, so git tags record what shipped. Each tag points
 at its commit:
 
-- `mobile-ios-build/sdk27/<track>/<version>/<fingerprint>`: a binary uploaded to App Store Connect.
-- `mobile-ios-update/<track>/<version>/<fingerprint>/<group>`: an update group published to the
-  track.
+- `mobile-ios-upload/sdk27/beta/<version>/<fingerprint>/<number>` records a confirmed upload.
+- `mobile-ios-build/sdk27/<track>/<version>/<fingerprint>` records a beta verified for internal
+  testing or a stable binary uploaded for App Review.
+- `mobile-ios-update/<track>/<version>/<fingerprint>/<group>` records a published update group.
+
+### Recovering a TestFlight release
+
+Apple's processing email confirms that the upload finished. The `testflight` job checks the
+exact iOS version and build number from the IPA. It waits for active internal testing and a
+populated internal group. Apple normally gives `Internal Testers (Automatic)` access to all
+builds. If distribution stalls, the job can assign the original `Internal Testers` group,
+checking membership before each retry. It never assigns an external group.
+
+If EAS loses its connection, Apple may still receive the queued upload. The job allows up to
+an hour for a matching build uploaded since submission began. A normal verification takes at
+most ten minutes. An invalid build, missing export compliance or a permissions error needs
+attention in App Store Connect.
+
+After resolving a distribution error, use **Re-run failed jobs** on the release run. The next
+automatic beta with the same fingerprint can also reuse the recorded upload. The binary tags
+stay on the original commit even if the update comes from a newer commit. Use `build-beta`
+only when you need a replacement binary.
+
+### Native compatibility
 
 Both tracks use the default Xcode on GitHub's `xcode-27` runner. Before submission the release
 checks the IPA for iOS SDK 27 or newer and both iPhone and iPad device families so iPhone Duo
@@ -83,10 +105,13 @@ The workflow does nothing until the `MOBILE_EAS_PROJECT_ID` variable is set.
 4. Create an Expo robot access token and save it as the repository secret `EXPO_TOKEN`. Create the
    GitHub environment `mobile-stable` and give it required reviewers.
 5. In App Store Connect, turn off Apple silicon Mac availability, because the desktop app shares the
-   bundle ID. Keep the internal TestFlight group named `Internal Testers` and add testers to it.
-   EAS Submit uses `submit.beta.ios.groups` to request distribution explicitly. Automatic
-   distribution is optional. After the first submission, confirm the build lists that group in
-   TestFlight. The workflow waits for EAS Submit and does not read group membership back from Apple.
+   bundle ID. Create `Internal Testers (Automatic)` with automatic distribution enabled and
+   add internal testers. Apple fixes this setting at group creation. Keep the original manual
+   group `Internal Testers` for recovery. Leave `submit.beta.ios.groups` unset.
+   In GitHub's `release` environment, allow main and configure `APPLE_API_KEY_ID`,
+   `APPLE_API_ISSUER` and `APPLE_API_KEY_P8` for a team key with access to read builds, groups
+   and tester relationships and to assign builds to internal groups. Only the verification
+   step receives this key during a beta release.
 6. Answer export compliance once in the app config (`ios.config.usesNonExemptEncryption`). Otherwise
    each TestFlight build waits for the question in App Store Connect.
 7. Optional end-to-end update signing, decided before the first store build, because turning it on

@@ -8,6 +8,8 @@ import {
   IOS_BUNDLE_IDENTIFIER,
   IOS_TRACKS,
   assertSubmitProfileReady,
+  betaAction,
+  betaUploadTag,
   buildTag,
   compareVersions,
   easRepublishArgs,
@@ -19,6 +21,7 @@ import {
   releaseEnv,
   releaseInputPaths,
   resolveBuildProfile,
+  submitVerifiedIpa,
   trackProfile,
   trackRecords,
   updateTag,
@@ -90,6 +93,37 @@ describe("release tags", () => {
       `mobile-ios-update/beta/0.1.7/${fpA}/not-a-group`,
     ]) {
       expect(parseReleaseTag(other)).toBeNull();
+    }
+  });
+
+  it("recovers only matching beta uploads and keeps unverified runtimes out of OTA releases", () => {
+    const tag = betaUploadTag("0.1.945", fpA, "15");
+    expect(tag).toBe(`mobile-ios-upload/sdk27/beta/0.1.945/${fpA}/15`);
+    const tags = [
+      tag,
+      betaUploadTag("0.1.945", fpA, "9"),
+      betaUploadTag("0.1.944", fpA, "19"),
+      buildTag("stable", "0.1.945", fpA),
+    ];
+    expect(betaAction(tags, fpA, false)).toEqual({
+      kind: "upload",
+      tag,
+      version: "0.1.945",
+      number: "15",
+      fingerprint: fpA,
+      track: "beta",
+    });
+    expect(hasBinary(tags, "beta", fpA)).toBe(false);
+    expect(betaAction(tags, fpB, false)).toBe("build");
+    expect(betaAction(tags, fpA, true)).toBe("build");
+    expect(betaAction([...tags, buildTag("beta", "0.1.945", fpA)], fpA, false)).toBe("publish");
+    for (const invalid of [
+      tag.replace("sdk27", "sdk26"),
+      tag.replace("beta", "stable"),
+      tag.replace("/15", "/0"),
+      tag + "/bad",
+    ]) {
+      expect(parseReleaseTag(invalid)).toBeNull();
     }
   });
 
@@ -361,13 +395,15 @@ describe("eas.json", () => {
       "submit.beta.ios.ascAppId",
     );
     for (const track of IOS_TRACKS) assertSubmitProfileReady(easJson, track);
-    expect(easJson.submit?.["beta"]?.ios?.groups).toEqual(["Internal Testers"]);
+    expect(easJson.submit?.["beta"]?.ios?.groups).toBeUndefined();
     expect(easJson.submit?.["stable"]?.ios?.groups).toBeUndefined();
   });
 
-  it("refuses beta submission without the internal TestFlight group", () => {
-    for (const groups of [undefined, [], "Internal Testers", ["Other"]]) {
-      const ios = { ascAppId: "6741234567", groups };
+  it("pins the beta app and leaves all group management to the TestFlight job", () => {
+    for (const ios of [
+      { ascAppId: "6741234567" },
+      { ascAppId: "6790934479", groups: ["Internal Testers"] },
+    ]) {
       expect(() => assertSubmitProfileReady({ submit: { beta: { ios } } }, "beta")).toThrow(
         "Internal Testers",
       );
@@ -672,6 +708,37 @@ describe("a built app", () => {
 });
 
 describe("EAS commands", () => {
+  it("requires fresh Apple confirmation if the beta submission exits before returning a receipt", () => {
+    const fail = () => {
+      throw Object.assign(new Error("connection lost"), { status: 1 });
+    };
+    const start = Date.now();
+    expect(Date.parse(submitVerifiedIpa("beta", "app.ipa", {}, fail))).toBeGreaterThanOrEqual(
+      start,
+    );
+    expect(() => submitVerifiedIpa("stable", "app.ipa", {}, fail)).toThrow("connection lost");
+    expect(() =>
+      submitVerifiedIpa("beta", "app.ipa", {}, () => {
+        throw new Error("missing executable");
+      }),
+    ).toThrow("missing executable");
+    expect(
+      submitVerifiedIpa("beta", "app.ipa", {}, (args) => {
+        expect(args).toEqual([
+          "submit",
+          "--platform",
+          "ios",
+          "--profile",
+          "beta",
+          "--path",
+          "app.ipa",
+          "--wait",
+          "--non-interactive",
+        ]);
+      }),
+    ).toBe("");
+  });
+
   it("publishes beta, and republishes the beta's group unchanged to stable", () => {
     expect(easUpdateArgs({ channel: "beta", message: "beta 0.1.7" })).toStrictEqual([
       "update",
@@ -722,13 +789,15 @@ describe("the workflow", () => {
         env?: Record<string, string>;
         environment?: string;
         permissions?: Record<string, string>;
-        steps: { run?: string }[];
+        if?: string;
+        needs?: string[];
+        steps: { run?: string; env?: Record<string, string> }[];
       }
     >;
   };
   const script = readFileSync(path.join(root, "scripts/mobile-ios-release.ts"), "utf8");
 
-  it.each(["beta", "stable_build"])(
+  it.each(["beta", "beta_publish", "stable_build"])(
     "uses the Xcode 27 image default and checks it in %s",
     (job) => {
       const build = workflow.jobs[job]!;
@@ -746,17 +815,30 @@ describe("the workflow", () => {
       .flatMap((step) => [...(step.run ?? "").matchAll(/mobile-ios-release\.ts ([a-z-]+)/gu)])
       .map((match) => match[1]!);
     expect(new Set(commands)).toEqual(
-      new Set(["plan", "check-toolchain", "beta", "stable-build", "stable-publish"]),
+      new Set([
+        "plan",
+        "check-toolchain",
+        "beta",
+        "beta-publish",
+        "stable-build",
+        "stable-publish",
+      ]),
     );
     // Each is a command the script's usage lists.
     for (const command of commands) expect(script).toContain(`"  ${command} `);
   });
 
   it("uses current policy for every iPhone upload and OTA, including promotions of old commits", () => {
-    for (const job of ["beta", "approve_stable", "stable_build", "stable_publish"]) {
+    for (const job of [
+      "beta",
+      "beta_publish",
+      "approve_stable",
+      "stable_build",
+      "stable_publish",
+    ]) {
       const runs = workflow.jobs[job]!.steps.map((step) => step.run ?? "").join("\n");
       const gate = runs.indexOf(
-        `ci-released-api.mjs --candidate ${job === "beta" ? "ios-testflight" : "ios-app-store"} "$SHA"`,
+        `ci-released-api.mjs --candidate ${job.startsWith("beta") ? "ios-testflight" : "ios-app-store"} "$SHA"`,
       );
       expect(gate).toBeGreaterThanOrEqual(0);
       if (job === "approve_stable")
@@ -765,6 +847,75 @@ describe("the workflow", () => {
         expect(runs.indexOf('git checkout --detach "$SHA"')).toBeGreaterThan(gate);
         expect(runs.indexOf("mobile-ios-release.ts")).toBeGreaterThan(gate);
       }
+    }
+  });
+
+  it("isolates the Apple key, verifies the binary source and gates publication on active testing", () => {
+    const verify = workflow.jobs["testflight"]!;
+    expect(verify.environment).toBe("release");
+    expect(verify.if).toContain("github.ref == 'refs/heads/main'");
+    expect(verify.if).toContain("needs.beta.outputs.upload_tag != ''");
+    expect(verify.steps.map((step) => step.run).filter(Boolean)).toEqual([
+      'node .github/scripts/ci-released-api.mjs --candidate ios-testflight "$UPLOAD_SHA"',
+      "node .github/scripts/ios-testflight.mjs",
+    ]);
+    expect(verify.steps.at(-1)?.env?.["APPLE_API_KEY_P8"]).toContain("secrets.APPLE_API_KEY_P8");
+    for (const job of ["beta", "beta_publish", "stable_build", "stable_publish", "record"]) {
+      expect(JSON.stringify(workflow.jobs[job])).not.toContain("APPLE_API_");
+    }
+    expect(workflow.jobs["beta_publish"]?.needs).toContain("testflight");
+    expect(workflow.jobs["beta_publish"]?.if).toContain("needs.testflight.result == 'success'");
+    const record = workflow.jobs["record"]!;
+    expect(record.if).toContain("always()");
+    const env = record.steps[0]!.env!;
+    expect(env["UPLOAD_TAG"]).toContain(
+      "needs.beta.outputs.unconfirmed_since == '' || needs.testflight.outputs.upload_confirmed == 'true'",
+    );
+    expect(env["BETA_BUILD"]).toContain("needs.testflight.result == 'success'");
+    expect(env["TAGS"]).not.toContain("needs.beta.outputs.build_tag");
+  });
+
+  it("records the recovered IPA at its original commit and the OTA at the later release commit", () => {
+    const recorder = workflow.jobs["record"]!.steps[0]!.run!;
+    const upload = betaUploadTag("0.1.945", fpA, "15");
+    const binary = buildTag("beta", "0.1.945", fpA);
+    const ota = updateTag("beta", "0.1.947", fpA, groupA);
+    const result = execFileSync(
+      "bash",
+      [
+        "-ec",
+        `
+      gh() {
+        case "$2" in
+          */git/ref/tags/*) return 1 ;;
+          */git/tags) echo "$*" >&3; echo tag-object ;;
+          */git/refs) return 0 ;;
+          *) exit 2 ;;
+        esac
+      }
+      exec 3>&1
+      ${recorder}
+    `,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: "/usr/bin:/bin",
+          REPO: "test",
+          SHA: sha(947),
+          UPLOAD_SHA: sha(945),
+          UPLOAD_TAG: upload,
+          BETA_BUILD: binary,
+          TAGS: ota,
+          GITHUB_STEP_SUMMARY: "/dev/null",
+        },
+      },
+    );
+    const writes = result.split("\n").filter((line) => line.startsWith("api "));
+    expect(writes).toHaveLength(3);
+    for (const [index, tag] of [upload, binary, ota].entries()) {
+      expect(writes[index]).toContain(`tag=${tag} `);
+      expect(writes[index]).toContain(`object=${index === 2 ? sha(947) : sha(945)} `);
     }
   });
 

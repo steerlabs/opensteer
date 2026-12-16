@@ -38,7 +38,8 @@ import { deriveReleaseVersion } from "./release-version.cjs";
  * bundle beta ran.
  *
  * Git tags record what shipped, because `eas build --local` builds are not listed by EAS:
- *   mobile-ios-build/sdk<major>/<track>/<version>/<fingerprint>           a binary uploaded to App Store Connect
+ *   mobile-ios-upload/sdk<major>/beta/<version>/<fingerprint>/<number>   beta upload receipt
+ *   mobile-ios-build/sdk<major>/<track>/<version>/<fingerprint>           beta available to testers, or store build uploaded
  *   mobile-ios-update/<track>/<version>/<fingerprint>/<group>  an update group published to <track>
  * Each points at the commit it came from; <version> is that commit's (`scripts/release-version.cjs`).
  */
@@ -82,6 +83,10 @@ export function buildTag(track: IosTrack, version: string, fingerprint: string):
   return `${BUILD_PREFIX}/${track}/${version}/${fingerprint}`;
 }
 
+export function betaUploadTag(version: string, fingerprint: string, number: string): string {
+  return `mobile-ios-upload/sdk${IOS_SDK_MAJOR}/beta/${version}/${fingerprint}/${number}`;
+}
+
 export function updateTag(
   track: IosTrack,
   version: string,
@@ -92,6 +97,14 @@ export function updateTag(
 }
 
 export type ReleaseRecord =
+  | {
+      readonly kind: "upload";
+      readonly tag: string;
+      readonly track: "beta";
+      readonly version: string;
+      readonly fingerprint: string;
+      readonly number: string;
+    }
   | {
       readonly kind: "build";
       readonly tag: string;
@@ -110,6 +123,10 @@ export type ReleaseRecord =
 
 const VERSION_SEGMENT = "(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)";
 const FINGERPRINT_SEGMENT = "[0-9a-f]{40,64}";
+const UPLOAD_TAG = new RegExp(
+  `^mobile-ios-upload/sdk${IOS_SDK_MAJOR}/beta/(${VERSION_SEGMENT})/(${FINGERPRINT_SEGMENT})/([1-9][0-9]*)$`,
+  "u",
+);
 const BUILD_TAG = new RegExp(
   `^${BUILD_PREFIX}/(beta|stable)/(${VERSION_SEGMENT})/(${FINGERPRINT_SEGMENT})$`,
   "u",
@@ -120,6 +137,16 @@ const UPDATE_TAG = new RegExp(
 );
 
 export function parseReleaseTag(tag: string): ReleaseRecord | null {
+  const upload = UPLOAD_TAG.exec(tag);
+  if (upload)
+    return {
+      kind: "upload",
+      tag,
+      track: "beta",
+      version: upload[1]!,
+      fingerprint: upload[2]!,
+      number: upload[3]!,
+    };
   const build = BUILD_TAG.exec(tag);
   if (build) {
     return {
@@ -159,9 +186,22 @@ export function trackRecords<K extends ReleaseRecord["kind"]>(
     .sort((a, b) => compareVersions(b.version, a.version));
 }
 
-/** Whether a binary on `track` with `fingerprint` was uploaded, so updates for it have users. */
+/** Upload receipts alone never qualify a runtime for OTA distribution. */
 export function hasBinary(tags: readonly string[], track: IosTrack, fingerprint: string): boolean {
   return trackRecords(tags, track, "build").some((record) => record.fingerprint === fingerprint);
+}
+
+/** Retry the exact binary even if later JS changes advanced the source version. */
+export function betaAction(tags: readonly string[], fingerprint: string, force: boolean) {
+  if (force) return "build";
+  if (hasBinary(tags, "beta", fingerprint)) return "publish";
+  return (
+    trackRecords(tags, "beta", "upload")
+      .filter((upload) => upload.fingerprint === fingerprint)
+      .sort(
+        (a, b) => compareVersions(b.version, a.version) || Number(b.number) - Number(a.number),
+      )[0] ?? "build"
+  );
 }
 
 // ---- What the app is built from ----
@@ -533,8 +573,10 @@ export function assertSubmitProfileReady(easJson: EasJson, profile: string): voi
       `apps/mobile/eas.json submit.${profile}.ios.ascAppId must be the App Store Connect app's numeric Apple ID (App Store Connect → App Information)`,
     );
   }
-  if (profile === "beta" && (!Array.isArray(groups) || !groups.includes("Internal Testers"))) {
-    throw new Error("apps/mobile/eas.json submit.beta.ios.groups must include Internal Testers");
+  if (profile === "beta" && (ascAppId !== "6790934479" || groups !== undefined)) {
+    throw new Error(
+      "Beta must upload only to Opensteer. The TestFlight job assigns Internal Testers.",
+    );
   }
 }
 
@@ -821,8 +863,44 @@ export function readBuiltIpa(ipa: string): BuiltIosApp {
   }
 }
 
+/** An EAS CLI disconnect can leave the remote submission running. Only Apple can
+ * confirm that upload. Never turn a build or IPA verification failure into a retry. */
+export function submitVerifiedIpa(track: IosTrack, ipa: string, env: NodeJS.ProcessEnv, run = eas) {
+  const started = new Date().toISOString();
+  try {
+    run(
+      [
+        "submit",
+        "--platform",
+        "ios",
+        "--profile",
+        track,
+        "--path",
+        ipa,
+        "--wait",
+        "--non-interactive",
+      ],
+      env,
+    );
+    return "";
+  } catch (error) {
+    if (
+      track !== "beta" ||
+      !(error instanceof Error) ||
+      !("status" in error) ||
+      typeof error.status !== "number" ||
+      error.status <= 0
+    )
+      throw error;
+    console.warn(
+      "::warning::EAS Submit exited without confirmation. Checking Apple for this submission before recording it.",
+    );
+    return started;
+  }
+}
+
 /** Builds the track's binary, checks it is the one computed, and uploads it to App Store Connect. */
-function buildAndSubmit(setup: TrackSetup, fingerprint: string): void {
+function buildAndSubmit(setup: TrackSetup, fingerprint: string) {
   assertSubmitProfileReady(setup.easJson, setup.track);
   const out = mkdtempSync(path.join(tmpdir(), "opensteer-ios-build-"));
   try {
@@ -841,32 +919,21 @@ function buildAndSubmit(setup: TrackSetup, fingerprint: string): void {
       ],
       setup.env,
     );
-    verifyBuiltIosApp(readBuiltIpa(ipa), {
+    const app = readBuiltIpa(ipa);
+    verifyBuiltIosApp(app, {
       fingerprint,
       version: setup.version,
       projectId: setup.projectId,
       channel: setup.channel,
       certificatePem: setup.signing.certificatePem,
     });
-    eas(
-      [
-        "submit",
-        "--platform",
-        "ios",
-        "--profile",
-        setup.track,
-        "--path",
-        ipa,
-        "--wait",
-        "--non-interactive",
-      ],
-      setup.env,
-    );
+    const number = app.infoPlist["CFBundleVersion"];
+    if (typeof number !== "string" || !/^[1-9][0-9]*$/u.test(number))
+      throw new Error("Expected a numeric iOS build number in the verified IPA");
+    return { number, unconfirmedSince: submitVerifiedIpa(setup.track, ipa, setup.env) };
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
-  // Recorded as soon as it is uploaded, so a later failure still keeps the binary on record.
-  output({ build_tag: buildTag(setup.track, setup.version, fingerprint) });
 }
 
 function plan(): void {
@@ -910,14 +977,44 @@ function plan(): void {
   );
 }
 
-/** Beta: a TestFlight build when none has this fingerprint, then the update testers receive. */
+/** A previously distributed runtime only needs an update. New uploads go through TestFlight first. */
 function beta(): void {
   const setup = setUpTrack("beta");
   const fingerprint = fingerprintOf(setup);
-  const built =
-    process.env.FORCE_BUILD === "true" || !hasBinary(repositoryGit.tags(), "beta", fingerprint);
-  if (built) buildAndSubmit(setup, fingerprint);
+  const action = betaAction(repositoryGit.tags(), fingerprint, process.env.FORCE_BUILD === "true");
+  if (action === "publish") return publishBeta(setup, fingerprint);
+  const version = action === "build" ? setup.version : action.version;
+  const source = action === "build" ? setup.sha : repositoryGit.commit(`refs/tags/${action.tag}`);
+  if (
+    !repositoryGit.isAncestor(source, setup.sha) ||
+    (action !== "build" && repositoryGit.version(source) !== version)
+  )
+    throw new Error("Cannot verify the pending TestFlight upload's source");
+  const { number, unconfirmedSince } =
+    action === "build"
+      ? buildAndSubmit(setup, fingerprint)
+      : { number: action.number, unconfirmedSince: "" };
+  output({
+    upload_tag: betaUploadTag(version, fingerprint, number),
+    unconfirmed_since: unconfirmedSince,
+    upload_sha: source,
+    upload_version: version,
+    build_number: number,
+    fingerprint,
+    build_tag: buildTag("beta", version, fingerprint),
+  });
+  summary(`Checking TestFlight distribution of ${version} (${number}) to Internal Testers.`);
+}
 
+function publishVerifiedBeta(): void {
+  const setup = setUpTrack("beta");
+  const fingerprint = fingerprintOf(setup);
+  if (fingerprint !== parseRuntimeVersion(process.env.FINGERPRINT, "FINGERPRINT"))
+    throw new Error("The runtime changed after TestFlight distribution");
+  publishBeta(setup, fingerprint);
+}
+
+function publishBeta(setup: TrackSetup, fingerprint: string): void {
   const subject = git("log", "-1", "--pretty=%s", setup.sha).slice(0, 100);
   const published = verifyPublishedUpdateGroup(
     easJsonOutput(
@@ -932,9 +1029,7 @@ function beta(): void {
   );
   output({ update_tag: updateTag("beta", setup.version, fingerprint, published.group) });
   summary(
-    built
-      ? `:package: Built ${setup.version} for TestFlight (fingerprint \`${fingerprint}\`) and published its update group \`${published.group}\`. Requested TestFlight distribution to Internal Testers through EAS Submit.`
-      : `:white_check_mark: Published ${setup.version} to beta as update group \`${published.group}\` (fingerprint \`${fingerprint}\`).`,
+    `Published beta ${setup.version} as update group ${published.group} (fingerprint ${fingerprint}).`,
   );
 }
 
@@ -949,6 +1044,7 @@ function stableBuild(): void {
     );
   }
   buildAndSubmit(setup, fingerprint);
+  output({ build_tag: buildTag(setup.track, setup.version, fingerprint) });
   summary(
     `:package: Built ${setup.version} for the App Store and uploaded it to App Store Connect. Keep “Manually release this version” selected when submitting for App Review. After approval, run \`node .github/scripts/ci-released-api.mjs --candidate ios-app-store ${setup.sha}\` from current main before releasing in App Store Connect.`,
   );
@@ -1016,6 +1112,7 @@ const commands: Record<string, () => void> = {
   plan,
   "check-toolchain": checkToolchain,
   beta,
+  "beta-publish": publishVerifiedBeta,
   "stable-build": stableBuild,
   "stable-publish": stablePublish,
   fingerprint,
@@ -1027,6 +1124,7 @@ const usage = [
   "  plan            MODE=auto|build-beta|promote-stable [SOURCE_SHA] [BETA_VERSION] [STORE_BUILD]",
   "  check-toolchain verify Xcode and the device SDK                (macOS)",
   "  beta            SHA VERSION [FORCE_BUILD=true]                  (macOS)",
+  "  beta-publish    SHA VERSION FINGERPRINT                        (macOS)",
   "  stable-build    SHA VERSION FINGERPRINT                         (macOS)",
   "  stable-publish  SHA VERSION FINGERPRINT GROUP",
   "  fingerprint     prints this checkout's native fingerprint and whether a binary has it",
