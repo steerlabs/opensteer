@@ -126,20 +126,28 @@ let authorizationWait:
       input: import("../apps/host/src/plugins/engine-protocol.js").PluginAuthorization,
     ) => Promise<void>)
   | undefined;
-const activeCallers: RunCaller[] = [];
+// Independent tasks share this Home's ready native harness, just as they do in the app.
+let parentTask: RunCaller["thread"];
 
-async function run(mode: ThreadAccessMode = "approval-required"): Promise<RunCaller> {
+async function run(
+  mode: ThreadAccessMode = "approval-required",
+  child = false,
+): Promise<RunCaller> {
   const port = createPersonalRunFixturePort(store);
-  const task = await port.createTask({ ownerId: personal.userId, suffix: randomUUID() });
-  await database
-    .updateTable("threads")
-    .set({ accessMode: mode })
-    .where("id", "=", task.threadId)
-    .execute();
-  const started = await port.startTask(task.threadId, "Use plugins");
+  const { thread: task } = await store.createThread({
+    createdBy: personal.userId,
+    environmentId: parentTask.environmentId,
+    harnessInstanceId: parentTask.harnessInstanceId,
+    modelSelection: parentTask.modelSelection,
+    accessMode: mode,
+    ...(child ? { parentThreadId: parentTask.id } : {}),
+    idempotencyKey: randomUUID(),
+    title: "Use plugins",
+  });
+  const started = await port.startTask(task.id, "Use plugins");
   const claims = await store.runCapabilityScope(started.run.id);
   if (!claims) throw new Error("Run fixture has no scope");
-  const thread = await store.getThreadForOwner(task.threadId, personal.userId);
+  const thread = await store.getThreadForOwner(task.id, personal.userId);
   if (!thread) throw new Error("Run fixture has no task");
   const caller: RunCaller = {
     kind: "run",
@@ -156,7 +164,6 @@ async function run(mode: ThreadAccessMode = "approval-required"): Promise<RunCal
       jti: randomUUID(),
     },
   };
-  activeCallers.push(caller);
   return caller;
 }
 const record = z.record(z.string(), z.unknown());
@@ -406,6 +413,12 @@ beforeAll(async () => {
   directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-plugin-agent-")));
   personal = await seedPersonalFixture(database, directory);
   store = new OpensteerStore(database);
+  parentTask = (
+    await createPersonalRunFixturePort(store).createTask({
+      ownerId: personal.userId,
+      suffix: "plugin-test",
+    })
+  ).thread;
   records = new PluginAgentStore(database);
   authority = createPluginAuthority();
   registry = await pluginFixtureRegistry(
@@ -781,7 +794,7 @@ async function connectedRun(
   connection: Awaited<ReturnType<typeof connect>>,
   mode: ThreadAccessMode = "full-access",
 ) {
-  const started = await run(mode);
+  const started = await run(mode, true);
   await database
     .updateTable("runs")
     .set({ connectionId: connection.connectionId })
@@ -2187,7 +2200,7 @@ test.each(["approval-required", "auto-accept-edits"] as const)(
 );
 
 test.each(["waiting", "approved"] as const)(
-  "narrowing a task stops a %s write even between asking modes",
+  "narrowing a task stops a write even between asking modes (%s)",
   async (state) => {
     const caller = await run("auto-accept-edits");
     const before = effects;
