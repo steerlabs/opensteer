@@ -3663,6 +3663,11 @@
   box-shadow: 0 0 0 2px var(--ground);
 }
 
+/* An agent's mark is round, so the ground cut around it is round too. */
+.start-tile__task--agent {
+  border-radius: var(--radius-full);
+}
+
 .start-tile__count {
   position: absolute;
   right: -6px;

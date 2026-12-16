@@ -11,6 +11,7 @@ import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { MockHostClient } from "@opensteer/client/mock";
+import type { AgentConnectionId } from "@opensteer/core";
 import { markColorPaint } from "@opensteer/client/host";
 import type { Page } from "playwright-core";
 import { expectThat, finishJourney, journeyChecks, openMockWeb } from "./mock-web-journey.js";
@@ -23,6 +24,8 @@ const flights = "thr_b21e07d4-9c3a-4f62-8e1d-73a5c0f4d912";
 const assigning = "thr_00000000-0000-4000-8000-000000000001";
 // Grok, a connected agent whose operation waits on the person (`mockAgentWorkAgents.waiting`).
 const grok = "mcn_00000000-0000-4000-8000-000000000001";
+// Claude, a connected agent at work in a tab (`mockAgentWorkAgents.working`).
+const claude = "mcn_00000000-0000-4000-8000-000000000002" as AgentConnectionId;
 const { checks, check, abort } = journeyChecks();
 await mkdir(directory, { recursive: true });
 const web = await openMockWeb("opensteer-task-marks");
@@ -149,7 +152,8 @@ try {
       return { marks };
     });
     // A connected agent's mark stands at a task mark's size beside one: whole inside its button
-    // on a tab's row, in its own view's head, and on what it asks.
+    // on a tab's row, cut round from the icon of a start tile it is in, in its own view's head, and
+    // on what it asks.
     await page.goto(`${web.origin}/?mock-agents&mock-agent-work`);
     await page.locator(".side-tab .occupant-mark--agent .agent-mark").first().waitFor();
     await capture(page, "agent-marks-sidebar", density, ".sidebar");
@@ -171,6 +175,23 @@ try {
       const taskSizes = await page
         .locator(".side-tab .occupant-mark .task-mark")
         .evaluateAll((marks) => marks.map((mark) => mark.getBoundingClientRect().width));
+      await page.locator(".side-new__main").first().click();
+      await page.locator(".start-tile").first().waitFor();
+      await page.evaluate((connectionId) => {
+        (Reflect.get(window, "opensteerMock") as MockHostClient).mockComputerUseSession({
+          owner: { kind: "agent", connectionId },
+        });
+      }, claude);
+      const startTile = ".start-tile:has(.start-tile__task .agent-mark)";
+      await page.locator(startTile).waitFor();
+      await capture(page, "agent-marks-start-tile", density, startTile);
+      const start = await page.locator(`${startTile} .start-tile__task`).evaluate((holder) => {
+        const mark = holder.querySelector(".agent-mark")!.getBoundingClientRect();
+        return {
+          size: [mark.width, mark.height],
+          roundCut: parseFloat(getComputedStyle(holder).borderTopLeftRadius) >= mark.width / 2,
+        };
+      });
       await page.goto(
         `${web.origin}/agents/${encodeURIComponent(grok)}?mock-agents&mock-agent-work`,
       );
@@ -183,6 +204,7 @@ try {
       const observed = {
         tabs,
         taskSizes,
+        start,
         header: await sizeOf(".conv-header__mark .agent-mark"),
         request: await sizeOf(".operation-request__by .agent-mark"),
       };
@@ -192,9 +214,11 @@ try {
           tabs.every(({ size, centred, inRow }) => size.join() === "16,16" && centred && inRow) &&
           taskSizes.length > 0 &&
           taskSizes.every((width) => width === 16) &&
+          start.size.join() === "16,16" &&
+          start.roundCut &&
           observed.header.join() === "20,20" &&
           observed.request.join() === "16,16",
-        "an agent's mark is not its task-mark size, or spills out of its button or row",
+        "an agent's mark is not its task-mark size, spills out of its button or row, or is cut square",
       );
       return observed;
     });

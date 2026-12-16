@@ -1148,7 +1148,7 @@ function StartTile({
             </span>
           ) : null}
           {occupant?.owner.kind === "agent" ? (
-            <span className="start-tile__task">
+            <span className="start-tile__task start-tile__task--agent">
               <AgentOccupantGlyph connectionId={occupant.owner.connectionId} />
               {occupant.acting ? <WorkingRing /> : null}
             </span>
