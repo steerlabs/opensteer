@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+import { accessDeviceId, setAccessRule, type DeviceAccessEffects } from "@opensteer/database";
+import { accessView } from "./access/access-view.js";
+import type { AccessCommand } from "./access/access-command.js";
 import { isOwnerCoreCommand, type OwnerCoreCommand } from "./commands/owner-commands.js";
 import { commandActivity, reconcileCommandActivity } from "./commands/activity.js";
 import type { CommandProposal } from "./commands/actor.js";
@@ -23,7 +27,7 @@ import {
   mainComputerStanding,
   readMainComputer,
 } from "@opensteer/database";
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { type PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
 import { personalClientFrameMaxBytes } from "@opensteer/protocol/personal-sync";
 import { attachPersonalSocket } from "./server/personal-socket.js";
@@ -457,6 +461,11 @@ export interface HostServerDependencies {
   /** Scoped facts only. Agent callers never receive the personal RPC table. */
   readonly personReads?: (reads: import("./mcp/handlers/commands.js").OwnerStateReads) => void;
   /** Hands the agents' command door the owner's commands it runs for an admitted agent. */
+  readonly accessCommand?: (run: AccessCommand) => void;
+  readonly deviceRulesChanged?: (
+    owner: UserId,
+    narrowed: DeviceAccessEffects["narrowed"],
+  ) => Promise<void>;
   readonly ownerCommands?: (run: import("./commands/owner-commands.js").OwnerCommandRun) => void;
   /** The owner's plugin API; personal Hosts only. */
   readonly plugins?: import("./plugins/plugin-owner-api.js").PluginOwnerApi;
@@ -1906,6 +1915,8 @@ export async function createHostServer(
         });
       return rpcSuccess(hostApi["problems.get"].success.parse(await dependencies.problems.view()));
     },
+    "access.get": async (_input, context) =>
+      rpcSuccess(await accessView(dependencies.store.database, requireRpcSession(context).user.id)),
     "machines.list": async (_input, context) =>
       rpcSuccess(await listMachines(requireRpcSession(context).user.id)),
     "thread.messages.list": async (input, context) => {
@@ -2081,6 +2092,7 @@ export async function createHostServer(
     | "voice.say"
     | "voice.stop"
     | "machine.access.history"
+    | "access.get"
     | "machines.list"
     | "problems.get"
     | "requests.list"
@@ -2427,18 +2439,8 @@ export async function createHostServer(
                 }
               : {}),
           });
-          if (result.outcome === "updated" && !result.replayed) {
-            if (runnerId && result.changed.shell)
-              await dependencies.shellControl.endMachineSessions(runnerId, "policy-changed");
-            if (runnerId && result.changed.browser && !deviceAccess(command.policy).browser)
-              await dependencies.browser.disableAgentAccess(runnerId);
-            if (result.changed.apps && !deviceAccess(command.policy).apps) {
-              await dependencies.computerApps.disableAgentAccess(deviceId);
-            }
-            // Runs held while the computer's Agents switch was off are offered again.
-            if (result.changed.agents) dependencies.wakeDispatch?.();
-            await dependencies.deviceAsks?.reconcileDevice(deviceId);
-          }
+          if (result.outcome === "updated" && result.effects)
+            await applyDeviceAccessEffects(userId, deviceId, runnerId, result.effects);
           return result;
         };
         const enterRunner = () =>
@@ -2455,30 +2457,8 @@ export async function createHostServer(
         );
         // "Let agents use this device" off: a Run already executing there stops, through the
         // person's own Stop, which keeps its terminal evidence (an end it cannot prove is unknown).
-        if (
-          result.outcome === "updated" &&
-          !result.replayed &&
-          runnerId &&
-          command.policy.use === false
-        )
-          for (const { threadId } of await dependencies.store.threadsExecutingOnRunner(runnerId))
-            await threadService
-              .stopTask(
-                { kind: "person", userId },
-                {
-                  type: "thread.stop",
-                  threadId,
-                  idempotencyKey: `device-off:${createHash("sha256")
-                    .update(`${command.idempotencyKey}\0${threadId}`)
-                    .digest("base64url")}`,
-                },
-              )
-              .catch((error: unknown) =>
-                console.warn("Turning a device off could not stop a task there", {
-                  threadId,
-                  error: error instanceof Error ? error.message : String(error),
-                }),
-              );
+        if (result.outcome === "updated" && runnerId && tasksStopped(result.effects))
+          await stopPlacedTasks(runnerId, userId, command.idempotencyKey);
         if (result.outcome === "conflict")
           return { outcome: "conflict" as const, type: command.type };
         return { outcome: "updated" as const, revision: result.revision, type: command.type };
@@ -3270,6 +3250,82 @@ export async function createHostServer(
     });
   };
 
+  async function stopPlacedTasks(
+    runnerId: import("@opensteer/core").RunnerId,
+    userId: UserId,
+    key: string,
+  ) {
+    for (const { threadId } of await dependencies.store.threadsExecutingOnRunner(runnerId))
+      await threadService
+        .stopTask(
+          { kind: "person", userId },
+          {
+            type: "thread.stop",
+            threadId,
+            idempotencyKey: `device-off:${createHash("sha256")
+              .update(`${key}\0${threadId}`)
+              .digest("base64url")}`,
+          },
+        )
+        .catch((error: unknown) =>
+          console.warn("Turning a device off could not stop a task there", {
+            threadId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+  }
+  function tasksStopped(effects: DeviceAccessEffects | null | undefined) {
+    return effects && deviceAccess(effects.before).agents && !deviceAccess(effects.after).agents;
+  }
+  async function applyDeviceAccessEffects(
+    owner: UserId,
+    deviceId: DeviceId,
+    runner: RunnerId | null,
+    { before, after, narrowed }: DeviceAccessEffects,
+  ) {
+    const a = deviceAccess(before),
+      b = deviceAccess(after);
+    if (
+      runner &&
+      (a.files !== b.files ||
+        a.commands !== b.commands ||
+        before.forwarding !== after.forwarding ||
+        !isDeepStrictEqual(before.shares, after.shares))
+    )
+      await dependencies.shellControl.endMachineSessions(runner, "policy-changed");
+    if (runner && a.browser && !b.browser) await dependencies.browser.disableAgentAccess(runner);
+    if (a.use && !b.use) await dependencies.computerApps.disableAgentAccess(deviceId);
+    else if (a.apps && !b.apps) await dependencies.computerApps.disableAgentAccess(deviceId, true);
+    if (a.agents !== b.agents) dependencies.wakeDispatch?.();
+    await dependencies.deviceRulesChanged?.(owner, narrowed);
+    await dependencies.deviceAsks?.reconcileDevice(deviceId);
+  }
+  const accessCommand: AccessCommand = async (command, writer) => {
+    const deviceId = accessDeviceId(command.change);
+    const save = () => setAccessRule(dependencies.store.database, command, writer);
+    if (!deviceId) return (await save()).result;
+    const runner = await dependencies.store.getDeviceSelfRunnerId(deviceId);
+    const apply = async () => {
+      const { result, effects } = await save();
+      if (effects) await applyDeviceAccessEffects(writer.ownerUserId, deviceId, runner, effects);
+      return { result, effects };
+    };
+    const { result, effects } = await dependencies.computerApps.withDeviceAdmissions(
+      [deviceId],
+      () =>
+        runner
+          ? dependencies.shellControl.withMachineAdmission(runner, () =>
+              dependencies.computerApps.withRunnerAdmission(runner, () =>
+                dependencies.browser.withRunnerAdmission(runner, apply),
+              ),
+            )
+          : apply(),
+    );
+    if (runner && tasksStopped(effects))
+      await stopPlacedTasks(runner, writer.ownerUserId, command.idempotencyKey);
+    return result;
+  };
+  dependencies.accessCommand?.(accessCommand);
   const handleCoreCommand = async (
     command: CoreCommand,
     context: HostApiServerContext,
@@ -3309,6 +3365,7 @@ export async function createHostServer(
       dependencies.sealedHome
         ? (command, apply) => dependencies.sealedHome!.run(command, apply)
         : undefined,
+      accessCommand,
     ),
     ...(dependencies.connections
       ? createConnectionRpcHandlers(
@@ -3900,6 +3957,7 @@ export function advertisedCapabilities(
 ): readonly HostCapability[] {
   return [
     "devices-v1",
+    "access-rules-v1",
     ...(dependencies.deviceDrivers ? ["multi-mac-screen-drivers-v1" as const] : []),
     "automatic-models-v1",
     "plugin-account-access-v1",

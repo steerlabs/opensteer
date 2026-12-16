@@ -821,7 +821,7 @@ function computerAccessResult(
     ),
     computerId: created.computerId,
     computer: created.computer,
-    app: created.app,
+    ...(created.app === null || macAppIdentityOf(created.app) ? { app: created.app } : {}),
   };
 }
 function accessResult(outcome: AccessRequestOutcome, fromRun: boolean) {

@@ -2,6 +2,8 @@ import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import { runToolCapabilitiesFor } from "./browser-capability.js";
 import { promptCacheExpiresAt } from "@opensteer/core";
 import {
+  agentsOffMessage,
+  environmentAgentsOff,
   assertHomeMayStartWork,
   connectionIsWaiting,
   isHomeWorkWaiting,
@@ -881,6 +883,10 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
           runnerId: identity.runnerId,
           threadId: context.thread.id,
         });
+        const access = await this.#store.database
+          .selectNoFrom(environmentAgentsOff(context.run.environmentId).as("off"))
+          .executeTakeFirstOrThrow();
+        if (access.off) throw new CommandDispatchError(agentsOffMessage, "held");
       },
       ...(authority.agentConnection
         ? {

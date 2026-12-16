@@ -30,7 +30,7 @@ import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { agentWorkComputerKey, endAgentWorkComputers } from "./device-service.js";
 import { type DeviceServicesTestOptions } from "../devices/device-services.test-support.js";
 import { IntegrationConnectionIdSchema } from "@opensteer/integration-core/ids";
-import { machineAccessPolicyDefault } from "@opensteer/protocol";
+import { MachineAccessPolicyViewSchema, machineAccessPolicyDefault } from "@opensteer/protocol";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { sql } from "kysely";
 import pg from "pg";
@@ -809,7 +809,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   });
 
   it.each(["everything", "selected"] as const)(
-    "lets a %s connection act at the device-page approval's access over a narrower grant of the person's own task",
+    "raises the personal grant with the device-page approval for a %s connection",
     async (scope) => {
       const s = await connectedAgent("full-access", {
         target: "mac",
@@ -820,7 +820,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       try {
         expect(await notesStanding(s.approvalId)).toEqual({
           approval: "read-write",
-          ownGrants: ["read"],
+          ownGrants: ["read-write"],
         });
         const acted = await s.call({ code: actInNotes }, `${scope}-act-over-narrower-own-grant`);
         expect(acted, JSON.stringify(acted)).toMatchObject({ status: "completed" });
@@ -1017,7 +1017,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           deviceId: s.computerId,
           idempotencyKey: `apps-switch-${apps}`,
           expectedRevision,
-          policy: { ...device.accessPolicy, apps },
+          policy: { ...MachineAccessPolicyViewSchema.parse(device.accessPolicy), apps },
         });
         expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toMatchObject({
@@ -1027,10 +1027,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       };
       const expectOff = async () => {
         const off = await observe().catch((error: unknown) => agentToolFailure(error, "read"));
-        expect(JSON.stringify(off)).toContain(
-          `Screen & apps access is off on ${mac}. The person can turn it on in Opensteer.`,
-        );
-        expect(JSON.stringify(off)).not.toContain(absent);
+        expect(JSON.stringify(off)).toContain(absent);
         expect(JSON.stringify(off)).not.toContain("needs-you");
       };
       await setApps(false, device.accessPolicyRevision);
@@ -1056,7 +1053,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   });
 
   it.each(["everything", "selected"] as const)(
-    "never reaches a %s connection's stored target on a Mac app the person removed and approved again",
+    "restores a %s connection's selection when the person allows the same Mac app again",
     async (scope) => {
       const s = await connectedAgent("full-access", { target: "mac", personApproved: true, scope });
       try {
@@ -1083,6 +1080,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           kind: "app",
           runnerId: s.world.macId,
         });
+        expect(await reached(s.target)).toBe(false);
         const setup = (
           await s.world.persistence.listComputerAppSetupRequests(s.world.owner.userId)
         ).find((request) => request.definitionId === "macos-app");
@@ -1094,12 +1092,9 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           .where("integrationDefinitionId", "=", "macos-app")
           .where("status", "=", "connected")
           .executeTakeFirstOrThrow();
-        expect(row.id).not.toBe(s.approvalId);
-        // The old approval is reached by nobody, whatever the grant still names.
-        expect(await reached(s.target)).toBe(false);
-        expect(await reached(integrationConnectionGrantTarget(row) as typeof s.target)).toBe(
-          scope === "everything",
-        );
+        expect(row.id).toBe(s.approvalId);
+        expect(await reached(s.target)).toBe(true);
+        expect(await reached(integrationConnectionGrantTarget(row) as typeof s.target)).toBe(true);
       } finally {
         await s.world.close();
       }

@@ -346,7 +346,7 @@ integration("iPhone screen routing on an authenticated Mac", () => {
     );
     expect(await host.store.getDevice(first.deviceId)).toMatchObject({
       kind: "phone",
-      accessPolicy: { apps: false },
+      accessPolicy: { use: false, apps: true },
     });
     await expect(
       computerViews.openForTab(

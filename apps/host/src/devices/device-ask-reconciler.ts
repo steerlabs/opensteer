@@ -77,7 +77,7 @@ export class DeviceAskReconciler {
   } | null> {
     const device = await this.#options.database
       .selectFrom("devices")
-      .select(["id", "accessPolicy", "facts", "removedAt"])
+      .select(["id", "platform", "accessPolicy", "facts", "removedAt"])
       .where("id", "=", deviceId)
       .executeTakeFirst();
     if (!device || device.removedAt !== null) return null;
@@ -88,25 +88,24 @@ export class DeviceAskReconciler {
     const parsedFacts = DeviceFactsSchema.safeParse(device.facts);
     const facts = parsedFacts.success ? parsedFacts.data : null;
 
-    const [policy, connections] = await Promise.all([
-      this.#options.database
-        .selectFrom("computerUsePolicies")
-        .select("appApproval")
-        .where("runnerId", "=", deviceId)
-        .executeTakeFirst(),
-      this.#options.database
-        .selectFrom("integrationConnections")
-        .select(["computerAppKey", "integrationDefinitionId"])
-        .where("connectionKind", "=", "computer")
-        .where("status", "=", "connected")
-        .where("computerBlockedAt", "is", null)
-        .where((eb) =>
-          runnerId
-            ? eb.or([eb("deviceId", "=", deviceId), eb("runnerId", "=", runnerId)])
-            : eb("deviceId", "=", deviceId),
-        )
-        .execute(),
-    ]);
+    const rules = device.accessPolicy.rules;
+    const policy = {
+      appApproval:
+        switches.apps && device.platform === "macos" && (rules?.apps ?? rules?.preset) === "allow"
+          ? ("automatic" as const)
+          : ("ask" as const),
+    };
+    const connections = await this.#options.database
+      .selectFrom("integrationConnections")
+      .select(["computerAppKey", "integrationDefinitionId"])
+      .where("connectionKind", "=", "computer")
+      .where("status", "=", "connected")
+      .where((eb) =>
+        runnerId
+          ? eb.or([eb("deviceId", "=", deviceId), eb("runnerId", "=", runnerId)])
+          : eb("deviceId", "=", deviceId),
+      )
+      .execute();
 
     const approvedBundleIds = new Set<string>();
     const approvedAppKeys = new Set<string>();

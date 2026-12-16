@@ -180,7 +180,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("tab computer connecti
                 connectionKind: "computer",
                 computerAccess: "read-write",
                 computerApp: sql`${JSON.stringify(app)}::jsonb`,
-                computerBlockedAt: null,
+                computerRule: "allow",
                 provider: "macos-app",
                 integrationDefinitionId: "macos-app",
                 displayName: "WhatsApp",

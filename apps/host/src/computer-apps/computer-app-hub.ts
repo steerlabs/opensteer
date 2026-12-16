@@ -373,13 +373,14 @@ export interface ComputerAppHubOptions {
   readonly onDeviceInputWithdrawn?: (deviceId: DeviceId) => void;
   readonly onDeviceRemoved?: (deviceId: DeviceId, removed: boolean) => void;
   /**
-   * The device's switches admit this use of it: Screen & apps for a device's own data tools, and
+   * Device plugins follow the device switch. A server still needs Apps and
    * Run tasks as well for a plugin's server (`server`), which is a program agents run there.
    */
   readonly requireAgentAccess?: (
     runnerId: RunnerId,
     database?: Kysely<DatabaseSchema>,
     server?: boolean,
+    definitionId?: string,
   ) => Promise<void>;
   readonly packageSource?: (
     serverId: IntegrationServerId,
@@ -2932,7 +2933,7 @@ export class ComputerAppHub {
    */
   async send(input: ComputerAppInvokeInput): Promise<ComputerAppInvokeSend> {
     if (this.#closed) return settled(offline("Opensteer is shutting down."));
-    await this.#options.requireAgentAccess?.(input.runnerId);
+    await this.#options.requireAgentAccess?.(input.runnerId, undefined, false, input.definitionId);
     const entry = this.#byRunner.get(input.runnerId);
     if (!entry) return settled(offline("That computer is offline."));
     // No queue: a caller waiting behind three other calls would spend its whole
@@ -3261,20 +3262,20 @@ export class ComputerAppHub {
   async requireAgentAccess(runnerId: RunnerId, database?: Kysely<DatabaseSchema>): Promise<void> {
     await this.#options.requireAgentAccess?.(runnerId, database, true);
   }
-  async disableAgentAccess(target: ComputerTargetId): Promise<void> {
+  async disableAgentAccess(target: ComputerTargetId, computerUseOnly = false): Promise<void> {
     const screen = this.#isScreen(target);
-    // An iPhone's own apps stop with its screen: the switch is the device's.
-    if (screen && this.#hasSelf(target)) {
+    if (!computerUseOnly && screen && this.#hasSelf(target)) {
       const self = this.#selfEntry(target);
       if (self) await this.#disableAgentAccess(target, self, false);
     }
     const entry = this.#targetEntry(target);
-    if (entry) await this.#disableAgentAccess(target, entry, screen);
+    if (entry) await this.#disableAgentAccess(target, entry, screen, computerUseOnly);
   }
   async #disableAgentAccess(
     target: ComputerTargetId,
     entry: AttachedIntegrations,
     screen: boolean,
+    computerUseOnly = false,
   ): Promise<void> {
     const message = "Agent access to apps was turned off.";
     for (const [requestId, pending] of entry.pending) {
@@ -3283,12 +3284,12 @@ export class ComputerAppHub {
           continue;
         pending.settle(computerUseLoss(pending.effect, message), true);
         void this.#cancel(entry, requestId, pending.route);
-      } else if (!screen) {
+      } else if (!screen && !computerUseOnly) {
         pending.settle(lossOutcome(pending.effect, message));
         void this.#cancel(entry, requestId);
       }
     }
-    if (screen) return;
+    if (screen || computerUseOnly) return;
     for (const [sessionId, session] of entry.mcpSessions) {
       entry.mcpSessions.delete(sessionId);
       const error = new ComputerMcpSessionError("offline", message);

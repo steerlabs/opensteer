@@ -142,6 +142,10 @@ export const commandResultReceipts: Partial<
       return { status: "done", result: { type, install: { status: state.status } } };
     return undefined;
   },
+  "access.set": ({ type, outcome }) =>
+    outcome === "conflict"
+      ? failed("The access rule changed before this command ran.", { type, outcome })
+      : undefined,
   "machine.access.update": ({ type, outcome }) =>
     outcome === "conflict"
       ? failed("The device's access settings changed before this command ran.", { type, outcome })

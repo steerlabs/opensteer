@@ -575,7 +575,7 @@ integration("production tab authority", () => {
           runnerId: null,
           connectionKind: "computer",
           computerAccess: "read-write",
-          computerBlockedAt: null,
+          computerRule: "allow",
           provider: "iphone-screen",
           integrationDefinitionId: "iphone-screen",
           displayName: "Travel iPhone",

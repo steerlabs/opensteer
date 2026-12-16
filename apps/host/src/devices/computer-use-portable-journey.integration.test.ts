@@ -91,9 +91,7 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
           desktopApp: picked,
         });
 
-        // A task asks to use the approved app. The lookup finds the stored Windows or Linux
-        // connection under its own identity, so nothing new is asked on the computer: only
-        // whether this task may use it, which the owner answers with that very connection.
+        // The same approval covers this task immediately.
         const run = await world.startRun(`Use apps on ${desktopPlatform}`);
         const gateway = await world.gateway(run);
         const reviews = world.fakeMac.reviews.length;
@@ -108,25 +106,12 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
             reason: "Work in the approved app",
           }),
         ) as { kind: string; requestId: string; status: string };
-        expect(use).toMatchObject({ kind: "integration.access", status: "pending" });
-        expect(world.fakeMac.reviews).toHaveLength(reviews);
-        const requestId = use.requestId as never;
-        await world.platform.access.resolve({
-          requestId,
-          expectedRevision: (await world.persistence.requests.revision(requestId))!,
-          resolvedBy: world.owner.userId,
-          response: {
-            kind: "external",
-            value: {
-              access: "read-write",
-              alias: stored!.displayName,
-              connectionId: stored!.id,
-              decision: "fulfilled",
-              isDefault: true,
-            },
-          },
+        expect(use).toMatchObject({
+          kind: "computer.app.access",
+          status: "fulfilled",
+          requestId: null,
         });
-        expect((await world.requestById(requestId)).status).toBe("fulfilled");
+        expect(world.fakeMac.reviews).toHaveLength(reviews);
 
         // An agent asks for a second app by name; the computer resolves it, the person allows it.
         const ask = await gateway.call("access_request", {

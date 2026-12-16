@@ -122,13 +122,14 @@ it("attaches with no grants, replays once, and detaches without removing its pho
     name: "Travel iPhone",
     kind: "phone",
     platform: "ios",
-    accessPolicy: { apps: false, browser: false, reach: "nobody" },
+    accessPolicy: { use: false, apps: true, browser: false, reach: "nobody" },
   });
   expect(
     await fixture.database
       .selectFrom("integrationConnections")
       .select("id")
       .where("deviceId", "=", attached.deviceId)
+      .where("status", "=", "connected")
       .execute(),
   ).toEqual([]);
   const tabs = new TabStore(fixture.database),

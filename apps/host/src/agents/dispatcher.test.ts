@@ -757,6 +757,15 @@ describe("HostCommandDispatcher model selection", () => {
       expect(dispatch).not.toHaveBeenCalled();
     },
   );
+  it("holds a Run when its device stops accepting tasks before send", async () => {
+    const { run, dispatch } = dispatchRun({
+      models: [gpt5],
+      modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
+      agentsOffAtSend: true,
+    });
+    await expect(run()).rejects.toMatchObject({ disposition: "held" });
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
   it("sends skill policy to the Runner", async () => {
     const input = {
       models: [gpt5],
@@ -1011,6 +1020,7 @@ describe("HostCommandDispatcher model selection", () => {
     });
   });
   function dispatchRun(input: {
+    readonly agentsOffAtSend?: boolean;
     readonly allowedModels?: { providerId: string; modelId?: string }[];
     readonly capabilities?: readonly string[];
     readonly skillPolicy?: RunPluginsPlan["skillPolicy"];
@@ -1112,6 +1122,9 @@ describe("HostCommandDispatcher model selection", () => {
       store: {
         // No main computer row: a Home that is not account-managed is never held.
         database: {
+          selectNoFrom: () => ({
+            executeTakeFirstOrThrow: async () => ({ off: input.agentsOffAtSend ?? false }),
+          }),
           selectFrom: () => ({
             selectAll: () => ({ where: () => ({ executeTakeFirst: async () => undefined }) }),
           }),
