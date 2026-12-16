@@ -627,7 +627,23 @@ integration.sequential("iPhone integrations Host contract", () => {
         })
       ).ok,
     ).toBe(true);
-    const removed = await agentPluginCall(agent, world.macPath());
+    // The Mac asks first, so removing the app makes it ask again. The person says no.
+    const calling = agentPluginCall(agent, world.macPath());
+    await waitForCondition(async () => (await waitingRequests()).length === 1);
+    const [asked] = await waitingRequests();
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "request.respond",
+        idempotencyKey: randomUUID(),
+        requestId: asked!.id,
+        expectedRevision: (await host.store.requests.revision(asked!.id))!,
+        response: { kind: "external", value: { decision: "declined" } },
+      },
+      { headers: host.ownerHeaders },
+    );
+    const removed = await calling;
     expect(removed.failure, JSON.stringify(removed.raw)).toBeDefined();
     expect(world.macCalls).toHaveLength(0);
     // A device marked removed lends nothing, whatever its rows still say: the rule reads the
