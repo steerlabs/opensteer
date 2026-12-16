@@ -168,7 +168,11 @@ export class DeviceToolHandlers {
       if (!asked && !prior && retry) {
         await call.checkLive?.();
         const resumed = await retry();
-        return (await this.#maybeAskOnComputerUseFailure(call, resumed)) ?? resumed;
+        // Readiness can follow access. Each step gets one retry, and only if nothing ran.
+        const failure = resumed.structuredContent?.error;
+        const readinessRetry =
+          failure && !replFailureContextOf(failure)?.accessLookup ? retry : undefined;
+        return (await this.#maybeAskOnComputerUseFailure(call, resumed, readinessRetry)) ?? resumed;
       }
       const next = asked?.next ?? "Access is allowed. Check current state before continuing.";
       return {

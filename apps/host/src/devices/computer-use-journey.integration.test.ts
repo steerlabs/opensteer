@@ -603,7 +603,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
           .filter((row) => row.type === "text")
           .map((row) => row.text)
           .join("\n"),
-      ).toContain("read-write access");
+      ).toContain("Pixel 8 allows seeing only. Continue without changing it.");
       expect(fake.received("act")).toBe(0);
       const tabs = await world.tabStore.snapshot(world.owner.userId);
       const [phoneTab] = tabs.rows;
@@ -1091,9 +1091,18 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       expect(
         text(await gateway.call("computer_use", { code: "return [typeof p,typeof secretMarker]" })),
       ).toBe('["undefined","undefined"]');
-      expect((await gateway.call("computer_use", { code: 'await phone("Pixel 8")' })).isError).toBe(
-        true,
-      );
+      const again = await gateway.call("computer_use", { code: 'await phone("Pixel 8")' });
+      expect(text(again)).toContain("The person was asked");
+      const pending = (
+        await world.store.requests.waitingOnUserPage({ userId: world.owner.userId, limit: 5 })
+      ).requests;
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.request.command?.command).toMatchObject({
+        type: "access.set",
+        change: { kind: "screen", deviceId: world.phoneId, rule: "allow" },
+      });
+      expect(world.fakePhone!.received("observe")).toBe(1);
+      expect(world.fakePhone!.received("act")).toBe(0);
     } finally {
       await world.close();
     }

@@ -1,3 +1,4 @@
+import { AccessAsk } from "../apps/host/src/access/access-ask.js";
 import { pluginCommands } from "./plugin-command.test-support.js";
 import type { CommandRequestService } from "../apps/host/src/commands/requests.js";
 import { discoverHandler } from "../apps/host/src/mcp/handlers/discover.js";
@@ -337,6 +338,7 @@ function createPluginMcp(pluginService = service) {
     pluginOwnerApi(),
   );
   const pluginHandlers: PluginToolHandlers = new PluginToolHandlers({
+    access: () => new AccessAsk(store.database, () => requests),
     changed: () => void requests.actions.observePlugins().catch((error) => errors.push(error)),
     agentWork: () => agentWork,
     command: (call) => commands.opensteer_command(call),
@@ -3384,7 +3386,47 @@ test("an account can allow what its plugin asks about or limits to reads", async
   expect(list, JSON.stringify(list)).toMatchObject({
     result: { execution: { value: { ok: true, value: [work] } } },
   });
-  expect(JSON.stringify(await invoke(personalOnly, "list"))).toMatch(/asked first/);
+  const personalCall = { calls: { path: path("list"), input: {} } };
+  const pending = record.parse(
+    (
+      await mcp.callToolResult("token", "plugin_call", personalCall, {
+        caller: personalOnly,
+        operationKey: "personal-calendar",
+        hold: false,
+      })
+    ).structuredContent,
+  );
+  expect(pending).toMatchObject({
+    operationId: expect.any(String),
+    status: "pending",
+    requestId: expect.any(String),
+  });
+  const accessId = RequestIdSchema.parse(pending.requestId);
+  expect((await store.requests.get(accessId))?.command).toMatchObject({
+    type: "access.set",
+    command: {
+      change: {
+        kind: "plugin",
+        pluginId: id,
+        source: { kind: "account", accountId: personalId },
+        rule: "allow",
+      },
+    },
+  });
+  await ruleFor(id, "allow", all, personalId);
+  expect((await store.requests.get(accessId))?.status).toBe("fulfilled");
+  const resumed = await call(
+    personalOnly,
+    "plugin_call",
+    { ...personalCall, operationId: pending.operationId },
+    true,
+  );
+  expect(resumed).toMatchObject({
+    operationId: pending.operationId,
+    status: "completed",
+    result: { execution: { value: { ok: true, value: [personalId] } } },
+  });
+  await ruleFor(id, "ask", all, personalId);
   const mixed = await call(
     both,
     "plugin_execute",

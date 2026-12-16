@@ -62,12 +62,11 @@ it.each([{ dataApp: "Calendar", computerId: "dev_mac" }, { server: "Issues" }])(
         ? "Ask the person to manage this data app in the device's settings in Opensteer."
         : "Ask the person to allow read-write access to this server in Plugins in Opensteer.",
     );
-    const cannotAsk = localTargetBlocked(readiness, "Local", target, false);
-    expect(cannotAsk).toMatchObject({
+    expect(blocked).toMatchObject({
       code: "access_required",
       next: expect.stringMatching(/^Ask the person .*Opensteer/),
     });
-    expect(cannotAsk?.next).not.toMatch(/task|owner|access_request/u);
+    expect(blocked?.next).not.toMatch(/task|owner|access_request/u);
     const readOnly = localTargetBlocked(
       { ...readiness, code: "READ_ONLY_TASK", requiredAccess: null },
       "Local",

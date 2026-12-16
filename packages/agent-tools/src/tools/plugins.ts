@@ -35,7 +35,14 @@ const directExecutionOutput = z
     status: executionOutput.shape.status.or(z.literal("unknown")),
     next: executionOutput.shape.next.optional(),
   })
-  .or(executionOutput);
+  .or(executionOutput)
+  .or(
+    z.object({
+      status: z.enum(["pending", "declined", "cancelled"]),
+      requestId: id,
+      next: z.string(),
+    }),
+  );
 
 export const pluginResumeConnectionOutput = executionOutput
   .extend({ status: z.literal("pending") })

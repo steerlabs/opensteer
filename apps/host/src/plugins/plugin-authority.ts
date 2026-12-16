@@ -1,7 +1,8 @@
+import type { AccessAsk } from "../access/access-ask.js";
 // Check current authority at admission and again at handover after a long wait.
 // Setting changes never wait on plugin work. Work already handed over may finish.
 
-import { pluginDecision, pluginAskMessage } from "./plugin-permission.js";
+import { pluginDecision, pluginAskMessage, pluginAccessTarget } from "./plugin-permission.js";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pluginOwnerId } from "./engine-protocol.js";
@@ -237,6 +238,7 @@ export class PluginAuthority {
     settings: PluginAgentStore;
     owner: () => Promise<UserId>;
     beforeAuthorize?: () => Promise<void>;
+    access?: () => AccessAsk;
     computerStopped?: () => boolean;
   };
   constructor(options: PluginAuthority["options"]) {
@@ -569,7 +571,7 @@ export class PluginAuthority {
     signal?: AbortSignal,
     handoff?: Transaction<DatabaseSchema>,
   ): Promise<import("./engine-protocol.js").PluginAuthorizationResult> {
-    const decision = await this.#decide(input, signal, handoff);
+    let decision = await this.#decide(input, signal, handoff);
     if (
       !input.plugin ||
       !decision.allowed ||
@@ -592,6 +594,46 @@ export class PluginAuthority {
       decision.accountAccess?.[input.plugin]?.some((row) => row.tools)
     )
       return { allowed: false };
+    // A program can discover a tool after it starts. Hold this callback before it receives
+    // accounts or hands anything over, so earlier calls in the same execution never repeat.
+    const scope = this.#callers.get(input.caller);
+    if (
+      !handoff &&
+      input.operation === "callTool" &&
+      input.execution &&
+      scope?.execution === input.execution &&
+      scope.caller.kind !== "connection" &&
+      tool &&
+      input.userAccounts === undefined &&
+      this.options.access &&
+      (input.plugin.startsWith("app_device_") ||
+        decision.askAccounts?.[input.plugin]?.length ||
+        pluginDecision(decision, input.plugin, tool).answer === "ask")
+    ) {
+      const access = this.options.access();
+      const links = [
+        ...(decision.accountAccess?.[input.plugin] ?? []),
+        ...(decision.askAccounts?.[input.plugin] ?? []),
+      ].map((r) => r.accountId);
+      const target = await pluginAccessTarget(
+        access,
+        scope.caller,
+        input.plugin,
+        tool,
+        { accountId: input.requestedAccountId },
+        links,
+      );
+      if (target && (await access.decision(scope.caller, target, tool)).answer === "ask") {
+        const waiting = await access.ask(scope.caller, target, {
+          tool,
+          callKey: input.execution,
+          signal,
+        });
+        if (waiting) return { ...decision, allowed: false, reason: "plugin-ask" };
+        decision = await this.#decide(input, signal);
+        if (!decision.allowed) return decision;
+      }
+    }
     const { answer } = pluginDecision(decision, input.plugin, tool, input.userAccounts);
     if (answer === "refuse")
       return { ...decision, allowed: false, reason: pluginTargetUnavailableReason };

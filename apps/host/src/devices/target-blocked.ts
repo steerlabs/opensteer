@@ -93,18 +93,14 @@ export function deviceAppBlocked(
     dataApp: string;
     computerId: string;
     readOnlyGrant: boolean;
-    operation: string;
-    canAsk: boolean;
   },
 ): Blocked | undefined {
   if (readiness?.code === "INTEGRATION_UNAVAILABLE" && readiness.detail)
     return deviceAppUnavailable({ detail: readiness.detail, app: input.app, device: input.device });
-  const blocked = localTargetBlocked(
-    readiness,
-    input.name,
-    { dataApp: input.dataApp, computerId: input.computerId },
-    input.canAsk,
-  );
+  const blocked = localTargetBlocked(readiness, input.name, {
+    dataApp: input.dataApp,
+    computerId: input.computerId,
+  });
   // The person approved this data app for reading only: that is the true reason, whoever asks,
   // before the task's own read-only mode.
   if (
@@ -123,7 +119,6 @@ export function localTargetBlocked(
   readiness: IntegrationReadiness | undefined,
   name: string,
   target: { dataApp: string; computerId?: string } | { server: string } = { server: name },
-  _canAsk = true,
 ): Blocked | undefined {
   if (!readiness || readiness.code === "READY") return undefined;
   if (readiness.code === "ACCESS_GRANT_REQUIRED" && readiness.requiredAccess === null)

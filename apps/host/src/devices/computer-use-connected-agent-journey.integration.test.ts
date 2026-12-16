@@ -1073,7 +1073,10 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       const expectOff = async () => {
         const off = await observe().catch((error: unknown) => agentToolFailure(error, "read"));
         expect(off).toMatchObject({
-          access: { because: "not-given", target: { kind: "apps", deviceId: s.computerId } },
+          access: {
+            because: "rule",
+            target: { kind: "app", deviceId: s.computerId, app: { bundleId: apps.notes.bundleId } },
+          },
         });
         expect(JSON.stringify(off)).not.toContain("needs-you");
       };

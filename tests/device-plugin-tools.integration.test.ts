@@ -4,16 +4,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ComputerAppHub } from "../apps/host/src/computer-apps/computer-app-hub.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ComputerUseBridgeError, createHelperAppProvider } from "../apps/runner/src/index.js";
-import { TriggerStore } from "../packages/database/src/index.js";
+import { CommandRequestStore, TriggerStore } from "../packages/database/src/index.js";
 import {
   EngineHome,
   seedServerPlugin,
 } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { DeviceToolHandlers } from "../apps/host/src/mcp/handlers/devices.js";
-import { AccessRequests } from "../apps/host/src/devices/access-requests.js";
-import { deviceDefinitions } from "../packages/integration-catalog/src/devices.js";
+import { AccessAsk } from "../apps/host/src/access/access-ask.js";
+import { CommandRequestService } from "../apps/host/src/commands/requests.js";
+
 import type { AgentCaller } from "../apps/host/src/mcp/agent-caller.js";
-import { RequestIdSchema, type ThreadId } from "../packages/core/src/index.js";
+import { DeviceIdSchema, RequestIdSchema, type ThreadId } from "../packages/core/src/index.js";
 import {
   hostInternalRoutePaths,
   type TriggerExecutionContext,
@@ -118,6 +119,16 @@ integration("device data apps as plugin tools", () => {
     return { host, helper, caller, computer, gateway, calendar, reminders, run };
   }
 
+  async function pendingAccess(host: Awaited<ReturnType<typeof start>>["host"]) {
+    const waiting = async () =>
+      (await host.store.requests.waitingOnUserPage({ userId: host.ownerId, limit: 10 })).requests
+        .map((r) => r.request)
+        .filter((r) => r.command?.alsoCovers);
+    await waitForCondition(async () => (await waiting()).length > 0);
+    const requests = await waiting();
+    expect(requests).toHaveLength(1);
+    return requests[0]!;
+  }
   it("refuses device plugin access revoked while waiting for Device admission", async () => {
     const { host, helper, gateway, calendar } = await start();
     const path = await pluginPath(gateway, "list_events", "list_events");
@@ -231,16 +242,40 @@ integration("device data apps as plugin tools", () => {
         "needs macOS full access",
       ),
     );
-    const answers = async (through = gateway) => ({
-      messages: (await pluginCall(through, queryMessages, {})).raw.structuredContent,
-      reminders: (await pluginCall(through, listReminders, {})).raw.structuredContent,
-    });
+    const answers = async (through = gateway) => {
+      const pending = pluginCall(through, queryMessages, {});
+      const request = await pendingAccess(host);
+      expect(request.command?.command).toMatchObject({
+        type: "access.set",
+        change: {
+          kind: "plugin",
+          pluginId: "apple-messages",
+          source: { kind: "device" },
+          rule: "allow",
+        },
+      });
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "request.respond",
+          idempotencyKey: randomUUID(),
+          requestId: request.id,
+          expectedRevision: (await host.store.requests.revision(request.id))!,
+          response: { kind: "form", answers: { decision: ["decline"] } },
+        },
+        { headers: host.ownerHeaders },
+      );
+      return {
+        messages: (await pending).raw.structuredContent,
+        reminders: (await pluginCall(through, listReminders, {})).raw.structuredContent,
+      };
+    };
     const expectOwnReasons = (seen: Awaited<ReturnType<typeof answers>>) => {
       const text = JSON.stringify(seen);
       expect(text).not.toContain("This task runs read-only.");
       // Messages is on Ask first, so its read asks for access.
-      expect(JSON.stringify(seen.messages), text).toContain('"code":"access_required"');
-      expect(JSON.stringify(seen.messages), text).toContain("Call access_request");
+      expect(seen.messages).toMatchObject({ status: "declined", requestId: expect.any(String) });
       // Reminders is granted: what keeps its read is the Mac's missing permission.
       expect(JSON.stringify(seen.reminders), text).toContain(
         "Reminders needs macOS full access to reminders for Opensteer Computer Use on Studio Mac.",
@@ -372,7 +407,21 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
       decision: "ask",
     });
     expect((await fixtureRule()).sources).toMatchObject([{ decision: "ask", own: "ask" }]);
-    expect(await readFixture()).toContain("must be asked first");
+    const waiting = readFixture();
+    const request = await pendingAccess(host);
+    expect(request.command?.command).toMatchObject({
+      type: "access.set",
+      change: {
+        kind: "plugin",
+        pluginId: firstRule.pluginId,
+        source: { kind: "plugin" },
+        rule: "allow",
+      },
+    });
+    expect(await setRule("allow", (await fixtureRule()).revision)).toMatchObject({
+      decision: "allow",
+    });
+    expect(await waiting).toContain('"value":3');
     expect(await setRule("allow", firstRule.revision)).toMatchObject({ outcome: "conflict" });
 
     expect(await setRule("refuse", (await fixtureRule()).revision)).toMatchObject({
@@ -402,7 +451,7 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
       blocked: {
         code: "access_denied",
         message: expect.stringContaining("allows reading only"),
-        next: expect.stringContaining("call access_request"),
+        next: expect.stringContaining("Use its read operations"),
       },
     });
     // The write it may not make is named without its input type or signature.
@@ -411,7 +460,7 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
     ).not.toHaveProperty("input");
     const blockedDescription = await gateway.call("plugin_describe", { paths: [createEvent] });
     expect((blockedDescription.items as { blocked?: unknown }[])[0]).toMatchObject({
-      blocked: { code: "access_denied", next: expect.stringContaining('"dataApp":"calendar"') },
+      blocked: { code: "access_denied", next: expect.stringContaining("Use its read operations") },
     });
     expect((blockedDescription.items as object[])[0]).not.toHaveProperty("signature");
     let sent = helper.invocations.length;
@@ -425,8 +474,15 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
       structuredContent: {
         error: {
           code: "access_denied",
-          message: "Calendar on Studio Mac allows reading only.",
-          next: `To create_event, call access_request {"ask":{"kind":"data-app","dataApp":"calendar","computerId":"${computer.runnerId}","access":"read-write"},"reason":"<why you need it>"}; do not retry this call until it is fulfilled.`,
+          access: {
+            target: {
+              kind: "plugin",
+              pluginId: "apple-calendar",
+              source: { kind: "device", deviceId: computer.runnerId },
+            },
+            because: "tools",
+            tool: "create_event",
+          },
         },
       },
     });
@@ -472,7 +528,7 @@ return { found, described, refused };`,
     expect(program.refused).toMatchObject({
       code: "access_denied",
       message: "Calendar on Studio Mac allows reading only.",
-      recovery: { instructions: expect.stringContaining("call access_request") },
+      recovery: { instructions: expect.stringContaining("Use its read operations") },
     });
     expect(helper.invocations).toHaveLength(sent);
 
@@ -643,7 +699,15 @@ return { found, described, refused };`,
   }, 240_000);
 
   it("serves a Trigger program's device call with the Trigger's own authority", async () => {
-    const { host, helper, caller: hosting, gateway, run, calendar, computer } = await start();
+    const {
+      host,
+      helper,
+      caller: hosting,
+      gateway,
+      run,
+      calendar,
+      computer,
+    } = await start({ messages: true });
     await pluginPath(gateway, "list_events", "list_events");
     const page = { events: [{ id: "E1" }], nextCursor: null };
     helper.answer = () => page;
@@ -664,11 +728,15 @@ return { found, described, refused };`,
     const devices = host.runtime.devices;
     const handlers = new DeviceToolHandlers({
       devices,
-      access: new AccessRequests({
-        definitions: deviceDefinitions,
-        devices,
-        store: devices.store,
-      }),
+      access: new AccessAsk(
+        host.store.database,
+        () =>
+          new CommandRequestService({
+            database: host.store.database,
+            requests: host.store.requests,
+            store: new CommandRequestStore(host.store.database, host.store.requests),
+          }),
+      ),
     });
     // The person's own server on the hosting computer: a plugin this Trigger may ask to change.
     const pluginId = await seedServerPlugin(host.store.database, {
@@ -687,7 +755,12 @@ return { found, described, refused };`,
         },
       },
     });
-    const ask = { kind: "data-app", dataApp: "calendar", access: "read-write" } as const;
+    const ask = {
+      kind: "data-app",
+      dataApp: "messages",
+      computerId: DeviceIdSchema.parse(computer.runnerId),
+      access: "read",
+    } as const;
     const call = {
       caller,
       operationKey: "trigger-calendar-access",
@@ -695,16 +768,30 @@ return { found, described, refused };`,
     } as const;
     const asked = await handlers.requestAppAccess(call, ask);
     expect(asked).toMatchObject({
-      kind: "integration.access",
+      kind: "person.question",
       status: "pending",
       replayed: false,
-      next: expect.stringContaining("A later occurrence can check access"),
+      next: expect.stringContaining("The person was asked"),
     });
     expect(await handlers.requestAppAccess(call, ask)).toMatchObject({
       requestId: asked.requestId,
       replayed: true,
       status: "pending",
     });
+
+    const messagesPath = await pluginPath(gateway, "query_messages", "query_messages");
+    const before = helper.invocations.length;
+    const implicit = await host.runtime.pluginTools!.handlers().plugin_call!({
+      caller,
+      operationKey: "trigger-messages",
+      input: { calls: { path: messagesPath, input: {} } },
+    });
+    expect(implicit).toMatchObject({
+      status: "pending",
+      requestId: asked.requestId,
+      replayed: true,
+    });
+    expect(helper.invocations).toHaveLength(before);
 
     const database = host.store.database;
     await testRpcData(

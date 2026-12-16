@@ -240,10 +240,10 @@ test("resolves each path to the tool the engine's own escaping names, a blocked 
       `${app!.slug}.missing`,
     ]),
   ).toEqual([
-    { ...named, readOnly: false, blocked: write },
-    { ...named, readOnly: false, blocked: write },
-    { ...named, readOnly: true, blocked: read },
-    { ...named, readOnly: true },
+    { ...named, tool: "x%", readOnly: false, blocked: write },
+    { ...named, tool: "x%", readOnly: false, blocked: write },
+    { ...named, tool: "x%25", readOnly: true, blocked: read },
+    { ...named, tool: "open", readOnly: true },
     null,
   ]);
 });

@@ -1,3 +1,5 @@
+import type { AccessAsk } from "../../access/access-ask.js";
+import { pluginAccessTarget } from "../../plugins/plugin-permission.js";
 import {
   grantHolds,
   pluginGrantTarget,
@@ -64,6 +66,7 @@ export const catalogUnavailable: Blocked = {
 
 export class PluginToolHandlers {
   readonly options: {
+    access?: () => AccessAsk;
     service: PluginService;
     /** Device data apps and local servers, which list beside plugins. */
     localProviders?: Pick<HostProviders, "providers">;
@@ -435,6 +438,59 @@ export class PluginToolHandlers {
       }),
     };
   }
+  /** Resolve all paths before submitting even the first call in a batch. Only the
+   * engine knows a path's tool name and effect. A grant is checked again at dispatch. */
+  async #call(call: ToolCall<"plugin_call">) {
+    const o = this.options;
+    const access = o.access?.();
+    if (access) {
+      const items = Array.isArray(call.input.calls) ? call.input.calls : [call.input.calls];
+      const paths = items.map((i) => i.path);
+      const resolved = await o.service.resolveTools(
+        { paths },
+        o.authority.admit(call.caller),
+        call.signal,
+      );
+      const plugins = new Set(resolved.flatMap((r) => (r ? [r.plugin] : [])));
+      if (call.caller.kind === "connection" && plugins.size > 1)
+        throw new OpensteerError({
+          code: "bad_request",
+          message: "Call one plugin per operation.",
+        });
+      const settings = await o.settings.settings(call.caller.userId);
+      for (const [index, entry] of resolved.entries()) {
+        if (!entry) continue;
+        const tool = { name: entry.tool, readOnly: entry.readOnly };
+        const links = settings.find((r) => r.pluginId === entry.plugin)?.linkedAccounts;
+        if (!entry.blocked && !links?.length && !callerLineage(call.caller)) continue;
+        const target = await pluginAccessTarget(
+          access,
+          call.caller,
+          entry.plugin,
+          tool,
+          items[index]?.input,
+          links,
+        );
+        if (!target) continue;
+        const wait = await access.ask(call.caller, target, {
+          callKey: call.operationKey,
+          reason: call.input.reason,
+          tool,
+          signal: call.signal,
+          hold: call.hold !== false,
+        });
+        if (wait)
+          return call.caller.kind === "connection"
+            ? access.direct(call.caller, wait, "plugin_call", call)
+            : wait;
+      }
+      await call.checkLive?.();
+    }
+    return call.caller.kind === "connection"
+      ? this.#directExecution(call.caller, call)
+      : o.executions.execute(call.caller, "call", call.input, call.signal);
+  }
+
   async #directExecution(
     caller: ConnectionCaller,
     call: ToolCall<"plugin_call"> | ToolCall<"plugin_execute"> | ToolCall<"plugin_resume">,
@@ -560,6 +616,29 @@ export class PluginToolHandlers {
       );
       const provider = visible[0];
       if (visible.length !== 1 || !provider?.version) throw unavailable();
+      const access = o.access?.();
+      if (access) {
+        const links = (await o.settings.settings(caller.userId)).find(
+          (s) => s.pluginId === provider.id,
+        )?.linkedAccounts;
+        const subject = await pluginAccessTarget(
+          access,
+          caller,
+          provider.id,
+          undefined,
+          null,
+          links,
+        );
+        if (subject) {
+          const answer = await access.ask(caller, subject, {
+            reason,
+            callKey: call.operationKey,
+            signal,
+            hold: call.hold !== false,
+          });
+          if (answer) return access.direct(caller, answer, "plugin_execute", call);
+        }
+      }
       target = {
         plugin: provider.id,
         name: provider.name,
@@ -1011,10 +1090,7 @@ export class PluginToolHandlers {
         const context = o.authority.admit(c.caller);
         return this.discoveryResult(context, await o.service.describe(c.input, context, c.signal));
       },
-      plugin_call: (c) =>
-        c.caller.kind === "connection"
-          ? this.#directExecution(c.caller, c)
-          : o.executions.execute(c.caller, "call", c.input, c.signal),
+      plugin_call: (c) => this.#call(c),
       plugin_execute: (c) =>
         c.caller.kind === "connection"
           ? this.#directExecution(c.caller, c)

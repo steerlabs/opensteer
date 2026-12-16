@@ -87,6 +87,7 @@ export interface EngineHostCallbacks {
     execution?: string;
     version?: string;
     userAccounts?: string[];
+    requestedAccountId?: string;
     write?: boolean;
   }): Effect.Effect<PluginAuthorizationResult, Error>;
   providers(): Effect.Effect<PluginHostProvider[], Error>;
@@ -210,7 +211,7 @@ export function compositeBackend(
       return {
         code: "access_denied" as const,
         message: pluginAskMessage,
-        next: "Ask the person to review this plugin in Plugins.",
+        next: "Call the tool. Opensteer asks the person before it starts.",
       };
     if (decision.because === "tools")
       return {
@@ -247,7 +248,12 @@ export function compositeBackend(
     operation: string,
     plugin?: string,
     tool?: string,
-    facts?: { version?: string | undefined; write?: boolean; userAccounts?: string[] },
+    facts?: {
+      version?: string | undefined;
+      write?: boolean;
+      userAccounts?: string[];
+      requestedAccountId?: string;
+    },
   ) =>
     Effect.flatMap(CurrentMcpExecution, (execution) =>
       host.authorize({
@@ -255,6 +261,7 @@ export function compositeBackend(
         ...(plugin === undefined ? {} : { plugin }),
         ...(tool === undefined ? {} : { tool }),
         ...(facts?.version === undefined ? {} : { version: facts.version }),
+        ...(facts?.requestedAccountId ? { requestedAccountId: facts.requestedAccountId } : {}),
         ...(facts?.userAccounts ? { userAccounts: facts.userAccounts } : {}),
         ...(facts?.write === undefined ? {} : { write: facts.write }),
         ...(execution === undefined ? {} : { execution }),
@@ -440,7 +447,7 @@ export function compositeBackend(
                 ? {
                     code: "access_denied" as const,
                     message: pluginAskMessage,
-                    next: "Ask the person to review this plugin in Plugins.",
+                    next: "Call the tool. Opensteer asks the person before it starts.",
                   }
                 : pluginAccessBlocked(grants?.[app.id], false)) ??
               providers.find((entry) => entry.id === app.id)?.blocked;
@@ -578,7 +585,15 @@ export function compositeBackend(
       }),
     callTool: (input, options) =>
       Effect.gen(function* () {
+        const supplied = input.input;
         const permission = yield* permissionFor("callTool", input.app, input.tool, {
+          ...(supplied &&
+          typeof supplied === "object" &&
+          "accountId" in supplied &&
+          typeof supplied.accountId === "string" &&
+          supplied.accountId.length <= 240
+            ? { requestedAccountId: supplied.accountId }
+            : {}),
           version: input.version,
           ...(input.kind ? { write: input.kind !== "query" } : {}),
         });

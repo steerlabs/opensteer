@@ -1,3 +1,5 @@
+import { ToolBlockedError } from "@opensteer/core";
+import { AccessAsk } from "../access/access-ask.js";
 import type { OwnerCommandRun } from "../commands/owner-commands.js";
 import { hostname, tmpdir } from "node:os";
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
@@ -1978,6 +1980,7 @@ export async function createHostRuntime(
       pluginStopCoordinator.onHostingRunnerRegistered(identity);
     };
     const pluginAuthority = new PluginAuthority({
+      access: () => accessAsk,
       store,
       settings: pluginAgentStore,
       owner: async () => (await personalSettings(database)).ownerId,
@@ -4129,6 +4132,28 @@ export async function createHostRuntime(
     shellHub = new ShellHub({
       authenticator: runnerAuthenticator,
       callerTokens: runToolTokens,
+      askFiles: async (token, deviceId, signal) => {
+        const caller = await agentCallers.authenticate(token);
+        if (caller.kind !== "run") return "This task has ended.";
+        try {
+          const answer = await accessAsk.ask(
+            caller,
+            { kind: "files", deviceId },
+            {
+              callKey: caller.key,
+              signal,
+              hold: false,
+              reason: "Use files and commands on this computer.",
+            },
+          );
+          return answer
+            ? answer.next + " Request " + answer.requestId + "."
+            : "Access changed. Reconnect to this computer.";
+        } catch (error) {
+          if (error instanceof ToolBlockedError) return error.message;
+          throw error;
+        }
+      },
       notifier: machineAccessNotifier({
         onError: (error) => reportShellError(error),
         realtime,
@@ -4770,6 +4795,7 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Default plugin provisioning failed"),
     });
     const pluginTools = new PluginToolHandlers({
+      access: () => accessAsk,
       service: pluginService,
       localProviders: providerNames,
       authority: pluginAuthority,
@@ -4896,6 +4922,12 @@ export async function createHostRuntime(
     const tabTools = new TabToolHandlers(tabs, agentWork, (owner, grant) =>
       grantedDeviceApprovals(store.database, owner, grant),
     );
+    const accessAsk = new AccessAsk(
+      database,
+      () => commandRequests,
+      requestHold,
+      (caller) => longRequestHold(caller.claims.runId),
+    );
     const commandTools = new CommandTools({
       realtime,
       database,
@@ -4917,6 +4949,13 @@ export async function createHostRuntime(
       secretDigestKey: commandSecretDigestKey,
       counted: countedForSeal,
     });
+    const agentCallers = new AgentCallerResolver({
+      store,
+      runs: runToolTokens,
+      triggers: triggerControlTokens,
+      watches: watchControlTokens,
+      connections: connections.authenticator,
+    });
     const agentTools = (bridgeToolService = new OpensteerMcpService({
       savedLogins,
       pluginExecutions,
@@ -4924,13 +4963,7 @@ export async function createHostRuntime(
       longRequestHold: (caller) => longRequestHold(caller.claims.runId),
       realtime,
       onToolError: (error, tool) => app.log.error({ err: error, tool }, "Agent tool failed"),
-      callers: new AgentCallerResolver({
-        store,
-        runs: runToolTokens,
-        triggers: triggerControlTokens,
-        watches: watchControlTokens,
-        connections: connections.authenticator,
-      }),
+      callers: agentCallers,
       store,
       handlers: agentToolHandlers({
         administration,
@@ -4973,7 +5006,7 @@ export async function createHostRuntime(
         product: productHandlers,
         devices: new DeviceToolHandlers({
           devices,
-          access: accessRequests,
+          access: accessAsk,
           agentWork,
           store,
           deviceAsks: deviceAskReconciler,

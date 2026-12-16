@@ -53,7 +53,11 @@ export function accessRefused(access: AccessRefusal) {
     code: outside ? "not_found" : "access_denied",
     message: outside
       ? "That item is unavailable."
-      : "The person's access settings do not allow this operation.",
+      : access.because === "tools" &&
+          access.tool === "act" &&
+          (access.target.kind === "app" || access.target.kind === "screen")
+        ? "This target allows observation only. Use readOnly: true."
+        : "The person's access settings do not allow this operation.",
     next: "Continue without it. No request was sent.",
     access,
   };
@@ -210,9 +214,15 @@ export class AccessAsk {
       reason: options.reason,
       accessTarget: target,
     });
-    if (proposal.status === "done") return null;
+    if (proposal.status === "done") {
+      if ((await check()) === "allow") return null;
+      throw refused("forbidden", "Access was not granted. Continue without it.");
+    }
     const { requestId } = proposal;
-    let status: unknown = proposal.status;
+    let status: unknown =
+      proposal.status === "answered" && proposal.outcome.status === "running"
+        ? "pending"
+        : proposal.status;
     if (status === "pending" && caller.kind === "run" && this.hold && steers !== undefined) {
       const held = await this.hold.wait({
         caller,
