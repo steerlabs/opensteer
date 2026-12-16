@@ -12,7 +12,7 @@ import { signInRenewalsUnderWay, trackSignInRenewal } from "@opensteer/harness";
 import { runMemoryAllowanceBytes as allowance } from "../runtime/warm-engine-pool.js";
 import * as sshLaunch from "./ssh-launch.js";
 import { PccClient, PccRefusal, pccSocket, type Worker } from "./pcc-client.js";
-import { WorkerPlacement, capacityWaitMs } from "./worker-placement.js";
+import { WorkerPlacement, capacityWaitMs, type PlacedRun } from "./worker-placement.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -2067,5 +2067,237 @@ it("does not let a new arrival take an older waiter's just-freed worker slot", a
   stop.abort();
   await newer;
   await Promise.all([first!.finish(false), run!.finish(false)]);
+  await f.pool.shutdown();
+});
+
+it("wakes a waiting run immediately when a worker slot or local reservation frees", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.status.limit = f.status.ready = 1;
+  const [first, second] = await Promise.all([f.place(), f.place()]);
+  let placed: PlacedRun | undefined;
+  const waiting = f.place().then((run) => {
+    placed = run;
+    return run;
+  });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(placed).toBeUndefined();
+  await second!.finish(false);
+  // Advance strictly less than the 250ms poll interval to prove event-driven wakeup.
+  await vi.advanceTimersByTimeAsync(10);
+  expect(placed).toBeDefined();
+  await Promise.all([first!.finish(false), (await waiting)!.finish(false)]);
+
+  // Also wake immediately when local memory is released while waiting for headroom.
+  const extra = createId("run");
+  f.pool.memory.reserveLocal(extra, "other");
+  f.status.ready = 0;
+  f.status.poolStarting = 1;
+  f.available.mockReturnValue(computerReserve + allowance);
+  let localSettled = false;
+  const localWait = f.pool.place({ ...f.input, warm: true }).then((run) => {
+    localSettled = true;
+    return run;
+  });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(localSettled).toBe(false);
+  f.pool.memory.finished(extra, "other", undefined, false);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(localSettled).toBe(true);
+  expect(await localWait).toBeUndefined();
+  await f.pool.shutdown();
+});
+
+it("packs onto an earlier held worker before a fresh peer while probing workers concurrently", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.status.limit = f.status.ready = 2;
+  f.status.worker.vcpus = 4; // 3 slots per worker
+  const createdIds: string[] = [];
+  vi.mocked(f.client.create).mockImplementation(async (id) => {
+    createdIds.push(id);
+    return f.machine(id);
+  });
+  const thirdRunProbe = Promise.withResolvers<number>();
+  let worker0Calls = 0;
+  const worker0Probe = () => {
+    worker0Calls += 1;
+    // Calls 1 & 2 happen during run 2 (before and after worker 1 attaches): report full so run 2 uses worker 1.
+    if (worker0Calls <= 2) return Promise.resolve(0);
+    return thirdRunProbe.promise;
+  };
+  const worker1Probe = vi.fn(async () => 4096 * MiB);
+  let sshIndex = 0;
+  f.ssh.mockImplementation(async () => {
+    const probe = sshIndex++ === 0 ? worker0Probe : worker1Probe;
+    return {
+      start: (input: sshLaunch.WorkerStart) => f.start(input),
+      memoryBytes: probe,
+      idle: f.idle,
+      close: async () => {},
+    };
+  });
+
+  // Run 1 attaches worker 0; run 2 sees worker 0 full and opens worker 1.
+  const run1 = await f.place();
+  const run2 = await f.place();
+  expect(createdIds).toHaveLength(2);
+  // Start run 3: worker 0's probe is pending while worker 1 responds immediately.
+  // Packing must wait for worker 0 and choose worker 0 once it reports headroom.
+  let run3: PlacedRun | undefined;
+  const placing3 = f.place().then((run) => {
+    run3 = run;
+    return run;
+  });
+  await vi.advanceTimersByTimeAsync(10);
+  expect(worker1Probe).toHaveBeenCalledTimes(1); // Probed concurrently with worker 0.
+  expect(run3).toBeUndefined();
+  thirdRunProbe.resolve(4096 * MiB);
+  await placing3;
+  const placementLogs = f.log.mock.calls
+    .filter(([event]) => event === "run.placement")
+    .map(([, fields]) => fields);
+  expect(placementLogs.at(-1)?.workerId).toBe(createdIds[0]);
+  await Promise.all([run1!.finish(false), run2!.finish(false), run3!.finish(false)]);
+  await f.pool.shutdown();
+});
+
+it("bounds stalled worker probing to one probe timeout when peers are probed concurrently", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.status.limit = f.status.ready = 2;
+  f.status.worker.vcpus = 4; // 3 slots per worker
+  let worker1Probes = 0;
+  const probes: Array<() => Promise<number>> = [
+    () => new Promise(() => {}),
+    () =>
+      new Promise((resolve) => {
+        worker1Probes += 1;
+        setTimeout(() => resolve(4096 * MiB), 1000);
+      }),
+  ];
+  let index = 0;
+  f.ssh.mockImplementation(async () => {
+    const probe = probes[index++] ?? (async () => 4096 * MiB);
+    return {
+      start: (input: sshLaunch.WorkerStart) => f.start(input),
+      memoryBytes: probe,
+      idle: f.idle,
+      close: async () => {},
+    };
+  });
+  const first = await f.place();
+  const secondPromise = f.place();
+  // Probe 1 times out at 1500ms -> worker 1 attaches -> probe 2 on worker 0 times out at 1500ms -> places on worker 1.
+  await vi.advanceTimersByTimeAsync(3002);
+  const second = await secondPromise;
+  expect(f.client.create).toHaveBeenCalledTimes(2);
+  // Worker 0 stalls for 1500ms while worker 1 takes 1000ms. Concurrent probing
+  // completes in 1500ms total instead of 2500ms sequentially.
+  let placed: PlacedRun | undefined;
+  const thirdPromise = f.place().then((run) => {
+    placed = run;
+    return run;
+  });
+  await vi.advanceTimersByTimeAsync(1499);
+  expect(worker1Probes).toBe(1);
+  expect(placed).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2);
+  expect(placed).toBeDefined();
+  await Promise.all([
+    first!.finish(false),
+    second!.finish(false),
+    (await thirdPromise)!.finish(false),
+  ]);
+  await f.pool.shutdown();
+});
+
+it("records an order failure that lands during #room without ordering a replacement", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.status.limit = f.status.ready = 2;
+  // Worker 0 is held (1/2 slots) and its second probe hangs while an ordered worker 1 rejects.
+  const first = await f.place();
+  const gateProbe = Promise.withResolvers<number>();
+  f.memoryBytes
+    .mockResolvedValueOnce(0) // Forces ordering worker 1.
+    .mockReturnValueOnce(gateProbe.promise); // Keeps waiting request inside #room during order rejection.
+  const createGate = Promise.withResolvers<Worker>();
+  vi.mocked(f.client.create).mockImplementationOnce(() => createGate.promise);
+
+  const stop = new AbortController();
+  const second = f.pool.place({ ...f.input, signal: stop.signal });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.client.create).toHaveBeenCalledTimes(2);
+  // Advance past the 250ms tick so the waiter re-enters #room on worker 0 while worker 1 is still booting.
+  await vi.advanceTimersByTimeAsync(250);
+  // Reject worker 1 while the waiter is inside #room, then let #room report worker 0 still full.
+  createGate.reject(new Error("boom"));
+  await vi.advanceTimersByTimeAsync(1);
+  gateProbe.resolve(0);
+  await vi.advanceTimersByTimeAsync(500);
+  // Must NOT order a third worker after the failure landed during #room.
+  expect(f.client.create).toHaveBeenCalledTimes(2);
+  stop.abort();
+  expect(await second).toBeUndefined();
+  await first!.finish(false);
+  await f.pool.shutdown();
+});
+
+it("aborts cleanly when signal fires while probing multiple held workers", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.status.limit = f.status.ready = 2;
+  f.status.worker.vcpus = 4;
+  f.memoryBytes.mockResolvedValueOnce(0);
+  const first = await f.place();
+  const second = await f.place();
+  expect(f.client.create).toHaveBeenCalledTimes(2);
+  f.memoryBytes.mockReturnValue(new Promise(() => {}));
+  const stop = new AbortController();
+  const placing = f.pool.place({ ...f.input, signal: stop.signal });
+  await vi.advanceTimersByTimeAsync(1);
+  stop.abort();
+  expect(await placing).toBeUndefined();
+  await Promise.all([first!.finish(false), second!.finish(false)]);
+  await f.pool.shutdown();
+});
+
+it("preserves an order failure across queue handoff when the opener aborts before the failure lands", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.status.limit = f.status.ready = 2;
+  const first = await f.place();
+  const successorProbe = Promise.withResolvers<number>();
+  f.memoryBytes
+    .mockResolvedValueOnce(0) // Opener sees worker 0 full and orders worker 1.
+    .mockReturnValueOnce(successorProbe.promise); // Successor stalls in #room on worker 0.
+  const createGate = Promise.withResolvers<Worker>();
+  vi.mocked(f.client.create).mockImplementationOnce(() => createGate.promise);
+
+  const openerStop = new AbortController();
+  const opener = f.pool.place({ ...f.input, signal: openerStop.signal });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.client.create).toHaveBeenCalledTimes(2);
+
+  const successorStop = new AbortController();
+  const successor = f.pool.place({ ...f.input, signal: successorStop.signal });
+  await vi.advanceTimersByTimeAsync(1);
+  // Abort the opener so the successor takes over while worker 1 is still creating.
+  openerStop.abort();
+  expect(await opener).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1);
+
+  // Reject worker 1 while the successor is probing worker 0, then report worker 0 full.
+  createGate.reject(new PccRefusal("worker-limit", false));
+  await vi.advanceTimersByTimeAsync(1);
+  successorProbe.resolve(0);
+  await vi.advanceTimersByTimeAsync(500);
+  // Successor must see the failed order and not issue a third create().
+  expect(f.client.create).toHaveBeenCalledTimes(2);
+
+  successorStop.abort();
+  expect(await successor).toBeUndefined();
+  await first!.finish(false);
   await f.pool.shutdown();
 });

@@ -7,6 +7,9 @@ import {
   answerWithEvents,
   answerWithJson,
   examinedEngineEnvironment,
+  refusedFinding,
+  renewalCheckFinding,
+  standInSecret,
   startEngineProviderStandIn,
   type WorkerEngineExamination,
   type WorkerEngineFinding,
@@ -43,7 +46,6 @@ export interface CodexHostTokensExamination extends WorkerEngineExamination {
 }
 
 const account = "opensteer-stand-in-account";
-const refused = (reason: string): WorkerEngineFinding => ({ outcome: "refused", reason });
 
 /**
  * Whether the installed Codex can serve a Run on a worker: it takes the
@@ -184,13 +186,13 @@ async function examineTurn(examination: CodexHostTokensExamination): Promise<Wor
       });
     } catch (error) {
       if (noLongerTakesTokens(error))
-        return refused("its app-server no longer accepts a sign-in lent by this computer");
+        return refusedFinding("its app-server no longer accepts a sign-in lent by this computer");
       throw error;
     }
     notes.stage = "making its model request";
     const turn = await runTurn(server, engine, signal);
     await server.close();
-    if (seen.leakedTo) return refused(`it sent the sign-in it was lent to ${seen.leakedTo}`);
+    if (seen.leakedTo) return refusedFinding(`it sent the sign-in it was lent to ${seen.leakedTo}`);
     const wrong = !seen.lent
       ? "it did not use the sign-in this computer lent it"
       : !seen.refreshes
@@ -199,9 +201,10 @@ async function examineTurn(examination: CodexHostTokensExamination): Promise<Wor
           ? "it did not continue with the newer sign-in this computer answered with"
           : undefined;
     // A turn that failed before it showed any of this may have had another cause.
-    if (wrong && (turn.completed || seen.foreign || seen.lent)) return refused(wrong);
+    if (wrong && (turn.completed || seen.foreign || seen.lent)) return refusedFinding(wrong);
     if (!turn.completed) throw new Error(`its turn failed: ${turn.detail}`);
-    if (await holdsAny(engine, tokens)) return refused("it wrote the sign-in it was lent to disk");
+    if (await holdsAny(engine, tokens))
+      return refusedFinding("it wrote the sign-in it was lent to disk");
     return { outcome: "passed" };
   } finally {
     await server?.close().catch(() => undefined);
@@ -237,7 +240,7 @@ async function examineRenewal({
   notes.stage = "renewing a sign-in";
   const engine = join(directory, "engine");
   const homes = codexHomes(engine);
-  const refreshToken = "opensteer-stand-in-" + randomBytes(16).toString("base64url");
+  const refreshToken = standInSecret();
   let asked = false;
   const service = await startEngineProviderStandIn({
     answer(request, response) {
@@ -250,7 +253,7 @@ async function examineRenewal({
           answerWithJson(response, 200, {
             access_token: token,
             id_token: token,
-            refresh_token: "opensteer-stand-in-" + randomBytes(16).toString("base64url"),
+            refresh_token: standInSecret(),
           }),
         signInServiceDelayMs,
       );
@@ -287,15 +290,13 @@ async function examineRenewal({
       { start, finished: ({ error }) => (failure = error) },
       renewalWaitMs,
     );
-    signal.throwIfAborted();
-    if (outcome === "renewed") return { outcome: "passed" };
-    // Its own failure can have a passing cause, such as a full disk.
-    if (failure !== undefined) throw failure;
-    return refused(
-      asked
-        ? "it asked for a renewed sign-in but did not save it"
-        : "it did not renew the computer's sign-in when asked",
-    );
+    return renewalCheckFinding({
+      signal,
+      outcome,
+      failure,
+      asked,
+      notAskedReason: "it did not renew the computer's sign-in when asked",
+    });
   } finally {
     await service.close();
   }

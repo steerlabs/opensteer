@@ -59,6 +59,20 @@ type Request = Omit<
 
 type Prepared = Pick<WorkerStart, "plan" | "resolvedExecutable" | "urls">;
 
+interface Opening {
+  readonly result: Promise<void>;
+  readonly cold: boolean;
+  readonly siblings: number;
+  failed?: { readonly error: unknown };
+}
+
+interface RoomMatch {
+  readonly worker: Held;
+  readonly bytes: number;
+  readonly free?: number;
+  readonly source: "new" | "idle" | "held";
+}
+
 interface Slot {
   stop?: (() => void) | undefined;
   close: WorkerRun["close"];
@@ -155,7 +169,9 @@ export class WorkerPlacement {
   readonly #held = new Map<string, Held>();
 
   readonly #waiting = new Map<() => void, string | undefined>();
-  readonly #opening = new Map<string, { result: Promise<void>; cold: boolean }>();
+  readonly #opening = new Map<string, Opening>();
+  readonly #changeListeners = new Set<() => void>();
+  #changeVersion = 0;
   #creating = 0;
   #unreported = 0;
   #status?: Status;
@@ -224,7 +240,9 @@ export class WorkerPlacement {
       total?: () => number;
     } = {},
   ) {
-    this.memory = new RunMemory(options.total ?? runnerMemoryBytes);
+    this.memory = new RunMemory(options.total ?? runnerMemoryBytes, () => {
+      if (!this.#opening.size) this.#notifyChange();
+    });
     this.#log = options.log;
     this.#report = options.report;
     this.#recovery = workerRecovery(client, records, this.#shutdown.signal, {
@@ -259,6 +277,7 @@ export class WorkerPlacement {
       this.#unreported -= confirmed;
       this.#status = status;
       this.#checkedAt = Date.now();
+      if (!this.#opening.size) this.#notifyChange();
       if (status.reason) this.#refusal("status", new PccRefusal(status.reason, false));
       if (this.#drain)
         for (const worker of this.#held.values()) {
@@ -303,6 +322,20 @@ export class WorkerPlacement {
     this.#log?.("worker.lifecycle", { workerId, event, ...fields });
   }
 
+  #notifyChange() {
+    this.#changeVersion += 1;
+    for (const listener of this.#changeListeners) listener();
+    this.#changeListeners.clear();
+  }
+
+  #readAvailable() {
+    try {
+      return this.#available();
+    } catch {
+      return undefined;
+    }
+  }
+
   sweep(hold: Hold) {
     return this.#recovery.sweep(hold, (id) => this.#held.has(id) || this.#opening.has(id));
   }
@@ -316,12 +349,13 @@ export class WorkerPlacement {
     let workerId: string | undefined;
     let workerAvailableBytes: number | undefined;
     let state: "checking" | "waiting" | undefined;
+    let decided = false;
+
     const show = (next: "checking" | "waiting") => {
       if (next === state || stopped.aborted || decided) return;
       state = next;
       input.progress?.(next);
     };
-    let decided = false;
     const decision = (outcome: "local" | "fallback" | "placed", reason: string) => {
       if (decided) return;
       decided = true;
@@ -339,12 +373,12 @@ export class WorkerPlacement {
         workerAvailableBytes,
       });
     };
-
     const local = (reason: string, outcome: "local" | "fallback" = "fallback") => {
       if (!stopped.aborted) start.bytes = this.memory.reserveLocal(input.runId, input.engine);
       decision(outcome, stopped.aborted ? "cancelled" : reason);
       return undefined;
     };
+
     if (input.voice) return local("voice", "local");
     if (!this.canPlace) return local("no-socket");
     if (this.#status && !this.#enabled)
@@ -360,11 +394,13 @@ export class WorkerPlacement {
       this.#waiting.keys().next().value?.();
       wake = undefined;
     };
+
     let stage = input.warm ? "warm" : "unsupported-engine";
     let remote = !input.warm && !!input.adapter.workerLaunch;
     let prepared: Prepared | undefined;
     let short: Held | undefined;
     let orderFailed = false;
+
     try {
       while (!stopped.aborted) {
         if (!wake) {
@@ -378,14 +414,12 @@ export class WorkerPlacement {
             continue;
           }
         }
-        try {
-          available = this.#available();
-        } catch {
-          available = undefined;
-        }
+
+        available = this.#readAvailable();
         if (available === undefined && !this.#status) return local("unknown-memory");
         const required = this.memory.required(input.engine);
         if (available !== undefined && available >= required) return local("headroom", "local");
+
         const remaining = until - Date.now();
         const status =
           Date.now() - this.#checkedAt < 2 * allowanceCheckMs ? this.#status : undefined;
@@ -400,40 +434,36 @@ export class WorkerPlacement {
           this.#nextOverflow = Date.now() + overflowSpacingMs;
           return local(stage);
         }
+
+        const changeVersion = this.#changeVersion;
         if (remote && remaining > 0 && this.canPlace) {
           try {
             if (!prepared) {
-              stage = "sign-in";
-              const plan = await bounded(
-                input.adapter.workerLaunch!(input.context),
-                stopped,
-                until,
-                3000,
-              );
-              input.mark?.("workerLaunchEnd");
-              if (!plan) throw new Error(stage);
-              stage = "executable";
-              const resolvedExecutable = isAbsolute(plan.executable)
-                ? plan.executable
-                : resolveCommand(plan.executable, {
-                    platform: "linux",
-                    environment: input.context.environment,
-                    cwd: input.cwd,
-                  })?.path;
-              if (!resolvedExecutable) throw new Error(stage);
-              stage = "services";
-              void this.#refresh();
-              const urls = await bounded(input.urls, stopped, until);
-              if (urls.length !== 2) throw new Error(stage);
-              prepared = { plan, resolvedExecutable, urls };
+              const result = await this.#prepareLaunch(input, stopped, until);
+              if ("failedStage" in result) {
+                stage = result.failedStage;
+                remote = false;
+              } else {
+                prepared = result.prepared;
+              }
               continue;
             }
-            const opening = this.#opening.size;
+            const openingBefore = [...this.#opening.values()];
             const found = await this.#room(input.engine, short, stopped, until);
             stopped.throwIfAborted();
+            const failedOrder = !found ? openingBefore.find((entry) => entry.failed) : undefined;
+            if (failedOrder?.failed) {
+              stage =
+                failedOrder.failed.error instanceof PccRefusal
+                  ? failedOrder.failed.error.reason
+                  : "attach";
+              orderFailed = true;
+              remote = failedOrder.siblings > 1;
+              continue;
+            }
             if (
               Date.now() >= until ||
-              opening !== this.#opening.size ||
+              openingBefore.length !== this.#opening.size ||
               (status && status !== this.#status)
             )
               continue;
@@ -480,34 +510,10 @@ export class WorkerPlacement {
               continue;
             }
             if (order) {
-              const bytes = status.worker.memoryMiB * 1024 ** 2;
               stage = "worker-too-small";
-              if (!fits(bytes, [], this.memory.estimate(input.engine, bytes), true))
-                throw new Error(stage);
-              const deadline = AbortSignal.any([
-                this.#shutdown.signal,
-                AbortSignal.timeout(remaining),
-              ]);
-              const cold = !status.ready;
-              for (let i = 0; i < order; i++) {
-                const id = randomUUID();
-                const result = this.#open(id, deadline, status, cold, () =>
-                  show("checking"),
-                ).finally(() => {
-                  this.#opening.delete(id);
-                });
-                this.#opening.set(id, { result, cold });
-              }
+              this.#orderWorkers(status, input.engine, order, remaining, show);
             }
-            if (!status) stage = "status";
-            else if (!status.available) stage = "unavailable";
-            else if (!status.limit) stage = "workers-off";
-            else if (short) stage = "worker-memory";
-            else
-              stage =
-                Math.max(status.active, this.#held.size) >= status.limit
-                  ? "worker-limit"
-                  : "none-ready";
+            stage = this.#waitStage(status, short);
             if (!this.#opening.size || this.#unreported) void this.#refresh(1000);
           } catch (error) {
             if (error instanceof PccRefusal) stage = error.reason;
@@ -515,35 +521,147 @@ export class WorkerPlacement {
             continue;
           }
         }
+
         // A permission expiring while requests wait cannot free local RAM.
         if (!this.#status) return local(stage);
         const opening = remote ? [...this.#opening.values()] : [];
-        if (opening.every((w) => w.cold)) {
-          show("waiting");
-          if (input.relieve && !this.#relieving)
-            this.#relieving = input
-              .relieve(required)
-              .catch(() => undefined)
-              .finally(() => {
-                this.#relieving = undefined;
-              });
-        }
-        const tick = delay(remaining > 0 ? Math.min(250, remaining) : 250, stopped).catch(
-          () => undefined,
-        );
-        try {
-          await Promise.race([tick, ...opening.map((w) => w.result)]);
-        } catch (error) {
-          stage = error instanceof PccRefusal ? error.reason : "attach";
-          // A sibling order may have attached in the same tick. Use it
-          // without repeatedly ordering a replacement for the failed one.
+        const waited = await this.#waitForCapacity({
+          remaining,
+          required,
+          opening,
+          input,
+          stopped,
+          show,
+          changeVersion,
+        });
+        if (waited) {
+          stage = waited.stage;
           orderFailed = true;
-          remote = opening.length > 1;
+          remote = waited.keepRemote;
         }
       }
       return local("cancelled");
     } finally {
       leave();
+    }
+  }
+
+  async #prepareLaunch(
+    input: Request,
+    stopped: AbortSignal,
+    until: number,
+  ): Promise<{ prepared: Prepared } | { failedStage: string }> {
+    let stage = "sign-in";
+    try {
+      const plan = await bounded(input.adapter.workerLaunch!(input.context), stopped, until, 3000);
+      input.mark?.("workerLaunchEnd");
+      if (!plan) return { failedStage: stage };
+      stage = "executable";
+      const resolvedExecutable = isAbsolute(plan.executable)
+        ? plan.executable
+        : resolveCommand(plan.executable, {
+            platform: "linux",
+            environment: input.context.environment,
+            cwd: input.cwd,
+          })?.path;
+      if (!resolvedExecutable) return { failedStage: stage };
+      stage = "services";
+      void this.#refresh();
+      const urls = await bounded(input.urls, stopped, until);
+      if (urls.length !== 2) return { failedStage: stage };
+      return { prepared: { plan, resolvedExecutable, urls } };
+    } catch (error) {
+      return { failedStage: error instanceof PccRefusal ? error.reason : stage };
+    }
+  }
+
+  #orderWorkers(
+    status: Status,
+    engine: string,
+    order: number,
+    remaining: number,
+    show: (next: "checking" | "waiting") => void,
+  ) {
+    const bytes = status.worker.memoryMiB * 1024 ** 2;
+    if (!fits(bytes, [], this.memory.estimate(engine, bytes), true))
+      throw new Error("worker-too-small");
+    const deadline = AbortSignal.any([this.#shutdown.signal, AbortSignal.timeout(remaining)]);
+    const cold = !status.ready;
+    const siblings = this.#opening.size + order;
+    for (let i = 0; i < order; i++) {
+      const id = randomUUID();
+      const result = this.#open(id, deadline, status, cold, () => show("checking")).finally(() => {
+        this.#opening.delete(id);
+      });
+      const entry: Opening = { result, cold, siblings };
+      result.catch((error: unknown) => {
+        entry.failed = { error };
+      });
+      this.#opening.set(id, entry);
+    }
+  }
+
+  #waitStage(status: Status | undefined, short: Held | undefined): string {
+    if (!status) return "status";
+    if (!status.available) return "unavailable";
+    if (!status.limit) return "workers-off";
+    if (short) return "worker-memory";
+    return Math.max(status.active, this.#held.size) >= status.limit ? "worker-limit" : "none-ready";
+  }
+
+  async #waitForCapacity({
+    remaining,
+    required,
+    opening,
+    input,
+    stopped,
+    show,
+    changeVersion,
+  }: {
+    readonly remaining: number;
+    readonly required: number;
+    readonly opening: readonly Opening[];
+    readonly input: Request;
+    readonly stopped: AbortSignal;
+    readonly show: (next: "checking" | "waiting") => void;
+    readonly changeVersion: number;
+  }): Promise<{ readonly stage: string; readonly keepRemote: boolean } | undefined> {
+    if (opening.every((w) => w.cold)) {
+      show("waiting");
+      if (input.relieve && !this.#relieving)
+        this.#relieving = input
+          .relieve(required)
+          .catch(() => undefined)
+          .finally(() => {
+            this.#relieving = undefined;
+          });
+    }
+    const tickAbort = new AbortController();
+    const tickSignal = AbortSignal.any([stopped, tickAbort.signal]);
+    const tick = delay(remaining > 0 ? Math.min(250, remaining) : 250, tickSignal).catch(
+      () => undefined,
+    );
+    let onChange: (() => void) | undefined;
+    const changed =
+      this.#changeVersion !== changeVersion
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            onChange = resolve;
+            this.#changeListeners.add(resolve);
+          });
+    try {
+      await Promise.race([...opening.map((w) => w.result), tick, changed]);
+      return undefined;
+    } catch (error) {
+      // A sibling order may have attached in the same tick. Use it
+      // without repeatedly ordering a replacement for the failed one.
+      return {
+        stage: error instanceof PccRefusal ? error.reason : "attach",
+        keepRemote: opening.length > 1,
+      };
+    } finally {
+      if (onChange) this.#changeListeners.delete(onChange);
+      tickAbort.abort();
     }
   }
 
@@ -574,20 +692,66 @@ export class WorkerPlacement {
     );
   }
 
-  async #room(engine: string, short: Held | undefined, signal: AbortSignal, until: number) {
-    for (const worker of this.#held.values()) {
-      if (this.#drain || worker === short || worker.starts.size >= worker.limit) continue;
-      if (worker.checkingIdle) await bounded(worker.checkingIdle, signal, until);
-      if (!accepting(worker)) continue;
-      const bytes = this.memory.estimate(engine, worker.bytes);
-      // A fresh worker reports its real headroom in the SSH bootstrap.
-      if (!worker.starts.size && !worker.reusable) return { worker, bytes, source: "new" };
-      const free = await bounded(worker.ssh.memoryBytes(), signal, until, probeMs).catch(() => 0);
-      signal.throwIfAborted();
-      if (accepting(worker) && fits(free, worker.starts, bytes, true))
-        return { worker, bytes, free, source: worker.idle ? "idle" : "held" };
-    }
+  async #probeWorker(
+    worker: Held,
+    engine: string,
+    signal: AbortSignal,
+    until: number,
+  ): Promise<RoomMatch | undefined> {
+    if (worker.checkingIdle) await bounded(worker.checkingIdle, signal, until);
+    if (this.#drain || !accepting(worker)) return undefined;
+    const bytes = this.memory.estimate(engine, worker.bytes);
+    // A fresh worker reports its real headroom in the SSH bootstrap.
+    if (!worker.starts.size && !worker.reusable) return { worker, bytes, source: "new" };
+    const free = await bounded(worker.ssh.memoryBytes(), signal, until, probeMs).catch(() => 0);
+    signal.throwIfAborted();
+    if (!this.#drain && accepting(worker) && fits(free, worker.starts, bytes, true))
+      return { worker, bytes, free, source: worker.idle ? "idle" : "held" };
     return undefined;
+  }
+
+  async #room(
+    engine: string,
+    short: Held | undefined,
+    signal: AbortSignal,
+    until: number,
+  ): Promise<RoomMatch | undefined> {
+    if (this.#drain) return undefined;
+    const candidates = [...this.#held.values()].filter(
+      (worker) => worker !== short && worker.starts.size < worker.limit,
+    );
+    if (!candidates.length) return undefined;
+    if (candidates.length === 1) return this.#probeWorker(candidates[0]!, engine, signal, until);
+
+    // Probe eligible workers concurrently to bound stalls, while selecting in
+    // #held order so runs pack onto existing workers before touching fresh ones.
+    const probe = new AbortController();
+    const probeSignal = AbortSignal.any([signal, probe.signal]);
+    const probes = candidates.map((worker) =>
+      this.#probeWorker(worker, engine, probeSignal, until).then(
+        (match) => ({ ok: true as const, match }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+    );
+    try {
+      let firstError: unknown;
+      for (const result of probes) {
+        const outcome = await result;
+        signal.throwIfAborted();
+        if (!outcome.ok) firstError ??= outcome.error;
+        else if (
+          outcome.match &&
+          !this.#drain &&
+          accepting(outcome.match.worker) &&
+          outcome.match.worker.starts.size < outcome.match.worker.limit
+        )
+          return outcome.match;
+      }
+      if (firstError !== undefined) throw firstError;
+      return undefined;
+    } finally {
+      probe.abort();
+    }
   }
 
   async #launch(
@@ -861,6 +1025,7 @@ export class WorkerPlacement {
       void worker.ssh.close().catch(() => undefined);
       const release = await this.#recovery.release(worker.id);
       this.#held.delete(worker.id);
+      this.#notifyChange();
       if (!this.#held.size) {
         clearInterval(this.#allowanceTimer);
         this.#allowanceTimer = undefined;
@@ -881,6 +1046,7 @@ export class WorkerPlacement {
       : { empty: true, oom: false };
     held.starts.delete(start);
     if (reuse !== undefined) held.reusable = reuse && !result.oom;
+    if (empty && held.starts.size) this.#notifyChange();
     let release: Release | undefined;
     if (!empty) release = await this.#retire(held);
     else if (!held.starts.size) {
@@ -903,6 +1069,7 @@ export class WorkerPlacement {
         this.#event(held.id, "idle");
         held.idle = setTimeout(() => void this.#retire(held), idleMs);
         held.idle.unref();
+        this.#notifyChange();
       } else await this.#retire(held);
     }
     if (release?.unproven)

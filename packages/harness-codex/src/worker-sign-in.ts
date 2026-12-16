@@ -1,5 +1,6 @@
 import {
   keepSignInFresh,
+  readPrivateJsonFile,
   renewSignIn,
   signInRenewalCooldownMs,
   type HarnessWorkerSignInFailure,
@@ -7,7 +8,6 @@ import {
   type SignInRenewalOutcome,
   type SignInRenewalResult,
 } from "@opensteer/harness";
-import { readPrivateFileText } from "@opensteer/shared/atomicPrivateFile";
 import { isRecord } from "@opensteer/shared/isRecord";
 
 /**
@@ -81,8 +81,6 @@ export class CodexHostSignInError extends Error {
 /** Codex's request for a newer access token than the one it was lent. */
 export const codexRefreshRequest = "account/chatgptAuthTokens/refresh";
 
-/** A sign-in being rewritten is read again after these pauses. */
-const readPausesMs = [50, 150, 400] as const;
 /** How long a starting Run waits on a renewal before leaving it to finish by itself. */
 const renewalWaitMs = 60_000;
 /**
@@ -96,42 +94,15 @@ const startingMarginMs = 5 * 60_000;
 /** A token with less than this left is renewed before it is lent, so that a Run seldom asks. */
 const lendingMarginMs = 60 * 60_000;
 
-const pauseFor = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
 /** Reads the computer's ChatGPT sign-in, reading a file being rewritten again first. */
 export async function readCodexHostSignIn(
   authFile: string,
-  wait: (ms: number) => Promise<void> = pauseFor,
+  wait?: (ms: number) => Promise<void>,
 ): Promise<CodexHostSignInRead> {
-  for (let attempt = 0; ; attempt += 1) {
-    const read = await readCodexHostSignInOnce(authFile);
-    const pause = readPausesMs[attempt];
-    if (read.state !== "unreadable" || pause === undefined) return read;
-    await wait(pause);
-  }
-}
-
-/** The computer's ChatGPT sign-in, or undefined when it holds none or cannot be read. */
-export async function readCodexHostTokens(authFile: string): Promise<CodexHostTokens | undefined> {
-  const read = await readCodexHostSignIn(authFile);
-  return read.state === "signed-in" ? read.tokens : undefined;
-}
-
-async function readCodexHostSignInOnce(authFile: string): Promise<CodexHostSignInRead> {
-  const invalid = () => new Error("Cannot read Codex sign-in");
-  let text: string | undefined;
-  try {
-    text = await readPrivateFileText(authFile, 128 * 1024, { exposed: invalid, invalid });
-  } catch {
-    return { state: "unreadable" };
-  }
-  if (text === undefined) return { state: "signed-out" };
-  let auth: unknown;
-  try {
-    auth = JSON.parse(text);
-  } catch {
-    return { state: "unreadable" };
-  }
+  const read = await readPrivateJsonFile(authFile, 128 * 1024, wait);
+  if (read.state === "unreadable") return { state: "unreadable" };
+  if (read.state === "missing") return { state: "signed-out" };
+  const auth = read.value;
   if (!isRecord(auth) || (auth.auth_mode != null && auth.auth_mode !== "chatgpt"))
     return { state: "signed-out" };
   const tokens = auth.tokens;
@@ -153,6 +124,12 @@ async function readCodexHostSignInOnce(authFile: string): Promise<CodexHostSignI
     state: "signed-in",
     tokens: { accessToken: tokens.access_token, chatgptAccountId: account, chatgptPlanType: plan },
   };
+}
+
+/** The computer's ChatGPT sign-in, or undefined when it holds none or cannot be read. */
+export async function readCodexHostTokens(authFile: string): Promise<CodexHostTokens | undefined> {
+  const read = await readCodexHostSignIn(authFile);
+  return read.state === "signed-in" ? read.tokens : undefined;
 }
 
 function jwtClaims(token: unknown): Record<string, unknown> | undefined {
