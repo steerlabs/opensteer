@@ -154,7 +154,7 @@ describe("ComputerUseBlock on the phone", () => {
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "integration.computer.setup.request" }),
     );
-    await click(button("Allow"));
+    await click(button("Always allow"));
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "integration.computer.setup.respond", decision: "allow" }),
     );
