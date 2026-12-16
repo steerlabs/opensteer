@@ -416,4 +416,17 @@ describe("streamed finger input", () => {
     expect(wheel).toHaveBeenLastCalledWith("page", 0, 40);
     gesture.cancel();
   });
+
+  it("clears old velocity when a zero-delta pause is followed by a direction reversal", () => {
+    const { gesture, wheel } = setup();
+    gesture.start({ point: "page", x: 50, y: 300, scale: 1, drag: false, timeStamp: 1_000 });
+    gesture.move({ point: "page", x: 50, y: 260, timeStamp: 1_016 }); // dy = +40
+    gesture.move({ point: "page", x: 50, y: 260, timeStamp: 1_032 }); // dy = 0 (brief pause)
+    gesture.move({ point: "page", x: 50, y: 270, timeStamp: 1_048 }); // dy = -10 (reversal)
+    gesture.release();
+    wheel.mockClear();
+    vi.advanceTimersByTime(16);
+    // Fling must follow the final reversed direction (negative dy), never the stale +40 direction.
+    expect(wheel.mock.calls[0]?.[2]).toBeLessThan(0);
+  });
 });

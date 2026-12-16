@@ -291,9 +291,18 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
             Number.isFinite(dx / dt) &&
             Number.isFinite(dy / dt)
           ) {
-            const last = current.samples.at(-1);
-            if (last && !canMergeWheelDeltas(last.dx, last.dy, dx, dy)) {
-              current.samples.length = 0;
+            if (dx !== 0 || dy !== 0) {
+              let prevNonZero: VelocitySample | undefined;
+              for (let i = current.samples.length - 1; i >= 0; i--) {
+                const sample = current.samples[i]!;
+                if (sample.dx !== 0 || sample.dy !== 0) {
+                  prevNonZero = sample;
+                  break;
+                }
+              }
+              if (prevNonZero && !canMergeWheelDeltas(prevNonZero.dx, prevNonZero.dy, dx, dy)) {
+                current.samples.length = 0;
+              }
             }
             current.samples.push({ time: now, dt, dx, dy });
             while (
