@@ -1,3 +1,4 @@
+import { AccessPhoneSetup } from "./access-phone-setup.js";
 import { hostsDeployment, isServiceMachine } from "@opensteer/client/computers";
 import type { HostClient } from "@opensteer/client/host";
 import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
@@ -34,6 +35,12 @@ export function SetUpPhoneScreen({ route }: SetupProps): ReactNode {
   const hostClient = useAttachedHost(route.params.deploymentId);
   return hostClient === null ? (
     <DeploymentGate deploymentId={route.params.deploymentId} />
+  ) : hostClient.accessRulesAvailable?.() ? (
+    <AccessPhoneSetup
+      key={route.params.deploymentId}
+      deploymentId={route.params.deploymentId}
+      host={hostClient}
+    />
   ) : (
     <SetUpPhone deploymentId={route.params.deploymentId} hostClient={hostClient} />
   );
