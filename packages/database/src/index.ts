@@ -1,3 +1,13 @@
+export * from "./access-target.js";
+export * from "./access-rule-store.js";
+export {
+  prepareDeviceDefinition,
+  devicePlugins,
+  computerDefinitions,
+  deviceRules,
+  ruledDevice,
+  thingDecision,
+} from "./device-access-compiler.js";
 export * from "./thread-output-images.js";
 export * from "./run-tool-admission.js";
 export * from "./attachment-store.js";

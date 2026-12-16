@@ -1,3 +1,4 @@
+import { compileComputerConnection } from "./device-access-compiler.js";
 import {
   ChannelDashboardSchema,
   channelProviderCatalog,
@@ -22,10 +23,7 @@ import { publishTestPlugin } from "./plugin-publication.test-support.js";
 import { BrowserSourceStore } from "./browser-source-store.js";
 import { createBrowserProfile } from "./browser-session-store.js";
 import { computerAppAccessPresentation } from "./computer-app-setup.js";
-import {
-  computerConnectionTargetInTransaction,
-  writeComputerConnectionInTransaction,
-} from "./computer-connection-writes.js";
+import { computerConnectionTargetInTransaction } from "./computer-connection-writes.js";
 import { integrationConnectionFromRow } from "./integration-connections.js";
 import { IntegrationPlatformStore } from "./integration-platform-store.js";
 import { needsYouPage } from "./needs-you-store.js";
@@ -641,7 +639,8 @@ describeStore("a name from outside enters the Home clean", (it) => {
           definitionId: definition.id,
           deviceId,
         });
-        return writeComputerConnectionInTransaction(tx, {
+        return compileComputerConnection(tx, {
+          tools: () => [],
           access: "read",
           app,
           now: new Date(),

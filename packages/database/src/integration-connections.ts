@@ -23,7 +23,16 @@ export async function listIntegrationConnections(
     .selectAll()
     .where("ownerUserId", "=", ownerUserId)
     .where("connectionKind", "=", "computer")
-    .where("status", "!=", "revoked")
+    .where((eb) =>
+      eb.or([
+        eb("status", "=", "connected"),
+        eb.and([
+          eb("status", "=", "paused"),
+          eb("computerRule", "=", "refuse"),
+          eb("computerApp", "is not", null),
+        ]),
+      ]),
+    )
     .orderBy("updatedAt", "desc");
   if (deviceIds) query = query.where(computerConnectionDeviceId, "in", [...deviceIds]);
   const rows = await query.limit(500).execute();
@@ -49,7 +58,7 @@ export function integrationConnectionFromRow(
               ? { app: row.computerApp }
               : splitDesktopAppIdentity(stored)),
             deviceId,
-            blockedAt: row.computerBlockedAt?.toISOString() ?? null,
+            blockedAt: row.computerRule === "refuse" ? row.updatedAt.toISOString() : null,
             policyRevision: row.computerPolicyRevision,
           }
         : null,

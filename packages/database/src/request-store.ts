@@ -1311,7 +1311,8 @@ export class RequestStore {
           .select([
             "integrationConnections.computerAccess",
             "integrationConnections.computerApp",
-            "integrationConnections.computerBlockedAt",
+            "integrationConnections.computerRule",
+            "integrationConnections.status",
             "integrationConnections.id",
             "integrationConnections.integrationServerId",
             "integrationServers.installationId",
@@ -1327,13 +1328,14 @@ export class RequestStore {
           )
           .where("integrationConnections.status", "!=", "revoked")
           .executeTakeFirst();
-        if (current?.computerBlockedAt)
+        if (current?.computerRule === "refuse")
           throw new OpensteerError({
             code: "forbidden",
             message: `${app?.displayName ?? runner.name} is blocked on ${runner.name}. The owner can unblock it from any Opensteer app.`,
           });
         const covered =
-          !!current?.computerAccess &&
+          current?.status === "connected" &&
+          !!current.computerAccess &&
           computerAppIdentitiesEqual(current.computerApp, app) &&
           integrationAccessCovers(current.computerAccess, access);
         const policy = await computerUsePolicyInTransaction(
@@ -1350,6 +1352,7 @@ export class RequestStore {
           app !== null &&
           macAppIdentityOf(app) !== null &&
           policy.appApproval === "automatic" &&
+          (!current || current.status === "connected") &&
           (!current || covered)
         ) {
           const approved = await approveComputerAppAutomaticallyInTransaction(transaction, {

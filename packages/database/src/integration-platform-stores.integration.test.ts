@@ -415,7 +415,20 @@ integration.sequential("PostgreSQL computer app connections", () => {
           revokedAt: null,
         })
         .executeTakeFirstOrThrow();
-      await upsertSelfDeviceInTransaction(database, runnerId);
+      await upsertSelfDeviceInTransaction(database, runnerId, {
+        use: true,
+        apps: true,
+        browser: true,
+        reach: "owner",
+        commands: true,
+        forwarding: true,
+        shares: [],
+      });
+      await database
+        .updateTable("devices")
+        .set({ platform: "macos" })
+        .where("id", "=", DeviceIdSchema.parse(runnerId))
+        .execute();
       // The owner set computer use up on this Mac, which registered its key.
       if (ownerUserId !== null) {
       }
@@ -1053,8 +1066,8 @@ integration.sequential("PostgreSQL computer app connections", () => {
       runnerId: setup.runnerId,
       tools: setup.tools("read"),
     });
-    expect(recreated.created).toBe(true);
-    expect(recreated.connection.id).not.toBe(firstId);
+    expect(recreated.created).toBe(false);
+    expect(recreated.connection.id).toBe(firstId);
   });
 
   it.for(["installation", "connection"] as const)(
@@ -1154,7 +1167,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
             .select("id")
             .where("ownerUserId", "=", setup.ownerUserId)
             .execute(),
-        ).toEqual([]);
+        ).toHaveLength(1);
       } finally {
         release.resolve();
         await blocker;
@@ -1258,13 +1271,13 @@ integration.sequential("PostgreSQL computer app connections", () => {
         widens: confirm,
       });
     await write("read");
-    expect(widens).toHaveBeenCalledTimes(1);
+    expect(widens).toHaveBeenCalledTimes(0);
     await write("read");
-    expect(widens).toHaveBeenCalledTimes(1);
+    expect(widens).toHaveBeenCalledTimes(0);
     await write("read-write");
-    expect(widens).toHaveBeenCalledTimes(2);
+    expect(widens).toHaveBeenCalledTimes(1);
     await write("read");
-    expect(widens).toHaveBeenCalledTimes(2);
+    expect(widens).toHaveBeenCalledTimes(1);
     // A refusal to confirm writes nothing.
     const refuse = vi.fn(async () => {
       throw new Error("Confirm it’s you to continue.");
@@ -1552,27 +1565,18 @@ integration.sequential("PostgreSQL computer app connections", () => {
     await answer(declined, refuse, { decision: "declined" });
     expect(refuse).not.toHaveBeenCalled();
     await expect(platform.requests.get(declined)).resolves.toMatchObject({ status: "declined" });
-    // A new grant asks; not confirmed, nothing is written and the Request still waits.
+    // The connection already granted control. A read-only edit lowers it.
     const first = await open("presence-new", "read");
-    await expect(answer(first, refuse, allow("read"))).rejects.toThrow("Confirm");
-    expect(refuse).toHaveBeenCalledTimes(1);
-    await expect(platform.requests.get(first)).resolves.toMatchObject({ status: "pending" });
-    expect(await platform.listGrants({ ownerUserId: run.userId })).toEqual([]);
-    // Confirmed, the grant is made.
-    const confirm = vi.fn(async () => undefined);
-    await answer(first, confirm, allow("read"));
-    expect(confirm).toHaveBeenCalledTimes(1);
-    await expect(platform.requests.get(first)).resolves.toMatchObject({ status: "fulfilled" });
-    // Raising it asks again; the same access does not.
+    await answer(first, refuse, allow("read"));
+    expect(refuse).not.toHaveBeenCalled();
     const raised = await open("presence-raise", "read-write");
-    await answer(raised, confirm, allow("read-write"));
-    expect(confirm).toHaveBeenCalledTimes(2);
-    const same = await open("presence-same", "read");
-    await answer(same, confirm, allow("read-write"));
-    expect(confirm).toHaveBeenCalledTimes(2);
-    expect(
-      (await platform.listGrants({ ownerUserId: run.userId })).map(({ access }) => access),
-    ).toEqual(["read-write"]);
+    await expect(answer(raised, refuse, allow("read-write"))).rejects.toThrow(
+      "allows reading only",
+    );
+    await expect(platform.requests.get(raised)).resolves.toMatchObject({ status: "pending" });
+    expect((await platform.listGrants({ ownerUserId: run.userId })).map((g) => g.access)).toEqual([
+      "read",
+    ]);
   });
 
   it("scopes Request cancellation to removed computers", async ({ storeFixture }) => {
@@ -2116,7 +2120,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
           .select("status")
           .where("id", "=", source.connection.id)
           .executeTakeFirst(),
-      ).toEqual({ status: "revoked" });
+      ).toEqual({ status: "paused" });
     } finally {
       barrier.release();
       await Promise.allSettled([replacing, revoking]);
@@ -2300,6 +2304,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
             .selectFrom("integrationGrants")
             .select("id")
             .where("ownerUserId", "=", run.userId)
+            .where("status", "=", "active")
             .execute(),
         ).toHaveLength(1);
       } finally {
@@ -2381,7 +2386,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
             runnerId: setup.runnerId,
             ownerUserId: setup.ownerUserId,
           }),
-        ).toEqual({ appApproval: "ask", revision: 0 });
+        ).toEqual({ appApproval: "ask", revision: 1 });
         expect(
           await database
             .selectFrom("integrationServers")
@@ -2415,7 +2420,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
     const owner = { runnerId: setup.runnerId, ownerUserId: setup.ownerUserId };
     expect(await platform.getComputerUsePolicy(owner)).toEqual({
       appApproval: "ask",
-      revision: 0,
+      revision: 1,
     });
     const connected = await approveApp({
       access: "read",
@@ -2444,17 +2449,17 @@ integration.sequential("PostgreSQL computer app connections", () => {
       }),
     ).rejects.toMatchObject({ code: "forbidden" });
     const { input, policy } = await allowAutomatic(setup);
-    expect(policy).toEqual({ appApproval: "automatic", revision: 1 });
+    expect(policy).toEqual({ appApproval: "automatic", revision: 3 });
     await expect(platform.setComputerUsePolicy(input)).rejects.toMatchObject({ code: "forbidden" });
     const stored = await database
-      .selectFrom("computerUsePolicies")
-      .selectAll()
-      .where("runnerId", "=", DeviceIdSchema.parse(setup.runnerId))
+      .selectFrom("devices")
+      .select("accessPolicy")
+      .where("id", "=", DeviceIdSchema.parse(setup.runnerId))
       .executeTakeFirstOrThrow();
-    expect(stored).not.toHaveProperty("approval");
+    expect(stored.accessPolicy.rules?.apps).toBe("allow");
     await expect(
       platform.setComputerUsePolicy({ ...owner, requestId: "policy-off", appApproval: "ask" }),
-    ).resolves.toEqual({ appApproval: "ask", revision: 2 });
+    ).resolves.toEqual({ appApproval: "ask", revision: 4 });
     expect(
       (
         await database
@@ -2516,6 +2521,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         .selectFrom("integrationConnections")
         .select("id")
         .where("deviceId", "=", DeviceIdSchema.parse(setup.runnerId))
+        .where("integrationDefinitionId", "=", "macos-app")
         .execute(),
     ).toEqual([]);
     const approved = await platform.approveComputerAppAutomatically(input);
@@ -2585,7 +2591,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       policyRevision: null,
     });
     expect(granted.sessionReset).toBeNull();
-    expect(granted.grants).toEqual([expect.objectContaining({ access: "read" })]);
+    expect(granted.grants).toEqual([expect.objectContaining({ access: "read-write" })]);
     expect(
       await database
         .selectFrom("integrationTools")
@@ -2651,7 +2657,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
         .select("status")
         .where("connectionId", "=", approved.connection.id)
         .execute(),
-    ).toEqual([{ status: "revoked" }]);
+    ).toEqual([{ status: "paused" }]);
     await platform.install({
       actorUserId: run.userId,
       computerConnectionTools: (id, access) => computerAppTools(computerUseDefinition, access, id),
@@ -3644,6 +3650,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
           .select(["access", "connectionId"])
           .where("ownerUserId", "=", run.userId)
           .where("revokedAt", "is", null)
+          .where("status", "=", "active")
           .execute();
       const status = (requestId: RequestId) =>
         database
@@ -3674,9 +3681,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
       ]);
     });
 
-    it("never lowers a grant the owner already holds when a narrower approval is answered", async ({
-      storeFixture,
-    }) => {
+    it("lowers the personal grant with a narrower approval", async ({ storeFixture }) => {
       const { askOnMac, notes } = storeFixture;
       const test = await setup(storeFixture, "never-lower");
       const control = await askOnMac(test.ask("read-write"));
@@ -3690,7 +3695,7 @@ integration.sequential("PostgreSQL computer app connections", () => {
 
       expect(narrowed.fulfilledRequestIds).toEqual([look.request.id]);
       expect(await test.grants()).toEqual([
-        { access: "read-write", connectionId: connected.connection.id },
+        { access: "read", connectionId: connected.connection.id },
       ]);
     });
 
@@ -4256,19 +4261,10 @@ integration.sequential("PostgreSQL computer app connections", () => {
         ownerUserId: run.userId,
         requestId: phoneOpened.setupRequest.id,
       });
-      const deployment = await store.getDeployment();
       await database
-        .insertInto("computerUsePolicies")
-        .values({
-          appApproval: "automatic",
-          // However the row got here, nothing about it may stand for a
-          // person holding the phone; its contents are never consulted.
-          deploymentId: deployment!.id,
-          ownerUserId: run.userId,
-          revision: 1,
-          runnerId: DeviceIdSchema.parse(setup.phone.phoneId),
-          updatedAt: new Date(),
-        })
+        .updateTable("devices")
+        .set({ accessPolicy: sql`jsonb_set(access_policy,'{rules,apps}','"allow"')` })
+        .where("id", "=", DeviceIdSchema.parse(setup.phone.phoneId))
         .execute();
       await expect(
         askForApp(phoneAsk(run, setup.phone.phoneId, "read-write")),

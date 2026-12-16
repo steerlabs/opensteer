@@ -429,7 +429,7 @@ describeStore("a grant's covering resources", (it) => {
     // A blocked approval is the person's last word on that app: covered or not, it lends nothing.
     await database
       .updateTable("integrationConnections")
-      .set({ computerBlockedAt: new Date() })
+      .set({ computerRule: "refuse" as const, status: "paused" })
       .where("id", "=", later as never)
       .execute();
     expect(await lent()).not.toContain(later);

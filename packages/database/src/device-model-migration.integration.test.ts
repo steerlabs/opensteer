@@ -149,8 +149,8 @@ it("backfills visible active and revoked identities exactly, splits targets and 
     }
     expect(device).toMatchObject({
       kind: entry.expected,
-      accessPolicyRevision: 7,
-      accessPolicy: { browser: false, apps: false },
+      accessPolicyRevision: 8,
+      accessPolicy: { browser: false, apps: true, rules: { preset: "ask" } },
     });
     expect(Boolean(device?.removedAt)).toBe(entry.revoked);
     const driver = await db
@@ -162,10 +162,6 @@ it("backfills visible active and revoked identities exactly, splits targets and 
     expect(driver.generation).toBe("1");
     expect(Boolean(driver.detachedAt)).toBe(entry.revoked);
   }
-  expect((await db.selectFrom("computerUsePolicies").selectAll().execute())[0]).toMatchObject({
-    runnerId: ids[0],
-    revision: 5,
-  });
   expect((await db.selectFrom("computerUseStops").selectAll().execute())[0]?.runnerId).toBe(ids[0]);
   const connections = await db
     .selectFrom("integrationConnections")
@@ -264,8 +260,12 @@ it("keeps the previous Host's writes readable after expanding the device model",
     db,
   );
   expect(
-    await integrations.getDeviceComputerUsePolicy({ deviceId, ownerUserId: fixture.userId }),
-  ).toEqual({ appApproval: "automatic", revision: 2 });
+    (
+      await sql`select app_approval from computer_use_policies where runner_id=${deviceId}`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ appApproval: "automatic" }]);
   await sql`insert into computer_use_stops(run_id,runner_id) values(${fixture.runId},${fixture.runnerId})`.execute(
     db,
   );
@@ -331,11 +331,121 @@ it("discards disposable orphan targets and authority rows before adding constrai
     db,
   );
   await migrateToLatest(db);
-  for (const table of [
-    "computerUseStops",
-    "computerUsePolicies",
-    "computerAppSetupRequests",
-    "personalTabs",
-  ] as const)
+  for (const table of ["computerUseStops", "computerAppSetupRequests", "personalTabs"] as const)
     expect(await db.selectFrom(table).selectAll().execute()).toEqual([]);
+});
+
+it("upgrades the last switch-based Home without granting any new device authority", async () => {
+  const all = await migrationProvider().getMigrations();
+  await migrateToLatest(db, {
+    getMigrations: async () =>
+      Object.fromEntries(Object.entries(all).filter(([name]) => name < "0211")),
+  });
+  const { userId, deploymentId } = await seedPrivatePublisher(db);
+  const cases = [
+    ["automatic", "allow", "connected", "read-write"],
+    ["device-off", "allow", "paused", "read-write"],
+    ["apps-off", "ask", "paused", "read-write"],
+    ["blocked", "refuse", "paused", "read-write"],
+    ["plugin-off", "refuse", "paused", "read-write"],
+    ["ungranted", "ask", "paused", "read-write"],
+    ["read-grant", "allow", "connected", "read"],
+    ["read-device", "allow", "connected", "read"],
+    ["revoked", null, "revoked", "read-write"],
+  ] as const;
+  const check = [];
+  for (const [name, rule, status, access] of cases) {
+    const deviceId = DeviceIdSchema.parse(createId("runner"));
+    const connection = createIntegrationId("connection");
+    const installation = createIntegrationId("installation");
+    const server = createIntegrationId("server");
+    const grant = createIntegrationId("grant");
+    const automatic = name === "automatic" || name === "apps-off";
+    const folders = name === "read-grant";
+    const shares = folders ? [{ path: "/shared", mode: "read" }] : [];
+    const policy = {
+      use: name !== "device-off",
+      apps: name !== "apps-off",
+      agents: true,
+      browser: false,
+      commands: automatic,
+      reach: automatic || folders ? "owner" : "nobody",
+      forwarding: true,
+      shares,
+    };
+    await sql`insert into devices(id,deployment_id,owner_kind,owner_user_id,name,kind,platform,form,access_policy,access_policy_revision)
+      values(${deviceId},${deploymentId},'user',${userId},${name},'computer','macos','laptop',${JSON.stringify(policy)}::jsonb,3)`.execute(
+      db,
+    );
+    if (automatic)
+      await sql`insert into computer_use_policies(deployment_id,runner_id,owner_user_id,app_approval,revision) values(${deploymentId},${deviceId},${userId},'automatic',1)`.execute(
+        db,
+      );
+    await sql`insert into integration_installations (id,name,title,description,source_kind,trust,manifest,provenance,status,revision)
+      values (${installation},${name},'Calendar','','built-in','built-in','{}','{}','active',1)`.execute(
+      db,
+    );
+    await sql`insert into integration_servers(id,installation_id,name,transport,connection_requirement,status,tool_generation)
+      values (${server},${installation},'device','{}','{}','active',1)`.execute(db);
+    await sql`insert into integration_connections(id,owner_user_id,connection_kind,provider,connection_method,status,display_name,capabilities,integration_definition_id,device_id,integration_server_id,computer_access,computer_blocked_at)
+      values(${connection},${userId},'computer','apple-calendar','computer',${name === "revoked" ? "revoked" : "connected"},'Calendar','[]','apple-calendar',${deviceId},${server},${name === "read-device" ? "read" : "read-write"},${name === "blocked" ? new Date() : null})`.execute(
+      db,
+    );
+    if (name === "plugin-off")
+      await sql`insert into plugin_agent_settings(owner_user_id,plugin_id,access,author) values(${userId},${"app_device_" + connection},'off','catalog')`.execute(
+        db,
+      );
+    if (name !== "ungranted" && name !== "revoked")
+      await sql`insert into integration_grants(id,owner_user_id,installation_id,connection_id,access,alias,is_default,created_by,status)
+      values(${grant},${userId},${installation},${connection},${name === "read-grant" ? "read" : "read-write"},'Mine',true,${userId},'active')`.execute(
+        db,
+      );
+    check.push(async () => {
+      const d = await db
+        .selectFrom("devices")
+        .selectAll()
+        .where("id", "=", deviceId)
+        .executeTakeFirstOrThrow();
+      expect(d.accessPolicy).toMatchObject({
+        use: policy.use,
+        shares,
+        agents: automatic,
+        commands: automatic,
+        forwarding: automatic,
+        rules: { preset: "ask", kept: { runTasks: true, browser: false, forwarding: true } },
+      });
+      expect(d.accessPolicy.rules?.apps).toBe(name === "automatic" ? "allow" : undefined);
+      expect(d.accessPolicy.rules?.files).toBe(
+        automatic ? "allow" : folders ? "selected" : undefined,
+      );
+      expect(
+        await db
+          .selectFrom("integrationConnections")
+          .selectAll()
+          .where("id", "=", connection)
+          .executeTakeFirst(),
+      ).toMatchObject({ computerRule: rule, status, computerAccess: access });
+      const g = await db
+        .selectFrom("integrationGrants")
+        .selectAll()
+        .where("connectionId", "=", connection)
+        .executeTakeFirst();
+      if (name === "revoked") expect(g).toBeUndefined();
+      else
+        expect(g).toMatchObject({
+          access,
+          status: status === "connected" ? "active" : "paused",
+          ...(name === "ungranted" ? {} : { id: grant, alias: "Mine", isDefault: true }),
+        });
+    });
+  }
+  await migrateToLatest(db);
+  for (const verify of check) await verify();
+  expect(
+    await db
+      .selectFrom("pluginAgentSettings")
+      .select("pluginId")
+      .where("pluginId", "like", "app_device_%")
+      .execute(),
+  ).toEqual([]);
 });

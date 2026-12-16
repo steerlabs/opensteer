@@ -1,3 +1,4 @@
+import { compileComputerConnection } from "./device-access-compiler.js";
 import { lockComputerApprovalRequestThreads } from "./computer-app-setup.js";
 import { isPhoneDisplayDefinitionId, type DeviceId } from "@opensteer/core";
 import { deviceOwnershipIn } from "./machine-ownership.js";
@@ -7,7 +8,6 @@ import { readRequestSettlementActor, requestSettlementActor } from "./request-se
 import { assertPersonalOwner } from "./private-resource-owner.js";
 import { jsonValue } from "./store-primitives.js";
 import {
-  canonicalDesktopAppIdentity,
   joinDesktopAppIdentity,
   parseStoredDesktopAppIdentity,
   type CanonicalDesktopAppIdentity,
@@ -16,7 +16,6 @@ import {
   IntegrationDefinitionSummarySchema,
   IntegrationServerSchema,
   type IntegrationToolMaterial,
-  createIntegrationId,
   type IntegrationConnectionId,
   type DeviceIntegrationConnectionSummary as IntegrationConnectionSummary,
   type IntegrationAccess,
@@ -48,7 +47,6 @@ import {
   lockComputerApprovalScopeInTransaction,
   settleComputerAppApprovalInTransaction,
 } from "./computer-app-approvals.js";
-import { upsertConnectionTools } from "./integration-platform-stores.js";
 
 export interface SetComputerConnectionInput {
   readonly settlementSessionId?: string | undefined;
@@ -71,6 +69,7 @@ export interface SetComputerConnectionInput {
 }
 
 export interface SetComputerConnectionResult {
+  readonly pluginNarrowed?: boolean;
   readonly connection: IntegrationConnectionSummary;
   readonly created: boolean;
   readonly grants: readonly IntegrationGrant[];
@@ -329,7 +328,8 @@ export async function consumeComputerAppApprovalInTransaction(
   },
 ): Promise<SetComputerConnectionResult> {
   const { current, scope } = input.target;
-  if (!current && !input.createIfMissing) throw new ComputerAppNotOfferedError(input.runner.name);
+  if (current?.status !== "connected" && !input.createIfMissing)
+    throw new ComputerAppNotOfferedError(input.runner.name);
   const widened = current?.computerAccess === "read" && input.access === "read-write";
   if (widened && !input.createIfMissing) throw new ComputerAppNotOfferedError(input.runner.name);
   const now = new Date();
@@ -366,12 +366,13 @@ export async function consumeComputerAppApprovalInTransaction(
     });
   }
   const pendingRequest = candidate;
-  const row = await writeComputerConnectionInTransaction(transaction, {
+  const row = await compileComputerConnection(transaction, {
     access: input.access,
     app: approvedApp,
     now,
     ownerUserId: input.actorUserId,
     runner: input.runner,
+    tools: input.tools,
     target: input.target,
   });
   const changed = await finishComputerConnectionChangeInTransaction(transaction, {
@@ -384,8 +385,7 @@ export async function consumeComputerAppApprovalInTransaction(
     now,
     reissueWaiting: false,
     row,
-    tools: input.tools(row.id),
-    widened,
+    widened: widened || current?.status !== "connected",
   });
   return {
     ...changed,
@@ -406,12 +406,13 @@ export async function reviseComputerConnectionInTransaction(
   },
 ): Promise<SetComputerConnectionResult> {
   const { current } = input.target;
-  if (!current && !input.createIfMissing) throw new ComputerAppNotOfferedError(input.runner.name);
+  if (current?.status !== "connected" && !input.createIfMissing)
+    throw new ComputerAppNotOfferedError(input.runner.name);
   const widened = current?.computerAccess === "read" && input.access === "read-write";
   if (widened && !input.createIfMissing) throw new ComputerAppNotOfferedError(input.runner.name);
   if (
     !isPhoneDisplayDefinitionId(input.definitionId) &&
-    (!current || widened || current.computerBlockedAt)
+    (!current || widened || current.status !== "connected")
   ) {
     throw new OpensteerError({
       code: "forbidden",
@@ -420,12 +421,13 @@ export async function reviseComputerConnectionInTransaction(
   }
   const now = new Date();
   const app = storedComputerApp(current);
-  const row = await writeComputerConnectionInTransaction(transaction, {
+  const row = await compileComputerConnection(transaction, {
     access: input.access,
     app,
     now,
     ownerUserId: input.actorUserId,
     runner: input.runner,
+    tools: input.tools,
     target: input.target,
   });
   const changed = await finishComputerConnectionChangeInTransaction(transaction, {
@@ -438,8 +440,7 @@ export async function reviseComputerConnectionInTransaction(
     now,
     reissueWaiting: current?.computerAccess === "read-write" && input.access === "read",
     row,
-    tools: input.tools(row.id),
-    widened,
+    widened: widened || current?.status !== "connected",
   });
   return { ...changed, sessionReset: sessionResetFor(current, app, input.access, input.target) };
 }
@@ -466,7 +467,7 @@ export async function approveComputerAppAutomaticallyInTransaction(
       message: "Automatic app approval is not enabled on this Mac.",
     });
   }
-  if (current?.computerBlockedAt) {
+  if (current && current.status !== "connected") {
     throw new OpensteerError({
       code: "forbidden",
       message: `${app.displayName} is blocked on ${input.runner.name}. The owner can unblock it from any Opensteer app.`,
@@ -485,12 +486,13 @@ export async function approveComputerAppAutomaticallyInTransaction(
   }
   await assertPersonalOwner(transaction, input.actorUserId);
   const now = new Date();
-  const row = await writeComputerConnectionInTransaction(transaction, {
+  const row = await compileComputerConnection(transaction, {
     access: connectionAccess,
     app,
     now,
     ownerUserId: input.actorUserId,
     preservePolicyRevision: true,
+    tools: current ? null : input.tools,
     runner: input.runner,
     target,
   });
@@ -506,82 +508,12 @@ export async function approveComputerAppAutomaticallyInTransaction(
     reissueWaiting: false,
     row,
     target,
-    // An existing connection keeps the tools its own approval gave it.
-    tools: current ? null : input.tools(row.id),
     widened: false,
   });
   return { ...changed, sessionReset: null };
 }
 
-export async function writeComputerConnectionInTransaction(
-  transaction: Transaction<DatabaseSchema>,
-  input: {
-    readonly access: IntegrationAccess;
-    readonly app: DesktopAppIdentity | null;
-    readonly now: Date;
-    readonly ownerUserId: UserId;
-    readonly preservePolicyRevision?: boolean;
-    readonly runner: LockedComputer;
-    readonly target: ComputerConnectionTarget;
-  },
-): Promise<Selectable<IntegrationConnectionTable>> {
-  const { current, definition, installed, scope } = input.target;
-  const appName = input.app ? outsideName(input.app.displayName, 255) || "App" : null;
-  const values = {
-    computerAccess: input.access,
-    computerApp: input.app === null ? null : jsonValue(canonicalDesktopAppIdentity(input.app)),
-    computerAppKey: scope.appKey,
-    computerBlockedAt: null,
-    displayName: appName === null ? input.runner.name : `${appName} on ${input.runner.name}`,
-    integrationServerId: installed.serverId,
-    provider: definition.provider,
-    status: "connected" as const,
-    statusDetail: null,
-    updatedAt: input.now,
-  };
-  if (current) {
-    return transaction
-      .updateTable("integrationConnections")
-      .set({
-        ...values,
-        ...(input.preservePolicyRevision
-          ? {}
-          : { computerPolicyRevision: sql`coalesce(computer_policy_revision, 0) + 1` }),
-      })
-      .where("id", "=", current.id)
-      .where("connectionKind", "=", "computer")
-      .returningAll()
-      .executeTakeFirstOrThrow();
-  }
-  return transaction
-    .insertInto("integrationConnections")
-    .values({
-      ...values,
-      accountIdentifier: null,
-      capabilities: jsonValue([]),
-      connectionKind: "computer",
-      connectionMethod: "computer",
-      credentialId: null,
-      externalIdentityId: null,
-      externalTenantId: null,
-      id: createIntegrationId("connection"),
-      integrationDefinitionId: scope.definitionId,
-      ownerUserId: input.ownerUserId,
-      deviceId: scope.deviceId,
-      runnerId: await getDeviceSelfRunnerId(transaction, scope.deviceId),
-      transportKind: null,
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
-}
-
-/**
- * Everything a connection change owes after its row is written: the tools
- * its access exposes, the generation bump that makes callers re-read them,
- * the personal Requests it satisfies, the `computer.app.access` Requests it
- * answers, and the audit record — one transaction, exactly as an
- * `integration.access` answer is.
- */
+/** Settle the requests this approval covers and record who changed it. */
 export async function finishComputerConnectionChangeInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
@@ -600,8 +532,6 @@ export async function finishComputerConnectionChangeInTransaction(
     readonly requestId: string;
     readonly row: Selectable<IntegrationConnectionTable>;
     readonly target: ComputerConnectionTarget;
-    /** Null keeps the tools the connection already has. */
-    readonly tools: readonly IntegrationToolMaterial[] | null;
     readonly widened: boolean;
   },
 ): Promise<Omit<SetComputerConnectionResult, "sessionReset">> {
@@ -613,15 +543,9 @@ export async function finishComputerConnectionChangeInTransaction(
   const settlementActor = input.recordProvenance ? actor : null;
   const { installed, scope } = input.target;
   const connectionId = input.row.id;
-  await transaction
-    .updateTable("integrationServers")
-    .set({ toolGeneration: installed.toolGeneration + 1, updatedAt: input.now })
-    .where("id", "=", installed.serverId)
-    .where("toolGeneration", "=", installed.toolGeneration)
-    .executeTakeFirstOrThrow();
   const app = storedComputerApp(input.row);
   const pendingRequests =
-    input.created || input.widened
+    input.row.status === "connected" && (input.created || input.widened)
       ? await pendingIntegrationAccessRequests(transaction, {
           access: input.connectionAccess,
           connectionId,
@@ -654,24 +578,27 @@ export async function finishComputerConnectionChangeInTransaction(
       .where("appKey", scope.appKey === null ? "is" : "=", scope.appKey),
     requestThreads,
   );
-  const settlement = await settleComputerAppApprovalInTransaction(transaction, {
-    settlementActor,
-    additionalRequestIds: pendingRequests.map(({ id }) => id),
-    ...(grantAccess ? { alsoGrant: { access: grantAccess } } : {}),
-    connection: {
-      access: input.connectionAccess,
-      alias: app ? outsideName(app.displayName, 80) || "App" : input.row.displayName,
-      app,
-      definitionDigest: input.definitionDigest,
-      connectionId,
-      installationId: installed.installationId,
-      ownerUserId: input.actorUserId,
-    },
-    consumedSetupRequestId: input.consumedSetupRequestId,
-    reissueWaiting: input.reissueWaiting,
-    scope,
-  });
-  if (input.created || input.widened) {
+  const settlement =
+    input.row.status !== "connected"
+      ? { grants: [], requestIds: [], reissuedSetupRequestId: null }
+      : await settleComputerAppApprovalInTransaction(transaction, {
+          settlementActor,
+          additionalRequestIds: pendingRequests.map(({ id }) => id),
+          ...(grantAccess ? { alsoGrant: { access: grantAccess } } : {}),
+          connection: {
+            access: input.connectionAccess,
+            alias: app ? outsideName(app.displayName, 80) || "App" : input.row.displayName,
+            app,
+            definitionDigest: input.definitionDigest,
+            connectionId,
+            installationId: installed.installationId,
+            ownerUserId: input.actorUserId,
+          },
+          consumedSetupRequestId: input.consumedSetupRequestId,
+          reissueWaiting: input.reissueWaiting,
+          scope,
+        });
+  if (input.row.status === "connected" && (input.created || input.widened)) {
     await fulfillPendingIntegrationAccessRequestsInTransaction(transaction, {
       settlementActor,
       access: input.connectionAccess,
@@ -681,16 +608,6 @@ export async function finishComputerConnectionChangeInTransaction(
       ownerUserId: input.actorUserId,
       serverId: installed.serverId,
     });
-  }
-  if (input.tools !== null) {
-    await upsertConnectionTools(
-      transaction,
-      installed.serverId,
-      connectionId,
-      { definitions: {}, tools: input.tools },
-      input.now,
-      "delete",
-    );
   }
   await transaction
     .insertInto("securityAudit")
@@ -713,6 +630,12 @@ export async function finishComputerConnectionChangeInTransaction(
     .executeTakeFirstOrThrow();
   await requestSettlementActor(transaction, input.actorUserId, input.actorSessionId);
   return {
+    ...(input.target.current?.status === "connected" &&
+    input.target.current.computerAccess === "read-write" &&
+    input.row.computerAccess === "read" &&
+    !input.target.definition.computerApp?.kind
+      ? { pluginNarrowed: true }
+      : {}),
     connection: integrationConnectionFromRow(input.row),
     created: input.created,
     fulfilledRequestIds: settlement.requestIds,

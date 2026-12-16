@@ -1,3 +1,5 @@
+import { withPersonalTransaction } from "./personal-transaction.js";
+import { initialDevicePolicy, policyView, compileDeviceAccess } from "./device-access-compiler.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import {
@@ -20,8 +22,6 @@ import {
 } from "@opensteer/core";
 import {
   deviceKind,
-  mainComputerPolicyFixed,
-  MachineAccessPolicySchema,
   newDeviceAccessPolicy,
   type MachineAccessPolicy,
   type RunnerDevice,
@@ -185,7 +185,7 @@ export async function getDevice(
   return row
     ? {
         ...row,
-        accessPolicy: MachineAccessPolicySchema.parse(row.accessPolicy),
+        accessPolicy: policyView(row.accessPolicy),
         facts: DeviceFactsSchema.safeParse(row.facts).data ?? emptyDeviceFacts,
       }
     : null;
@@ -225,7 +225,7 @@ export async function listDevices(
   return {
     devices: rows.slice(0, input.limit).map((row) => ({
       ...row,
-      accessPolicy: MachineAccessPolicySchema.parse(row.accessPolicy),
+      accessPolicy: policyView(row.accessPolicy),
       facts: DeviceFactsSchema.safeParse(row.facts).data ?? emptyDeviceFacts,
     })),
     nextCursor: rows.length > input.limit ? rows[input.limit - 1]!.id : null,
@@ -383,7 +383,14 @@ export async function upsertSelfDeviceInTransaction(
     .select("id")
     .where("id", "=", id)
     .executeTakeFirst();
-  const classification = classifySelfDevice(runner);
+  let classification = classifySelfDevice(runner);
+  // Older desktops advertised their platform only on the integrations module.
+  const platform = runner.moduleDescriptors.integrations?.platform;
+  if (!classification.platform && platform) {
+    const inferred = platform === "darwin" ? "macos" : platform === "win32" ? "windows" : platform;
+    if (inferred === "macos" || inferred === "windows" || inferred === "linux")
+      classification = { ...classification, platform: inferred };
+  }
   const shellFullDiskAccess = runner.moduleDescriptors.shell?.fullDiskAccess;
   const derivedPermissions = {
     ...helloFacts?.permissions,
@@ -417,12 +424,7 @@ export async function upsertSelfDeviceInTransaction(
       ownerKind: runner.ownerKind,
       ownerUserId: runner.ownerUserId,
       ...values,
-      // A main computer's policy holds `mainComputerPolicyFixed`; Screen & apps starts allowed.
-      accessPolicy: jsonValue(
-        classification.kind === "home"
-          ? { ...initialPolicy, apps: true, ...mainComputerPolicyFixed }
-          : initialPolicy,
-      ),
+      accessPolicy: jsonValue(initialDevicePolicy(initialPolicy, classification.kind === "home")),
       accessPolicyRevision: 1,
       ...(mergedHelloFacts
         ? {
@@ -439,14 +441,6 @@ export async function upsertSelfDeviceInTransaction(
         .column("id")
         .doUpdateSet({
           ...values,
-          // Each handshake of a main computer holds its policy to what a main computer's must.
-          ...(classification.kind === "home"
-            ? {
-                accessPolicy: sql<MachineAccessPolicy>`devices.access_policy || ${JSON.stringify(mainComputerPolicyFixed)}::jsonb`,
-                accessPolicyRevision: sql<number>`case when devices.access_policy @> ${JSON.stringify(mainComputerPolicyFixed)}::jsonb
-                  then devices.access_policy_revision else devices.access_policy_revision + 1 end`,
-              }
-            : {}),
           ...(mergedHelloFacts
             ? {
                 asleepSince: null,
@@ -476,6 +470,11 @@ export async function upsertSelfDeviceInTransaction(
     })
     .onConflict((c) => c.doNothing())
     .execute();
+  if (
+    !runner.revokedAt &&
+    (existingDevice || classification.platform === "macos" || classification.platform === "ios")
+  )
+    await withPersonalTransaction(transaction, (tx) => compileDeviceAccess(tx, id));
   if (
     !existingDevice &&
     runner.revokedAt === null &&

@@ -33,6 +33,7 @@
     "@opensteer/browser-profile": "workspace:*",
     "@opensteer/channel-core": "workspace:*",
     "@opensteer/core": "workspace:*",
+    "@opensteer/integration-catalog": "workspace:*",
     "@opensteer/integration-core": "workspace:*",
     "@opensteer/runner-auth": "workspace:*",
     "@opensteer/protocol": "workspace:*",

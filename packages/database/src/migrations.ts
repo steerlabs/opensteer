@@ -1,3 +1,7 @@
+import {
+  applyDeviceAccessRules,
+  deviceAccessRulesMigrationName,
+} from "./device-access-rules-migration.js";
 import { UI_BUILDS_SQL, uiBuildsMigrationName } from "./ui-builds-migration.js";
 import {
   applyDeviceUseSwitch,
@@ -1638,6 +1642,7 @@ export function migrationProvider(options?: {
                   `.execute(database);
                 },
               },
+              [deviceAccessRulesMigrationName]: { up: applyDeviceAccessRules },
             }
           : {}),
       };

@@ -231,7 +231,6 @@ export const databaseLockOrder = [
   // A server's secrets change under its locked server, inside or after its approval.
   "integration_server_secrets",
   "advisory:integration-grant",
-  "computer_use_policies",
   "integration_grants",
   // Request authority settles before Assignments, Commands and input receipts.
   "requests",
