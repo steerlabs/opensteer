@@ -1,4 +1,10 @@
-import { HarnessIdSchema, createId, harnessCatalog, harnessKindRecord } from "@opensteer/core";
+import {
+  HarnessIdSchema,
+  createId,
+  harnessCatalog,
+  harnessKindRecord,
+  harnessRuntimeVersion,
+} from "@opensteer/core";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -240,7 +246,7 @@ describe("Runner harness registry with several copies of an installed engine", (
       await copies("codex", ["codex-cli 0.146.1", "codex-cli 0.150.0"]);
       const harnesses = createHarnessRegistry(harnessExecutables, harnessRuntime);
       await expect(harnesses.installationNotice(HarnessIdSchema.parse("codex"))).resolves.toBe(
-        "Using Opensteer’s own Codex 0.162.0: the one on this computer (0.150.0) is too old.",
+        `Using Opensteer’s own Codex ${harnessRuntimeVersion("codex")}: the one on this computer (0.150.0) is too old.`,
       );
       await harnesses.close();
     },

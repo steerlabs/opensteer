@@ -1,81 +1,78 @@
-export type AntigravityPlatform = "darwin-arm64" | "darwin-x64" | "linux-arm64" | "linux-x64";
+// Target names and release URL shapes adapted from T3 Code's antigravityCliRelease.ts.
+import { z } from "zod";
 
-export interface AntigravityReleaseMember {
-  readonly name: "antigravity";
-  readonly sizeBytes: number;
-  readonly type: "file";
-}
-
-export interface AntigravityReleaseAsset {
-  readonly archive: {
-    readonly sha256: string;
-    readonly sha512?: string;
-    readonly sizeBytes: number;
-    readonly url: string;
-  };
-  readonly members: readonly [AntigravityReleaseMember];
-}
+/** Google's own channel: the manifests the Antigravity CLI's auto-updater reads. */
+export const antigravityManifestBase =
+  "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 
 /**
- * Google's pinned 1.5.16 standalone Go Antigravity CLI release (`antigravity acp`).
- * Replaces the legacy 1.4.1 Python/PAR runtime, fixing Claude thinking-signature
- * corruption on resume and enabling native mid-turn prompt steering.
+ * The oldest release Opensteer runs. 1.5.16 replaced the Python/PAR runtime
+ * with the standalone Go CLI, fixed Claude thinking-signature corruption on
+ * resume, and steers a running turn natively.
  */
-export const antigravityReleaseManifest = {
-  version: "1.5.16",
-  platforms: {
-    "darwin-arm64": {
-      archive: {
-        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.16-5250855658717184/darwin-arm/cli_mac_arm64.tar.gz",
-        sizeBytes: 86_506_312,
-        sha256: "ba47202f712de4c4a78fd787d81ba206d73e11c97572fc69420f29a77efc8d95",
-        sha512:
-          "33f5617dc74fea606d47b2483c6d271c850c9f3c9c55b724c664c3c0d4b82100d819fbcf55714f851765f6628d4296883ac8939b4fdeb55d5e6b9ce923135d18",
-      },
-      members: [{ name: "antigravity", sizeBytes: 230_641_440, type: "file" }],
-    },
-    "darwin-x64": {
-      archive: {
-        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.16-5250855658717184/darwin-x64/cli_mac_x64.tar.gz",
-        sizeBytes: 92_242_508,
-        sha256: "14cd76a31e42ad461d6f8adf7631306cac37553f547aba0a0f111b0824d21c0c",
-        sha512:
-          "b3eae073ee633032e9d473cdc7725c30bdfe2e09436bc36cfb3422e7e5fa3733de9591a7f78d02362294e7bf87e345d70e5d839689e526129a6f3fc041857a05",
-      },
-      members: [{ name: "antigravity", sizeBytes: 240_522_160, type: "file" }],
-    },
-    "linux-x64": {
-      archive: {
-        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.16-5250855658717184/linux-x64/cli_linux_x64.tar.gz",
-        sizeBytes: 101_821_670,
-        sha256: "9bdab234d06bad1a61be2321072652eb06be78baff1acbfae47331da5a090abc",
-        sha512:
-          "3dee9f26e298156db673f6ce2a0f5dfed5b30006e04ceb9809c68070e7b717587b33a3da0f8bc2eda45af81a50bc8b14c82b28ae5832bcfe3e7fd49397117b31",
-      },
-      members: [{ name: "antigravity", sizeBytes: 275_067_592, type: "file" }],
-    },
-    "linux-arm64": {
-      archive: {
-        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.16-5250855658717184/linux-arm/cli_linux_arm64.tar.gz",
-        sizeBytes: 92_724_848,
-        sha256: "7ddeec790084e550af18adb04a5b6c5fdf2db3e1026854f49901a04cb4265c7e",
-        sha512:
-          "23c193151499a4986fd5fa0d8132665cc8ffbad6cc0b3ff4fd53a2cb68abb76b149a992b836d53063443cd89add335f14d8134fb02abdcecbf6e1eaef6c53d33",
-      },
-      members: [{ name: "antigravity", sizeBytes: 257_774_256, type: "file" }],
-    },
-  },
-} as const satisfies {
-  readonly version: string;
-  readonly platforms: Record<AntigravityPlatform, AntigravityReleaseAsset>;
+export const antigravityMinimumVersion = "1.5.16";
+
+export type AntigravityTarget =
+  | "darwin_amd64"
+  | "darwin_arm64"
+  | "linux_amd64"
+  | "linux_amd64_musl"
+  | "linux_arm64"
+  | "linux_arm64_musl"
+  | "windows_amd64"
+  | "windows_arm64";
+
+/** Where Google publishes each target's file, below its `<version>-<build>/` folder. */
+const releasePaths: Readonly<Record<AntigravityTarget, string>> = {
+  darwin_amd64: "darwin-x64/cli_mac_x64.tar.gz",
+  darwin_arm64: "darwin-arm/cli_mac_arm64.tar.gz",
+  linux_amd64: "linux-x64/cli_linux_x64.tar.gz",
+  linux_amd64_musl: "linux-x64-musl/cli_linux_x64_musl.tar.gz",
+  linux_arm64: "linux-arm/cli_linux_arm64.tar.gz",
+  linux_arm64_musl: "linux-arm-musl/cli_linux_arm64_musl.tar.gz",
+  // Windows ships the executable itself, not an archive.
+  windows_amd64: "windows-x64/cli_windows_x64.exe",
+  windows_arm64: "windows-arm/cli_windows_arm64.exe",
 };
 
-export function antigravityPlatform(
+export interface AntigravityRelease {
+  readonly executableName: "agy.exe" | "antigravity";
+  readonly format: "executable" | "tar.gz";
+  readonly sha512: string;
+  readonly target: AntigravityTarget;
+  readonly url: string;
+  readonly version: string;
+}
+
+const versionPattern = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/u;
+const ManifestSchema = z.object({
+  sha512: z.string().regex(/^[a-fA-F0-9]{128}$/u),
+  url: z.string().max(2_048),
+  version: z.string().regex(versionPattern),
+});
+
+let muslRuntime: boolean | undefined;
+
+/** A Linux whose Node runtime reports no glibc runs musl (Alpine and friends). */
+export function isMuslLinux(): boolean {
+  if (process.platform !== "linux") return false;
+  muslRuntime ??= !z
+    .object({ header: z.object({ glibcVersionRuntime: z.string() }) })
+    .safeParse(process.report.getReport()).success;
+  return muslRuntime;
+}
+
+export function antigravityTarget(
   platform: NodeJS.Platform = process.platform,
   architecture: string = process.arch,
-): AntigravityPlatform | undefined {
-  const key = `${platform}-${architecture}`;
-  return key in antigravityReleaseManifest.platforms ? (key as AntigravityPlatform) : undefined;
+  musl: boolean = platform === "linux" && platform === process.platform && isMuslLinux(),
+): AntigravityTarget | undefined {
+  if (architecture !== "arm64" && architecture !== "x64") return undefined;
+  const cpu = architecture === "x64" ? "amd64" : "arm64";
+  if (platform === "darwin") return `darwin_${cpu}`;
+  if (platform === "win32") return `windows_${cpu}`;
+  if (platform === "linux") return musl ? `linux_${cpu}_musl` : `linux_${cpu}`;
+  return undefined;
 }
 
 /** Why this computer cannot run Antigravity, when Google publishes no release for it. */
@@ -83,9 +80,67 @@ export function antigravityUnavailableReason(
   platform: NodeJS.Platform = process.platform,
   architecture: string = process.arch,
 ): string | undefined {
-  if (antigravityPlatform(platform, architecture)) return undefined;
-  if (platform === "win32") {
-    return "Google publishes no Windows release of Antigravity's agent server, so Antigravity is not available on this computer";
+  if (antigravityTarget(platform, architecture, false)) return undefined;
+  return `Google publishes no Antigravity release for ${platform}-${architecture}, so Antigravity is not available on this computer`;
+}
+
+export function compareAntigravityVersions(left: string, right: string): number {
+  const a = left.split(".").map(Number);
+  const b = right.split(".").map(Number);
+  for (let index = 0; index < 3; index += 1) {
+    const difference = (a[index] ?? 0) - (b[index] ?? 0);
+    if (difference !== 0) return Math.sign(difference);
   }
-  return `Google does not publish Antigravity ${antigravityReleaseManifest.version} for ${platform}-${architecture}`;
+  return 0;
+}
+
+export function antigravityManifestUrl(target: AntigravityTarget): string {
+  return `${antigravityManifestBase}/${target}.json`;
+}
+
+/**
+ * Accepts only a manifest naming this target's file in Google's
+ * `antigravity-public` bucket, for exactly the version it states, with a
+ * SHA-512 digest. Anything else (another host, platform, version, query
+ * string or encoding trick) is refused.
+ */
+export function parseAntigravityRelease(
+  value: unknown,
+  target: AntigravityTarget,
+): AntigravityRelease | undefined {
+  const parsed = ManifestSchema.safeParse(value);
+  if (!parsed.success) return undefined;
+  const { sha512, url, version } = parsed.data;
+  if (compareAntigravityVersions(version, antigravityMinimumVersion) < 0) return undefined;
+  let address: URL;
+  try {
+    address = new URL(url);
+  } catch {
+    return undefined;
+  }
+  const expected = new RegExp(
+    `^/antigravity-public/antigravity-cli/${version.replaceAll(".", "\\.")}-\\d{1,24}/${releasePaths[target].replaceAll(".", "\\.")}$`,
+    "u",
+  );
+  if (
+    address.href !== url ||
+    address.protocol !== "https:" ||
+    address.host !== "storage.googleapis.com" ||
+    address.username !== "" ||
+    address.password !== "" ||
+    address.search !== "" ||
+    address.hash !== "" ||
+    !expected.test(address.pathname)
+  ) {
+    return undefined;
+  }
+  const windows = target.startsWith("windows_");
+  return {
+    executableName: windows ? "agy.exe" : "antigravity",
+    format: windows ? "executable" : "tar.gz",
+    sha512: sha512.toLowerCase(),
+    target,
+    url,
+    version,
+  };
 }

@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
-import { OpencodeHarnessConfigSchema } from "./config.js";
+import { OpencodeHarnessConfigSchema, TESTED_OPENCODE_VERSION } from "./config.js";
 import {
   opencodeInspectionConfiguration,
   opencodeSessionConfiguration,
@@ -37,6 +37,9 @@ import { decodeEvent, type OpencodeEvent } from "./protocol.js";
 import { OpencodeServer, type RunningOpencodeServer } from "./server.js";
 import { openEventStream } from "./sse.js";
 
+/** `OPENSTEER_OPENCODE_EXECUTABLE` qualifies a release before it is installed. */
+const shippedOpencode = () =>
+  process.env.OPENSTEER_OPENCODE_EXECUTABLE || packagedOpencodeExecutable();
 const key = "local-fixture-key";
 const model = { providerID: "opensteer", id: "fixture-chat" };
 const messageSchema = z.object({ role: z.string(), content: z.unknown() });
@@ -239,7 +242,7 @@ async function mcpFixture(token = "fixture-mcp-key", label = "echoed hello") {
   return { server, url: `http://127.0.0.1:${address.port}/mcp`, methods, calls };
 }
 
-it("runs OpenCode 2.4.5 with native MCP, steering, permissions, forms, child jobs, and recovery", async () => {
+it(`runs OpenCode ${TESTED_OPENCODE_VERSION} with native MCP, steering, permissions, forms, child jobs, and recovery`, async () => {
   const directory = await mkdtemp(join(tmpdir(), "opensteer-live-v2-"));
   const provider = await localProvider();
   const mcp = await mcpFixture();
@@ -282,14 +285,14 @@ it("runs OpenCode 2.4.5 with native MCP, steering, permissions, forms, child job
       dataHome: join(directory, "data"),
       stateHome: join(directory, "state"),
       workingDirectory: directory,
-      executable: packagedOpencodeExecutable(),
+      executable: shippedOpencode(),
       environment: { ...process.env, HOME: realHome } as Record<string, string>,
       disableModelsFetch: true,
       transport: { reconnectBaseDelayMs: 50 },
     });
     const api = server.api(directory);
     const info = await api.info();
-    expect(info.version).toBe("2.4.5");
+    expect(info.version).toBe(TESTED_OPENCODE_VERSION);
     await api.createCredential(model.providerID, key);
     await waitForCatalog(api, model, controller.signal);
     expect((await api.config()).find((row) => row.type === "document")?.info).toMatchObject({
@@ -568,7 +571,7 @@ it("executes and steers two attempts of one Run and rebinds to new MCP credentia
       OpencodeHarnessConfigSchema.parse({ baseUrl: provider.baseUrl }),
       "openai-compatible",
       {
-        executable: packagedOpencodeExecutable(),
+        executable: shippedOpencode(),
         compatibleModels: async () => [
           {
             displayName: "Fixture",
@@ -794,7 +797,7 @@ it.skipIf(!legacyExecutable)(
         model: "opensteer/fixture-chat",
       });
       server = await OpencodeServer.start({
-        executable: packagedOpencodeExecutable(),
+        executable: shippedOpencode(),
         environment,
         configHome,
         dataHome,

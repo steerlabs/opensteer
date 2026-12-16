@@ -1,0 +1,119 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AutomaticEngineUpdates, verifyEngineUpdate } from "./engine-maintenance.js";
+
+const day = 24 * 60 * 60 * 1000;
+function installation(version = "2.0.0", key = "npm:codex") {
+  return {
+    plan: {
+      installationKey: key,
+      executable: "npm",
+      args: ["install", "--global", "codex@" + version],
+      environment: {},
+      serializationKey: "npm",
+      targetVersion: version,
+    },
+    descriptor: { scope: "all", version: "1.0.0", latestVersion: version, update: "available" },
+  } as const;
+}
+
+describe("automatic CLI updates", () => {
+  let directory: string;
+  let updates: AutomaticEngineUpdates;
+  const current = installation();
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "engine-maintenance-"));
+    updates = new AutomaticEngineUpdates(directory);
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    await rm(directory, { recursive: true, force: true });
+  });
+  it("requires explicit opt-in for each installation and persists it across restarts", async () => {
+    expect(await updates.inspect(current, true)).toEqual({ enabled: false, due: false });
+    await updates.set(current, true);
+    expect(await updates.inspect(installation("2.0.0", "other"))).toEqual({
+      enabled: false,
+      due: false,
+    });
+    updates = new AutomaticEngineUpdates(directory);
+    vi.setSystemTime(Date.now() + day - 1);
+    expect(await updates.inspect(current)).toEqual({ enabled: true, due: false });
+    vi.setSystemTime(Date.now() + 1);
+    expect(await updates.inspect(current)).toEqual({ enabled: true, due: true });
+    await updates.set(current, false);
+    expect(await updates.inspect(current, true)).toEqual({ enabled: false, due: false });
+  });
+  it("requires the same exact version for a day and retries at most once the next day", async () => {
+    await updates.set(current, true);
+    vi.setSystemTime(Date.now() + day);
+    const newer = installation("2.0.1");
+    expect((await updates.inspect(newer, true)).due).toBe(false);
+    vi.setSystemTime(Date.now() + day);
+    const results = await Promise.all([updates.inspect(newer, true), updates.inspect(newer, true)]);
+    expect(results.map((r) => r.due)).toEqual([true, false]);
+    vi.setSystemTime(Date.now() + day);
+    expect((await updates.inspect(newer, true)).due).toBe(true);
+    vi.setSystemTime(Date.now() + day);
+    expect((await updates.inspect(newer, true)).due).toBe(false);
+  });
+  it("never installs without a verified target or loses the wait and retry history while offline", async () => {
+    const { targetVersion, ...plan } = current.plan;
+    const offline = {
+      descriptor: { ...current.descriptor, latestVersion: null, update: "unknown" },
+      plan,
+    } as const;
+    await updates.set(current, true);
+    vi.setSystemTime(Date.now() + day);
+    expect((await updates.inspect(offline, true)).due).toBe(false);
+    expect((await updates.inspect(installation(targetVersion), true)).due).toBe(true);
+    vi.setSystemTime(Date.now() + day);
+    expect((await updates.inspect(current, true)).due).toBe(true);
+    await updates.inspect(offline);
+    vi.setSystemTime(Date.now() + day);
+    expect((await updates.inspect(current, true)).due).toBe(false);
+    vi.setSystemTime(Date.now() + day);
+    expect((await updates.inspect(current, true)).due).toBe(false);
+  });
+  it("clears a withdrawn candidate and refuses unpinnable or manual installers", async () => {
+    await updates.set(current, true);
+    vi.setSystemTime(Date.now() + day);
+    expect(
+      (
+        await updates.inspect({
+          ...current,
+          descriptor: { ...current.descriptor, update: "current" },
+        })
+      ).due,
+    ).toBe(false);
+    expect((await updates.inspect(current, true)).due).toBe(false);
+    const manual = { descriptor: current.descriptor };
+    await expect(updates.set(manual, true)).rejects.toThrow("does not support");
+    expect((await updates.inspect(manual, true)).enabled).toBeUndefined();
+  });
+});
+
+it("verifies the installed version even after an updater exits zero", () => {
+  const { plan, descriptor } = installation();
+  const verify = (version: string) =>
+    verifyEngineUpdate(descriptor, plan, { ...descriptor, version, update: "current" });
+  expect(() => verifyEngineUpdate(descriptor, plan, undefined)).toThrow("could not be found");
+  expect(() => verify("1.0.0")).toThrow("still at");
+  expect(() => verify("0.9.0")).toThrow("expected");
+  expect(() => verify("2.0.1")).toThrow("expected");
+  expect(verify("2.0.0").version).toBe("2.0.0");
+});
+
+it("keeps a vendor check neutral when the CLI has no advertised target and stays unchanged", () => {
+  const { descriptor } = installation();
+  const vendor = { ...descriptor, update: "unknown", latestVersion: null } as const;
+  const plan = { executable: "cli", args: ["update"], environment: {}, serializationKey: "cli" };
+  expect(verifyEngineUpdate(vendor, plan, vendor)).toMatchObject({
+    update: "unknown",
+    detail: "The installer left version 1.0.0 unchanged.",
+  });
+  expect(() => verifyEngineUpdate(vendor, plan, descriptor)).toThrow("still at");
+});

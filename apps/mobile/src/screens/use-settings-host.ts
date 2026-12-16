@@ -1,17 +1,8 @@
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { useCallback, useRef, useSyncExternalStore } from "react";
-interface EngineInstallationRow {
-  readonly driverKind: string;
-  readonly environmentId: string;
-  readonly installation: NonNullable<
-    HostSnapshot["environments"][number]["harnessDrivers"][number]["installation"]
-  >;
-}
 
 interface SettingsHost {
   readonly deploymentShape: HostSnapshot["deploymentShape"];
-  readonly engineInstallations: readonly EngineInstallationRow[];
-  readonly harnessUpdateAvailable: boolean;
   readonly identityConfig: HostSnapshot["identityConfig"];
   readonly iphoneAppsAvailable: boolean;
   readonly machineRevision: number;
@@ -35,30 +26,8 @@ export function useSettingsHost(hostClient: HostClient | null): SettingsHost | n
     if (hostClient === null) return null;
     const snapshot = hostClient.getSnapshot();
     const previous = cached.current;
-    const installations = snapshot.environments.flatMap((environment) =>
-      environment.harnessDrivers.flatMap((driver) =>
-        driver.installation
-          ? [
-              {
-                driverKind: driver.driverKind,
-                environmentId: environment.id,
-                installation: driver.installation,
-              },
-            ]
-          : [],
-      ),
-    );
-    // Environments change on every catalog refresh; keep the rows' identity
-    // while nothing an Update row shows has moved.
-    const engineInstallations =
-      previous !== null &&
-      JSON.stringify(previous.engineInstallations) === JSON.stringify(installations)
-        ? previous.engineInstallations
-        : installations;
     const next: SettingsHost = {
       deploymentShape: snapshot.deploymentShape,
-      engineInstallations,
-      harnessUpdateAvailable: snapshot.harnessUpdateAvailable === true,
       identityConfig: snapshot.identityConfig,
       iphoneAppsAvailable: snapshot.iphoneAppsAvailable,
       machineRevision: snapshot.machineRevision,

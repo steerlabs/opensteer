@@ -3934,9 +3934,11 @@ function driversForHost<T extends HarnessDriverAvailability>(
 
 function engineSignature(drivers: readonly HarnessDriverAvailability[]): string {
   return JSON.stringify(
-    drivers.map(({ driverKind, readiness, sources }) => [
+    drivers.map(({ driverKind, readiness, sources, steering, managedRuntime }) => [
       driverKind,
       readiness,
+      steering ?? false,
+      managedRuntime?.version,
       (sources ?? []).map(({ sourceId, stateKinds }) => [sourceId, [...stateKinds]]),
     ]),
   );

@@ -179,7 +179,7 @@ import { CodexHarnessConfigSchema, type CodexHarnessConfig } from "./config.js";
 import {
   assertCodexFeatureBoundary,
   codexFeatureBoundary,
-  codexFeatureBoundaryArgument,
+  codexFeatureBoundaryArgs,
   codexFeatureBoundaryMode,
   codexTitleFeatureBoundary,
   type CodexFeatureBoundary,
@@ -4579,8 +4579,7 @@ function codexProcessBoundaryArgs(
   worker = false,
 ): string[] {
   return [
-    "-c",
-    codexFeatureBoundaryArgument(features),
+    ...codexFeatureBoundaryArgs(features, codexFeatureBoundaryMode(providerState)),
     // Never fire a user's interactive Codex CLI `notify` command or inherit
     // ambient `developer_instructions` on Opensteer turns.
     "-c",

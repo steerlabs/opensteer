@@ -230,8 +230,17 @@ export type AcpPromptOutcomeCheck = (
 ) => Promise<AcpPromptOutcomeFailure | undefined> | AcpPromptOutcomeFailure | undefined;
 
 export interface AcpNativeHooks {
+  /** An agent may opt into a marked follow-up prompt during initialize. */
+  steerPromptMetadata?(info: AcpInspectionSnapshot): Readonly<Record<string, unknown>> | undefined;
+  /** Resolves only when the agent confirms that the running turn read this message. */
+  queueSteer?(
+    client: Pick<AcpProtocolClient, "requestExtension">,
+    sessionId: string,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<void>;
   /** Engine-specific extensions and quirks only; standard ACP updates are normalized first. */
-  normalizeUpdate?(update: unknown): readonly AcpNormalizedUpdate[] | undefined;
+  normalizeUpdate?(update: unknown, sessionId?: string): readonly AcpNormalizedUpdate[] | undefined;
   toolUpdates?(call: AcpToolCall): readonly AcpNormalizedUpdate[];
   /**
    * Names a call by the engine's own title convention, read once from the

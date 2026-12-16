@@ -1,9 +1,15 @@
-import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { appendFile, mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createId, harnessSessionBrokenFailureCode, ModelSelectionSchema } from "@opensteer/core";
+import {
+  createId,
+  harnessSessionBrokenFailureCode,
+  harnessUsageLimitFailureCode,
+  ModelSelectionSchema,
+} from "@opensteer/core";
 import { HarnessRegistry } from "@opensteer/harness";
 import { platformTarget, RegistryInstaller } from "./registry.js";
 import type {
@@ -146,7 +152,13 @@ async function sendFile(session: { execute(input: HarnessRunInput): Promise<unkn
     JSON.stringify(path).slice(1, -1),
   );
 }
-async function local(version: 1 | 2, signIn = false, loadSession = true, logout = false) {
+async function local(
+  version: 1 | 2,
+  signIn = false,
+  loadSession = true,
+  logout = false,
+  images = false,
+) {
   const file = join(dir, "test agent.mjs");
   await writeFile(
     join(dir, "my-agent.json"),
@@ -165,7 +177,7 @@ const native=process.argv[2]==="acp";
 if(process.argv[2]==="--version"){console.log("3.10.3");process.exit(0);}
 const version=native?1:Number(process.env.AGENT_VERSION);
 const signIn=process.env.SIGN_IN==="true";
-let loginId,promptId,copilot;
+let loginId,promptId,copilot,steerId;
 const send=(v)=>process.stdout.write(JSON.stringify({jsonrpc:"2.0",...v})+"\\n");
 const sessionId="session-id";
 const update=update=>send({method:"session/update",params:{sessionId,update}});
@@ -174,6 +186,7 @@ const configOptions=[option("model","first",["first","other"]),option("effortLev
 if(native)configOptions.push(option("mode","ask",["ask","auto","full-access"]));
 createInterface({input:process.stdin}).on("line",line=>{
  const {method,id,params,result}=JSON.parse(line);
+ if(id==="permission"&&steerId)send({id:steerId,result:{stopReason:"end_turn"}});
  if(id==="permission")return result?.outcome?.optionId==="once"
   ?send({id:promptId,result:{stopReason:"end_turn"}})
   :send({id:promptId,error:{code:-32603,message:"unexpected permission response"}});
@@ -189,7 +202,7 @@ createInterface({input:process.stdin}).on("line",line=>{
    appendFileSync("capabilities.jsonl",JSON.stringify(caps?._meta??{})+"\\n");
    const authMethods=signIn||${logout}?["env_var","terminal","agent"].map(type=>({[version===1?"id":"methodId"]:type==="agent"?"sso":type,name:type==="agent"?"Sign in via browser":type,type,...(type==="terminal"?{command:"example"}:{})})):[];
    if(signIn)authMethods.unshift({[version===1?"id":"methodId"]:"api-key",type:"agent",name:"API Key",_meta:{"api-key":{provider:"openai"}}});
-   return reply(version===1?{protocolVersion:1,agentCapabilities:{loadSession:${loadSession},...(${logout}?{auth:{logout:{}}}:{})},authMethods}:{protocolVersion:2,info:{name:"test",version:"1"},capabilities:{},authMethods});
+   return reply(version===1?{protocolVersion:1,agentCapabilities:{...(native?{_meta:{fx:{steering:true}}}:{}),promptCapabilities:{image:${images}},loadSession:${loadSession},...(${logout}?{auth:{logout:{}}}:{})},authMethods}:{protocolVersion:2,info:{name:"test",version:"1"},capabilities:${images ? "{session:{prompt:{image:{}}}}" : "{}"},authMethods});
  }
  if(signIn && method==="authenticate"){
     loginId=id;
@@ -203,7 +216,17 @@ createInterface({input:process.stdin}).on("line",line=>{
    return reply({configOptions:configOptions.filter(o=>o.id!=="effortLevel")});
  }
  if(["session/resume","session/load","session/set_config_option"].includes(method)) return reply({configOptions});
+ if(method==="_session/steer"){
+    if(typeof params.message!=="string"||!params.message.includes("adjust"))return reply({queued:false});
+    update({sessionUpdate:"session_info_update",_meta:{kiro:{kind:"steering_injected",messageId:"followup"}}});
+    return reply({queued:true,messageId:"followup"});
+ }
  if(method==="session/prompt"){
+    if(native&&params._meta?.fx?.steer===true){
+      appendFileSync("steer.jsonl",JSON.stringify(params)+"\\n");
+      steerId=id;
+      return;
+    }
     appendFileSync("prompts.jsonl",JSON.stringify(params)+"\\n");
     if(version===2)update({sessionUpdate:"state_update",state:"running"});
     if(copilot){
@@ -243,7 +266,7 @@ switch(process.argv[2]){
  createInterface({input:process.stdin}).on("line",line=>{
     const {method,id}=JSON.parse(line);
     log(method);
-    if(method==="initialize")send({jsonrpc:"2.0",id,result:{protocolVersion:1,agentCapabilities:{}}});
+    if(method==="initialize")send({jsonrpc:"2.0",id,result:{protocolVersion:1,agentCapabilities:{promptCapabilities:{image:true}}}});
     else if(method==="_kiro/config/template")send({jsonrpc:"2.0",id,result:{configOptions:[{id:"mode",type:"select",currentValue:"default",options:[{name:"Default",value:"default"},{name:"Plan",value:"plan"}]}]}});
     else send({jsonrpc:"2.0",id,error:{code:-32601,message:"unexpected"}});
  });break;
@@ -355,11 +378,18 @@ console.log(JSON.stringify({modes:process.env.FX_HOME && ${full}?[{id:"full-acce
         const observe = (async () => {
           for await (const event of session.events) {
             events.push(event);
-            if (event.type === "request.opened")
-              await session.resolveRequest(event.data.request.id, {
-                kind: "choice",
-                optionId: "once",
-              });
+            if (event.type === "request.opened") {
+              try {
+                await session.steer!({
+                  input: { ...turn().inputs[0]!, content: [{ type: "text", text: "adjust" }] },
+                });
+              } finally {
+                await session.resolveRequest(event.data.request.id, {
+                  kind: "choice",
+                  optionId: "once",
+                });
+              }
+            }
           }
         })();
         try {
@@ -375,6 +405,8 @@ console.log(JSON.stringify({modes:process.env.FX_HOME && ${full}?[{id:"full-acce
         await resumed.stop();
         const requests = await readFile(join(dir, "requests.jsonl"), "utf8");
         expect(requests).toContain("session/load");
+        if (kind === "kiro") expect(requests).toContain("_session/steer");
+        else expect(await readFile(join(dir, "steer.jsonl"), "utf8")).toContain("adjust");
         expect(requests).toContain(kind === "fx" ? '"mode","ask"' : '"autopilot","off"');
         if (kind === "kiro") expect(requests).toContain('"effortLevel","high"');
       } finally {
@@ -389,6 +421,7 @@ console.log(JSON.stringify({modes:process.env.FX_HOME && ${full}?[{id:"full-acce
       result.models.find((m) => m.nativeModelId === id)?.options.map((o) => o.id);
     expect(options("claude-opus-5.5")).toEqual(["agent-mode", "effort"]);
     expect(options("custom")).toEqual(["agent-mode"]);
+    expect(result.models.every((model) => model.acceptsImages)).toBe(true);
     for (const descriptor of result.models) HarnessModelDescriptorSchema.parse(descriptor);
     const log = await readFile(join(dir, "cli.log"), "utf8");
     expect(log).toContain("_kiro/config/template");
@@ -530,6 +563,75 @@ describe("registered ACP agents", () => {
     },
   );
   it.each([1, 2] as const)(
+    "respects the negotiated ACP v%i image capability and sends verified native blocks",
+    async (version) => {
+      await local(version, false, true, false, true);
+      const result = await driver.inspect(inspection);
+      if (result.status !== "ready") throw new Error("Test agent did not start");
+      expect(result.models.every((m) => m.acceptsImages)).toBe(true);
+      const run = context();
+      const adapter = await driver.create({
+        config: inspection.config,
+        sourceId: inspection.sourceId,
+        instanceId: run.harnessInstanceId,
+      });
+      try {
+        const session = await adapter.startSession(run);
+        const input = turn();
+        const data =
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        const bytes = Buffer.from(data, "base64");
+        const image = {
+          id: "att_image",
+          kind: "image" as const,
+          name: "one.png",
+          mediaType: "image/png",
+          sizeBytes: bytes.length,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        };
+        const path = join(dir, image.name);
+        await writeFile(path, bytes);
+        const message = {
+          ...input,
+          inputs: [
+            {
+              ...input.inputs[0]!,
+              content: [
+                {
+                  type: "artifact" as const,
+                  artifactId: image.id,
+                  name: image.name,
+                  mediaType: image.mediaType,
+                },
+              ],
+            },
+          ],
+          attachments: new Map([[image.id, { attachment: image, path }]]),
+        };
+        await session.execute(message);
+        await session.stop();
+        const prompt = JSON.parse((await readFile(join(dir, "prompts.jsonl"), "utf8")).trim());
+        expect(prompt.prompt).toContainEqual({ type: "image", mimeType: "image/png", data });
+        await local(version);
+        const changed = await adapter.startSession(context());
+        const events: HarnessEvent[] = [];
+        const read = (async () => {
+          for await (const event of changed.events) events.push(event);
+        })();
+        await changed.execute({ ...message, runId: createId("run") }).catch(() => undefined);
+        await changed.stop();
+        await read;
+        expect(events).toContainEqual(expect.objectContaining({ type: "run.failed" }));
+        expect(
+          (await readFile(join(dir, "prompts.jsonl"), "utf8")).trim().split("\n"),
+        ).toHaveLength(1);
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
+  it.each([1, 2] as const)(
     "probes, configures, runs and resumes a supervised ACP v%i process",
     async (version) => {
       await local(version);
@@ -542,6 +644,7 @@ describe("registered ACP agents", () => {
         "other",
       ]);
       expect(result.models[0]?.options[0]?.id).toBe("effort");
+      expect(result.models[0]?.acceptsImages).toBe(false);
       const run = context();
       const adapter = await driver.create({
         config: inspection.config,
@@ -1075,11 +1178,14 @@ setTimeout(()=>{},10000);
     ).toMatchObject([{ nodeKey: "child" }]);
   });
   it.each(["acp", "kiro", "fx"] as const)(
-    "declares file delivery on %s without assuming native images",
+    "supports native image delivery on %s when the agent advertises it",
     (kind) => {
       const agent =
         kind === "acp" ? driver : new AcpAgentDriver({ kind, executable: process.execPath });
-      expect(agent.capabilities.messageAttachments).toEqual({ nativeImages: null });
+      expect(agent.capabilities.messageAttachments.nativeImages).toMatchObject({
+        steering: false,
+        mediaTypes: expect.arrayContaining(["image/png"]),
+      });
     },
   );
   it("only presents one-time approvals and surfaces Copilot subagent calls", () => {
@@ -1097,4 +1203,179 @@ setTimeout(()=>{},10000);
       hooks.toolUpdates?.({ id: "task", rawInput: { agent_type: "worker", prompt: "inspect" } }),
     ).toMatchObject([{ kind: "subagent", state: "started", title: "worker" }]);
   });
+});
+
+describe("registry extensions", () => {
+  it("keeps Devin child messages and streamed tool names separate, and excludes plan bypass", () => {
+    const hooks = agentHooks("devin");
+    const options = [
+      { id: "plan_bypass", kind: "allow_once", label: "Bypass" },
+      { id: "review", kind: "allow_once", label: "Review" },
+    ];
+    const request = { options, toolCall: { id: "plan" } };
+    expect(
+      hooks.permissionDisposition?.(request, { ...context(), accessMode: "full-access" }),
+    ).toBe("ask");
+    expect(hooks.permissionChoices(request).map((choice) => choice.optionId)).toEqual(["review"]);
+    expect(
+      hooks.normalizeUpdate?.({
+        sessionUpdate: "tool_call",
+        toolCallId: "search",
+        title: "Tool",
+        _meta: { "cognition.ai/inferenceToolName": "Search" },
+      }),
+    ).toMatchObject([{ toolCall: { title: "Search" } }]);
+    expect(
+      hooks.toolUpdates?.({
+        id: "a",
+        meta: { "cognition.ai/subagent_started": { agentId: "child", task: "Review" } },
+      }),
+    ).toMatchObject([
+      { key: "child", prompt: "Review", state: "started", sessionReference: "child" },
+    ]);
+    expect(
+      hooks.normalizeUpdate?.({
+        sessionUpdate: "agent_message_chunk",
+        _meta: {
+          "cognition.ai/subagent_context": { parentAgentId: "child" },
+          "cognition.ai/streamingMessageId": "m1",
+        },
+        content: { type: "text", text: "Reviewing" },
+      }),
+    ).toMatchObject([{ nodeKey: "child", messageId: "m1", text: "Reviewing" }]);
+    expect(
+      hooks.toolUpdates?.({
+        id: "a",
+        meta: {
+          "cognition.ai/subagent_completed": {
+            agentId: "child",
+            success: false,
+            summary: "Failed",
+          },
+        },
+      }),
+    ).toMatchObject([{ key: "child", result: "Failed", state: "failed" }]);
+  });
+  it("folds Droid's required choices and routes a custom response to its companion", () => {
+    const parse = agentHooks("factory-droid").extractElicitationForm!;
+    const question = {
+      type: "string",
+      title: "Theme",
+      description: "Pick a theme",
+      oneOf: [
+        { const: "option_1", title: "Light" },
+        { const: "other", title: "Other" },
+      ],
+    };
+    const request = {
+      mode: "form",
+      message: "Choose",
+      requestedSchema: {
+        type: "object",
+        required: ["question_1"],
+        properties: { question_1: question, question_1_other: { type: "string" } },
+      },
+    };
+    const form = parse(request);
+    expect(form?.fields).toMatchObject([
+      { id: "question_1", custom: true, choices: [{ value: "option_1", label: "Light" }] },
+    ]);
+    expect(form?.respond({ question_1: ["Midnight"] })).toEqual({
+      action: "accept",
+      content: { question_1: "other", question_1_other: "Midnight" },
+    });
+    expect(form?.respond({ question_1: ["option_1"] })).toEqual({
+      action: "accept",
+      content: { question_1: "option_1" },
+    });
+    expect(form?.respond({})).toEqual({ action: "cancel" });
+    expect(
+      parse({
+        ...request,
+        requestedSchema: { ...request.requestedSchema, properties: { question_1: question } },
+      }),
+    ).toBeUndefined();
+  });
+  it("detects a Kimi provider failure only in the current private main turn", async () => {
+    const watch = agentHooks("kimi-code").watchPromptOutcome!;
+    const session = "session_123";
+    const directory = join(home, ".kimi-code", "sessions", "workspace", session, "agents", "main");
+    await mkdir(directory, { recursive: true });
+    const file = join(directory, "wire.jsonl");
+    const event = (agentId: string, reason: string) =>
+      JSON.stringify({
+        type: "turn.ended",
+        reason,
+        agentId,
+        error: { code: "provider.rate_limit", message: "Limit reached" },
+      }) + "\n";
+    const setup = { context: context(), providerSessionReference: session };
+    const result = { stopReason: "end_turn" };
+    const text = { assistantText: "" };
+    await writeFile(file, event("main", "failed"));
+    const check = await watch(setup);
+    await appendFile(file, event("child", "failed") + event("main", "completed"));
+    expect(await check?.(result, text)).toBeUndefined();
+    const next = await watch(setup);
+    await appendFile(file, event("main", "failed"));
+    expect(await next?.(result, text)).toMatchObject({
+      error: { code: harnessUsageLimitFailureCode, message: "Limit reached" },
+    });
+    expect(await watch({ ...setup, providerSessionReference: "../other" })).toBeUndefined();
+    expect(agentHooks("generic", "kimi-code").watchPromptOutcome).toBeUndefined();
+  });
+});
+
+it("matches Kiro's injection receipt to the queued message and stops waiting on cancellation", async () => {
+  const kiro = new KiroSession();
+  const client = { requestExtension: async () => ({ queued: true, messageId: "ours" }) };
+  const controller = new AbortController();
+  let delivered = false;
+  const result = kiro.steer(client, "session", "follow up", controller.signal).then(() => {
+    delivered = true;
+  });
+  const receipt = (messageId: string, sessionId = "session") =>
+    kiro.normalize(
+      {
+        sessionUpdate: "session_info_update",
+        _meta: { kiro: { kind: "steering_injected", messageId } },
+      },
+      sessionId,
+    );
+  receipt("someone-else");
+  receipt("ours", "child");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(delivered).toBe(false);
+  receipt("ours");
+  await result;
+  expect(delivered).toBe(true);
+  const interrupted = kiro.steer(client, "session", "another", controller.signal);
+  controller.abort();
+  await expect(interrupted).rejects.toThrow("not confirmed");
+  await expect(
+    kiro.steer(
+      { requestExtension: async () => ({ queued: false }) },
+      "session",
+      "again",
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow("did not queue");
+});
+it("only marks fx prompts for steering when this process advertises it", () => {
+  const meta = agentHooks("fx").steerPromptMetadata!;
+  const init = {
+    agentCapabilities: {},
+    authMethods: [],
+    metadata: {},
+    protocolVersion: 1 as const,
+  };
+  expect(meta(init)).toBeUndefined();
+  expect(
+    meta({ ...init, agentCapabilities: { _meta: { fx: { steering: false } } } }),
+  ).toBeUndefined();
+  expect(meta({ ...init, agentCapabilities: { _meta: { fx: { steering: true } } } })).toEqual({
+    fx: { steer: true },
+  });
+  expect(agentHooks("generic", "fx").steerPromptMetadata).toBeUndefined();
 });

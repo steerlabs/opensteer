@@ -6,8 +6,13 @@ import {
   addAccountComplete,
   aiEngineAccountLine,
   aiEngineActions,
+  automaticUpdatesDescription,
   endpointAccountName,
   engineGroups,
+  engineInstallView,
+  engineUpdateRequest,
+  engineUpdatesAllowed,
+  engineVersionView,
 } from "./ai-accounts.js";
 import type { EnvironmentSummary, HarnessDriverSummary, HarnessSummary } from "./client.js";
 
@@ -180,6 +185,43 @@ describe("engineGroups", () => {
       harnessCatalog.map((entry) => [entry.kind, entry.label, entry.kind === "claude" ? 1 : 0]),
     );
     expect(groups.every((group) => group.addable)).toBe(true);
+  });
+
+  it("distinguishes managed releases from the CLI shared with the terminal", () => {
+    const groups = engineGroups(
+      {
+        ...environment,
+        harnessDrivers: environment.harnessDrivers.map((driver): HarnessDriverSummary => {
+          if (driver.readiness === "unavailable") return driver;
+          if (driver.driverKind === "codex")
+            return {
+              ...driver,
+              managedRuntime: { kind: "bundled", version: "1.2.0" },
+              installation: {
+                scope: "ambient",
+                update: "available",
+                latestVersion: "1.3.0",
+                version: "1.0.0",
+              },
+            };
+          if (driver.driverKind === "antigravity")
+            return {
+              ...driver,
+              managedRuntime: { kind: "downloaded", version: "1.5.31" },
+            };
+          return driver;
+        }),
+      },
+      [],
+    );
+    expect(groups.find((group) => group.driverKind === "codex")).toMatchObject({
+      managedRuntime: { label: "Included with Opensteer", version: "1.2.0" },
+      installation: { version: "1.0.0" },
+    });
+    expect(groups.find((group) => group.driverKind === "antigravity")).toMatchObject({
+      managedRuntime: { label: "Updated by Opensteer", version: "1.5.31" },
+      installation: null,
+    });
   });
 
   it("lists the default account first, then the rest in creation order", () => {
@@ -562,4 +604,230 @@ it("names an ACP profile after the selected agent and keeps custom registry IDs 
     stateKind: "isolated",
   });
   expect(request("brand-new-agent").name).toBe("brand-new-agent");
+});
+
+describe("engineVersionView", () => {
+  const base = { latestVersion: "2.0.0", scope: "ambient", version: "1.0.0" } as const;
+
+  it.each([
+    ["available", "2.0.0 available", "warn", "Update"],
+    ["current", "Up to date", "quiet", null],
+    ["unknown", "Couldn’t check for updates", "quiet", "Update"],
+    ["updating", "Updating to 2.0.0…", "warn", null],
+    ["succeeded", "Updated", "ok", null],
+    ["failed", "Update failed", "bad", "Retry update"],
+    ["manual", "2.0.0 available", "warn", null],
+  ] as const)("reads %s as one short state with its one action", (update, state, tone, label) => {
+    const view = engineVersionView({ allowed: true, installation: { ...base, update } });
+    expect(view).toMatchObject({ state, tone, version: "1.0.0" });
+    expect(view.update?.label ?? null).toBe(label);
+  });
+
+  it("does not offer to downgrade a newer manual installation", () => {
+    const view = engineVersionView({
+      allowed: true,
+      installation: {
+        ...base,
+        update: "manual",
+        version: "2.0.0-R10",
+        latestVersion: "2.0.0-R2",
+        manualCommand: "install old-version",
+      },
+    });
+    expect(view).toMatchObject({ state: "Up to date", manualCommand: null, update: null });
+  });
+
+  it("offers no action where this person cannot update here", () => {
+    for (const update of ["available", "unknown", "failed"] as const) {
+      expect(engineVersionView({ allowed: false, installation: { ...base, update } }).update).toBe(
+        null,
+      );
+    }
+  });
+
+  it("shows progress, not a second update, while one this screen sent is pending", () => {
+    expect(
+      engineVersionView({
+        allowed: true,
+        installation: { ...base, update: "available" },
+        pending: true,
+      }),
+    ).toMatchObject({ state: "Updating to 2.0.0…", update: null, updating: true });
+  });
+
+  it("keeps a failure's detail and the command to run by hand", () => {
+    expect(
+      engineVersionView({
+        allowed: true,
+        installation: {
+          ...base,
+          detail: "The version did not change.",
+          manualCommand: "npm i -g pkg@latest",
+          update: "failed",
+        },
+      }),
+    ).toMatchObject({
+      detail: "The version did not change.",
+      manualCommand: "npm i -g pkg@latest",
+    });
+    expect(
+      engineVersionView({ allowed: true, installation: { ...base, update: "failed" } }).detail,
+    ).toBe("The update didn’t finish.");
+  });
+
+  it("guides a copy another tool installed only while it may be behind", () => {
+    const manual = { ...base, manualCommand: "brew upgrade codex", update: "manual" } as const;
+    expect(engineVersionView({ allowed: true, installation: manual })).toMatchObject({
+      detail: "Update it with the tool that installed it.",
+      manualCommand: "brew upgrade codex",
+    });
+    expect(
+      engineVersionView({ allowed: true, installation: { ...manual, latestVersion: "1.0.0" } }),
+    ).toMatchObject({ manualCommand: null, state: "Up to date" });
+    expect(
+      engineVersionView({ allowed: true, installation: { ...manual, latestVersion: null } }),
+    ).toMatchObject({ manualCommand: "brew upgrade codex", state: "Managed outside Opensteer" });
+  });
+
+  it("has an automatic-updates switch only where the installation advertises one", () => {
+    expect(
+      engineVersionView({ allowed: true, installation: { ...base, update: "current" } }).automatic,
+    ).toBeNull();
+    expect(
+      engineVersionView({
+        allowed: true,
+        installation: { ...base, automaticUpdates: false, update: "current" },
+      }).automatic,
+    ).toEqual({ changeable: true, enabled: false });
+    expect(
+      engineVersionView({
+        allowed: false,
+        installation: { ...base, automaticUpdates: true, update: "current" },
+      }).automatic,
+    ).toEqual({ changeable: false, enabled: true });
+    // The Host refuses the switch for a copy only its own tool can update.
+    expect(
+      engineVersionView({
+        allowed: true,
+        installation: { ...base, automaticUpdates: true, update: "manual" },
+      }).automatic,
+    ).toBeNull();
+  });
+
+  it("carries the model hint through, once", () => {
+    expect(
+      engineVersionView({
+        allowed: true,
+        installation: {
+          ...base,
+          modelUpdateHint: "Update to use the newest models.",
+          update: "available",
+        },
+      }).modelHint,
+    ).toBe("Update to use the newest models.");
+  });
+
+  it("describes automatic updates as what they actually do", () => {
+    expect(automaticUpdatesDescription("Codex")).toBe(
+      "Waits 24 hours, then updates this computer’s shared Codex CLI when Opensteer is idle.",
+    );
+  });
+});
+
+describe("engineInstallView", () => {
+  it("offers Install in place of the Runner's how-to-install sentence", () => {
+    expect(
+      engineInstallView({
+        allowed: true,
+        install: { manualCommand: "curl x | bash", status: "available" },
+        unavailableReason: "Install it from https://example.com",
+      }),
+    ).toEqual({
+      detail: null,
+      install: { label: "Install" },
+      installing: false,
+      manualCommand: null,
+      state: "Not installed",
+      tone: "quiet",
+    });
+  });
+
+  it("falls back to the Runner's guidance where it cannot install here", () => {
+    expect(
+      engineInstallView({
+        allowed: false,
+        install: { manualCommand: "curl x | bash", status: "available" },
+        unavailableReason: "Install it from https://example.com",
+      }),
+    ).toMatchObject({
+      detail: "Install it from https://example.com",
+      install: null,
+      manualCommand: "curl x | bash",
+    });
+  });
+
+  it("keeps a failed install's detail beside Retry and the command", () => {
+    expect(
+      engineInstallView({
+        allowed: true,
+        install: { detail: "curl is missing.", manualCommand: "curl x | bash", status: "failed" },
+        unavailableReason: null,
+      }),
+    ).toMatchObject({
+      detail: "curl is missing.",
+      install: { label: "Retry install" },
+      manualCommand: "curl x | bash",
+      state: "Install failed",
+      tone: "bad",
+    });
+  });
+
+  it("shows progress while installing", () => {
+    expect(
+      engineInstallView({
+        allowed: true,
+        install: { status: "available" },
+        pending: true,
+        unavailableReason: null,
+      }),
+    ).toMatchObject({ install: null, installing: true, state: "Installing…" });
+  });
+});
+
+describe("engineUpdateRequest", () => {
+  it("never names automatic updates on a plain update", () => {
+    const request = engineUpdateRequest({ driverKind: "codex", environmentId: "env" });
+    expect(request).toMatchObject({
+      driverKind: "codex",
+      environmentId: "env",
+      type: "harness.update",
+    });
+    expect(request).not.toHaveProperty("automaticUpdates");
+  });
+
+  it("sends the switch's value, true or false, with its own idempotency key", () => {
+    for (const automaticUpdates of [true, false]) {
+      const request = engineUpdateRequest({
+        automaticUpdates,
+        driverKind: "codex",
+        environmentId: "env",
+      });
+      expect(request.automaticUpdates).toBe(automaticUpdates);
+      expect(request.idempotencyKey).toMatch(
+        new RegExp(`^harness-automatic-updates:env:codex:${automaticUpdates}:`),
+      );
+    }
+  });
+});
+
+describe("engineUpdatesAllowed", () => {
+  it("needs the Host's update capability, a connected computer and a person who manages it", () => {
+    const here = { connected: true, harnessAuthenticationAllowed: true };
+    expect(engineUpdatesAllowed(here, true)).toBe(true);
+    expect(engineUpdatesAllowed(here, false)).toBe(false);
+    expect(engineUpdatesAllowed({ ...here, connected: false }, true)).toBe(false);
+    expect(engineUpdatesAllowed({ ...here, harnessAuthenticationAllowed: false }, true)).toBe(
+      false,
+    );
+  });
 });

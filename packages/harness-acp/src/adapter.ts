@@ -1,3 +1,4 @@
+import { acpAcceptsImages } from "./session-capabilities.js";
 import { StringDecoder } from "node:string_decoder";
 import { toolOutputWithImages } from "@opensteer/harness";
 import {
@@ -48,6 +49,7 @@ import {
   type GuidanceTicket,
   type SupervisedProcess,
 } from "@opensteer/harness";
+import { sessionToolMetadata } from "./session-tool-metadata.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type {
   AcpElicitationRequest,
@@ -245,7 +247,8 @@ export class AcpHarnessAdapter implements HarnessAdapter {
 
 class AcpHarnessSession implements HarnessSession {
   readonly events: AsyncIterable<HarnessEvent>;
-  readonly steer?: (input: HarnessSteerInput) => Promise<void>;
+  steer?: (input: HarnessSteerInput) => Promise<void>;
+  #steerMetadata: Readonly<Record<string, unknown>> | undefined;
   #context: HarnessSessionContext;
   readonly #client: AcpProtocolClient;
   readonly #onClose: (session: AcpHarnessSession) => void;
@@ -264,6 +267,7 @@ class AcpHarnessSession implements HarnessSession {
   #active: ActiveTurn | undefined;
   #closed = false;
   #opening = true;
+  #acceptsImages = false;
   #processEnded = false;
   #expectedProcessExit = false;
   #providerSessionReference: string | undefined;
@@ -289,9 +293,6 @@ class AcpHarnessSession implements HarnessSession {
     this.#onClose = onClose;
     this.#publisher = new TurnPublisher();
     this.events = this.#publisher.events;
-    if (options.policy.steering === "prompt" && options.policy.protocolVersion === 1) {
-      this.steer = (input) => this.#steerWithPrompt(input);
-    }
     this.#client = dependencies.createClient({
       handlers: {
         elicitation: (request, signal) => this.#elicitation(request, signal),
@@ -720,7 +721,7 @@ class AcpHarnessSession implements HarnessSession {
     return latest;
   }
 
-  async #steerWithPrompt(input: HarnessSteerInput): Promise<void> {
+  async #steer(input: HarnessSteerInput): Promise<void> {
     this.#assertUsable();
     const active = this.#active;
     if (
@@ -741,6 +742,16 @@ class AcpHarnessSession implements HarnessSession {
         message: "ACP steer was cancelled before delivery",
       });
     }
+    if (
+      this.#options.capabilities.messageAttachments?.nativeImages?.steering !== true &&
+      input.input.content.some(
+        (part) => part.type === "artifact" && part.mediaType.startsWith("image/"),
+      )
+    )
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Send this image with the next turn.",
+      });
     const blocks = await this.#steerBlocks(input);
     const checkOutcome = await this.#options.hooks.watchPromptOutcome?.({
       context: this.#context,
@@ -758,6 +769,37 @@ class AcpHarnessSession implements HarnessSession {
         code: "conflict",
         message: "ACP turn ended before the steer could be delivered",
       });
+    }
+    if (this.#options.hooks.queueSteer) {
+      const controller = new AbortController();
+      void active.completion.promise.then(() => controller.abort());
+      const signal = AbortSignal.any([
+        controller.signal,
+        active.runSignal,
+        this.#lifetime.signal,
+        ...(input.signal ? [input.signal] : []),
+      ]);
+      try {
+        const text = blocks.map((block) => (block.type === "text" ? block.text : "")).join("\n");
+        await this.#options.hooks.queueSteer(
+          this.#client,
+          this.providerSessionReference,
+          text,
+          signal,
+        );
+        if (!active.terminal) {
+          this.#flushAssistant(active);
+          this.#flushReasoning(active);
+        }
+      } catch (error) {
+        if (isExplicitAcpSteerRefusal(error) || error instanceof OpensteerError) throw error;
+        throw new HarnessSteerDeliveryUnknownError(
+          "The agent did not confirm delivery of the queued message.",
+        );
+      } finally {
+        controller.abort();
+      }
+      return;
     }
     if (active.heldAssistant.length > 0) {
       const heldDecision = this.#heldAssistantDecision(active);
@@ -799,6 +841,7 @@ class AcpHarnessSession implements HarnessSession {
       this.providerSessionReference,
       blocks,
       this.#lifetime.signal,
+      this.#steerMetadata ? { metadata: this.#steerMetadata } : undefined,
     );
     // ACP v1 `session/prompt` stays open until the steered turn settles. Wait
     // briefly so an immediate explicit JSON-RPC refusal rolls back cleanly; once
@@ -947,19 +990,7 @@ class AcpHarnessSession implements HarnessSession {
 
   async #steerBlocks(input: HarnessSteerInput): Promise<readonly AcpPromptBlock[]> {
     const parts = resolvedInputSequence(input.input, input.attachments);
-    const blocks: AcpPromptBlock[] = [];
-    for (const part of parts) {
-      if (part.type === "text") {
-        blocks.push({ type: "text", text: part.text });
-      } else {
-        const bytes = await readVerifiedAttachmentBytes(part.attachment);
-        blocks.push({
-          data: bytes.toString("base64"),
-          mimeType: part.attachment.attachment.mediaType,
-          type: "image",
-        });
-      }
-    }
+    const blocks = await this.#inputBlocks(parts);
     const rewrite = this.#options.hooks.rewritePromptText;
     if (!rewrite) return blocks;
     return Promise.all(
@@ -1067,16 +1098,29 @@ class AcpHarnessSession implements HarnessSession {
   }
 
   async #startOrResume(mode: OpenMode, inspection: AcpInspectionSnapshot): Promise<void> {
+    this.#acceptsImages = acpAcceptsImages(inspection);
+    if (inspection.protocolVersion === 1) {
+      this.#steerMetadata = this.#options.hooks.steerPromptMetadata?.(inspection);
+      if (
+        this.#options.policy.steering === "prompt" ||
+        this.#steerMetadata ||
+        this.#options.hooks.queueSteer
+      )
+        this.steer = (input) => this.#steer(input);
+    }
     if (this.#options.policy.eagerAuthentication) {
       const method = this.#options.hooks.authenticationMethod?.(this.#context, inspection);
       if (method) await this.#client.authenticate(method, this.#lifetime.signal);
     }
+    const servers = mcpServers(this.#context);
+    const metadata = sessionToolMetadata(inspection.agentInfo, servers);
     const environment = {
       additionalDirectories: this.#context.writableRoots.filter(
         (root) => root !== this.#context.workspacePath,
       ),
       cwd: this.#context.workspacePath,
-      mcpServers: mcpServers(this.#context),
+      mcpServers: servers,
+      ...(metadata ? { metadata } : {}),
     };
     let snapshot: AcpSessionSnapshot;
     if (mode.type === "start") {
@@ -1205,15 +1249,19 @@ class AcpHarnessSession implements HarnessSession {
     }
   }
 
-  async #promptBlocks(run: HarnessRunInput): Promise<{
-    blocks: readonly AcpPromptBlock[];
-    ticket: GuidanceTicket;
-  }> {
-    const parts = run.inputs.flatMap((input) => resolvedInputSequence(input, run.attachments));
+  async #inputBlocks(parts: ReturnType<typeof resolvedInputSequence>) {
     const blocks: AcpPromptBlock[] = [];
     for (const part of parts) {
-      if (part.type === "text") blocks.push({ type: "text", text: part.text });
-      else {
+      if (part.type === "text") {
+        blocks.push({ type: "text", text: part.text });
+      } else {
+        // A self-updating agent can change between inspection and launch.
+        if (this.#options.policy.model.type === "discovered" && !this.#acceptsImages)
+          throw new OpensteerError({
+            code: "bad_request",
+            message:
+              "This agent did not advertise image input. Refresh the account or choose an image-capable agent.",
+          });
         const bytes = await readVerifiedAttachmentBytes(part.attachment);
         blocks.push({
           data: bytes.toString("base64"),
@@ -1222,6 +1270,15 @@ class AcpHarnessSession implements HarnessSession {
         });
       }
     }
+    return blocks;
+  }
+
+  async #promptBlocks(run: HarnessRunInput): Promise<{
+    blocks: readonly AcpPromptBlock[];
+    ticket: GuidanceTicket;
+  }> {
+    const parts = run.inputs.flatMap((input) => resolvedInputSequence(input, run.attachments));
+    const blocks = await this.#inputBlocks(parts);
     const guidance = [
       this.#context.platformGuide,
       this.#context.instructions,
@@ -1261,7 +1318,8 @@ class AcpHarnessSession implements HarnessSession {
 
   #handleUpdate(sessionId: string, update: unknown): void {
     if (this.#replaying) return;
-    const normalized = this.#options.hooks.normalizeUpdate?.(update) ?? normalizeAcpUpdate(update);
+    const normalized =
+      this.#options.hooks.normalizeUpdate?.(update, sessionId) ?? normalizeAcpUpdate(update);
     for (const entry of normalized) {
       if (
         entry.kind !== "compaction" ||
@@ -1750,7 +1808,12 @@ class AcpHarnessSession implements HarnessSession {
     if (choices.length === 0) return null;
     const settlement = new Deferred<string | null>();
     const requestId = createId("request");
-    this.#pending.set(requestId, { kind: "choice", offered, root: !nodeKey, settlement });
+    this.#pending.set(requestId, {
+      kind: "choice",
+      offered: new Set(choices.map((choice) => choice.optionId)),
+      root: !nodeKey,
+      settlement,
+    });
     if (!nodeKey) this.#setPhase(active, "turn");
     this.#publish({
       data: {

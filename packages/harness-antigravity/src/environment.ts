@@ -38,6 +38,72 @@ function quoteBrowserArgument(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
+/**
+ * The command `BROWSER` names: a Node one-liner that reports the sign-in link
+ * on stderr instead of opening a browser on the Runner's computer. The CLI
+ * splits the value like a shell, where a backslash escapes, so Windows paths
+ * use forward slashes; a path-list separator would split it into two commands.
+ */
+export function antigravityBrowserCommand(
+  nodeExecutable: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const helper = platform === "win32" ? nodeExecutable.replaceAll("\\", "/") : nodeExecutable;
+  const command = [helper, "-e", browserHelperSource, "--", "%s"]
+    .map(quoteBrowserArgument)
+    .join(" ");
+  if (
+    /[\r\n\0]/u.test(helper) ||
+    helper.includes("%s") ||
+    (platform === "win32" && helper.includes(";"))
+  ) {
+    throw new Error(
+      "The Opensteer runtime path cannot be used to suppress Antigravity browser launches",
+    );
+  }
+  return command;
+}
+
+/**
+ * Sets a variable once. Windows treats variable names case-insensitively, so an
+ * inherited alias such as `UserProfile` would otherwise survive beside it.
+ */
+function setVariable(
+  environment: Record<string, string>,
+  key: string,
+  value: string,
+  platform: NodeJS.Platform,
+): void {
+  if (platform === "win32") {
+    for (const existing of Object.keys(environment)) {
+      if (existing !== key && existing.toUpperCase() === key.toUpperCase()) {
+        delete environment[existing];
+      }
+    }
+  }
+  environment[key] = value;
+}
+
+/** Home and per-user data folders pointed into `directory`, for every platform's lookups. */
+function isolatedHomeVariables(
+  directory: string,
+  platform: NodeJS.Platform,
+): Readonly<Record<string, string>> {
+  return {
+    CLOUDSDK_CONFIG: join(directory, "gcloud"),
+    HOME: directory,
+    XDG_CONFIG_HOME: join(directory, "config"),
+    XDG_DATA_HOME: join(directory, "data"),
+    ...(platform === "win32"
+      ? {
+          APPDATA: join(directory, "AppData", "Roaming"),
+          LOCALAPPDATA: join(directory, "AppData", "Local"),
+          USERPROFILE: directory,
+        }
+      : {}),
+  };
+}
+
 export interface AntigravityProfile {
   readonly acpDirectory: string;
   readonly browserCommand: string;
@@ -81,9 +147,12 @@ export async function prepareAntigravityLaunch(input: {
   readonly config: AntigravityHarnessConfig;
   readonly isolateHome?: boolean;
   readonly nodeExecutable: string;
+  /** Defaults to this computer; tests name another to check its environment. */
+  readonly platform?: NodeJS.Platform;
   readonly providerState: HarnessProviderState;
   readonly runtime: Pick<PreparedAntigravityRuntime, "executable">;
 }): Promise<AntigravityLaunch> {
+  const platform = input.platform ?? process.platform;
   if (input.providerState.kind !== "isolated" || !input.providerState.providerHomeDirectory) {
     throw new Error("Antigravity requires an isolated account profile");
   }
@@ -111,40 +180,42 @@ export async function prepareAntigravityLaunch(input: {
       environment[key] = value;
     }
   }
+  const set = (key: string, value: string) => {
+    setVariable(environment, key, value, platform);
+  };
   if (input.isolateHome) {
-    // Isolate HOME and XDG paths so an anyone-chat Run cannot read personal files from $HOME.
+    // Isolate the home and per-user data folders so an anyone-chat Run cannot
+    // read personal files: HOME and XDG on POSIX, USERPROFILE and AppData on Windows.
     const strippedHome = resolve(input.providerState.privateStateRoot, "antigravity-stripped-home");
     await ensurePrivateDirectory(
       strippedHome,
       "Antigravity stripped home must be a real directory",
     );
-    environment.CLOUDSDK_CONFIG = join(strippedHome, "gcloud");
-    environment.HOME = strippedHome;
-    environment.XDG_CONFIG_HOME = join(strippedHome, "config");
-    environment.XDG_DATA_HOME = join(strippedHome, "data");
+    for (const [key, value] of Object.entries(isolatedHomeVariables(strippedHome, platform))) {
+      set(key, value);
+    }
   }
   if (input.authMethod === "gemini-api-key" && input.apiKey) {
-    environment.GEMINI_API_KEY = input.apiKey;
+    set("GEMINI_API_KEY", input.apiKey);
   } else if (input.authMethod === "agent-platform" && input.apiKey) {
-    environment.GOOGLE_API_KEY = input.apiKey;
+    set("GOOGLE_API_KEY", input.apiKey);
   }
-  const browserCommand = [input.nodeExecutable, "-e", browserHelperSource, "--", "%s"]
-    .map(quoteBrowserArgument)
-    .join(" ");
-  // Antigravity 1.5 stores personal OAuth in the shared OS keyring unless it sees SSH_CONNECTION,
-  // in which case it isolates credentials per profile at `antigravity-acp/antigravity-oauth-token`.
+  const browserCommand = antigravityBrowserCommand(input.nodeExecutable, platform);
+  // Antigravity 1.5 stores personal OAuth in the shared OS keyring (Keychain, Secret
+  // Service, Credential Manager) unless it sees SSH_CONNECTION, in which case it
+  // isolates credentials per profile at `antigravity-acp/antigravity-oauth-token`.
   if (input.authMethod === "oauth-personal") {
-    environment.SSH_CONNECTION = input.baseEnvironment.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0";
+    set("SSH_CONNECTION", input.baseEnvironment.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0");
   }
-  environment.AGY_ACP_FORCE_FILE_STORAGE = "1";
+  set("AGY_ACP_FORCE_FILE_STORAGE", "1");
   // agy's troubleshooting docs specify "true"; the interactive CLI keeps self-updating with "1".
-  environment.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
-  environment.BROWSER = browserCommand;
-  environment.ELECTRON_RUN_AS_NODE = "1";
-  environment.GEMINI_HOME = geminiHome;
-  if (process.platform === "linux" && !environment.SSL_CERT_FILE && !environment.SSL_CERT_DIR) {
+  set("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+  set("BROWSER", browserCommand);
+  set("ELECTRON_RUN_AS_NODE", "1");
+  set("GEMINI_HOME", geminiHome);
+  if (platform === "linux" && !environment.SSL_CERT_FILE && !environment.SSL_CERT_DIR) {
     const caBundle = await systemCaBundle(input.baseEnvironment);
-    if (caBundle) environment.SSL_CERT_FILE = caBundle;
+    if (caBundle) set("SSL_CERT_FILE", caBundle);
   }
   return {
     args: ["acp", "--gemini-dir", geminiHome, "--app-data-dir", "antigravity-acp"],
@@ -164,15 +235,14 @@ export async function prepareAntigravityTitleLaunch(
   input: Parameters<typeof prepareAntigravityLaunch>[0] & { readonly directory: string },
 ): Promise<AntigravityLaunch> {
   const profileDirectory = join(input.directory, "home");
+  const platform = input.platform ?? process.platform;
+  const baseEnvironment = { ...input.baseEnvironment };
+  for (const [key, value] of Object.entries(isolatedHomeVariables(input.directory, platform))) {
+    setVariable(baseEnvironment, key, value, platform);
+  }
   const launch = await prepareAntigravityLaunch({
     ...input,
-    baseEnvironment: {
-      ...input.baseEnvironment,
-      CLOUDSDK_CONFIG: join(input.directory, "gcloud"),
-      HOME: input.directory,
-      XDG_CONFIG_HOME: join(input.directory, "config"),
-      XDG_DATA_HOME: join(input.directory, "data"),
-    },
+    baseEnvironment,
     providerState: {
       ...input.providerState,
       privateStateRoot: input.directory,

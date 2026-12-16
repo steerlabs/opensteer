@@ -24,6 +24,7 @@ import {
 } from "./app-config.js";
 import { loadAgentSkillBundle } from "./skills/agent-skills.js";
 import { createHarnessRegistry } from "./harness/harness-registry.js";
+import { ProviderModels } from "./harness/provider-models.js";
 import { ReconnectingHostConnection, type RunnerAgentsConnection } from "./host/host-connection.js";
 import { AttachmentCache } from "./attachments/attachment-cache.js";
 import {
@@ -629,6 +630,9 @@ async function startAgentsRunner(input: {
     pluginPruner.unref();
     const runtime = new RunnerRuntime({
       runnerId: identity.runnerId,
+      providerModels: await ProviderModels.open(
+        resolve(config.dataDirectory, "runtime-cache", "models"),
+      ),
       agentSkills,
       attachmentCache,
       browserHarnessExecutable: execution.browserHarnessExecutable,

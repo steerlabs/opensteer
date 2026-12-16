@@ -112,7 +112,7 @@ export const harnessCatalog = [
       path: "codex/bin/codex",
       shape: "tree",
       treeRoot: "codex",
-      expectedVersion: "codex-cli 0.162.0",
+      expectedVersion: "codex-cli 0.178.0",
       npmPackage: "@openai/codex",
     },
     installed: {
@@ -179,7 +179,7 @@ export const harnessCatalog = [
     runtime: {
       path: "bin/opencode",
       shape: "file",
-      expectedVersion: "opencode v2.4.5",
+      expectedVersion: "opencode v2.5.1",
       npmPackage: "@opencode/cli",
     },
     userEnvironmentVariables: [],
@@ -192,7 +192,7 @@ export const harnessCatalog = [
       path: "pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
       shape: "script",
       treeRoot: "pi",
-      expectedVersion: "0.87.1",
+      expectedVersion: "1.10.0",
       npmPackage: "@earendil-works/pi-coding-agent",
     },
     userEnvironmentVariables: ["PI_CODING_AGENT_DIR"],

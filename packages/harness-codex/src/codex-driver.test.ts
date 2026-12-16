@@ -1915,7 +1915,7 @@ describe("Codex app-server harness", () => {
     await fixture.adapter.close();
   });
 
-  it("declines a Codex 0.162.0 cancel-only command approval through requestOptionDeclines", async () => {
+  it("declines a Codex 0.178.0 cancel-only command approval through requestOptionDeclines", async () => {
     const fixture = await setup("cancel-only-approval");
     const session = await fixture.adapter.startSession(fixture.context);
     const observer = observe(session.events);

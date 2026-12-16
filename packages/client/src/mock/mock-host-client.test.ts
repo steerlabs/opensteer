@@ -145,6 +145,9 @@ it("implements installed-engine update commands in the mock", async () => {
   try {
     const environment = client.getSnapshot().environments[0];
     if (!environment) throw new Error("Mock environment missing");
+    const available = environment.harnessDrivers.find((driver) => driver.driverKind === "codex")
+      ?.installation?.latestVersion;
+    expect(available).toBeTruthy();
     const result = await client.dispatch({
       driverKind: "codex",
       environmentId: environment.id,
@@ -152,7 +155,7 @@ it("implements installed-engine update commands in the mock", async () => {
       type: "harness.update",
     });
     expect(result).toMatchObject({
-      installation: { update: "succeeded", version: "0.163.0" },
+      installation: { update: "succeeded", version: available },
       type: "harness.update",
     });
     expect(

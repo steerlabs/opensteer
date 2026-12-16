@@ -1155,48 +1155,173 @@ label.machine-access__grant-head {
   color: var(--text);
 }
 
-.settings-engine__count {
-  color: var(--muted-dim);
-  font-size: var(--text-md);
+.settings-engine__heading {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-10);
+  min-width: 0;
 }
 
-.settings-engine__update-state {
-  color: var(--ember);
+/* The version and its state read as one quiet line beside the name; only a
+   state worth acting on takes a colour. */
+.settings-engine__meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-8);
+  min-width: 0;
+  color: var(--muted-dim);
   font-size: var(--text-sm);
+}
+
+.settings-engine__version {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.settings-engine__version + .settings-engine__state::before {
+  content: "·";
+  margin-inline-end: var(--space-8);
+  color: var(--muted-dim);
+}
+
+.settings-engine__state {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-6);
+}
+
+.settings-engine__state .spinner {
+  align-self: center;
+}
+
+.settings-engine__state--warn {
+  color: var(--ember);
+}
+
+.settings-engine__state--bad {
+  color: var(--red);
+}
+
+.settings-engine__state--ok {
+  color: var(--green);
+}
+
+.settings-engine__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-8);
   margin-left: auto;
 }
 
-.settings-engine__update-detail {
+/* What went wrong and how to do it by hand: aligned under the name, and only
+   there when there is something to say. */
+.settings-engine__notes {
+  display: grid;
+  gap: var(--space-10);
+  padding: 0 var(--space-16) var(--space-12) calc(var(--space-16) + 28px);
+}
+
+.settings-engine__detail,
+.settings-engine__hint {
   margin: 0;
-  padding: var(--space-10) var(--space-16);
-  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.settings-engine__detail {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-6);
+}
+
+.settings-engine__detail > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-top: 2px;
+}
+
+.settings-engine__detail--bad {
+  color: var(--red);
+}
+
+.settings-engine__command {
   color: var(--muted);
   font-size: var(--text-sm);
 }
 
-.settings-engine__update + .settings-engine__add,
-.settings-engine__update-state + .settings-engine__add {
-  margin-left: 0;
+.settings-engine__command > div {
+  gap: var(--space-8);
+}
+
+.settings-engine__command code {
+  color: var(--text);
+  user-select: all;
+}
+
+.settings-engine__command .field__hint {
+  display: block;
+  padding: 0 var(--space-12) var(--space-8);
+}
+
+.settings-engine__empty {
+  margin: 0;
+  padding: 0 var(--space-16) var(--space-14) calc(var(--space-16) + 28px);
+  color: var(--muted-dim);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.settings-layout .settings-provider .settings-engine__automatic {
+  padding-inline-start: calc(var(--space-16) + 28px);
+}
+
+/* A quiet setting under the accounts: it reads softer than an account's name. */
+.settings-provider .settings-engine__automatic .card__row-title {
+  color: var(--text-soft);
+  font-size: var(--text-md);
+}
+
+.settings-provider .settings-engine__automatic .card__row-detail {
+  font-size: var(--text-sm);
 }
 
 .settings-engine__add {
   margin-left: auto;
 }
 
+.settings-engine__actions .settings-engine__add {
+  margin-left: 0;
+}
+
 @media (max-width: 600px) {
-  .settings-engine__head:has(.settings-engine__update-state) .settings-engine__add {
-    order: 1;
-    margin-left: auto;
+  .settings-engine__heading {
+    flex-basis: 8rem;
   }
-  .settings-engine__head .settings-engine__update-state {
-    order: 2;
-    flex-basis: 55%;
+  .settings-engine__mark {
+    align-self: flex-start;
+    margin-top: var(--space-2);
+  }
+  .settings-engine__version + .settings-engine__state::before {
+    display: none;
+  }
+  /* Leave room for both versions when the terminal has its own CLI. */
+  .settings-engine__head:has(.settings-engine__meta + .settings-engine__meta)
+    .settings-engine__actions,
+  .settings-engine__actions:has(> :nth-child(2)) {
+    flex-basis: 100%;
+    justify-content: flex-start;
     margin-left: calc(18px + var(--space-10));
   }
-  .settings-engine__head .settings-engine__update {
-    order: 3;
-    margin-left: auto;
-  }
+  .settings-engine__notes,
+  .settings-engine__empty,
+  .settings-layout .settings-provider .settings-engine__automatic,
   .settings-layout .settings-provider .settings-account {
     padding-inline: var(--space-16);
   }
@@ -1890,11 +2015,13 @@ label.machine-access__grant-head {
   /* An engine row's resting action is one icon button; keep it on the row
      instead of wrapping to a mostly-empty second line. Confirm states carry
      real buttons and stack like every other row. */
-  .settings-ai-engine-row:not(.is-confirming) {
+  .settings-ai-engine-row:not(.is-confirming),
+  .settings-engine__automatic {
     flex-wrap: nowrap;
   }
 
-  .settings-ai-engine-row:not(.is-confirming) .card__row-actions {
+  .settings-ai-engine-row:not(.is-confirming) .card__row-actions,
+  .settings-engine__automatic .card__row-actions {
     width: auto;
   }
 }

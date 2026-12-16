@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-import type { HostClient } from "@opensteer/client/host";
+import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
+import * as Clipboard from "expo-clipboard";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Alert } from "react-native";
@@ -228,5 +229,154 @@ describe("accounts on the AI settings page", () => {
 
     expect(document.querySelector("section")).toBeNull();
     expect(client.getSnapshot().harnesses).toHaveLength(before);
+  });
+});
+
+describe("an engine's version and updates on a phone", () => {
+  /**
+   * The page again, on a Host whose snapshots report Codex's installation
+   * through `patch`, so what the mock Host changes still shows through it.
+   */
+  async function setCodexInstallation(
+    patch: (installation: Record<string, unknown>) => Record<string, unknown>,
+    snapshotPatch: Partial<HostSnapshot> = {},
+  ) {
+    let source: HostSnapshot | null = null;
+    let patched: HostSnapshot | null = null;
+    const read = (): HostSnapshot => {
+      const current = client.getSnapshot();
+      if (current === source && patched) return patched;
+      source = current;
+      patched = {
+        ...current,
+        ...snapshotPatch,
+        environments: current.environments.map((environment, index) =>
+          index !== 0
+            ? environment
+            : {
+                ...environment,
+                harnessDrivers: environment.harnessDrivers.map((driver) =>
+                  driver.driverKind === "codex" && "installation" in driver && driver.installation
+                    ? { ...driver, installation: patch(driver.installation) as never }
+                    : driver,
+                ),
+              },
+        ),
+      };
+      return patched;
+    };
+    const host = new Proxy(client, {
+      get(target, property) {
+        if (property === "getSnapshot") return read;
+        const value = Reflect.get(target, property, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as HostClient;
+    await act(async () => root!.render(<Page host={host} key="patched" />));
+  }
+  const codex = () => form.groups.find((group) => group.driverKind === "codex")!;
+
+  it("labels a bundled engine without offering a CLI change", () => {
+    expect(form.groups.find((group) => group.driverKind === "pi")?.installation).toMatchObject({
+      action: null,
+      automatic: null,
+      detail: "Included with Opensteer",
+      title: expect.stringMatching(/^Version \d+\.\d+\.\d+$/),
+    });
+  });
+
+  it("shows the version with its accounts and updates without naming the switch", async () => {
+    expect(codex().installation).toMatchObject({
+      action: { kind: "update", label: "Update" },
+      automatic: null,
+      detail: "0.166.0 available",
+      title: "Version 0.163.0",
+    });
+    const dispatch = vi.spyOn(client, "dispatch");
+    await act(async () => form.onEngineAction("codex", "update"));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ driverKind: "codex", type: "harness.update" }),
+    );
+    expect(dispatch.mock.calls[0]![0]).not.toHaveProperty("automaticUpdates");
+    expect(codex().installation).toMatchObject({ action: null, detail: "Updated" });
+  });
+
+  it("turns automatic updates on and off where the installation offers them", async () => {
+    await setCodexInstallation((installation) => ({ automaticUpdates: false, ...installation }));
+    expect(codex().installation?.automatic).toEqual({
+      changeable: true,
+      description:
+        "Waits 24 hours, then updates this computer’s shared Codex CLI when Opensteer is idle.",
+      enabled: false,
+    });
+    const dispatch = vi.spyOn(client, "dispatch");
+    await act(async () => form.onAutomaticUpdates("codex", true));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(dispatch.mock.calls[0]![0]).toMatchObject({
+      automaticUpdates: true,
+      driverKind: "codex",
+      type: "harness.update",
+    });
+    expect(codex().installation?.automatic?.enabled).toBe(true);
+    await act(async () => form.onAutomaticUpdates("codex", false));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(dispatch.mock.calls[1]![0]).toMatchObject({ automaticUpdates: false });
+    expect(codex().installation?.automatic?.enabled).toBe(false);
+  });
+
+  it("sends nothing for a switch the installation doesn't offer or updates aren't allowed", async () => {
+    const dispatch = vi.spyOn(client, "dispatch");
+    await act(async () => form.onAutomaticUpdates("codex", true));
+    await setCodexInstallation((installation) => ({ automaticUpdates: false, ...installation }), {
+      harnessUpdateAvailable: false,
+    });
+    expect(codex().installation).toMatchObject({
+      action: null,
+      automatic: { changeable: false, enabled: false },
+    });
+    await act(async () => form.onAutomaticUpdates("codex", true));
+    await act(async () => form.onEngineAction("codex", "update"));
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed update's detail and the command to run by hand", async () => {
+    await setCodexInstallation((installation) => ({
+      ...installation,
+      detail: "The CLI still reports 0.163.0.",
+      manualCommand: "npm i -g @openai/codex@latest",
+      update: "failed",
+    }));
+    expect(codex().installation).toMatchObject({
+      action: { kind: "update", label: "Retry update" },
+      detail: "Update failed\nThe CLI still reports 0.163.0.",
+      manualCommand: {
+        command: "npm i -g @openai/codex@latest",
+        lead: "To update it yourself, run",
+      },
+      tone: "bad",
+    });
+  });
+
+  it("shows clipboard failures and a successful retry beside the command", async () => {
+    const manualCommand = "npm i -g @openai/codex@0.166.0";
+    await setCodexInstallation((installation) => ({
+      ...installation,
+      manualCommand,
+      update: "failed",
+    }));
+    vi.mocked(Clipboard.setStringAsync)
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("blocked"));
+    for (const lead of [
+      "Couldn’t copy. Try again.",
+      "Couldn’t copy. Try again.",
+      "Command copied.",
+    ]) {
+      await act(async () => form.onCopyCommand(manualCommand));
+      expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(manualCommand);
+      expect(codex().installation?.manualCommand).toEqual({ command: manualCommand, lead });
+      expect(form.confirmation).toBeNull();
+    }
   });
 });

@@ -578,8 +578,9 @@ class PiHarnessAdapter implements HarnessAdapter {
                 "--no-skills",
                 "--no-context-files",
                 "--no-prompt-templates",
-                // no-context-files excludes AGENTS.md, but 0.87.1 discovers
-                // SYSTEM.md and APPEND_SYSTEM.md separately unless overridden.
+                // no-context-files excludes AGENTS.md and CLAUDE.md, but Pi
+                // 1.10.0 discovers SYSTEM.md and APPEND_SYSTEM.md separately
+                // unless overridden.
                 "--system-prompt",
                 "Follow the prompt. Never use tools.",
                 "--append-system-prompt",
@@ -1985,11 +1986,11 @@ function piDenialNote(kind: "command" | "file-change", note: string): string {
 
 /**
  * Pi's own non-retryable provider-limit classifier, copied verbatim from
- * `pi-mono/packages/ai/src/utils/retry.ts:7-24` (v0.85.1). It is internal to
- * `@earendil-works/pi-ai` and not re-exported, and Pi surfaces a failure only as
- * free text on an assistant message with `stopReason: "error"` (pi-facts §10),
- * so the classifier has to live here. It is pinned to the tested Pi version and
- * must be re-read on every upgrade.
+ * `NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN` in `pi-mono/packages/ai/src/utils/retry.ts`
+ * (v1.10.0). It is internal to `@earendil-works/pi-ai` and not re-exported, and Pi
+ * surfaces a failure only as free text on an assistant message with
+ * `stopReason: "error"` (pi-facts §10), so the classifier has to live here. It is
+ * pinned to the tested Pi version and must be re-read on every upgrade.
  */
 export const piNonRetryableLimitPattern = new RegExp(
   [
@@ -2001,28 +2002,34 @@ export const piNonRetryableLimitPattern = new RegExp(
     "out of budget",
     "quota exceeded",
     "billing",
+    "subscription_sharing_usage_limit_exceeded",
+    "subscription_sharing_workplace_individual_usage_limit_exceeded",
+    '"code"\\s*:\\s*"?1308(?![0-9])',
+    "reached (?:your monthly|today's) .*?(?:allowance|limit)",
+    "Monthly Google AI Ultra allowance reached",
+    "is not available on the Google AI Ultra plan",
   ].join("|"),
   "i",
 );
 
 /**
- * The same file's retryable set (`retry.ts:26-90`), reduced to what a Run's
- * failure needs: whether Opensteer should offer to run this again. Pi has
- * already exhausted its own retries by the time an error reaches
- * `stopReason: "error"`.
+ * The same file's retryable set (`RETRYABLE_PROVIDER_ERROR_PATTERN`), reduced to
+ * provider load, throttling, HTTP status and the transport failures a Run's
+ * failure needs: whether Opensteer should offer to run this again. Pi has already
+ * exhausted its own retries by the time an error reaches `stopReason: "error"`.
+ * Each kept entry is Pi's own wording; since v1.10.0 a status code must not be
+ * part of a longer word or number, such as a request id or a token count.
  */
 export const piRetryablePattern = new RegExp(
   [
     "overloaded",
+    "server_busy",
+    "servers are currently busy",
+    "model is at capacity",
     "rate.?limit",
     "too many requests",
-    "429",
-    "500",
-    "502",
-    "503",
-    "504",
-    "524",
-    "service.?unavailable",
+    "(?<![a-z0-9])(?:429|500|502|503|504|520|524|525)(?![a-z0-9])",
+    "service.?(?:is.?)?(?:temporarily.?)?unavailable",
     "server.?error",
     "internal.?error",
     "fetch failed",
@@ -2097,8 +2104,10 @@ function accumulateUsage(usage: MutableUsage, value: unknown): void {
 /**
  * The flags every Pi process for a Run carries.
  *
- * `--no-extensions` disables discovery only, so the one Opensteer extension is
- * still named explicitly; the other four switches turn off every other place Pi
+ * `--no-extensions` disables discovery and Pi's built-in extensions, including
+ * the MCP client that reads `mcp.json` from the person's and the Workspace's Pi
+ * folders (measured on Pi 1.10.0), so the one Opensteer extension is still
+ * named explicitly; the other four switches turn off every other place Pi
  * would otherwise read instructions, skills or trust from the Workspace
  * (pi-facts §7, risk 2). `--model` and `--thinking` are the spawn-time
  * selection, which `set_model` then verifies exactly.
@@ -2124,7 +2133,7 @@ export function piProcessArguments(options: {
     "--append-system-prompt",
     options.instructionsPath,
     // Pi replaces its own system prompt with the person's `SYSTEM.md` unless
-    // one is given (Pi 0.87.1); an empty one keeps Pi's own so Opensteer
+    // one is given (Pi 1.10.0); an empty one keeps Pi's own so Opensteer
     // always supplies instructions uniformly through `--append-system-prompt`.
     "--system-prompt",
     "",
@@ -2277,22 +2286,15 @@ function piLaunch(dependencies: PiHarnessDependencies): PiLaunch {
 }
 
 /**
- * Pi's own network reach, off. `PI_OFFLINE` freezes the model catalog to the
- * bundled snapshot and stops the pi.dev overlay, `PI_TELEMETRY=0` stops install
- * reporting and provider attribution headers, and `PI_SKIP_VERSION_CHECK` stops
- * the latest-version request (pi-facts §1).
- */
-/**
  * Pi's agent folder for a task that is not the person's own, on their own Pi
  * home: a folder of Opensteer's sharing only their existing
  * `auth.json` and `models.json`, which are how Pi signs in. Their
  * `settings.json` (a shell, a command prefix, packages), `SYSTEM.md`,
- * `APPEND_SYSTEM.md`, `AGENTS.md`, prompts, sessions and the projects they
- * trusted stay out. Pi 0.87.1 writes `auth.json` in place.
- * Caveat: Pi's `FileAuthStorageBackend`
- * locks with `proper-lockfile` `{ realpath: false }`, so a concurrent refresh
- * from the person's own Pi and an others'-tasks Pi take separate lockfiles.
- * Absent files are skipped so a missing `~/.pi/agent` does not leave dangling
+ * `APPEND_SYSTEM.md`, `AGENTS.md`, `mcp.json`, prompts, sessions and the
+ * projects they trusted stay out. Pi 1.10.0 writes `auth.json` in place and
+ * locks the file the link resolves to (`proper-lockfile` with `realpath`, since
+ * Pi 1.x), so a refresh from the person's own Pi and one from an others'-tasks
+ * Pi through this link wait on one lock. Absent files are skipped so a missing `~/.pi/agent` does not leave dangling
  * links that fail Pi's `ensureFileExists()`.
  */
 export async function piAgentDirectoryForOthersTasks(
@@ -2323,6 +2325,8 @@ export async function piAgentDirectoryForOthersTasks(
   return directory;
 }
 
+/** Pi reads its bundled and locally saved models without starting a background
+ * catalog download. Opensteer manages the shipped Pi version. */
 async function piProcessEnvironment(
   environment: Readonly<Record<string, string>>,
   providerState: HarnessProviderState,
@@ -2421,7 +2425,7 @@ async function removePiCredential(
  * Pi loads a custom provider's models but leaves them unavailable unless
  * `models.json` names an `apiKey`. A key stored in `auth.json` under the same
  * provider id supersedes this value (measured), and a keyless server ignores
- * the bearer, so the real key never reaches this file. Pi 0.87.1 runs a value
+ * the bearer, so the real key never reaches this file. Pi 1.10.0 runs a value
  * starting with `!` as a shell command and interpolates `$NAME`; this one has
  * neither, so it is sent as the literal it is.
  */

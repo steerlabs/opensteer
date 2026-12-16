@@ -20,13 +20,17 @@ import {
   Footer,
   LinkRow,
   MenuRow,
+  NoteRow,
   PlaceholderRow,
   Section,
   SelectRow,
+  ToggleRow,
 } from "./settings-form-primitives.android.js";
 import type {
   AiAccountRow,
   AiAccountsForm,
+  AiEngineAccounts,
+  AiEngineInstallation,
   BackgroundModelsForm,
   SettingsFormProps,
 } from "./settings-form.types.js";
@@ -38,14 +42,11 @@ export function AiSettingsForm(
     | "modelAccess"
     | "aiAccounts"
     | "page"
-    | "engineUpdates"
-    | "onEngineUpdate"
     | "onChooseModel"
     | "onSetUpAi"
     | "backgroundModels"
   >,
 ): ReactNode {
-  const engineUpdates = props.engineUpdates ?? [];
   return (
     <>
       <Section>
@@ -62,27 +63,6 @@ export function AiSettingsForm(
       ) : null}
       {props.modelAccess ? <ModelAccess state={props.modelAccess} /> : null}
       {props.backgroundModels ? <BackgroundModels form={props.backgroundModels} /> : null}
-      {engineUpdates.length === 0 ? null : (
-        <Section title="AI">
-          {engineUpdates.map((engine) => (
-            <LinkRow
-              detail={engine.detail}
-              key={engine.key}
-              title={engine.name}
-              trailing={
-                engine.updateEnabled || engine.updating ? (
-                  <TextButton
-                    enabled={engine.updateEnabled && !engine.updating}
-                    onClick={() => props.onEngineUpdate?.(engine.environmentId, engine.driverKind)}
-                  >
-                    <Text>{engine.updating ? "Updating…" : "Update"}</Text>
-                  </TextButton>
-                ) : null
-              }
-            />
-          ))}
-        </Section>
-      )}
       {props.idleCompaction ? (
         <Section title={idleCompactionTitle} footer={idleCompactionHelp}>
           {/* One radio option per row: TalkBack hears a single selectable node, its state and
@@ -136,6 +116,9 @@ function Accounts({
       )}
       {form.groups.map((group) => (
         <Section key={group.driverKind} title={group.name}>
+          {group.installation ? (
+            <InstallationRows form={form} group={group} installation={group.installation} />
+          ) : null}
           {group.rows.map((row) => (
             <AccountRowView
               form={form}
@@ -144,15 +127,72 @@ function Accounts({
               row={row}
             />
           ))}
+          {group.empty === null ? null : <NoteRow text={group.empty} />}
           {group.addable ? (
             <ActionRow
-              disabled={form.busyId !== null}
+              disabled={form.busyId !== null || group.installation?.busy === true}
               label="Add account"
               onPress={() => form.onAdd(group.driverKind)}
             />
           ) : null}
+          {group.installation?.automatic ? (
+            <ToggleRow
+              detail={group.installation.automatic.description}
+              disabled={!group.installation.automatic.changeable || form.busyId !== null}
+              onChange={(enabled) => form.onAutomaticUpdates(group.driverKind, enabled)}
+              title="Update automatically"
+              value={group.installation.automatic.enabled}
+            />
+          ) : null}
         </Section>
       ))}
+    </>
+  );
+}
+
+/**
+ * The engine's version and its state with the one action that moves it on,
+ * then why updating matters for its models and the command to run by hand.
+ */
+function InstallationRows(props: {
+  readonly form: AiAccountsForm;
+  readonly group: AiEngineAccounts;
+  readonly installation: AiEngineInstallation;
+}): ReactNode {
+  const { form, group, installation } = props;
+  const { action, manualCommand } = installation;
+  const blocked = form.busyId !== null;
+  return (
+    <>
+      <LinkRow
+        detail={installation.detail || null}
+        detailTone={installation.tone === "bad" ? "attention" : undefined}
+        title={installation.title}
+        trailing={
+          action ? (
+            <TextButton
+              enabled={!blocked}
+              onClick={() => form.onEngineAction(group.driverKind, action.kind)}
+            >
+              <Text color={installation.tone === "bad" ? color.red : color.ember}>
+                {action.label}
+              </Text>
+            </TextButton>
+          ) : null
+        }
+      />
+      {installation.modelHint === null ? null : <NoteRow text={installation.modelHint} />}
+      {manualCommand === null ? null : (
+        <LinkRow
+          detail={manualCommand.command}
+          title={manualCommand.lead}
+          trailing={
+            <TextButton onClick={() => form.onCopyCommand(manualCommand.command)}>
+              <Text color={color.ember}>Copy</Text>
+            </TextButton>
+          }
+        />
+      )}
     </>
   );
 }

@@ -2,7 +2,11 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { prepareAntigravityLaunch, prepareAntigravityTitleLaunch } from "./environment.js";
+import {
+  antigravityBrowserCommand,
+  prepareAntigravityLaunch,
+  prepareAntigravityTitleLaunch,
+} from "./environment.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -182,5 +186,100 @@ describe("Antigravity launch environment", () => {
     await expect(
       readFile(join(title, "home", "antigravity-acp", "antigravity-oauth-token"), "utf8"),
     ).resolves.toBe('{"token":{"access_token":"t"}}\n');
+  });
+
+  it("isolates USERPROFILE and AppData on Windows and drops case-variant aliases", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-antigravity-windows-"));
+    temporaryDirectories.push(root);
+    const launch = await prepareAntigravityLaunch({
+      apiKey: "account-owned-key",
+      authMethod: "gemini-api-key",
+      baseEnvironment: {
+        AppData: "C:\\Users\\person\\AppData\\Roaming",
+        Gemini_Api_Key: "ambient-secret",
+        HOME: "C:\\Users\\person",
+        LocalAppData: "C:\\Users\\person\\AppData\\Local",
+        Path: "C:\\Windows\\System32",
+        UserProfile: "C:\\Users\\person",
+        browser: "ambient-browser",
+      },
+      config: { gcpLocation: "", gcpProject: "" },
+      isolateHome: true,
+      nodeExecutable: "C:\\Program Files\\Opensteer\\node.exe",
+      platform: "win32",
+      providerState: {
+        continuationKey: "profile-1",
+        kind: "isolated",
+        privateStateRoot: root,
+        providerHomeDirectory: join(root, "profile"),
+        store: { directory: join(root, "profile"), id: "profile-1" },
+      },
+      runtime: { executable: join(root, "runtime", "agy.exe") },
+    });
+
+    const strippedHome = join(root, "antigravity-stripped-home");
+    expect(launch.environment).toMatchObject({
+      APPDATA: join(strippedHome, "AppData", "Roaming"),
+      GEMINI_API_KEY: "account-owned-key",
+      HOME: strippedHome,
+      LOCALAPPDATA: join(strippedHome, "AppData", "Local"),
+      Path: "C:\\Windows\\System32",
+      USERPROFILE: strippedHome,
+    });
+    for (const alias of ["AppData", "Gemini_Api_Key", "LocalAppData", "UserProfile", "browser"]) {
+      expect(launch.environment).not.toHaveProperty(alias);
+    }
+    // No Linux CA bundle lookup on Windows.
+    expect(launch.environment).not.toHaveProperty("SSL_CERT_FILE");
+    expect(launch.environment.BROWSER).toBe(
+      antigravityBrowserCommand("C:\\Program Files\\Opensteer\\node.exe", "win32"),
+    );
+  });
+
+  it("names the browser helper with forward slashes on Windows and refuses an unsplittable path", () => {
+    const command = antigravityBrowserCommand("C:\\Program Files\\Opensteer\\node.exe", "win32");
+    expect(command.startsWith("'C:/Program Files/Opensteer/node.exe' '-e' ")).toBe(true);
+    expect(command.slice(0, command.indexOf(" '-e' "))).not.toContain("\\");
+    expect(command.endsWith(" '--' '%s'")).toBe(true);
+    expect(antigravityBrowserCommand("/opt/It's Opensteer/node", "darwin")).toContain(
+      `'/opt/It'"'"'s Opensteer/node'`,
+    );
+    expect(() => antigravityBrowserCommand("C:\\a;b\\node.exe", "win32")).toThrow(
+      "cannot be used to suppress Antigravity browser launches",
+    );
+    for (const path of ["/opt/node\nx", "/opt/%s/node"]) {
+      expect(() => antigravityBrowserCommand(path, "linux")).toThrow(
+        "cannot be used to suppress Antigravity browser launches",
+      );
+    }
+  });
+
+  it("gives an ephemeral Windows title process its own USERPROFILE and AppData", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opensteer-antigravity-windows-title-"));
+    temporaryDirectories.push(root);
+    const title = join(root, "title");
+    const launch = await prepareAntigravityTitleLaunch({
+      authMethod: "oauth-personal",
+      baseEnvironment: { Path: "C:\\Windows", UserProfile: "C:\\Users\\person" },
+      config: { gcpLocation: "", gcpProject: "" },
+      directory: title,
+      nodeExecutable: "C:\\node.exe",
+      platform: "win32",
+      providerState: {
+        continuationKey: "profile-1",
+        kind: "isolated",
+        privateStateRoot: root,
+        providerHomeDirectory: join(root, "account"),
+        store: { directory: join(root, "account"), id: "profile-1" },
+      },
+      runtime: { executable: join(root, "runtime", "agy.exe") },
+    });
+    expect(launch.environment).toMatchObject({
+      APPDATA: join(title, "AppData", "Roaming"),
+      HOME: title,
+      LOCALAPPDATA: join(title, "AppData", "Local"),
+      USERPROFILE: title,
+    });
+    expect(launch.environment).not.toHaveProperty("UserProfile");
   });
 });

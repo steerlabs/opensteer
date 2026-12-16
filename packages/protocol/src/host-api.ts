@@ -893,6 +893,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("harness.delete"),
   }),
   z.strictObject({
+    automaticUpdates: z.boolean().optional(),
     driverKind: HarnessIdSchema,
     environmentId: EnvironmentIdSchema,
     idempotencyKey: idempotencyKeySchema,

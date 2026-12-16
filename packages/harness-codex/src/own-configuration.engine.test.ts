@@ -318,7 +318,7 @@ async function codexRun(input: {
       for await (const event of session.events) {
         events.push(event);
         if (event.type === "request.opened") {
-          // Decline using the same helper the product uses: Codex 0.162.0
+          // Decline using the same helper the product uses: Codex 0.178.0
           // offers "allow-once" and "cancel" on command approvals, not "reject".
           const presentation = event.data.request.presentation;
           const options = presentation.kind === "choice" ? presentation.options : [];
@@ -413,7 +413,7 @@ it("runs a connected agent's or a chat's Supervised task from an Opensteer-owned
   expect(run.othersConfig).not.toContain("PERSON-AGENT-MARKER");
   expect(run.othersConfig).not.toContain("trust_level");
   // (A) The mode holds: neither the person's nor the project's command rule applies.
-  // Declining with what Codex 0.162.0 offers ("cancel") stops the command and interrupts cleanly.
+  // Declining with what Codex 0.178.0 offers ("cancel") stops the command and interrupts cleanly.
   const opened = run.events.filter((event) => event.type === "request.opened");
   expect(opened).toHaveLength(1);
   expect(run.commandRan).toBe(false);

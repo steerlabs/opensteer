@@ -50,7 +50,7 @@ describe("EngineInstallationResolver", () => {
         expect(installed.plan?.args).toEqual([
           "install",
           "--global",
-          packageName + "@latest",
+          packageName + "@0.177.4",
           "--prefix",
           prefix,
         ]);
@@ -82,7 +82,7 @@ describe("EngineInstallationResolver", () => {
     {
       name: "npm global",
       path: "npm-prefix/lib/node_modules/@openai/codex/bin/codex",
-      expected: ["install", "--global", "@openai/codex@latest"],
+      expected: ["install", "--global", "@openai/codex@0.166.0"],
       managers: ["npm"],
     },
     {
@@ -100,21 +100,21 @@ describe("EngineInstallationResolver", () => {
     {
       name: "npm package beneath a Homebrew Node formula is npm-owned",
       path: "brew/Cellar/node/24.0.0/lib/node_modules/@openai/codex/bin/codex",
-      expected: ["install", "--global", "@openai/codex@latest"],
+      expected: ["install", "--global", "@openai/codex@0.166.0"],
       managers: ["npm", "brew"],
       npmRoot: "brew/Cellar/node/24.0.0/lib/node_modules",
     },
     {
       name: "npm global whose root has no lib directory, as on Windows",
       path: "npm/node_modules/@openai/codex/bin/codex",
-      expected: ["install", "--global", "@openai/codex@latest"],
+      expected: ["install", "--global", "@openai/codex@0.166.0"],
       managers: ["npm"],
       npmRoot: "npm/node_modules",
     },
     {
       name: "npm's Windows command shim beside its root",
       path: "npm/codex.cmd",
-      expected: ["install", "--global", "@openai/codex@latest"],
+      expected: ["install", "--global", "@openai/codex@0.166.0"],
       managers: ["npm"],
       npmRoot: "npm/node_modules",
     },
@@ -134,6 +134,9 @@ describe("EngineInstallationResolver", () => {
     });
     const resolved = await resolver.resolve(executable, codex, "ambient");
     expect(resolved.plan?.args).toEqual(expected);
+    const pinned = expected.some((arg) => arg.endsWith("@0.166.0"));
+    expect(resolved.plan?.targetVersion).toBe(pinned ? "0.166.0" : undefined);
+    expect(Boolean(resolved.plan?.installationKey)).toBe(pinned);
     expect(resolved.descriptor).toMatchObject({
       latestVersion: "0.166.0",
       update: "available",
@@ -321,6 +324,26 @@ describe("EngineInstallationResolver", () => {
     });
     expect(resolved.plan?.environment).not.toHaveProperty("OPENAI_API_KEY");
     expect(resolved.plan?.environment).not.toHaveProperty("UNRELATED_SESSION_TOKEN");
+  });
+
+  it("declines an installer that only offers unsupported releases", async () => {
+    const { executable, PATH, root } = await installedCodex(
+      "npm-prefix/lib/node_modules/@openai/codex/bin/codex",
+      ["npm"],
+    );
+    const resolver = new EngineInstallationResolver({
+      environment: { PATH },
+      run: async (_command, args) => {
+        if (args[0] === "--version") return result("codex-cli 0.145.0");
+        if (args[0] === "root") return result(join(root, "npm-prefix/lib/node_modules"));
+        if (args[0] === "view") return result('"0.150.0"');
+        return result("");
+      },
+    });
+    const resolved = await resolver.resolve(executable, codex, "ambient");
+    expect(resolved.plan).toBeUndefined();
+    expect(resolved.descriptor.update).toBe("manual");
+    expect(resolved.descriptor.detail).toContain("0.156.0");
   });
 
   it("keeps the Windows baseline for update subprocesses, with one spelling per name", async () => {

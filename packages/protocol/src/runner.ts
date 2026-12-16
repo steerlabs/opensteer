@@ -437,6 +437,8 @@ const SteerExecutionSchema = runnerCommandBase.extend({
 });
 
 const UpdateHarnessSchema = runnerCommandBase.extend({
+  /** When present this changes the installation's preference only. */
+  automaticUpdates: z.boolean().optional(),
   driverKind: HarnessIdSchema,
   environmentId: EnvironmentIdSchema,
   type: z.literal("harness.update"),
@@ -618,6 +620,9 @@ export const HarnessSourceDescriptorSchema = z.object({
 export type HarnessSourceDescriptor = z.infer<typeof HarnessSourceDescriptorSchema>;
 
 export const HarnessInstallationSchema = z.object({
+  /** Present only for CLI installations that can target a specific version. */
+  automaticUpdates: z.boolean().optional(),
+  modelUpdateHint: z.string().trim().min(1).max(500).optional(),
   detail: z.string().trim().min(1).max(2_000).optional(),
   latestVersion: z.string().trim().min(1).max(120).nullable(),
   manualCommand: z.string().trim().min(1).max(500).optional(),
@@ -626,6 +631,13 @@ export const HarnessInstallationSchema = z.object({
   version: z.string().trim().min(1).max(120),
 });
 export type HarnessInstallation = z.infer<typeof HarnessInstallationSchema>;
+
+/** A Runner-managed release may coexist with a user-installed CLI. */
+const HarnessManagedRuntimeSchema = z.object({
+  kind: z.enum(["bundled", "downloaded"]),
+  version: z.string().trim().min(1).max(120),
+});
+export type HarnessManagedRuntime = z.infer<typeof HarnessManagedRuntimeSchema>;
 
 export const HarnessInstallStateSchema = z.object({
   detail: z.string().trim().min(1).max(2_000).optional(),
@@ -675,6 +687,7 @@ const runnableHarnessDriver = z.object({
     })
     .optional(),
   note: z.string().trim().min(1).max(500).optional(),
+  managedRuntime: HarnessManagedRuntimeSchema.optional(),
   /** Absent on Runners that predate installed-engine maintenance. */
   installation: HarnessInstallationSchema.optional(),
   /** Absent when the engine is already installed or on Runners without in-place install. */

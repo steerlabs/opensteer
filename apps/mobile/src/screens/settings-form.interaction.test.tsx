@@ -3,7 +3,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SettingsFormProps } from "./settings-form.types.js";
+import type {
+  AiAccountsForm,
+  AiEngineInstallation,
+  SettingsFormProps,
+} from "./settings-form.types.js";
 
 /*
  * How the phone's Settings could misdirect or clutter:
@@ -17,7 +21,10 @@ import type { SettingsFormProps } from "./settings-form.types.js";
 
 // Settings rows draw their glyphs as Material Symbols on Android.
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
-vi.mock("react-native", () => ({ Linking: { openURL: vi.fn() } }));
+vi.mock("react-native", () => ({
+  Linking: { openURL: vi.fn() },
+  useWindowDimensions: () => ({ fontScale: 1 }),
+}));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("react-native-worklets", () => ({
   scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
@@ -99,29 +106,148 @@ describe("Settings on a phone", () => {
 });
 
 describe("Settings → AI services on a phone", () => {
-  it("shows update state and invokes the engine update", async () => {
-    const onEngineUpdate = vi.fn();
-    await render({
-      engineUpdates: [
+  function aiAccounts(
+    installation: AiEngineInstallation | null,
+    overrides: Partial<AiAccountsForm> = {},
+  ): AiAccountsForm {
+    return {
+      busyId: null,
+      confirmation: null,
+      groups: [
         {
-          detail: "Update available · 0.166.0",
+          addable: true,
           driverKind: "codex",
-          environmentId: "env_1",
-          key: "env_1:codex",
+          empty: null,
+          installation,
           name: "Codex",
-          updateEnabled: true,
-          updating: false,
+          rows: [],
         },
       ],
-      onEngineUpdate,
-    });
-    expect(document.body.textContent).toContain("AI");
-    expect(document.body.textContent).toContain("Update available · 0.166.0");
+      line: null,
+      locationId: null,
+      locations: [],
+      onAction: vi.fn(),
+      onAdd: vi.fn(),
+      onAutomaticUpdates: vi.fn(),
+      onChooseLocation: vi.fn(),
+      onCopyCommand: vi.fn(),
+      onEngineAction: vi.fn(),
+      ...overrides,
+    };
+  }
+  const updatable: AiEngineInstallation = {
+    action: { kind: "update", label: "Update" },
+    automatic: {
+      changeable: true,
+      description:
+        "Waits 24 hours, then updates this computer’s shared Codex CLI when Opensteer is idle.",
+      enabled: false,
+    },
+    busy: false,
+    detail: "0.166.0 available",
+    manualCommand: null,
+    modelHint: "Update Codex to use the newest models.",
+    title: "Version 0.163.0",
+    tone: "warn",
+  };
+
+  it("keeps an engine's version and update with its accounts", async () => {
+    const form = aiAccounts(updatable);
+    await render({ aiAccounts: form, page: "ai" });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("Version 0.163.0");
+    expect(text).toContain("0.166.0 available");
+    // The hint is said once, inside the engine's own group.
+    expect(text.split("Update Codex to use the newest models.")).toHaveLength(2);
+    expect(text.indexOf("Version 0.163.0")).toBeLessThan(text.indexOf("Add account"));
     const update = [...document.querySelectorAll("button")].find(
       (button) => button.textContent === "Update",
     );
     await act(async () => update?.click());
-    expect(onEngineUpdate).toHaveBeenCalledWith("env_1", "codex");
+    expect(form.onEngineAction).toHaveBeenCalledWith("codex", "update");
+  });
+
+  it("turns automatic updates on from the switch that describes them", async () => {
+    const form = aiAccounts(updatable);
+    await render({ aiAccounts: form, page: "ai" });
+    const toggle = rowTitled("Update automatically");
+    expect(toggle?.textContent).toContain("shared Codex CLI when Opensteer is idle");
+    await act(async () => toggle?.click());
+    expect(form.onAutomaticUpdates).toHaveBeenCalledWith("codex", true);
+  });
+
+  it("keeps a failed update's detail beside Retry and a copyable command", async () => {
+    const form = aiAccounts({
+      ...updatable,
+      action: { kind: "update", label: "Retry update" },
+      automatic: null,
+      detail: "Update failed\nThe CLI still reports 0.163.0.",
+      manualCommand: {
+        command: "npm i -g @openai/codex@latest",
+        lead: "To update it yourself, run",
+      },
+      modelHint: null,
+      tone: "bad",
+    });
+    await render({ aiAccounts: form, page: "ai" });
+    expect(document.body.textContent).toContain("The CLI still reports 0.163.0.");
+    expect(document.body.textContent).not.toContain("Update automatically");
+    const copy = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Copy",
+    );
+    await act(async () => copy?.click());
+    expect(form.onCopyCommand).toHaveBeenCalledWith("npm i -g @openai/codex@latest");
+  });
+
+  it("offers Install for an engine that isn't installed, and says why one has no account", async () => {
+    const form = aiAccounts(
+      {
+        action: { kind: "install", label: "Install" },
+        automatic: null,
+        busy: false,
+        detail: "",
+        manualCommand: null,
+        modelHint: null,
+        title: "Not installed",
+        tone: "quiet",
+      },
+      {
+        groups: [
+          {
+            addable: false,
+            driverKind: "claude",
+            empty: null,
+            installation: {
+              action: { kind: "install", label: "Install" },
+              automatic: null,
+              busy: false,
+              detail: "",
+              manualCommand: null,
+              modelHint: null,
+              title: "Not installed",
+              tone: "quiet",
+            },
+            name: "Claude Code",
+            rows: [],
+          },
+          {
+            addable: false,
+            driverKind: "cursor",
+            empty: "Cursor's CLI is not installed on this computer.",
+            installation: null,
+            name: "Cursor",
+            rows: [],
+          },
+        ],
+      },
+    );
+    await render({ aiAccounts: form, page: "ai" });
+    expect(document.body.textContent).toContain("Cursor's CLI is not installed on this computer.");
+    const install = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Install",
+    );
+    await act(async () => install?.click());
+    expect(form.onEngineAction).toHaveBeenCalledWith("claude", "install");
   });
 });
 
