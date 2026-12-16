@@ -777,6 +777,8 @@ export const CommandRequestPartSchema = z.object({
   sentence: z.string().min(1).max(requestTitleMaxLength).optional(),
   /** What it gives to whom, when it widens something; null when it does not. */
   gives: z.string().max(1_000).nullable(),
+  /** Everyone else who can use the thing once it is allowed, as the person knows them. */
+  alsoCovers: z.array(z.string().min(1).max(200)).max(201).optional(),
   /** The command as proposed, without its key and without anything only the person types. */
   command: RequestJsonObjectSchema,
   /**

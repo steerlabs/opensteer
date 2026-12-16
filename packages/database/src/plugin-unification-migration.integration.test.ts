@@ -1400,9 +1400,9 @@ it("migrates only approved active app pages to person-owned Supervised connectio
       })),
     ),
   );
-  expect(
-    await new AgentConnectionStore(historicalPluginReaders(database)).list(home.userId),
-  ).toEqual(
+  // Today's store reads them once the Home is current.
+  await migrateToLatest(database);
+  expect(await new AgentConnectionStore(database).list(home.userId)).toEqual(
     expect.arrayContaining(
       [read, readWrite].map((pluginId) =>
         expect.objectContaining({

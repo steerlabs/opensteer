@@ -211,6 +211,8 @@ it("keeps a selection and alias through disconnect, re-allow, replay and stale r
   expect(await save({ ...target, rule: null }, options)).toEqual({
     result: first.result,
     effects: null,
+    plugin: null,
+    plugin: null,
   });
   expect(options.widens).toHaveBeenCalledOnce();
   expect(

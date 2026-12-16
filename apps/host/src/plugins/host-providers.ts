@@ -741,12 +741,13 @@ export class HostProviders {
         );
     // A data app its device cannot serve now (off, offline, asleep, stopped) reads
     // as a call to it says it, for a connected agent and a Run alike, each in its own words: the
-    // device's own refusal first, for the app and each operation. Once per device, from the
+    // device's own refusal first, for the app and each operation. Once per app, from the
     // device's switches and name the approval's row brought (facts.connectionFor, read for the
     // listing anyway) and the Home's own state of it: no statement of its own (rule 7).
     const refusals = new Map<string, Promise<Blocked | undefined>>();
     const deviceRefusal = (deviceId: DeviceId, connectionId: string | null) => {
-      let refusal = refusals.get(deviceId);
+      const key = `${deviceId}:${connectionId ?? ""}`;
+      let refusal = refusals.get(key);
       if (!refusal) {
         refusal = (async () => {
           const row = connectionId
@@ -768,7 +769,7 @@ export class HostProviders {
           // A device the Home no longer knows, or whose driver is not loaded, is left to what the
           // inventory says of it: the listing and the call alike.
           .catch(() => undefined);
-        refusals.set(deviceId, refusal);
+        refusals.set(key, refusal);
       }
       return refusal;
     };

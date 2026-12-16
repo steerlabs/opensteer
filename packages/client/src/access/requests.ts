@@ -77,9 +77,7 @@ function subject(view: AccessView, target: AccessTarget) {
 }
 
 export function accessRequestView(
-  request: Pick<Request, "status" | "originatingConnectionId"> & {
-    command?: (CommandRequestPart & { alsoCovers?: readonly string[] }) | undefined;
-  },
+  request: Pick<Request, "status" | "originatingConnectionId" | "command">,
   view: AccessView,
 ) {
   const part = request.command;

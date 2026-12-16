@@ -135,7 +135,7 @@ export async function pluginAccessView(
           : {}),
         own: accountId
           ? (rules.accountRules.find((row) => row.accountId === accountId)?.decision ?? null)
-          : (saved?.decision ?? null),
+          : rules.decision,
         needs,
         agents: agents.flatMap((agent, i) =>
           given(held[i]!, pluginId, accountId)

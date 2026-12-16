@@ -111,17 +111,6 @@ integration("device data apps as plugin tools", () => {
       "apple-reminders",
     );
     const reminders = await setComputerApp(host, computer, remindersSetup, remindersSetup.id);
-    // Messages, approved on the Mac and never granted to the task below.
-    if (options.messages) {
-      const messagesSetup = await requestComputerAppSetup(
-        host,
-        computer.runnerId,
-        "read-write",
-        "messages-write",
-        "apple-messages",
-      );
-      await setComputerApp(host, computer, messagesSetup, messagesSetup.id);
-    }
     const run = await dispatchCallerRun(host, caller, { key: "device-plugins", title: "Plan" });
     closers.unshift(() => run.complete());
     const gateway = await integrationGateway(run.integrationTools);
@@ -249,7 +238,7 @@ integration("device data apps as plugin tools", () => {
     const expectOwnReasons = (seen: Awaited<ReturnType<typeof answers>>) => {
       const text = JSON.stringify(seen);
       expect(text).not.toContain("This task runs read-only.");
-      // Messages was never granted to this task: its read asks for the grant.
+      // Messages is on Ask first, so its read asks for access.
       expect(JSON.stringify(seen.messages), text).toContain('"code":"access_required"');
       expect(JSON.stringify(seen.messages), text).toContain("Call access_request");
       // Reminders is granted: what keeps its read is the Mac's missing permission.
@@ -290,63 +279,6 @@ integration("device data apps as plugin tools", () => {
       expectOwnReasons(await answers(supervised));
     }
     expect(helper.invocations).toEqual([]);
-  });
-
-  it("saves an installed plugin's rule from Settings and holds the next call to it", async () => {
-    const { host, gateway } = await start();
-    const installed = await host.runtime.plugins!.install(
-      {
-        kind: "files",
-        name: "Fixture",
-        files: pluginFixtureFiles(1),
-        publication: await new EngineHome(host.store.database, host.ownerId).publication("Fixture"),
-      },
-      { caller: "personal", mode: "automatic" as const },
-    );
-    expect(installed.status).toBe("installed");
-    const headers = { headers: host.ownerHeaders };
-    const rule = async () =>
-      (await testRpcData(host.origin, "access.get", {}, headers)).plugins.find(
-        ({ name }) => name === "Fixture",
-      )!;
-    const read = async () =>
-      JSON.stringify(
-        await gateway.call("plugin_call", {
-          calls: { path: "tools.fixture.read", input: { amount: 2 } },
-        }),
-      );
-    const set = async (decision: "allow" | "ask" | "refuse", expectedRevision: string) => {
-      const { pluginId } = await rule();
-      const command = {
-        type: "access.set" as const,
-        idempotencyKey: randomUUID(),
-        expectedRevision,
-        change: {
-          kind: "plugin" as const,
-          pluginId,
-          source: { kind: "plugin" as const },
-          rule: decision,
-        },
-      };
-      const saved = await testRpcData(host.origin, "commands.dispatch", command, headers);
-      // A replay answers the same and does nothing again.
-      expect(await testRpcData(host.origin, "commands.dispatch", command, headers)).toEqual(saved);
-      return saved;
-    };
-
-    const first = await rule();
-    expect(first).toMatchObject({ fromDevice: false, sources: [{ decision: "allow", own: null }] });
-    expect(await read()).toContain('"value":3');
-
-    expect(await set("ask", first.revision)).toMatchObject({ outcome: "saved", decision: "ask" });
-    expect((await rule()).sources).toMatchObject([{ decision: "ask", own: "ask" }]);
-    expect(await read()).toContain("must be asked first");
-    expect(await set("allow", first.revision)).toMatchObject({ outcome: "conflict" });
-
-    expect(await set("refuse", (await rule()).revision)).toMatchObject({ decision: "refuse" });
-    expect(await read()).not.toContain('"value":3');
-    expect(await set("allow", (await rule()).revision)).toMatchObject({ decision: "allow" });
-    expect(await read()).toContain('"value":3');
   });
 
   it("finds, describes and calls device tools, mixes them with a cloud plugin, and refuses what approvals do not allow", async () => {
@@ -392,10 +324,55 @@ integration("device data apps as plugin tools", () => {
       code: `const events = await tools[${JSON.stringify(localNamespace("calendar-studio-mac", `app_device_${calendar.connection.id}`))}].list_events({ start: "2026-10-01", end: "2026-10-02" });
 return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
     });
-    expect(mixed).toMatchObject({
+    expect(mixed, JSON.stringify(mixed)).toMatchObject({
       status: "completed",
       result: { execution: { ok: true, value: { events: page, cloud: 3 } } },
     });
+
+    // The plugin's rule, saved from Settings, holds the very next call.
+    const headers = { headers: host.ownerHeaders };
+    const fixtureRule = async () =>
+      (await testRpcData(host.origin, "access.get", {}, headers)).plugins.find(
+        ({ name }) => name === "Fixture",
+      )!;
+    const readFixture = async () =>
+      JSON.stringify(
+        await gateway.call("plugin_call", {
+          calls: { path: "tools.fixture.read", input: { amount: 2 } },
+        }),
+      );
+    const setRule = async (decision: "allow" | "ask" | "refuse", expectedRevision: string) => {
+      const { pluginId } = await fixtureRule();
+      const command = {
+        type: "access.set" as const,
+        idempotencyKey: randomUUID(),
+        expectedRevision,
+        change: {
+          kind: "plugin" as const,
+          pluginId,
+          source: { kind: "plugin" as const },
+          rule: decision,
+        },
+      };
+      const saved = await testRpcData(host.origin, "commands.dispatch", command, headers);
+      // A replay answers the same and does nothing again.
+      expect(await testRpcData(host.origin, "commands.dispatch", command, headers)).toEqual(saved);
+      return saved;
+    };
+
+    const firstRule = await fixtureRule();
+    expect(firstRule).toMatchObject({ fromDevice: false, sources: [{ decision: "allow", own: "allow" }] });
+    expect(await readFixture()).toContain('"value":3');
+
+    expect(await setRule("ask", firstRule.revision)).toMatchObject({ outcome: "saved", decision: "ask" });
+    expect((await fixtureRule()).sources).toMatchObject([{ decision: "ask", own: "ask" }]);
+    expect(await readFixture()).toContain("must be asked first");
+    expect(await setRule("allow", firstRule.revision)).toMatchObject({ outcome: "conflict" });
+
+    expect(await setRule("refuse", (await fixtureRule()).revision)).toMatchObject({ decision: "refuse" });
+    expect(await readFixture()).not.toContain('"value":3');
+    expect(await setRule("allow", (await fixtureRule()).revision)).toMatchObject({ decision: "allow" });
+    expect(await readFixture()).toContain('"value":3');
 
     // The Mac approved Calendar for reading only: a change is refused before it reaches the Mac.
     const createEvent = await pluginPath(gateway, "create_event", "create_event");
@@ -633,9 +610,9 @@ return { found, described, refused };`,
     const offlineError = {
       code: "computer_offline",
       message: "Device is offline. Do not request access.",
-      next: `computerId=${computer.runnerId}, access=apps. Continue without it and tell the person what the message says.`,
+      next: `computerId=${computer.runnerId}, access=apple-calendar. Continue without it and tell the person what the message says.`,
     };
-    expect(offline.raw).toMatchObject({
+    expect(offline.raw, JSON.stringify(offline.raw)).toMatchObject({
       isError: true,
       structuredContent: { error: offlineError },
     });
