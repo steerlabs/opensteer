@@ -1,0 +1,292 @@
+import { AccessSetCommandSchema, type AccessView } from "@opensteer/protocol";
+import { describe, expect, it } from "vitest";
+import { MockAccess } from "../mock/mock-access.js";
+import {
+  accessCopy,
+  appPickerView,
+  appRow,
+  checkAccessFolder,
+  computerUseView,
+  deviceAccessRows,
+  deviceAccessView,
+  filesView,
+  previewAccessChange,
+  setupAccessChanges,
+  setupAccessDraft,
+  setupAccessView,
+  setupEnrollmentAccess,
+} from "./index.js";
+
+const mock = new MockAccess();
+const agents = mock.connections(new Date());
+const view: AccessView = mock.read(agents);
+const studio = view.devices[0]!,
+  air = view.devices[1]!,
+  phone = view.devices[2]!;
+const deviceId = air.deviceId;
+const home = "/Users/tim";
+const app = { bundleId: "com.example.Editor", displayName: "Editor", teamId: null };
+describe("Devices", () => {
+  it("puts the main computer first and this device next, and explains exceptions", () => {
+    expect(
+      deviceAccessRows(view, phone.deviceId).map((r) => [r.title, r.summary, r.detail]),
+    ).toEqual([
+      ["Studio Mac", "Full access, 4 changed", "Runs your tasks"],
+      ["Tim's iPhone", "Full access", "This iPhone"],
+      ["MacBook Air", "Full access", null],
+    ]);
+    const page = deviceAccessView(view, studio);
+    expect(page.preset?.choices.map((c) => c.label)).toEqual(["Full access", "Ask first"]);
+    expect(page.preset?.note).toBe("Your changes below still apply.");
+    expect(page.preset?.reset?.change).toEqual({
+      kind: "device",
+      deviceId: studio.deviceId,
+      access: "allow",
+      reset: true,
+    });
+    expect(page.rows.map((r) => [r.title, r.summary])).toEqual([
+      ["Computer Use", "All apps"],
+      ["Files and commands", "Always on"],
+      ["Plugins", "4"],
+    ]);
+    expect(page.rows[0]?.detail).toBe("2 apps set differently");
+    expect(page.rows[1]?.destination).toBeNull();
+    expect(page.who?.note).toBe("Claude Code and Codex can also use this Mac.");
+    expect(page.browser).toBe(
+      "Agents can also use Opensteer's browser here. It's separate from your Chrome.",
+    );
+    expect(deviceAccessView(view, air)).toMatchObject({
+      needs: { title: "Finish Computer Use setup" },
+      preset: { note: "Includes apps and plugins you add later." },
+    });
+    expect(deviceAccessView(view, air, { setup: true, browser: false })).toMatchObject({
+      needs: null,
+      browser: null,
+      who: null,
+    });
+  });
+  it("keeps a disabled device's saved choices out of the effective summary", () => {
+    const changed = { ...air, access: "ask" as const, changed: 2 };
+    expect(deviceAccessRows({ devices: [changed], plugins: [] })[0]!.summary).toBe(
+      "Ask first, 2 changed",
+    );
+    expect(deviceAccessView(view, { ...changed, changed: 0 }).preset?.note).toBe(accessCopy.ask);
+    const off = { ...changed, access: "none" as const };
+    expect(deviceAccessRows({ devices: [off], plugins: [] })[0]!.summary).toBe("No access");
+    const page = deviceAccessView(view, off);
+    expect(page).toMatchObject({
+      needs: null,
+      browser: null,
+      who: null,
+      preset: {
+        reset: null,
+        note: "Agents can't use this Mac or ask to. Your choices below are saved.",
+      },
+    });
+    expect(page.rows.slice(0, 2).map((r) => r.summary)).toEqual(["Don't allow", "Don't allow"]);
+    expect(computerUseView(off)).toMatchObject({ rows: [], choices: [], choose: null });
+    expect(filesView(off, studio.name)).toMatchObject({
+      rows: [],
+      choices: [],
+      add: null,
+      runTasks: null,
+    });
+  });
+  it("shows a screen where supported, skips a phone's files and browser, and fixes the cloud computer's files", () => {
+    const mobile = deviceAccessView(view, phone);
+    expect(mobile).toMatchObject({
+      phone: true,
+      browser: null,
+      rows: [{ detail: "Phone screen", summary: "Ask first" }, { title: "Plugins" }],
+    });
+    expect(filesView(phone, studio.name)).toBeNull();
+    expect(deviceAccessView(view, { ...phone, screen: null }).rows).toHaveLength(1);
+    const cloud = deviceAccessView(view, { ...studio, platform: "cloud", apps: null, plugins: [] });
+    expect(cloud).toMatchObject({
+      cloud: true,
+      preset: null,
+      rows: [{ summary: "Always on", destination: null }],
+    });
+  });
+});
+describe("Computer Use", () => {
+  it.each([
+    ["allow", "allow", "All apps"],
+    ["ask", "ask", "Ask first"],
+    ["selected", "refuse", "0 apps"],
+    ["refuse", "refuse", "Don't allow"],
+  ] as const)("resolves %s and clears matching exceptions", (rule, usual, summary) => {
+    const current = previewAccessChange(view, { kind: "apps", deviceId, rule });
+    const device = current.devices[1]!;
+    const page = computerUseView(device);
+    expect(page.summary).toBe(summary);
+    expect(page.choices.map((c) => c.label)).toEqual([
+      "Allow all apps",
+      "Ask first",
+      "Specific apps",
+      "Don't allow",
+    ]);
+    const row = appRow(device, app);
+    expect(row.decision).toBe(usual);
+    expect(row.change(usual)).toMatchObject({ rule: null });
+    expect(row.change(null)).toMatchObject({ rule: null });
+    const next = previewAccessChange(current, row.change(usual === "allow" ? "ask" : "allow"))
+      .devices[1]!;
+    expect(computerUseView(next).rows).toHaveLength(rule === "refuse" ? 0 : 1);
+    expect(appRow(next, app).checked).toBe(rule !== "refuse");
+    expect(appPickerView(device, { total: 0, apps: [] }, "Editor").empty).toBe(
+      "No app called “Editor” on MacBook Air.",
+    );
+  });
+  it.each(["windows", "linux"])("can only ask about a new app on %s", (platform) => {
+    const pc = { ...air, platform, apps: { ...air.apps!, canAllowAll: false } };
+    const page = computerUseView(pc);
+    expect(page.choices.map((c) => c.value)).toEqual(["ask", "selected", "refuse"]);
+    expect(page.rule).toBe("ask");
+    const picker = appPickerView(pc, {
+      apps: [],
+      desktopApps: [
+        {
+          identity: {
+            platform: "linux",
+            desktopId: null,
+            packageIdentity: null,
+            displayName: "Code",
+            executableIdentity: "/bin/code",
+          },
+          running: true,
+        },
+      ],
+      total: 1,
+    });
+    expect(picker.rows[0]).toMatchObject({ checked: true, decision: "ask", running: true });
+  });
+  it("keeps a renamed app by identity and offers only single screen choices on a phone", () => {
+    const { app } = studio.apps!.set[0]!;
+    expect(appRow(studio, { ...app, displayName: "New name" }).decision).toBe("ask");
+    const page = computerUseView(phone);
+    expect(page.choices).toEqual([]);
+    expect(page.screen?.choices.map((c) => c.change.rule)).toEqual(["allow", null, "refuse"]);
+    expect(
+      computerUseView(previewAccessChange(view, page.screen!.choices[0]!.change).devices[2]!)
+        .summary,
+    ).toBe("Allow");
+  });
+});
+describe("Files and commands", () => {
+  it.each([
+    ["~/Work", "You already picked ~/Work."],
+    ["~/Work/Notes", "~/Work/Notes is inside ~/Work, which you already picked."],
+    ["~", "~ contains ~/Work. Remove that one first."],
+    ["Work", "Enter a full folder path, like ~/Documents."],
+    ["/", "Enter a full folder path, like ~/Documents."],
+    ["~/Work/..", "Enter a full folder path, like ~/Documents."],
+  ])("checks %s against existing folders", (path, expected) => {
+    expect(checkAccessFolder([{ path: home + "/Work", mode: "read" }], path, home)).toEqual({
+      problem: expected,
+      folder: null,
+    });
+  });
+  it("uses the device's home and the shared Windows path checks", () => {
+    expect(checkAccessFolder([], "  ~/Work/// ", home).folder).toEqual({
+      path: home + "/Work",
+      mode: "read",
+    });
+    expect(checkAccessFolder([], "~/Work").folder).toBeNull();
+    expect(
+      checkAccessFolder([{ path: "C:\\Work", mode: "read" }], "c:/work/new").problem,
+    ).toContain("inside");
+    expect(
+      checkAccessFolder([{ path: home + "/Work", mode: "read" }], "~/Work2", home).problem,
+    ).toBeNull();
+    expect(
+      checkAccessFolder(
+        Array.from({ length: 32 }, (_, i) => ({ path: "/" + i, mode: "read" })),
+        "/more",
+      ).problem,
+    ).toContain("32");
+  });
+  it("changes one folder at a time, turns commands and tasks off, and leaves the main computer fixed", () => {
+    const page = filesView(air, studio.name, home)!;
+    expect(page.choices.map((c) => c.label)).toEqual([
+      "All files and commands",
+      "Ask first",
+      "Specific folders",
+      "Don't allow",
+    ]);
+    expect(page.runTasks?.change(true)).toEqual({
+      kind: "files",
+      deviceId,
+      rule: null,
+      runTasks: true,
+    });
+    const summaries = page.choices.map(
+      (c) => filesView(previewAccessChange(view, c.change).devices[1]!, studio.name)!.summary,
+    );
+    expect(summaries).toEqual(["All files", "Ask first", "0 folders", "Don't allow"]);
+    const selected = previewAccessChange(view, page.choices[2]!.change);
+    const empty = filesView(selected.devices[1]!, studio.name, home)!;
+    expect(empty.runTasks).toBeNull();
+    expect(empty.note).toBe(
+      "Everything inside a folder is included. Tasks run on Studio Mac instead of here, and an app you allow can still open files outside these folders.",
+    );
+    const added = previewAccessChange(selected, empty.add!.check("~/Work").change!);
+    const row = filesView(added.devices[1]!, studio.name, home)!.rows[0]!;
+    expect(row).toMatchObject({ title: "Work", detail: "~/Work", summary: "Read only" });
+    expect(row.change("read-write")).toMatchObject({ folders: [{ mode: "read-write" }] });
+    expect(row.change(null)).toMatchObject({ folders: [] });
+    expect(filesView(studio, studio.name)).toMatchObject({
+      choices: [],
+      runTasks: null,
+      summary: "Always on",
+    });
+  });
+});
+describe("Setup", () => {
+  it.each([studio, air, phone])(
+    "defaults $name to Full access and names only agents with everything",
+    (device) => {
+      const page = setupAccessView(device, studio.name, agents);
+      expect(page.value).toBe("allow");
+      expect(page.choices).toHaveLength(device.main ? 2 : 3);
+      expect(page.agents).toContain("Codex can use everything you allow");
+      expect(page.agents).not.toContain("Claude");
+      if (!device.main)
+        expect(setupAccessView({ ...device, access: "none" }, studio.name, agents)).toMatchObject({
+          customize: null,
+          agents: null,
+        });
+      if (device === phone) expect(page.choices[0]!.note).not.toContain("files");
+    },
+  );
+  it("previews changes locally then names the enrolled device, with exceptions before the preset", () => {
+    const draft = setupAccessDraft({
+      deviceId,
+      name: "New Mac",
+      platform: "macos",
+      main: false,
+      plugins: [view.plugins[0]!],
+    });
+    const custom = previewAccessChange(
+      previewAccessChange(draft, { kind: "apps", deviceId, rule: "selected" }),
+      {
+        kind: "plugin",
+        source: { kind: "device", deviceId },
+        pluginId: "apple-calendar",
+        rule: "ask",
+      },
+    );
+    const device = custom.devices[0]!;
+    expect(setupAccessView(device, studio.name).customize).toBe("Customize (2 changed)");
+    expect(setupEnrollmentAccess(device).use).toBe(false);
+    const changes = setupAccessChanges(custom, device, studio.deviceId);
+    expect(changes).toMatchObject([
+      { kind: "apps", deviceId: studio.deviceId },
+      { kind: "plugin", source: { deviceId: studio.deviceId } },
+      { kind: "device", access: "allow", deviceId: studio.deviceId },
+    ]);
+    for (const change of changes)
+      AccessSetCommandSchema.parse({ type: "access.set", change, idempotencyKey: "test" });
+    expect(draft.devices[0]?.changed).toBe(0);
+  });
+});

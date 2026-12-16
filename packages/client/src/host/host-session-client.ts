@@ -1,3 +1,5 @@
+import { unwrapRpcResult, rpcErrorStatus, mutationIdempotencyKey } from "./rpc-result.js";
+import { getAccess, setAccess } from "../access/client.js";
 import {
   presenceReason,
   presenceSubject,
@@ -147,7 +149,6 @@ import {
   type HostApiCommandOutput,
   type HostToClientMessage,
   type RealtimeFrameDiagnostic,
-  type RpcResult,
 } from "@opensteer/protocol";
 import { BrowserWatchStore, browserCommandNeedsNoView } from "./browser-watch.js";
 import type {
@@ -3793,6 +3794,9 @@ export class HttpHostClient {
   #flags: ReturnType<typeof capabilityFlags>;
   readonly #readCapabilities: HostCapabilityReader | null;
   #capabilityReadGeneration = 0;
+  readonly getAccess = getAccess.bind(this);
+  readonly setAccess = setAccess.bind(this);
+  readonly accessRulesAvailable = () => this.#capabilities?.includes("access-rules-v1") === true;
   readonly pluginAccountAccessAvailable = () =>
     this.#capabilities?.includes("plugin-account-access-v1") === true;
   readonly modelAccessAvailable = () => this.#capabilities?.includes("model-access-v1") === true;
@@ -6590,43 +6594,7 @@ function upsertThread(threads: ThreadSummary[], thread: ThreadSummary): ThreadSu
   return threads.map((value, at) => (at === index ? thread : value));
 }
 
-export function unwrapRpcResult<Success>(
-  result: RpcResult<
-    Success,
-    import("@opensteer/protocol").RpcError<
-      (typeof import("@opensteer/protocol").hostApi)[keyof typeof import("@opensteer/protocol").hostApi]
-    >
-  >,
-): Success {
-  if (result.ok) return result.data;
-  throw new HostClientRequestError({
-    code: result.error.code,
-    message: result.error.message,
-    ...(result.error.reason === undefined ? {} : { reason: result.error.reason }),
-    retryable: result.error.retryable,
-    status: rpcErrorStatus(result.error.code),
-  });
-}
-export function rpcErrorStatus(code: string): number {
-  return code === "bad_request"
-    ? 400
-    : code === "unauthorized"
-      ? 401
-      : code === "canonical_surface_required" || code === "forbidden"
-        ? 403
-        : code === "not_found"
-          ? 404
-          : code === "conflict"
-            ? 409
-            : code === "resource_exhausted" || code === "timeout"
-              ? 429
-              : code === "runner_offline" || code === "folder_unavailable"
-                ? 503
-                : 500;
-}
-export function mutationIdempotencyKey(prefix: string): string {
-  return `${prefix}:${globalThis.crypto.randomUUID()}`;
-}
+export { unwrapRpcResult, rpcErrorStatus, mutationIdempotencyKey } from "./rpc-result.js";
 
 export async function removeOtherDevice(
   hostClient: Pick<HostClient, "dispatch">,

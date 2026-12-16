@@ -1510,6 +1510,12 @@ export interface HostClient extends TabsClient {
     },
   ) => () => void;
   readonly automaticModelsAvailable?: () => boolean;
+  accessRulesAvailable(): boolean;
+  getAccess(signal?: AbortSignal): Promise<import("@opensteer/protocol").AccessView>;
+  setAccess(
+    change: import("@opensteer/protocol").AccessChange,
+    expectedRevision?: string,
+  ): Promise<import("../access/client.js").AccessSaveResult>;
   readonly pluginAccountAccessAvailable?: () => boolean;
   readonly modelAccessAvailable?: () => boolean;
   /** Reads the verified Host descriptor's optional target-control capability. */

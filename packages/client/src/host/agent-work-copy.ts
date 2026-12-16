@@ -7,7 +7,7 @@ import { plainSentence, sentenceWith, type SentencePart } from "./sentence-parts
  * (for Opensteer's own words and numbers).
  */
 export const agentWorkCopy = {
-  "work.someAgent": "An external agent",
+  "work.someAgent": "A connected agent",
   "work.startedBy": "started by {agent}",
   "work.working": "{agent} is working",
   "work.idle": "{agent} is idle",
@@ -114,8 +114,8 @@ export const agentWorkCopy = {
   "dock.stop": "Stop",
   "dock.resume": "Resume",
 
-  "ask.agentTitle": "External agent {agent} asks",
-  "ask.agentTitleUnnamed": "Question from an external agent",
+  "ask.agentTitle": "Connected agent {agent} asks",
+  "ask.agentTitleUnnamed": "Question from a connected agent",
   "ask.share": "Share something with {agent}",
   "ask.title": "{agent}: {question}",
   "ask.says": "{agent} says:",
@@ -146,7 +146,7 @@ export const agentWorkCopy = {
   "who.claim": "It calls itself: {name}",
   "who.namedOrigin": "{role}: {name} · {origin}",
   "who.redirectOrigin": "{role}: {origin}",
-  "who.thisAgent": "This external agent",
+  "who.thisAgent": "This connected agent",
   "who.appAt": "An app at {host}",
   "who.localApp": "An app on this computer",
   "who.unnamed": "an app with no name",

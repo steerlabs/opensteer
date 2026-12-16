@@ -168,7 +168,7 @@ describe("what a connected agent may use, device first", () => {
     // A phone holds no Guest browser and no apps: its whole self, then its data.
     const phone = device(result, phoneId);
     expect(phone.master?.label).toBe("Everything on this phone");
-    expect(phone.master?.detail).toBe("Its screen and its device data.");
+    expect(phone.master?.detail).toBe("Its screen and its plugins.");
     expect(phone.apps).toBeNull();
     expect(phone.profiles).toBeNull();
     expect(phone.data.map(({ label, readOnly }) => [label, readOnly])).toEqual([["Photos", true]]);
