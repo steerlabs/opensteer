@@ -373,8 +373,8 @@ export interface ComputerAppHubOptions {
   readonly onDeviceInputWithdrawn?: (deviceId: DeviceId) => void;
   readonly onDeviceRemoved?: (deviceId: DeviceId, removed: boolean) => void;
   /**
-   * Device plugins follow the device switch. A server still needs Apps and
-   * Run tasks as well for a plugin's server (`server`), which is a program agents run there.
+   * Device plugins follow the device switch. A plugin's server (`server`) is a program agents run
+   * there, so it needs Run tasks instead.
    */
   readonly requireAgentAccess?: (
     runnerId: RunnerId,
@@ -3289,7 +3289,15 @@ export class ComputerAppHub {
         void this.#cancel(entry, requestId);
       }
     }
-    if (screen || computerUseOnly) return;
+    if (!screen && !computerUseOnly) this.#endServerSessions(entry, message);
+  }
+
+  /** Run tasks was turned off: a plugin's server is a program there, and ends with the tasks. */
+  endServerSessions(runnerId: RunnerId): void {
+    const entry = this.#byRunner.get(runnerId);
+    if (entry) this.#endServerSessions(entry, "Tasks and plugin servers were turned off there.");
+  }
+  #endServerSessions(entry: AttachedIntegrations, message: string): void {
     for (const [sessionId, session] of entry.mcpSessions) {
       entry.mcpSessions.delete(sessionId);
       const error = new ComputerMcpSessionError("offline", message);

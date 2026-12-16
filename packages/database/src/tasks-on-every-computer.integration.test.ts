@@ -1,3 +1,4 @@
+import { MachineAccessPolicyViewSchema } from "@opensteer/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import {
   createId,
@@ -90,7 +91,13 @@ describeStore("a task runs on its own environment's computer", (it) => {
       deviceId,
       expectedRevision: added.accessPolicyRevision,
       ownerId: home.userId,
-      policy: { ...added.accessPolicy, use: true, agents: true },
+      policy: {
+        ...MachineAccessPolicyViewSchema.parse(added.accessPolicy),
+        use: true,
+        reach: "owner",
+        commands: true,
+        agents: true,
+      },
     });
     const createTask = (key: string, createdBy: UserId = home.userId) =>
       store.createThread({
@@ -393,7 +400,7 @@ describeStore("a task runs on its own environment's computer", (it) => {
         deviceId: computer.deviceId,
         expectedRevision: current.accessPolicyRevision,
         ownerId: computer.home.userId,
-        policy: { ...current.accessPolicy, agents },
+        policy: { ...MachineAccessPolicyViewSchema.parse(current.accessPolicy), agents },
       });
     };
     await expect(set(false)).resolves.toMatchObject({
@@ -1189,7 +1196,7 @@ describeStore("a task runs on its own environment's computer", (it) => {
       deviceId: computer.deviceId,
       expectedRevision: current.accessPolicyRevision,
       ownerId: computer.home.userId,
-      policy: { ...current.accessPolicy, agents: false },
+      policy: { ...MachineAccessPolicyViewSchema.parse(current.accessPolicy), agents: false },
     });
     expect(await store.claimCommand(command.id, "switched-off-claim")).toBeNull();
     expect(await store.claimNextCommand(computer.environmentId, "switched-off-next")).toBeNull();
@@ -1220,7 +1227,7 @@ describeStore("a task runs on its own environment's computer", (it) => {
         deviceId: computer.deviceId,
         expectedRevision: current.accessPolicyRevision,
         ownerId: computer.home.userId,
-        policy: { ...current.accessPolicy, agents },
+        policy: { ...MachineAccessPolicyViewSchema.parse(current.accessPolicy), agents },
       });
     };
     await triggers.create({

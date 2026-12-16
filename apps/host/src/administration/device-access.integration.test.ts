@@ -309,7 +309,7 @@ it("refuses hub requireAgentAccess (server = true) when Run tasks is off while a
     knownDefinitionIds: () => new Set(["apple-messages"]),
     onChanged: () => undefined,
     requireAgentAccess: async (id, db = fixture.database, server = false) =>
-      requireRunnerDeviceAccess(db, id, "apps", true, { agents: server }),
+      requireRunnerDeviceAccess(db, id, server ? "agents" : "apps", true),
   });
   const auxiliaryStreamId = RunnerAuxiliaryStreamIdSchema.parse(`rax_${randomUUID()}`);
   const stream: RunnerAuxiliaryStream = {
@@ -337,11 +337,12 @@ it("refuses hub requireAgentAccess (server = true) when Run tasks is off while a
     stream,
   );
   try {
-    // Plugin server access (`server = true`) needs Run tasks as well as Screen & apps.
+    // A plugin server (`server = true`) needs Run tasks, whatever Computer Use says.
     await expect(hub.requireAgentAccess(runnerId)).rejects.toMatchObject({
       code: "forbidden",
       reason: "device-access-off",
-      message: "Agents access is off. The person can turn it on in Opensteer.",
+      message:
+        "Tasks and plugin servers don't run on this device. The person can allow all its files and commands, with Run tasks here on, in Devices.",
       details: { machineId: deviceId, machineName: "Data Only Mac" },
     });
 

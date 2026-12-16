@@ -1314,12 +1314,12 @@ export async function createHostRuntime(
         requireRunnerDeviceAccess(
           db,
           runnerId,
-          definitionId ?? "apps",
+          // A plugin's server is a program agents run there, as a task is.
+          server ? "agents" : (definitionId ?? "apps"),
           runners.isRunnerConnected(runnerId),
           {
             asleep: runners.isRunnerAsleep(runnerId),
             stopped: runners.agentsStoppedSince(runnerId) !== null,
-            agents: server,
           },
         ),
       packageSource: (serverId, runnerId, launch) =>

@@ -16,6 +16,7 @@ import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
 import { createIntegrationId, integrationDefinitionSummary } from "@opensteer/integration-core";
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
 import {
+  MachineAccessPolicyViewSchema,
   RunnerDescriptorSchema,
   RunnerBootIdSchema,
   runnerIntegrationsProtocolVersion,
@@ -433,7 +434,7 @@ integration("iPhone screen routing on an authenticated Mac", () => {
         type: "machine.access.update",
         deviceId: macDevice.id,
         expectedRevision: macDevice.accessPolicyRevision,
-        policy: { ...macDevice.accessPolicy, apps: false },
+        policy: { ...MachineAccessPolicyViewSchema.parse(macDevice.accessPolicy), apps: false },
         idempotencyKey: randomUUID(),
       },
       { headers: host.ownerHeaders },

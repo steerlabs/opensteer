@@ -1,3 +1,4 @@
+import { MachineAccessPolicyViewSchema } from "../packages/protocol/src/index.js";
 import { DeviceIdSchema } from "../packages/core/src/index.js";
 import { newTabTarget } from "../packages/client/src/host/link-places.js";
 import { startBrowserRuntime } from "../apps/host/src/browser/browser-runtime.test-support.js";
@@ -1150,7 +1151,7 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
         type: "machine.access.update",
         runnerId: browser.runnerId,
         expectedRevision: row.accessPolicyRevision,
-        policy: { ...row.accessPolicy, browser: true },
+        policy: { ...MachineAccessPolicyViewSchema.parse(row.accessPolicy), browser: true },
         idempotencyKey: "enable-browser",
       },
       { headers: home.ownerHeaders },

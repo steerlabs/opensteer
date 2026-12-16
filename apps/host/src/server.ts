@@ -3296,6 +3296,7 @@ export async function createHostServer(
     if (runner && a.browser && !b.browser) await dependencies.browser.disableAgentAccess(runner);
     if (a.use && !b.use) await dependencies.computerApps.disableAgentAccess(deviceId);
     else if (a.apps && !b.apps) await dependencies.computerApps.disableAgentAccess(deviceId, true);
+    if (runner && a.agents && !b.agents) dependencies.computerApps.endServerSessions(runner);
     if (a.agents !== b.agents) dependencies.wakeDispatch?.();
     await dependencies.deviceRulesChanged?.(owner, narrowed);
     await dependencies.deviceAsks?.reconcileDevice(deviceId);

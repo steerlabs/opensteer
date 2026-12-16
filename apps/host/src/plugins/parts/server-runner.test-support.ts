@@ -304,7 +304,9 @@ export async function startRunner(
   await db
     .updateTable("devices")
     .set({
-      accessPolicy: sql`jsonb_set(access_policy, '{reach}', '"owner"'::jsonb)`,
+      // All files and commands, as a Mac added for tasks has: its plugin servers are programs too.
+      accessPolicy: sql`jsonb_set(access_policy, '{rules,files}', '"allow"')
+        || '{"reach": "owner", "commands": true, "agents": true}'::jsonb`,
     })
     .where("id", "=", device.id)
     .execute();

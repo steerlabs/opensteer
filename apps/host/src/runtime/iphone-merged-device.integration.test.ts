@@ -11,6 +11,7 @@ import { createIntegrationId, integrationDefinitionSummary } from "@opensteer/in
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
 import {
+  MachineAccessPolicyViewSchema,
   HostIntegrationsInvokeSchema,
   RunnerBootIdSchema,
   RunnerDescriptorSchema,
@@ -428,7 +429,11 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
         type: "machine.access.update",
         deviceId: phoneId,
         expectedRevision: phoneBefore.accessPolicyRevision,
-        policy: { ...phoneBefore.accessPolicy, use: true, apps: true },
+        policy: {
+          ...MachineAccessPolicyViewSchema.parse(phoneBefore.accessPolicy),
+          use: true,
+          apps: true,
+        },
         idempotencyKey: randomUUID(),
       },
       { headers: host.ownerHeaders },
@@ -588,7 +593,7 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
         type: "machine.access.update",
         deviceId: phoneId,
         expectedRevision: phoneEnabled.accessPolicyRevision,
-        policy: { ...phoneEnabled.accessPolicy, use: false },
+        policy: { ...MachineAccessPolicyViewSchema.parse(phoneEnabled.accessPolicy), use: false },
         idempotencyKey: randomUUID(),
       },
       { headers: host.ownerHeaders },

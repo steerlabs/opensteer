@@ -505,10 +505,13 @@ export class ServerPart {
   }
 
   availability(runnerId: RunnerId, tx = this.#options.store.database): Promise<void> {
-    return requireRunnerDeviceAccess(tx, runnerId, "apps", this.online(runnerId), {
-      ...this.#options.runnerActivity?.(runnerId),
-      agents: true,
-    });
+    return requireRunnerDeviceAccess(
+      tx,
+      runnerId,
+      "agents",
+      this.online(runnerId),
+      this.#options.runnerActivity?.(runnerId),
+    );
   }
 
   observed(pluginId: string, generation: number): ServerObservation | undefined {
