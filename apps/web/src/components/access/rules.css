@@ -1,0 +1,239 @@
+.rule-stack,
+.rule-fold-body,
+.rule-choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+fieldset.rule-choices,
+fieldset.rule-stack {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.rule-choices legend {
+  margin-bottom: var(--space-8);
+  padding: 0;
+}
+.rule-heading,
+.rule-check,
+.rule-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.rule-heading {
+  justify-content: space-between;
+}
+.rule-check {
+  min-height: var(--control-height);
+  cursor: pointer;
+}
+.rule-check small,
+.rule-summary {
+  color: var(--muted);
+  font-size: var(--text-md);
+  margin-left: auto;
+  text-align: end;
+}
+.rule-summary {
+  max-width: 44%;
+  overflow-wrap: anywhere;
+}
+.rule-row {
+  width: 100%;
+  text-align: start;
+  color: inherit;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+button.rule-row,
+a.rule-row {
+  cursor: pointer;
+  background: transparent;
+}
+button.rule-row:hover,
+a.rule-row:hover {
+  background: var(--fill-quiet);
+}
+.rule-row .card__row-title,
+.rule-row .card__row-detail {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.rule-row > svg,
+.rule-check input {
+  flex: none;
+}
+.rule-fold-body {
+  padding: 0 var(--space-16) var(--space-16);
+}
+.rule-fold + .rule-fold,
+.rule-stack + .rule-stack {
+  border-top: 1px solid var(--rim-plate);
+}
+.rule-stack + .rule-stack {
+  padding-top: var(--space-12);
+}
+:is(.rule-stack, .rule-fold-body) .segmented {
+  width: 100%;
+  align-items: stretch;
+}
+:is(.rule-stack, .rule-fold-body) .segmented__option {
+  flex: 1;
+  white-space: normal;
+  padding-inline: var(--space-4);
+  text-wrap: balance;
+}
+.rule-picker {
+  height: min(50dvh, 460px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.rule-stack .settings-footnote {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.rule-stack .settings-group__title {
+  margin: 0;
+}
+.rule-stack .settings-link {
+  text-align: start;
+}
+.rule-actions select {
+  max-width: 100%;
+}
+@media (max-width: 600px) {
+  .settings-layout .connected-agents__row .agent-row__head {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .settings-layout .connected-agents__row .agent-row__place {
+    flex-basis: 100%;
+    margin: 0;
+  }
+  .settings-layout .connected-agents__row .agent-row__line {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .rule-row:has(.rule-actions) .card__row-body:has(.card__row-detail) {
+    min-width: min(80%, 220px);
+  }
+
+  .settings-layout .rule-row {
+    gap: var(--space-8);
+    padding-inline: var(--space-12);
+  }
+  .settings-content__inner .card__row.rule-row:has(.rule-actions),
+  .rule-row:has(.rule-actions),
+  .settings-layout .rule-needs .card__row {
+    flex-wrap: wrap;
+  }
+  :is(.devices-main__open, .devices-row--machine) > .rule-summary {
+    grid-column: 2;
+    max-width: none;
+    text-align: start;
+    margin-left: 0;
+  }
+  .settings-layout .rule-needs .card__row-body {
+    min-width: 160px;
+  }
+  .settings-layout .rule-needs .card__row-actions {
+    max-width: 100%;
+  }
+  .settings-layout .rule-needs .btn {
+    white-space: normal;
+  }
+  .rule-row:has(.rule-actions) .card__row-body {
+    min-width: 80px;
+  }
+  .rule-actions {
+    margin-left: auto;
+  }
+  .rule-fold-body {
+    padding-inline: var(--space-12);
+  }
+}
+.settings-content h1[tabindex="-1"]:focus,
+.setup-frame__title span[tabindex="-1"]:focus {
+  outline: none;
+}
+.setup-frame:has(.rule-choices, .rule-stack) {
+  height: 100dvh;
+  min-height: 0;
+}
+.setup-frame__column:has(.rule-choices, .rule-stack) {
+  overflow-wrap: anywhere;
+}
+.rule-fold-body .card__row {
+  padding-inline: 0;
+}
+.rule-check input {
+  accent-color: var(--ember);
+}
+@media (prefers-color-scheme: light) {
+  .settings.settings--alone {
+    background: var(--bg);
+  }
+  .settings-layout .device-art {
+    --surface-code: #4c4946;
+    --surface-hover: #c2bdb8;
+    --surface-raised: #ada8a3;
+    --surface-elevated: #98938e;
+  }
+  /* Settings and setup share a palette, including their child dialogs. The workspace
+     underneath a Settings window keeps its own ground. */
+  .dialog--large:has(.settings-layout),
+  .settings--alone,
+  .setup-frame,
+  body:has(.setup-frame, .settings--alone) .dialog {
+    color-scheme: light;
+    --bg: #f8f7f5;
+    --ground: var(--bg);
+    --surface: #fff;
+    --surface-elevated: #f9f8f7;
+    --surface-raised: #f1efec;
+    --surface-hover: #e9e6e3;
+    --surface-code: #f1efec;
+    --text: #24211f;
+    --text-soft: #48433f;
+    --muted: #69625d;
+    --muted-dim: #706960;
+    --light: 45 36 28;
+    --line: rgb(var(--light) / 10%);
+    --line-strong: rgb(var(--light) / 18%);
+    --line-hover: rgb(var(--light) / 24%);
+    --rim-control: rgb(var(--light) / 52%);
+    --rim-sheet: var(--line);
+    --rim-plate: var(--line);
+    --rim-selected: var(--line-strong);
+    --scrim-light: rgb(var(--light) / 4%);
+    --sheen: linear-gradient(#ffffff38, transparent);
+    --fill-match: rgb(var(--light) / 2%);
+    --fill-quiet: rgb(var(--light) / 5%);
+    --fill-plate: rgb(var(--light) / 4%);
+    --fill-plate-hover: rgb(var(--light) / 9%);
+    --fill-float: var(--surface);
+    --fill-glass: var(--surface);
+    --fill-sheet: var(--bg);
+    --ember: #8a442d;
+    --ember-bright: #75331d;
+    --ember-wash: color-mix(in srgb, var(--ember) 10%, transparent);
+    --fill-accent: var(--ember);
+    --fill-accent-hover: var(--ember-bright);
+    --rim-accent: var(--ember);
+    --ink-on-ember: #fff;
+    --green: #206f54;
+    --red: #a03530;
+    --red-text: var(--red);
+    --amber-text: #815516;
+    color: var(--text);
+  }
+}

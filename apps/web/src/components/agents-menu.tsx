@@ -57,7 +57,7 @@ export function AgentsMenu({
     asking > 0 ? `${asking} asking` : null,
     waiting > 0 ? `${waiting} asking to connect` : null,
   ].filter((part): part is string => part !== null);
-  const label = said.length > 0 ? `External agents, ${said.join(", ")}` : "External agents";
+  const label = said.length > 0 ? `Connected agents, ${said.join(", ")}` : "Connected agents";
   const dot = asking > 0 || waiting > 0 ? "asking" : working > 0 ? "working" : null;
   return (
     <>
@@ -84,7 +84,7 @@ export function AgentsMenu({
           below
           className="popover--agents"
           id={id}
-          label="External agents"
+          label="Connected agents"
           onClose={close}
           role="dialog"
         >
@@ -189,7 +189,7 @@ function AgentsPanel({
       ) : roster.length === 0 && waiting.length === 0 ? (
         <p className="agents-menu__note">Connect an agent to see its work here.</p>
       ) : (
-        <ul aria-label="External agents" className="agents-menu__list">
+        <ul aria-label="Connected agents" className="agents-menu__list">
           {waiting.map((row) => (
             <li className="agents-menu__item" key={row.requestId}>
               <Link

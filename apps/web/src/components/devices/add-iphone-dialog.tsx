@@ -1,3 +1,6 @@
+import { AccessEditor } from "../access/editor.js";
+import { ScreenRule } from "../access/device.js";
+import { computerUseView, accessCopy } from "@opensteer/client/access";
 import { type DeploymentId } from "@opensteer/core";
 import { deviceSwitchOn } from "@opensteer/client/computers";
 import { type HostClient, type HostSnapshot, type IphoneSetupPort } from "@opensteer/client/host";
@@ -370,7 +373,20 @@ export function AddIphoneDialog({
           body:
             added && !again ? (
               <div className="phone-setup__more iphone-setup__done">
-                <AgentAccessChoice client={client} machine={added} />
+                {client.accessRulesAvailable?.() ? (
+                  <AccessEditor client={client}>
+                    {(editor) => {
+                      const device = editor.view.devices.find((d) => d.deviceId === added.id);
+                      return device ? (
+                        <ScreenRule page={computerUseView(device)} editor={editor} />
+                      ) : (
+                        <p className="settings-footnote">{accessCopy.missing}</p>
+                      );
+                    }}
+                  </AccessEditor>
+                ) : (
+                  <AgentAccessChoice client={client} machine={added} />
+                )}
                 <p className="iphone-setup__tip">
                   <Icon name="lightbulb" />
                   <span>{iphoneScreenKeepAwakeTip}</span>

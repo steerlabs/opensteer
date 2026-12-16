@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { hostsDeployment } from "@opensteer/client/computers";
 import { useNavigate } from "react-router";
 import {
   bucketTelemetryCount,
@@ -10,18 +11,22 @@ import {
 } from "../../desktop/telemetry-store.js";
 import { useShell } from "../app-shell.js";
 import { readMacosGrants } from "../devices/macos-permission-rows.js";
+import { HomeSetupStep } from "../devices/home-setup-step.js";
 import { SetupAiStep } from "./setup-ai-step.js";
 import {
   forgetSetup,
   hasCompletedSetupTelemetry,
   markSetupTelemetryCompleted,
   rememberSetupStep,
+  pendingSetupStep,
+  setupSteps,
+  resumeStep,
 } from "./setup-memory.js";
 import { usePersonalRemoteAccess } from "@opensteer/client/react";
 
 /**
- * First-run setup: confirm or connect an AI engine, then go straight into Home.
- * OS permissions and adding devices happen on demand or in Settings → Set up Opensteer.
+ * Only the Mac hosting this Home chooses its rules here. Other Macs have a
+ * separate enrollment and opening this route in a browser only sets up AI.
  */
 export function SetupPage() {
   const { desktopBridge, desktopDeployment, hostClient, placements, snapshot } = useShell();
@@ -37,9 +42,23 @@ export function SetupPage() {
     deploymentId === null || !hasCompletedSetupTelemetry(deploymentId),
   );
 
+  const macPlatform = onThisComputer
+    ? snapshot.machines.find(hostsDeployment)?.device?.platform
+    : null;
+  const steps = setupSteps({
+    mac: macPlatform
+      ? macPlatform === "macos"
+      : onThisComputer && navigator.platform.startsWith("Mac"),
+    onThisComputer,
+    accessRules: !!hostClient.accessRulesAvailable?.(),
+  });
+  const [step, setStep] = useState(() =>
+    resumeStep(steps, deploymentId ? pendingSetupStep(deploymentId) : null),
+  );
+  const review = step === "permissions" && steps.includes("permissions");
   useEffect(() => {
-    if (deploymentId) rememberSetupStep(deploymentId, "ai");
-  }, [deploymentId]);
+    if (deploymentId) rememberSetupStep(deploymentId, review ? "permissions" : "ai");
+  }, [deploymentId, review]);
 
   const finish = () => {
     void acknowledgeDesktopTelemetryNotice(desktopBridge?.telemetry).catch(() => undefined);
@@ -90,11 +109,20 @@ export function SetupPage() {
     void navigate("/", { replace: true });
   };
 
+  if (review && desktopBridge)
+    return (
+      <HomeSetupStep
+        bridge={desktopBridge}
+        emitTelemetry={emitOnboardingTelemetryRef.current}
+        onNext={() => setStep("ai")}
+        progress={{ count: 2, index: 0 }}
+      />
+    );
   return (
     <SetupAiStep
       emitTelemetry={emitOnboardingTelemetryRef.current}
       onNext={finish}
-      progress={{ count: 1, index: 0 }}
+      progress={{ count: steps.length, index: steps.indexOf("ai") }}
     />
   );
 }

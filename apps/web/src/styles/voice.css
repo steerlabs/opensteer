@@ -15,8 +15,11 @@
   color: var(--ink-on-ember);
 }
 
-.dialog--large:has(> .dialog__header > .workspace-voice) .settings-layout {
-  --settings-gutter-end: calc(var(--space-32) + 2 * var(--control-height));
+/* On small screens the controls sit in the dedicated Settings bar. */
+@media (min-width: 901px) {
+  .dialog--large:has(> .dialog__header > .workspace-voice) .settings-layout {
+    --settings-gutter-end: calc(var(--space-32) + 2 * var(--control-height));
+  }
 }
 .workspace-voice[aria-pressed="true"] {
   color: var(--ember);

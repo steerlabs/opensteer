@@ -307,13 +307,13 @@ export function computeSetupView(input: SetupViewInput): SetupView {
     },
     {
       id: "more-connected-agents",
-      title: "External agents",
+      title: "Connected agents",
       detail:
         connectedAgentCount > 0
           ? connectedAgentCount === 1
-            ? "1 external agent"
-            : `${connectedAgentCount} external agents`
-          : "Let external agents reach only the devices and tools you allow",
+            ? "1 connected agent"
+            : `${connectedAgentCount} connected agents`
+          : "Let connected agents reach only the devices and tools you allow",
       status: connectedAgentCount > 0 ? "ready" : "available",
       statusLabel: connectedAgentCount > 0 ? "Connected" : "Connect",
       target: "connected-agents",

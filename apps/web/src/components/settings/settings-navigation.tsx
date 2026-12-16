@@ -13,6 +13,7 @@ import {
   settingsPlaceDetail,
   type SettingsSection,
 } from "./copy.js";
+import { useAccessRead } from "../access/editor.js";
 import { searchSettings } from "./settings-search.js";
 import type { SettingsView } from "./primitives.js";
 
@@ -44,14 +45,19 @@ function SearchResults({ query }: { query: string }) {
   const { snapshot, desktopBridge, hostClient } = useShell();
   const pointSettings = useDesktopPointSettings(desktopBridge?.point);
   const telemetry = useDesktopTelemetry(desktopBridge?.telemetry);
-  const results = searchSettings(query, {
-    quietTasks: snapshot.quietTasksAvailable === true && snapshot.quietTaskDays !== null,
-    suggestions: snapshot.searchSuggestionsAvailable === true,
-    privacy: telemetry?.available === true,
-    point: pointSettings?.available === true,
-    export: !!hostClient.exportEverything,
-    name: !!snapshot.ownerProfile,
-  });
+  const access = useAccessRead(hostClient);
+  const results = searchSettings(
+    query,
+    {
+      quietTasks: snapshot.quietTasksAvailable === true && snapshot.quietTaskDays !== null,
+      suggestions: snapshot.searchSuggestionsAvailable === true,
+      privacy: telemetry?.available === true,
+      point: pointSettings?.available === true,
+      export: !!hostClient.exportEverything,
+      name: !!snapshot.ownerProfile,
+    },
+    access.data,
+  );
   if (!results.length)
     return (
       <p className="settings-navigation__empty" role="status">

@@ -1,3 +1,5 @@
+import { MacSetup, applySetupRules } from "../access/setup.js";
+import type { DeviceSetupChoice } from "./this-device.js";
 import { useEffect, useId, useRef, useState } from "react";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { recordDesktopTelemetry } from "../../desktop/telemetry-store.js";
@@ -38,6 +40,7 @@ export function HomeSetupStep({
   const [notifications, setNotifications] = useState(
     deploymentId ? deviceNotificationsOn(deploymentId) : true,
   );
+  const [savedChoice, setSavedChoice] = useState<DeviceSetupChoice>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { grants, reload } = useMacosGrants(bridge);
@@ -58,11 +61,14 @@ export function HomeSetupStep({
     );
   }, [bridge.telemetry, emitTelemetry, phase]);
 
-  async function save() {
+  const rules = hostClient.accessRulesAvailable?.();
+  async function save(choice?: DeviceSetupChoice) {
     setSaving(true);
     setError(null);
     try {
-      const next = name.trim();
+      const next = choice?.name ?? name.trim();
+      const notificationsOn = choice?.notifications ?? notifications;
+      const useApps = choice?.rules ? choice.rules.devices[0]?.apps?.rule !== "refuse" : apps;
       if (home && next && next !== home.name) {
         const result = await act(
           hostClient,
@@ -81,7 +87,10 @@ export function HomeSetupStep({
         }
       }
       const access = home?.access;
-      if (switchable && home && access && deviceAccess(access.policy).apps !== apps) {
+      if (home && choice?.rules) {
+        setSavedChoice(choice);
+        await applySetupRules(hostClient, choice.rules, home.id);
+      } else if (switchable && home && access && deviceAccess(access.policy).apps !== apps) {
         const result = await act(hostClient, { label: "change this", done: "changed" }, () =>
           hostClient.updateMachineAccess({
             expectedRevision: access.revision,
@@ -95,8 +104,8 @@ export function HomeSetupStep({
           return;
         }
       }
-      if (deploymentId) setDeviceNotifications(deploymentId, notifications);
-      if (notifications) void bridge.testNotification().catch(() => undefined);
+      if (deploymentId) setDeviceNotifications(deploymentId, notificationsOn);
+      if (notificationsOn) void bridge.testNotification().catch(() => undefined);
       if (emitTelemetry) {
         recordDesktopTelemetry(
           {
@@ -104,13 +113,13 @@ export function HomeSetupStep({
             properties: {
               step: "permissions_choose",
               action: "completed",
-              ...(!apps && switchable ? { detail: "apps_disabled" as const } : {}),
+              ...(!useApps && switchable ? { detail: "apps_disabled" as const } : {}),
             },
           },
           bridge.telemetry,
         );
       }
-      if (apps || !switchable) setPhase("macos");
+      if (useApps || !switchable) setPhase("macos");
       else onNext();
     } catch (reason) {
       if (emitTelemetry) {
@@ -122,7 +131,7 @@ export function HomeSetupStep({
           bridge.telemetry,
         );
       }
-      setError(failureWords(reason));
+      setError(failureWords(reason) ?? "Couldn’t save your choices. Try again.");
     } finally {
       setSaving(false);
     }
@@ -131,7 +140,11 @@ export function HomeSetupStep({
   if (phase === "macos")
     return (
       <SetupFrame
-        description="Apps need macOS’s permission. Each one turns green as soon as you allow it."
+        description={
+          rules
+            ? "macOS needs two permissions before agents can see and control apps on this Mac."
+            : "Apps need macOS’s permission. Each one turns green as soon as you allow it."
+        }
         footer={
           <SetupFooter
             action={
@@ -167,12 +180,12 @@ export function HomeSetupStep({
               }
               onNext();
             }}
-            skipLabel="Do this later"
+            skipLabel={rules ? "Finish later in Devices" : "Do this later"}
           />
         }
         progress={progress}
         stepKey="home-macos"
-        title="Let macOS allow it"
+        title={rules ? "Allow Computer Use" : "Let macOS allow it"}
       >
         <SetupList label="macOS permissions">
           <MacosPermissionRows
@@ -186,6 +199,28 @@ export function HomeSetupStep({
       </SetupFrame>
     );
 
+  if (rules && !home)
+    return (
+      <SetupFrame title="Set up this Mac">
+        <p role="status">Waiting for this Mac…</p>
+      </SetupFrame>
+    );
+  if (rules && home)
+    return (
+      <MacSetup
+        bridge={bridge}
+        mainName={home.name}
+        mainId={home.id}
+        initialName={savedChoice?.name ?? (name || home.name)}
+        initialDraft={savedChoice?.rules}
+        busy={saving}
+        notifications={savedChoice?.notifications ?? notifications}
+        error={error}
+        progress={progress}
+        onBack={onBack}
+        onConfirm={(choice) => void save(choice)}
+      />
+    );
   return (
     <SetupFrame
       description="Your Opensteer runs here, so your agent always has this Mac’s browser and files."
