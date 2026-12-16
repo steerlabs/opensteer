@@ -132,25 +132,17 @@ export function connectionStateAreas(
     | { readonly scope: "everything" }
     | {
         readonly scope: "selected";
-        readonly files?: readonly string[] | undefined;
         readonly resources: readonly { readonly kind: string }[];
       },
 ): readonly StateArea[] {
   return stateAreas.filter((area) => {
     if (area === "chats" || area === "view") return false;
     if (grant.scope === "everything") return true;
-    if (area === "access")
-      return (
-        Boolean(grant.files?.length) ||
-        grant.resources.some((r) =>
-          ["computer-app", "device", "device-apps", "plugin"].includes(r.kind),
-        )
-      );
     if (area === "devices")
       return grant.resources.some((resource) =>
         ["computer-app", "device", "device-apps", "guest-browser"].includes(resource.kind),
       );
-    return area === "connections" || area === "requests" || area === "activity";
+    return ["connections", "access", "requests", "activity"].includes(area);
   });
 }
 

@@ -22,6 +22,7 @@ import {
   chromeConnectPagePath,
   realtimeIdleProbeDeadlineMs,
   realtimeIdleProbeMs,
+  unwrapRpcResult,
 } from "@opensteer/client/host";
 
 document.documentElement.dataset.opensteerWebBuild = personalWebBuildId;
@@ -354,12 +355,9 @@ async function renderOpensteer(): Promise<void> {
               if (client.accessRulesAvailable()) {
                 bridge.computerUseSetupApps = async (input) => {
                   const runnerId = client.getSnapshot().machines.find((m) => m.kind === "home")!.id;
-                  const result = await client.rpc["integration.computer.apps.installed"]({
-                    ...input,
-                    runnerId,
-                  });
-                  if (!result.ok) throw new Error(result.error.message);
-                  return result.data;
+                  return unwrapRpcResult(
+                    await client.rpc["integration.computer.apps.installed"]({ ...input, runnerId }),
+                  );
                 };
                 bridge.pickFolder = async () => ({ path: "/Users/alex/Documents" });
               }

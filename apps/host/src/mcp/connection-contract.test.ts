@@ -233,6 +233,7 @@ describe("the connection's actual MCP listing", () => {
       );
       expect(areas?.sort()).toEqual(
         [
+          "access",
           "connections",
           "requests",
           "activity",
@@ -249,10 +250,6 @@ describe("the connection's actual MCP listing", () => {
                 "device-apps",
               ]),
           ...(!selectedGrant || apps ? ["devices"] : []),
-          ...(!selectedGrant ||
-          /"(?:computer-app|device|device-apps|plugin|files)"/u.test(JSON.stringify(grant))
-            ? ["access"]
-            : []),
         ].sort(),
       );
       // Its words name only those, and the connections area as this connection's own.

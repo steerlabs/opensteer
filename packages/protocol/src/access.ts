@@ -32,6 +32,11 @@ export const PluginSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("plugin") }),
 ]);
 export type PluginSource = z.infer<typeof PluginSourceSchema>;
+const PluginSourceViewSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("device"), deviceId: DeviceIdSchema }),
+  z.object({ kind: z.literal("account"), accountId: PluginAccountIdSchema }),
+  z.object({ kind: z.literal("plugin") }),
+]);
 
 /** The one thing a rule is about. */
 export const AccessTargetSchema = z.discriminatedUnion("kind", [
@@ -201,7 +206,7 @@ export const AccessDeviceViewSchema = z.object({
 export type AccessDeviceView = z.infer<typeof AccessDeviceViewSchema>;
 
 export const AccessPluginSourceViewSchema = decisionView.extend({
-  source: PluginSourceSchema,
+  source: PluginSourceViewSchema,
   name: z.string(),
   /** What a connected agent's grant names to be given it; null where it can't be given. */
   grantTarget: AgentGrantPluginTargetViewSchema.nullable(),

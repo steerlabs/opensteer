@@ -40,6 +40,9 @@ export const chatScreenReads = [
  * is not here.
  */
 export const chatScreenHooks = {
+  useAccessRead: "Reads what the person lets agents use (access.get); sends nothing.",
+  useAgentEditor:
+    "The phone's editor of what one agent may use: reads what the person allows and which apps a grant may name; its screen sends the grant.",
   useConnectedAgents:
     "Sends and reads only what these lists hold (Stop and Resume are `agent.stop` and `agent.resume`): its client is typed from ChatScreenHost (`ConnectedAgentsHost`); it takes the whole client to hear that connections changed.",
   useConnectReach:
