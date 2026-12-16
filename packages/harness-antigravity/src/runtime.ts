@@ -264,6 +264,68 @@ async function removeTree(path: string): Promise<boolean> {
   }
 }
 
+// The last pinned installer named its directories by archive SHA-256. Its marker
+// recorded a successful handshake but no binary digest. These binary hashes come
+// from the single executable in each verified 1.5.16 archive.
+const legacyPins: Partial<Record<AntigravityTarget, { archive: string; executable: string }>> = {
+  darwin_arm64: {
+    archive: "ba47202f712de4c4a78fd787d81ba206d73e11c97572fc69420f29a77efc8d95",
+    executable: "b746bd68eb150f594e53af1e5577c8b101eaf33bd44ca10ac683af90e0630cf3",
+  },
+  darwin_amd64: {
+    archive: "14cd76a31e42ad461d6f8adf7631306cac37553f547aba0a0f111b0824d21c0c",
+    executable: "392853bbd5421242108b39be95709e921d6e1b4cbe33e1ae815276a5206c1e80",
+  },
+  linux_amd64: {
+    archive: "9bdab234d06bad1a61be2321072652eb06be78baff1acbfae47331da5a090abc",
+    executable: "05245f4346d16b679fd059a73081af0161607a76b4a164642bd007430934e785",
+  },
+  linux_arm64: {
+    archive: "7ddeec790084e550af18adb04a5b6c5fdf2db3e1026854f49901a04cb4265c7e",
+    executable: "7d077f7953c1f80d3fe3cac6c491c5c389bde3d05f8b3fc71b1a3f7e7f6a9cef",
+  },
+};
+const LegacyMarkerSchema = z.strictObject({
+  archiveSha256: z.string(),
+  protocolVersion: MarkerSchema.shape.protocolVersion,
+  version: z.literal("1.5.16"),
+});
+
+/** Only before the first managed activation. Serve the original in place so a
+ * failed refresh or a still-running session never loses its executable. */
+async function readLegacyRuntime(
+  cacheDirectory: string,
+  target: AntigravityTarget,
+): Promise<PreparedAntigravityRuntime | undefined> {
+  const pin = legacyPins[target];
+  if (!pin || compareAntigravityVersions("1.5.16", antigravityMinimumVersion) < 0) return undefined;
+  const directory = join(resolve(cacheDirectory), "antigravity", pin.archive);
+  const executable = join(directory, "antigravity");
+  try {
+    await assertRealDirectory(directory);
+    const marker = await readRecord(join(directory, markerName), LegacyMarkerSchema);
+    if (marker.archiveSha256 !== pin.archive || (await readdir(directory)).length !== 2)
+      return undefined;
+    const details = await lstat(executable);
+    if (
+      !details.isFile() ||
+      details.size > maxExecutableBytes ||
+      (process.platform !== "win32" && (details.mode & 0o111) === 0) ||
+      (await sha256File(executable)) !== pin.executable
+    )
+      return undefined;
+    inUse.add(directory);
+    return {
+      directory,
+      executable,
+      version: marker.version,
+      protocolVersion: marker.protocolVersion,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The one active release: verified members, no download, and whether a day has
  * passed since Google's channel was last checked.
@@ -277,7 +339,10 @@ export async function readActiveAntigravityRuntime(options: {
   if (!target) return undefined;
   const paths = layout(options.cacheDirectory, target);
   const pointer = await readPointer(paths.pointer);
-  if (!pointer) return undefined;
+  if (!pointer) {
+    const runtime = await readLegacyRuntime(options.cacheDirectory, target);
+    return runtime && { runtime, stale: true };
+  }
   const active = await inspectRelease(paths.releases, pointer.directory, target, false).catch(
     () => undefined,
   );
@@ -348,9 +413,16 @@ async function prepareSerialized(
   } catch (error) {
     options.signal.throwIfAborted();
     // An offline or failed refresh keeps the last working release.
-    if (!current) throw error;
-    inUse.add(current.runtime.directory);
-    return current.runtime;
+    if (current) {
+      inUse.add(current.runtime.directory);
+      return current.runtime;
+    }
+    if (!pointer) {
+      const legacy = await readLegacyRuntime(options.cacheDirectory, target);
+      options.signal.throwIfAborted();
+      if (legacy) return legacy;
+    }
+    throw error;
   }
 }
 
@@ -576,6 +648,7 @@ async function removeLegacyReleases(cacheDirectory: string): Promise<void> {
   for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
     if (
       entry.isDirectory() &&
+      !inUse.has(join(root, entry.name)) &&
       (/^[a-f0-9]{64}$/u.test(entry.name) || /^\.install-[a-f0-9]{12}-/u.test(entry.name))
     ) {
       await removeTree(join(root, entry.name));

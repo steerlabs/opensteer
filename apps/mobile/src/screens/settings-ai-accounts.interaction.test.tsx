@@ -302,6 +302,32 @@ describe("an engine's version and updates on a phone", () => {
     expect(codex().installation).toMatchObject({ action: null, detail: "Updated" });
   });
 
+  it("keeps a pending switch on the computer that requested it", async () => {
+    const [first, second] = client.getSnapshot().environments;
+    second!.harnessDrivers = first!.harnessDrivers.map((driver) =>
+      driver.driverKind === "codex" && "installation" in driver && driver.installation
+        ? { ...driver, installation: { ...driver.installation, automaticUpdates: false } }
+        : driver,
+    );
+    await setCodexInstallation((installation) => ({ ...installation, automaticUpdates: false }));
+    const gate = Promise.withResolvers<void>();
+    const dispatch = client.dispatch.bind(client);
+    vi.spyOn(client, "dispatch").mockImplementationOnce(async (command) => {
+      await gate.promise;
+      return dispatch(command);
+    });
+    try {
+      await act(async () => form.onAutomaticUpdates("codex", true));
+      expect(codex().installation?.automatic?.enabled).toBe(true);
+      await act(async () => form.onChooseLocation(second!.id));
+      expect(codex().installation?.automatic?.enabled).toBe(false);
+      await act(async () => form.onChooseLocation(first!.id));
+      expect(codex().installation?.automatic?.enabled).toBe(true);
+    } finally {
+      await act(async () => gate.resolve());
+    }
+  });
+
   it("turns automatic updates on and off where the installation offers them", async () => {
     await setCodexInstallation((installation) => ({ automaticUpdates: false, ...installation }));
     expect(codex().installation?.automatic).toEqual({

@@ -1462,7 +1462,8 @@ export class RunnerRuntime {
     const entry = { controller, generation };
     this.#activeDriverInstallationInspections.set(kind, entry);
     const inspection = this.#harnesses
-      .driverInstallation(kind, signal)
+      // The launcher can stay unchanged when its underlying package is updated.
+      .driverInstallation(kind, signal, scheduled ? "refresh" : "cached")
       .then(async (resolved) => {
         if (!resolved || signal.aborted) return;
         const { descriptor, due } = await this.#installationSnapshot(kind, resolved);

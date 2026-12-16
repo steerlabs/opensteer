@@ -295,11 +295,13 @@ export function useAiAccounts(
     },
   });
   // The engine, and what this screen sent for it, until the snapshot catches up.
-  const [enginePending, setEnginePending] = useState<{
-    readonly automatic?: boolean;
-    readonly driverKind: string;
-    readonly kind?: "install" | "update";
-  } | null>(null);
+  const [enginePending, setEnginePending] = useState<
+    | (EngineInput & {
+        readonly automatic?: boolean;
+        readonly kind?: "install" | "update";
+      })
+    | null
+  >(null);
   const actionLine =
     refreshModels.line ??
     makeDefault.line ??
@@ -322,7 +324,11 @@ export function useAiAccounts(
           engine,
           environment,
           hostTakesUpdates: harnessUpdateAvailable,
-          pending: enginePending?.driverKind === engine.driverKind ? enginePending : {},
+          pending:
+            enginePending?.environmentId === environment.id &&
+            enginePending.driverKind === engine.driverKind
+              ? enginePending
+              : {},
         }),
         accounts: engine.profiles.map((profile) => {
           const catalog = environment.harnessCatalogs.find(
@@ -376,12 +382,11 @@ export function useAiAccounts(
 
   /** Runs one engine-wide action, with every other action waiting for it. */
   const runEngine = (
-    driverKind: string,
     pending: NonNullable<typeof enginePending>,
     operation: () => Promise<unknown>,
   ): void => {
     if (busyId !== null) return;
-    setBusyId(`engine:${driverKind}`);
+    setBusyId(`engine:${pending.driverKind}`);
     setEnginePending(pending);
     setCopyResult(null);
     setConfirmation(null);
@@ -497,9 +502,9 @@ export function useAiAccounts(
         const group = groups.find(({ engine }) => engine.driverKind === driverKind);
         // Sent only where the installation advertises the switch and updates are allowed.
         if (!environment || !group?.installation?.automatic?.changeable) return;
-        const input = { automaticUpdates: enabled, driverKind, environmentId: environment.id };
-        runEngine(driverKind, { automatic: enabled, driverKind }, () =>
-          automaticUpdates.run(input),
+        const input = { driverKind, environmentId: environment.id };
+        runEngine({ ...input, automatic: enabled }, () =>
+          automaticUpdates.run({ ...input, automaticUpdates: enabled }),
         );
       },
       onCopyCommand: (command) => {
@@ -511,7 +516,7 @@ export function useAiAccounts(
         const group = groups.find(({ engine }) => engine.driverKind === driverKind);
         if (!environment || group?.installation?.action?.kind !== kind) return;
         const input = { driverKind, environmentId: environment.id };
-        runEngine(driverKind, { driverKind, kind }, () =>
+        runEngine({ ...input, kind }, () =>
           kind === "install" ? engineInstall.run(input) : engineUpdate.run(input),
         );
       },

@@ -508,7 +508,7 @@ export function AiEngineSettings({
 
   const installEngine = (engine: EngineGroup) => {
     if (!environment || pending || !engine.install) return;
-    run(`install:${engine.driverKind}`, async () => {
+    run(`install:${environment.id}:${engine.driverKind}`, async () => {
       const result = await client.dispatch(
         engineInstallRequest({ driverKind: engine.driverKind, environmentId: environment.id }),
       );
@@ -529,8 +529,8 @@ export function AiEngineSettings({
       return;
     run(
       automaticUpdates === undefined
-        ? `update:${engine.driverKind}`
-        : `automatic:${engine.driverKind}:${automaticUpdates}`,
+        ? `update:${environment.id}:${engine.driverKind}`
+        : `automatic:${environment.id}:${engine.driverKind}:${automaticUpdates}`,
       async () => {
         const result = await client.dispatch(
           engineUpdateRequest({
@@ -918,7 +918,9 @@ export function AiEngineSettings({
       ) : null}
       <SettingsGroup heading="AI accounts" headingId="settings-ai-accounts">
         {engines.map((engine) => {
-          const automaticPending = pending?.startsWith(`automatic:${engine.driverKind}:`)
+          const automaticPending = pending?.startsWith(
+            `automatic:${environment.id}:${engine.driverKind}:`,
+          )
             ? pending.endsWith(":true")
             : null;
           return (
@@ -928,13 +930,13 @@ export function AiEngineSettings({
               busy={pending !== null}
               engine={engine}
               installAllowed={environment.connected && environment.harnessAuthenticationAllowed}
-              installPending={pending === `install:${engine.driverKind}`}
+              installPending={pending === `install:${environment.id}:${engine.driverKind}`}
               key={engine.driverKind}
               onAdd={() => addAccount(engine)}
               onAutomaticUpdates={(enabled) => updateEngine(engine, enabled)}
               onInstall={() => installEngine(engine)}
               onUpdate={() => updateEngine(engine)}
-              updatePending={pending === `update:${engine.driverKind}`}
+              updatePending={pending === `update:${environment.id}:${engine.driverKind}`}
               updatesAllowed={engineUpdatesAllowed(environment, updatesAvailable)}
             >
               {engine.profiles.map((profile) =>

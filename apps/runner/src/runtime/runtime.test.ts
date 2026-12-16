@@ -57,6 +57,7 @@ import {
   runTitleProcess,
   HarnessSteerDeliveryUnknownError,
   HarnessRegistry,
+  EngineInstallationResolver,
   SubagentNodes,
   type HarnessAdapter,
   type HarnessAuthenticationStart,
@@ -2236,10 +2237,16 @@ describe("RunnerRuntime", () => {
     },
   );
 
-  it("refreshes only the affected accounts when the terminal CLI changes outside Opensteer", async () => {
+  it("refreshes only affected accounts when a scheduled check finds a new CLI behind the same launcher", async () => {
     const kind = HarnessIdSchema.parse("codex");
     const driver = catalogDriver(kind);
-    const registry = new HarnessRegistry();
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    let version = "1.0.0";
+    const registry = new HarnessRegistry({
+      installationResolver: new EngineInstallationResolver({
+        run: async () => ({ code: 0, stderr: "", stdout: version }),
+      }),
+    });
     registry.registerDriver(
       driver,
       { status: "configured" },
@@ -2248,16 +2255,17 @@ describe("RunnerRuntime", () => {
         locate: () => process.execPath,
         missing: "CLI missing",
         scope: "ambient",
+        update: {
+          executableName: "Test CLI",
+          minimumVersion: "1.0.0",
+          version: { args: ["--version"], pattern: /(\d+\.\d+\.\d+)/ },
+        },
       },
     );
     const personal = harnessDefinition(kind, "Personal", 1);
     const managed = { ...harnessDefinition(kind, "Managed", 1), stateKind: "isolated" as const };
     await registry.reconcileInstances([personal, managed]);
     const recycle = vi.spyOn(registry, "recycle");
-    let version = "1.0.0";
-    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => ({
-      descriptor: { version, scope: "ambient", latestVersion: version, update: "current" },
-    }));
     const messages: RunnerOperationalReport[] = [];
     const runtime = configuredRuntime({ environmentId: createId("environment"), registry });
     try {
@@ -2271,7 +2279,9 @@ describe("RunnerRuntime", () => {
       );
       expect(recycle).not.toHaveBeenCalled();
       version = "1.1.0";
-      await runtime.harnessDrivers();
+      // Only the program the launcher runs changed. Its path and stat key are identical.
+      expect((await registry.driverInstallation(kind))?.descriptor.version).toBe("1.0.0");
+      vi.advanceTimersByTime(30 * 60_000);
       await waitUntil(() =>
         messages.some(
           (message) =>
@@ -2285,6 +2295,7 @@ describe("RunnerRuntime", () => {
       expect(recycle.mock.calls).toEqual([[personal.id]]);
     } finally {
       await runtime.close();
+      vi.useRealTimers();
     }
   });
 

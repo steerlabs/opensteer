@@ -290,6 +290,7 @@ describe("an installed engine's version and updates", () => {
     installation: Partial<Installation>,
     options: {
       readonly environment?: Partial<Environment>;
+      readonly secondComputer?: boolean;
       readonly updatesAvailable?: boolean;
     } = {},
   ) {
@@ -305,6 +306,11 @@ describe("an installed engine's version and updates", () => {
           : driver,
       ),
     };
+    const environments = [environment];
+    if (options.secondComputer) {
+      const other = snapshot.environments[1]!;
+      environments.push({ ...other, harnessDrivers: environment.harnessDrivers });
+    }
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -314,12 +320,12 @@ describe("an installed engine's version and updates", () => {
         <MemoryRouter>
           <AiEngineSettings
             client={client}
-            environments={[environment]}
+            environments={environments}
             harnesses={snapshot.harnesses}
             onAddAccount={vi.fn()}
             onAuthenticate={vi.fn()}
             onError={vi.fn()}
-            placements={threadPlacementOptions([environment], snapshot.harnesses)}
+            placements={threadPlacementOptions(environments, snapshot.harnesses)}
             updatesAvailable={options.updatesAvailable ?? true}
           />
         </MemoryRouter>,
@@ -328,10 +334,36 @@ describe("an installed engine's version and updates", () => {
     const card = engineCard(container, "codex");
     return {
       card,
+      container,
       client,
       toggle: () => card.querySelector<HTMLInputElement>('input[role="switch"]'),
     };
   }
+
+  it("shows pending update progress only on the computer being updated", async () => {
+    const { client, card, container } = await mountInstallation(
+      { update: "available" },
+      { secondComputer: true },
+    );
+    const location = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Work location"]',
+    )!;
+    const gate = Promise.withResolvers<void>();
+    vi.spyOn(client, "refresh").mockReturnValue(gate.promise);
+    try {
+      await act(async () =>
+        card.querySelector<HTMLButtonElement>(".settings-engine__update")!.click(),
+      );
+      expect(card.textContent).toContain("Updating to 0.166.0…");
+      await act(async () => {
+        location.value = client.getSnapshot().environments[1]!.id;
+        location.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(engineCard(container, "codex").textContent).toContain("0.166.0 available");
+    } finally {
+      await act(async () => gate.resolve());
+    }
+  });
 
   it("keeps account creation and update preferences disabled during maintenance", async () => {
     const { card, toggle } = await mountInstallation({

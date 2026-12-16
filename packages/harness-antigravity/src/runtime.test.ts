@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { gzipSync } from "node:zlib";
+import * as fileDigest from "@opensteer/shared/fileDigest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AntigravityTarget } from "./release.js";
@@ -453,6 +454,61 @@ describe("Antigravity managed runtime", () => {
     expect(repaired.directory).not.toBe(damaged.directory);
     expect(await readFile(repaired.executable, "utf8")).toBe("release-1.5.31");
     expect(channel.downloads()).toHaveLength(2);
+  });
+
+  it("uses the verified pre-upgrade CLI offline and keeps it running when a refresh succeeds", async () => {
+    const cacheDirectory = await cache();
+    const channel = googleChannel();
+    channel.state.offline = true;
+    const options = {
+      cacheDirectory,
+      fetch: channel.request,
+      signal: new AbortController().signal,
+      target: "darwin_arm64" as const,
+      validate: validator(),
+    };
+    const archiveSha256 = "ba47202f712de4c4a78fd787d81ba206d73e11c97572fc69420f29a77efc8d95";
+    const directory = join(cacheDirectory, "antigravity", archiveSha256);
+    const executable = join(directory, "antigravity");
+    const legacy = { directory, executable, version: "1.5.16", protocolVersion: 1 };
+    await mkdir(directory, { recursive: true });
+    await writeFile(executable, "legacy", { mode: 0o555 });
+    await writeFile(
+      join(directory, ".opensteer-antigravity-release.json"),
+      JSON.stringify({
+        version: legacy.version,
+        protocolVersion: legacy.protocolVersion,
+        archiveSha256,
+      }),
+    );
+
+    // A valid marker cannot vouch for a replaced executable.
+    await expect(readActiveAntigravityRuntime(options)).resolves.toBeUndefined();
+    await expect(prepareAntigravityRuntime(options)).rejects.toThrow("fetch failed");
+    const hash = vi
+      .spyOn(fileDigest, "sha256File")
+      .mockResolvedValue("b746bd68eb150f594e53af1e5577c8b101eaf33bd44ca10ac683af90e0630cf3");
+    await expect(
+      readActiveAntigravityRuntime({ ...options, target: "darwin_amd64" }),
+    ).resolves.toBeUndefined();
+    await expect(readActiveAntigravityRuntime(options)).resolves.toEqual({
+      runtime: legacy,
+      stale: true,
+    });
+    expect(hash).toHaveBeenCalledWith(executable);
+    await expect(prepareAntigravityRuntime(options)).resolves.toEqual(legacy);
+    channel.state.offline = false;
+    channel.publish("1.5.31", executableArchive("new release"));
+    channel.state.tamper = true;
+    await expect(prepareAntigravityRuntime(options)).resolves.toEqual(legacy);
+    expect(options.validate).not.toHaveBeenCalled();
+    hash.mockRestore();
+
+    channel.state.tamper = false;
+    const current = await prepareAntigravityRuntime(options);
+    expect(current.version).toBe("1.5.31");
+    expect(await readActiveAntigravityRuntime(options)).toEqual({ runtime: current, stale: false });
+    expect(await readFile(executable, "utf8")).toBe("legacy");
   });
 
   it("removes week-old retired releases nothing in this process launched, and legacy pins", async () => {
