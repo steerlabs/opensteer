@@ -1267,7 +1267,7 @@ describe("fresh personal/team lineage", () => {
     expect(
       await database
         .selectFrom("pluginAgentSettings")
-        .select(["pluginId", "access"])
+        .select(["pluginId", sql<string>`access`.as("access")])
         .orderBy("pluginId")
         .execute(),
     ).toEqual([

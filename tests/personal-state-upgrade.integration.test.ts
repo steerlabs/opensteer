@@ -15,6 +15,7 @@ import {
   pluginAccountAccessMigrationName,
   taskArrangementMigrationName,
   harnessAuthRefusalMigrationName,
+  pluginRulesMigrationName,
 } from "../packages/database/src/migrations.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import {
@@ -371,6 +372,7 @@ test("carries a person's work from a database the released Home last migrated th
       pluginAccountAccessMigrationName,
       taskArrangementMigrationName,
       harnessAuthRefusalMigrationName,
+      pluginRulesMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

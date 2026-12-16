@@ -289,7 +289,7 @@ function activeEnabledVersions(db: Kysely<DatabaseSchema>, owner: UserId) {
     .where("plugin.ownerId", "=", owner)
     .where("plugin.deleting", "=", false)
     .where("version.prunedAt", "is", null)
-    .where("settings.access", "is distinct from", "off");
+    .where(sql<boolean>`coalesce(settings.decision, 'allow') = 'allow'`);
 }
 
 const shared = sql<boolean>`exists (
@@ -432,7 +432,6 @@ export async function setPluginAuthor(
     .values({
       ownerUserId: ownerId,
       pluginId,
-      access: "all",
       author: chosen,
       versionAuthors,
     })
@@ -1039,7 +1038,7 @@ export class PluginStore {
         sql<string | null>`version.server->>'transportId'`.as("transportId"),
         sql<
           PluginInventoryItem["access"]
-        >`case when settings.access = 'off' then 'off' else 'all' end`.as("access"),
+        >`case when settings.decision <> 'allow' then 'off' else 'all' end`.as("access"),
         sql<PluginInventoryItem["author"]>`coalesce(settings.author, 'agent')`.as("author"),
         sql<PluginInventoryItem["hosted"]>`case when hosted.plugin_id is not null then
           json_build_object('kind', hosted.kind, 'status', hosted.status) end`.as("hosted"),
@@ -1111,7 +1110,7 @@ export class PluginStore {
       if (!stored) return null;
       const settings = await tx
         .selectFrom("pluginAgentSettings")
-        .select("access")
+        .select("decision")
         .where("ownerUserId", "=", owner)
         .where("pluginId", "=", pluginId)
         .executeTakeFirst();
@@ -1126,7 +1125,7 @@ export class PluginStore {
             ? pluginPlacement(placed)
             : null,
         hosted,
-        access: settings?.access === "off" ? "off" : "all",
+        access: settings && settings.decision !== "allow" ? "off" : "all",
         author: stored.author,
       };
     });

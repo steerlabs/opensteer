@@ -1568,7 +1568,7 @@ export function pluginsOff(database: Kysely<DatabaseSchema>, ownerId: UserId) {
     .selectFrom("pluginAgentSettings as switch")
     .select("switch.pluginId")
     .where("switch.ownerUserId", "=", ownerId)
-    .where("switch.access", "=", "off");
+    .where("switch.decision", "!=", "allow");
 }
 /** Whether the person left this plugin on (All); see `pluginsOff`. */
 export async function pluginOn(

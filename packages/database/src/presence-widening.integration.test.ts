@@ -6,6 +6,7 @@ import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase } from "./connection.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
+import { setPluginRule } from "./plugin-rule-store.js";
 import { PluginStore } from "./plugin-store.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
@@ -86,6 +87,61 @@ async function createConnectedAgent(
 const everything: AgentGrant = { scope: "everything" };
 const tasksOnly: AgentGrant = { scope: "selected", tasks: true, resources: [] };
 const nothing: AgentGrant = { scope: "selected", tasks: false, resources: [] };
+
+it("keeps newer rules on a legacy round trip and compares revisions and inherited accounts before widening", async () => {
+  const pluginId = await seedPlugin(db);
+  const settings = new PluginAgentStore(db);
+  const widens = vi.fn(async () => undefined);
+  const writer = { ownerUserId: owner, widens };
+  const source = { kind: "plugin" } as const;
+  const save = (rule: "ask" | "allow", expectedRevision: string) =>
+    setPluginRule(
+      db,
+      {
+        type: "access.set",
+        idempotencyKey: randomUUID(),
+        expectedRevision,
+        change: { kind: "plugin", pluginId, source, rule },
+      },
+      writer,
+    );
+  const accountId = "acc_work";
+  const tools = { kind: "selected" as const, names: ["list"] };
+  await setPluginRule(
+    db,
+    {
+      type: "access.set",
+      idempotencyKey: randomUUID(),
+      change: {
+        kind: "plugin",
+        pluginId,
+        source: { kind: "account", accountId },
+        tools,
+        rule: "allow",
+      },
+    },
+    writer,
+  );
+  expect(await save("ask", "1")).toMatchObject({ decision: "ask", revision: "2" });
+  expect(await save("allow", "1")).toMatchObject({ outcome: "conflict" });
+  const read = async () =>
+    (await settings.settings(owner)).find((row) => row.pluginId === pluginId)!;
+  const old = await read();
+  await settings.setAccess(owner, pluginId, old.access, widens, old.accountAccess);
+  expect(await read()).toMatchObject({
+    decision: "ask",
+    revision: 2,
+    accountRules: [{ accountId, decision: "allow", tools }],
+  });
+  expect(widens).not.toHaveBeenCalled();
+  expect(await save("allow", "2")).toMatchObject({ decision: "allow", revision: "3" });
+  expect(widens).toHaveBeenCalledTimes(1);
+  await settings.setAccess(owner, pluginId, "all", widens, [
+    { accountId, access: "read" },
+    { accountId: "acc_other", access: "read" },
+  ]);
+  expect((await read()).accountRules).toContainEqual({ accountId, decision: "allow", tools });
+});
 
 it("compares the reviewed plugin accounts under the same lock as the write", async () => {
   const settings = new PluginAgentStore(db);
