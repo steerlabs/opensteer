@@ -329,16 +329,17 @@ jobs:
         shell: bash
       - uses: ./.github/actions/ci-browser
       - name: Pull the integration PostgreSQL image
+        # Hosted runners come logged in to Docker Hub, and Docker Hub can refuse that login
+        # ("too many failed login attempts"); Google's Docker Hub mirror refuses it too. The image
+        # is public and pinned by digest, so pull it with no login, from the mirror first: Docker
+        # Hub limits pulls without a login from the runners' shared addresses.
         # Pulled here so a registry problem fails this step, not the launcher's 60 s bound.
         shell: bash
         run: |
-          image=$(node -p 'require("yaml").parse(require("node:fs").readFileSync("deploy/compose/compose.yaml", "utf8")).services.postgres.image')
-          # Docker Hub can reject the hosted runner's login. Retry the same public
-          # image by digest with an empty client config scoped to this pull.
-          if ! docker pull "$image"; then
-            config=$(mktemp -d "$RUNNER_TEMP/postgres-docker.XXXXXX")
-            docker --config "$config" pull "$image"
-          fi
+          daemon=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          jq '."registry-mirrors" = ["https://mirror.gcr.io"]' <<< "$daemon" | sudo tee /etc/docker/daemon.json > /dev/null
+          sudo systemctl restart docker
+          docker --config "$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX")" pull "$(node -p 'require("yaml").parse(require("node:fs").readFileSync("deploy/compose/compose.yaml", "utf8")).services.postgres.image')"
       - shell: bash
         run: |
           mapfile -t files < "$RUNNER_TEMP/files"
