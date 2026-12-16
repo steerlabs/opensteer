@@ -44,6 +44,8 @@ export function DeviceRowContents({
         ? computerIcon(computerGlyph(row.machine))
         : homeIcons.laptop;
   const tone = main ? main.tone : row.tone;
+  const name = main ? main.name : row.title;
+  const tag = main ? mainComputerWords("label") : row.main ? deviceWords("devices.tag.main") : null;
   const detail =
     row &&
     [computerVersionLine(row.machine), summary ? null : row.online?.uses]
@@ -66,12 +68,8 @@ export function DeviceRowContents({
           className="card__row-title devices-row__title"
           id={main ? "devices-main-title" : undefined}
         >
-          <span className="devices-row__name">{main ? main.name : row.title}</span>
-          {main || row.main ? (
-            <span className="devices-row__tag">
-              {main ? mainComputerWords("label") : deviceWords("devices.tag.main")}
-            </span>
-          ) : null}
+          <span className="devices-row__name">{name}</span>
+          {tag && name !== tag ? <span className="devices-row__tag">{tag}</span> : null}
           {row?.thisDevice && main?.kind !== "this-mac" ? <HerePin /> : null}
           {row?.temporary ? (
             <span className="chip devices-row__badge">
