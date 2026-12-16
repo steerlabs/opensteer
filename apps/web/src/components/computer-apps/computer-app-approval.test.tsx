@@ -105,7 +105,7 @@ it("approves a device app without collecting or sending secrets", async () => {
     await act(async () => root.render(<Review />));
     await act(async () => button("Review").click());
     expect(container.querySelector("input")).toBeNull();
-    await act(async () => button("Allow").click());
+    await act(async () => button("Always allow").click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         decision: "allow",

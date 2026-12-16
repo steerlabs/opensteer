@@ -5,7 +5,6 @@ import {
   type ToolScope,
   allTools,
   readOnlyTools,
-  createId,
   pluginGrantResource,
   RequestSchema,
   commandRequestAnswers,
@@ -49,6 +48,8 @@ export const mockAccessApps: ComputerAppIdentity[] = [
       teamId: null,
     })),
 ];
+
+const keynote = mockAccessApps.find((app) => app.displayName === "Keynote")!;
 
 function device(deviceId: DeviceId, name: string): AccessDeviceView {
   const main = deviceId === studio;
@@ -415,31 +416,56 @@ export class MockAccess {
   }
 }
 
-export function mockAccessRequest(claude: AgentConnection, now: Date) {
-  const target = {
-    kind: "plugin",
-    pluginId: "apple-calendar",
-    source: { kind: "device", deviceId: studio },
-  } as const;
-  const title = words.requestTitle(claude.label, words.at("Calendar", "Studio Mac"));
-  const why = "It needs Calendar to look at Thursday’s events.";
-  const note = words.requestNote([words.yourTasks, "Codex"]);
+export const accessTask = {
+  title: "Update launch slides",
+  target: { kind: "app", deviceId: air, app: keynote } as const,
+  threadId: "thr_00000000-0000-4000-8000-000000000008",
+  runId: "run_00000000-0000-4000-8000-000000000008",
+  refusal: {
+    target: {
+      kind: "plugin",
+      pluginId: "apple-messages",
+      source: { kind: "device", deviceId: studio },
+    },
+    because: "rule",
+  } as const,
+};
+
+export function mockAccessRequest(claude: AgentConnection, now: Date, task = false) {
+  const target: AccessTarget = task
+    ? accessTask.target
+    : {
+        kind: "plugin",
+        pluginId: "apple-calendar",
+        source: { kind: "device", deviceId: studio },
+      };
+  const title = task
+    ? words.requestTitle(words.thisTask, words.at("Keynote", "MacBook Air"))
+    : words.requestTitle(claude.label, words.at("Calendar", "Studio Mac"));
+  const why = task
+    ? "I need Keynote to change the date on the title slide."
+    : "It needs Calendar to look at Thursday’s events.";
+  const alsoCovers = task ? ["Codex"] : [words.yourTasks, "Codex"];
+  const note = words.requestNote(alsoCovers);
   return RequestSchema.parse({
-    callId: "command:calendar",
+    callId: task ? "command:keynote" : "command:calendar",
     createdAt: now.toISOString(),
-    id: createId("request"),
+    id: task
+      ? "req_00000000-0000-4000-8000-000000000081"
+      : "req_00000000-0000-4000-8000-000000000082",
     kind: "person.question",
     mode: "durable",
     cancellationReason: null,
     originatingOccurrenceId: null,
-    originatingConnectionId: claude.id,
-    originatingRunId: null,
-    originatingThreadId: null,
+    originatingConnectionId: task ? null : claude.id,
+    originatingRunId: task ? accessTask.runId : null,
+    originatingThreadId: task ? accessTask.threadId : null,
     payload: { kind: "person.question" },
     presentation: {
       kind: "form",
       title,
-      detail: why + " " + note,
+      detail: note,
+      detailFormat: "plain",
       fields: [
         {
           id: commandRequestAnswers.field,
@@ -458,19 +484,22 @@ export function mockAccessRequest(claude: AgentConnection, now: Date) {
       summary: title,
       sentence: title,
       gives: note,
+      alsoCovers,
       command: { type: "access.set", change: { ...target, rule: "allow" } },
       secretPaths: [],
       governs: { kind: "access", id: accessTargetKey(target) },
       askKey: "0".repeat(64),
       argumentsDigest: "1".repeat(64),
-      proposer: {
-        kind: "connection",
-        name: claude.label,
-        key: "connection:" + claude.id,
-        connectionId: claude.id,
-        taskTitle: null,
-        grantRevision: 1,
-      },
+      proposer: task
+        ? { kind: "run", name: "Codex", key: accessTask.threadId, taskTitle: accessTask.title }
+        : {
+            kind: "connection",
+            name: claude.label,
+            key: "connection:" + claude.id,
+            connectionId: claude.id,
+            taskTitle: null,
+            grantRevision: 1,
+          },
       agentReason: why,
       editor: null,
     },

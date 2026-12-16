@@ -1,3 +1,6 @@
+import { useAccessRequest } from "@opensteer/client/react";
+import { AccessReceipt } from "./access-receipt.js";
+import { accessCopy, accessProposal } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
 import { TranscriptImageContext, useThreadTranscript } from "@opensteer/client/react";
 import { setPhoneDisplayAccess } from "@opensteer/client/integrations";
@@ -224,6 +227,39 @@ export function RequestSheetScreen(props: RequestSheetScreenProps): ReactNode {
   );
 }
 
+/** A command disappears from the live list before its result can be shown. Keep
+ * this sheet for a short access receipt, never for a second answer. */
+function useAccessSheet(pending: Request | null) {
+  const access = useRef(false);
+  useEffect(() => {
+    if (pending) access.current = !!pending.command && !!accessProposal(pending.command);
+  }, [pending]);
+  return !pending && access.current;
+}
+
+function AccessAnswerSheet(props: {
+  readonly hostClient: HostClient;
+  readonly requestId: string;
+  readonly threadId?: string;
+  readonly deploymentId: string;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { hostClient, threadId, requestId, onClose } = props;
+  const read = useScreenRead(hostClient, {
+    key: `settled:${requestId}`,
+    label: "this request",
+    read: () =>
+      threadId
+        ? hostClient.readRequest(threadId, requestId)
+        : readAskWithNoTask(hostClient, requestId),
+  });
+  return read.data && read.data.status !== "pending" ? (
+    <SettledRequest {...props} open={null} request={read.data} />
+  ) : (
+    <ReferenceReadState onClose={onClose} read={read} />
+  );
+}
+
 function SubscribedRequestSheet(props: {
   readonly deploymentId: string;
   readonly hostClient: HostClient;
@@ -264,10 +300,12 @@ function SubscribedRequestSheet(props: {
   close.current = () => {
     if (navigation.isFocused()) navigation.goBack();
   };
-  // Answered elsewhere, withdrawn or admitted: there is nothing left to decide here.
+  const showAnswer = useAccessSheet(pending);
   useEffect(() => {
-    if (!reviewing && pending === null) close.current();
-  }, [reviewing, pending === null]);
+    if (!reviewing && pending === null && !showAnswer) close.current();
+  }, [reviewing, pending === null, showAnswer]);
+  if (!reviewing && showAnswer)
+    return <AccessAnswerSheet {...props} onClose={() => close.current()} />;
   if (pending === null || snapshot.user === null)
     return reviewing ? (
       <Framed onClose={() => close.current()}>
@@ -310,9 +348,12 @@ function WaitingRequestSheet(props: {
   close.current = () => {
     if (navigation.isFocused()) navigation.goBack();
   };
+  const showAnswer = useAccessSheet(pending);
   useEffect(() => {
-    if (!reviewing && pending === null) close.current();
-  }, [reviewing, pending === null]);
+    if (!reviewing && pending === null && !showAnswer) close.current();
+  }, [reviewing, pending === null, showAnswer]);
+  if (!reviewing && showAnswer)
+    return <AccessAnswerSheet {...props} onClose={() => close.current()} />;
   if (pending === null || snapshot.user === null)
     return reviewing ? (
       <Framed onClose={() => close.current()}>
@@ -374,6 +415,7 @@ function ReferencedRequest(props: {
   if (request !== null)
     return (
       <SettledRequest
+        deploymentId={deploymentId}
         hostClient={hostClient}
         onClose={() => navigation.goBack()}
         open={{
@@ -420,6 +462,7 @@ function ReferencedAsk(props: {
     const origin = requestOrigin(request);
     return (
       <SettledRequest
+        deploymentId={deploymentId}
         hostClient={hostClient}
         onClose={() => navigation.goBack()}
         open={
@@ -487,19 +530,23 @@ const settledWords: Record<Request["status"], string> = {
  * was asked (its task, or its agent's view), if any.
  */
 function SettledRequest(props: {
+  readonly deploymentId: string;
   readonly hostClient: HostClient;
   readonly onClose: () => void;
   readonly open: { readonly label: string; readonly onPress: () => void } | null;
   readonly request: Request;
 }): ReactNode {
   const { request } = props;
+  const { card } = useAccessRequest(props.hostClient, request);
   const question = answeredQuestion(request);
   const [open, setOpen] = useState(true);
   return (
     <ScrollView stickyHeaderIndices={[0]} style={styles.referenced}>
       <SheetBar onClose={props.onClose} title={requestSheetTitle} />
       <View style={styles.settled}>
-        {question && request.resolvedAt ? (
+        {card?.result ? (
+          <AccessReceipt deploymentId={props.deploymentId} card={card} />
+        ) : question && request.resolvedAt ? (
           <TranscriptHostClientContext value={props.hostClient}>
             <TranscriptImageContext
               value={{ client: props.hostClient, threadId: request.originatingThreadId }}
@@ -1917,7 +1964,7 @@ function ComputerAppAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "computer-app-allow"}
           disabled={locked}
-          label={agentAskAnswers.allow}
+          label={accessCopy.always}
           onPress={props.onAllow}
           tone="primary"
         />
@@ -1950,7 +1997,7 @@ function DeviceAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "device-access-allow"}
           disabled={locked}
-          label={agentAskAnswers.allow}
+          label={accessCopy.always}
           onPress={props.onTurnOn}
           tone="primary"
         />

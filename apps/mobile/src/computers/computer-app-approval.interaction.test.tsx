@@ -114,7 +114,7 @@ it("asks a phone about a Mac app with no secret fields, and Allow sends only the
     // Server launch approvals are gone: a review never asks for a secret.
     expect(document.querySelector("input")).toBeNull();
 
-    await act(async () => button("Allow").click());
+    await act(async () => button("Always allow").click());
     expect(dispatch).toHaveBeenCalledTimes(1);
     const sent = (dispatch.mock.calls[0] as unknown as [Record<string, unknown>])[0];
     expect(sent).toMatchObject({ decision: "allow", type: "integration.computer.setup.respond" });

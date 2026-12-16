@@ -616,7 +616,7 @@ describe("Location and Photos on this iPhone", () => {
     expect(phone.fake.device.calls.slice(calls)).toEqual(["requestPermission:iphone-location"]);
   });
 
-  it("shows a task's Photos request with what agents get, and asks iOS only on Allow", async () => {
+  it("shows a task's Photos request with what agents get, and asks iOS only on Always allow", async () => {
     const phone = await addedIphone();
     await requestFromTask(phone, "iphone-photos", "read");
     await mount(<ThisIphone phone={phone} />);
@@ -626,7 +626,7 @@ describe("Location and Photos on this iPhone", () => {
       "iPhone asks about your whole photo library. Agents get only read-only details, never the photos themselves or where they were taken. To send a photo, attach it in a chat.",
     );
     expect(phone.fake.device.calls.filter(isPermissionOrAnswer)).toEqual([]);
-    await click(button("Allow"));
+    await click(button("Always allow"));
     await vi.waitFor(() => expect(rowLabels()[4]).toBe("Photos, Can read metadata"));
     expect(phone.fake.device.calls.slice(-2)).toEqual([
       "requestPermission:iphone-photos",
@@ -689,7 +689,7 @@ describe("A request waiting on this iPhone", () => {
     await mount(<ThisIphone phone={phone} />);
     expect(text()).toContain("Waiting for you");
     expect(text()).toContain("Let agents see Reminders?");
-    await click(button("Allow"));
+    await click(button("Always allow"));
     await vi.waitFor(() => expect(rowLabels()[2]).toBe("Reminders, Can read"));
     expect(phone.fake.device.calls.slice(-2)).toEqual([
       "requestPermission:apple-reminders",

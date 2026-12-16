@@ -221,7 +221,7 @@ describe("IntegrationConnectCard", () => {
       expect.objectContaining({ response: expect.objectContaining({ kind: "external" }) }),
     );
     expect(client.readRequest).toHaveBeenCalledExactlyOnceWith(threadId, requestId);
-    await press("Allow");
+    await press("Always allow");
     expect(client.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         expectedRevision: installedRevision,
@@ -562,7 +562,7 @@ describe("IntegrationConnectCard", () => {
     await render(client);
 
     expect(text()).not.toContain("No account is connected yet");
-    await press("Allow");
+    await press("Always allow");
 
     expect(client.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({

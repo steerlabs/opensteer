@@ -228,6 +228,17 @@ export const accessCopy = {
     (others.length ? ` It also covers ${accessList(others)}.` : ""),
   always: "Always allow",
   notNow: "Not now",
+  agentSays: "The agent says",
+  seeSetting: "See the setting",
+  saving: "Saving this setting…",
+  offline: "You’re offline. Reconnect to answer.",
+  saved: (what: string, plural: boolean) =>
+    `${what} ${plural ? "are" : "is"} now set to ${rule.allow}.`,
+  saveFailed: "Opensteer couldn’t save this setting.",
+  saveUnknown: "Opensteer couldn’t confirm whether this setting was saved.",
+  cancelled: "This request was cancelled. Nothing was saved.",
+  withdrawn: "The agent withdrew this request. Nothing was saved.",
+  expired: "This request expired. Nothing was saved.",
   declined: "Nothing was saved. It can ask again next time.",
   refused: (what: string, decision: AccessDecision | "none") =>
     `You set ${what} to ${decision === "none" ? preset.none : rule[decision]}, so you weren’t asked.`,

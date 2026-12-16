@@ -46,7 +46,7 @@ export const sidebar = ({
   <header class="ow__head">
     <span class="ow__lights"><i></i><i></i><i></i></span>
     <span class="ow__headIcons">
-      <span class="ow__btn ow__agents" title="External agents">${ic("ui-agents")}</span>
+      <span class="ow__btn ow__agents" title="Connected agents">${ic("ui-agents")}</span>
       <span class="ow__btn">${ic("ui-waveform")}</span>
       <span class="ow__btn">${ic("ui-search")}</span>
       <span class="ow__btn">${ic("ui-collapse")}</span>
@@ -269,7 +269,7 @@ export const questionCard = (
   </div>`;
 
 /**
- * An external agent has one activity view across all its calls. It shows the steps it takes through Opensteer
+ * An connected agent has one activity view across all its calls. It shows the steps it takes through Opensteer
  * and its request to use something of the person's, answered here. `page` names exactly what it
  * wants to open; without one, the card says where.
  */

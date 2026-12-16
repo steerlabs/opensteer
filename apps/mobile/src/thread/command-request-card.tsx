@@ -1,11 +1,12 @@
+import { accessCopy } from "@opensteer/client/access";
+import { useCommandReview } from "@opensteer/client/react";
+import { AccessReceipt } from "./access-receipt.js";
 import {
   chatLinkAction,
   commandApproval,
   commandApprovalRefusal,
-  commandApproveArmMs,
   commandDecline,
   commandDoneMyself,
-  commandRequestView,
   commandRequestWords,
   mutationIdempotencyKey,
   requestedSignIn,
@@ -79,18 +80,11 @@ export function CommandRequestCard(props: {
 }): ReactNode {
   const { hostClient, request } = props;
   const { height } = useWindowDimensions();
-  const identity = props.view.identity;
-  // Every local fact of the card is this revision's own: a new one reads none of the last.
-  const [result, setResult] = useState<{
-    readonly identity: string;
-    readonly outcome: CommandRequestOutcome;
-  } | null>(null);
-  const [armedFor, setArmedFor] = useState<string | null>(null);
-  useEffect(() => {
-    const timer = setTimeout(() => setArmedFor(identity), commandApproveArmMs);
-    return () => clearTimeout(timer);
-  }, [identity]);
-  const armed = armedFor === identity;
+  const { identity, access, loading, offline, armed, record, view } = useCommandReview(
+    hostClient,
+    request,
+    props.view,
+  );
   // The scroll surface keeps its measurements across revisions (its box and what is in it), and
   // a new revision starts at its top: a short one is seen at once, a long one must be scrolled.
   const scroller = useRef<ScrollViewInstance>(null);
@@ -113,7 +107,7 @@ export function CommandRequestCard(props: {
       return merged;
     });
   const seen = seenFor === identity;
-  const approve = useScreenAction(hostClient, `command-approve:${identity}`, {
+  const approve = useScreenAction(hostClient, `command-approve:${props.view.identity}`, {
     label: "approve it",
     done: "approved",
     happened: "your approval was sent",
@@ -122,7 +116,7 @@ export function CommandRequestCard(props: {
         const answered = (await hostClient.dispatch(commandApproval(request))) as {
           readonly outcome?: CommandRequestOutcome;
         };
-        if (answered.outcome) setResult({ identity, outcome: answered.outcome });
+        if (answered.outcome) record(answered.outcome);
         return answered;
       } catch (error) {
         // The Home's reason, where it says one: changed since it was read, or no longer asked.
@@ -136,24 +130,18 @@ export function CommandRequestCard(props: {
     label: "send your answer",
     done: "sent",
     happened: "your answer was sent",
-    execute: (done: boolean) =>
-      hostClient.dispatch(
+    execute: async (done: boolean) => {
+      const result = await hostClient.dispatch(
         (done ? commandDoneMyself : commandDecline)(
           request,
           mutationIdempotencyKey(`request:${request.id}`),
         ),
-      ),
+      );
+      if (access && !done) record(null);
+      return result;
+    },
   });
-  // What the approval came to, as soon as the Home answers it.
-  const view =
-    result?.identity === identity
-      ? commandRequestView({
-          ...request,
-          status: "fulfilled",
-          command: { ...request.command!, outcome: result.outcome },
-        })!
-      : props.view;
-  const busy = props.disabled || approve.running || answer.running;
+  const busy = props.disabled || offline || approve.running || answer.running;
   const ready = armed && seen;
   const line = approve.line ?? answer.line;
   const screen = view.personOnly?.screen;
@@ -173,6 +161,80 @@ export function CommandRequestCard(props: {
   ]
     .filter(Boolean)
     .join(" ");
+  if (loading) return <AppText role="secondary">{view.sentence}</AppText>;
+  if (access) {
+    if (access.result) return <AccessReceipt card={access} deploymentId={props.deploymentId} />;
+    return (
+      <RequestTray
+        accessibilityLabel={access.title}
+        docked={props.docked === true}
+        highlighted={props.highlighted === true}
+      >
+        {props.lead === undefined ? null : <RequestHeader lead={props.lead} />}
+        <View style={styles.body}>
+          <AppText role="secondary" style={styles.title}>
+            {access.title}
+          </AppText>
+          <ScrollView
+            bounces={false}
+            onContentSizeChange={(_, content) => measured({ content })}
+            onLayout={(event) => measured({ box: event.nativeEvent.layout.height })}
+            onScroll={(event) => measured({ offset: event.nativeEvent.contentOffset.y })}
+            ref={scroller}
+            keyboardShouldPersistTaps="handled"
+            scrollEventThrottle={32}
+            style={{ maxHeight: Math.max(160, Math.min(height * 0.4, 360)) }}
+          >
+            <View style={styles.rows}>
+              {access.why && (
+                <View style={styles.says}>
+                  <AppText role="caption" tone="muted">
+                    {accessCopy.agentSays}
+                  </AppText>
+                  <AppText role="secondary" tone="soft">
+                    {access.why}
+                  </AppText>
+                </View>
+              )}
+              <View style={styles.answers}>
+                <AnswerPill
+                  busy={approve.running}
+                  disabled={busy || !ready}
+                  fill
+                  label={access.approve!}
+                  onPress={() => void approve.run(undefined)}
+                  tone="primary"
+                  {...(approveHint ? { accessibilityHint: approveHint } : {})}
+                />
+                <AnswerPill
+                  busy={answer.running}
+                  disabled={busy}
+                  fill
+                  label={access.decline!}
+                  onPress={() => void answer.run(false)}
+                  tone="secondary"
+                />
+              </View>
+              <AppText role="caption" tone="muted">
+                {access.note}
+              </AppText>
+            </View>
+          </ScrollView>
+          {!seen && (
+            <AppText role="caption" tone="soft">
+              {commandRequestWords.more}
+            </AppText>
+          )}
+          {offline && !line && (
+            <AppText role="caption" tone="soft">
+              {accessCopy.offline}
+            </AppText>
+          )}
+          {line && <ActionLine line={line} />}
+        </View>
+      </RequestTray>
+    );
+  }
   return (
     <RequestTray
       accessibilityLabel={view.sentence}

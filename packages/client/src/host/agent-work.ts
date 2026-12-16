@@ -448,9 +448,12 @@ export function agentQuestionShare(
  * own question's only prompt, else the Request's title.
  */
 export function agentRequestQuestion(
-  request: Pick<Request, "kind" | "presentation" | "agentOperation">,
+  request: Pick<Request, "kind" | "presentation" | "agentOperation" | "command">,
 ): string {
   const presentation = request.presentation;
+  // The form prompt describes how approval works. The sentence says what was asked.
+  if (request.command?.type === "access.set" && request.command.sentence)
+    return request.command.sentence;
   if (request.agentOperation) return presentation.title;
   const prompt =
     request.kind === "person.question" &&

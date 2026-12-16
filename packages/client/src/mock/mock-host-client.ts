@@ -1,4 +1,4 @@
-import { MockAccess, mockAccessApps, mockAccessRequest } from "./mock-access.js";
+import { MockAccess, mockAccessApps, mockAccessRequest, accessTask } from "./mock-access.js";
 import { accessProposal } from "../access/requests.js";
 import { accessChangeTarget, type AccessSetCommand } from "@opensteer/protocol";
 import { commandRequestAnswers } from "@opensteer/core";
@@ -7258,23 +7258,25 @@ class MockHostState {
     if (!this.access) throw mockConflict("Access settings aren't available.");
     const saved = this.access.set(input);
     if (saved.outcome === "saved") {
-      for (const request of this.#outsideRequests) {
+      for (const request of [
+        ...this.#outsideRequests,
+        ...Object.values(this.snapshot.requests).flat(),
+      ]) {
         const part = request.command;
         const goal = part && accessProposal(part);
         if (!goal || !part || this.access.decision(accessChangeTarget(goal.change)) !== "allow")
           continue;
-        const answered =
-          request.id === approved
-            ? { ...request, command: { ...part, outcome: { status: "done" as const } } }
-            : request;
-        this.#resolveOutsideRequest(answered, {
-          kind: "form",
-          answers: {
-            [commandRequestAnswers.field]: [
-              approved === request.id ? "approve" : commandRequestAnswers.doneByPerson,
-            ],
-          },
-        });
+        const answered = { ...request, command: { ...part, outcome: { status: "done" as const } } };
+        const response: RequestResponse =
+          approved === request.id
+            ? { kind: "external", value: { decision: "fulfilled" } }
+            : {
+                kind: "form",
+                answers: { [commandRequestAnswers.field]: [commandRequestAnswers.doneByPerson] },
+              };
+        if (answered.originatingThreadId)
+          this.update(this.settledRequestSnapshot(this.#resolvedRequest(answered, response)));
+        else this.#resolveOutsideRequest(answered, response);
       }
       if (input.change.kind === "plugin")
         this.pluginsChanged({ pluginIds: [input.change.pluginId] });
@@ -8310,8 +8312,83 @@ class MockHostState {
         threadTitle: "Build the new architecture",
       });
     const pendingRequests = [...(options.pendingRequests ?? [])];
-    if (seedAccess && options.pendingRequests === undefined)
-      pendingRequests.push(mockAccessRequest(this.connections[0]!, this.now()));
+    if (seedAccess && options.pendingRequests === undefined) {
+      const now = this.now();
+      pendingRequests.push(mockAccessRequest(this.connections[0]!, now));
+      const template = this.snapshot.threads[0];
+      if (template) {
+        this.access!.set({ change: { ...accessTask.target, rule: "ask" } });
+        pendingRequests.push(mockAccessRequest(this.connections[0]!, now, true));
+        const { threadId, runId, title, refusal } = accessTask;
+        const at = now.toISOString();
+        this.snapshot = {
+          ...this.snapshot,
+          threads: [
+            ...this.snapshot.threads,
+            {
+              ...template,
+              id: threadId,
+              title,
+              createdAt: at,
+              updatedAt: at,
+              askedAt: at,
+              orderKey: taskOrderKeyAt(now.getTime()),
+              pendingRequests: 0,
+              status: "idle",
+              work: idleTaskWork,
+              pinned: false,
+            },
+          ],
+          transcripts: {
+            ...this.snapshot.transcripts,
+            [threadId]: [
+              {
+                author: mockHumanAuthor(),
+                body: "Check Maya’s messages and change the launch date in Keynote to June 12.",
+                createdAt: at,
+                id: createId("message"),
+                kind: "message",
+                messageKind: "input",
+                runId: null,
+              },
+              {
+                createdAt: at,
+                error: null,
+                id: "run:" + runId,
+                kind: "run",
+                replyMessageId: null,
+                runId,
+                status: "completed",
+              },
+              withToolStep({
+                kind: "tool",
+                id: "tool:" + runId + ":messages",
+                callId: "messages",
+                runId,
+                createdAt: at,
+                completedAt: at,
+                tool: { name: "search_messages", namespace: "opensteer" },
+                arguments: {},
+                integration: null,
+                isError: true,
+                state: "failed",
+                streamText: "",
+                output: {
+                  text: JSON.stringify({
+                    error: {
+                      code: "access_refused",
+                      message: "Messages is unavailable.",
+                      next: null,
+                      access: refusal,
+                    },
+                  }),
+                },
+              }),
+            ],
+          },
+        };
+      }
+    }
     if (options.devices === "seeded" && !firstRun) {
       pendingRequests.push(...this.seedDevices());
     }

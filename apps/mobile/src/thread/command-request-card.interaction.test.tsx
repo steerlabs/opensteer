@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { accessRead, accessCopy } from "@opensteer/client/access";
+import { mockAccessResults } from "@opensteer/client/test-support";
 import { MockHostClient } from "@opensteer/client/mock";
 import {
   commandRequestView,
@@ -22,6 +24,7 @@ const scroller = vi.hoisted(() => ({
   },
 }));
 const navigation = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock("@react-navigation/native", () => ({ useNavigation: () => navigation }));
 vi.mock("../tabs/viewer-open.js", () => ({ useShowTab: () => navigation.navigate }));
 // The native modal itself has a separate interaction suite. Keep the real
 // sign-in session, catalog and dispatch in the card test.
@@ -65,6 +68,9 @@ vi.mock("react-native", () => ({
   },
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1, flatten: (s: unknown) => s },
   useWindowDimensions: () => ({ fontScale: 1, height: 800, width: 390 }),
+  Text: (props: { children?: ReactNode; onPress?: () => void }) => (
+    <button onClick={props.onPress}>{props.children}</button>
+  ),
   TextInput: (props: { accessibilityLabel?: string; value: string }) => (
     <input aria-label={props.accessibilityLabel} readOnly value={props.value} />
   ),
@@ -99,6 +105,9 @@ afterEach(() => {
   root = undefined;
   document.body.replaceChildren();
   vi.useRealTimers();
+  vi.restoreAllMocks();
+  accessHost?.dispose();
+  accessHost = undefined;
 });
 
 const part: CommandRequestPart = {
@@ -486,4 +495,89 @@ describe("a command an agent proposed, on the phone", () => {
       response: { kind: "form", answers: { decision: ["decline"] } },
     });
   });
+});
+
+let accessHost: MockHostClient | undefined;
+async function showAccess() {
+  const host = (accessHost = new MockHostClient({ accessRulesAvailable: true, latencyMs: 0 }));
+  await host.load();
+  await accessRead(host).refresh();
+  const ask = host
+    .getSnapshot()
+    .waitingRequests.find(
+      ({ request }) => request.command?.type === "access.set" && request.originatingThreadId,
+    )!.request;
+  vi.useFakeTimers();
+  const node = await mount(host, ask);
+  await arm();
+  return { host, ask, node };
+}
+
+it.each(["Always allow", "Not now"])(
+  "sends %s once, even on a double tap, and replaces the access question",
+  async (label) => {
+    const { host, node } = await showAccess();
+    const send = vi
+      .spyOn(host, "dispatch")
+      .mockResolvedValue({ outcome: { status: "done" } } as never);
+    expect(node.textContent).toContain("Let this task use Keynote on MacBook Air?");
+    expect(node.textContent).toContain("The agent says");
+    expect(node.textContent).toContain("It also covers Codex.");
+    const action = node.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    await act(async () => {
+      action.click();
+      action.click();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0].type).toBe(
+      label === "Always allow" ? "request.command.approve" : "request.respond",
+    );
+    expect(node.textContent).not.toContain("Always allow");
+    if (label === "Not now") expect(node.textContent).toContain(accessCopy.declined);
+    else {
+      expect(node.textContent).toContain("Keynote on MacBook Air is now set to Allow.");
+      await act(async () =>
+        [...node.querySelectorAll("button")]
+          .find((b) => b.textContent === "See the setting")!
+          .click(),
+      );
+      expect(navigation.navigate).toHaveBeenCalledWith(
+        "SettingsAccess",
+        expect.objectContaining({
+          deploymentId: "dep_1",
+          destination: expect.objectContaining({ page: "apps" }),
+        }),
+      );
+    }
+  },
+);
+it("drops the answers when settled elsewhere and keeps a broader command in full review", async () => {
+  const { host, ask, node } = await showAccess();
+  const results = mockAccessResults(ask);
+  for (const key of Object.keys(results) as (keyof typeof results)[]) {
+    const settled = results[key];
+    await render(host, settled);
+    expect(node.textContent).toContain(key === "saved" ? accessCopy.seeSetting : accessCopy[key]);
+    expect(node.textContent).not.toContain("Always allow");
+  }
+  const updated = { ...ask, command: { ...ask.command!, secretPaths: ["/secret"] } } as RequestView;
+  await render(host, updated);
+  expect(node.textContent).toContain("Proposed by the agent");
+  expect(node.textContent).toContain("Not now");
+  expect(node.textContent).toContain("/secret");
+});
+it("keeps the access request visible offline and never sends an approval", async () => {
+  const { host, node } = await showAccess();
+  const send = vi.spyOn(host, "dispatch");
+  vi.spyOn(host.connection, "getSnapshot").mockReturnValue({
+    ...host.connection.getSnapshot(),
+    network: "offline",
+  });
+  const label = "Always allow";
+  await act(async () => {
+    node.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click();
+  });
+  expect(send).not.toHaveBeenCalled();
+  expect(node.textContent).toMatch(/offline/i);
+  expect(node.textContent).toContain("Not now");
 });

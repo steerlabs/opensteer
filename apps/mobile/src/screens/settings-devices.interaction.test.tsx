@@ -167,7 +167,7 @@ it("groups the devices with current presets, keeping status and opening the same
       expect(section("device-data-tools")).toBeUndefined();
       expect(section("phones")?.title).toBe("Other devices");
       const air = section("phones")?.rows.find((r) => r.label === "MacBook Air");
-      expect(air).toMatchObject({ detail: "Full access · Online" });
+      expect(air).toMatchObject({ detail: "Full access, 1 changed · Online" });
       if (air?.kind !== "button") throw new Error("missing Mac");
       await act(async () => air.onPress());
       expect(state.navigated.at(-1)).toMatchObject({

@@ -96,7 +96,7 @@ it("keeps the macOS grant after Allow resolves a subagent's last Request and its
     );
   await vi.waitFor(
     () => {
-      if (!button(pane(), "Allow"))
+      if (!button(pane(), "Always allow"))
         throw new Error(
           `The subagent never docked its Request: ${pane()?.textContent?.slice(-400)}`,
         );
@@ -104,7 +104,7 @@ it("keeps the macOS grant after Allow resolves a subagent's last Request and its
     { timeout: 3_000 },
   );
 
-  await act(async () => button(pane(), "Allow")!.click());
+  await act(async () => button(pane(), "Always allow")!.click());
   await vi.waitFor(
     () => {
       const pending = Object.values(client.getSnapshot().requests)
@@ -116,7 +116,7 @@ it("keeps the macOS grant after Allow resolves a subagent's last Request and its
     },
     { timeout: 2_000 },
   );
-  expect(button(pane(), "Allow")).toBeUndefined();
+  expect(button(pane(), "Always allow")).toBeUndefined();
   expect(pane()?.textContent).toContain("macOS still has to allow it here.");
 
   // The conversation it was asked in still has it, and it turns green when macOS allows it.

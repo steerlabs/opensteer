@@ -1,3 +1,6 @@
+import { accessCopy } from "@opensteer/client/access";
+import { useCommandReview } from "@opensteer/client/react";
+import { AccessReceipt } from "./access/receipt.js";
 import { deviceRoute } from "./devices/device-routes.js";
 import { useHereId } from "./computers/here.js";
 import { RequestExtrasSlot } from "./request-extras.js";
@@ -9,10 +12,8 @@ import {
   chatLinkAction,
   commandApproval,
   commandApprovalRefusal,
-  commandApproveArmMs,
   commandDecline,
   commandDoneMyself,
-  commandRequestView,
   commandRequestWords,
   mutationIdempotencyKey,
   requestedSignIn,
@@ -21,7 +22,7 @@ import {
   type RequestView,
 } from "@opensteer/client/host";
 import type { CommandRequestOutcome } from "@opensteer/core";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { ActionLine } from "./action-line.js";
 import { useShell } from "./app-shell.js";
@@ -71,19 +72,16 @@ export function CommandRequestPanel({
   const { hostClient, snapshot, placements, openHarnessAuthentication } = useShell();
   const hereId = useHereId();
   const navigate = useNavigate();
-  const identity = view.identity;
+  const {
+    identity,
+    access,
+    loading,
+    armed,
+    offline,
+    record,
+    view: shown,
+  } = useCommandReview(hostClient, request, view);
   const notesId = useId();
-  // Every local fact of the card is this revision's own: a new one reads none of the last.
-  const [result, setResult] = useState<{
-    readonly identity: string;
-    readonly outcome: CommandRequestOutcome;
-  } | null>(null);
-  const [armedFor, setArmedFor] = useState<string | null>(null);
-  useEffect(() => {
-    const timer = setTimeout(() => setArmedFor(identity), commandApproveArmMs);
-    return () => clearTimeout(timer);
-  }, [identity]);
-  const armed = armedFor === identity;
   const scroller = useRef<HTMLDivElement>(null);
   const [seenFor, setSeenFor] = useState<string | null>(null);
   const check = useCallback(() => {
@@ -94,7 +92,7 @@ export function CommandRequestPanel({
     // A new revision starts at its top; one short enough to show whole is seen at once.
     if (scroller.current) scroller.current.scrollTop = 0;
     check();
-  }, [identity, check]);
+  }, [identity, check, loading]);
   const seenEnd = seenFor === identity;
   const approve = useAction(
     hostClient,
@@ -105,7 +103,7 @@ export function CommandRequestPanel({
           const answered = (await hostClient.dispatch(commandApproval(request))) as {
             readonly outcome?: CommandRequestOutcome;
           };
-          if (answered.outcome) setResult({ identity, outcome: answered.outcome });
+          if (answered.outcome) record(answered.outcome);
           return answered;
         } catch (error) {
           // The Home's reason, where it says one: changed since it was read, or no longer asked.
@@ -115,33 +113,79 @@ export function CommandRequestPanel({
         }
       },
     },
-    `command-approve:${identity}`,
+    `command-approve:${view.identity}`,
   );
   const answer = useAction(
     hostClient,
     {
       ...requestAnswer,
-      execute: (done: boolean) =>
-        hostClient.dispatch(
+      execute: async (done: boolean) => {
+        const result = await hostClient.dispatch(
           (done ? commandDoneMyself : commandDecline)(
             request,
             mutationIdempotencyKey(`request:${request.id}`),
           ),
-        ),
+        );
+        if (access && !done) record(null);
+        return result;
+      },
     },
     `request:${request.id}`,
   );
-  // What the approval came to, as soon as the Home answers it, before the Request is read again.
-  const shown =
-    result?.identity === identity
-      ? commandRequestView({
-          ...request,
-          status: "fulfilled",
-          command: { ...request.command!, outcome: result.outcome },
-        })!
-      : view;
-  const busy = disabled || approve.running || answer.running;
+  const busy = disabled || offline || approve.running || answer.running;
   const ready = armed && seenEnd;
+  if (loading) return <p role="status">{view.sentence}</p>;
+  if (access) {
+    if (access.result) return <AccessReceipt card={access} />;
+    return (
+      <fieldset
+        className="action-panel operation-request command-request access-request"
+        aria-label={access.title}
+        data-request-id={request.id}
+        disabled={disabled}
+      >
+        <div className="action-panel__head">
+          <p className="action-panel__title">{access.title}</p>
+          <RequestExtrasSlot />
+        </div>
+        <div className="command-request__scroll" onScroll={check} ref={scroller}>
+          {access.why && (
+            <blockquote className="operation-request__says">
+              <span className="operation-request__says-label">{accessCopy.agentSays}</span>
+              <span className="operation-request__says-text">{access.why}</span>
+            </blockquote>
+          )}
+          <div className="operation-request__answers">
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy || !ready}
+              onClick={() => void approve.run()}
+            >
+              {access.approve}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => void answer.run(false)}
+            >
+              {access.decline}
+            </button>
+          </div>
+          <p className="operation-request__after">{access.note}</p>
+        </div>
+        {!seenEnd && <p className="command-request__more">{commandRequestWords.more}</p>}
+        {offline && !approve.line && !answer.line && (
+          <p role="status" className="command-request__more">
+            {accessCopy.offline}
+          </p>
+        )}
+        {approve.line && <ActionLine line={approve.line} wrap />}
+        {answer.line && <ActionLine line={answer.line} wrap />}
+      </fieldset>
+    );
+  }
   const screen = shown.personOnly?.screen;
   const action = shown.personOnly?.action;
   const addMac =

@@ -33,7 +33,7 @@ import {
 import { useComputerUseStop, useConnectedAgents } from "@opensteer/client/react";
 import type { ComputerUseSessionSummary, MachineSummary } from "@opensteer/protocol";
 import { type ReactNode } from "react";
-import { StyleSheet } from "react-native";
+import { Platform, StyleSheet } from "react-native";
 import { color, material, space, touchTarget } from "../theme.js";
 
 import { useStackedLayout } from "../ui/stacked-layout.js";
@@ -328,7 +328,7 @@ export function ComputerUseSessionRow(props: {
   // width and the task's whole title, so no word is squeezed beside Stop and broken inside.
   const stacked = useStackedLayout();
   return (
-    <View>
+    <View style={Platform.OS === "android" && styles.sessionInset}>
       <View style={[styles.sessionRow, stacked && styles.sessionStacked]}>
         <StatusDot live tone="ember" />
         <Pressable
@@ -505,6 +505,7 @@ const styles = StyleSheet.create({
     paddingVertical: space[10],
   },
   rowText: { flex: 1, gap: space[2], minWidth: 0 },
+  sessionInset: { paddingHorizontal: space[16], paddingVertical: space[4] },
   sessionRow: { alignItems: "center", flexDirection: "row", gap: space[12] },
   sessionStacked: { alignItems: "flex-start", flexDirection: "column" },
   sessionText: { flex: 1, justifyContent: "center", minHeight: touchTarget, minWidth: 0 },

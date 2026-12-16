@@ -1,3 +1,4 @@
+import { accessCopy } from "@opensteer/client/access";
 import { agentAskAnswers, requestDecision } from "@opensteer/client/host";
 import { requestSettlementLabel } from "@opensteer/client/host";
 import { ActionNote } from "./action-rows.js";
@@ -113,7 +114,7 @@ export function ThreadComputerAppAccessAction({
             onClick={() => void allow()}
             type="button"
           >
-            {busy === "allow" ? agentAskAnswers.allowing : agentAskAnswers.allow}
+            {busy === "allow" ? agentAskAnswers.allowing : accessCopy.always}
           </button>
         }
         <button

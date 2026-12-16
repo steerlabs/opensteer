@@ -7,12 +7,14 @@ import {
   type AccessView,
 } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
+import { agentRequestQuestion } from "../host/agent-work.js";
 import { MockAccess, mockAccessRequest } from "../mock/mock-access.js";
 import {
   accessDestination,
   accessRefusalView,
   accessRequestView,
   accessProposal,
+  toolAccessRefusal,
   previewAccessChange,
 } from "./index.js";
 
@@ -36,6 +38,19 @@ function goal(change: AccessChange) {
   };
 }
 describe("Access proposals", () => {
+  it("uses the Home's question in the agent dock even with a generic approval prompt", () => {
+    if (request.presentation.kind !== "form") throw new Error("Expected a command");
+    const presentation = {
+      ...request.presentation,
+      fields: request.presentation.fields.map((field) => ({
+        ...field,
+        prompt: "Approve runs it as you.",
+      })),
+    };
+    expect(agentRequestQuestion({ ...request, presentation })).toBe(
+      "Let Claude Code use Calendar on Studio Mac?",
+    );
+  });
   it("trusts only the structured change, keeps the agent’s reason separate, and uses Home coverage when supplied", () => {
     const changed = {
       ...part,
@@ -151,5 +166,60 @@ describe("Settings links", () => {
       line: "You set MacBook Air to No access, so you weren’t asked.",
       destination: { page: "device" },
     });
+  });
+});
+
+describe("Access results", () => {
+  it("requires a failed tool with complete structured facts", () => {
+    const access = { target: plugin, because: "rule" };
+    const output = {
+      text: JSON.stringify({
+        error: { code: "access_refused", message: "Different words", next: null, access },
+      }),
+    };
+    expect(toolAccessRefusal({ state: "failed", output })).toEqual(access);
+    expect(toolAccessRefusal({ state: "completed", output })).toBeNull();
+    for (const text of [
+      "access refused",
+      "{}",
+      JSON.stringify({
+        error: {
+          code: "access_refused",
+          message: "Refused",
+          next: null,
+          access: { target: plugin },
+        },
+      }),
+    ])
+      expect(toolAccessRefusal({ state: "failed", output: { text } })).toBeNull();
+    expect(toolAccessRefusal({ state: "failed", output: undefined })).toBeNull();
+    expect(accessRefusalView(view, plugin, { because: "agent-tools" })).toBeNull();
+    expect(accessRefusalView(view, plugin, { because: "not-given" })).toBeNull();
+    expect(accessRefusalView(view, plugin, { because: "tools" })).toBeNull();
+  });
+  it("only claims an Allow was saved when the Home confirms it", () => {
+    for (const [outcome, result] of [
+      [{ status: "running" }, "Saving this setting…"],
+      [{ status: "unknown" }, "Opensteer couldn’t confirm whether this setting was saved."],
+      [
+        { status: "failed", code: "conflict", message: "changed" },
+        "Opensteer couldn’t save this setting.",
+      ],
+      [{ status: "done" }, "Calendar on Studio Mac is now set to Allow."],
+    ] as const) {
+      const card = accessRequestView(
+        { ...request, status: "fulfilled", command: { ...part, outcome } },
+        view,
+      );
+      expect(card).toMatchObject({
+        result,
+        approve: null,
+        decline: null,
+        link: outcome.status === "running" ? null : "See the setting",
+      });
+    }
+    expect(accessRequestView({ ...request, status: "withdrawn" }, view)?.result).toContain(
+      "withdrew",
+    );
   });
 });

@@ -1,5 +1,12 @@
-import type { AccessReason, CommandRequestPart, Request } from "@opensteer/core";
 import {
+  commandAgentStatus,
+  ToolErrorViewSchema,
+  type CommandRequestPart,
+  type Request,
+} from "@opensteer/core";
+import {
+  AccessRefusalSchema,
+  type AccessRefusal,
   AccessSetCommandSchema,
   accessTargetKey,
   accessChangeTarget,
@@ -76,10 +83,40 @@ function subject(view: AccessView, target: AccessTarget) {
   };
 }
 
-export function accessRequestView(
-  request: Pick<Request, "status" | "originatingConnectionId" | "command">,
-  view: AccessView,
+export type AccessRequest = Pick<Request, "status" | "originatingConnectionId" | "command"> &
+  Partial<Pick<Request, "response" | "cancellationReason" | "agentOperation">>;
+
+function accessResult(
+  request: AccessRequest,
+  status: ReturnType<typeof commandAgentStatus>,
+  what: string,
+  files: boolean,
 ) {
+  switch (status) {
+    case "approved-done":
+    case "done-by-person":
+      return words.saved(what, files);
+    case "approved-failed":
+      return words.saveFailed;
+    case "approved-unknown":
+    case "person-says-done":
+      return words.saveUnknown;
+    case "approved-running":
+      return words.saving;
+    case "declined":
+      return words.declined;
+    case "closed":
+      return request.cancellationReason === "plugin-expired" || request.agentOperation?.expired
+        ? words.expired
+        : request.status === "withdrawn"
+          ? words.withdrawn
+          : words.cancelled;
+    case "pending":
+      return null;
+  }
+}
+
+export function accessRequestView(request: AccessRequest, view: AccessView) {
   const part = request.command;
   if (!part) return null;
   const proposal = accessProposal(part);
@@ -101,7 +138,15 @@ export function accessRequestView(
       .filter((a) => a.connectionId !== connection && (target.kind === "plugin" || a.everything))
       .map((a) => outsideName(a.name)),
   ];
-  const pending = request.status === "pending" && !part.outcome;
+  const status = commandAgentStatus(
+    request.status === "pending" && part.outcome ? { ...request, status: "fulfilled" } : request,
+  );
+  const what =
+    target.kind === "files" || target.kind === "screen"
+      ? info.what[0]!.toUpperCase() + info.what.slice(1)
+      : info.what;
+  const result = accessResult(request, status, what, target.kind === "files");
+  const pending = status === "pending";
   return {
     target,
     destination: accessDestination(target),
@@ -111,18 +156,22 @@ export function accessRequestView(
     note: words.requestNote(others),
     approve: pending ? words.always : null,
     decline: pending ? words.notNow : null,
-    result: request.status === "declined" ? words.declined : null,
+    result,
+    link:
+      status === "approved-done" ||
+      status === "done-by-person" ||
+      status === "approved-failed" ||
+      status === "approved-unknown"
+        ? words.seeSetting
+        : null,
   };
 }
 
 export function accessRefusalView(
   view: AccessView,
   target: AccessTarget,
-  reason: {
-    because: AccessReason;
-    agent?: { name: string; connectionId: string };
-    tool?: string;
-    folder?: boolean;
+  reason: Omit<AccessRefusal, "target" | "agent"> & {
+    agent?: { name: string; connectionId: string } | undefined;
   } = { because: "rule" },
 ) {
   const info = subject(view, target);
@@ -165,4 +214,22 @@ export function accessRefusalView(
             ? words.refused(words.at(words.computerUse, device.name), "refuse")
             : words.refused(what, "refuse");
   return { line, label: words.open(label), destination: accessDestination(target) };
+}
+
+export type AccessRequestView = NonNullable<ReturnType<typeof accessRequestView>>;
+
+/** The tool output envelope is optional on transcript cards. Never guess from the message. */
+export function toolAccessRefusal(tool: {
+  state: string;
+  output: { text: string } | undefined;
+}): AccessRefusal | null {
+  if (tool.state !== "failed" || !tool.output) return null;
+  try {
+    const envelope: unknown = JSON.parse(tool.output.text);
+    if (!envelope || typeof envelope !== "object" || !("error" in envelope)) return null;
+    const error = ToolErrorViewSchema.safeParse(envelope.error);
+    return error.success ? (AccessRefusalSchema.safeParse(error.data.access).data ?? null) : null;
+  } catch {
+    return null;
+  }
 }

@@ -27,8 +27,11 @@ afterEach(() => {
   for (const host of hosts.splice(0)) host.dispose();
 });
 const requestOf = (client: MockHostClient) =>
-  client.getSnapshot().waitingRequests.find(({ request }) => request.command?.type === "access.set")
-    ?.request;
+  client
+    .getSnapshot()
+    .waitingRequests.find(
+      ({ request }) => request.command?.type === "access.set" && request.originatingConnectionId,
+    )?.request;
 
 describe("access in the Home client", () => {
   it("never sends either command to an older Home", async () => {
@@ -228,3 +231,31 @@ describe("access in the Home client", () => {
     },
   );
 });
+
+it.each(["approve", "decline", "settings"])(
+  "settles the task independently of the agent on %s",
+  async (action) => {
+    const client = create();
+    const ask = client
+      .getSnapshot()
+      .waitingRequests.find(
+        ({ request }) => request.originatingThreadId && request.command?.type === "access.set",
+      )!.request;
+    const view = await client.getAccess();
+    const card = accessRequestView(ask, view)!;
+    expect(card.title).toBe("Let this task use Keynote on MacBook Air?");
+    expect(presenceSubject(commandApproval(ask), () => ask.command!)?.type).toBe("access.set");
+    if (action === "approve") await client.dispatch(commandApproval(ask));
+    if (action === "decline") await client.dispatch(commandDecline(ask, "decline"));
+    if (action === "settings" && card.target.kind === "app")
+      await saveAccess(client, view, { ...card.target, rule: "allow" });
+    const settled = await client.readRequest(ask.originatingThreadId!, ask.id);
+    expect(accessRequestView(settled!, await client.getAccess())).toMatchObject({
+      result:
+        action === "decline" ? accessCopy.declined : "Keynote on MacBook Air is now set to Allow.",
+      approve: null,
+      destination: card.destination,
+    });
+    expect(requestOf(client)).toBeDefined();
+  },
+);

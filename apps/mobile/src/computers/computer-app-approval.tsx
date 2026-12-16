@@ -1,3 +1,4 @@
+import { accessCopy } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import { Pressable, StyleSheet, View } from "react-native";
@@ -128,7 +129,7 @@ function ApprovalReview(props: {
         <View style={styles.answer}>
           <PrimaryButton
             disabled={props.busy}
-            label={agentAskAnswers.allow}
+            label={accessCopy.always}
             onPress={() => void props.answer("allow")}
           />
         </View>

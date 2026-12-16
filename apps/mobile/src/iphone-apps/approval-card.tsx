@@ -1,3 +1,4 @@
+import { accessCopy } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
@@ -30,7 +31,7 @@ export function IphoneApprovalCard(props: {
           label={agentAskAnswers.notNow}
           onPress={props.onDeny}
         />
-        <PrimaryButton busy={props.busy} label={agentAskAnswers.allow} onPress={props.onAllow} />
+        <PrimaryButton busy={props.busy} label={accessCopy.always} onPress={props.onAllow} />
       </View>
       <FailureText detail={props.failure} />
     </View>

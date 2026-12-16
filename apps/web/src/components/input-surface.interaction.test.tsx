@@ -339,7 +339,7 @@ describe("request surface connectivity", () => {
     expect(node.textContent).toContain("Can see · Allow on this device");
     expect(
       [...node.querySelectorAll(".action-buttons button")].map(({ textContent }) => textContent),
-    ).toEqual(["Allow", "Not now"]);
+    ).toEqual(["Always allow", "Not now"]);
 
     await act(async () => {
       [...node.querySelectorAll("button")]

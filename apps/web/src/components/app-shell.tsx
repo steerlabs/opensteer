@@ -957,6 +957,7 @@ export function AppShell({
               : target?.kind === "task"
                 ? conversationPath(target.threadId)
                 : "/",
+            target ? { focusRequest: wanted } : undefined,
           );
         })
         .catch(() => openConversation("/"));
