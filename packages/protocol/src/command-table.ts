@@ -2,7 +2,12 @@ import { isLoopbackHostname, isOpensteerCommandTool, type ToolIdentity } from "@
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import type { z } from "zod";
 import { PluginAccessSwitchSchema, PluginAccountEditSchema } from "./plugins.js";
-import { hostApi, IphoneScreenAttachProposalSchema, type HostApiCommand } from "./host-api.js";
+import {
+  AgentSendMessageSchema,
+  hostApi,
+  IphoneScreenAttachProposalSchema,
+  type HostApiCommand,
+} from "./host-api.js";
 
 /**
  * What every Home command governs and what it does, as data. One row per command type of
@@ -320,6 +325,7 @@ export const commandTable: CommandTable = {
   "thread.sendMessage": {
     family: "tasks",
     scope: "task",
+    agentSchemas: () => [AgentSendMessageSchema],
     faces: one("widen-self"),
     governsKinds: ["task"],
     governs: task,

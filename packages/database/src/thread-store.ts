@@ -8,7 +8,7 @@ import { refreshInputQueue } from "./waiting-inputs.js";
 import { lockThreadProviderSession } from "./run-projection-locks.js";
 import { compactionReturnHint } from "./compaction-eligibility.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
-import { type TaskPurpose, type ThreadDoneBy } from "@opensteer/core";
+import { type TaskMessageModel, type TaskPurpose, type ThreadDoneBy } from "@opensteer/core";
 import { changedTasksSubquery } from "./changed-tasks.js";
 import { connectionRequests } from "./request-agent-response.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -71,6 +71,7 @@ import {
   nonTerminalRunStatuses,
   normalizeThreadFolder,
   sameProviderContinuationIdentity,
+  canChangeModelDuringRun,
 } from "@opensteer/core";
 import { type CommandRow, type ThreadRow, type DatabaseSchema } from "./schema.js";
 import { type RevokedRunGrant } from "./run-grants.js";
@@ -250,6 +251,8 @@ export type ThreadInputSource =
       readonly triggerId: TriggerId;
     };
 export interface EnqueueThreadInputRequest {
+  /** A person's task picker at Send. Never changes the task's account or access. */
+  readonly taskModel?: TaskMessageModel;
   readonly compaction?: import("@opensteer/core").CompactionSendChoice;
   readonly maintenance?: import("@opensteer/core").RunMaintenance;
   readonly maintenanceNowMs?: number;
@@ -1715,13 +1718,6 @@ export async function updateThreadExecutionSelection(
         .where("threadId", "=", thread.id)
         .where("status", "in", nonTerminalRunStatuses)
         .executeTakeFirst();
-      if (activeRun) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "The AI engine cannot change while a Run is active",
-          retryable: true,
-        });
-      }
       if (requestedHarness.environmentId !== thread.environmentId) {
         throw new OpensteerError({
           code: "bad_request",
@@ -1752,6 +1748,20 @@ export async function updateThreadExecutionSelection(
         (selected.continuationIdentity
           ? sameProviderContinuationIdentity(selected.continuationIdentity, continuationIdentity)
           : selected.harnessInstanceId === input.harnessInstanceId);
+      const reusesSession = compatible && input.continuation === undefined;
+      // A Run already owns its model and options, including while waiting for dispatch.
+      // Only its task's default may move. Never rebind or retire a live session here.
+      if (
+        activeRun &&
+        (!canChangeModelDuringRun(thread, input.harnessInstanceId, !reusesSession) ||
+          selected?.harnessInstanceId !== thread.harnessInstanceId)
+      ) {
+        throw new OpensteerError({
+          code: "conflict",
+          message: "The AI engine cannot change while a Run is active",
+          retryable: true,
+        });
+      }
       if (!compatible && input.continuation === undefined) {
         throw new OpensteerError({
           code: "conflict",
@@ -1774,19 +1784,21 @@ export async function updateThreadExecutionSelection(
           .where("threadId", "=", thread.id)
           .where("contextSnapshot", "is not", null)
           .execute();
-        await publishThreadSummary(transaction, thread.id);
       }
       let providerSessionId = selected?.id ?? null;
-      if (compatible && selected && input.continuation === undefined) {
-        await transaction
-          .updateTable("providerSessions")
-          .set({
-            continuationIdentity: jsonValue(continuationIdentity),
-            harnessInstanceId: input.harnessInstanceId,
-            updatedAt: new Date(),
-          })
-          .where("id", "=", selected.id)
-          .executeTakeFirstOrThrow();
+      if (reusesSession && selected) {
+        // Dispatch owns the first binding of an admitted Run's session.
+        if (!activeRun) {
+          await transaction
+            .updateTable("providerSessions")
+            .set({
+              continuationIdentity: jsonValue(continuationIdentity),
+              harnessInstanceId: input.harnessInstanceId,
+              updatedAt: new Date(),
+            })
+            .where("id", "=", selected.id)
+            .executeTakeFirstOrThrow();
+        }
       } else {
         if (selected) {
           await transaction
@@ -1839,7 +1851,9 @@ export async function updateThreadExecutionSelection(
         ...threadFromRow({
           ...thread,
           ...row,
-          continuationIdentity,
+          continuationIdentity: activeRun
+            ? (selected?.continuationIdentity ?? null)
+            : continuationIdentity,
           providerSessionId,
         }),
         returnHint: await compactionReturnHint(transaction, thread.id),

@@ -225,6 +225,15 @@ describe("Thread model picker", () => {
         kind: "thread",
         thread: thread(gpt),
       }),
+    ).toBeNull();
+    expect(
+      settingsDisabledReason({
+        canRespond: true,
+        hasRun: true,
+        mutationOwner: null,
+        kind: "thread",
+        thread: thread(gpt, { purpose: "voice" }),
+      }),
     ).toContain("Finish the current run");
     expect(
       settingsDisabledReason({

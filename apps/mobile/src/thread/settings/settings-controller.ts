@@ -38,7 +38,9 @@ export function settingsDisabledReason(input: SettingsGuardInput): string | null
     case null:
       break;
   }
-  return input.hasRun ? "Finish the current run before changing thread settings." : null;
+  return input.hasRun && input.thread.purpose !== "task"
+    ? "Finish the current run before changing thread settings."
+    : null;
 }
 
 export interface ModelRow {
