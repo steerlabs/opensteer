@@ -228,6 +228,10 @@ class ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   fun blurEditor() {
+    // Only the field that holds focus lets it go. Focus may already have moved, to a page's own
+    // field by the very tap that blurred this one; hiding the window's keyboard now would take
+    // it from that field. iOS's resignFirstResponder leaves it alone the same way.
+    if (!editor.isFocused) return
     editor.clearFocus()
     val token = editor.windowToken ?: return
     val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager

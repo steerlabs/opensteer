@@ -26,6 +26,7 @@ import Animated, { type SharedValue } from "react-native-reanimated";
 import { bottomBarHeight, useBottomBar } from "../shell/bottom-bar.js";
 import { useTabDockReserve } from "../shell/tab-dock-room.js";
 import { color, space } from "../theme.js";
+import { FieldTapAway } from "../ui/field-tap-away.js";
 import { dockOffset, useKeyboardLift } from "../ui/keyboard-lift.js";
 
 export { dockOffset };
@@ -109,6 +110,9 @@ export function ComposerDockRow({ children }: { readonly children: ReactNode }):
  * `avoidKeyboard` is false where a parent already keeps this pane clear of
  * the keyboard: following it here too would lift the dock twice.
  *
+ * On Android a tap on the content that nothing in it takes lowers the
+ * keyboard (`FieldTapAway`); a tap in the dock never does.
+ *
  * On the new task and in standalone threads, ComposerDockRow keeps room for
  * the switch and takes it back when the switch hides. The row stands on
  * the ground rather than over the content: what scrolls fades out just above
@@ -143,7 +147,8 @@ export function ComposerDockLayout(props: {
   return (
     <DockLayoutContext value={layout}>
       <View style={styles.fill}>
-        {props.children(clearance)}
+        {/* A tap on the content, not the dock, lets the composer go (Android). */}
+        <FieldTapAway>{props.children(clearance)}</FieldTapAway>
         <OverDock>
           {/* Grow upwards in one layout. Animating this origin lets a newly inserted
               button travel through the input's hit area. OverDock owns keyboard motion. */}

@@ -10,6 +10,7 @@ import {
 } from "@opensteer/client/references";
 import {
   memo,
+  useEffect,
   useLayoutEffect,
   useImperativeHandle,
   useMemo,
@@ -24,6 +25,7 @@ import { KeyboardController } from "react-native-keyboard-controller";
 import { discardPastedImage } from "../../modules/composer-editor/files.js";
 import {
   editorFunctions,
+  editorHost,
   NativeComposerEditor,
   type NativeComposerEditorRef,
   type NativeComposerState,
@@ -34,6 +36,7 @@ import { ComposerRevision } from "./composer-editor-revision.js";
 import { referenceSymbols } from "./reference-symbols.js";
 import type { SFSymbolName } from "./symbol.js";
 import { symbolArt } from "./symbol-art.js";
+import { nativeFieldBlurred, nativeFieldFocused, type NativeField } from "./native-field-focus.js";
 
 export interface ComposerEditorProps {
   readonly ref?: Ref<ComposerEditorHandle>;
@@ -114,6 +117,15 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
     callbacks.current.onChangeText(value);
   };
   const focused = useRef(false);
+  // What a tap away from the field asks of it (`FieldTapAway`), while it holds focus.
+  const field = useRef<NativeField>({
+    owns: (target) => target !== null && target === editorHost(native.current),
+    release: () =>
+      void editorFunctions(native.current)
+        ?.blur()
+        .catch(() => undefined),
+  }).current;
+  useEffect(() => () => nativeFieldBlurred(field), [field]);
   const [contentHeight, setContentHeight] = useState(0);
   const { fontScale } = useWindowDimensions();
   const scale = Math.min(fontScale, controlFontScaleLimit);
@@ -301,6 +313,7 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
       maxBytes={props.maxImageBytes ?? 0}
       onComposerBlur={() => {
         focused.current = false;
+        nativeFieldBlurred(field);
         props.onBlur?.();
       }}
       onComposerChange={(event) => void deliver(event.nativeEvent)}
@@ -308,6 +321,7 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
       onComposerEmptyBackspace={() => props.onBackspaceWhenEmpty?.()}
       onComposerFocus={() => {
         focused.current = true;
+        nativeFieldFocused(field);
         props.onFocus?.();
       }}
       onComposerPasteImages={(event) => {

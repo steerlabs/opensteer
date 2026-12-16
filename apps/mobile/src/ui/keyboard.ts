@@ -54,6 +54,14 @@ function getSnapshot(): boolean {
 }
 
 /**
+ * Whether a software keyboard is up over the app now. Not with a hardware keyboard, and not with
+ * one that floats free of the window: neither covers what a tap away from a field would reveal.
+ */
+export function softKeyboardUp(): boolean {
+  return readVisible();
+}
+
+/**
  * Whether the keyboard is up, for a composer docked at the bottom: while it
  * is, the keyboard covers the home indicator and the dock gives up that inset.
  *
