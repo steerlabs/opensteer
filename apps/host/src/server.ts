@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { accessDeviceId, setAccessRule, type DeviceAccessEffects } from "@opensteer/database";
 import { accessView } from "./access/access-view.js";
-import type { AccessCommand } from "./access/access-command.js";
+import type { AccessCommand } from "./commands/registry.js";
 import { isOwnerCoreCommand, type OwnerCoreCommand } from "./commands/owner-commands.js";
 import { commandActivity, reconcileCommandActivity } from "./commands/activity.js";
 import type { CommandProposal } from "./commands/actor.js";

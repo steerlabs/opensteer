@@ -695,7 +695,7 @@ export async function createHostRuntime(
   // The person's read handlers, handed over when the server builds them; read by the state tool.
   let personReadHandlers: OwnerStateReads | undefined;
   // The owner's own commands the agents' door runs for an admitted agent, once the server is up.
-  let accessCommand: import("../access/access-command.js").AccessCommand | undefined;
+  let accessCommand: import("../commands/registry.js").AccessCommand | undefined;
   let ownerCommandRun: OwnerCommandRun | undefined;
   let executionLeaseLoop: DeadlineDrain | undefined;
   let finishLoop: DeadlineDrain | undefined;

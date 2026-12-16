@@ -116,7 +116,7 @@ export function createHostApiHandlers(
   ui: UiBuildService | undefined,
   presence: PresenceCheck,
   sealedHome?: CommandDoor["sealedHome"],
-  access?: import("../access/access-command.js").AccessCommand,
+  access?: import("../commands/registry.js").AccessCommand,
 ): Omit<
   HostApiHandlers,
   | "personal.remoteAccess.get"
