@@ -91,12 +91,12 @@ import {
   groupTranscriptEntries,
   hasRunOutcome,
   isRunEngineRetired,
+  isRunRestarting,
   isRunTerminationUnproven,
   runInterruptedMessage,
   runInterruptedTitle,
   runOutcomeMessage,
   runOutcomeTitle,
-  runRestartLabel,
   silentRunLabel,
   isTerminalRunEntryStatus,
   incomingMessagePreview,
@@ -935,7 +935,7 @@ function TurnView({
   )
     return <CompactionDivider run={turn.run} />;
   if (conversation) return <ConversationTurn turn={turn} turnKey={turnKey} />;
-  const outcome = turn.run !== null && showsRunOutcome(turn.run);
+  const outcome = turn.run !== null && hasRunOutcome(turn.run);
   // The chips are the record of a turn that is done; while it works, its place is marked in the trace.
   const placesShown = !turn.continued && turnState(turn) === "settled";
   const placesUnderOutcome = placesShown && outcome && turn.reply === null;
@@ -1016,15 +1016,15 @@ function WorkStatus({
   if (now) return <ComputerUseLine key={now.session.sessionId} now={now} toggle={toggle} />;
   if (kept) return <KeptComputerStopLine key={kept.sessionId} stop={kept} toggle={toggle} />;
   if (summary.state === "waiting" && requestShown && !onToggle) return null;
-  const restart = summary.state === "live" ? runRestartLabel(turn.run) : null;
-  const ticking = restart !== "Restarting" && summary.since !== undefined && connected;
+  const restarting = summary.state === "live" && isRunRestarting(turn.run);
+  const ticking = !restarting && summary.since !== undefined && connected;
   // The line sits in the transcript's live region: the ticking words are only seen, and a screen
   // reader hears "Working" once rather than each second.
   const head = (
     <>
       <span aria-hidden={ticking || undefined} className="work__label">
-        {restart === "Restarting" ? (
-          restart
+        {restarting ? (
+          "Restarting"
         ) : ticking ? (
           <>
             {label} · <Elapsed live since={summary.since!} />
@@ -1268,8 +1268,7 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
   const composing = view.composing && now === null && kept === null;
   const startHold = view.startHold;
   const outcome =
-    turn.run !== null &&
-    (view.unprompted ? turn.run.status === "failed" : showsRunOutcome(turn.run));
+    turn.run !== null && (view.unprompted ? turn.run.status === "failed" : hasRunOutcome(turn.run));
   const settled = turnState(turn) === "settled";
   // A Run that ended without a reply, stopped or failed, keeps its places under how it ended.
   const placesUnderOutcome = settled && outcome && view.reply === null;
@@ -1309,8 +1308,8 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
       ) : kept ? (
         <KeptComputerStopLine key={kept.sessionId} stop={kept} />
       ) : null}
-      {composing && runRestartLabel(turn.run) === "Restarting" ? (
-        <RunRestart>{runRestartLabel(turn.run)}</RunRestart>
+      {composing && isRunRestarting(turn.run) ? (
+        <TurnNotice icon="reload" title="Restarting" />
       ) : null}
       {turn.source ? <TurnSource source={turn.source} /> : null}
       {helpers?.length ? (
@@ -2889,14 +2888,6 @@ function TranscriptAnsweredQuestion({ entry }: { entry: AnsweredQuestionEntry })
 
 /* ---- Run outcomes ---- */
 
-/** Whether a finished Run says anything below its turn: an outcome of its own, or that it restarted. */
-function showsRunOutcome(run: RunEntry): boolean {
-  return (
-    hasRunOutcome(run) ||
-    (isTerminalRunEntryStatus(run.status) && runRestartLabel(run) === "Restarted")
-  );
-}
-
 /**
  * A line under a turn that says what happened to its Run, in one shape for
  * every outcome: a glyph in the trace's slot, what happened, then what it
@@ -2931,10 +2922,6 @@ function TurnNotice({
   );
 }
 
-function RunRestart({ children }: { children: ReactNode }) {
-  return <TurnNotice icon="reload" title={children} />;
-}
-
 function RunOutcome({
   conversation = false,
   run,
@@ -2947,57 +2934,52 @@ function RunOutcome({
   const { threadId } = useContext(Speakers);
   const [rechecking, setRechecking] = useState(false);
   const [recheckNote, setRecheckNote] = useState<string | null>(null);
-  const label = runRestartLabel(run);
-  const restart = label === "Restarted" ? <RunRestart>{label}</RunRestart> : null;
   if (run.status === "failed") {
     const message = runOutcomeMessage(run);
     const unproven = isRunTerminationUnproven(run);
     return (
-      <>
-        <TurnNotice
-          icon="alert-circle"
-          role="alert"
-          title={runOutcomeTitle(run, { conversation })}
-          tone="failed"
-        >
-          {message ? <p className="turn-notice__message">{message}</p> : null}
-          {unproven && client && threadId ? (
-            <div className="turn-notice__actions">
-              <button
-                className="btn btn--small btn--ghost"
-                disabled={rechecking}
-                type="button"
-                onClick={() => {
-                  setRechecking(true);
-                  setRecheckNote(null);
-                  void client
-                    .recheckThreadStop(threadId)
-                    .then(({ proven }) => {
-                      setRecheckNote(
-                        proven
-                          ? "Confirmed stopped."
-                          : "Still couldn’t confirm this stopped. Something may still be running on that device.",
-                      );
-                    })
-                    .catch((error: unknown) => {
-                      setRecheckNote(
-                        failureWords(error) ?? "Couldn’t check right now. Try again in a moment.",
-                      );
-                    })
-                    .finally(() => setRechecking(false));
-                }}
-              >
-                {rechecking ? "Checking…" : "Check again"}
-              </button>
-              {recheckNote ? <p className="action-note">{recheckNote}</p> : null}
-            </div>
-          ) : null}
-          {run.error?.retryable && !unproven ? (
-            <p className="action-note">This looks temporary — sending again may work.</p>
-          ) : null}
-        </TurnNotice>
-        {restart}
-      </>
+      <TurnNotice
+        icon="alert-circle"
+        role="alert"
+        title={runOutcomeTitle(run, { conversation })}
+        tone="failed"
+      >
+        {message ? <p className="turn-notice__message">{message}</p> : null}
+        {unproven && client && threadId ? (
+          <div className="turn-notice__actions">
+            <button
+              className="btn btn--small btn--ghost"
+              disabled={rechecking}
+              type="button"
+              onClick={() => {
+                setRechecking(true);
+                setRecheckNote(null);
+                void client
+                  .recheckThreadStop(threadId)
+                  .then(({ proven }) => {
+                    setRecheckNote(
+                      proven
+                        ? "Confirmed stopped."
+                        : "Still couldn’t confirm this stopped. Something may still be running on that device.",
+                    );
+                  })
+                  .catch((error: unknown) => {
+                    setRecheckNote(
+                      failureWords(error) ?? "Couldn’t check right now. Try again in a moment.",
+                    );
+                  })
+                  .finally(() => setRechecking(false));
+              }}
+            >
+              {rechecking ? "Checking…" : "Check again"}
+            </button>
+            {recheckNote ? <p className="action-note">{recheckNote}</p> : null}
+          </div>
+        ) : null}
+        {run.error?.retryable && !unproven ? (
+          <p className="action-note">This looks temporary — sending again may work.</p>
+        ) : null}
+      </TurnNotice>
     );
   }
   if (run.status === "interrupted") {
@@ -3005,16 +2987,13 @@ function RunOutcome({
     const message = runInterruptedMessage(run);
     if (retired && message) {
       return (
-        <>
-          <TurnNotice
-            icon="alert-circle"
-            role="status"
-            title={runInterruptedTitle(run, { conversation })}
-          >
-            <p className="turn-notice__message">{message}</p>
-          </TurnNotice>
-          {restart}
-        </>
+        <TurnNotice
+          icon="alert-circle"
+          role="status"
+          title={runInterruptedTitle(run, { conversation })}
+        >
+          <p className="turn-notice__message">{message}</p>
+        </TurnNotice>
       );
     }
     const confirmedLabel = run.stopConfirmedAt
@@ -3024,16 +3003,13 @@ function RunOutcome({
         })}.`
       : "";
     return (
-      <>
-        <TurnNotice
-          icon="stop"
-          title={`${runInterruptedTitle(run, { conversation })}${confirmedLabel}`}
-        />
-        {restart}
-      </>
+      <TurnNotice
+        icon="stop"
+        title={`${runInterruptedTitle(run, { conversation })}${confirmedLabel}`}
+      />
     );
   }
-  return restart;
+  return null;
 }
 
 /** A Thread at work before its Run has reported anything, on the status line's row. */
