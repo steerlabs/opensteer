@@ -948,7 +948,9 @@ async function finalizeRunOutcome(
       thread.inputQueuePaused = true;
       await refreshInputQueue(transaction, run.threadId);
     }
-    await ensureQueuedRun(transaction, thread);
+    await ensureQueuedRun(transaction, thread, {
+      onInvalidSelection: "defer",
+    });
     await updateExecutionThread(transaction, run.threadId, input.completedAt);
     if (input.status === "failed" && input.failure?.code === harnessUsageLimitFailureCode)
       await recordExecutionRunChange(transaction, mutation, {

@@ -108,23 +108,54 @@ describeStore("PostgreSQL store", (it) => {
           .execute();
       }
       if (evidence === "deactivated-session") {
+        const message = {
+          content: [{ text: "Continue", type: "text" as const }],
+          idempotencyKey: "lost-retry",
+          requestedBy: fixture.userId,
+          threadId: fixture.thread.id,
+        };
         await expect(
-          store.enqueueThreadInput({
-            content: [
-              {
-                text: "Continue",
-                type: "text",
-              },
-            ],
-            idempotencyKey: "lost-retry",
-            policy: "queue",
-            requestedBy: fixture.userId,
-            source: {
-              kind: "human",
-            },
-            threadId: fixture.thread.id,
-          }),
-        ).rejects.toThrow("no selected provider session");
+          store.enqueueThreadInput({ ...message, policy: "queue", source: { kind: "human" } }),
+        ).rejects.toThrow("Choose Start fresh");
+        // Only the person's word starts it again: a plain pick is refused, Start fresh is not.
+        const choice = {
+          continuationIdentity: testContinuationIdentity,
+          harnessInstanceId: fixture.harnessInstance.id,
+          modelSelection: testModelSelection,
+          requestedBy: fixture.userId,
+          threadId: fixture.thread.id,
+        };
+        await expect(
+          store.updateThreadExecutionSelection({ ...choice, idempotencyKey: "lost-pick" }),
+        ).rejects.toThrow("requires the expected current session");
+        await store.updateThreadExecutionSelection({
+          ...choice,
+          continuation: { expectedProviderSessionId: null },
+          idempotencyKey: "lost-fresh",
+        });
+        const resumed = await enqueueHumanTrigger(message);
+        await store.claimCommand(resumed.command.id, "test");
+        const session = await database
+          .selectFrom("providerSessions")
+          .select("id")
+          .where("threadId", "=", fixture.thread.id)
+          .where("active", "=", true)
+          .executeTakeFirstOrThrow();
+        expect(session.id).not.toBe(binding.providerSessionId);
+        await expect(
+          database
+            .selectFrom("runs")
+            .select("providerSessionId")
+            .where("id", "=", resumed.run.id)
+            .executeTakeFirstOrThrow(),
+        ).resolves.toEqual({ providerSessionId: session.id });
+        await expect(
+          database
+            .selectFrom("threads")
+            .select("startsFresh")
+            .where("id", "=", fixture.thread.id)
+            .executeTakeFirstOrThrow(),
+        ).resolves.toEqual({ startsFresh: false });
         return;
       }
       const retry = await enqueueHumanTrigger({

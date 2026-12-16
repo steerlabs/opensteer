@@ -1850,7 +1850,7 @@ export async function cancelDisconnectedThreadInputInTransaction(
   if (!cancelled) return { revokedGrants: [] };
   if (row.editLeaseExpiresAt) await wakeRequestDeadlines(transaction);
   await refreshInputQueue(transaction, thread.id, cancelled.messageId);
-  await ensureQueuedRun(transaction, thread);
+  await ensureQueuedRun(transaction, thread, { onInvalidSelection: "defer" });
   const active = await transaction
     .selectFrom("runs")
     .select("id")
@@ -3996,6 +3996,25 @@ export async function createProviderSession(
 }
 
 /**
+ * Whether a task with no active provider session lost its conversation: it had one, and the person
+ * has not chosen Start fresh since (`startsFresh`). A lost conversation never gives way to a new
+ * one silently, so the task takes no new work until then.
+ */
+export async function conversationWasLost(
+  transaction: Transaction<DatabaseSchema>,
+  thread: Pick<ThreadRow, "id" | "startsFresh">,
+): Promise<boolean> {
+  if (thread.startsFresh) return false;
+  const prior = await transaction
+    .selectFrom("providerSessions")
+    .select("id")
+    .where("threadId", "=", thread.id)
+    .limit(1)
+    .executeTakeFirst();
+  return prior !== undefined;
+}
+
+/**
  * The one place a task's choice reaches its work. As a Run is first claimed, under the Thread
  * lock, it takes the task's account, model and access mode, and the task's provider session
  * continues, moves to the chosen account, or gives way to a new one that starts with the
@@ -4092,6 +4111,7 @@ export async function ensureQueuedRun(
   transaction: Transaction<DatabaseSchema>,
   thread: ThreadRow,
   options: {
+    readonly onInvalidSelection?: "throw" | "defer";
     readonly maintenance?: import("@opensteer/core").RunMaintenance;
   } = {},
 ): Promise<{
@@ -4125,6 +4145,20 @@ export async function ensureQueuedRun(
     .limit(1)
     .executeTakeFirst();
   if (!pending) return { command: null, run: null };
+  const session = await transaction
+    .selectFrom("providerSessions")
+    .select("id")
+    .where("threadId", "=", thread.id)
+    .where("active", "=", true)
+    .executeTakeFirst();
+  if (!session && (await conversationWasLost(transaction, thread))) {
+    if (options.onInvalidSelection === "defer") return { command: null, run: null };
+    throw new OpensteerError({
+      code: "conflict",
+      message:
+        "This task's conversation is no longer available. Choose Start fresh in the AI menu to continue.",
+    });
+  }
   await lockRunProjectionRows(transaction, {
     runIds: [],
     threadIds: [thread.id],
@@ -4318,14 +4352,7 @@ export async function ensureQueuedRun(
   // on the choice then (`startRunOnTaskChoice`). Compaction is of its own session.
   const providerSessionId = options.maintenance
     ? options.maintenance.providerSessionId
-    : ((
-        await transaction
-          .selectFrom("providerSessions")
-          .select("id")
-          .where("threadId", "=", thread.id)
-          .where("active", "=", true)
-          .executeTakeFirst()
-      )?.id ?? null);
+    : (session?.id ?? null);
   const runId = createId("run");
   const runRow = await transaction
     .insertInto("runs")

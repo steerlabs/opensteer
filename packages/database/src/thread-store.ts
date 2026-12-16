@@ -131,6 +131,7 @@ import {
   drainAssignmentCancellation,
 } from "./assignment-store.js";
 import {
+  conversationWasLost,
   createProviderSession,
   findDelegatedThreadByIdempotency as findDelegatedThreadByIdempotencyInStore,
   delegateThreadInTransaction,
@@ -1742,8 +1743,14 @@ export async function updateThreadExecutionSelection(
           continuationIdentity,
           harnessInstanceId: input.harnessInstanceId,
         });
-      // Ending native context the person can see takes their word for it, against that session.
-      if (!continues && session?.continuationIdentity && input.continuation === undefined) {
+      // Ending native context the person can see takes their word for it, against that session,
+      // and so does starting again once it was lost.
+      const lost = session === undefined && (await conversationWasLost(transaction, thread));
+      if (
+        !continues &&
+        (session?.continuationIdentity || lost) &&
+        input.continuation === undefined
+      ) {
         throw new OpensteerError({
           code: "conflict",
           message: "Changing native provider context requires the expected current session",
@@ -1763,9 +1770,12 @@ export async function updateThreadExecutionSelection(
         .set({
           harnessInstanceId: input.harnessInstanceId,
           modelSelection: jsonValue(modelSelection),
-          // A confirmed end of a session that could have continued is a fresh start. One that
-          // cannot continue ends anyway, so its confirmation is not kept past a pick back.
-          startsFresh: thread.startsFresh || (input.continuation !== undefined && continues),
+          // A confirmed end of a session that could have continued is a fresh start, and so is a
+          // confirmed start once it was lost. One that cannot continue ends anyway, so its
+          // confirmation is not kept past a pick back.
+          startsFresh:
+            thread.startsFresh ||
+            (input.continuation !== undefined && (continues || session === undefined)),
           updatedAt: new Date(),
         })
         .where("id", "=", thread.id)
