@@ -170,6 +170,20 @@ describe("Settings links", () => {
 });
 
 describe("Access results", () => {
+  it("reads refusals recorded by the Home’s native tool relay", () => {
+    const access = { target: plugin, because: "rule", tool: "send_message" };
+    const error = { code: "access_denied", message: "Off", next: null, access };
+    const content = [{ type: "text", text: JSON.stringify({ error }) }];
+    const failed = (structuredContent: unknown) =>
+      toolAccessRefusal({
+        state: "failed",
+        output: { text: JSON.stringify({ isError: true, content, structuredContent }) },
+      });
+    expect(failed({ error })).toEqual(access);
+    expect(failed(undefined)).toBeNull();
+    expect(failed({ error: { ...error, access: { target: plugin } } })).toBeNull();
+  });
+
   it("requires a failed tool with complete structured facts", () => {
     const access = { target: plugin, because: "rule" };
     const output = {
