@@ -1,6 +1,6 @@
 /* Agent transcript presentation: messages, and each agent turn.
 
-   A completed reply comes first, with its work folded below it.
+   A finished turn folds its work behind a status line above the reply.
    Only another agent needs a byline. The steps share one column of
    glyphs and a thin guide so the answer stands out. */
 
@@ -149,13 +149,6 @@
   display: flex;
   height: 24px;
   margin: var(--space-2) 0 0 -5px;
-}
-
-.msg--assistant__marks--activity {
-  align-items: center;
-  gap: var(--space-12);
-  height: auto;
-  margin: 0;
 }
 
 .input-card__copy {

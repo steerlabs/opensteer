@@ -416,16 +416,19 @@ async function turnOf(page: Page, runId: string) {
 async function turnState(turn: Locator) {
   return turn.evaluate((node) => {
     const toggle = node.querySelector<HTMLButtonElement>("button.work__toggle");
+    const steps = [...node.querySelectorAll(".trace-line, .trace-live")];
+    const answer = [...node.querySelectorAll(".msg--assistant__body")].at(-1);
+    const answerTop = answer?.getBoundingClientRect().top;
     return {
       toggle: toggle
         ? { expanded: toggle.getAttribute("aria-expanded"), text: toggle.textContent?.trim() }
         : null,
-      answerFirst:
+      answerLast:
         !!toggle &&
-        (node.querySelector(".msg--assistant__body")?.getBoundingClientRect().bottom ?? Infinity) <=
-          toggle.getBoundingClientRect().top,
-      steps: node.querySelectorAll(".trace-line, .trace-live").length,
-      reply: node.querySelector(".msg--assistant__body")?.textContent?.trim() ?? null,
+        answerTop !== undefined &&
+        [toggle, ...steps].every((item) => item.getBoundingClientRect().bottom <= answerTop),
+      steps: steps.length,
+      reply: answer?.textContent?.trim() ?? null,
       byline: node.querySelector(".msg--assistant__author") !== null,
       // How the turn ended: the failed Run's notice, or the one that says it stopped. A restart or
       // a provider retry is a notice too, and is neither.
@@ -577,17 +580,16 @@ try {
       },
     );
 
-    await check(`${viewport.name}: a completed answer leads its activity`, async () => {
+    await check(`${viewport.name}: a completed turn keeps the work above the answer`, async () => {
       const turn = await turnOf(page, id("run", 1));
       await turn.scrollIntoViewIfNeeded();
       const folded = await turnState(turn);
       expectThat(
         folded,
-        folded.toggle?.expanded === "false" &&
-          (folded.toggle.text ?? "").startsWith("View activity"),
-        "the answered turn has no closed View activity line",
+        folded.toggle?.expanded === "false" && (folded.toggle.text ?? "").startsWith("Worked for"),
+        "the answered turn has no closed Worked for line",
       );
-      expectThat(folded, folded.answerFirst, "activity sits above or overlaps the answer");
+      expectThat(folded, folded.answerLast, "the status line sits below or overlaps the answer");
       expectThat(folded, folded.steps === 0, "the folded turn still draws its steps");
       expectThat(
         folded,
@@ -598,17 +600,21 @@ try {
       await shot(page, `${viewport.name}-turn-folded`, turn);
       await turn.locator("button.work__toggle").click();
       const opened = await turnState(turn);
-      expectThat(opened, opened.toggle?.expanded === "true", "View activity does not open");
+      expectThat(opened, opened.toggle?.expanded === "true", "Worked for does not open");
       expectThat(opened, opened.steps > 0, "opening shows no steps");
       expectThat(
         opened,
-        opened.answerFirst && opened.reply === folded.reply,
-        "opening moves or loses the answer",
+        opened.answerLast && opened.reply === folded.reply,
+        "the expanded steps obscure the answer or appear below it",
       );
       await shot(page, `${viewport.name}-turn-opened`, turn);
       await turn.locator("button.work__toggle").click();
       const closed = await turnState(turn);
-      expectThat(closed, closed.steps === 0, "View activity does not fold the steps again");
+      expectThat(
+        closed,
+        closed.steps === 0 && closed.answerLast && closed.reply === folded.reply,
+        "closing the steps does not restore the folded turn",
+      );
       return { folded, opened, closed };
     });
 
