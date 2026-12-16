@@ -8105,6 +8105,8 @@ class MockHostState {
         },
       };
     this.access = options.accessRulesAvailable ? new MockAccess() : null;
+    if (this.access && options.plugins === undefined)
+      this.enginePlugins.seedAccessPlugins(this.access.read([]).plugins);
     const seedAccess =
       !!this.access &&
       options.world !== "first-run" &&
@@ -12612,6 +12614,7 @@ class MockHostState {
     if (!pending) throw new Error("That enrollment is not waiting to connect.");
     const id = this.preparedLocalRunners.get(pending.id) ?? `rnr_${crypto.randomUUID()}`;
     this.preparedLocalRunners.delete(pending.id);
+    this.access?.addMac(DeviceIdSchema.parse(id), pending.name);
     this.update({
       ...this.snapshot,
       machines: this.snapshot.machines.map((entry) =>
