@@ -176,7 +176,7 @@ export function fileSections(
   add: () => void,
 ): Section[] {
   const { disabled, save, view } = editor;
-  const page = filesView(device, view.devices.find((d) => d.main)?.name ?? "your main computer");
+  const page = filesView(device, view.devices.find((d) => d.main)?.name);
   if (!page) return [];
   const { runTasks } = page;
   const sections: Section[] = [

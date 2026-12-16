@@ -443,10 +443,7 @@ export function FileRules({
   const [adding, setAdding] = useState(false);
   const [path, setPath] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
-  const page = filesView(
-    device,
-    mainName ?? editor.view.devices.find((d) => d.main)?.name ?? words.main,
-  );
+  const page = filesView(device, mainName ?? editor.view.devices.find((d) => d.main)?.name);
   if (!page) return <p className="settings-footnote">{words.missing}</p>;
   const { add, runTasks } = page;
   const { busy, save } = editor;

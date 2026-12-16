@@ -50,7 +50,6 @@ function appRuleRow(device: AccessDeviceView, app: DesktopAppIdentity, own: Acce
     title: app.displayName,
     target,
     decision,
-    own,
     summary: words.rule[decision],
     checked: decision !== "refuse",
     change: (value: AccessDecision | null): AccessChange => ({
@@ -145,7 +144,6 @@ export function computerUseView(device: AccessDeviceView) {
   const screenDecision = off ? "refuse" : (screen?.decision ?? "ask");
   return {
     title: words.computerUse,
-    deviceName: device.name,
     disabled: off,
     rule,
     choices,

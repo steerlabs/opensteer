@@ -75,7 +75,6 @@ export function pluginAccessView(
         target,
         title: item.name,
         decision,
-        own: item.own,
         summary: words.rule[decision],
         detail: decision === "refuse" ? null : toolsSummary(plugin, item.tools),
         note: disabled ? words.sourceOff(item.name) : decision === "ask" ? words.ask : null,

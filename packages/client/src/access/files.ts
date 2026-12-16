@@ -54,7 +54,13 @@ export function checkAccessFolder(
   return { problem: null, folder };
 }
 
-export function filesView(device: AccessDeviceView, mainName: string, home?: string | null) {
+/** `mainName` is the main computer's name, where tasks run when they don't run here. */
+export function filesView(
+  device: AccessDeviceView,
+  mainName: string | undefined,
+  home?: string | null,
+) {
+  const main = mainName ?? words.main;
   const { deviceId, files } = device;
   if (!files) return null;
   const off = device.access === "none";
@@ -95,7 +101,6 @@ export function filesView(device: AccessDeviceView, mainName: string, home?: str
         }));
   return {
     title: words.filesTitle,
-    deviceName: device.name,
     rule,
     choices,
     rows,
@@ -107,10 +112,10 @@ export function filesView(device: AccessDeviceView, mainName: string, home?: str
       : files.alwaysOn
         ? words.tasksNeedFiles
         : rule === "selected"
-          ? words.folderNote(mainName)
+          ? words.folderNote(main)
           : rule === "allow" && files.runTasks
             ? null
-            : words.runElsewhere(mainName),
+            : words.runElsewhere(main),
     add:
       rule === "selected"
         ? {
