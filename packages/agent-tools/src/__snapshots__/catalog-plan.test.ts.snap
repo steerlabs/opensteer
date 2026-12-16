@@ -1070,7 +1070,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Run JavaScript to operate approved desktop app windows (Mac, Windows, Linux) and phone screens (Android Agent Phones and Mac-driven iPhones); variables and handles last for this Run attempt. tab(tabId), using an ID from tab_list or tab_open, binds that exact window or phone. apps() and phones() list visible targets with either access (read/read-write) or blocked {code,message,next}; app(query) and phone(query) match name, id or computerId and throw that blocked error when access is missing. Bound handles report tabId. Observe before using screenshot coordinates or element indices. Await calls and print() results; execution has a 100 second deadline. Read opensteer:computer-use for the window and phone API. After an outcome-unknown action, observe before repeating it. Connected agents: name one app or phone screen shared with you by computerId and app (omit app for a phone screen); the script reaches only that one, and tab() is not available. Use at most 20,000 characters. Set readOnly: true to observe without approval.",
+    "description": "Run JavaScript to operate approved desktop app windows (Mac, Windows, Linux) and phone screens (Android Agent Phones and Mac-driven iPhones); variables and handles last for this Run attempt. tab(tabId), using an ID from tab_list or tab_open, binds that exact window or phone. apps() and phones() list visible targets with either access (read/read-write) or blocked {code,message,next}; app(query) and phone(query) match name, id or computerId and throw that blocked error when access is missing. Bound handles report tabId. Observe before using screenshot coordinates or element indices. Await calls and print() results; execution has a 100 second deadline. Read opensteer:computer-use for the window and phone API. After an outcome-unknown action, observe before repeating it. In Supervised and Auto-accept edits the person reviews changes once per script on one app or phone. To use a pending answer, repeat the exact call with its Request ID as operationKey. Connected agents: name one app or phone screen shared with you by computerId and app (omit app for a phone screen); the script reaches only that one, and tab() is not available. Use at most 20,000 characters. Set readOnly: true to observe without approval.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1105,17 +1105,17 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "operationKey": {
-          "description": "Connected agents only.",
+          "description": "Use the Request ID to resume an approved script once. Connected agents can also supply their own key.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
         "readOnly": {
-          "description": "Connected agents only: allow observation, with no input or other changes.",
+          "description": "Allow observation, with no input or other changes.",
           "type": "boolean",
         },
         "reason": {
-          "description": "Connected agents only; shown if approval is asked.",
+          "description": "Why this change is needed. Shown to the person during review.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",
@@ -1184,8 +1184,10 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "access": "write",
     "callers": [
       "connection",
+      "run",
+      "program",
     ],
-    "description": "Run a browser script in a granted profile. await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
+    "description": "Run one browser script in a granted profile. In Supervised and Auto-accept edits the person reviews the script before it runs. To use a pending answer, repeat the exact call with the Request ID as operationKey. await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1201,7 +1203,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "operationKey": {
-          "description": "Connected agents only.",
+          "description": "Use the Request ID to resume an approved script once. Connected agents can also supply their own key.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
@@ -1211,7 +1213,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "reason": {
-          "description": "Connected agents only; shown if approval is asked.",
+          "description": "Why this change is needed. Shown to the person during review.",
           "maxLength": 2000,
           "minLength": 1,
           "type": "string",

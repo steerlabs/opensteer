@@ -4917,6 +4917,12 @@ export async function createHostRuntime(
       secretDigestKey: commandSecretDigestKey,
       counted: countedForSeal,
     });
+    const scriptReview = {
+      store,
+      requestHold,
+      longRequestHold: (caller: import("../mcp/agent-caller.js").RunCaller) =>
+        longRequestHold(caller.claims.runId),
+    };
     const agentTools = (bridgeToolService = new OpensteerMcpService({
       savedLogins,
       pluginExecutions,
@@ -4939,6 +4945,7 @@ export async function createHostRuntime(
         tabs: tabTools,
         discoverSources: { tabs },
         browser: new BrowserToolHandlers({
+          review: scriptReview,
           agentWork,
           tabs,
           scripts: browserScripts,
@@ -4972,6 +4979,7 @@ export async function createHostRuntime(
         }),
         product: productHandlers,
         devices: new DeviceToolHandlers({
+          scripts: scriptReview,
           devices,
           access: accessRequests,
           agentWork,

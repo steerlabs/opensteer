@@ -13,6 +13,10 @@ import type { BrowserPoolReservation } from "./browser-pool-gate.js";
 export const standardCdpConnectPrefix = "/v1/browser/connect/";
 
 export interface CdpAuthority {
+  /** Internal to a reviewed script. No raw CDP ticket receives this authority. */
+  readonly script?: import("@opensteer/database").TaskScriptScope & {
+    readonly profileId: BrowserProfileId;
+  };
   readonly agentBindingId: string;
   readonly ownerId: UserId;
   readonly environmentId?: EnvironmentId;

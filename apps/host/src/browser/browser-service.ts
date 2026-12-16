@@ -57,6 +57,7 @@ import {
   listBrowserProfiles,
   readLiveAgentConnectionRow,
   releaseBrowserStandardCdpLease,
+  assertTaskScriptScope,
   executionAccess,
   executionMayManageExtensions,
   selectedGrantOf,
@@ -94,7 +95,7 @@ type BrowserAgentTabOpenResult = {
   sessionId: BrowserSessionId;
   backend: "cdp" | "actions";
 };
-type BrowserTabOpenAgent = {
+type BrowserTabOpenAgent = Pick<CdpAuthority, "script"> & {
   readonly ownerId: UserId;
   readonly agentBindingId: string;
   readonly owner: WorkOwner;
@@ -923,6 +924,7 @@ export type StartBrowserSessionInput = {
   readonly dormantSurfaceIds?: readonly BrowserSurfaceId[];
   readonly opener?: BrowserSessionOpenerRecord | null;
   readonly agentBindingId?: string;
+  readonly script?: CdpAuthority["script"];
   readonly threadId?: ThreadId;
   /**
    * A computer the caller named. Unlike `environmentId`, which only expresses
@@ -3541,6 +3543,7 @@ export class BrowserService {
                   ? {
                       origin: "agent" as const,
                       agentBindingId: agent.agentBindingId,
+                      ...(agent.script ? { script: agent.script } : {}),
                       opener: await this.#repository.browserSessionOpenerForBinding(
                         agent.agentBindingId,
                         ownerId,
@@ -5703,7 +5706,7 @@ export class BrowserService {
               placement: { kind: "runner", runnerId: rowRunnerId },
               ...(row.profileId ? { profileId: row.profileId } : { fresh: true }),
               origin: agent ? "agent" : "person",
-              ...(agent ? { agentBindingId: agent.agentBindingId } : {}),
+              ...(agent ? { agentBindingId: agent.agentBindingId, script: agent.script } : {}),
               opener:
                 previous?.opener ??
                 (agent
@@ -7545,10 +7548,7 @@ export class BrowserService {
   }
 
   async attachCdpForAgent(
-    input: {
-      readonly agentBindingId: string;
-      readonly ownerId: UserId;
-      readonly expiresAt?: number;
+    input: CdpAuthority & {
       readonly sessionId?: BrowserSessionId;
       readonly scriptTabId?: TabId;
       readonly scriptOwner?: WorkOwner;
@@ -7617,10 +7617,7 @@ export class BrowserService {
   }
 
   async #attachCdpForAgent(
-    input: {
-      readonly agentBindingId: string;
-      readonly ownerId: UserId;
-      readonly expiresAt?: number;
+    input: CdpAuthority & {
       readonly sessionId?: BrowserSessionId;
       readonly scriptTabId?: TabId;
       readonly scriptOwner?: WorkOwner;
@@ -8515,7 +8512,11 @@ export class BrowserService {
                     const tabs = this.#workspaceTabs;
                     const actor = {
                       kind: "browser-binding",
-                      authority: { agentBindingId: input.agentBindingId, ownerId: input.ownerId },
+                      authority: {
+                        agentBindingId: input.agentBindingId,
+                        ownerId: input.ownerId,
+                        ...(input.script ? { script: input.script } : {}),
+                      },
                       owner: input.scriptOwner,
                     } as const;
                     // Decided by the tab's own authority (rule 1), in the close's own transaction, with
@@ -9910,7 +9911,7 @@ export class BrowserService {
     let poolBudget = input.operationBudget as BrowserTabOpenBudget | undefined;
     if (pooled && poolStart) {
       const startAgent = input.agentBindingId
-        ? { ownerId: input.ownerId, agentBindingId: input.agentBindingId }
+        ? { ownerId: input.ownerId, agentBindingId: input.agentBindingId, script: input.script }
         : undefined;
       const startRecheck = startAgent
         ? async () => {
@@ -10038,14 +10039,9 @@ export class BrowserService {
       if (input.initialSurfaceId && !target.tabRestoreVersion)
         throw unavailable("Update this browser computer to reopen tabs.");
       if (input.agentBindingId) {
-        await this.admitAgentBrowser(
-          { ownerId: input.ownerId, agentBindingId: input.agentBindingId },
-          "read-write",
-          [],
-          this.#repository,
-          false,
-          { profileId: profile?.id ?? null },
-        );
+        await this.admitAgentBrowser(input, "read-write", [], this.#repository, false, {
+          profileId: profile?.id ?? null,
+        });
         await this.#requireAgentAccess(placement.runnerId, this.#repository.database);
       }
       const record = await this.#repository.createBrowserSession({
@@ -10661,7 +10657,7 @@ export class BrowserService {
    * after `resolveResourceAccess` with a single `getBrowserSessionForOwner` read.
    */
   async #admitAgentSession(
-    input: { ownerId: UserId; agentBindingId?: string },
+    input: { ownerId: UserId; agentBindingId?: string; script?: CdpAuthority["script"] },
     sessionId: BrowserSessionId,
     endedBindingAnswers = false,
     captureAuthority?: (facts: StandardCdpAuthority) => void,
@@ -10696,6 +10692,7 @@ export class BrowserService {
         })
       : null;
     if (authority) {
+      if (input.script) assertTaskScriptScope(input.script, authority.execution);
       captureAuthority?.({
         mode: authority.execution.mode,
         owner: executionOwner(authority.execution),
@@ -10704,13 +10701,16 @@ export class BrowserService {
         manageExtensions: executionMayManageExtensions(authority.execution),
       });
       const level = executionAccess(authority.execution, "read-write");
-      if (!level || level !== "read-write")
+      if (!input.script && (!level || level !== "read-write"))
         throw new OpensteerError({
           code: "forbidden",
-          message: "This task has read-only browser access and cannot drive or change tabs.",
+          message:
+            "Raw browser control cannot pause for approval. Use browser_use to submit one script for review.",
         });
     }
     const record = await this.#loadUsableOwnedSession(input, sessionId);
+    if (input.script && record.profileId !== input.script?.profileId)
+      throw new BrowserCdpConnectionEnded("The script is limited to its reviewed browser profile.");
     if (authority) {
       const grant = selectedGrantOf(authority.execution);
       // A Guest session is the Guest browser of the computer it runs on.
@@ -10784,7 +10784,7 @@ export class BrowserService {
   }
 
   async admitAgentBrowser(
-    input: { ownerId: UserId; agentBindingId?: string },
+    input: { ownerId: UserId; agentBindingId?: string; script?: CdpAuthority["script"] },
     access: "read" | "read-write" = "read-write",
     records: readonly BrowserSessionRecord[] = [],
     repository: BrowserAdmissionRepository = this.#repository,
@@ -10831,6 +10831,7 @@ export class BrowserService {
           : {}),
       });
       const grant = selectedGrantOf(authority.execution);
+      if (input.script) assertTaskScriptScope(input.script, authority.execution);
       captureAuthority?.({
         mode: authority.execution.mode,
         owner: executionOwner(authority.execution),
@@ -10840,12 +10841,12 @@ export class BrowserService {
       });
       // Exactly the level asked for: the intersection can be read where a write was requested.
       const level = executionAccess(authority.execution, access);
-      if (!level || (access === "read-write" && level !== "read-write"))
+      if (!input.script && (!level || (access === "read-write" && level !== "read-write")))
         throw new OpensteerError({
           code: "forbidden",
           message:
             access === "read-write"
-              ? "This task has read-only browser access and cannot drive or change tabs."
+              ? "Raw browser control cannot pause for approval. Use browser_use to submit one script for review."
               : "This task cannot read browser tabs.",
         });
       // A connection's selected grant reaches only the browser profiles it names, checked on the
@@ -10854,6 +10855,10 @@ export class BrowserService {
         ...records.map((record) => record.profileId),
         ...(opening ? [opening.profileId] : []),
       ];
+      if (input.script && profiles.some((profile) => profile !== input.script?.profileId))
+        throw new BrowserCdpConnectionEnded(
+          "The script is limited to its reviewed browser profile.",
+        );
       if (
         grant &&
         (profiles.length

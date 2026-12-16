@@ -25,6 +25,7 @@ import {
   authoritySubject,
   bindingAgentConnectionId,
   standingGrant,
+  assertTaskScriptScope,
   executionAccess,
   authorizePageAddress,
   type AgentConnectionAuthority,
@@ -150,7 +151,9 @@ async function admitTabActor(
   // Work from a bridge anyone may speak to never sees the person's tabs; it is read from the
   // connection row this admission already read, and the person's own Run reads nothing more.
   if (actor.kind === "run" && !lineageAllowsPersonalContext(execution.agentConnection)) deny();
-  requireAccess(executionAccess(execution), required);
+  if (actor.kind === "browser-binding" && actor.authority.script)
+    assertTaskScriptScope(actor.authority.script, execution);
+  else requireAccess(executionAccess(execution), required);
   return execution.agentConnection;
 }
 
@@ -349,7 +352,13 @@ function tabTargetAuthority(
             : target.kind === "page" && computerId
               ? { kind: "guest-browser", deviceId: computerId }
               : { kind: "device" },
-      }).then(({ access }) => Boolean(access && (required === "read" || access === "read-write")));
+      }).then(({ access, grantAccess, execution }) => {
+        if (actor.kind === "browser-binding" && actor.authority.script) {
+          assertTaskScriptScope(actor.authority.script, execution);
+          return profileId === actor.authority.script.profileId && grantAccess === "read-write";
+        }
+        return Boolean(access && (required === "read" || access === "read-write"));
+      });
       resources.set(key, allowed);
     }
     return allowed;
