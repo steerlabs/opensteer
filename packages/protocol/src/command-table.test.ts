@@ -779,6 +779,23 @@ describe("the command table", () => {
     ).toBe(bashWithSecretTypeText);
   });
 
+  it("reserves the task picker choice for a person's queued message", async () => {
+    const { parseCommandArguments } = await import("./command-arguments.js");
+    const { command } = sampleCommand("thread.sendMessage");
+    const chosen = {
+      ...command,
+      taskModel: {
+        harnessInstanceId: "hin_00000000-0000-4000-8000-000000000001",
+        modelSelection: { providerId: "openai", modelId: "example", options: { effort: "high" } },
+      },
+    };
+    const app = hostApi["commands.dispatch"].payload;
+    expect(app.safeParse(chosen).success).toBe(true);
+    expect(app.safeParse({ ...chosen, delivery: "steer" }).success).toBe(false);
+    expect(parseCommandArguments(command).success).toBe(true);
+    expect(parseCommandArguments(chosen).success).toBe(false);
+  });
+
   it("has a verdict for every input that could decide a command, and none for a gone one (D0b)", () => {
     const verdicts = (expected as unknown as { inputs: Record<string, string> }).inputs;
     const paths = decidingInputPaths();

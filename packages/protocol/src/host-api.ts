@@ -531,6 +531,25 @@ const AgentOperationPageSchema = z.object({
   /** The commands sent through the door in the same span as this page's operations, newest first. */
   commands: z.array(AgentCommandActivitySchema).max(100),
 });
+
+export const AgentSendMessageSchema = z
+  .strictObject({
+    content: MessageContentSchema,
+    delivery: ThreadInputPolicySchema.extract(["queue", "steer"]).optional().default("queue"),
+    compaction: CompactionSendChoiceSchema.optional(),
+    freshContext: z.boolean().optional(),
+    idempotencyKey: idempotencyKeySchema,
+    /** Sent only to a Host advertising `message-origin-v1`. */
+    origin: MessageOriginSchema.optional(),
+    threadId: ThreadIdSchema,
+    type: z.literal("thread.sendMessage"),
+    quotedMessageId: MessageIdSchema.optional(),
+  })
+  .refine((command) => !command.freshContext || command.delivery === "queue", {
+    message: "freshContext requires queue delivery",
+    path: ["freshContext"],
+  });
+
 const otherCommandInputSchema = z.discriminatedUnion("type", [
   IphoneScreenAttachCommandSchema,
   IphoneScreenDetachCommandSchema,
@@ -586,30 +605,18 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     threadId: ThreadIdSchema,
     type: z.literal("thread.icon.set"),
   }),
-  z
-    .strictObject({
-      content: MessageContentSchema,
-      delivery: ThreadInputPolicySchema.extract(["queue", "steer"]).optional().default("queue"),
-      /** With task-message-model-v1, a queued task message keeps the choice made at Send. */
-      taskModel: z
-        .strictObject({
-          harnessInstanceId: HarnessInstanceIdSchema,
-          modelSelection: ModelSelectionSchema.omit({ nativeModelId: true }),
-        })
-        .optional(),
-      compaction: CompactionSendChoiceSchema.optional(),
-      freshContext: z.boolean().optional(),
-      idempotencyKey: idempotencyKeySchema,
-      /** Sent only to a Host advertising `message-origin-v1`. */
-      origin: MessageOriginSchema.optional(),
-      threadId: ThreadIdSchema,
-      type: z.literal("thread.sendMessage"),
-      quotedMessageId: MessageIdSchema.optional(),
-    })
-    .refine((command) => !command.freshContext || command.delivery === "queue", {
-      message: "freshContext requires queue delivery",
-      path: ["freshContext"],
-    }),
+  AgentSendMessageSchema.safeExtend({
+    /** With task-message-model-v1, a queued task message keeps the choice made at Send. */
+    taskModel: z
+      .strictObject({
+        harnessInstanceId: HarnessInstanceIdSchema,
+        modelSelection: ModelSelectionSchema.omit({ nativeModelId: true }),
+      })
+      .optional(),
+  }).refine((command) => !command.taskModel || command.delivery === "queue", {
+    message: "taskModel requires queue delivery",
+    path: ["taskModel"],
+  }),
   z.strictObject({
     assignmentId: AssignmentIdSchema,
     idempotencyKey: idempotencyKeySchema,
