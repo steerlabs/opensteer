@@ -148,7 +148,13 @@ export async function accessSubject(
       (target.kind === "apps" && device.platform !== "macos" && reach === "ask")
         ? ("refuse" as const)
         : reach;
-    return { name: device.name, rule: { decision, tools: allTools }, rows: [], row: undefined };
+    return {
+      name: device.name,
+      reach,
+      rule: { decision, tools: allTools },
+      rows: [],
+      row: undefined,
+    };
   }
   const definition =
     target.kind === "plugin"

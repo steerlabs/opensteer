@@ -334,6 +334,7 @@ export class CommandRequestService {
       command.type,
       commandResourceKey(governs),
       ...(row.personProposal ? [stored] : []),
+      ...(input.accessTarget ? [callId] : []),
     ]);
     const argumentsDigest = digest(stored);
     const alsoCovers = input.accessTarget

@@ -1,4 +1,8 @@
+import { delay } from "@opensteer/shared/delay";
+import { operationArgumentDigest } from "../agent-work/agent-work-service.js";
+import type { ConnectionCaller } from "../mcp/agent-caller.js";
 import {
+  agentOperationHoldMs,
   allTools,
   decideAccess,
   pluginGrantResource,
@@ -11,7 +15,15 @@ import {
   type RuledTool,
   type ToolScope,
 } from "@opensteer/core";
-import { accessSubject, reachesAccessTarget, type DatabaseSchema } from "@opensteer/database";
+import {
+  admitAgentOperation,
+  commandRequestState,
+  openAgentWork,
+  refuseUnsentAgentOperation,
+  accessSubject,
+  reachesAccessTarget,
+  type DatabaseSchema,
+} from "@opensteer/database";
 import {
   accessTargetKey,
   type AccessRefusal,
@@ -94,6 +106,49 @@ export class AccessAsk {
     return decideAccess({ given, rule: subject.rule, ...(tool ? { tool } : {}) });
   }
 
+  /** Keep a direct call's id and argument digest across a wait. Only live admission after
+   * the answer can bind its target, submit it for review and hand it off. */
+  async direct(
+    caller: ConnectionCaller,
+    wait: AccessWait,
+    name: "computer_use" | "plugin_call" | "plugin_execute",
+    call: { operationKey: string; input: unknown },
+  ) {
+    const { generation } = await openAgentWork(this.database, {
+      userId: caller.userId,
+      connectionId: caller.connectionId,
+    });
+    const { operation } = await admitAgentOperation(this.database, {
+      userId: caller.userId,
+      agentConnectionId: caller.connectionId,
+      generation,
+      operationKey: call.operationKey,
+      tool: name,
+      argumentDigest: operationArgumentDigest(name, call.input),
+      target: { grant: { kind: "device" }, name: "Access", device: null },
+      targetGeneration: null,
+      accessRequestId: wait.requestId,
+      grantRevision: caller.grantRevision,
+      mode: caller.accessMode,
+      effect: "read",
+      calls: "",
+      agentReason: null,
+    });
+    if (wait.status !== "pending") {
+      await refuseUnsentAgentOperation(this.database, operation.id, operation.grantRevision, {
+        reason: "changed",
+        message: wait.next,
+      });
+      throw refused("forbidden", wait.next);
+    }
+    return {
+      operationId: operation.id,
+      requestId: wait.requestId,
+      status: "pending" as const,
+      next: wait.next + " Repeat this call with operationId after approval.",
+    };
+  }
+
   async ask(
     caller: AgentCaller,
     target: Thing,
@@ -111,6 +166,11 @@ export class AccessAsk {
         throw accessRefused({
           target,
           because: result.because,
+          ...(caller.kind === "connection" &&
+          caller.label &&
+          ["agent-tools", "not-given"].includes(result.because)
+            ? { agent: { connectionId: caller.connectionId, name: caller.label.slice(0, 200) } }
+            : {}),
           ...(options.tool ? { tool: options.tool.name } : {}),
         });
       return result.answer;
@@ -164,6 +224,20 @@ export class AccessAsk {
         signal: options.signal ?? new AbortController().signal,
       });
       status = held?.record.status ?? status;
+    }
+    if (status === "pending" && caller.kind === "connection" && options.hold) {
+      const until = admittedAt + agentOperationHoldMs;
+      while (status === "pending" && Date.now() < until) {
+        await delay(Math.min(500, until - Date.now()), options.signal);
+        const row = await this.database
+          .selectFrom("requests")
+          .select(["id", "status", "response", "command"])
+          .where("id", "=", requestId)
+          .executeTakeFirstOrThrow();
+        const state = commandRequestState(row);
+        if (state && !(state.status === "answered" && state.outcome.status === "running"))
+          status = state.status;
+      }
     }
     const replayed = proposal.status !== "pending" || proposal.existing;
     if (status === "pending")
