@@ -105,6 +105,34 @@ describe("machineAccessAuditLabel", () => {
 });
 
 describe("MachineAccessSection", () => {
+  it("hides saved forwarding while the device is set to No access", () => {
+    const html = renderToStaticMarkup(
+      <MachineAccessSection
+        access={accessWith([], {
+          policy: {
+            ...machineAccessPolicyDefault,
+            reach: "owner",
+            use: false,
+            commands: true,
+            forwarding: true,
+          },
+        })}
+        client={new MockHostClient({ latencyMs: 0 })}
+        deploymentName="Acme"
+        desktopBridge={null}
+        embedded
+        activityOnly
+        machineId={machineId}
+        machineName="Studio Mac"
+        machineRevision={1}
+        ownership="mine"
+      />,
+    );
+    expect(html).toContain("Port forwarding is off");
+    expect(html).not.toContain("Reach local services");
+    expect(html).toContain("History");
+  });
+
   it("states what commands and port forwarding actually grant", () => {
     const html = renderToStaticMarkup(
       sectionElement({ access: openAccess(), client: new MockHostClient({ latencyMs: 0 }) }),
