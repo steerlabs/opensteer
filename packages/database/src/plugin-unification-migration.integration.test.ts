@@ -1,7 +1,4 @@
-import {
-  historicalPluginReaders,
-  historicalPluginSchema,
-} from "./migration-replay.test-support.js";
+import { historicalPluginSchema } from "./migration-replay.test-support.js";
 import { randomUUID } from "node:crypto";
 import { AgentGrantSchema, AppIdSchema, createId, type AppBundleManifest } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core/ids";

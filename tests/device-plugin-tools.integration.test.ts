@@ -361,17 +361,27 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
     };
 
     const firstRule = await fixtureRule();
-    expect(firstRule).toMatchObject({ fromDevice: false, sources: [{ decision: "allow", own: "allow" }] });
+    expect(firstRule).toMatchObject({
+      fromDevice: false,
+      sources: [{ decision: "allow", own: "allow" }],
+    });
     expect(await readFixture()).toContain('"value":3');
 
-    expect(await setRule("ask", firstRule.revision)).toMatchObject({ outcome: "saved", decision: "ask" });
+    expect(await setRule("ask", firstRule.revision)).toMatchObject({
+      outcome: "saved",
+      decision: "ask",
+    });
     expect((await fixtureRule()).sources).toMatchObject([{ decision: "ask", own: "ask" }]);
     expect(await readFixture()).toContain("must be asked first");
     expect(await setRule("allow", firstRule.revision)).toMatchObject({ outcome: "conflict" });
 
-    expect(await setRule("refuse", (await fixtureRule()).revision)).toMatchObject({ decision: "refuse" });
+    expect(await setRule("refuse", (await fixtureRule()).revision)).toMatchObject({
+      decision: "refuse",
+    });
     expect(await readFixture()).not.toContain('"value":3');
-    expect(await setRule("allow", (await fixtureRule()).revision)).toMatchObject({ decision: "allow" });
+    expect(await setRule("allow", (await fixtureRule()).revision)).toMatchObject({
+      decision: "allow",
+    });
     expect(await readFixture()).toContain('"value":3');
 
     // The Mac approved Calendar for reading only: a change is refused before it reaches the Mac.

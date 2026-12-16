@@ -21,7 +21,6 @@ import {
   migrationProvider,
   pluginFinalCutoverMigrationName,
   taskArrangementMigrationName,
-  harnessAuthRefusalMigrationName,
 } from "./migrations.js";
 import type {
   AppKvTable,
