@@ -107,7 +107,7 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
           }),
         ) as { kind: string; requestId: string; status: string };
         expect(use).toMatchObject({
-          kind: "computer.app.access",
+          kind: "person.question",
           status: "fulfilled",
           requestId: null,
         });
@@ -124,12 +124,10 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
           reason: "Work in both apps",
         });
         expect(ask.isError, JSON.stringify(ask)).toBeUndefined();
-        const setup = (
-          await world.persistence.listComputerAppSetupRequests(world.owner.userId)
-        ).find((pending) => pending.desktopApp?.displayName === asked.displayName);
-        if (!setup) throw new Error("The agent's ask left no approval");
-        expect(setup).toMatchObject({ app: null, desktopApp: asked });
-        await world.approveOnMac(setup);
+        expect(await world.persistence.listComputerAppSetupRequests(world.owner.userId)).toEqual(
+          [],
+        );
+        await world.allowRequest((json(ask) as { requestId: string }).requestId);
         const connected = (await world.connections.listConnections(world.owner.userId))
           .filter(({ status }) => status === "connected")
           .map(({ computer }) => computer?.desktopApp);

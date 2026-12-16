@@ -2,7 +2,6 @@ import { MachineAccessPolicyViewSchema } from "@opensteer/protocol";
 import { localNamespace } from "../plugins/provider-names.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { startHeldRequest } from "../mcp/held-request.test-support.js";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -273,8 +272,17 @@ integration("computer apps", () => {
       structuredContent: {
         error: {
           code: "access_denied",
+          access: {
+            because: "tools",
+            tool: "send_message",
+            target: {
+              kind: "plugin",
+              pluginId: "apple-messages",
+              source: { kind: "device", deviceId: computer.runnerId },
+            },
+          },
           message: "Apple Messages on Studio Mac allows reading only.",
-          next: `To send_message, call access_request {"ask":{"kind":"data-app","dataApp":"messages","computerId":"${computer.runnerId}","access":"read-write"},"reason":"<why you need it>"}; do not retry this call until it is fulfilled.`,
+          next: expect.stringContaining("Use its read operations"),
         },
       },
     });
@@ -320,7 +328,23 @@ integration("computer apps", () => {
       text: "not admitted",
       to: { address: "friend@example.test" },
     });
-    expect(offRefusal.failure).toContain("No tool at");
+    expect(offRefusal.raw).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: "access_denied",
+          message: "Apple Messages on Studio Mac is off for agents.",
+          access: {
+            because: "rule",
+            target: {
+              kind: "plugin",
+              pluginId: "apple-messages",
+              source: { kind: "device", deviceId: computer.runnerId },
+            },
+          },
+        },
+      },
+    });
     expect(provider.sent).toEqual(["hello"]);
     const connectionAfterOff = await host.store.database
       .selectFrom("integrationConnections")
@@ -378,21 +402,28 @@ integration("computer apps", () => {
       },
       { headers: host.ownerHeaders },
     );
-    const pendingHeld = await startHeldRequest(host, run.runId, () =>
-      gateway.call("access_request", {
-        ask: { kind: "data-app", access: "read-write", dataApp: "messages" },
-        reason: "Send a follow-up",
-      }),
-    );
-    const pending = await host.store.integrationRequests.listPendingIntegrationAccessRequests(
-      host.ownerId,
-    );
-    expect(pending).toHaveLength(1);
-    await revokeMachine(host, { key: "revoke-computer-app", runnerId: computer.runnerId });
-    await expect(host.store.requests.get(pending[0]!.request.id)).resolves.toMatchObject({
-      cancellationReason: null,
-      status: "pending",
+    const response = await gateway.callRaw("access_request", {
+      ask: {
+        kind: "data-app",
+        access: "read-write",
+        dataApp: "messages",
+        computerId: computer.runnerId,
+      },
+      reason: "Send a follow-up",
     });
+    expect(response).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { access: { because: "tools", target: { pluginId: "apple-messages" } } },
+      },
+    });
+    expect(
+      await host.store.integrationRequests.listPendingIntegrationAccessRequests(host.ownerId),
+    ).toEqual([]);
+    expect(
+      (await host.store.requests.waitingOnUserPage({ userId: host.ownerId, limit: 10 })).requests,
+    ).toEqual([]);
+    await revokeMachine(host, { key: "revoke-computer-app", runnerId: computer.runnerId });
     await expect(
       host.store.database
         .selectFrom("requests")
@@ -423,7 +454,6 @@ integration("computer apps", () => {
         .execute(),
     ).resolves.toEqual([]);
     await run.complete();
-    await expect(pendingHeld.result).rejects.toThrow();
   }, 180_000);
 
   it("rejects out-of-sequence, malformed, and stale integration heartbeats", async () => {

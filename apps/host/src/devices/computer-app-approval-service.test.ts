@@ -101,7 +101,6 @@ function fixture(pending = request, compatibilityReason: string | null = null) {
     computerUse: computerUse as unknown as ComputerUseApprovalGateway,
     definitions: integrationDefinitions,
     installCatalogDefinition: install,
-    listCallableTools: vi.fn(async () => []),
     listConnections: vi.fn(async () => []),
     onConnectionsChanged: changed,
     store: store as unknown as IntegrationPlatformStore,
@@ -123,61 +122,16 @@ describe("owner-session computer app approvals", () => {
       new DeviceAccessRefusal("device-access-off", deviceId, "apps", "Work Mac", false),
     );
     await expect(
-      service.requestComputerAppAccess({
+      service.resolveComputerApp({
         deviceId,
-        access: "read",
         app: "Secret App",
-        reason: "Look",
-        ownerUserId,
         originatingRunId: createId("run"),
-        threadId: createId("thread"),
       }),
     ).rejects.toMatchObject({ reason: "device-access-off" });
     // Whether that app is installed there never left the Mac.
     expect(computerUse.resolveApp).not.toHaveBeenCalled();
   });
 
-  it("requests the iPhone Device's display definition and retains its name in the owner's decision", async () => {
-    const { service, store, computerUse } = fixture();
-    const phoneId = DeviceIdSchema.parse(createId("device"));
-    computerUse.eligibleInventory.mockResolvedValue({
-      machines: [],
-      phones: [
-        {
-          deviceId: phoneId,
-          definitionId: "iphone-screen",
-          name: "Travel iPhone",
-          ready: true,
-          state: "ready",
-        },
-      ],
-    });
-    Object.assign(computerUse, { threadTitle: async () => "Travel" });
-    store.requestDeviceComputerAppAccess.mockResolvedValue({
-      kind: "computer",
-      request: { id: "pending-phone" },
-      replayed: false,
-      requestEvents: [],
-    });
-    const result = await service.requestComputerAppAccess({
-      deviceId: phoneId,
-      access: "read",
-      app: null,
-      reason: "Read the map",
-      ownerUserId,
-      originatingRunId: createId("run"),
-      threadId: createId("thread"),
-    });
-    expect(result).toEqual({
-      status: "pending",
-      request: { id: "pending-phone" },
-      replayed: false,
-    });
-    expect(store.requestDeviceComputerAppAccess).toHaveBeenCalledWith(
-      expect.objectContaining({ deviceId: phoneId, definitionId: "iphone-screen", app: null }),
-    );
-    expect(computerUse.resolveApp).not.toHaveBeenCalled();
-  });
   it.each(["android-phone", "iphone-screen"] as const)(
     "requires owner-any-client approval for %s, without a Mac helper setup",
     async (definitionId) => {

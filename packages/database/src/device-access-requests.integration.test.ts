@@ -22,7 +22,14 @@ async function calendarDevice(database: Kysely<DatabaseSchema>, runnerId: Runner
   const id = createId("device");
   await database
     .insertInto("devices")
-    .values({ ...computer, id, kind: "computer", ownerKind: "user", ownerUserId: owner })
+    .values({
+      ...computer,
+      id,
+      platform: "macos",
+      kind: "computer",
+      ownerKind: "user",
+      ownerUserId: owner,
+    })
     .execute();
   return id;
 }

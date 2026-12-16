@@ -1,3 +1,4 @@
+import { refreshAccessAudience } from "./access-target.js";
 import { expiredPersonalSignInRequests, nextPersonalRequestDeadline } from "./request-deadlines.js";
 import { liveConnection } from "./connection-liveness.js";
 import { assertRequestOriginMayContinue } from "./resource-access.js";
@@ -826,7 +827,10 @@ export class RequestStore {
       .selectAll()
       .where("id", "=", id)
       .executeTakeFirst();
-    return row ? requestFromRow(row) : null;
+    if (!row) return null;
+    const request = requestFromRow(row);
+    await refreshAccessAudience(this.#database, [request]);
+    return request;
   }
   async revision(id: RequestId): Promise<string | null> {
     const row = await this.#database
@@ -913,7 +917,10 @@ export class RequestStore {
         );
       if (input.threadId) query = query.where("requests.originatingThreadId", "=", input.threadId);
       const row = await query.executeTakeFirst();
-      return row ? { request: requestFromRow(row), revision: row.revision } : null;
+      if (!row) return null;
+      const request = requestFromRow(row);
+      await refreshAccessAudience(transaction, [request]);
+      return { request, revision: row.revision };
     });
   }
 
@@ -957,7 +964,9 @@ export class RequestStore {
         .where("status", "=", "pending")
         .executeTakeFirstOrThrow(),
     ]);
-    return reviewedRequestPage(rows, Number(count.count), limit, scope);
+    const page = reviewedRequestPage(rows, Number(count.count), limit, scope);
+    await refreshAccessAudience(this.#database, page.requests);
+    return page;
   }
 
   async waitingOnUserPage(input: {
@@ -1036,6 +1045,7 @@ export class RequestStore {
             },
           ]),
         );
+        await refreshAccessAudience(transaction, requests);
         const presented = await waitingRequestPresentations(transaction, requests, held);
         return {
           requests: requests.map((request) => ({

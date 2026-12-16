@@ -66,7 +66,11 @@ it.each(["start", "launch", "attach"] as const)(
     }));
     const definitions = vi.fn();
     const providers = new HostProviders({
-      store: { listDiscoveryInventory: async () => [], listCallableTools: async () => [] },
+      store: {
+        pausedDevicePlugins: async () => [],
+        listDiscoveryInventory: async () => [],
+        listCallableTools: async () => [],
+      },
       devices: {
         withAvailability: async (entries: unknown) => entries,
         localDiscoveryFacts: () => ({}),
@@ -121,6 +125,7 @@ it("returns an outcome_unknown blocker to sandbox code after an unconfirmed devi
   };
   const providers = new HostProviders({
     store: {
+      pausedDevicePlugins: async () => [],
       listDiscoveryInventory: async () => [
         {
           installation: callable.installation,

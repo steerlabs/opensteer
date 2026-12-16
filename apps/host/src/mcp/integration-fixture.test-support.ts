@@ -1,3 +1,6 @@
+import { CommandRequestStore } from "@opensteer/database";
+import { AccessAsk } from "../access/access-ask.js";
+import { CommandRequestService } from "../commands/requests.js";
 import type { Thread } from "@opensteer/core";
 import type { RunCapabilityClaims } from "../agents/run-capability.js";
 import type { DeviceServicesTestHarness } from "../devices/device-services.test-support.js";
@@ -19,9 +22,15 @@ export function createIntegrationMcpFixture(options: {
   readonly runTokens: { authenticate(token: string): Promise<RunCapabilityClaims<string>> };
   readonly triggerTokens: { authenticate(token: string): Promise<TriggerScope> };
 }) {
+  const { database, requests } = options.platform.devices.store;
+  const commands = new CommandRequestService({
+    database,
+    requests,
+    store: new CommandRequestStore(database, requests),
+  });
   const devices = new DeviceToolHandlers({
     devices: options.platform.devices,
-    access: options.platform.access,
+    access: new AccessAsk(database, () => commands),
   });
   const unavailable = new Proxy(
     {},

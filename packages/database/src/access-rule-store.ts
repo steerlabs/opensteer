@@ -1,3 +1,4 @@
+import { accessSubject } from "./access-target.js";
 import {
   writeIntegrationGrantInTransaction,
   type CreateIntegrationGrantInput,
@@ -371,4 +372,29 @@ export async function editComputerGrant(tx: Tx, input: CreateIntegrationGrantInp
     });
   }
   return writeIntegrationGrantInTransaction(tx, input);
+}
+
+/** First use under Allow all materialises only a following row. Never set an exception. */
+export async function materializeAllowedApp(
+  database: Kysely<DatabaseSchema>,
+  owner: UserId,
+  target: Extract<AccessChange, { kind: "app" }>,
+) {
+  return commitPersonalMutation(database, async (tx) => {
+    const current = await accessSubject(tx, owner, target, true);
+    if (current?.rule.decision !== "allow")
+      throw new OpensteerError({ code: "forbidden", message: "App access changed." });
+    if (!current.row)
+      await compileDeviceAccess(tx, target.deviceId, {
+        edits: [
+          {
+            definitionId: "macos-app",
+            app: target.app,
+            access: "read-write",
+            names: null,
+            rule: null,
+          },
+        ],
+      });
+  });
 }

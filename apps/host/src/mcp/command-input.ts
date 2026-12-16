@@ -227,6 +227,9 @@ export function commandInputSources(
       if (offers("opensteer_task_list")) from("input.threadId", tasks);
     }
   }
+  if (type === "access.set" && grant && !connectionStateAreas(grant).includes("access")) {
+    from("change", "This selection does not include any device, app or plugin to change.");
+  }
   if (type === "access.set" && (!grant || connectionStateAreas(grant).includes("access"))) {
     for (const name of ["change.deviceId", "change.source.deviceId"])
       from(name, "opensteer_state access → devices[].deviceId");

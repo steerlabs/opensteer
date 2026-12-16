@@ -2232,6 +2232,7 @@ export const resolveCatalogTools = (backend: McpBackend<Error>, paths: readonly 
             : undefined;
           return {
             plugin: entry.tool.app,
+            tool: entry.tool.name,
             name: entry.target.app,
             version: entry.tool.version,
             readOnly: entry.tool.readOnly === true,

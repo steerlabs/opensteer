@@ -734,7 +734,13 @@ export async function agentWorkOpen(
   return open !== undefined;
 }
 
+/** An access proposal precedes target admission and review. It can never run an effect. */
+export function waitingForAccess(row: AgentOperationRow) {
+  return row.state === "admitted" && row.requestId !== null && row.target.grant.kind === "device";
+}
+
 export interface AdmitOperationInput {
+  readonly accessRequestId?: RequestId;
   readonly userId: UserId;
   readonly agentConnectionId: AgentConnectionId;
   /** The generation of open work the call runs in (`openAgentWork`). */
@@ -782,6 +788,37 @@ export async function admitAgentOperation(
           reason: "operation-key-reused",
           message: "This operationKey already names a different call.",
         });
+      if (waitingForAccess(existing) && !input.accessRequestId) {
+        // Another task can open access after this operation was declined. Its rule
+        // is sufficient for new calls, but never revives this operation.
+        const answer = await tx
+          .selectFrom("requests")
+          .select("status")
+          .where("id", "=", existing.requestId!)
+          .executeTakeFirst();
+        if (answer?.status === "declined")
+          throw refused("The person declined access. Continue without it.");
+        if (answer?.status !== "fulfilled") throw refused(lineageEndedMessage);
+        await lockOpenWork(tx, input.agentConnectionId, existing.generation);
+        if (
+          connection.grantRevision !== input.grantRevision ||
+          existing.grantRevision !== input.grantRevision
+        )
+          throw refused(lineageEndedMessage);
+        const bound = await reviewedOperationUpdate(tx, existing, "admitted")
+          .set({
+            requestId: null,
+            target: jsonValue(AgentOperationTargetSchema.parse(input.target)),
+            targetGeneration: input.targetGeneration,
+            calls: input.calls,
+            mode: input.mode,
+            effect: input.effect,
+          })
+          .returningAll()
+          .executeTakeFirst();
+        if (!bound) throw refused(lineageEndedMessage);
+        return { operation: bound, replay: false };
+      }
       return { operation: existing, replay: true };
     }
     await lockOpenWork(tx, input.agentConnectionId, input.generation);
@@ -803,7 +840,7 @@ export async function admitAgentOperation(
         effect: input.effect,
         state: "admitted",
         decision: null,
-        requestId: null,
+        requestId: input.accessRequestId ?? null,
         calls: input.calls,
         agentReason: input.agentReason,
         handedOffAt: null,

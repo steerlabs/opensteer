@@ -757,6 +757,13 @@ export function commandContinuation(request: Request): string {
   const command = request.command!;
   // What the proposer reads back: what it sent (the type, the Request) and a value-free status,
   // never the Home's sentence or anything the Home looked up (rule 5).
+  if (command.alsoCovers) {
+    const state = commandAgentStatus(request);
+    if (state === "declined")
+      return `The person declined access (Request ${request.id}). Continue without it.`;
+    if (state === "done-by-person" || state === "approved-done")
+      return `Access is allowed through access.set (Request ${request.id}). Check what already ran before continuing.`;
+  }
   const asked = `your proposal ${command.type} (Request ${request.id})`;
   const Asked = `${asked[0]!.toUpperCase()}${asked.slice(1)}`;
   if (request.status === "withdrawn") return `${Asked} was withdrawn; nothing changed.`;

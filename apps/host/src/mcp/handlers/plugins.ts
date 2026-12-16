@@ -1,3 +1,5 @@
+import type { AccessAsk } from "../../access/access-ask.js";
+import { pluginAccessTarget } from "../../plugins/plugin-permission.js";
 import {
   grantHolds,
   pluginGrantTarget,
@@ -43,6 +45,7 @@ import type { HostProviders } from "../../plugins/host-providers.js";
 import {
   type PluginConsent,
   type PluginInput,
+  type PluginOutput,
   type SandboxFiles,
 } from "../../plugins/engine-protocol.js";
 import { keysetPage } from "../../plugins/keyset-page.js";
@@ -64,6 +67,7 @@ export const catalogUnavailable: Blocked = {
 
 export class PluginToolHandlers {
   readonly options: {
+    access?: () => AccessAsk;
     service: PluginService;
     /** Device data apps and local servers, which list beside plugins. */
     localProviders?: Pick<HostProviders, "providers">;
@@ -435,9 +439,80 @@ export class PluginToolHandlers {
       }),
     };
   }
+  /** Resolve all paths before submitting even the first call in a batch. Only the
+   * engine knows a path's tool name and effect. A grant is checked again at dispatch. */
+  async #call(call: ToolCall<"plugin_call">) {
+    const o = this.options;
+    const access = o.access?.();
+    let ready: PluginOutput<"resolveTools"> | undefined;
+    if (access) {
+      const items = Array.isArray(call.input.calls) ? call.input.calls : [call.input.calls];
+      const paths = items.map((i) => i.path);
+      const resolved = await o.service.resolveTools(
+        { paths },
+        o.authority.admit(call.caller),
+        call.signal,
+      );
+      // The engine can still resolve a path the caller guessed. Do not turn that
+      // private installation id into access facts. The ordinary unknown-path
+      // check below answers it exactly like a path that never existed.
+      const grant = callerLineage(call.caller)?.grant;
+      const visible = resolved.map((r) =>
+        r && (!grant || grantHolds(grant, r.plugin, false)) ? r : null,
+      );
+      const plugins = new Set(visible.flatMap((r) => (r ? [r.plugin] : [])));
+      if (call.caller.kind === "connection" && plugins.size > 1)
+        throw new OpensteerError({
+          code: "bad_request",
+          message: "Call one plugin per operation.",
+        });
+      ready = resolved;
+      let settings: Awaited<ReturnType<PluginAgentStore["settings"]>> | undefined;
+      for (const [index, entry] of visible.entries()) {
+        if (!entry) continue;
+        const tool = { name: entry.tool, readOnly: entry.readOnly };
+        // An available app can serve a call with no user account. Do not prompt
+        // for optional accounts the engine would leave out of that call.
+        const input = items[index]?.input;
+        if (!entry.blocked && !(input && typeof input === "object" && "accountId" in input))
+          continue;
+        if (!entry.plugin.startsWith("app_device_"))
+          settings ??= await o.settings.settings(call.caller.userId);
+        const links = settings?.find((r) => r.pluginId === entry.plugin)?.linkedAccounts;
+        const target = await pluginAccessTarget(
+          access,
+          call.caller,
+          entry.plugin,
+          tool,
+          input,
+          links,
+        );
+        if (!target) continue;
+        ready = undefined;
+        const wait = await access.ask(call.caller, target, {
+          callKey: call.operationKey,
+          reason: call.input.reason,
+          tool,
+          blocked: entry.blocked,
+          signal: call.signal,
+          hold: call.hold !== false,
+        });
+        if (wait)
+          return call.caller.kind === "connection"
+            ? access.direct(call.caller, wait, "plugin_call", call)
+            : wait;
+      }
+      if (!ready) await call.checkLive?.();
+    }
+    return call.caller.kind === "connection"
+      ? this.#directExecution(call.caller, call, ready)
+      : o.executions.execute(call.caller, "call", call.input, call.signal);
+  }
+
   async #directExecution(
     caller: ConnectionCaller,
     call: ToolCall<"plugin_call"> | ToolCall<"plugin_execute"> | ToolCall<"plugin_resume">,
+    ready?: PluginOutput<"resolveTools">,
   ) {
     const o = this.options;
     const work = requireDirectWork(o.agentWork?.());
@@ -508,7 +583,7 @@ export class PluginToolHandlers {
       assertPluginPaths(paths);
       // The engine alone reads which tool each path names, with its own parser and escaping; a
       // tool that is there but blocked comes with its reason.
-      const resolved = await o.service.resolveTools({ paths }, context, signal);
+      const resolved = ready ?? (await o.service.resolveTools({ paths }, context, signal));
       // A blocked tool this call's own grant holds (its level, the person's plugin setting, read
       // against write, for the tool the engine named) says why: never that it does not exist,
       // and never a Request for what cannot run. One it does not hold, or one the grant does not
@@ -560,6 +635,29 @@ export class PluginToolHandlers {
       );
       const provider = visible[0];
       if (visible.length !== 1 || !provider?.version) throw unavailable();
+      const access = o.access?.();
+      if (access) {
+        const links = (await o.settings.settings(caller.userId)).find(
+          (s) => s.pluginId === provider.id,
+        )?.linkedAccounts;
+        const subject = await pluginAccessTarget(
+          access,
+          caller,
+          provider.id,
+          undefined,
+          null,
+          links,
+        );
+        if (subject) {
+          const answer = await access.ask(caller, subject, {
+            reason,
+            callKey: call.operationKey,
+            signal,
+            hold: call.hold !== false,
+          });
+          if (answer) return access.direct(caller, answer, "plugin_execute", call);
+        }
+      }
       target = {
         plugin: provider.id,
         name: provider.name,
@@ -1011,10 +1109,7 @@ export class PluginToolHandlers {
         const context = o.authority.admit(c.caller);
         return this.discoveryResult(context, await o.service.describe(c.input, context, c.signal));
       },
-      plugin_call: (c) =>
-        c.caller.kind === "connection"
-          ? this.#directExecution(c.caller, c)
-          : o.executions.execute(c.caller, "call", c.input, c.signal),
+      plugin_call: (c) => this.#call(c),
       plugin_execute: (c) =>
         c.caller.kind === "connection"
           ? this.#directExecution(c.caller, c)

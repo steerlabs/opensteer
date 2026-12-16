@@ -257,22 +257,21 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
         .executeTakeFirstOrThrow();
     expect((await device()).accessPolicy).toMatchObject({
       browser: true,
-      // Not allowed yet is Ask first: the device takes asks for its apps and files.
       apps: true,
-      reach: "nobody",
       rules: { preset: "ask" },
+      reach: "nobody",
     });
     console.info(
-      "STEP 1: real Runner child enrolled; initial browser=true/apps=false/files=false applied",
+      "STEP 1: real Runner child enrolled; initial browser enabled, apps and files set to Ask first",
     );
     await command({
       type: "machine.access.update",
       runnerId,
       expectedRevision: (await device()).accessPolicyRevision,
-      policy: {
-        ...MachineAccessPolicyViewSchema.parse((await device()).accessPolicy),
+      policy: MachineAccessPolicyViewSchema.parse({
+        ...(await device()).accessPolicy,
         browser: false,
-      },
+      }),
       idempotencyKey: "off",
     });
     const beforeLegacy = await device();
@@ -501,6 +500,7 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     expect((await device()).accessPolicy).toMatchObject({
       browser: false,
       apps: true,
+      rules: { preset: "ask" },
       reach: "owner",
     });
     console.info(
@@ -1160,7 +1160,7 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
         type: "machine.access.update",
         runnerId: browser.runnerId,
         expectedRevision: row.accessPolicyRevision,
-        policy: { ...MachineAccessPolicyViewSchema.parse(row.accessPolicy), browser: true },
+        policy: MachineAccessPolicyViewSchema.parse({ ...row.accessPolicy, browser: true }),
         idempotencyKey: "enable-browser",
       },
       { headers: home.ownerHeaders },

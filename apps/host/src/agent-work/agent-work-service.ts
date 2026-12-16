@@ -27,6 +27,7 @@ import {
 } from "@opensteer/core";
 import {
   admitAgentOperation,
+  waitingForAccess,
   agentOperationGrantTarget,
   agentWorkBinding,
   agentWorkOpen,
@@ -597,7 +598,7 @@ export class AgentWorkService {
       agentConnectionId: operation.agentConnectionId,
       identity: { key: operation.operationKey },
     });
-    if (existing) {
+    if (existing && !waitingForAccess(existing)) {
       // Authorize the stored operation's target before comparing arguments or returning any
       // receipt (completed, failed, unknown, or refused); an unreachable stored target reads
       // exactly as an unknown operation and never reuses the key to run a new effect. A stopped

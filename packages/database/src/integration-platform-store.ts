@@ -99,6 +99,23 @@ export class IntegrationPlatformStore {
   readonly settings: PluginSettingsStore;
 
   readonly #database: Kysely<DatabaseSchema>;
+  get database() {
+    return this.#database;
+  }
+
+  pausedDevicePlugins(owner: UserId) {
+    return this.#database
+      .selectFrom("integrationConnections as c")
+      .innerJoin("devices as d", "d.id", "c.deviceId")
+      .innerJoin("integrationServers as s", "s.id", "c.integrationServerId")
+      .selectAll("c")
+      .select(["d.platform", "d.accessPolicy", "d.name as deviceName", "s.installationId"])
+      .where("c.ownerUserId", "=", owner)
+      .where("c.connectionKind", "=", "computer")
+      .where("c.status", "=", "paused")
+      .where("d.removedAt", "is", null)
+      .execute();
+  }
 
   replayAdministration(identity: AdministrationCommandIdentity) {
     return replayAdministrationCommand(this.#database, identity);

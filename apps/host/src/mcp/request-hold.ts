@@ -104,9 +104,14 @@ export class RequestHold {
             if (outcome) {
               const needsFilesRouteRebuild =
                 outcome.request.status === "fulfilled" &&
-                ((outcome.request.kind === "device.access" &&
-                  outcome.request.payload.kind === "device.access" &&
-                  outcome.request.payload.access === "files") ||
+                ((outcome.request.command?.type === "access.set" &&
+                  isRecord(outcome.request.command.command.change) &&
+                  outcome.request.command.command.change.kind === "files" &&
+                  outcome.request.command.command.change.rule === "allow" &&
+                  outcome.request.command.outcome?.status === "done") ||
+                  (outcome.request.kind === "device.access" &&
+                    outcome.request.payload.kind === "device.access" &&
+                    outcome.request.payload.access === "files") ||
                   (outcome.request.settlement?.subjectKind === "device-needs" &&
                     outcome.request.settlement.needs?.some(
                       (need) => need.kind === "switch" && need.capability === "files",

@@ -1,3 +1,4 @@
+import { ComputerAccessNeeded } from "../computer-use/computer-repl/computer-repl-service.js";
 import { computerMachineProblem } from "./computer-use-discovery.js";
 import { gatherComputerAccess } from "./computer-access.js";
 import {
@@ -494,7 +495,6 @@ export class DeviceService {
       computerUse: this.#computerUse,
       definitions: this.#definitions,
       installCatalogDefinition: (input) => this.installDefinition(input),
-      listCallableTools: (scope) => this.listCallableTools(scope),
       listConnections: this.#listConnections,
       onConnectionsChanged: options.onConnectionsChanged,
       onPluginNarrowed: options.onPluginNarrowed,
@@ -1399,7 +1399,7 @@ export class DeviceService {
           "failed",
           caller.agent
             ? `${connection.runnerName} allows seeing only. The person can share it with read-write access under Connected agents; do not retry this call until they do.`
-            : `${connection.runnerName} allows seeing only. Ask for read-write access to act: call access_request for it with access "read-write"; do not retry this call until it is fulfilled.`,
+            : `${connection.runnerName} allows seeing only. Continue without changing it.`,
         );
       throw refused(
         "forbidden",
@@ -2144,6 +2144,31 @@ export class DeviceService {
                 computerId: machine.deviceId,
               })),
             );
+      const { query, computer } = request.args;
+      if (!session && typeof query === "string" && query.length > 0 && query.length <= 255) {
+        const matches = usable.filter(
+          (entry) =>
+            [
+              entry.id,
+              entry.name,
+              "bundleId" in entry ? entry.bundleId : null,
+              entry.computerId,
+            ].some(
+              (value) => typeof value === "string" && value.toLowerCase() === query.toLowerCase(),
+            ) &&
+            (!computer || entry.computer === computer),
+        );
+        if (
+          !matches.length ||
+          (matches.length === 1 &&
+            ["access_required", "blocked_by_owner"].includes(matches[0]?.blocked?.code ?? ""))
+        )
+          throw new ComputerAccessNeeded({
+            kind: request.operation === "apps" ? "app" : "screen",
+            query,
+            ...(typeof computer === "string" ? { computer } : {}),
+          });
+      }
       const key = `${request.context.runId}:${request.context.generation}`;
       const targets = this.#replTargets.get(key) ?? new Set<string>();
       for (const entry of usable) if (entry.id && entry.access) targets.add(entry.id);

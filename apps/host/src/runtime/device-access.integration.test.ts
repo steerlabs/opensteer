@@ -1,3 +1,5 @@
+import { createHostRuntime } from "./runtime.js";
+import { hostApiVersionHeader } from "@opensteer/protocol";
 import { RequestIdSchema } from "@opensteer/core";
 import { expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -68,15 +70,6 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
         ]),
       },
     });
-    const opened = Promise.withResolvers<string>();
-    const create = host.store.requests.createDeviceAccessRequest.bind(host.store.requests);
-    vi.spyOn(host.store.requests, "createDeviceAccessRequest").mockImplementation(
-      async (...args) => {
-        const result = await create(...args);
-        opened.resolve(result.request.id);
-        return result;
-      },
-    );
     const stopped = Promise.withResolvers<void>();
     const stop = host.store.stopHeldRun.bind(host.store);
     vi.spyOn(host.store, "stopHeldRun").mockImplementation(async (...args) => {
@@ -89,9 +82,20 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
       reason: "Read project",
     });
     void held.catch(() => undefined);
-    const requestId = await withTimeout(opened.promise, 5000, {
-      timeoutError: () => new Error("MCP never created the device access Request"),
-    });
+    const requestId = await vi.waitFor(
+      async () => {
+        const waiting = await host.store.requests.waitingOnUserPage({
+          userId: host.ownerId,
+          limit: 10,
+        });
+        const requests = waiting.requests
+          .map((r) => r.request)
+          .filter((r) => r.originatingRunId === run.runId);
+        expect(requests).toHaveLength(1);
+        return requests[0]!.id;
+      },
+      { timeout: 10000 },
+    );
     // The person's app reads the task, then reviews the Requests it lists, as shipped apps do.
     const owner = { headers: host.ownerHeaders };
     const task = await testRpcData(
@@ -111,14 +115,26 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
           owner,
         )
       ).requests,
-    ).toMatchObject([{ id: requestId, kind: "device.access", status: "pending" }]);
+    ).toMatchObject([
+      {
+        id: requestId,
+        kind: "person.question",
+        status: "pending",
+        command: {
+          type: "access.set",
+          agentReason: "Read project",
+          alsoCovers: [],
+          command: { change: { kind: "files", deviceId: target.runnerId, rule: "allow" } },
+        },
+      },
+    ]);
     expect(
       await host.store.database
         .selectFrom("agentControlRequests")
         .select("action")
         .where("runId", "=", run.runId)
         .execute(),
-    ).toEqual([{ action: "device.access.request" }]);
+    ).not.toContainEqual({ action: "device.access.request" });
     await updateAccessPolicy(host, {
       runnerId: target.runnerId,
       expectedRevision: 1,
@@ -181,4 +197,89 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
     }
     if (errors.length) throw new AggregateError(errors, "Device access test cleanup failed");
   }
+}, 60000);
+
+it("keeps an Ask first command across a Home restart and answers it through API 80", async ({
+  onTestFinished,
+}) => {
+  const database = await createMachineAccessDatabase(process.env.OPENSTEER_TEST_DATABASE_URL!);
+  onTestFinished(() => database.drop());
+  const host = await startMachineAccessWireHost(database.url, {
+    manualRunner: true,
+    remoteAccess: true,
+  });
+  onTestFinished(() => host.close());
+  const caller = await connectCallerMachine(host, {
+    name: "Home",
+    token: host.hostingRunnerEnrollmentToken,
+  });
+  const target = await connectTargetMachine(host, {
+    name: "Workshop",
+    token: await enrollmentToken(host, {
+      allowedModules: ["shell"],
+      idempotencyKey: "add-workshop",
+      name: "Workshop",
+    }),
+  });
+  const run = await dispatchCallerRun(host, caller, { key: "restart", title: "Read project" });
+  // A waiting call loses its transport. The durable command must remain answerable.
+  const held = callMcpTool(host.origin, run.toolsToken, "access_request", {
+    ask: { kind: "computer", computerId: target.runnerId, access: "files" },
+    reason: "Read project",
+  }).catch(() => undefined);
+  const id = await vi.waitFor(
+    async () => {
+      const pending = await host.store.requests.waitingOnUserPage({
+        userId: host.ownerId,
+        limit: 10,
+      });
+      expect(pending.requests).toHaveLength(1);
+      return pending.requests[0]!.request.id;
+    },
+    { timeout: 10000 },
+  );
+  await Promise.all([caller.close(), target.close()]);
+  await host.runtime.close();
+  await held;
+  const restarted = await createHostRuntime(host.config);
+  if (restarted.kind !== "personal") throw new Error("Expected a personal Home");
+  onTestFinished(() => restarted.close());
+  await restarted.listen();
+  const api80 = { headers: { ...host.ownerHeaders, [hostApiVersionHeader]: "80" } };
+  const task = await testRpcData(
+    host.origin,
+    "thread.snapshot.get",
+    { threadId: run.threadId },
+    api80,
+  );
+  const review = task.pendingRequests.map(({ id, revision }) => ({ id, revision }));
+  expect(review).toEqual([{ id, revision: expect.anything() }]);
+  const listed = await testRpcData(
+    host.origin,
+    "thread.requests.list",
+    { threadId: run.threadId, review },
+    api80,
+  );
+  expect(listed.requests).toMatchObject([
+    {
+      id,
+      status: "pending",
+      command: {
+        type: "access.set",
+        command: { change: { kind: "files", deviceId: target.runnerId, rule: "allow" } },
+      },
+    },
+  ]);
+  await testRpcData(
+    host.origin,
+    "commands.dispatch",
+    {
+      type: "request.command.approve",
+      requestId: id,
+      expectedRevision: review[0]!.revision,
+      idempotencyKey: "allow-workshop",
+    },
+    api80,
+  );
+  expect((await restarted.store.requests.get(id))?.status).toBe("fulfilled");
 }, 60000);

@@ -526,6 +526,7 @@ export const TriggerWriteOutputSchema = z.union([
     outcome: z.unknown().optional(),
   }),
   TriggerOutputSchema.extend({
+    accessNote: z.string().optional(),
     webhook: z.object({ scope: z.enum(["public", "local"]), url: z.url() }).optional(),
   }),
 ]);

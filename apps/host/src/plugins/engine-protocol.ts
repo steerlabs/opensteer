@@ -544,6 +544,7 @@ export const operations = {
       z
         .strictObject({
           plugin: id,
+          tool: id,
           name: id,
           version: id,
           readOnly: z.boolean(),
@@ -633,6 +634,8 @@ export const scheduleSubject = z.discriminatedUnion("kind", [
 ]);
 
 export const AuthorizationSchema = z.strictObject({
+  /** A tool argument used only to choose a proposal. Never authorizes the account. */
+  requestedAccountId: id.optional(),
   /** Only the engine may report the concrete account ids at the final runtime handoff. */
   userAccounts: z.array(id).optional(),
   scheduledExecution: id.optional(),

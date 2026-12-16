@@ -410,9 +410,22 @@ integration.sequential("iPhone integrations Host contract", () => {
       ),
     );
     const outsideGrant = await agentPluginCall(readGrant, world.phonePath("create_event"), dentist);
-    expect(outsideGrant.failure, JSON.stringify(outsideGrant.raw)).toBe(
-      "That item is unavailable.",
-    );
+    expect(outsideGrant.raw).toMatchObject({
+      structuredContent: {
+        error: {
+          code: "not_found",
+          access: {
+            because: "agent-tools",
+            tool: "create_event",
+            target: {
+              kind: "plugin",
+              pluginId: "apple-calendar",
+              source: { kind: "device", deviceId: world.phone.runnerId },
+            },
+          },
+        },
+      },
+    });
     expect(await waitingRequests()).toEqual([]);
     expect(creates(world.macCalls)).toBe(0);
     expect(creates(world.phone.invocations)).toBe(0);
@@ -784,7 +797,26 @@ integration.sequential("iPhone integrations Host contract", () => {
     const absentWrite = await readOnly.call("plugin_call", {
       calls: { path: invented("create_event"), input: dentist },
     });
-    expect(same(write, world.macCalendar)).toBe(same(absentWrite, inventedId));
+    // Only the caller's own read ceiling and the app it holds may be named.
+    expect(write).toMatchObject({
+      structuredContent: {
+        error: {
+          code: "not_found",
+          access: {
+            target: {
+              kind: "plugin",
+              pluginId: "apple-calendar",
+              source: { kind: "device", deviceId: world.mac.runnerId },
+            },
+            because: "agent-tools",
+            tool: "create_event",
+          },
+        },
+      },
+    });
+    expect(absentWrite).toMatchObject({ structuredContent: { error: { code: "not_found" } } });
+    expect(JSON.stringify(absentWrite)).not.toContain(world.mac.runnerId);
+    expect(await waitingRequests()).toEqual([]);
     // Discover leaves that change out of the app's tools, and asked by id it reads as absent.
     const { detail } = await discovered(readOnly, "Calendar on Studio Mac");
     expect(JSON.stringify(detail)).toContain("list_events");
@@ -951,9 +983,13 @@ integration.sequential("iPhone integrations Host contract", () => {
     const change = await agentPluginCall(agent, world.macPath("create_event"), dentist);
     expect(change.failure).toBe("Calendar on Studio Mac allows reading only.");
     const helperReason = (helperDown.raw.structuredContent as { error: unknown }).error;
+    const { access, ...reason } = (
+      change.raw.structuredContent as { error: Record<string, unknown> }
+    ).error;
+    expect(access).toMatchObject({ because: "tools", tool: "create_event" });
     expect(await discoverReasons(agent, world.macPath("list_events"))).toEqual({
       ...saysEverywhere(helperReason),
-      tools: [helperReason, (change.raw.structuredContent as { error: unknown }).error],
+      tools: [helperReason, reason],
     });
     await world.mac.close();
     // Discover lists it as there and not reachable now, as the call says it.
@@ -1825,8 +1861,17 @@ integration.sequential("iPhone integrations Host contract", () => {
       structuredContent: {
         error: {
           code: "access_denied",
+          access: {
+            because: "tools",
+            tool: "create_event",
+            target: {
+              kind: "plugin",
+              pluginId: "apple-calendar",
+              source: { kind: "device", deviceId: phone.runnerId },
+            },
+          },
           message: "Calendar on Test iPhone allows reading only.",
-          next: `To create_event, call access_request {"ask":{"kind":"data-app","dataApp":"calendar","computerId":"${phone.runnerId}","access":"read-write"},"reason":"<why you need it>"}; do not retry this call until it is fulfilled.`,
+          next: expect.stringContaining("Use its read operations"),
         },
       },
     });

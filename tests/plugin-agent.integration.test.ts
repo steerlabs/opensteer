@@ -1,3 +1,4 @@
+import { AccessAsk } from "../apps/host/src/access/access-ask.js";
 import { pluginCommands } from "./plugin-command.test-support.js";
 import type { CommandRequestService } from "../apps/host/src/commands/requests.js";
 import { discoverHandler } from "../apps/host/src/mcp/handlers/discover.js";
@@ -337,6 +338,7 @@ function createPluginMcp(pluginService = service) {
     pluginOwnerApi(),
   );
   const pluginHandlers: PluginToolHandlers = new PluginToolHandlers({
+    access: () => new AccessAsk(store.database, () => requests),
     changed: () => void requests.actions.observePlugins().catch((error) => errors.push(error)),
     agentWork: () => agentWork,
     command: (call) => commands.opensteer_command(call),
@@ -1201,6 +1203,40 @@ test("connected plugin discovery and calls enforce the selected installation and
       reason: "Read",
     }),
   ).rejects.toThrow();
+});
+
+test("a connected plugin write waits for the installed plugin and resumes its operation once", async () => {
+  const writer = await connect("full-access", "everything");
+  const all = { kind: "all" } as const;
+  await ruleFor(plugin, "ask", all);
+  const before = effects;
+  const request = await mcp.callToolResult("token", "plugin_call", writeCall, {
+    caller: writer,
+    operationKey: randomUUID(),
+    hold: false,
+  });
+  const pending = record.parse(request.structuredContent);
+  expect(pending).toMatchObject({ status: "pending", operationId: expect.any(String) });
+  const id = RequestIdSchema.parse(pending.requestId);
+  expect((await store.requests.get(id))?.command).toMatchObject({
+    type: "access.set",
+    command: {
+      change: {
+        kind: "plugin",
+        pluginId: plugin,
+        source: { kind: "plugin" },
+        rule: "allow",
+      },
+    },
+  });
+  expect(effects).toBe(before);
+  await ruleFor(plugin, "allow", all);
+  expect((await store.requests.get(id))?.status).toBe("fulfilled");
+  const resume = () =>
+    call(writer, "plugin_call", { ...writeCall, operationId: pending.operationId });
+  expect(await resume()).toMatchObject({ status: "completed", operationId: pending.operationId });
+  expect(await resume()).toMatchObject({ status: "completed", operationId: pending.operationId });
+  expect(effects).toBe(before + 1);
 });
 
 test("a connected plugin write is reviewed once, can be declined, and records the exact call", async () => {
@@ -3379,12 +3415,56 @@ test("an account can allow what its plugin asks about or limits to reads", async
   const invoke = (caller: AgentCaller, tool: string) =>
     call(caller, "plugin_call", { calls: { path: path(tool), input: {} } }, true);
   await ruleFor(id, "ask", all);
+  const list = { calls: { path: path("list"), input: {} } };
+  const ask = async (caller: AgentCaller, accountId: string) => {
+    const pending = record.parse(
+      (
+        await mcp.callToolResult("token", "plugin_call", list, {
+          caller,
+          operationKey: randomUUID(),
+          hold: false,
+        })
+      ).structuredContent,
+    );
+    expect(pending).toMatchObject({
+      status: "pending",
+      requestId: expect.any(String),
+      operationId: expect.any(String),
+    });
+    const requestId = RequestIdSchema.parse(pending.requestId);
+    expect((await store.requests.get(requestId))?.command).toMatchObject({
+      type: "access.set",
+      command: {
+        change: {
+          kind: "plugin",
+          pluginId: id,
+          source: { kind: "account", accountId },
+          rule: "allow",
+        },
+      },
+    });
+    return { requestId, operationId: pending.operationId };
+  };
+  // Work was linked first, so its catalog is already published. A connection
+  // never gets to evaluate a new dynamic listing on the person's behalf.
+  const pending = await ask(workOnly, work);
   await ruleFor(id, "allow", { kind: "selected", names: ["list"] }, work);
-  const list = await invoke(workOnly, "list");
-  expect(list, JSON.stringify(list)).toMatchObject({
+  expect((await store.requests.get(pending.requestId))?.status).toBe("fulfilled");
+  const resumed = await call(
+    workOnly,
+    "plugin_call",
+    { ...list, operationId: pending.operationId },
+    true,
+  );
+  expect(resumed, JSON.stringify(resumed)).toMatchObject({
+    operationId: pending.operationId,
+    status: "completed",
     result: { execution: { value: { ok: true, value: [work] } } },
   });
-  expect(JSON.stringify(await invoke(personalOnly, "list"))).toMatch(/asked first/);
+  const second = await ask(personalOnly, personalId);
+  await ruleFor(id, "refuse", all, personalId);
+  expect((await store.requests.get(second.requestId))?.status).toBe("cancelled");
+  await ruleFor(id, "ask", all, personalId);
   const mixed = await call(
     both,
     "plugin_execute",
@@ -3455,7 +3535,18 @@ test("an account can allow what its plugin asks about or limits to reads", async
       });
     else {
       expect(JSON.stringify(answer)).not.toContain(shared);
-      if (rule === "ask") expect(JSON.stringify(answer)).toMatch(/asked first/);
+      if (rule === "ask") {
+        // Lending just Work cannot authorize a proposal to allow the whole plugin.
+        expect(answer).toMatchObject({
+          error: {
+            access: {
+              because: "not-given",
+              target: { kind: "plugin", pluginId: id, source: { kind: "plugin" } },
+            },
+          },
+        });
+        expect(JSON.stringify(answer)).not.toContain(personalId);
+      }
     }
   }
 }, 60000);
