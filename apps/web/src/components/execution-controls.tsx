@@ -324,19 +324,6 @@ function ExecutionSwitchReviewPanel({
       </div>
     );
   }
-  if (outcome.kind === "busy") {
-    return (
-      <div className="switch-review">
-        <h2 className="switch-review__title">This conversation is still working</h2>
-        <p className="switch-review__body">{outcome.reason}</p>
-        <div className="switch-review__actions">
-          <button className="btn" data-autofocus onClick={onCancel} type="button">
-            Back
-          </button>
-        </div>
-      </div>
-    );
-  }
   if (outcome.kind === "access") {
     return (
       <div className="switch-review">

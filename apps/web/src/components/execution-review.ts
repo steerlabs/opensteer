@@ -1,5 +1,5 @@
 import { Refusal } from "./use-action.js";
-import { canChangeModelDuringRun, type ThreadAccessMode } from "@opensteer/core";
+import type { ThreadAccessMode } from "@opensteer/core";
 import {
   accessModeOptions,
   canContinueThreadOnPlacement,
@@ -46,6 +46,9 @@ export interface AccessChange {
  * `unavailable` and `incompatible` are deliberately separate: one is "this
  * cannot run", the other is "this runs, and starts fresh". `fresh` is the same
  * consequence asked for deliberately on the AI already in use.
+ *
+ * A choice never waits for the conversation: a reply in progress finishes on
+ * the AI it started with, and the choice applies from the next one.
  */
 export type ExecutionSwitchReview =
   | { readonly kind: "compatible" }
@@ -67,15 +70,13 @@ export type ExecutionSwitchReview =
       readonly expectedProviderSessionId: string | null;
       /** The engine the conversation is on now, named by the Keep action. */
       readonly currentEngineName: string;
+      /** A reply is in progress, which finishes before the fresh start. */
+      readonly replying: boolean;
     }
-  | { readonly kind: "busy"; readonly reason: string }
   | { readonly kind: "unavailable"; readonly detail: string };
 
-/** Why a change cannot be applied while the conversation is working. */
-const busyReason = "Let this response finish, or stop it, and then choose.";
-
-/** A queued Run already holds its session, even before its first dispatch. */
-function nonterminalRun(runQueue: readonly RunQueueEntry[], threadId: string): boolean {
+/** Whether a reply is under way that a fresh start would wait for. */
+function replying(runQueue: readonly RunQueueEntry[], threadId: string): boolean {
   return runQueue.some((run) => run.threadId === threadId);
 }
 
@@ -97,12 +98,7 @@ export function reviewExecutionSwitch(input: {
   readonly selection: ExecutionSelection;
   readonly thread: Pick<
     ThreadSummary,
-    | "accessMode"
-    | "continuationIdentity"
-    | "harnessInstanceId"
-    | "id"
-    | "providerSessionId"
-    | "purpose"
+    "accessMode" | "continuationIdentity" | "harnessInstanceId" | "id" | "providerSessionId"
   >;
 }): ExecutionSwitchReview {
   const { placements, runQueue, selection, thread } = input;
@@ -117,11 +113,6 @@ export function reviewExecutionSwitch(input: {
   if (!target.available) return { detail: target.detail, kind: "unavailable" };
   const continues = canContinueThreadOnPlacement(thread, target);
   const access = accessChange(thread.accessMode, target);
-  if (
-    nonterminalRun(runQueue, thread.id) &&
-    (access || !canChangeModelDuringRun(thread, target.harnessInstanceId, !continues))
-  )
-    return { kind: "busy", reason: busyReason };
   if (continues) {
     return access
       ? { access, engineName: target.engineName, kind: "access" }
@@ -137,6 +128,7 @@ export function reviewExecutionSwitch(input: {
     engineName: target.engineName,
     expectedProviderSessionId: thread.providerSessionId,
     kind: "incompatible",
+    replying: replying(runQueue, thread.id),
   };
 }
 
@@ -159,7 +151,6 @@ export function reviewFreshStart(input: {
     return { detail: "This AI is no longer offered on this work location.", kind: "unavailable" };
   }
   if (!current.available) return { detail: current.detail, kind: "unavailable" };
-  if (nonterminalRun(runQueue, thread.id)) return { kind: "busy", reason: busyReason };
   return {
     access: null,
     accountName: placementAccountTitle(current),
@@ -167,14 +158,16 @@ export function reviewFreshStart(input: {
     engineName: current.engineName,
     expectedProviderSessionId: thread.providerSessionId,
     kind: "fresh",
+    replying: replying(runQueue, thread.id),
   };
 }
 
-/** What is kept and what starts fresh. */
+/** What is kept and what starts fresh, and when. */
 export function switchConsequence(
   review: Extract<ExecutionSwitchReview, { kind: "fresh" | "incompatible" }>,
 ): string {
-  return `Your messages stay here. ${review.engineName} starts fresh, with recent messages, your shared notes, and access to earlier conversation.`;
+  const consequence = `Your messages stay here. ${review.engineName} starts fresh, with recent messages, your shared notes, and access to earlier conversation.`;
+  return review.replying ? `${consequence} The reply in progress finishes first.` : consequence;
 }
 
 /**
@@ -203,7 +196,6 @@ export async function applyThreadExecution(input: {
   const accessMode = reviewed?.accessMode;
   if (accessMode) {
     const live = recheck();
-    if (live.kind === "busy") throw new Refusal(live.reason);
     if (live.kind === "unavailable") throw new Refusal(live.detail);
     const stillAsReviewed =
       live.kind !== "compatible" &&

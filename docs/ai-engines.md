@@ -30,10 +30,13 @@ features. See `pnpm engines --help` for versions and model checks.
 [Voice](voice.md) explains which engines can take calls and how the agent
 can use other engines for delegated work.
 
-While a task is running, you can change the model, thinking level, or other
-model options on the same account. The current reply keeps its settings. Each
-message you queue uses the settings you chose when you sent it. To switch
-accounts or start a fresh session, wait for the task to finish or stop it.
+You can change a task's AI account, model, or thinking level at any time, even
+while it is replying. The reply in progress finishes with the settings it
+started with. Your next reply, including any message that is still waiting,
+uses what you chose. If you choose an account that can't continue the current
+session, or choose **Start fresh**, the next reply starts a new session that
+includes your recent messages. If you change your mind before then, choose the
+previous setting again and nothing is lost.
 
 ## Keeping engines current
 

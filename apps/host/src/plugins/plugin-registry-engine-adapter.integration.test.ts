@@ -39,6 +39,7 @@ import {
   deviceAccessRulesMigrationName,
   pluginRulesMigrationName,
   scriptReviewMigrationName,
+  taskStartsFreshMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -355,6 +356,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
     { migrationName: scriptReviewMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskStartsFreshMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   const store = new PluginAgentStore(database);

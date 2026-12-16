@@ -301,7 +301,7 @@ export const opensteer_task_configure = defineAgentTool({
   targetFields: ["taskId"],
   title: "Configure a task",
   description:
-    "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Its access mode stays. continuation confirms a known native-session switch.",
+    "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Its access mode stays. It applies from the task's next turn. continuation confirms a known native-session switch.",
   input: z
     .strictObject({
       taskId: TargetTaskIdSchema,

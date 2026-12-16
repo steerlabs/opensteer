@@ -1,5 +1,10 @@
 import type { SelectionModelDescriptor } from "./model-candidates.js";
-import { ModelSelectionSchema, type ModelSelection, type TaskPurpose } from "./models.js";
+import {
+  ModelSelectionSchema,
+  sameProviderContinuationIdentity,
+  type ModelSelection,
+  type ProviderContinuationIdentity,
+} from "./models.js";
 
 /** An account and model on a computer, as a person chose it or a new task starts on it. */
 export interface TaskSelection {
@@ -8,25 +13,56 @@ export interface TaskSelection {
   readonly modelSelection: ModelSelection;
 }
 
-/** An active task can change its next model without moving or replacing its live session. */
-export function canChangeModelDuringRun(
-  thread: { readonly purpose: TaskPurpose; readonly harnessInstanceId: string },
-  harnessInstanceId: string,
-  startsFresh: boolean,
-): boolean {
-  return (
-    thread.purpose === "task" && thread.harnessInstanceId === harnessInstanceId && !startsFresh
-  );
+/**
+ * The account a provider session runs on, as far as continuing it goes. A session that never
+ * learned its continuation identity continues only on its own account.
+ */
+export interface SessionAccount {
+  readonly harnessInstanceId: string;
+  readonly continuationIdentity: ProviderContinuationIdentity | null;
 }
 
-/** A queued choice belongs to its account. A later account switch supplies its own model. */
-export function queuedTaskModel(
-  thread: Pick<TaskSelection, "harnessInstanceId" | "modelSelection">,
-  choice: Pick<TaskSelection, "harnessInstanceId" | "modelSelection"> | null | undefined,
-): ModelSelection {
-  return choice?.harnessInstanceId === thread.harnessInstanceId
-    ? choice.modelSelection
-    : thread.modelSelection;
+/**
+ * Whether a native session can carry on under an account: its own account while nothing says the
+ * account now signs in as someone else, or another account that signs in to the same provider
+ * identity. An identity not known yet decides nothing on its own account.
+ */
+export function canContinueSession(session: SessionAccount, account: SessionAccount): boolean {
+  if (session.continuationIdentity && account.continuationIdentity)
+    return sameProviderContinuationIdentity(
+      session.continuationIdentity,
+      account.continuationIdentity,
+    );
+  return session.harnessInstanceId === account.harnessInstanceId;
+}
+
+/**
+ * What a Run does to its task's provider session as it starts, under the task's choice then:
+ * `continue` it, `rebind` it to another account with the same provider identity, or `replace` it
+ * with a new session that starts with the conversation so far. Choosing never touches a session;
+ * only a starting Run does, so picking something and picking back changes nothing.
+ */
+export type SessionTransition = "continue" | "rebind" | "replace";
+
+export function planSessionTransition(input: {
+  /** The task's active session; null when it has none. */
+  readonly session: (SessionAccount & { readonly personalContext: boolean }) | null;
+  /** The task's chosen account, with its identity when the Home knows it. */
+  readonly account: SessionAccount;
+  /** Whether this Run may use the person's personal context. */
+  readonly personalContext: boolean;
+  /** The person asked for a fresh start, or the Run's message did. */
+  readonly startsFresh: boolean;
+}): SessionTransition {
+  const { account, session } = input;
+  if (
+    !session ||
+    input.startsFresh ||
+    session.personalContext !== input.personalContext ||
+    !canContinueSession(session, account)
+  )
+    return "replace";
+  return session.harnessInstanceId === account.harnessInstanceId ? "continue" : "rebind";
 }
 
 /**

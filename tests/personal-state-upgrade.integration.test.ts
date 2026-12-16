@@ -18,6 +18,7 @@ import {
   harnessAuthRefusalMigrationName,
   pluginRulesMigrationName,
   scriptReviewMigrationName,
+  taskStartsFreshMigrationName,
 } from "../packages/database/src/migrations.js";
 import { deviceAccessRulesMigrationName } from "../packages/database/src/device-access-rules-migration.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
@@ -379,6 +380,7 @@ test("carries a person's work from a database the released Home last migrated th
       deviceAccessRulesMigrationName,
       pluginRulesMigrationName,
       scriptReviewMigrationName,
+      taskStartsFreshMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

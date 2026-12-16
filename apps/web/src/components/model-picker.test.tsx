@@ -1,7 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { HarnessModelDescriptorSchema, type HarnessModelDescriptor } from "@opensteer/protocol";
-import { ModelSelectionSchema, ThreadAccessModeSchema } from "@opensteer/core";
+import {
+  ModelSelectionSchema,
+  ProviderContinuationIdentitySchema,
+  ThreadAccessModeSchema,
+} from "@opensteer/core";
 import { selectionForModel, type ThreadPlacementOption } from "@opensteer/client/host";
 import { MemoryRouter } from "react-router";
 import { ModelPicker, EnginePickerPanel } from "./model-picker.js";
@@ -491,37 +495,49 @@ import { createRoot } from "react-dom/client";
 
 import { emptyExecutionPreferences } from "@opensteer/core";
 import { ExecutionControls } from "./execution-controls.js";
-import { reviewExecutionSwitch, reviewFreshStart } from "./execution-review.js";
+import { reviewExecutionSwitch, reviewFreshStart, switchConsequence } from "./execution-review.js";
 
 it.each(["queued", "starting", "running", "waiting"] as const)(
-  "allows next-message model options but protects the session while %s",
+  "never makes a choice wait while a reply is %s, and says the reply finishes first",
   (status) => {
+    const signedIn = (key: string) =>
+      ProviderContinuationIdentitySchema.parse({
+        driverKind: "codex",
+        continuationKey: `runner:v1:${key.repeat(43)}`,
+      });
+    const personal = { ...codexPersonal, continuationIdentity: signedIn("a") };
+    const work = { ...codexWork, continuationIdentity: signedIn("b") };
     const thread = {
       id: "task",
-      purpose: "task" as const,
       accessMode: "full-access" as const,
-      harnessInstanceId: codexPersonal.harnessInstanceId,
-      continuationIdentity: codexPersonal.continuationIdentity,
+      harnessInstanceId: personal.harnessInstanceId,
+      continuationIdentity: personal.continuationIdentity,
       providerSessionId: "session",
     };
     const input = {
       thread,
-      placements: [codexPersonal, codexWork, claudeMain],
+      placements: [personal, work, claudeMain],
       runQueue: [{ id: "run", threadId: thread.id, createdAt: "", runOrdinal: 1, status }],
     };
     const selection = {
-      environmentId: codexPersonal.environmentId,
-      harnessInstanceId: codexPersonal.harnessInstanceId,
-      modelSelection: { ...codexPersonal.modelSelection, options: { effort: "high" } },
+      environmentId: personal.environmentId,
+      harnessInstanceId: personal.harnessInstanceId,
+      modelSelection: { ...personal.modelSelection, options: { effort: "high" } },
     };
     expect(reviewExecutionSwitch({ ...input, selection }).kind).toBe("compatible");
-    expect(reviewFreshStart(input).kind).toBe("busy");
-    for (const target of [codexWork, claudeMain]) {
-      expect(reviewExecutionSwitch({ ...input, selection: target }).kind).toBe("busy");
-    }
-    expect(
-      reviewExecutionSwitch({ ...input, selection, thread: { ...thread, purpose: "voice" } }).kind,
-    ).toBe("busy");
+    const fresh = reviewFreshStart(input);
+    expect(fresh).toMatchObject({ kind: "fresh", replying: true });
+    if (fresh.kind !== "fresh") throw new Error("expected a fresh start");
+    expect(switchConsequence(fresh)).toMatch(/The reply in progress finishes first\.$/);
+    for (const target of [work, claudeMain])
+      expect(reviewExecutionSwitch({ ...input, selection: target })).toMatchObject({
+        kind: "incompatible",
+        replying: true,
+      });
+    const idle = reviewFreshStart({ ...input, runQueue: [] });
+    expect(idle).toMatchObject({ kind: "fresh", replying: false });
+    if (idle.kind !== "fresh") throw new Error("expected a fresh start");
+    expect(switchConsequence(idle)).not.toContain("in progress");
   },
 );
 
@@ -615,6 +631,7 @@ it("reviews a session-ending account switch before applying it", async () => {
               accountName: "Work",
               expectedProviderSessionId: "session",
               currentEngineName: "Codex",
+              replying: false,
             })}
           />
         </MemoryRouter>,
@@ -687,6 +704,7 @@ it("keeps everything on Keep, and asks for an access mode rather than choosing o
               accountName: "Work",
               expectedProviderSessionId: "session",
               currentEngineName: "Codex",
+              replying: false,
             })}
           />
         </MemoryRouter>,

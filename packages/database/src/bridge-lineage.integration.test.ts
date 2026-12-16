@@ -73,8 +73,8 @@ describeStore(
       expect(await lineageOf(root.id)).toBe(anyone.id);
       expect(await sessions(root.id)).toEqual([{ personalContext: false }]);
 
-      // A change of engine mid-task makes a new session: without personal context from its first
-      // row, read before any Run binds it.
+      // A fresh start mid-task makes the next Run's new session, without personal context from
+      // its first row, read before any Run binds it.
       const [previous] = await f.database
         .selectFrom("providerSessions")
         .select("id")
@@ -89,10 +89,7 @@ describeStore(
         requestedBy: fixture.userId,
         threadId: root.id,
       });
-      expect(await sessions(root.id)).toEqual([
-        { personalContext: false },
-        { personalContext: false },
-      ]);
+      expect(await sessions(root.id)).toEqual([{ personalContext: false }]);
 
       // A task made under it inherits its lineage, and so its restriction.
       const { thread: sub } = await create("under-team", { parentThreadId: root.id });
@@ -111,6 +108,10 @@ describeStore(
       if (!turn.run) throw new Error("The task's message reserved no Run");
       expect(await runLineage(turn.run.id)).toBe(anyone.id);
       await startPersonalQueuedRunFixture(f.store, turn.run.id);
+      expect(await sessions(root.id)).toEqual([
+        { personalContext: false },
+        { personalContext: false },
+      ]);
       const worker = await f.store.delegateThread({
         accessMode: "approval-required",
         createdBy: fixture.userId,

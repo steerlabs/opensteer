@@ -259,18 +259,20 @@ async function wokenWorker(
   let ordinal = 6;
   const emitNext = (event: Omit<Parameters<typeof task.emit>[0], "ordinal">) =>
     task.emit({ ...event, ordinal: ordinal++ });
+  const choose = (idempotencyKey: string, modelSelection: unknown) =>
+    s.store.updateThreadExecutionSelection({
+      threadId: task.thread.id,
+      requestedBy: s.f.userId,
+      harnessInstanceId: task.run.harnessInstanceId,
+      continuationIdentity: testContinuationIdentity,
+      idempotencyKey,
+      modelSelection: ModelSelectionSchema.parse(modelSelection),
+    });
   return {
     ...task,
     assignmentRow: assignment,
-    changeNextModel: () =>
-      s.store.updateThreadExecutionSelection({
-        threadId: task.thread.id,
-        requestedBy: s.f.userId,
-        harnessInstanceId: task.run.harnessInstanceId,
-        continuationIdentity: testContinuationIdentity,
-        idempotencyKey: "next-model",
-        modelSelection: ModelSelectionSchema.parse({ ...testModelSelection, modelId: "next" }),
-      }),
+    changeNextModel: () => choose("next-model", { ...testModelSelection, modelId: "next" }),
+    pickBack: () => choose("picked-back", testModelSelection),
     origin,
     emitNext,
     background: () =>
@@ -655,15 +657,12 @@ describeStore("Assignment result delivery", (it) => {
         }),
       },
     });
+    // Picking the Run's own model again lets the person's next turn join it.
+    await worker.pickBack();
     const message = await s.store.enqueueThreadInput({
       requestedBy: s.f.userId,
       threadId: worker.thread.id,
-      // Sent on the original model before the picker changed, delivered afterwards.
       idempotencyKey: "background-human-follow-up",
-      taskModel: {
-        harnessInstanceId: worker.run.harnessInstanceId,
-        modelSelection: testModelSelection,
-      },
       policy: "queue",
       source: { kind: "human" },
       content: [{ type: "text", text: "Sort it by date" }],

@@ -207,38 +207,28 @@ describe("Thread model picker", () => {
       { kind: "switch", on: false },
     ]);
   });
-  it("disables changes for ownership, activity, archived threads and connectivity", () => {
+  it("disables changes for ownership, archived threads and connectivity, never for a reply", () => {
     expect(
       settingsDisabledReason({
         canRespond: true,
-        hasRun: false,
         mutationOwner: "settings",
         kind: "thread",
         thread: thread(gpt),
       }),
     ).toBe("Updating thread settings…");
+    // A reply in progress keeps its settings, so a change waits for nothing.
+    for (const purpose of ["task", "voice"] as const)
+      expect(
+        settingsDisabledReason({
+          canRespond: true,
+          mutationOwner: null,
+          kind: "thread",
+          thread: thread(gpt, { purpose }),
+        }),
+      ).toBeNull();
     expect(
       settingsDisabledReason({
         canRespond: true,
-        hasRun: true,
-        mutationOwner: null,
-        kind: "thread",
-        thread: thread(gpt),
-      }),
-    ).toBeNull();
-    expect(
-      settingsDisabledReason({
-        canRespond: true,
-        hasRun: true,
-        mutationOwner: null,
-        kind: "thread",
-        thread: thread(gpt, { purpose: "voice" }),
-      }),
-    ).toContain("Finish the current run");
-    expect(
-      settingsDisabledReason({
-        canRespond: true,
-        hasRun: false,
         mutationOwner: "message",
         kind: "thread",
         thread: thread(gpt),
@@ -247,7 +237,6 @@ describe("Thread model picker", () => {
     expect(
       settingsDisabledReason({
         canRespond: true,
-        hasRun: false,
         mutationOwner: "request",
         kind: "thread",
         thread: thread(gpt),
@@ -256,7 +245,6 @@ describe("Thread model picker", () => {
     expect(
       settingsDisabledReason({
         canRespond: true,
-        hasRun: false,
         mutationOwner: null,
         kind: "thread",
         thread: thread(gpt, { status: "archived" }),

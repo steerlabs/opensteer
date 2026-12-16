@@ -5,7 +5,6 @@ import {
   wakeTriggerSchedules,
 } from "./personal-mutation.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
-import { lockThreadProviderSession } from "./run-projection-locks.js";
 import { compactionReturnHint } from "./compaction-eligibility.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import { type TaskMessageModel, type TaskPurpose, type ThreadDoneBy } from "@opensteer/core";
@@ -70,8 +69,7 @@ import {
   ProviderContinuationIdentitySchema,
   nonTerminalRunStatuses,
   normalizeThreadFolder,
-  sameProviderContinuationIdentity,
-  canChangeModelDuringRun,
+  canContinueSession,
 } from "@opensteer/core";
 import { type CommandRow, type ThreadRow, type DatabaseSchema } from "./schema.js";
 import { type RevokedRunGrant } from "./run-grants.js";
@@ -133,7 +131,7 @@ import {
   drainAssignmentCancellation,
 } from "./assignment-store.js";
 import {
-  ensureSelectedProviderSession,
+  createProviderSession,
   findDelegatedThreadByIdempotency as findDelegatedThreadByIdempotencyInStore,
   delegateThreadInTransaction,
   lockDelegationIdempotency,
@@ -251,7 +249,10 @@ export type ThreadInputSource =
       readonly triggerId: TriggerId;
     };
 export interface EnqueueThreadInputRequest {
-  /** A person's task picker at Send. Never changes the task's account or access. */
+  /**
+   * Retired: the model 0.1.942 apps saved with a queued message. Waiting work follows its task's
+   * choice, so this only keeps a retried send matching its first attempt.
+   */
   readonly taskModel?: TaskMessageModel;
   readonly compaction?: import("@opensteer/core").CompactionSendChoice;
   readonly maintenance?: import("@opensteer/core").RunMaintenance;
@@ -1416,7 +1417,9 @@ export async function createThreadInTransaction(
     ...(resolvedInput.folder ? { folder: resolvedInput.folder } : {}),
   });
   // Work in a lineage without the person's personal context never has a personal session.
-  await ensureSelectedProviderSession(transaction, thread, {
+  await createProviderSession(transaction, {
+    threadId: thread.id,
+    harnessInstanceId: thread.harnessInstanceId,
     personalContext: await lineagePersonalContext(transaction, originConnectionId),
     personLineage: originConnectionId === null,
   });
@@ -1712,12 +1715,6 @@ export async function updateThreadExecutionSelection(
         input.requestedBy,
         "Only the execution owner can change this task's AI account",
       );
-      const activeRun = await transaction
-        .selectFrom("runs")
-        .select("id")
-        .where("threadId", "=", thread.id)
-        .where("status", "in", nonTerminalRunStatuses)
-        .executeTakeFirst();
       if (requestedHarness.environmentId !== thread.environmentId) {
         throw new OpensteerError({
           code: "bad_request",
@@ -1730,39 +1727,23 @@ export async function updateThreadExecutionSelection(
           message: "AI engine continuation identity does not match its driver",
         });
       }
-      const selectionChanged =
-        thread.harnessInstanceId !== input.harnessInstanceId ||
-        !isDeepStrictEqual(thread.modelSelection, modelSelection);
-      if (selectionChanged)
-        await transaction
-          .selectFrom("providerSessions")
-          .select("id")
-          .where("threadId", "=", thread.id)
-          .where((eb) => eb.or([eb("contextSnapshot", "is not", null), eb("active", "=", true)]))
-          .orderBy("id")
-          .forNoKeyUpdate()
-          .execute();
-      const selected = (await lockThreadProviderSession(transaction, thread.id)) ?? null;
-      const compatible =
-        selected !== null &&
-        (selected.continuationIdentity
-          ? sameProviderContinuationIdentity(selected.continuationIdentity, continuationIdentity)
-          : selected.harnessInstanceId === input.harnessInstanceId);
-      const reusesSession = compatible && input.continuation === undefined;
-      // A Run already owns its model and options, including while waiting for dispatch.
-      // Only its task's default may move. Never rebind or retire a live session here.
-      if (
-        activeRun &&
-        (!canChangeModelDuringRun(thread, input.harnessInstanceId, !reusesSession) ||
-          selected?.harnessInstanceId !== thread.harnessInstanceId)
-      ) {
-        throw new OpensteerError({
-          code: "conflict",
-          message: "The AI engine cannot change while a Run is active",
-          retryable: true,
+      // Choosing records the task's choice and nothing else, so it never waits for a reply in
+      // progress and picking back loses nothing. The next Run applies it as it starts
+      // (`startRunOnTaskChoice`). The session the person sees is the active one until then.
+      const session = await transaction
+        .selectFrom("providerSessions")
+        .select(["id", "continuationIdentity", "harnessInstanceId"])
+        .where("threadId", "=", thread.id)
+        .where("active", "=", true)
+        .executeTakeFirst();
+      const continues =
+        session !== undefined &&
+        canContinueSession(session, {
+          continuationIdentity,
+          harnessInstanceId: input.harnessInstanceId,
         });
-      }
-      if (!compatible && input.continuation === undefined) {
+      // Ending native context the person can see takes their word for it, against that session.
+      if (!continues && session?.continuationIdentity && input.continuation === undefined) {
         throw new OpensteerError({
           code: "conflict",
           message: "Changing native provider context requires the expected current session",
@@ -1770,92 +1751,28 @@ export async function updateThreadExecutionSelection(
       }
       if (
         input.continuation &&
-        input.continuation.expectedProviderSessionId !== (selected?.id ?? null)
+        input.continuation.expectedProviderSessionId !== (session?.id ?? null)
       ) {
         throw new OpensteerError({
           code: "conflict",
           message: "The selected provider session changed before this AI engine update",
         });
       }
-      if (selectionChanged) {
-        await transaction
-          .updateTable("providerSessions")
-          .set({ contextSnapshot: null })
-          .where("threadId", "=", thread.id)
-          .where("contextSnapshot", "is not", null)
-          .execute();
-      }
-      let providerSessionId = selected?.id ?? null;
-      if (reusesSession && selected) {
-        // Dispatch owns the first binding of an admitted Run's session.
-        if (!activeRun) {
-          await transaction
-            .updateTable("providerSessions")
-            .set({
-              continuationIdentity: jsonValue(continuationIdentity),
-              harnessInstanceId: input.harnessInstanceId,
-              updatedAt: new Date(),
-            })
-            .where("id", "=", selected.id)
-            .executeTakeFirstOrThrow();
-        }
-      } else {
-        if (selected) {
-          await transaction
-            .updateTable("providerSessions")
-            .set({
-              active: false,
-              updatedAt: new Date(),
-            })
-            .where("id", "=", selected.id)
-            .executeTakeFirstOrThrow();
-        }
-        providerSessionId = createId("providerSession");
-        await transaction
-          .insertInto("providerSessions")
-          .values({
-            active: true,
-            bindingGeneration: 0,
-            continuationIdentity: jsonValue(continuationIdentity),
-            harnessInstanceId: input.harnessInstanceId,
-            id: providerSessionId,
-            leaseExpiresAt: null,
-            leaseTokenHash: null,
-            // Whether it may use the person's personal context or own lineage, from its first row:
-            // never widen from the prior session or from the task's lineage.
-            personalContext:
-              (selected?.personalContext ?? true) &&
-              (await lineagePersonalContext(transaction, thread.originConnectionId)),
-            personLineage: (selected?.personLineage ?? true) && thread.originConnectionId === null,
-            providerSessionReference: null,
-            runnerBootId: null,
-            runnerId: null,
-            status: "starting",
-            stateLayout: "session",
-            threadId: thread.id,
-          })
-          .executeTakeFirstOrThrow();
-      }
-      const now = new Date();
       const row = await transaction
         .updateTable("threads")
         .set({
           harnessInstanceId: input.harnessInstanceId,
           modelSelection: jsonValue(modelSelection),
-          updatedAt: now,
+          // A confirmed end of a session that could have continued is a fresh start. One that
+          // cannot continue ends anyway, so its confirmation is not kept past a pick back.
+          startsFresh: thread.startsFresh || (input.continuation !== undefined && continues),
+          updatedAt: new Date(),
         })
         .where("id", "=", thread.id)
         .returningAll()
         .executeTakeFirstOrThrow();
       const parsedThread = {
-        ...threadFromRow({
-          ...thread,
-          ...row,
-          continuationIdentity: activeRun
-            ? (selected?.continuationIdentity ?? null)
-            : continuationIdentity,
-          providerSessionId,
-        }),
+        ...threadFromRow({ ...thread, ...row }),
         returnHint: await compactionReturnHint(transaction, thread.id),
       };
       await transaction

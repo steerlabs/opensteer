@@ -955,7 +955,7 @@ describeStore("PostgreSQL store", (it) => {
       },
     );
   });
-  it("pins an admitted Run while an explicit native-session switch races it", async ({
+  it("starts an admitted Run on a native-session switch made before its claim", async ({
     storeFixture,
   }) => {
     const { createRunFixture, enqueueHumanTrigger, store, database } = storeFixture;
@@ -1002,21 +1002,28 @@ describeStore("PostgreSQL store", (it) => {
       requestedBy: fixture.userId,
       threadId: fixture.thread.id,
     };
-    await expect(store.updateThreadExecutionSelection(change)).rejects.toMatchObject({
-      code: "conflict",
-    });
-    const retained = await store.getThreadForOwner(fixture.thread.id, fixture.userId);
-    expect(retained?.providerSessionId).toBe(firstSessionId);
-    expect(retained?.harnessInstanceId).toBe(fixture.harnessInstance.id);
-    const persistedRun = await database
-      .selectFrom("runs")
-      .select(["providerSessionId", "status"])
-      .where("id", "=", admitted.run.id)
-      .executeTakeFirstOrThrow();
-    expect(persistedRun).toEqual({
+    // The choice is the task's; nothing it has started changes until the Run is claimed.
+    await store.updateThreadExecutionSelection(change);
+    const chosen = await store.getThreadForOwner(fixture.thread.id, fixture.userId);
+    expect(chosen?.providerSessionId).toBe(firstSessionId);
+    expect(chosen?.harnessInstanceId).toBe(claude.id);
+    const persistedRun = () =>
+      database
+        .selectFrom("runs")
+        .select(["harnessInstanceId", "providerSessionId", "status"])
+        .where("id", "=", admitted.run.id)
+        .executeTakeFirstOrThrow();
+    expect(await persistedRun()).toEqual({
+      harnessInstanceId: fixture.harnessInstance.id,
       providerSessionId: firstSessionId,
       status: "queued",
     });
+    await store.claimCommand(admitted.command.id, "session-switch-dispatcher");
+    const started = await persistedRun();
+    expect(started).toMatchObject({ harnessInstanceId: claude.id, status: "starting" });
+    expect(started.providerSessionId).not.toBe(firstSessionId);
+    const after = await store.getThreadForOwner(fixture.thread.id, fixture.userId);
+    expect(after?.providerSessionId).toBe(started.providerSessionId);
   });
   it("refuses idempotent Thread and execution-selection replays after the personal owner is disabled", async ({
     storeFixture,
@@ -1500,7 +1507,8 @@ describeStore("PostgreSQL store", (it) => {
       threadId: fixture.thread.id,
     });
     expect(switched.thread.id).toBe(fixture.thread.id);
-    expect(switched.thread.providerSessionId).not.toBe(fixture.thread.providerSessionId);
+    // The next Run makes the new session as it starts.
+    expect(switched.thread.providerSessionId).toBe(fixture.thread.providerSessionId);
     const first = await enqueueHumanTrigger({
       content: [
         {
@@ -1512,8 +1520,13 @@ describeStore("PostgreSQL store", (it) => {
       requestedBy: fixture.userId,
       threadId: fixture.thread.id,
     });
-    expect(first.run.providerSessionId).toBe(switched.thread.providerSessionId);
     await store.claimCommand(first.command.id, "first-context-dispatcher");
+    const { providerSessionId: firstSessionId } = await store.database
+      .selectFrom("runs")
+      .select("providerSessionId")
+      .where("id", "=", first.run.id)
+      .executeTakeFirstOrThrow();
+    expect(firstSessionId).not.toBe(fixture.thread.providerSessionId);
     const beforeNativeStart = await store.loadRunDispatchContext(first.command.id);
     expect(beforeNativeStart.initialContext?.messages.map((message) => message.id)).toContain(
       fixture.run.seedInputId,
@@ -1814,6 +1827,28 @@ describeStore("PostgreSQL store", (it) => {
       name: "Compatible Native",
       stateKind: "isolated",
     });
+    // Signed in as the same login, as its computer reports.
+    await store.recordHarnessCatalogs({
+      catalogs: [
+        HarnessInstanceCatalogSchema.parse({
+          continuationIdentity: testContinuationIdentity,
+          driverKind: "native",
+          harnessInstanceId: compatible.id,
+          models: [
+            {
+              displayName: "GPT-5.6 Sol",
+              isDefault: true,
+              modelId: testModelSelection.modelId,
+              options: [],
+              providerId: testModelSelection.providerId,
+            },
+          ],
+          status: "ready",
+        }),
+      ],
+      environmentId: fixture.environmentId,
+      expectedRevisions: new Map([[compatible.id, compatible.runtimeRevision]]),
+    });
     const updated = await store.updateThreadExecutionSelection({
       continuationIdentity: testContinuationIdentity,
       harnessInstanceId: compatible.id,
@@ -1829,17 +1864,15 @@ describeStore("PostgreSQL store", (it) => {
       modelSelection: testModelSelection,
       status: "failed",
     });
-    await expect(
+    const session = () =>
       database
         .selectFrom("providerSessions")
         .select(["active", "harnessInstanceId", "providerSessionReference", "status"])
         .where("threadId", "=", fixture.thread.id)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toEqual({
-      active: true,
-      harnessInstanceId: compatible.id,
-      providerSessionReference: "native-session-1",
-      status: "broken",
+        .executeTakeFirstOrThrow();
+    // The session moves to the account the next Run starts on, never before.
+    await expect(session()).resolves.toMatchObject({
+      harnessInstanceId: fixture.harnessInstance.id,
     });
     const second = await enqueueHumanTrigger({
       content: [
@@ -1858,6 +1891,12 @@ describeStore("PostgreSQL store", (it) => {
       modelSelection: testModelSelection,
     });
     await store.claimCommand(second.command.id, "execution-selection-dispatcher");
+    await expect(session()).resolves.toEqual({
+      active: true,
+      harnessInstanceId: compatible.id,
+      providerSessionReference: "native-session-1",
+      status: "broken",
+    });
     const secondBinding = await store.acquireExecutionBinding({
       bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
       continuationIdentity: testContinuationIdentity,
@@ -1898,17 +1937,26 @@ describeStore("PostgreSQL store", (it) => {
       harnessInstanceId: fixture.harnessInstance.id,
       modelSelection: testModelSelection,
     });
+    // A choice made while a Run works is the task's next; the Run keeps the account it started on.
     await expect(
       store.updateThreadExecutionSelection({
         continuationIdentity: testContinuationIdentity,
         harnessInstanceId: fixture.harnessInstance.id,
-        idempotencyKey: "execution-selection-busy",
+        idempotencyKey: "execution-selection-while-running",
         modelSelection: testModelSelection,
         requestedBy: fixture.userId,
         threadId: fixture.thread.id,
       }),
-    ).rejects.toMatchObject({
-      code: "conflict",
+    ).resolves.toMatchObject({ thread: { harnessInstanceId: fixture.harnessInstance.id } });
+    await expect(
+      database
+        .selectFrom("runs")
+        .select(["harnessInstanceId", "providerSessionId"])
+        .where("id", "=", second.run.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toEqual({
+      harnessInstanceId: compatible.id,
+      providerSessionId: firstBinding.providerSessionId,
     });
   });
 

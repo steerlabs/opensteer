@@ -592,18 +592,25 @@ describe("Expo engine/account/model journeys", () => {
     expect(access).not.toHaveBeenCalled();
   });
 
-  it("revalidates busy state when review confirms", async () => {
+  it("switches accounts while a reply runs, and says the reply finishes first", async () => {
     await mount();
-    await browseSecond();
     await act(async () =>
       move({
         ...snapshot,
         runQueue: [{ threadId: original.id } as HostSnapshot["runQueue"][number]],
       }),
     );
+    await browseSecond();
+    expect(document.body.textContent).toContain("The reply in progress finishes first.");
     await press("Use Codex");
-    expect(execution).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("Finish the current run");
+    expect(execution).toHaveBeenCalledExactlyOnceWith(
+      original.id,
+      {
+        harnessInstanceId: second.harnessInstanceId,
+        modelSelection: expect.objectContaining({ modelId: second.modelSelection.modelId }),
+      },
+      { expectedProviderSessionId: "session-1" },
+    );
   });
 
   it("does not apply a review after the target account disappears", async () => {

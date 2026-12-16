@@ -70,6 +70,7 @@ import {
   type AgentConnectionId,
   type UserId,
   type WaitingRequest,
+  nonTerminalRunStatuses,
 } from "@opensteer/core";
 import {
   DesktopAppIdentitySchema,
@@ -629,27 +630,41 @@ export class RequestStore {
               code: "bad_request",
               message: "This question does not take files.",
             });
-          const thread = await transaction
-            .selectFrom("threads")
-            .innerJoin("harnessInstances", "harnessInstances.id", "threads.harnessInstanceId")
-            .select([
-              "harnessInstances.driverKind",
-              "threads.environmentId",
-              "threads.harnessInstanceId",
-              "threads.modelSelection",
-            ])
-            .where("threads.id", "=", threadId)
-            .executeTakeFirst();
-          if (!thread)
+          // They reach the Run that asked while it runs, else the Run that starts on the task's
+          // choice.
+          const asking = pending.originatingRunId
+            ? await transaction
+                .selectFrom("runs")
+                .select(["environmentId", "harnessInstanceId", "modelSelection"])
+                .where("id", "=", pending.originatingRunId)
+                .where("threadId", "=", threadId)
+                .where("status", "in", nonTerminalRunStatuses)
+                .executeTakeFirst()
+            : undefined;
+          const reader =
+            asking ??
+            (await transaction
+              .selectFrom("threads")
+              .select(["environmentId", "harnessInstanceId", "modelSelection"])
+              .where("id", "=", threadId)
+              .executeTakeFirst());
+          const harness = reader
+            ? await transaction
+                .selectFrom("harnessInstances")
+                .select("driverKind")
+                .where("id", "=", reader.harnessInstanceId)
+                .executeTakeFirst()
+            : undefined;
+          if (!reader || !harness)
             throw new OpensteerError({
               code: "conflict",
               message: "The task that asked can no longer take files",
             });
           input.validateAttachments?.(files, {
-            driverKind: thread.driverKind,
-            environmentId: thread.environmentId,
-            harnessInstanceId: thread.harnessInstanceId,
-            modelSelection: thread.modelSelection,
+            driverKind: harness.driverKind,
+            environmentId: reader.environmentId,
+            harnessInstanceId: reader.harnessInstanceId,
+            modelSelection: reader.modelSelection,
             steering: false,
           });
           await bindAnswerAttachments(transaction, {

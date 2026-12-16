@@ -811,8 +811,14 @@ export interface ThreadTable {
   orderKey: Generated<string>;
   folder: Generated<string | null>;
   environmentId: EnvironmentId;
+  /**
+   * The task's choice: the account, model and access mode its next Run starts on. Choosing
+   * changes only these; the Run that starts next applies them to its provider session.
+   */
   harnessInstanceId: HarnessInstanceId;
   modelSelection: JsonColumn<ModelSelection>;
+  /** The person asked that the next Run start a new provider session; that Run clears it. */
+  startsFresh: Generated<boolean>;
   status: "idle" | "running" | "waiting" | "failed" | "archived";
   createdBy: UserId;
   createdByPrincipalId: PrincipalId;
@@ -877,7 +883,7 @@ export interface AttachmentTable {
 }
 
 export interface ThreadInputTable {
-  /** Validated task message choice. Older inputs and autonomous work follow the thread. */
+  /** Retired: what 0.1.942 saved with a queued message. Waiting work follows its task's choice. */
   taskModel: Generated<TaskMessageModel | null>;
   approvalSort: Generated<number>;
   freshContext: Generated<boolean>;

@@ -250,27 +250,27 @@ describeStore("Claude compaction persistence", (it) => {
       }),
     ).rejects.toMatchObject({ code: "conflict" });
   });
-  it("rejects stale model evidence at timer admission and clears the snapshot and hint", async ({
+  it("holds compaction while the task's model differs from its last turn, and a pick back restores it", async ({
     storeFixture,
   }) => {
     const { store, database, thread, userId, sessionId, source, now } = await compactionFixture(
       storeFixture,
       200_000,
     );
-    const changed = { ...thread.modelSelection, modelId: ModelIdSchema.parse("changed-model") };
-    await store.updateThreadExecutionSelection({
-      threadId: thread.id,
-      requestedBy: userId,
-      harnessInstanceId: thread.harnessInstanceId,
-      continuationIdentity: {
-        ...testContinuationIdentity,
-        driverKind: HarnessIdSchema.parse("claude"),
-      },
-      modelSelection: changed,
-      idempotencyKey: "change-model",
-    });
-    expect(
-      await admitIdleCompaction(database, {
+    const choose = (modelSelection: typeof thread.modelSelection, idempotencyKey: string) =>
+      store.updateThreadExecutionSelection({
+        threadId: thread.id,
+        requestedBy: userId,
+        harnessInstanceId: thread.harnessInstanceId,
+        continuationIdentity: {
+          ...testContinuationIdentity,
+          driverKind: HarnessIdSchema.parse("claude"),
+        },
+        modelSelection,
+        idempotencyKey,
+      });
+    const admit = () =>
+      admitIdleCompaction(database, {
         threadId: thread.id,
         requestedBy: userId,
         nowMs: now,
@@ -280,8 +280,23 @@ describeStore("Claude compaction persistence", (it) => {
           sourceRunId: source.run.id,
           providerSessionId: sessionId,
         },
-      }),
-    ).toBeNull();
+      });
+    const published = async () =>
+      (
+        await database
+          .selectFrom("clientChanges")
+          .select("payload")
+          .where("scopeKey", "=", `thread:${thread.id}`)
+          .where("entityKind", "=", "thread")
+          .orderBy("sequence", "desc")
+          .executeTakeFirstOrThrow()
+      ).payload;
+    await choose(
+      { ...thread.modelSelection, modelId: ModelIdSchema.parse("changed-model") },
+      "change-model",
+    );
+    expect(await admit()).toBeNull();
+    // The session and its evidence stay: a choice changes nothing the task has started.
     expect(
       (
         await database
@@ -290,16 +305,18 @@ describeStore("Claude compaction persistence", (it) => {
           .where("id", "=", sessionId)
           .executeTakeFirstOrThrow()
       ).contextSnapshot,
-    ).toBeNull();
-    expect((await store.getThreadForOwner(thread.id, userId))?.returnHint).toBeNull();
-    const published = await database
-      .selectFrom("clientChanges")
-      .select("payload")
-      .where("scopeKey", "=", `thread:${thread.id}`)
-      .where("entityKind", "=", "thread")
-      .orderBy("sequence", "desc")
-      .executeTakeFirstOrThrow();
-    expect(published.payload).toMatchObject({ thread: { id: thread.id, returnHint: null } });
+    ).not.toBeNull();
+    expect((await store.getThreadForOwner(thread.id, userId))?.returnHint).toMatchObject({
+      eligible: false,
+    });
+    expect(await published()).toMatchObject({
+      thread: { id: thread.id, returnHint: { eligible: false } },
+    });
+    await choose(thread.modelSelection, "pick-back");
+    expect(await published()).toMatchObject({
+      thread: { id: thread.id, returnHint: { eligible: true } },
+    });
+    expect(await admit()).not.toBeNull();
   });
   it("rechecks source selections at execution binding even with retained evidence", async ({
     storeFixture,

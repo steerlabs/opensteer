@@ -143,6 +143,7 @@ export const pluginRulesMigrationName = "0213_plugin_rules_contract";
 export { deviceAccessRulesMigrationName };
 export const scriptReviewMigrationName = "0214_script_review";
 export const harnessAuthRefusalMigrationName = "0211_harness_auth_refusal";
+export const taskStartsFreshMigrationName = "0215_task_starts_fresh";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
@@ -1661,6 +1662,13 @@ export function migrationProvider(options?: {
               [scriptReviewMigrationName]: {
                 async up(database) {
                   await sql`alter table requests add column script_review text`.execute(database);
+                },
+              },
+              [taskStartsFreshMigrationName]: {
+                async up(database) {
+                  await sql`alter table threads add column starts_fresh boolean not null default false`.execute(
+                    database,
+                  );
                 },
               },
             }

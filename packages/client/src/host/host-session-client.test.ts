@@ -1514,47 +1514,6 @@ describe("mutation session fencing", () => {
     }
   });
 
-  it.each([true, false])(
-    "sends the queued model only to a Host that supports it (support %s)",
-    async (supported) => {
-      const host = new MockPersonalHost();
-      const sends: Record<string, unknown>[] = [];
-      const client = new HttpHostClient({
-        baseUrl: "http://scoped-host",
-        capabilities: supported ? ["task-message-model-v1"] : [],
-        webSocketFactory: host.connect,
-        fetch: async (input, init) => {
-          if (typeof init?.body === "string") {
-            const command = JSON.parse(init.body);
-            if (command.type === "thread.sendMessage") sends.push(command);
-          }
-          return host.fetch(input, init);
-        },
-      });
-      try {
-        await client.load();
-        const thread = host.client.getSnapshot().threads.find((row) => row.purpose === "task")!;
-        const { modelId, providerId, options } = thread.modelSelection;
-        const taskModel = {
-          harnessInstanceId: thread.harnessInstanceId,
-          modelSelection: { modelId, providerId, options },
-        };
-        await client.dispatch({
-          type: "thread.sendMessage",
-          idempotencyKey: crypto.randomUUID(),
-          threadId: thread.id,
-          content: [{ type: "text", text: "Next question" }],
-          taskModel,
-        });
-        expect(sends).toHaveLength(1);
-        expect(sends[0]?.taskModel).toEqual(supported ? taskModel : undefined);
-      } finally {
-        client.dispose();
-        host.dispose();
-      }
-    },
-  );
-
   it("strips multi-Mac command fields against an older Host and preserves them when multi-mac-screen-drivers-v1 is advertised", async () => {
     const deviceId = createId("device");
     const runnerId = createId("runner");
