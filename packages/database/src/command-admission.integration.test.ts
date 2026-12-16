@@ -78,22 +78,24 @@ const refusedToEveryAgent = new Set<CommandType>(["viewer.name.update", "iphone.
 /** A real profile of the fixture's person, made in each test's setup. */
 let profileId = createId("browserProfile");
 
-/** Every row whose governed thing is a task named by the input (`threadId`, an anchor). */
-function taskScopedRows(): CommandType[] {
-  const probe = createId("thread");
-  return (Object.keys(commandTable) as CommandType[]).filter((type) => {
-    const row = commandTable[type] as unknown as {
-      scope: string;
-      governs: (c: unknown) => { kind: string; id: string | null };
-    };
-    if (row.scope !== "task") return false;
-    const governed = row.governs({
-      ...sample(type),
-      threadId: probe,
-      input: { anchorThreadId: probe },
-    });
-    return governed.kind === "task" && governed.id === probe;
-  });
+/** Retarget real command samples so admission checks reach with each command's own fields. */
+function taskScopedRows() {
+  const rows: { type: CommandType; onTask: (threadId: ThreadId) => Command }[] = [];
+  for (const type of Object.keys(commandTable) as CommandType[]) {
+    const row = commandTable[type];
+    if (row.scope !== "task" || !row.governsKinds.includes("task")) continue;
+    const { command, valid } = sampleCommand(type);
+    expect(valid, type).toBe(true);
+    if (command.type === "trigger.create") {
+      rows.push({
+        type,
+        onTask: (anchorThreadId) => ({ ...command, input: { ...command.input, anchorThreadId } }),
+      });
+    } else if ("threadId" in command) {
+      rows.push({ type, onTask: (threadId) => ({ ...command, threadId }) });
+    }
+  }
+  return rows;
 }
 /** A question the Run's own task asked: a Request in the Run's reach. */
 async function ownQuestion(
@@ -411,15 +413,9 @@ describeStore("one admission for Home commands", (it) => {
       return { answer, reason, face };
     };
     const taskRows = taskScopedRows();
-    const onTask = (type: CommandType, threadId: string) =>
-      ({
-        ...sample(type),
-        threadId,
-        input: { anchorThreadId: threadId },
-      }) as unknown as Command;
     expect(taskRows.length).toBeGreaterThan(10);
     const nf = expect.objectContaining({ answer: "not_found", reason: undefined });
-    for (const type of taskRows) {
+    for (const { type, onTask } of taskRows) {
       // A connection: its own lineage is in reach; the person's task (selected), another
       // connection's work (even with everything) and nothing at all read exactly alike.
       for (const [connection, inside, outside] of [
@@ -427,9 +423,9 @@ describeStore("one admission for Home commands", (it) => {
         [everything, ownersTask, othersTask],
       ] as const) {
         const key = `connection:${connection.id}`;
-        const inReach = await admission(key, onTask(type, inside));
-        const outOfReach = await admission(key, onTask(type, outside));
-        const absent = await admission(key, onTask(type, missing));
+        const inReach = await admission(key, onTask(inside));
+        const outOfReach = await admission(key, onTask(outside));
+        const absent = await admission(key, onTask(missing));
         // The person's view, and for a selected grant their identity, is not there even inside.
         if (personViewOnly(type) || (connection === selected && identityOnly(type)))
           expect(inReach.answer, type).toBe("not_found");
@@ -440,10 +436,9 @@ describeStore("one admission for Home commands", (it) => {
         );
       }
       // A grant without tasks reaches no task at all.
-      expect(
-        (await admission(`connection:${noTasks.id}`, onTask(type, lineageTask))).answer,
-        type,
-      ).toBe("not_found");
+      expect((await admission(`connection:${noTasks.id}`, onTask(lineageTask))).answer, type).toBe(
+        "not_found",
+      );
     }
     // Your own agent below Full access: the person's task at a higher mode is not its own work.
     await setMode("auto");
@@ -454,16 +449,10 @@ describeStore("one admission for Home commands", (it) => {
       .execute();
     await workFor(null);
     const run = `run:${f.run.id}`;
-    for (const type of taskRows) {
+    for (const { type, onTask } of taskRows) {
       if (personViewOnly(type)) continue;
-      expect([type, (await admission(run, onTask(type, othersTask))).answer]).toEqual([
-        type,
-        "ask",
-      ]);
-      expect([type, (await admission(run, onTask(type, missing))).answer]).toEqual([
-        type,
-        "not_found",
-      ]);
+      expect([type, (await admission(run, onTask(othersTask))).answer]).toEqual([type, "ask"]);
+      expect([type, (await admission(run, onTask(missing))).answer]).toEqual([type, "not_found"]);
     }
   });
 
