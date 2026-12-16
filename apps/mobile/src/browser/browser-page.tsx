@@ -14,7 +14,7 @@ import {
   useBrowserSleep,
   useBrowserViewerSurface,
   useHostSelector,
-  usePlaceActivity,
+  usePlaceActingTasks,
   useTabPreviewImage,
   useTabStrip,
 } from "@opensteer/client/react";
@@ -684,7 +684,7 @@ export function BrowserPage(props: {
   const viewport = pageViewport(rested, supportsMobile, siteMode.desktop);
   // Activity and an explicit agent size are independent. Opening a page to
   // watch a running task must leave its breakpoints and coordinates intact.
-  const acting = usePlaceActivity(hostClient, tabId).length > 0;
+  const acting = usePlaceActingTasks(hostClient, tabId).length > 0;
   const agentInControl = acting || viewer?.sizedByAgent === true;
   const canClaimFit = sizeOwner === "other" || agentInControl;
   const compactLayout = supportsMobile && rested.width > 0 && rested.width < regularWidth;

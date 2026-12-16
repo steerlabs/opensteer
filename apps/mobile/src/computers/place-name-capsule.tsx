@@ -1,5 +1,5 @@
 import type { HostClient } from "@opensteer/client/host";
-import { usePlaceActivity } from "@opensteer/client/react";
+import { usePlaceActingTasks } from "@opensteer/client/react";
 import type { ComputerAppIdentity } from "@opensteer/protocol";
 import { memo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
@@ -26,7 +26,7 @@ export const PlaceNameCapsule = memo(function PlaceNameCapsule(props: {
   readonly wide?: boolean;
 }): ReactNode {
   const { hostClient, tabId } = props;
-  const acting = usePlaceActivity(hostClient, tabId).length > 0;
+  const acting = usePlaceActingTasks(hostClient, tabId).length > 0;
   return (
     <ToolbarCapsule style={styles.name}>
       <View style={styles.leading}>

@@ -2526,6 +2526,8 @@ test("descriptors declare only the actually qualified platform abilities", () =>
       "cardFill",
       "signIn",
       "hostOperations",
+      "mobileViewport",
+      "tabPreview",
     ])
       expect(descriptor).not.toHaveProperty(omitted);
     expect(descriptor.agentActions).toBe(platform === "ios" ? 1 : undefined);
