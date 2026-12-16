@@ -1,3 +1,6 @@
+import { accessChangeTarget, type AccessTarget } from "@opensteer/protocol";
+import { accessAudience, accessSubject, computerDefinitions } from "@opensteer/database";
+import { installedPluginSources } from "../plugins/engine-storage.js";
 import { createHash } from "node:crypto";
 import {
   commandRequestAnswers,
@@ -128,6 +131,7 @@ export interface CommandProposer {
   /** The connection whose lineage it works in, if any, and its grant revision when it asked. */
   readonly connectionId?: string;
   readonly grantRevision?: number;
+  readonly connectionName?: string;
 }
 
 /** What an agent's proposal came to: a Request the person has, or what became of it. */
@@ -275,6 +279,8 @@ export class CommandRequestService {
     readonly ownerUserId: UserId;
     readonly command: HostApiCommand;
     readonly ask: CommandAsk;
+    /** Only an automatic proposal from a resource admission. */
+    readonly accessTarget?: AccessTarget;
     readonly face: number | undefined;
     readonly proposer: CommandProposer;
     readonly proposerCallerKey?: string | undefined;
@@ -330,19 +336,25 @@ export class CommandRequestService {
       ...(row.personProposal ? [stored] : []),
     ]);
     const argumentsDigest = digest(stored);
+    const alsoCovers = input.accessTarget
+      ? (await accessAudience(this.#database, input.ownerUserId))(
+          input.accessTarget,
+          input.proposer.connectionId,
+        )
+      : undefined;
     // The same call, the same ask, a remembered no and the proposer's waiting asks answer it
     // before the Home looks anything up for it.
     const early = await this.#store.answerBeforeAsking({
       ownerUserId: input.ownerUserId,
       callId,
-      part: { askKey, argumentsDigest, proposer: input.proposer },
+      part: { askKey, argumentsDigest, proposer: input.proposer, alsoCovers },
     });
     if (early?.status === "answered" && early.outcome.status === "running") {
       await this.reconcile(early.requestId);
       const settled = await this.#store.answerBeforeAsking({
         ownerUserId: input.ownerUserId,
         callId,
-        part: { askKey, argumentsDigest, proposer: input.proposer },
+        part: { askKey, argumentsDigest, proposer: input.proposer, alsoCovers },
       });
       if (settled && settled.status !== "pending") return settled;
     }
@@ -360,6 +372,7 @@ export class CommandRequestService {
       input.ownerUserId,
       this.#database,
       { origin: input.origin, proposerCallerKey: input.proposerCallerKey },
+      input.accessTarget,
     );
     const reason = input.reason?.trim().slice(0, 500) || null;
     const faceClass = row.faces[face]!.class;
@@ -373,6 +386,7 @@ export class CommandRequestService {
       face: faceClass,
       summary: words.summary,
       sentence: words.sentence,
+      ...(alsoCovers ? { alsoCovers } : {}),
       gives: words.gives,
       command: RequestJsonObjectSchema.parse(JSON.parse(JSON.stringify(stored))),
       ...(command !== input.command && command.type === "tab.group.close"
@@ -406,10 +420,13 @@ export class CommandRequestService {
       // A connection's grant is read once more as the Request is written: narrowed since the door
       // admitted it, what it asked about reads like nothing there and no Request opens, so no name
       // of it is written for that connection to read (rule 5).
-      ...(input.proposer.connectionId && subject
+      ...((input.proposer.connectionId || input.accessTarget) && subject
         ? {
-            stillAsks: (transaction: Kysely<DatabaseSchema>) =>
-              stillReaches(transaction, input.ownerUserId, subject, command),
+            stillAsks: async (transaction: Kysely<DatabaseSchema>) =>
+              (await stillReaches(transaction, input.ownerUserId, subject, command)) &&
+              (!input.accessTarget ||
+                (await accessSubject(transaction, input.ownerUserId, input.accessTarget, true))
+                  ?.rule.decision === "ask"),
           }
         : {}),
     });
@@ -623,6 +640,10 @@ export class CommandRequestService {
             part.proposer as CommandProposer,
             actor.userId,
             transaction,
+            undefined,
+            part.alsoCovers && command.type === "access.set"
+              ? accessChangeTarget(command.change)
+              : undefined,
           );
           if (
             words.sentence === (part.sentence ?? part.summary) &&
@@ -845,12 +866,50 @@ export class CommandRequestService {
       readonly origin?: CommandRequestOrigin | undefined;
       readonly proposerCallerKey?: string | undefined;
     },
+    target?: AccessTarget,
   ) {
     const row = commandRow(command.type) as CommandRow;
     const governs = (row.governs as (c: HostApiCommand) => CommandResource)(command);
     const names = await this.name(governs, owner, database);
     const notes = await this.#notes(command, proposedCommand(row, command), owner, database);
     let sentence = commandSentence(command, () => names);
+    if (target) {
+      const subject = await accessSubject(database, owner, target);
+      if (!subject) throw proposerGone();
+      const who =
+        proposer.kind === "connection"
+          ? outsideName(proposer.name)
+          : proposer.connectionName
+            ? outsideName(proposer.connectionName)
+            : "this task";
+      const name = outsideName(subject.name);
+      let what: string;
+      if (target.kind === "plugin") {
+        const source = target.source;
+        if (source.kind === "device")
+          what =
+            outsideName(computerDefinitions.find((d) => d.id === target.pluginId)!.name) +
+            " on " +
+            name;
+        else if (source.kind === "account") {
+          const [plugin] = await installedPluginSources(database, [target.pluginId]);
+          const account = plugin?.accounts.find((a) => a.accountId === source.accountId);
+          if (!account) throw proposerGone();
+          what = name + " on " + outsideName(account.label);
+        } else what = name;
+      } else {
+        const thing =
+          target.kind === "app"
+            ? outsideName(target.app.displayName)
+            : target.kind === "screen"
+              ? "the screen"
+              : target.kind === "files"
+                ? "files and commands"
+                : "all apps";
+        what = thing + " on " + name;
+      }
+      sentence = "Let " + who + " use " + what;
+    }
     if (command.type === "ui.activate") {
       const platform = command.platform === "web" ? "desktop and web" : "phones";
       sentence = command.buildId
@@ -922,7 +981,13 @@ export class CommandRequestService {
       ...request,
       connectionId: request.command?.proposer.connectionId,
     });
-    return subject ? stillReaches(database, owner, subject, command) : false;
+    if (!subject || !(await stillReaches(database, owner, subject, command))) return false;
+    return (
+      !request.command?.alsoCovers ||
+      command.type !== "access.set" ||
+      (await accessSubject(database, owner, accessChangeTarget(command.change), true))?.rule
+        .decision === "ask"
+    );
   }
 
   /**

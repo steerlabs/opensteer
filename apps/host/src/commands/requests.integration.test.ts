@@ -1,3 +1,6 @@
+import { AccessAsk } from "../access/access-ask.js";
+import { setAccessRule } from "@opensteer/database";
+import type { AccessChange } from "@opensteer/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
@@ -217,6 +220,114 @@ describeStore("command Requests at the Home", (it) => {
       failWith: (error: Error) => (fail = error),
     };
   }
+
+  async function accessFixture(storeFixture: StoreFixture) {
+    const { f, run, database, store, service, registry, approve } = await setup(storeFixture);
+    const runner = await database
+      .selectFrom("executionEnvironments")
+      .select("runnerId")
+      .where("id", "=", f.environmentId)
+      .executeTakeFirstOrThrow();
+    const deviceId = await store.requireSelfDeviceId(runner.runnerId!);
+    await database
+      .updateTable("devices")
+      .set({ platform: "macos", name: "Studio Mac" })
+      .where("id", "=", deviceId)
+      .execute();
+    const target = {
+      kind: "plugin",
+      pluginId: "apple-calendar",
+      source: { kind: "device", deviceId },
+    } as const;
+    const set = async (change: AccessChange, actor?: PersonActor, key = randomUUID().toString()) =>
+      (
+        await setAccessRule(
+          database,
+          { type: "access.set", change, idempotencyKey: key },
+          {
+            ownerUserId: f.userId,
+            identity: {
+              type: "access.set",
+              idempotencyKey: key,
+              request: { change },
+              requestedBy: f.userId,
+              authoritySource: { kind: "person" },
+              ...(actor?.proposal?.readmit ? { admit: actor.proposal.readmit } : {}),
+            },
+          },
+        )
+      ).result;
+    Object.assign(registry, {
+      "access.set": {
+        accepts: "person",
+        run: (actor: PersonActor, command: Extract<HostApiCommand, { type: "access.set" }>) =>
+          set(command.change, actor, command.idempotencyKey),
+      },
+    });
+    await set({ ...target, rule: "ask" });
+    const access = new AccessAsk(database, () => service);
+    const caller = {
+      ...run,
+      thread: { id: f.threadId },
+      claims: { runId: f.run.id },
+    } as AgentCaller;
+    const ask = (callKey: string) =>
+      access.ask(caller, target, { callKey, reason: "Find a free hour" });
+    return { ask, approve, target, set, store, service, f };
+  }
+
+  it("asks through the command door and applies just Calendar from the phone", async ({
+    storeFixture,
+  }) => {
+    const { ask, approve, target, store } = await accessFixture(storeFixture);
+    const proposal = await ask("first");
+    expect(proposal?.status).toBe("pending");
+    expect((await store.requests.get(proposal!.requestId))?.command).toMatchObject({
+      type: "access.set",
+      command: { type: "access.set", change: { ...target, rule: "allow" } },
+      sentence: "Let this task use Calendar on Studio Mac",
+      alsoCovers: [],
+      agentReason: "Find a free hour",
+    });
+    expect(await approve(proposal!.requestId, {})).toMatchObject({ status: "done" });
+    expect(await ask("next")).toBeNull();
+  });
+
+  it("Not now answers only this Run and a refusal never opens a card", async ({ storeFixture }) => {
+    const { ask, target, set, store, service, f } = await accessFixture(storeFixture);
+    const { requestId } = (await ask("first"))!;
+    await service.decline({
+      requestId,
+      expectedRevision: (await store.requests.revision(requestId))!,
+      resolvedBy: f.userId,
+      response: { kind: "form", answers: {} },
+    });
+    expect(await ask("second")).toMatchObject({ status: "declined", requestId });
+    await set({ ...target, rule: "refuse" });
+    await expect(ask("third")).rejects.toMatchObject({
+      blocked: { access: { target, because: "rule" } },
+    });
+    expect(
+      (await store.requests.waitingOnUserPage({ userId: f.userId, limit: 10 })).requests,
+    ).toEqual([]);
+  });
+
+  for (const rule of ["allow", "refuse"] as const)
+    it(`settles a waiting access card on Settings ${rule} and fences the old approval`, async ({
+      storeFixture,
+    }) => {
+      const { ask, target, set, store, approve } = await accessFixture(storeFixture);
+      const { requestId } = (await ask("first"))!;
+      await set({ ...target, rule });
+      expect((await store.requests.get(requestId))?.status).toBe(
+        rule === "allow" ? "fulfilled" : "cancelled",
+      );
+      await expect(approve(requestId, {})).rejects.toThrow();
+      if (rule === "refuse")
+        await expect(ask("again")).rejects.toMatchObject({
+          blocked: { access: { because: "rule" } },
+        });
+    });
 
   it("puts a command to the person and runs exactly what was proposed, as the person, refusing anything else", async ({
     storeFixture,

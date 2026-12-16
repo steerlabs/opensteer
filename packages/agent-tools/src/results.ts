@@ -1,5 +1,6 @@
 /** A refused or failed call, as its caller should read it. */
 export interface AgentToolFailure {
+  readonly access?: ToolError["access"];
   readonly computerId?: string | undefined;
   /** The device capability refused, by its open id ("browser", "files", "apple-calendar", …). */
   readonly capability?: string | undefined;
@@ -185,6 +186,7 @@ export function normalizeToolError(
             : failure.message
           ).slice(0, 2000) || "Tool call failed.",
     next: next?.slice(0, 2000) ?? null,
+    ...(failure.access ? { access: failure.access } : {}),
     ...(failure.device && (code === "computer_asleep" || code === "computer_stopped")
       ? { device: { id: failure.device.id, name: failure.device.name.slice(0, 200) } }
       : {}),

@@ -1,3 +1,4 @@
+import { settleAccessAsks } from "./command-request-store.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -465,5 +466,6 @@ export async function compileDeviceAccess(
       });
     }
   }
+  if (changed) await settleAccessAsks(tx, owner, { deviceId });
   return { policy, revision, narrowed };
 }

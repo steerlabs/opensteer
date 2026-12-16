@@ -99,6 +99,9 @@ export class IntegrationPlatformStore {
   readonly settings: PluginSettingsStore;
 
   readonly #database: Kysely<DatabaseSchema>;
+  get database() {
+    return this.#database;
+  }
 
   replayAdministration(identity: AdministrationCommandIdentity) {
     return replayAdministrationCommand(this.#database, identity);

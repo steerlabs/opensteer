@@ -873,7 +873,8 @@ export class CommandTools {
                 command,
                 ask,
                 face,
-                proposer: await this.#proposer(
+                proposer: await commandProposer(
+                  this.#database,
                   caller,
                   "threadId" in origin ? origin.threadId : null,
                 ),
@@ -886,75 +887,6 @@ export class CommandTools {
           }
         : {}),
     });
-  }
-
-  /** Who asks, as the person knows them, and the root of its lineage. */
-  async #proposer(caller: AgentCaller, taskId: ThreadId | null): Promise<CommandProposer> {
-    const database = this.#database;
-    const task = taskId
-      ? await database
-          .selectFrom("threads")
-          .select(["title", "harnessInstanceId"])
-          .where("id", "=", taskId)
-          .executeTakeFirst()
-      : undefined;
-    const connectionId =
-      caller.kind === "connection"
-        ? caller.connectionId
-        : caller.agentConnection?.agentConnectionId;
-    const connection = connectionId
-      ? await database
-          .selectFrom("agentConnections")
-          .select(["label", "grantRevision"])
-          .where("id", "=", connectionId)
-          .executeTakeFirst()
-      : undefined;
-    const name =
-      caller.kind === "connection"
-        ? (connection?.label ?? "A connected agent")
-        : caller.kind === "program"
-          ? ((
-              await database
-                .selectFrom("triggers")
-                .select("name")
-                .where(
-                  "id",
-                  "=",
-                  caller.program.kind === "watch"
-                    ? caller.program.triggerId
-                    : (
-                        await database
-                          .selectFrom("triggerOccurrences")
-                          .select("triggerId")
-                          .where("id", "=", caller.program.occurrenceId)
-                          .executeTakeFirstOrThrow()
-                      ).triggerId,
-                )
-                .executeTakeFirst()
-            )?.name ?? "An automation")
-          : ((
-              await database
-                .selectFrom("harnessInstances")
-                .select("name")
-                .where("id", "=", task?.harnessInstanceId ?? ("" as never))
-                .executeTakeFirst()
-            )?.name ?? "Your agent");
-    return {
-      kind: caller.kind,
-      name: name.slice(0, 200),
-      taskTitle: task?.title?.slice(0, 240) ?? null,
-      key: await proposerLineageKey(database, caller),
-      ...(connectionId && connection
-        ? {
-            connectionId,
-            grantRevision: connection.grantRevision,
-            // A Run or automation under a connection: the card names whose it is.
-            ...(caller.kind !== "connection"
-              ? { connectionName: connection.label.slice(0, 200) }
-              : {}),
-          }
-        : {}),
-    };
   }
 }
 
@@ -1074,11 +1006,81 @@ type AgentReadRequest = {
 const stateRequestsLimit = 50;
 
 /** Where a task's work asks from: its Run, or the automation running in it. */
-function taskOrigin(
+export function taskOrigin(
   caller: Exclude<AgentCaller, { readonly kind: "connection" }>,
 ): CommandRequestOrigin {
   if (caller.kind === "run") return { runId: caller.claims.runId, threadId: caller.thread.id };
   return caller.program.kind === "watch"
     ? { watchActivationId: caller.program.activationId, threadId: caller.anchor.id }
     : { occurrenceId: caller.program.occurrenceId, threadId: caller.anchor.id };
+}
+
+/** Who asks, as the person knows them, and the root of its lineage. */
+export async function commandProposer(
+  database: Kysely<DatabaseSchema>,
+  caller: AgentCaller,
+  taskId: ThreadId | null,
+): Promise<CommandProposer> {
+  const task = taskId
+    ? await database
+        .selectFrom("threads")
+        .select(["title", "harnessInstanceId"])
+        .where("id", "=", taskId)
+        .executeTakeFirst()
+    : undefined;
+  const connectionId =
+    caller.kind === "connection" ? caller.connectionId : caller.agentConnection?.agentConnectionId;
+  const connection = connectionId
+    ? await database
+        .selectFrom("agentConnections")
+        .select(["label", "grantRevision"])
+        .where("id", "=", connectionId)
+        .executeTakeFirst()
+    : undefined;
+  const name =
+    caller.kind === "connection"
+      ? (connection?.label ?? "A connected agent")
+      : caller.kind === "program"
+        ? ((
+            await database
+              .selectFrom("triggers")
+              .select("name")
+              .where(
+                "id",
+                "=",
+                caller.program.kind === "watch"
+                  ? caller.program.triggerId
+                  : (
+                      await database
+                        .selectFrom("triggerOccurrences")
+                        .select("triggerId")
+                        .where("id", "=", caller.program.occurrenceId)
+                        .executeTakeFirstOrThrow()
+                    ).triggerId,
+              )
+              .executeTakeFirst()
+          )?.name ?? "An automation")
+        : ((
+            await database
+              .selectFrom("harnessInstances")
+              .select("name")
+              .where("id", "=", task?.harnessInstanceId ?? ("" as never))
+              .executeTakeFirst()
+          )?.name ?? "Your agent");
+  return {
+    kind: caller.kind,
+    name: name.slice(0, 200),
+    taskTitle: task?.title?.slice(0, 240) ?? null,
+    key: await proposerLineageKey(database, caller),
+    ...(connectionId && connection
+      ? {
+          connectionId,
+          grantRevision: connection.grantRevision,
+          // A Run or automation under a connection: the card names whose it is.
+          ...(caller.kind !== "connection"
+            ? { connectionName: connection.label.slice(0, 200) }
+            : {}),
+        }
+      : {}),
+  };
 }

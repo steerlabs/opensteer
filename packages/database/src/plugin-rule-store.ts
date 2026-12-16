@@ -1,3 +1,4 @@
+import { settleAccessAsks } from "./command-request-store.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   accessRuleWidens,
@@ -257,6 +258,7 @@ export async function setPluginRule(
         .values({ ownerUserId: owner, pluginId, author: "agent", versionAuthors: {}, ...patch })
         .onConflict((c) => c.columns(["ownerUserId", "pluginId"]).doUpdateSet(patch))
         .execute();
+      await settleAccessAsks(tx, owner, { pluginId });
       mutation.bumpResource("plugin");
     }
     writer.pluginChanged?.({
