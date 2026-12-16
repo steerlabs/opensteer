@@ -1250,12 +1250,19 @@ describe("LocalRunnerService", () => {
       confirming.emit("message", { type: "runner.worker.sign-in-required" });
       confirming.emit("message", { type: "runner.worker.sign-in-required" });
       await eventually(() => running.host.binds.length === 2);
-      expect(running.host.binds[1]).toMatchObject({ machineId: runnerId });
+      const restoredId = session.id;
+      expect(restoredId).not.toBe(running.host.binds[0]?.sessionId);
+      expect(running.host.binds[1]).toMatchObject({ machineId: runnerId, sessionId: restoredId });
       expect(cleared).toContain(target.deploymentId);
-      await eventually(
-        async () =>
-          (await running.service.status(target.deploymentId)).membership?.sessionState === "ready",
-      );
+      // The Host confirms membership before the Mac finishes saving its new session.
+      const file = path.join(directory, "runner", "desktop-runner.json");
+      await eventually(async () => {
+        const saved = (await readMemberships(file)).runners[target.deploymentId];
+        return (
+          saved?.boundSession?.id === restoredId &&
+          (await running.service.status(target.deploymentId)).membership?.sessionState === "ready"
+        );
+      });
       await expect(
         running.service.assertSessionAllowed(target.deploymentId),
       ).resolves.toBeUndefined();
