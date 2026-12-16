@@ -9,6 +9,7 @@ import { MockHostClient } from "../mock/mock-host-client.js";
 import {
   accessCopy,
   accessRead,
+  accessRevision,
   accessRequestView,
   appPickerView,
   readAppPage,
@@ -259,3 +260,26 @@ it.each(["approve", "decline", "settings"])(
     expect(requestOf(client)).toBeDefined();
   },
 );
+
+it("judges a device's plugin against that device, not the first one that has it", async () => {
+  const client = create();
+  const view = await client.getAccess();
+  const plugin = view.plugins.find((p) => p.fromDevice && p.sources.length > 1)!;
+  const [first, second] = plugin.sources.map(({ source }) => {
+    if (source.kind !== "device") throw new Error("A device plugin works on devices");
+    return source;
+  });
+  // The first device moves on, so the two no longer share a revision.
+  await saveAccess(client, view, { kind: "device", deviceId: first!.deviceId, access: "ask" });
+  const later = await client.getAccess();
+  const change = {
+    kind: "plugin",
+    pluginId: plugin.pluginId,
+    source: second!,
+    rule: "refuse",
+  } as const;
+  const revision = later.devices.find((d) => d.deviceId === second!.deviceId)!.revision;
+  expect(accessRevision(later, change)).toBe(revision);
+  expect(await saveAccess(client, later, change)).toMatchObject({ outcome: "saved" });
+  expect(await saveAccess(client, later, change)).toMatchObject({ outcome: "conflict" });
+});

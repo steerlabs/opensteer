@@ -234,7 +234,8 @@ export type AccessPluginView = z.infer<typeof AccessPluginViewSchema>;
 
 export const AccessViewSchema = z.object({
   devices: z.array(AccessDeviceViewSchema).max(200),
-  plugins: z.array(AccessPluginViewSchema).max(500),
+  /** Up to 500 installed, and those that come with devices. */
+  plugins: z.array(AccessPluginViewSchema).max(600),
 });
 export type AccessView = z.infer<typeof AccessViewSchema>;
 

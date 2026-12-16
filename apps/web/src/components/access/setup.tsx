@@ -1,8 +1,10 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DeviceIdSchema } from "@opensteer/core";
-import { ComputerUseDataAppIdSchema } from "@opensteer/protocol";
+import { accessChangeTarget, ComputerUseDataAppIdSchema } from "@opensteer/protocol";
 import {
   accessCopy as words,
+  accessRevision,
+  catalogDevicePlugins,
   previewAccessChange,
   setupAccessDraft,
   setupAccessChanges,
@@ -12,10 +14,11 @@ import {
   type AccessDestination,
   type AccessView,
 } from "@opensteer/client/access";
-import type { HostClient } from "@opensteer/client/host";
+import { unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import { createClientRead } from "@opensteer/client/reads";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
-import { useConnectedAgents } from "@opensteer/client/react";
-import { act, Refusal } from "../use-action.js";
+import { useClientRead, useConnectedAgents } from "@opensteer/client/react";
+import { act, Refusal, useDisposedWithView } from "../use-action.js";
 import { useShell } from "../app-shell.js";
 import { SetupFrame, SetupFooter } from "../first-run/setup-frame.js";
 import { SetupList, SetupRow } from "../first-run/setup-list.js";
@@ -50,11 +53,8 @@ export async function applySetupRules(client: HostClient, draft: AccessView, run
     if (result.message) throw new Refusal(result.message);
     if (change !== changes.at(-1)) {
       latest = await client.getAccess();
-      const revision =
-        change.kind === "plugin"
-          ? latest.plugins.find((p) => p.pluginId === change.pluginId)?.revision
-          : latest.devices.find((d) => d.deviceId === id)?.revision;
-      if (result.revision !== revision) throw new Refusal(words.conflict);
+      if (result.revision !== accessRevision(latest, accessChangeTarget(change)))
+        throw new Refusal(words.conflict);
     }
   }
 }
@@ -75,10 +75,25 @@ interface Props {
 export function MacSetup(props: Props) {
   const { hostClient } = useShell();
   const read = useAccessRead(hostClient);
-  if (!read.data)
+  // What a Mac brings is the Home's to say, also before it has met one.
+  const source = useMemo(
+    () =>
+      createClientRead(hostClient, {
+        key: "mac-setup-plugins",
+        label: "plugins",
+        read: async (signal) =>
+          unwrapRpcResult(await hostClient.rpc["integration.platform.get"]({}, { signal })).catalog,
+      }),
+    [hostClient],
+  );
+  useDisposedWithView(source);
+  const catalog = useClientRead(source);
+  if (!read.data || !catalog.data)
     return (
       <SetupFrame title="Set up this Mac">
-        {read.issue ? (
+        {catalog.issue ? (
+          <SettingsUnreadable label="plugins" onRetry={catalog.refresh} />
+        ) : read.issue ? (
           <SettingsUnreadable label={words.read} onRetry={read.refresh} />
         ) : (
           <LoadingRows label="Loading access settings" rows={4} />
@@ -88,7 +103,7 @@ export function MacSetup(props: Props) {
   return (
     <MacDraft
       {...props}
-      source={read.data}
+      plugins={catalogDevicePlugins(catalog.data, ComputerUseDataAppIdSchema.options, read.data)}
       busy={props.busy || !!read.issue}
       notice={
         read.issue ? <SettingsUnreadable held label={words.read} onRetry={read.refresh} /> : null
@@ -98,7 +113,7 @@ export function MacSetup(props: Props) {
 }
 function MacDraft({
   bridge,
-  source,
+  plugins,
   notice,
   initialDraft,
   mainName,
@@ -110,7 +125,10 @@ function MacDraft({
   onConfirm,
   onBack,
   progress,
-}: Props & { source: AccessView; notice: React.ReactNode }) {
+}: Props & {
+  plugins: ReturnType<typeof catalogDevicePlugins>;
+  notice: React.ReactNode;
+}) {
   const { hostClient } = useShell();
   const agents = useConnectedAgents(hostClient);
   const [name, setName] = useState(initialName);
@@ -124,9 +142,7 @@ function MacDraft({
         main: !!mainId,
         name: initialName,
         platform: "macos",
-        plugins: source.plugins.filter(
-          (p) => p.fromDevice && ComputerUseDataAppIdSchema.safeParse(p.pluginId).success,
-        ),
+        plugins,
       }),
   );
   const [pages, setPages] = useState<AccessDestination[]>([]);

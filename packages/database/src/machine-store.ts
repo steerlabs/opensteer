@@ -1,3 +1,4 @@
+import { deviceTasksChanged } from "./device-tasks-changed.js";
 import { policyWidens } from "./access-rule-store.js";
 import { compileDeviceAccess, policyView, deviceRules } from "./device-access-compiler.js";
 import { deviceRulesAfterPolicyEdit, compileDevicePolicy } from "@opensteer/protocol";
@@ -481,18 +482,7 @@ export async function updateDeviceAccessPolicy(
       }
       // Whether each computer runs tasks is read with the places tasks run, and its watches start
       // or stop with it.
-      if (changed.agents) {
-        mutation.bumpResource("environment");
-        if (self) {
-          const environments = await transaction
-            .selectFrom("executionEnvironments")
-            .select("id")
-            .where("runnerId", "=", self.runnerId)
-            .execute();
-          for (const { id } of environments)
-            mutation.react({ type: "watchesChanged", environmentId: id });
-        }
-      }
+      if (changed.agents) await deviceTasksChanged(transaction, mutation, input.deviceId);
     }
     if (input.idempotency) {
       await recordMachineAccessCommand(transaction, {

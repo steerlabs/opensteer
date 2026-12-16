@@ -960,6 +960,13 @@ async function doneByPerson(
   await refreshRequestState(transaction, request.id);
 }
 
+/** A waiting ask for access to this device, or to something on it. */
+export function accessAskAbout(deviceIds: readonly string[]) {
+  return sql<boolean>`(command->>'type' = 'access.set' and coalesce(
+    command#>>'{command,change,deviceId}', command#>>'{command,change,source,deviceId}')
+    = any(${[...deviceIds]}::text[]))`;
+}
+
 /** Settings and the command card write the very same rule. Settle covered asks under the
  * writer's lock, including a child now following an allowed parent; a refusal closes the card. */
 export async function settleAccessAsks(

@@ -66,7 +66,9 @@ export async function applyDeviceAccessRules(database: Kysely<DatabaseSchema>) {
         t.annotations->>'readOnlyHint' is distinct from 'true'));
 
     with prior as (
-      select d.id, d.access_policy as p,
+      -- The reader requires a list of folders, which a damaged row may not hold.
+      select d.id, case when jsonb_typeof(d.access_policy->'shares') = 'array' then d.access_policy
+          else d.access_policy || '{"shares":[]}'::jsonb end as p,
         coalesce(d.access_policy->>'reach','nobody') <> 'nobody' as files,
         d.access_policy @> '{"commands":true}'::jsonb as commands,
         coalesce(d.access_policy->>'apps','true') = 'true' and d.platform = 'macos'

@@ -1,3 +1,5 @@
+import { accessAskAbout } from "./command-request-store.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
 import { initialDevicePolicy, compileDeviceAccess } from "./device-access-compiler.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
@@ -419,9 +421,16 @@ async function foldScreenPhoneInTransaction(
   const pending = await transaction
     .selectFrom("requests")
     .select("id")
-    .where("kind", "=", "device.access")
     .where("status", "=", "pending")
-    .where(sql<string>`payload->>'machineId'`, "=", input.from)
+    .where((eb) =>
+      eb.or([
+        eb.and([
+          eb("kind", "=", "device.access"),
+          eb(sql<string>`payload->>'machineId'`, "=", input.from),
+        ]),
+        accessAskAbout([input.from]),
+      ]),
+    )
     .execute();
   await cancelPending(transaction, {
     requestIds: pending.map((r) => r.id),
@@ -584,7 +593,8 @@ export async function attachIphoneScreen(
       : input.target;
   if (target.kind === "new" && (!target.name || target.name.length > 120))
     throw new OpensteerError({ code: "bad_request", message: "Device name is invalid" });
-  return withPersonalTransaction(database, async (transaction) => {
+  // Folding two records of one phone may answer or close what waits on them.
+  return commitPersonalMutation(database, async (transaction) => {
     const deploymentId = await requirePerson(transaction, input);
     const result = await administrationCommand(
       transaction,

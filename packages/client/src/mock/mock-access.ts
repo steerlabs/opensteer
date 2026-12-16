@@ -400,11 +400,7 @@ export class MockAccess {
     for (const d of updated.devices)
       if (d.deviceId === deviceId) d.revision = String(Number(d.revision) + 1);
     for (const p of updated.plugins)
-      if (
-        change.kind === "plugin"
-          ? p.pluginId === change.pluginId
-          : change.kind === "device" && device?.plugins.includes(p.pluginId)
-      )
+      if (!deviceId && change.kind === "plugin" && p.pluginId === change.pluginId)
         p.revision = String(Number(p.revision) + 1);
     this.#view = AccessViewSchema.parse(updated);
     return {

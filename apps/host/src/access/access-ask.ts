@@ -235,22 +235,29 @@ export class AccessAsk {
     const steers =
       caller.kind === "run" && options.hold !== false ? await this.hold?.admit(caller) : undefined;
     options.signal?.throwIfAborted();
-    const proposal = await this.requests().propose({
-      ownerUserId: caller.userId,
-      command,
-      ask: { status: "ask", reason: "approval" },
-      face: admission.face,
-      proposer: await commandProposer(
-        this.database,
-        caller,
-        "threadId" in origin ? origin.threadId : null,
-      ),
-      proposerCallerKey: caller.key,
-      origin,
-      callKey: key,
-      reason: options.reason,
-      accessTarget: target,
-    });
+    // Answered in Settings while this was being asked: what holds now decides, not the ask.
+    const proposal = await this.requests()
+      .propose({
+        ownerUserId: caller.userId,
+        command,
+        ask: { status: "ask", reason: "approval" },
+        face: admission.face,
+        proposer: await commandProposer(
+          this.database,
+          caller,
+          "threadId" in origin ? origin.threadId : null,
+        ),
+        proposerCallerKey: caller.key,
+        origin,
+        callKey: key,
+        reason: options.reason,
+        accessTarget: target,
+      })
+      .catch(async (error: unknown) => {
+        if ((await check()) === "allow") return null;
+        throw error;
+      });
+    if (!proposal) return null;
     if (proposal.status === "done") {
       if ((await check()) === "allow") return null;
       throw refused("forbidden", "Access was not granted. Continue without it.");

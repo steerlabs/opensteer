@@ -1,5 +1,6 @@
 import {
   accessCopy as words,
+  catalogDevicePlugins,
   previewAccessChange,
   setupAccessDraft,
   setupAccessView,
@@ -95,30 +96,11 @@ export function AccessPhoneSetup(props: Props) {
     plugins:
       platform === "android"
         ? []
-        : iphoneAppIds.flatMap((pluginId) => {
-            if (iphonePermissionOf(snapshot, pluginId) === null) return [];
-            const definition = catalog.data?.find(
-              (entry) => entry.definition.id === pluginId,
-            )?.definition;
-            if (!definition?.computerApp) return [];
-            const listed = access.view?.plugins.find(
-              (p) => p.fromDevice && p.pluginId === pluginId,
-            );
-            return [
-              {
-                pluginId,
-                name: definition.name,
-                icon: definition.icon ?? null,
-                tools: definition.computerApp.operations.map((operation) => ({
-                  name: operation.name,
-                  readOnly: operation.effect === "read",
-                  title:
-                    listed?.tools?.find((t) => t.name === operation.name)?.title ??
-                    operation.name.replaceAll("_", " ").replace(/^./u, (c) => c.toUpperCase()),
-                })),
-              },
-            ];
-          }),
+        : catalogDevicePlugins(
+            catalog.data ?? [],
+            iphoneAppIds.filter((pluginId) => iphonePermissionOf(snapshot, pluginId) !== null),
+            access.view,
+          ),
   });
   return (
     <SetupForm

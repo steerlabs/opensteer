@@ -47,8 +47,11 @@ export function DeviceRules({
   remedy?: ReactNode;
 } & DeviceProps) {
   const here = useHereId();
+  const { snapshot } = useShell();
+  const policy = snapshot.machines.find((m) => m.id === device.deviceId)?.access?.policy;
   const page = deviceAccessView(editor.view, device, {
     here,
+    browser: policy?.browser !== false,
     setup: !!setup,
   });
   const p = page.preset;

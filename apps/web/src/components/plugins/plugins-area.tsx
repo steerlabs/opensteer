@@ -169,7 +169,8 @@ function InstalledPlugins() {
         engine?.status === "unavailable" ? null : (
           <LoadingRows label="Loading plugins" rows={3} />
         )
-      ) : rules && !plugins.length && !installed.cursor ? null : query && plugins.length === 0 ? (
+      ) : rules && !plugins.length && access.data?.plugins.length ? null : query &&
+        plugins.length === 0 ? (
         <p className="settings-catalog__empty">No plugins match your search.</p>
       ) : plugins.length === 0 ? (
         <div className="plugins-empty">

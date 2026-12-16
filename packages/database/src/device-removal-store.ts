@@ -1,3 +1,4 @@
+import { accessAskAbout } from "./command-request-store.js";
 import {
   administrationCommand,
   type AdministrationCommandIdentity,
@@ -287,6 +288,7 @@ export async function cancelRemovedDeviceRequestsInTransaction(
                 eb("kind", "=", "browser.password-sign-in"),
                 eb(sql<string>`payload->>'runnerId'`, "in", machineIds),
               ]),
+              accessAskAbout(machineIds),
             ]
           : []),
         ...(sessionIds.length

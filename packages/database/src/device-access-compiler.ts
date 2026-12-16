@@ -382,7 +382,8 @@ export async function compileDeviceAccess(
     edits.push({
       definitionId,
       app: storedComputerApp(row),
-      access: row.computerAccess ?? "read",
+      // Reset clears every choice it counts, a limit on tools included.
+      access: input.reset ? "read-write" : (row.computerAccess ?? "read"),
       rule,
       names: input.reset ? null : row.computerTools,
     });

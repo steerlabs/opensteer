@@ -1,3 +1,4 @@
+import type { IntegrationDefinitionSummaryView } from "@opensteer/integration-core/adapter";
 import {
   deviceReachRule,
   deviceThingDecision,
@@ -22,6 +23,34 @@ import { accessCopy as words } from "./copy.js";
 import { pluginSourceTarget } from "./plugins.js";
 
 /** A local device, before enrollment. The caller supplies its temporary ID and supported plugins. */
+/** The plugins a kind of device brings, before any such device was added: what the Home's catalog
+ * says of them, with the titles a listed one already has. */
+export function catalogDevicePlugins(
+  catalog: readonly { readonly definition: IntegrationDefinitionSummaryView }[],
+  ids: readonly string[],
+  view: AccessView,
+): Pick<AccessPluginView, "name" | "icon" | "tools" | "pluginId">[] {
+  return ids.flatMap((pluginId) => {
+    const definition = catalog.find((entry) => entry.definition.id === pluginId)?.definition;
+    if (!definition?.computerApp) return [];
+    const listed = view.plugins.find((p) => p.fromDevice && p.pluginId === pluginId);
+    return [
+      {
+        pluginId,
+        name: definition.name,
+        icon: definition.icon ?? null,
+        tools: definition.computerApp.operations.map((operation) => ({
+          name: operation.name,
+          readOnly: operation.effect === "read",
+          title:
+            listed?.tools?.find((t) => t.name === operation.name)?.title ??
+            operation.name.replaceAll("_", " ").replace(/^./u, (c) => c.toUpperCase()),
+        })),
+      },
+    ];
+  });
+}
+
 export function setupAccessDraft(input: {
   deviceId: DeviceId;
   name: string;

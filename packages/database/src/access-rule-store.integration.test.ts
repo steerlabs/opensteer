@@ -22,6 +22,7 @@ import { OpensteerStore } from "./store.js";
 
 let clone: TestDatabase;
 let db: ReturnType<typeof createDatabase>;
+const reactions: unknown[] = [];
 let fixture: Awaited<ReturnType<typeof seedPersonalFixture>>;
 const deviceId = DeviceIdSchema.parse(`dev_${randomUUID()}`);
 const app = { bundleId: "com.example.Editor", teamId: null, displayName: "Editor" };
@@ -38,6 +39,7 @@ beforeEach(async () => {
   await seedDevice(db, { id: deviceId, name: "Studio", ownerUserId: fixture.userId });
   installPersonalMutationHooks(db, {
     wake() {},
+    react: (reaction) => void reactions.push(reaction),
     suspend: () => ({ committed() {}, rolledBack() {} }),
     onFailure(error) {
       throw error;
@@ -328,4 +330,38 @@ it.each([
     const tools = await store.listCallableTools({ kind: "person", ownerUserId: fixture.userId });
     expect(tools.filter((t) => t.grant.connectionId === id)).toEqual([]);
   }
+});
+
+it("clears every choice Reset counts, a limit on tools included, as a widening", async () => {
+  await save({ kind: "device", deviceId, access: "allow" });
+  await save({ ...calendar, tools: { kind: "readOnly" } });
+  const before = (await rows()).find((r) => r.integrationDefinitionId === "apple-calendar")!;
+  expect(before).toMatchObject({ computerAccess: "read", status: "connected" });
+  const widens = vi.fn(async () => {});
+  await save({ kind: "device", deviceId, access: "allow", reset: true }, { widens });
+  expect(widens).toHaveBeenCalledOnce();
+  expect((await rows()).find((r) => r.id === before.id)).toMatchObject({
+    computerAccess: "read-write",
+    computerRule: null,
+    computerTools: null,
+    status: "connected",
+  });
+});
+it("starts and stops a computer's watches as Run tasks here changes", async () => {
+  // The fixture's runner, as the one that runs this device (a Linux one, which brings no plugins)
+  // rather than the main computer.
+  await db.updateTable("devices").set({ platform: "linux" }).where("id", "=", deviceId).execute();
+  await db
+    .updateTable("deviceDrivers")
+    .set({ deviceId })
+    .where("runnerId", "=", fixture.runnerId)
+    .where("role", "=", "self")
+    .execute();
+  await save({ kind: "files", deviceId, rule: "allow", runTasks: false });
+  reactions.length = 0;
+  await save({ kind: "files", deviceId, rule: "allow", runTasks: true });
+  expect(reactions).toContainEqual({
+    type: "watchesChanged",
+    environmentId: fixture.environmentId,
+  });
 });

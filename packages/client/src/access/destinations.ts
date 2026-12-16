@@ -24,8 +24,18 @@ export type AccessDestination =
   | { page: "agent"; connectionId: string; pluginId?: string }
   | { page: "agents" };
 
+/** What a change is judged against: the device it is on, or the installed plugin itself. A plugin
+ * several devices carry has no revision of its own. */
 export function accessRevision(view: AccessView, target: AccessTarget) {
-  return target.kind === "plugin"
-    ? view.plugins.find((p) => p.pluginId === target.pluginId)?.revision
-    : view.devices.find((d) => d.deviceId === target.deviceId)?.revision;
+  const deviceId =
+    target.kind !== "plugin"
+      ? target.deviceId
+      : target.source.kind === "device"
+        ? target.source.deviceId
+        : null;
+  return deviceId
+    ? view.devices.find((d) => d.deviceId === deviceId)?.revision
+    : target.kind === "plugin"
+      ? view.plugins.find((p) => p.pluginId === target.pluginId)?.revision
+      : undefined;
 }

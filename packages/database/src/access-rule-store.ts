@@ -1,3 +1,4 @@
+import { deviceTasksChanged } from "./device-tasks-changed.js";
 import { accessSubject } from "./access-target.js";
 import {
   writeIntegrationGrantInTransaction,
@@ -260,7 +261,7 @@ export async function setAccessRule(
           thingWidens(before, policy, device.platform, row, {
             definitionId: row.integrationDefinitionId!,
             app: storedComputerApp(row),
-            access: row.computerAccess ?? "read",
+            access: reset ? "read-write" : (row.computerAccess ?? "read"),
             rule: reset ? null : row.computerRule,
             names: reset ? null : row.computerTools,
           }),
@@ -277,7 +278,7 @@ export async function setAccessRule(
       mutation.bumpResource("machine");
       const a = deviceAccess(before),
         b = deviceAccess(saved.policy);
-      if (a.agents !== b.agents) mutation.bumpResource("environment");
+      if (a.agents !== b.agents) await deviceTasksChanged(tx, mutation, deviceId);
       if (a.browser !== b.browser) {
         mutation.bumpResource("browser-availability");
         mutation.bumpResource("browser-placement");

@@ -4,6 +4,7 @@ import type { AccessChange } from "@opensteer/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import { seedDevice } from "@opensteer/database/test-support/device-approvals";
 import {
   agentWorkIdleMs,
   createId,
@@ -273,7 +274,7 @@ describeStore("command Requests at the Home", (it) => {
     } as AgentCaller;
     const ask = (callKey: string) =>
       access.ask(caller, target, { callKey, reason: "Find a free hour" });
-    return { ask, approve, target, set, store, service, f };
+    return { access, caller, ask, approve, target, set, store, service, f };
   }
 
   it("asks through the command door and applies just Calendar from the phone", async ({
@@ -310,6 +311,37 @@ describeStore("command Requests at the Home", (it) => {
     expect(shown?.request.command?.alsoCovers).toEqual(["Claude Code"]);
     expect(await approve(proposal!.requestId, {})).toMatchObject({ status: "done" });
     expect(await ask("next")).toBeNull();
+  });
+
+  it("carries on when Settings allowed it while it was being asked", async ({ storeFixture }) => {
+    const { ask, target, set, service } = await accessFixture(storeFixture);
+    const propose = service.propose.bind(service);
+    vi.spyOn(service, "propose").mockImplementationOnce(async (input) => {
+      await set({ ...target, rule: "allow" });
+      return propose(input);
+    });
+    expect(await ask("raced")).toBeNull();
+  });
+
+  it("closes an ask about a device that was removed", async ({ storeFixture }) => {
+    const { access, caller, target, set, store, f } = await accessFixture(storeFixture);
+    const deviceId = createId("device");
+    await seedDevice(storeFixture.database, {
+      id: deviceId,
+      name: "MacBook Air",
+      ownerUserId: f.userId,
+    });
+    await set({ kind: "device", deviceId, access: "ask" });
+    const { requestId } = (await access.ask(
+      caller,
+      { ...target, source: { kind: "device", deviceId } },
+      { callKey: "there" },
+    ))!;
+    await store.removeDevice(deviceId, f.userId);
+    expect(await store.requests.get(requestId)).toMatchObject({
+      status: "cancelled",
+      cancellationReason: "resource-deleted",
+    });
   });
 
   it("Not now answers only this Run and a refusal never opens a card", async ({ storeFixture }) => {
