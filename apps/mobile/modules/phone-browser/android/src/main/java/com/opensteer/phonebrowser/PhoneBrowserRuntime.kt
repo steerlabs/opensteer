@@ -29,10 +29,10 @@ internal class PhoneBrowserRuntime(
   val pool = PhoneBrowserPool(context, activity, gate) { name, fields -> publish(fields + mapOf("type" to name)) }
   val files = SessionFiles(context)
   val cdp = CdpOwner(pool, ::publish)
-  val capture = BrowserCapture(pool)
   val chrome = BrowserChrome(pool, activity, files, ::publish, ::popup)
   val downloads = BrowserDownloads(context, pool, activity, ::publish)
   val input = ViewerInput(pool, ::publish) { tab -> if (chrome.hasDialog(tab)) throw BrowserFailure("dialog-open") }
+  val capture = BrowserCapture(pool) { tab -> chrome.hasDialog(tab) || chrome.hasChooser(tab) || input.sensitive(tab) }
   private val popupWorker = Executors.newSingleThreadExecutor()
   private val runtimeId = UUID.randomUUID().toString()
   @Volatile private var deploymentId: String? = null

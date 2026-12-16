@@ -43,6 +43,9 @@ export const exit = FadeOut.duration(duration.exit);
  */
 export const dim = FadeIn.duration(duration.enter).delay(400);
 
+/** Allow the first frame to replace the preview without a flash during a normal tab switch. */
+export const dimOnOpen = FadeIn.duration(duration.enter).delay(1800);
+
 /**
  * Something with a place goes to a new one, such as a task a person just asked
  * for something rising to the top. It never runs when the thing first mounts,

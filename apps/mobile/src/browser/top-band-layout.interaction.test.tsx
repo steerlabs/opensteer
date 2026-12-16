@@ -90,8 +90,9 @@ vi.mock("./place-bar.js", () => ({
   usePlaceAction: () => ({ onAsk: () => undefined, onShowAgents: () => undefined }),
 }));
 
+const { useTabSwipe } = await import("./tab-swipe.js");
 const { AddressCapsule, AddressField, OpenTabSuggestions } = await import("./address-bar.js");
-const { headBarGap } = await import("./floating-page.js");
+const { headBarGap } = await import("./toolbar-model.js");
 const { Toolbar, ToolbarButton } = await import("./toolbar.js");
 const { TopBandRow, useTopBand } = await import("../ui/pane.js");
 const { AppText } = await import("../ui/primitives.js");
@@ -104,6 +105,8 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
+  Object.assign(duoUnfolded.window, { height: 1000, width: 704 });
+  Object.assign(duoUnfolded.metrics, duoUnfolded.window);
 });
 
 async function draw(node: ReactNode) {
@@ -132,6 +135,7 @@ function StreamedDuoPage(props: { readonly editing?: boolean }): ReactNode {
     { favicon: null, id: "tab-2", site: "github.com", title: "Pull requests" },
     { favicon: null, id: "tab-3", site: "linear.app", title: "Roadmap" },
   ];
+  const swipe = useTabSwipe(undefined, undefined, duoUnfolded.window.width, noop);
   return (
     <View style={{ flex: 1 }}>
       <TopBandRow band={band} gap={headBarGap} testID="page-head">
@@ -147,7 +151,7 @@ function StreamedDuoPage(props: { readonly editing?: boolean }): ReactNode {
               forward={{ enabled: false, onPress: noop }}
               loading={false}
               onEdit={noop}
-              onSwitch={null}
+              swipe={swipe}
               place={place}
               secure
               site="x.com"
@@ -177,29 +181,38 @@ function StreamedDuoPage(props: { readonly editing?: boolean }): ReactNode {
 }
 
 describe("iPhone Duo unfolded top 82pt band layout", () => {
-  it("places a regular streamed toolbar at y=28, height=44, right<=582 with stage starting at y=82 (LTR & RTL)", async () => {
-    for (const rtl of [false, true] as const) {
-      I18nManager.isRTL = rtl;
-      try {
-        const { container, frames } = await draw(<StreamedDuoPage />);
-        const head = frames.frame(container.querySelector('[data-testid="page-head"]')!);
-        const toolbar = frames.frame(container.querySelector('[data-testid="page-toolbar"]')!);
-        const stage = frames.frame(container.querySelector('[data-testid="page-stage"]')!);
+  it.each([
+    { width: 704, height: 1000 },
+    { width: 669, height: 951 },
+  ])(
+    "fits the toolbar beside the status cluster and starts the page at y=82, $width × $height (LTR & RTL)",
+    async (size) => {
+      Object.assign(duoUnfolded.window, size);
+      Object.assign(duoUnfolded.metrics, size);
+      for (const rtl of [false, true] as const) {
+        I18nManager.isRTL = rtl;
+        try {
+          const { container, frames } = await draw(<StreamedDuoPage />);
+          const head = frames.frame(container.querySelector('[data-testid="page-head"]')!);
+          const toolbar = frames.frame(container.querySelector('[data-testid="page-toolbar"]')!);
+          const stage = frames.frame(container.querySelector('[data-testid="page-stage"]')!);
 
-        expect(head.y).toBe(0);
-        expect(head.height).toBe(82);
-        expect(toolbar.y).toBe(28);
-        expect(toolbar.height).toBe(44);
-        // Physical right 122pt clearance stays on the physical right edge in BOTH LTR and RTL!
-        expect(toolbar.x).toBe(0);
-        expect(toolbar.x + toolbar.width).toBeLessThanOrEqual(704 - 122 + 0.5);
-        expect(stage.y).toBe(82);
-        expect(overlaps(toolbar, stage)).toBe(false);
-      } finally {
-        I18nManager.isRTL = false;
+          expect(head.y).toBe(0);
+          expect(head.height).toBe(82);
+          expect(toolbar.y).toBe(28);
+          expect(toolbar.height).toBe(44);
+          // Physical right 122pt clearance stays on the physical right edge in BOTH LTR and RTL!
+          expect(toolbar.x).toBe(0);
+          expect(toolbar.x + toolbar.width).toBeLessThanOrEqual(size.width - 122 + 0.5);
+          expect(stage.width).toBe(size.width);
+          expect(stage.y).toBe(82);
+          expect(overlaps(toolbar, stage)).toBe(false);
+        } finally {
+          I18nManager.isRTL = false;
+        }
       }
-    }
-  });
+    },
+  );
 
   it("keeps the address field inside the band while suggestions span full width below at y>=90", async () => {
     const { container, frames } = await draw(<StreamedDuoPage editing />);

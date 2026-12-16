@@ -938,6 +938,7 @@ export async function createHostServer(
       readonly editing: 1 | 2 | undefined;
       readonly basicInput: 1 | undefined;
       readonly surfaceState: 1 | undefined;
+      readonly mobileViewport: 1 | undefined;
       readonly passkeys: "native" | "notice" | undefined;
       readonly popups: boolean;
       readonly autofill: PersonFillVersion | undefined;
@@ -2329,6 +2330,12 @@ export async function createHostServer(
               "Opensteer on that computer can’t update this AI engine yet. Update Opensteer there first",
           });
         }
+        if (command.automaticUpdates !== undefined && installation.automaticUpdates === undefined) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This installation does not support automatic updates.",
+          });
+        }
         if (installation.update === "manual") {
           throw new OpensteerError({
             code: "conflict",
@@ -2336,34 +2343,38 @@ export async function createHostServer(
               installation.detail ?? "Update this AI engine with the tool that installed it.",
           });
         }
-        const harnesses = await dependencies.store.listHarnessInstances({
-          environmentIds: [environment.id],
-        });
-        for (const harness of harnesses) {
-          if (
-            harness.driverKind !== command.driverKind ||
-            (installation.scope === "ambient" && harness.stateKind !== "ambient")
-          )
-            continue;
-          await assertHarnessIsIdle(environment.id, harness.id, "updating it");
-        }
-        if (
-          harnessAuthenticationCoordinator.hasPendingAttemptForDriver(
-            environment.id,
-            command.driverKind,
-          )
-        ) {
-          throw new OpensteerError({
-            code: "conflict",
-            message: "This AI engine is signing in. Finish or cancel sign-in before updating.",
-            retryable: true,
+        if (command.automaticUpdates === undefined) {
+          const harnesses = await dependencies.store.listHarnessInstances({
+            environmentIds: [environment.id],
           });
+          for (const harness of harnesses) {
+            if (
+              harness.driverKind !== command.driverKind ||
+              (installation.scope === "ambient" && harness.stateKind !== "ambient")
+            )
+              continue;
+            await assertHarnessIsIdle(environment.id, harness.id, "updating it");
+          }
+          if (
+            harnessAuthenticationCoordinator.hasPendingAttemptForDriver(
+              environment.id,
+              command.driverKind,
+            )
+          ) {
+            throw new OpensteerError({
+              code: "conflict",
+              message: "This AI engine is signing in. Finish or cancel sign-in before updating.",
+              retryable: true,
+            });
+          }
         }
         const commandId = harnessUpdateCommandId(
           userId,
           environment.id,
           command.driverKind,
-          command.idempotencyKey,
+          command.automaticUpdates === undefined
+            ? command.idempotencyKey
+            : `automatic:${command.automaticUpdates}:${command.idempotencyKey}`,
         );
         await dependencies.runners.dispatch(
           {
@@ -2371,6 +2382,9 @@ export async function createHostServer(
             correlationId: CorrelationIdSchema.parse(commandId),
             driverKind: command.driverKind,
             environmentId: environment.id,
+            ...(command.automaticUpdates === undefined
+              ? {}
+              : { automaticUpdates: command.automaticUpdates }),
             type: "harness.update",
           },
           AbortSignal.timeout(30_000),
@@ -2382,9 +2396,11 @@ export async function createHostServer(
           )?.installation;
         return {
           installation:
-            current?.update === "updating"
-              ? current
-              : { ...installation, update: "updating" as const },
+            command.automaticUpdates !== undefined
+              ? { ...(current ?? installation), automaticUpdates: command.automaticUpdates }
+              : current && current !== installation
+                ? current
+                : { ...installation, update: "updating" as const },
           type: command.type,
         };
       }
@@ -3889,6 +3905,7 @@ export async function createHostServer(
       popups?: string;
       basicInput?: string;
       surfaceState?: string;
+      mobileViewport?: string;
       autofill?: string;
     };
   }>(
@@ -3918,6 +3935,7 @@ export async function createHostServer(
           popups: request.query.popups === "1",
           basicInput: request.query.basicInput === "1" ? 1 : undefined,
           surfaceState: request.query.surfaceState === "1" ? 1 : undefined,
+          mobileViewport: request.query.mobileViewport === "1" ? 1 : undefined,
           autofill:
             mode !== "control"
               ? undefined
@@ -3945,6 +3963,7 @@ export async function createHostServer(
         {
           basicInput: admitted.basicInput,
           surfaceState: admitted.surfaceState,
+          mobileViewport: admitted.mobileViewport,
           autofill: admitted.autofill,
         },
         async () => {
@@ -4078,6 +4097,7 @@ function attachBrowserSocket(
   negotiation: {
     readonly basicInput: 1 | undefined;
     readonly surfaceState: 1 | undefined;
+    readonly mobileViewport: 1 | undefined;
     readonly autofill: PersonFillVersion | undefined;
   },
   signedIn: () => Promise<boolean>,

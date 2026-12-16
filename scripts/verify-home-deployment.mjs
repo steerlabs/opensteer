@@ -2671,7 +2671,8 @@ mv "$OPENSTEER_HOME_DIR/current/common.proof.sh" "$OPENSTEER_HOME_DIR/current/co
     () => {
       assert.equal(
         docker(["exec", container("runner"), "claude", "--version"]),
-        "2.1.294 (Claude Code)",
+        JSON.parse(readFileSync(resolve(root, "deploy/container/claude-code.json"), "utf8"))
+          .version + " (Claude Code)",
       );
     },
     Boolean(runnerId),

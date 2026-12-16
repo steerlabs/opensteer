@@ -40,12 +40,18 @@ export function mediaRouter(
       await display?.()?.stopProducer(request);
     },
     onPoster: (poster) => {
-      if (poster.target.kind === "browser")
-        browser().keepTabPoster(poster.target.surfaceId, poster.documentId, poster.payload);
-      else display?.()?.onPoster?.(poster);
+      // Browser posters, including final frames, have no per-frame privacy verdict.
+      if (poster.target.kind === "display") display?.()?.onPoster?.(poster);
     },
     onProducerState: (stream, state) => {
       if (stream.target.kind === "display") display?.()?.onProducerState?.(stream, state);
+      else if (state.state === "protected" || state.state === "live") {
+        browser().tabMediaProtection(
+          stream.target.sessionId,
+          stream.target.surfaceId,
+          state.state === "protected",
+        );
+      }
     },
     onProducerFailure: (stream, reason, terminalState) => {
       if (stream.target.kind === "display")

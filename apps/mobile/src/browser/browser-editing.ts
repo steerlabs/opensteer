@@ -1,11 +1,15 @@
 import type { EditingOperation } from "@opensteer/client/editing";
-import { BrowserEditingStore, type BrowserCommand } from "@opensteer/client/host";
+import {
+  BrowserEditingStore,
+  emptyBrowserEditingState,
+  type BrowserCommand,
+} from "@opensteer/client/host";
 import type { MobileClipboardPort } from "../../modules/remote-text-input/src/clipboard.js";
 
 /** The shared transport owns negotiation, legacy projection and clipboard assembly. */
 export function createMobileBrowserEditing(
   client: { readonly browserFrames?: { readonly editing?: BrowserEditingStore } },
-  session: string,
+  session: string | undefined,
   surface: string,
   sendBaseline: (command: BrowserCommand) => boolean,
   clipboard: MobileClipboardPort,
@@ -19,7 +23,7 @@ export function createMobileBrowserEditing(
     new BrowserEditingStore((_session, _surface, command) => {
       if (!sendBaseline(command)) throw new Error("Browser input was refused.");
     });
-  const target = store.target(session, surface);
+  const target = session === undefined ? null : store.target(session, surface);
   const write = async (
     items: Parameters<MobileClipboardPort["write"]>[0],
     current: number,
@@ -37,13 +41,14 @@ export function createMobileBrowserEditing(
     }
   };
   return {
-    get: target.get,
-    dismissMenu: target.dismissMenu,
-    fillAutofill: target.fillAutofill,
-    answerPasswordSave: target.answerPasswordSave,
-    clearPasswordSave: target.clearPasswordSave,
-    subscribe: target.subscribe,
+    get: target?.get ?? (() => emptyBrowserEditingState),
+    dismissMenu: target?.dismissMenu ?? noop,
+    fillAutofill: target?.fillAutofill ?? noop,
+    answerPasswordSave: target?.answerPasswordSave ?? noop,
+    clearPasswordSave: target?.clearPasswordSave ?? noop,
+    subscribe: target?.subscribe ?? (() => noop),
     activate(onError: (message: string) => void) {
+      if (!target) return noop;
       active = true;
       unknownCut = false;
       const current = ++epoch;
@@ -63,7 +68,7 @@ export function createMobileBrowserEditing(
      * the reducer (CY8) and the person is told.
      */
     send(operation: EditingOperation): boolean {
-      if (!active) return false;
+      if (!active || !target) return false;
       const current = epoch;
       const { accepted, done } = target.submit(operation);
       if (!accepted) error("The page is reconnecting. Try again in a moment.");
@@ -90,3 +95,5 @@ export function createMobileBrowserEditing(
     },
   };
 }
+
+function noop(): void {}

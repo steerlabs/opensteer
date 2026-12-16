@@ -274,6 +274,8 @@ describe("the owning Runner descriptor reader", () => {
           signIn: { version: 9 },
           cdpBoundary: 9,
           sharedControl: 9,
+          mobileViewport: 9,
+          tabPreview: 9,
         },
         integrations: { ...wire.modules.integrations, macWindowVideoVersion: 9 },
       },
@@ -281,6 +283,8 @@ describe("the owning Runner descriptor reader", () => {
     expect(parsed.modules.browser?.signIn).toBeUndefined();
     expect(parsed.modules.browser?.cdpBoundary).toBeUndefined();
     expect(parsed.modules.browser?.sharedControl).toBeUndefined();
+    expect(parsed.modules.browser?.mobileViewport).toBeUndefined();
+    expect(parsed.modules.browser?.tabPreview).toBeUndefined();
     expect(parsed.modules.integrations?.macWindowVideoVersion).toBeUndefined();
   });
 

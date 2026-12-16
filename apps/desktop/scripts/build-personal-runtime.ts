@@ -984,12 +984,12 @@ function bundledOpencodeExecutable(
  * bundle's own interpreter runs.
  *
  * The Runner runs `dist/bundle/cli.js`, which inlines the engine but still
- * resolves two packages from a sibling `node_modules` at run time:
- * `@earendil-works/chord`, pi's own runtime, and `jiti`, which transpiles the
- * TypeScript extension the driver loads with `-e <file>.ts`. Measured against
- * 0.85.1 by staging exactly these three packages and running `--mode rpc`
- * with an extension that imports `typebox`; `typebox` resolves out of pi's
- * own bundle as a jiti virtual module, so it is not a package to stage.
+ * resolves `jiti` from a sibling `node_modules` at run time to load the
+ * extension the driver names with `-e`. Measured against 1.10.0 by staging
+ * exactly these two packages and running `--mode rpc` with an `.mjs`
+ * extension and with a `.ts` one that imports `typebox`; `typebox` resolves
+ * out of pi's own bundle as a jiti virtual module, so it is not a package to
+ * stage. Pi 1.2.0 dropped `@earendil-works/chord`, which 0.87.1 also needed.
  */
 function bundledPiRuntime(
   _targetOs: TargetOperatingSystem,
@@ -1002,7 +1002,6 @@ function bundledPiRuntime(
   );
   return [
     { name: "@earendil-works/pi-coding-agent", source: pi },
-    { name: "@earendil-works/chord", source: nodePackageDirectory(pi, "@earendil-works/chord") },
     { name: "jiti", source: nodePackageDirectory(pi, "jiti") },
   ].map(({ name, source }) => ({ prefix: `${treeRoot}/node_modules/${name}`, source }));
 }

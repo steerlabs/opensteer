@@ -1,3 +1,8 @@
+import { readBoundedText, readBoundedJson } from "@opensteer/shared/boundedJson";
+import {
+  compareEngineVersions as compareVersions,
+  compareEngineRevisions as compareRevisionVersions,
+} from "@opensteer/core";
 import type { HarnessInstallState, HarnessInstallation } from "@opensteer/protocol";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, normalize, resolve, sep } from "node:path";
@@ -19,6 +24,19 @@ export interface InstalledEngineUpdateFacts {
     readonly pattern: RegExp;
   };
   readonly native?: {
+    /** Official vendor release endpoint. Plain text, or a JSON field when specified. */
+    readonly release?: {
+      readonly url:
+        | string
+        | ((
+            environment: NodeJS.ProcessEnv,
+            platform: NodeJS.Platform,
+            signal: AbortSignal,
+          ) => Promise<string>);
+      readonly versionField?: string;
+    };
+    readonly realPathEndsWith?: string;
+    readonly environmentVariables?: readonly string[];
     readonly executableBasename?: string;
     readonly launcherFile?: {
       readonly contains: readonly string[];
@@ -46,6 +64,10 @@ export interface InstalledEngineUpdateFacts {
 }
 
 export interface EngineUpdatePlan {
+  /** Stable across releases, distinct for each CLI and package manager. Never sent over the wire. */
+  readonly installationKey?: string;
+  /** Only present when the command explicitly names the selected version. */
+  readonly targetVersion?: string;
   readonly executable: string;
   readonly args: readonly string[];
   readonly environment: Readonly<Record<string, string>>;
@@ -144,7 +166,7 @@ export class EngineInstallationResolver {
       (async (url, signal) => {
         const response = await fetch(url, { headers: { accept: "application/json" }, signal });
         if (!response.ok) throw new Error(`Latest-version request failed (${response.status})`);
-        return response.json();
+        return readBoundedJson(response, { maximumBytes: 128 * 1024, signal });
       });
   }
 
@@ -187,19 +209,21 @@ export class EngineInstallationResolver {
     facts: InstalledEngineUpdateFacts,
     scope: HarnessInstallation["scope"],
     signal?: AbortSignal,
+    fresh = false,
   ): Promise<ResolvedEngineInstallation> {
     signal?.throwIfAborted();
     const executable = await realpath(visibleExecutable).catch(() => visibleExecutable);
     const statKey = await versionCacheKey(executable, facts.version.args);
     const cached = this.#cache.get(visibleExecutable);
     if (
+      !fresh &&
       cached &&
       cached.expiresAt > this.#now() &&
       cached.statKey === statKey &&
       meetsMinimumVersion(cached.value.descriptor.version, facts.minimumVersion)
     )
       return cached.value;
-    const version = await this.#readVersion(visibleExecutable, executable, facts, signal);
+    const version = await this.#readVersion(visibleExecutable, executable, facts, signal, fresh);
     const ownership = await this.#ownership(visibleExecutable, executable, facts, signal);
     // The latest release is optional: without it the person can still run the updater.
     const latestVersion = await this.#latest(ownership, facts, signal).catch((error) => {
@@ -213,20 +237,61 @@ export class EngineInstallationResolver {
           latestVersion,
         ) < 0
       : false;
-    const update = !ownership.plan
-      ? "manual"
-      : belowMinimum || hasNewer
-        ? "available"
-        : latestVersion
-          ? "current"
-          : "unknown";
-    const plan =
-      ownership.kind === "pnpm" && ownership.plan && latestVersion && facts.packageName
-        ? { ...ownership.plan, args: ["add", "--global", `${facts.packageName}@${latestVersion}`] }
-        : ownership.plan;
+    const unsupportedRelease =
+      belowMinimum && latestVersion && !meetsMinimumVersion(latestVersion, facts.minimumVersion);
+    const update =
+      !ownership.plan || unsupportedRelease
+        ? "manual"
+        : belowMinimum || hasNewer
+          ? "available"
+          : latestVersion
+            ? "current"
+            : "unknown";
+    // Bind the version shown in settings to the command. Native installers and
+    // Homebrew select their own target, so remain interactive only.
+    const managedPackage =
+      ownership.kind !== "native" && ownership.kind !== "homebrew" && facts.packageName;
+    const target =
+      managedPackage &&
+      ownership.plan &&
+      latestVersion &&
+      /^\d+\.\d+\.\d+$/u.test(latestVersion) &&
+      meetsMinimumVersion(latestVersion, facts.minimumVersion) &&
+      (hasNewer || latestVersion === version)
+        ? latestVersion
+        : undefined;
+    const plan = !unsupportedRelease &&
+      ownership.plan && {
+        ...ownership.plan,
+        ...(managedPackage
+          ? {
+              installationKey: JSON.stringify([
+                ownership.plan.serializationKey,
+                managedPackage,
+                visibleExecutable,
+              ]),
+            }
+          : {}),
+        ...(target
+          ? {
+              targetVersion: target,
+              args: ownership.plan.args.map((arg) =>
+                arg === managedPackage || arg === `${managedPackage}@latest`
+                  ? `${managedPackage}@${target}`
+                  : arg,
+              ),
+            }
+          : {}),
+      };
     const value: ResolvedEngineInstallation = {
       descriptor: {
-        ...(ownership.detail ? { detail: ownership.detail } : {}),
+        ...(unsupportedRelease
+          ? {
+              detail: `The latest release from this installer is ${latestVersion}. Opensteer requires ${facts.executableName} ${facts.minimumVersion} or later.`,
+            }
+          : ownership.detail
+            ? { detail: ownership.detail }
+            : {}),
         latestVersion,
         ...(ownership.manualCommand
           ? { manualCommand: ownership.manualCommand }
@@ -258,8 +323,9 @@ export class EngineInstallationResolver {
   async #readVersion(
     visibleExecutable: string,
     executable: string,
-    facts: Pick<InstalledEngineUpdateFacts, "executableName" | "minimumVersion" | "version">,
+    facts: InstalledEngineUpdateFacts,
     signal?: AbortSignal,
+    fresh = false,
   ): Promise<string> {
     signal?.throwIfAborted();
     const statKey = await versionCacheKey(executable, facts.version.args);
@@ -268,7 +334,7 @@ export class EngineInstallationResolver {
       const hit = this.#versionMemoryCache.get(statKey) ?? this.#versionCache?.get(statKey);
       // An unchanged version-manager shim may now launch a newer target.
       // Ignore unsupported results left by earlier Runner releases as well.
-      if (hit && meetsMinimumVersion(hit, facts.minimumVersion)) {
+      if (!fresh && hit && meetsMinimumVersion(hit, facts.minimumVersion)) {
         this.#versionMemoryCache.set(statKey, hit);
         return hit;
       }
@@ -368,6 +434,8 @@ export class EngineInstallationResolver {
     if (brew) return brew;
 
     const nativeRecognized =
+      (facts.native?.realPathEndsWith !== undefined &&
+        normalized.endsWith(facts.native.realPathEndsWith.toLowerCase())) ||
       (facts.native?.realPathIncludes?.some((part) => normalized.includes(part.toLowerCase())) ??
         false) ||
       (facts.native?.executableBasename !== undefined &&
@@ -379,7 +447,12 @@ export class EngineInstallationResolver {
         kind: "native",
         plan: {
           args: facts.native.updateArgs,
-          environment: updateEnvironment(this.#environment, facts, this.#platform),
+          environment: updateEnvironment(
+            this.#environment,
+            facts,
+            this.#platform,
+            facts.native.environmentVariables,
+          ),
           executable: visibleExecutable,
           serializationKey: `native:${executable}`,
         },
@@ -400,9 +473,12 @@ export class EngineInstallationResolver {
     | undefined
   > {
     const normalized = slash(executable).toLowerCase();
-    const packagePath = packageName.toLowerCase().replace("@", "@");
+    const packagePath = packageName.toLowerCase();
     const containsPackage = normalized.includes(`/node_modules/${packagePath}/`);
-    if (normalized.includes("/.bun/bin/") && containsPackage) {
+    if (
+      (normalized.includes("/.bun/bin/") || normalized.includes("/.bun/install/global/")) &&
+      containsPackage
+    ) {
       const command = this.#onPath("bun");
       if (command) return { executable: command, kind: "bun" };
     }
@@ -534,6 +610,24 @@ export class EngineInstallationResolver {
       if (result.code !== 0) return null;
       return parseBrewLatestVersion(result.stdout, ownership.brewType);
     }
+    if (ownership.kind === "native" && facts.native?.release) {
+      const { url, versionField } = facts.native.release;
+      const timeout = AbortSignal.timeout(this.#inspectionTimeoutMs);
+      const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
+      const endpoint =
+        typeof url === "string"
+          ? url
+          : await abortable(url(this.#environment, this.#platform, deadline), deadline);
+      let value: string | null;
+      if (versionField) {
+        value = readStringField(await this.#fetchInspection(endpoint, deadline), versionField);
+      } else {
+        const response = await fetch(endpoint, { signal: deadline });
+        if (!response.ok) return null;
+        value = (await readBoundedText(response, { signal: deadline, maximumBytes: 128 })).trim();
+      }
+      return /^v?(\d+\.\d+\.\d+)$/u.exec(value ?? "")?.[1] ?? null;
+    }
     if (facts.latest?.kind === "channel-manifest") {
       const requested = this.#environment[facts.latest.channelEnvironment];
       const channel =
@@ -645,9 +739,10 @@ function updateEnvironment(
   source: NodeJS.ProcessEnv,
   facts: InstalledEngineUpdateFacts,
   platform: NodeJS.Platform,
+  extra: readonly string[] = [],
 ): Readonly<Record<string, string>> {
   return mergeEnvironment(
-    processEnvironment(source, platform),
+    processEnvironment(source, platform, extra),
     facts.updateEnvironment ?? {},
     platform,
   );
@@ -697,9 +792,10 @@ const updateEnvironmentNames = [
 function processEnvironment(
   source: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
+  extra: readonly string[] = [],
 ): Readonly<Record<string, string>> {
   const locale = Object.keys(source).filter((name) => name.startsWith("LC_"));
-  return selectEnvironment(source, [...updateEnvironmentNames, ...locale], platform);
+  return selectEnvironment(source, [...updateEnvironmentNames, ...locale, ...extra], platform);
 }
 
 async function runSupervised(
@@ -792,30 +888,7 @@ export function parseBrewLatestVersion(value: string, type: "cask" | "formula"):
   }
 }
 
-export function compareVersions(left: string, right: string): number {
-  const parts = (value: string) =>
-    value
-      .split("-")[0]
-      ?.split(".")
-      .map((part) => Number.parseInt(part, 10)) ?? [];
-  const a = parts(left);
-  const b = parts(right);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const difference = (a[index] ?? 0) - (b[index] ?? 0);
-    if (difference) return difference < 0 ? -1 : 1;
-  }
-  return 0;
-}
-
-export function compareRevisionVersions(left: string, right: string): number {
-  const revision = /^(.*?)-R(\d+(?:\.\d+)*)$/;
-  const a = revision.exec(left);
-  const b = revision.exec(right);
-  if (!a?.[1] || !b?.[1]) return compareVersions(left, right);
-  const base = compareVersions(a[1], b[1]);
-  if (base !== 0) return base;
-  return compareVersions(a[2] ?? "0", b[2] ?? "0");
-}
+export { compareVersions, compareRevisionVersions };
 
 async function fileContainsMarkers(
   path: string,

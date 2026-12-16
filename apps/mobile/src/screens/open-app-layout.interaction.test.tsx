@@ -44,12 +44,19 @@ import {
 const geometry = vi.hoisted(() => ({
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
   host: null as unknown,
+  change: null as ((text: string) => void) | null,
 }));
 
-vi.mock(
-  "react-native",
-  async () => (await import("../../test-support/yoga-frames.js")).layoutReactNative,
-);
+vi.mock("react-native", async () => {
+  const base = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    ...base,
+    TextInput: (props: Record<string, unknown>) => {
+      geometry.change = props["onChangeText"] as (text: string) => void;
+      return base.TextInput(props);
+    },
+  };
+});
 vi.mock("react-native-reanimated", async () => {
   const base = (await import("../../test-support/yoga-frames.js")).layoutReanimated;
   return {
@@ -77,7 +84,10 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({ selection: { deploymentId: "deployment", hostClient: geometry.host } }),
 }));
-vi.mock("../ui/pane.js", () => ({ useContentInsets: () => geometry.insets }));
+vi.mock("../ui/pane.js", () => ({
+  useContentInsets: () => geometry.insets,
+  useTopBand: () => ({ inBand: false, rowTop: geometry.insets.top, under: geometry.insets.top }),
+}));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => false }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock("../ui/symbol.js", async () => {
@@ -151,6 +161,7 @@ afterEach(() => {
   live?.dispose();
   live = null;
   document.body.replaceChildren();
+  geometry.change = null;
   layoutWindow.fontScale = 1;
   layoutReactNative.I18nManager.isRTL = false;
 });
@@ -525,6 +536,25 @@ describe("New tab's section names and foot", () => {
         expect(content.y + content.height - (last.y + last.height)).toBeGreaterThanOrEqual(
           covered - 0.5,
         );
+      });
+
+  for (const phone of panes)
+    for (const scale of layoutTextSizes)
+      it(`keeps the first result nearest the field on ${phone.name} at text size ${scale}`, async () => {
+        const { container } = await newTab(phone, scale);
+        await act(async () => geometry.change!("launch"));
+        const frames = await layout(container, phone.window);
+        const card = frames.frame(one(container, '[data-testid="new-tab-results"]'));
+        const profile = frames.frame(one(container, '[data-testid="new-tab-browse-with"]'));
+        const primary = frames.frame(one(container, '[data-testid="omnibox-row:search"]'));
+        const other = frames.frame(one(container, '[data-testid="omnibox-row:tab"]'));
+        expect(primary.y).toBeGreaterThan(other.y);
+        expect(primary.height).toBeGreaterThanOrEqual(44);
+        expect(card.y).toBeGreaterThanOrEqual(0);
+        expect(card.x + card.width).toBeLessThanOrEqual(
+          phone.window.width - phone.insets.right + 0.5,
+        );
+        expect(profile.y - (card.y + card.height)).toBeCloseTo(20, 0);
       });
 
   it("keeps New tab clear of iPhone Duo's physical right rail in RTL", async () => {

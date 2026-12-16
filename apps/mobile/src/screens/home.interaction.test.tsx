@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SetTabHeader } from "../tabs/tab-heading.js";
 
 /*
  * Home is a new task's composer, never a list — the tasks are in the sidebar —
@@ -28,6 +29,7 @@ const harness = vi.hoisted(() => ({
   phoneSetup: vi.fn(() => false),
   notificationsIntro: vi.fn(),
   options: [] as object[],
+  tabHeader: undefined as SetTabHeader | undefined,
   readyRevision: 0,
   saved: "pending" as "pending" | "saved" | "live",
   top: 0,
@@ -100,7 +102,13 @@ vi.mock("../shell/home-places.js", () => ({
     Screen: (props: { children: () => unknown; name: string }) => props.children(),
   }),
 }));
-vi.mock("./tabs.js", () => ({ TabsPlace: () => "" }));
+vi.mock("../theme.js", () => ({ color: { background: "page" } }));
+vi.mock("./tabs.js", () => ({
+  TabsPlace: ({ onHeaderChange }: { onHeaderChange?: SetTabHeader }) => {
+    harness.tabHeader = onHeaderChange;
+    return "";
+  },
+}));
 vi.mock("../shell/tab-dock-room.js", () => ({
   useTabDockScroll: (_destination: string, scrollToStart: () => void) => {
     harness.dockScroll = scrollToStart;
@@ -162,6 +170,7 @@ afterEach(() => {
     focused: true,
     interact: undefined,
     options: [],
+    tabHeader: undefined,
     pane: null,
     root: null,
     top: 0,
@@ -272,6 +281,7 @@ describe("Home", () => {
     expect(harness.options.at(-1)).toEqual({
       headerRight: expect.any(Function),
       headerTitle: expect.any(Function),
+      headerStyle: { backgroundColor: "page" },
       headerTransparent: false,
       title: "New task",
       unstable_headerRightItems: expect.any(Function),
@@ -285,6 +295,7 @@ describe("Home", () => {
     expect(harness.options.at(-1)).toEqual({
       headerRight: expect.any(Function),
       headerTitle: "",
+      headerStyle: { backgroundColor: "transparent" },
       headerTransparent: true,
       title: "New task",
       unstable_headerRightItems: expect.any(Function),
@@ -298,6 +309,7 @@ describe("Home", () => {
     expect(tabs).toEqual({
       headerRight: expect.any(Function),
       headerTitle: "Tabs",
+      headerStyle: { backgroundColor: "page" },
       headerTransparent: false,
       title: "Tabs",
       unstable_headerRightItems: expect.any(Function),
@@ -309,10 +321,40 @@ describe("Home", () => {
     expect(Object.keys(tabs).sort()).toEqual(Object.keys(harness.options.at(-1)!).sort());
   });
 
+  it("puts the grid title and filter in the native bar only while Tabs is in front", () => {
+    home("Tabs");
+    const header = { headerTitle: () => "Tabs 3", headerRight: () => "Filter" };
+    expect(harness.tabHeader).toBeTypeOf("function");
+    act(() => harness.tabHeader!(header));
+    expect(harness.options.at(-1)).toMatchObject(header);
+    const switchTo = (index: number) => {
+      const route = harness.home as { state: { index: number } };
+      route.state.index = index;
+      act(() => root!.render(<HomeScreen route={route as never} />));
+    };
+    switchTo(0);
+    expect(harness.options.at(-1)).toMatchObject({ title: "New task" });
+    expect(harness.options.at(-1)).not.toMatchObject(header);
+    switchTo(1);
+    expect(harness.options.at(-1)).toMatchObject(header);
+    harness.verticalBar = true;
+    switchTo(1);
+    expect(harness.tabHeader).toBeUndefined();
+    expect(harness.options.at(-1)).toMatchObject({ headerTitle: "", headerTransparent: true });
+    harness.verticalBar = false;
+    switchTo(1);
+    act(() => harness.tabHeader!(null));
+    expect(harness.options.at(-1)).toMatchObject({ headerTitle: "Tabs" });
+  });
+
   it("keeps the same bar, with no row, for Tabs beside the vertical bar, so a switch moves nothing", () => {
     Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", top: 24 });
     harness.verticalBar = true;
     home("Tabs");
-    expect(harness.options.at(-1)).toMatchObject({ headerTitle: "", headerTransparent: true });
+    expect(harness.options.at(-1)).toMatchObject({
+      headerTitle: "",
+      headerTransparent: true,
+      headerStyle: { backgroundColor: "transparent" },
+    });
   });
 });

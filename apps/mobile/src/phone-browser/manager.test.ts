@@ -239,7 +239,9 @@ describe("phone browser manager", () => {
   );
 
   test("captures only a current profile document", async () => {
-    const fixture = await setup();
+    const fixture = await setup("ios", {
+      initialNavigation: { operationKey: "preview", url: "https://example.com/" },
+    });
     await fixture.present();
     const shot = { base64: "AQ==", width: 32, height: 16 };
     const capture = vi.fn(async () => shot);
@@ -284,7 +286,9 @@ describe("phone browser manager", () => {
   });
 
   test("refuses a native preview if the view committed before JS saw the document change", async () => {
-    const fixture = await setup();
+    const fixture = await setup("ios", {
+      initialNavigation: { operationKey: "preview", url: "https://example.com/" },
+    });
     await fixture.present();
     const { surfaceId } = fixture;
     const { generation, documentId } = fixture.reference();
@@ -293,8 +297,11 @@ describe("phone browser manager", () => {
       documentId,
     });
     const tab = fixture.native.tabs.get(surfaceId)!;
+    tab.metadata = { ...tab.metadata, url: "https://example.com/other" };
+    await expect(fixture.manager.captureLocalPreview(surfaceId)).resolves.toBeNull();
     tab.metadata = {
       ...tab.metadata,
+      url: "https://example.com/",
       documentId: "committed-in-native",
       revision: tab.metadata.revision + 1,
     };
@@ -302,8 +309,65 @@ describe("phone browser manager", () => {
     expect(fixture.presentation().documentId).toBe(documentId);
     expect(fixture.native.calls.at(-1)).toMatchObject({
       method: "capturePreview",
-      input: { surfaceId, expectedGeneration: generation, expectedDocumentId: documentId },
+      input: {
+        surfaceId,
+        expectedGeneration: generation,
+        expectedDocumentId: documentId,
+        expectedUrl: "https://example.com/",
+      },
     });
+  });
+
+  test("decodes a native JPEG on a phone without atob", async () => {
+    const fixture = await setup("android", {
+      initialNavigation: { operationKey: "preview", url: "https://example.com/" },
+    });
+    await fixture.present();
+    const capture = vi.spyOn(fixture.native, "capturePreview").mockResolvedValue({
+      base64: "/9j/+w==",
+      width: 512,
+      height: 640,
+    });
+    vi.stubGlobal("atob", undefined);
+    try {
+      await expect(fixture.manager.captureLocalPreview(fixture.surfaceId)).resolves.toMatchObject({
+        uri: "data:image/jpeg;base64,/9j/+w==",
+        bytes: Uint8Array.of(255, 216, 255, 251),
+        width: 512,
+        height: 640,
+      });
+      expect(capture).toHaveBeenCalledWith(
+        expect.objectContaining({
+          maxWidth: 512,
+          quality: 75,
+          expectedUrl: "https://example.com/",
+        }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("never captures the blank bootstrap page or a pending navigation", async () => {
+    const fixture = await setup();
+    await fixture.present();
+    const capture = vi.spyOn(fixture.native, "capturePreview");
+    await expect(fixture.manager.captureLocalPreview(fixture.surfaceId)).resolves.toBeNull();
+    const tab = fixture.native.tabs.get(fixture.surfaceId)!;
+    tab.metadata = {
+      ...tab.metadata,
+      revision: tab.metadata.revision + 1,
+      url: "https://example.com/",
+      loading: true,
+      pendingUrl: "https://example.com/next",
+    };
+    await fixture.native.emit({
+      ...fixture.reference(),
+      type: "tabChanged",
+      metadata: tab.metadata,
+    });
+    await expect(fixture.manager.captureLocalPreview(fixture.surfaceId)).resolves.toBeNull();
+    expect(capture).not.toHaveBeenCalled();
   });
 
   test.each(["ios", "android"] as const)(
@@ -2462,6 +2526,8 @@ test("descriptors declare only the actually qualified platform abilities", () =>
       "cardFill",
       "signIn",
       "hostOperations",
+      "mobileViewport",
+      "tabPreview",
     ])
       expect(descriptor).not.toHaveProperty(omitted);
     expect(descriptor.agentActions).toBe(platform === "ios" ? 1 : undefined);

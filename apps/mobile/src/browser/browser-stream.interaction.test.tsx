@@ -30,6 +30,7 @@ import { BrowserStream, submitBrowserCommand, type BrowserStreamProps } from "./
 import { registerMobileMediaHost, registerMobileMockMedia } from "./media-host-registry.js";
 
 const native = vi.hoisted(() => ({
+  decode: undefined as (() => void) | undefined,
   gestures: null as PanResponderCallbacks | null,
   pointer: null as null | {
     move?: (event: {
@@ -64,15 +65,27 @@ vi.mock("react-native-reanimated", async () => {
   const React = await vi.importActual<typeof import("react")>("react");
   return {
     default: {
-      View: (props: { children?: ReactNode; style?: unknown; testID?: string }) => (
-        <div data-testid={props.testID}>{props.children}</div>
+      View: (props: {
+        children?: ReactNode;
+        style?: unknown;
+        testID?: string;
+        entering?: string;
+      }) => (
+        <div data-entering={props.entering} data-testid={props.testID}>
+          {props.children}
+        </div>
       ),
     },
     useAnimatedStyle: (worklet: () => object) => worklet(),
     useSharedValue: <T,>(initial: T) => React.useState(() => ({ value: initial }))[0],
   };
 });
-vi.mock("../ui/motion.js", () => ({ appear: undefined, dim: undefined, exit: undefined }));
+vi.mock("../ui/motion.js", () => ({
+  appear: "now",
+  dim: "reconnect",
+  dimOnOpen: "opening",
+  exit: undefined,
+}));
 vi.mock("../ui/last-picture-chip.js", () => ({
   LastPictureChip: ({ label }: { label?: string }) => <span>{label ?? "Last picture"}</span>,
 }));
@@ -107,6 +120,18 @@ vi.mock("../computers/phone-display-native.js", async () => {
   return { nativeMediaSurfaceView: () => MediaSurface };
 });
 
+vi.mock("expo-image", () => ({
+  Image: ({
+    source,
+    onDisplay,
+  }: {
+    source: { uri: string; headers?: Record<string, string> };
+    onDisplay?: () => void;
+  }) => (
+    <img alt="" src={source.uri} data-auth={source.headers?.["Authorization"]} onLoad={onDisplay} />
+  ),
+}));
+
 vi.mock("react-native", () => ({
   AccessibilityInfo: {
     announceForAccessibility: (words: string) => native.announced.push(words),
@@ -114,11 +139,16 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios", Version: "26" },
   Image: ({
     accessibilityLabel,
+    onLoad,
     source,
   }: {
     accessibilityLabel?: string;
+    onLoad?: () => void;
     source: { uri: string };
-  }) => <img alt={accessibilityLabel ?? ""} src={source.uri} />,
+  }) => {
+    native.decode = onLoad;
+    return <img alt={accessibilityLabel ?? ""} src={source.uri} />;
+  },
   PixelRatio: { get: () => 2 },
   PanResponder: {
     create: (gestures: PanResponderCallbacks) => {
@@ -171,6 +201,7 @@ afterEach(() => {
   act(() => root?.unmount());
   root = null;
   native.gestures = null;
+  native.decode = undefined;
   native.pointer = null;
   native.layout = { height: 600, width: 400, x: 0, y: 0 };
   native.geometry = "side:page@0";
@@ -193,15 +224,15 @@ const liveState: NativeMediaStatePayload = {
   hasPicture: true,
   geometryRevision: 7,
   viewportWidth: 800,
-  viewportHeight: 600,
+  viewportHeight: 1200,
   captureWidth: 800,
-  captureHeight: 600,
+  captureHeight: 1200,
 };
 const tapPoint = {
   geometryRevision: 7,
   modifiers: [],
   surfaceId,
-  viewportHeight: 600,
+  viewportHeight: 1200,
   viewportWidth: 800,
   x: 0.5,
   y: 0.5,
@@ -375,6 +406,30 @@ describe("a browser tab drawn by the media link", () => {
     expect(usable()).toBe(true);
   });
 
+  it("uses the same authenticated preview and waits for display before releasing a card", () => {
+    const { container, render, report } = setup();
+    const onPicture = vi.fn();
+    const still = {
+      uri: "https://preview.test/tab",
+      width: 390,
+      height: 740,
+      cacheKey: "preview-1",
+      headers: { Authorization: "mock" },
+    };
+    render("live", true, { still, onPicture });
+    expect(onPicture).not.toHaveBeenCalled();
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("data-auth")).toBe("mock");
+    act(() => {
+      img.dispatchEvent(new Event("load"));
+    });
+    expect(onPicture).toHaveBeenCalledOnce();
+    expect(usable()).toBe(false);
+    report();
+    expect(container.querySelector("img")).toBeNull();
+    expect(usable()).toBe(true);
+  });
+
   it("shows the Home's still as the last picture until the first frame decodes", () => {
     const { container, render, report } = setup();
     const still = { uri: "data:image/jpeg;base64,/9j/", width: 512, height: 384 };
@@ -382,11 +437,20 @@ describe("a browser tab drawn by the media link", () => {
     expect(container.querySelector(`img[src="${still.uri}"]`)).not.toBeNull();
     expect(container.textContent).toContain("Last picture");
     expect(container.textContent).not.toContain("Loading the page");
+    const veil = () =>
+      container
+        .querySelector('[data-testid="browser-stale-picture"]')
+        ?.getAttribute("data-entering");
+    expect(veil()).toBe("opening");
+    render("live", true, { still, stalePulse: 1 });
+    expect(veil()).toBe("now");
     expect(usable()).toBe(false);
     report();
     expect(container.querySelector(`img[src="${still.uri}"]`)).toBeNull();
     expect(container.textContent).not.toContain("Last picture");
     expect(usable()).toBe(true);
+    report({ phase: "connecting", stale: true });
+    expect(veil()).toBe("reconnect");
   });
 
   it("says when the picture failed and subscribes again on Try again", () => {
@@ -631,6 +695,27 @@ describe("touches on a media picture", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("keeps delivering wheel events for consecutive flicks on the same geometry", () => {
+    vi.useFakeTimers();
+    const { send } = ready();
+    for (let i = 0; i < 2; i++) {
+      send.mockClear();
+      act(() => {
+        const first = touch(200, 300);
+        native.gestures?.onPanResponderGrant?.(first.event, first.gesture);
+        vi.advanceTimersByTime(20);
+        const { event, gesture } = touch(200, 240, 0, -60);
+        native.gestures?.onPanResponderMove?.(event, gesture);
+        native.gestures?.onPanResponderRelease?.(event, gesture);
+      });
+      expect(send).toHaveBeenCalledWith(
+        sessionId,
+        expect.objectContaining({ type: "input.wheel", deltaY: 120 }),
+      );
+      act(() => void vi.advanceTimersByTime(150));
+    }
+  });
+
   it("scrolls the page under a drag without clicking it, as far as the finger went on the page", () => {
     const { send, zoom } = ready();
     act(() => {
@@ -815,7 +900,7 @@ describe("a Cloud Computer's browser waking", () => {
  * page takes the same path, state and input rules as a real one.
  */
 describe("the mock Home's page through the media surface stand-in", () => {
-  it("draws the tab's picture as live and takes a tap on it", async () => {
+  it("only declares the page live and takes a tap once the image is decoded", async () => {
     const { MockHostClient, mockConnectedAgents } = await import("@opensteer/client/mock");
     const host = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("seeded") });
     registerMobileMockMedia(host, {
@@ -852,6 +937,8 @@ describe("the mock Home's page through the media surface stand-in", () => {
         expect(container.querySelector('img[src^="data:image/png;base64,"]')).not.toBeNull(),
       );
       expect(native.surface, "a mock Home needs no native media link").toBeNull();
+      expect(usable()).toBe(false);
+      act(() => native.decode?.());
       expect(container.textContent).not.toContain("Loading the page");
       expect(container.textContent).not.toContain("Last picture");
       await vi.waitFor(() => expect(usable()).toBe(true));
@@ -1002,11 +1089,14 @@ describe("visual priority, aspect seeding, recoverable rebinds, and stable gestu
       });
       await vi.waitFor(() => expect(observedStill?.uri).toBe(cachedStill.uri));
 
-      render("live", true, { still: cachedStill });
+      const onPicture = vi.fn();
+      render("live", true, { still: cachedStill, onPicture });
       report();
+      expect(onPicture).toHaveBeenLastCalledWith("ready");
 
       // Host reports protected: cached still must be purged via forgetTabStill and hidden immediately.
       reportOnly({ phase: "protected", reason: "minimized", stale: true, hasPicture: false });
+      expect(onPicture).toHaveBeenLastCalledWith("protected");
       expect(observedStill).toBeNull();
       expect(container.querySelector(`img[src="${cachedStill.uri}"]`)).toBeNull();
 

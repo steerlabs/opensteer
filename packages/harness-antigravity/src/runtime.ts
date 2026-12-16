@@ -1,37 +1,76 @@
-import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
-import { once } from "node:events";
-import { setFileMode } from "@opensteer/shared/privateFiles";
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  open,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { createGunzip } from "node:zlib";
+// Managed install modeled on @opensteer/harness-acp's RegistryInstaller and T3
+// Code's AntigravityInstallation: Google's channel manifest names one release per
+// target; each verified release is published once, read-only, and activated by
+// atomically replacing a small pointer file.
+import { createHash, randomBytes } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { delay } from "@opensteer/shared/delay";
+import { sha256File } from "@opensteer/shared/fileDigest";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
+import { setPrivateDirectoryMode, setPrivateFileMode } from "@opensteer/shared/privateFiles";
 import { z } from "zod";
+import { extractAntigravityExecutable } from "./archive.js";
 import {
-  antigravityPlatform,
-  antigravityReleaseManifest,
+  antigravityManifestUrl,
+  antigravityMinimumVersion,
+  antigravityTarget,
   antigravityUnavailableReason,
-  type AntigravityPlatform,
-  type AntigravityReleaseAsset,
+  compareAntigravityVersions,
+  parseAntigravityRelease,
+  type AntigravityRelease,
+  type AntigravityTarget,
 } from "./release.js";
 
-const completeMarkerName = ".opensteer-antigravity-release.json";
-const CompleteMarkerSchema = z.strictObject({
-  archiveSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+/** How often a working install asks Google's channel for a newer release. */
+export const antigravityUpdateIntervalMs = 24 * 60 * 60 * 1_000;
+/** A replaced release stays this long, so another process can finish with it. */
+const retiredRetentionMs = 7 * antigravityUpdateIntervalMs;
+const maxDownloadBytes = 1_024 ** 3;
+const maxExecutableBytes = 1_024 ** 3;
+const maxManifestBytes = 64 * 1_024;
+const maxRecordBytes = 16 * 1_024;
+const manifestTimeoutMs = 30_000;
+const installTimeoutMs = 45 * 60_000;
+const markerName = ".opensteer-antigravity-release.json";
+const pointerName = "current.json";
+const versionPattern = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/u;
+const releaseDirectoryPattern = /^\d{1,6}\.\d{1,6}\.\d{1,6}-[a-f0-9]{8}$/u;
+
+const MarkerSchema = z.strictObject({
+  authMethods: z.array(z.string().min(1).max(128)).max(64),
+  executable: z.strictObject({
+    name: z.enum(["agy.exe", "antigravity"]),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+    sizeBytes: z.number().int().positive(),
+  }),
   protocolVersion: z.union([z.literal(1), z.literal(2)]),
-  version: z.string().min(1),
+  sha512: z.string().regex(/^[a-f0-9]{128}$/u),
+  target: z.string(),
+  version: z.string().regex(versionPattern),
 });
+type Marker = z.infer<typeof MarkerSchema>;
+
+const PointerSchema = z.strictObject({
+  checkedAt: z.number().int().nonnegative(),
+  directory: z.string().regex(releaseDirectoryPattern),
+  retired: z
+    .array(
+      z.strictObject({
+        at: z.number().int().nonnegative(),
+        directory: z.string().regex(releaseDirectoryPattern),
+      }),
+    )
+    .max(256),
+});
+type Pointer = z.infer<typeof PointerSchema>;
 
 export interface PreparedAntigravityRuntime {
+  /** Sign-in methods the release advertised when it was verified. */
+  readonly authMethods?: readonly string[];
   readonly directory: string;
   readonly executable: string;
   readonly protocolVersion: 1 | 2;
@@ -39,75 +78,400 @@ export interface PreparedAntigravityRuntime {
 }
 
 export interface AntigravityRuntimeIdentity {
+  readonly authMethods: readonly string[];
   readonly protocolVersion: 1 | 2;
+}
+
+export interface AntigravityRuntimeCandidate {
+  readonly directory: string;
+  readonly executable: string;
+  /** A private, empty directory the check may use as its profile and home. */
+  readonly scratchDirectory: string;
+  readonly version: string;
 }
 
 export interface PrepareAntigravityRuntimeOptions {
   readonly cacheDirectory: string;
   readonly fetch?: typeof fetch;
-  readonly platform?: AntigravityPlatform;
+  readonly now?: () => number;
   readonly signal: AbortSignal;
-  /** The ACP initialize check that must pass before immutable publication. */
+  readonly target?: AntigravityTarget;
+  /** The ACP initialize check a new release must pass before it is activated. */
   readonly validate: (
-    runtime: Omit<PreparedAntigravityRuntime, "protocolVersion">,
+    candidate: AntigravityRuntimeCandidate,
     signal: AbortSignal,
   ) => Promise<AntigravityRuntimeIdentity>;
 }
 
-export interface PrepareAntigravityRuntimeReleaseOptions extends PrepareAntigravityRuntimeOptions {
-  readonly asset: AntigravityReleaseAsset;
-  readonly version: string;
+export interface ActiveAntigravityRuntime {
+  readonly runtime: PreparedAntigravityRuntime;
+  /** True once a day has passed since Google's channel was last checked. */
+  readonly stale: boolean;
 }
 
-function releasePaths(
-  directory: string,
-  version: string,
-): Omit<PreparedAntigravityRuntime, "protocolVersion"> {
+interface Layout {
+  readonly pointer: string;
+  readonly releases: string;
+  readonly root: string;
+}
+
+interface InspectedRelease {
+  readonly marker: Marker;
+  readonly runtime: PreparedAntigravityRuntime;
+}
+
+/** Releases this process has handed out: never deleted while it runs. */
+const inUse = new Set<string>();
+const queues = new Map<string, Promise<void>>();
+
+function layout(cacheDirectory: string, target: AntigravityTarget): Layout {
+  const root = join(resolve(cacheDirectory), "antigravity", target);
+  return { pointer: join(root, pointerName), releases: join(root, "releases"), root };
+}
+
+function serialized<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const next = (queues.get(key) ?? Promise.resolve()).then(task);
+  const settled = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  queues.set(key, settled);
+  void settled.then(() => {
+    if (queues.get(key) === settled) queues.delete(key);
+  });
+  return next;
+}
+
+const windowsLockCodes = new Set(["EACCES", "EBUSY", "ENOTEMPTY", "EPERM"]);
+
+/**
+ * Windows briefly keeps handles on a fresh executable after its process exits
+ * or while antivirus scans it. Retry for up to ten seconds there.
+ */
+async function whileWindowsHoldsHandles<T>(operation: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (
+        process.platform !== "win32" ||
+        attempt >= 40 ||
+        !windowsLockCodes.has(nodeErrorCode(error) ?? "")
+      ) {
+        throw error;
+      }
+      await delay(250);
+    }
+  }
+}
+
+function invalidRelease(): Error {
+  return new Error("The installed Antigravity runtime is incomplete or changed");
+}
+
+async function assertRealDirectory(path: string): Promise<void> {
+  const details = await lstat(path);
+  if (!details.isDirectory() || details.isSymbolicLink()) throw invalidRelease();
+}
+
+async function readRecord<T extends z.ZodType>(path: string, schema: T): Promise<z.infer<T>> {
+  const details = await lstat(path);
+  if (!details.isFile() || details.size > maxRecordBytes) throw invalidRelease();
+  return schema.parse(JSON.parse(await readFile(path, "utf8")));
+}
+
+async function readPointer(path: string): Promise<Pointer | undefined> {
+  try {
+    return await readRecord(path, PointerSchema);
+  } catch (error) {
+    const code = nodeErrorCode(error);
+    if (code !== undefined && code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    return undefined;
+  }
+}
+
+async function inspectRelease(
+  releases: string,
+  name: string,
+  target: AntigravityTarget,
+  verifyDigest: boolean,
+): Promise<InspectedRelease> {
+  if (!releaseDirectoryPattern.test(name)) throw invalidRelease();
+  const directory = join(releases, name);
+  await assertRealDirectory(releases);
+  await assertRealDirectory(directory);
+  const marker = await readRecord(join(directory, markerName), MarkerSchema);
+  if (
+    marker.target !== target ||
+    !name.startsWith(`${marker.version}-`) ||
+    compareAntigravityVersions(marker.version, antigravityMinimumVersion) < 0 ||
+    marker.executable.name !== (target.startsWith("windows_") ? "agy.exe" : "antigravity")
+  ) {
+    throw invalidRelease();
+  }
+  const entries = (await readdir(directory)).sort();
+  const expected = [markerName, marker.executable.name].sort();
+  if (entries.length !== expected.length || entries.some((entry, i) => entry !== expected[i])) {
+    throw invalidRelease();
+  }
+  const executable = join(directory, marker.executable.name);
+  const details = await lstat(executable);
+  if (
+    !details.isFile() ||
+    details.size !== marker.executable.sizeBytes ||
+    (process.platform !== "win32" && (details.mode & 0o111) === 0)
+  ) {
+    throw invalidRelease();
+  }
+  if (verifyDigest && (await sha256File(executable)) !== marker.executable.sha256) {
+    throw invalidRelease();
+  }
   return {
-    directory,
-    executable: join(directory, "antigravity"),
-    version,
+    marker,
+    runtime: {
+      authMethods: marker.authMethods,
+      directory,
+      executable,
+      protocolVersion: marker.protocolVersion,
+      version: marker.version,
+    },
   };
 }
 
-async function assertReleaseDirectory(
-  directory: string,
-  asset: AntigravityReleaseAsset,
-  version: string,
-): Promise<PreparedAntigravityRuntime> {
-  const marker = CompleteMarkerSchema.parse(
-    JSON.parse(await readFile(join(directory, completeMarkerName), "utf8")),
-  );
-  if (marker.archiveSha256 !== asset.archive.sha256 || marker.version !== version) {
-    throw new Error("The cached Antigravity runtime does not match its release record");
-  }
-  const entries = await readdir(directory, { withFileTypes: true });
-  const expectedNames = new Set([
-    completeMarkerName,
-    ...asset.members.map((member) => member.name),
-  ]);
-  if (
-    entries.length !== expectedNames.size ||
-    entries.some((entry) => !expectedNames.has(entry.name))
-  ) {
-    throw new Error("The cached Antigravity runtime has unexpected members");
-  }
-  for (const member of asset.members) {
-    const details = await lstat(join(directory, member.name));
-    if (!details.isFile() || details.isSymbolicLink() || details.size !== member.sizeBytes) {
-      throw new Error(`The cached Antigravity member ${member.name} is invalid`);
-    }
-  }
-  return { ...releasePaths(directory, version), protocolVersion: marker.protocolVersion };
+function isFresh(pointer: Pointer, now: number): boolean {
+  const age = now - pointer.checkedAt;
+  return age >= 0 && age < antigravityUpdateIntervalMs;
 }
 
-async function downloadArchive(
-  asset: AntigravityReleaseAsset,
+/** POSIX directories are published read-only; make a tree removable again. */
+async function unlockTree(path: string): Promise<void> {
+  if (process.platform === "win32") return;
+  const details = await lstat(path).catch(() => undefined);
+  if (!details?.isDirectory() || details.isSymbolicLink()) return;
+  await setPrivateDirectoryMode(path, 0o700).catch(() => undefined);
+  for (const entry of await readdir(path, { withFileTypes: true }).catch(() => [])) {
+    if (entry.isDirectory()) await unlockTree(join(path, entry.name));
+  }
+}
+
+async function removeTree(path: string): Promise<boolean> {
+  try {
+    await unlockTree(path);
+    await whileWindowsHoldsHandles(() => rm(path, { force: true, recursive: true }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The last pinned installer named its directories by archive SHA-256. Its marker
+// recorded a successful handshake but no binary digest. These binary hashes come
+// from the single executable in each verified 1.5.16 archive.
+const legacyPins: Partial<Record<AntigravityTarget, { archive: string; executable: string }>> = {
+  darwin_arm64: {
+    archive: "ba47202f712de4c4a78fd787d81ba206d73e11c97572fc69420f29a77efc8d95",
+    executable: "b746bd68eb150f594e53af1e5577c8b101eaf33bd44ca10ac683af90e0630cf3",
+  },
+  darwin_amd64: {
+    archive: "14cd76a31e42ad461d6f8adf7631306cac37553f547aba0a0f111b0824d21c0c",
+    executable: "392853bbd5421242108b39be95709e921d6e1b4cbe33e1ae815276a5206c1e80",
+  },
+  linux_amd64: {
+    archive: "9bdab234d06bad1a61be2321072652eb06be78baff1acbfae47331da5a090abc",
+    executable: "05245f4346d16b679fd059a73081af0161607a76b4a164642bd007430934e785",
+  },
+  linux_arm64: {
+    archive: "7ddeec790084e550af18adb04a5b6c5fdf2db3e1026854f49901a04cb4265c7e",
+    executable: "7d077f7953c1f80d3fe3cac6c491c5c389bde3d05f8b3fc71b1a3f7e7f6a9cef",
+  },
+};
+const LegacyMarkerSchema = z.strictObject({
+  archiveSha256: z.string(),
+  protocolVersion: MarkerSchema.shape.protocolVersion,
+  version: z.literal("1.5.16"),
+});
+
+/** Only before the first managed activation. Serve the original in place so a
+ * failed refresh or a still-running session never loses its executable. */
+async function readLegacyRuntime(
+  cacheDirectory: string,
+  target: AntigravityTarget,
+): Promise<PreparedAntigravityRuntime | undefined> {
+  const pin = legacyPins[target];
+  if (!pin || compareAntigravityVersions("1.5.16", antigravityMinimumVersion) < 0) return undefined;
+  const directory = join(resolve(cacheDirectory), "antigravity", pin.archive);
+  const executable = join(directory, "antigravity");
+  try {
+    await assertRealDirectory(directory);
+    const marker = await readRecord(join(directory, markerName), LegacyMarkerSchema);
+    if (marker.archiveSha256 !== pin.archive || (await readdir(directory)).length !== 2)
+      return undefined;
+    const details = await lstat(executable);
+    if (
+      !details.isFile() ||
+      details.size > maxExecutableBytes ||
+      (process.platform !== "win32" && (details.mode & 0o111) === 0) ||
+      (await sha256File(executable)) !== pin.executable
+    )
+      return undefined;
+    inUse.add(directory);
+    return {
+      directory,
+      executable,
+      version: marker.version,
+      protocolVersion: marker.protocolVersion,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The one active release: verified members, no download, and whether a day has
+ * passed since Google's channel was last checked.
+ */
+export async function readActiveAntigravityRuntime(options: {
+  readonly cacheDirectory: string;
+  readonly now?: () => number;
+  readonly target?: AntigravityTarget;
+}): Promise<ActiveAntigravityRuntime | undefined> {
+  const target = options.target ?? antigravityTarget();
+  if (!target) return undefined;
+  const paths = layout(options.cacheDirectory, target);
+  const pointer = await readPointer(paths.pointer);
+  if (!pointer) {
+    const runtime = await readLegacyRuntime(options.cacheDirectory, target);
+    return runtime && { runtime, stale: true };
+  }
+  const active = await inspectRelease(paths.releases, pointer.directory, target, false).catch(
+    () => undefined,
+  );
+  if (!active) return undefined;
+  inUse.add(active.runtime.directory);
+  return {
+    runtime: active.runtime,
+    stale: !isFresh(pointer, (options.now ?? Date.now)()),
+  };
+}
+
+/**
+ * Returns a verified Antigravity runtime. Within a day of the last check it is
+ * the active release; otherwise Google's channel manifest is read and, for a
+ * new release, the file is downloaded, checked against the manifest's SHA-512,
+ * started for an ACP handshake from a private scratch profile, published
+ * read-only and activated. A failed or offline refresh keeps the working
+ * release, and nothing a running session uses is moved or removed.
+ */
+export function prepareAntigravityRuntime(
+  options: PrepareAntigravityRuntimeOptions,
+): Promise<PreparedAntigravityRuntime> {
+  const target = options.target ?? antigravityTarget();
+  if (!target) return Promise.reject(new Error(antigravityUnavailableReason()));
+  const paths = layout(options.cacheDirectory, target);
+  return serialized(paths.root, () => prepareSerialized(options, target, paths));
+}
+
+async function prepareSerialized(
+  options: PrepareAntigravityRuntimeOptions,
+  target: AntigravityTarget,
+  paths: Layout,
+): Promise<PreparedAntigravityRuntime> {
+  options.signal.throwIfAborted();
+  const now = options.now ?? Date.now;
+  const pointer = await readPointer(paths.pointer);
+  let current = pointer
+    ? await inspectRelease(paths.releases, pointer.directory, target, false).catch(() => undefined)
+    : undefined;
+  if (pointer && current && isFresh(pointer, now())) {
+    inUse.add(current.runtime.directory);
+    return current.runtime;
+  }
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(installTimeoutMs)]);
+  const request = options.fetch ?? fetch;
+  try {
+    const release = await fetchRelease(target, request, signal);
+    let chosen: InspectedRelease | undefined;
+    if (pointer && current?.marker.sha512 === release.sha512) {
+      // Trust the same release for another day only after rereading its bytes.
+      chosen = await inspectRelease(paths.releases, pointer.directory, target, true).catch(
+        () => undefined,
+      );
+      if (!chosen) current = undefined;
+    }
+    chosen ??= await installRelease({
+      paths,
+      release,
+      request,
+      signal,
+      validate: options.validate,
+    });
+    signal.throwIfAborted();
+    await activate(paths, pointer, basename(chosen.runtime.directory), now());
+    inUse.add(chosen.runtime.directory);
+    await removeLegacyReleases(options.cacheDirectory);
+    return chosen.runtime;
+  } catch (error) {
+    options.signal.throwIfAborted();
+    // An offline or failed refresh keeps the last working release.
+    if (current) {
+      inUse.add(current.runtime.directory);
+      return current.runtime;
+    }
+    if (!pointer) {
+      const legacy = await readLegacyRuntime(options.cacheDirectory, target);
+      options.signal.throwIfAborted();
+      if (legacy) return legacy;
+    }
+    throw error;
+  }
+}
+
+async function readBoundedText(response: Response, maximumBytes: number): Promise<string> {
+  if (!response.body) return "";
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength;
+    if (size > maximumBytes) throw new Error("Google's Antigravity release manifest is too large");
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function fetchRelease(
+  target: AntigravityTarget,
+  request: typeof fetch,
+  signal: AbortSignal,
+): Promise<AntigravityRelease> {
+  const response = await request(antigravityManifestUrl(target), {
+    headers: { accept: "application/json" },
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(manifestTimeoutMs)]),
+  });
+  if (!response.ok) {
+    throw new Error(`Google's Antigravity release manifest returned HTTP ${response.status}`);
+  }
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(await readBoundedText(response, maxManifestBytes));
+  } catch (error) {
+    signal.throwIfAborted();
+    throw new Error("Google's Antigravity release manifest could not be read", { cause: error });
+  }
+  const release = parseAntigravityRelease(manifest, target);
+  if (!release) {
+    throw new Error("Google's Antigravity release manifest does not name a usable release");
+  }
+  return release;
+}
+
+async function downloadRelease(
+  release: AntigravityRelease,
   destination: string,
   request: typeof fetch,
   signal: AbortSignal,
-): Promise<void> {
-  const response = await request(asset.archive.url, {
+): Promise<{ readonly sha256: string; readonly sizeBytes: number }> {
+  const response = await request(release.url, {
     headers: { "accept-encoding": "identity" },
     redirect: "error",
     signal,
@@ -115,379 +479,179 @@ async function downloadArchive(
   if (!response.ok || !response.body) {
     throw new Error(`Antigravity download failed with HTTP ${response.status}`);
   }
-  const statedLength = response.headers.get("content-length");
-  if (statedLength !== null && Number(statedLength) !== asset.archive.sizeBytes) {
-    throw new Error("The Antigravity download size did not match the pinned release");
+  const stated = response.headers.get("content-length");
+  if (stated !== null && (!/^\d+$/u.test(stated) || Number(stated) > maxDownloadBytes)) {
+    throw new Error("The Antigravity download is larger than allowed");
   }
+  const sha512 = createHash("sha512");
   const sha256 = createHash("sha256");
-  const sha512 = asset.archive.sha512 ? createHash("sha512") : undefined;
-  const file = await open(destination, "wx", 0o600);
   let sizeBytes = 0;
-  try {
-    for await (const chunk of response.body) {
-      signal.throwIfAborted();
-      const bytes = Buffer.from(chunk);
-      sizeBytes += bytes.byteLength;
-      if (sizeBytes > asset.archive.sizeBytes) {
-        throw new Error("The Antigravity download exceeded the pinned release size");
-      }
-      sha256.update(bytes);
-      sha512?.update(bytes);
-      await file.write(bytes);
-    }
-  } finally {
-    await file.close();
-  }
+  await pipeline(
+    Readable.from(response.body as AsyncIterable<Uint8Array>),
+    new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        sizeBytes += chunk.byteLength;
+        if (sizeBytes > maxDownloadBytes) {
+          done(new Error("The Antigravity download is larger than allowed"));
+          return;
+        }
+        sha512.update(chunk);
+        sha256.update(chunk);
+        done(null, chunk);
+      },
+    }),
+    createWriteStream(destination, { flags: "wx", mode: 0o600 }),
+    { signal },
+  );
   if (
-    sizeBytes !== asset.archive.sizeBytes ||
-    sha256.digest("hex") !== asset.archive.sha256 ||
-    (asset.archive.sha512 && sha512?.digest("hex") !== asset.archive.sha512)
+    sizeBytes === 0 ||
+    (stated !== null && Number(stated) !== sizeBytes) ||
+    sha512.digest("hex") !== release.sha512
   ) {
-    throw new Error("The Antigravity download failed its size or SHA-256 check");
+    throw new Error("The Antigravity download failed its size or SHA-512 check");
   }
+  return { sha256: sha256.digest("hex"), sizeBytes };
 }
 
-const tarBlockSize = 512;
-
-function isZeroBlock(block: Buffer): boolean {
-  for (let index = 0; index < block.byteLength; index += 1) {
-    if (block[index] !== 0) return false;
-  }
-  return true;
-}
-
-function parseTarString(block: Buffer, start: number, length: number): string {
-  const slice = block.subarray(start, start + length);
-  const terminator = slice.indexOf(0);
-  return slice.subarray(0, terminator >= 0 ? terminator : length).toString("utf8");
-}
-
-function parseTarOctal(block: Buffer, start: number, length: number): number {
-  const raw = parseTarString(block, start, length).trim();
-  if (!raw) return 0;
-  if (!/^[0-7]+$/u.test(raw)) {
-    throw new Error("The Antigravity archive contains an invalid tar header");
-  }
-  const value = Number.parseInt(raw, 8);
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error("The Antigravity archive contains an invalid tar header");
-  }
-  return value;
-}
-
-function verifyTarChecksum(header: Buffer): void {
-  const expected = parseTarOctal(header, 148, 8);
-  let actual = 0;
-  for (let index = 0; index < tarBlockSize; index += 1) {
-    actual += index >= 148 && index < 156 ? 32 : header[index]!;
-  }
-  if (actual !== expected) {
-    throw new Error("The Antigravity archive contains a corrupt tar header");
-  }
-}
-
-function normalizeTarMemberName(header: Buffer): string {
-  const name = parseTarString(header, 0, 100);
-  const prefix = parseTarString(header, 345, 155);
-  const combined = prefix ? `${prefix}/${name}` : name;
-  return combined.startsWith("./") ? combined.slice(2) : combined;
-}
-
-const unsupportedPaxKeys = new Set(["linkpath", "path", "size"]);
-const maxPaxRecordBytes = 64 * 1_024;
-
-function assertSafePaxRecord(payload: Buffer): void {
-  const text = payload.toString("utf8");
-  let offset = 0;
-  while (offset < text.length) {
-    const space = text.indexOf(" ", offset);
-    if (space < 0) throw new Error("The Antigravity archive contains an invalid PAX header");
-    const length = Number.parseInt(text.slice(offset, space), 10);
-    if (!Number.isSafeInteger(length) || length <= space - offset + 1) {
-      throw new Error("The Antigravity archive contains an invalid PAX header");
+/** Removes install leftovers a crashed or killed Runner left behind. */
+async function sweepLeftovers(paths: Layout, now: number): Promise<void> {
+  for (const [directory, pattern] of [
+    [paths.releases, /^\.install-/u],
+    [paths.root, /^\.current-[a-f0-9]{8}\.json$/u],
+  ] as const) {
+    for (const entry of await readdir(directory).catch(() => [])) {
+      if (!pattern.test(entry)) continue;
+      const path = join(directory, entry);
+      const details = await lstat(path).catch(() => undefined);
+      if (details && now - details.mtimeMs >= antigravityUpdateIntervalMs) await removeTree(path);
     }
-    const end = offset + length;
-    if (end > text.length) {
-      throw new Error("The Antigravity archive contains an invalid PAX header");
+  }
+}
+
+async function installRelease(input: {
+  readonly paths: Layout;
+  readonly release: AntigravityRelease;
+  readonly request: typeof fetch;
+  readonly signal: AbortSignal;
+  readonly validate: PrepareAntigravityRuntimeOptions["validate"];
+}): Promise<InspectedRelease> {
+  const { paths, release, signal } = input;
+  await mkdir(paths.releases, { mode: 0o700, recursive: true });
+  await assertRealDirectory(paths.root);
+  await assertRealDirectory(paths.releases);
+  await sweepLeftovers(paths, Date.now());
+  const staging = await mkdtemp(join(paths.releases, ".install-"));
+  try {
+    const runtimeDirectory = join(staging, "runtime");
+    await mkdir(runtimeDirectory, { mode: 0o700 });
+    const executable = join(runtimeDirectory, release.executableName);
+    let member: { readonly sha256: string; readonly sizeBytes: number };
+    if (release.format === "executable") {
+      member = await downloadRelease(release, executable, input.request, signal);
+      if (member.sizeBytes > maxExecutableBytes) {
+        throw new Error(`The Antigravity executable ${release.executableName} is invalid`);
+      }
+    } else {
+      const archive = join(staging, "download.tar.gz");
+      await downloadRelease(release, archive, input.request, signal);
+      member = await extractAntigravityExecutable({
+        archive,
+        destination: executable,
+        maximumBytes: maxExecutableBytes,
+        name: release.executableName,
+        signal,
+      });
+      await rm(archive, { force: true });
     }
-    const record = text.slice(space + 1, end).replace(/\n$/u, "");
-    const equals = record.indexOf("=");
-    if (equals > 0 && unsupportedPaxKeys.has(record.slice(0, equals))) {
-      throw new Error("The Antigravity archive contains unsupported PAX overrides");
-    }
-    offset = end;
+    await setPrivateFileMode(executable, 0o755);
+    const scratchDirectory = join(staging, "verify");
+    await mkdir(scratchDirectory, { mode: 0o700 });
+    const identity = await input.validate(
+      { directory: runtimeDirectory, executable, scratchDirectory, version: release.version },
+      signal,
+    );
+    signal.throwIfAborted();
+    const marker: Marker = {
+      authMethods: [...identity.authMethods],
+      executable: { name: release.executableName, ...member },
+      protocolVersion: identity.protocolVersion,
+      sha512: release.sha512,
+      target: release.target,
+      version: release.version,
+    };
+    await writeFile(join(runtimeDirectory, markerName), `${JSON.stringify(marker)}\n`, {
+      flag: "wx",
+      mode: 0o600,
+    });
+    // Files are read-only before publication; the directory is locked after the
+    // rename, because macOS needs write permission on a moved directory to update
+    // its `..` entry. Read-only files keep a self-updater from replacing them.
+    await setPrivateFileMode(executable, 0o555);
+    await setPrivateFileMode(join(runtimeDirectory, markerName), 0o400);
+    const name = `${release.version}-${randomBytes(4).toString("hex")}`;
+    const destination = join(paths.releases, name);
+    await whileWindowsHoldsHandles(() => rename(runtimeDirectory, destination));
+    await setPrivateDirectoryMode(destination, 0o500);
+    return await inspectRelease(paths.releases, name, release.target, false);
+  } finally {
+    await removeTree(staging);
   }
 }
 
 /**
- * Streams the verified `.tar.gz` archive into `directory`, writing only the
- * manifest's regular file members. Built purely on Node's `node:zlib`, so the
- * Runner bundle carries no external archive binary or native unzipper.
+ * Atomically points at `directory` and retires the previous release. Retired
+ * releases are removed after a week, unless this process launched them; a
+ * removal Windows refuses because the executable is still running is retried
+ * on a later activation.
  */
-async function extractReleaseMembers(
-  archive: string,
+async function activate(
+  paths: Layout,
+  previous: Pointer | undefined,
   directory: string,
-  asset: AntigravityReleaseAsset,
-  signal: AbortSignal,
+  now: number,
 ): Promise<void> {
-  const expected = new Map<string, number>(
-    asset.members.map((member) => [member.name, member.sizeBytes]),
-  );
-  const seen = new Set<string>();
-  const outputs: WriteStream[] = [];
-  let activeOutput: WriteStream | undefined;
-  let remainingFileBytes = 0;
-  let remainingPaddingBytes = 0;
-  let remainingPaxBytes = 0;
-  let paxChunks: Buffer[] = [];
-  let pending = Buffer.alloc(0);
-  let eofZeroBlocks = 0;
-  let writeError: Error | undefined;
-
-  const input = createReadStream(archive, { signal });
-  const gunzip = createGunzip();
-  input.on("error", (error) => {
-    gunzip.destroy(error);
-  });
-  input.pipe(gunzip);
-
-  const consumeChunk = async (chunk: Buffer): Promise<void> => {
-    signal.throwIfAborted();
-    if (writeError) throw writeError;
-    let offset = 0;
-    while (offset < chunk.byteLength) {
-      if (remainingPaxBytes > 0) {
-        const take = Math.min(remainingPaxBytes, chunk.byteLength - offset);
-        paxChunks.push(Buffer.from(chunk.subarray(offset, offset + take)));
-        remainingPaxBytes -= take;
-        offset += take;
-        if (remainingPaxBytes === 0) {
-          assertSafePaxRecord(Buffer.concat(paxChunks));
-          paxChunks = [];
-        }
-        continue;
-      }
-      if (remainingFileBytes > 0) {
-        const take = Math.min(remainingFileBytes, chunk.byteLength - offset);
-        const slice = chunk.subarray(offset, offset + take);
-        offset += take;
-        remainingFileBytes -= take;
-        if (activeOutput) {
-          const ok = activeOutput.write(slice);
-          if (!ok) await once(activeOutput, "drain");
-          if (writeError) throw writeError;
-          if (remainingFileBytes === 0) {
-            activeOutput.end();
-            activeOutput = undefined;
-          }
-        }
-        continue;
-      }
-      if (remainingPaddingBytes > 0) {
-        const drop = Math.min(remainingPaddingBytes, chunk.byteLength - offset);
-        remainingPaddingBytes -= drop;
-        offset += drop;
-        continue;
-      }
-      const need = tarBlockSize - pending.byteLength;
-      const take = Math.min(need, chunk.byteLength - offset);
-      const next = chunk.subarray(offset, offset + take);
-      offset += take;
-      pending = pending.byteLength === 0 ? Buffer.from(next) : Buffer.concat([pending, next]);
-      if (pending.byteLength < tarBlockSize) break;
-      const header = pending;
-      pending = Buffer.alloc(0);
-      if (isZeroBlock(header)) {
-        eofZeroBlocks += 1;
-        continue;
-      }
-      if (eofZeroBlocks > 0) {
-        throw new Error("The Antigravity archive contains unexpected trailing data");
-      }
-      verifyTarChecksum(header);
-      const typeFlag = header[156]!;
-      const size = parseTarOctal(header, 124, 12);
-      const paddedSize = Math.ceil(size / tarBlockSize) * tarBlockSize;
-      // Validate PAX extended header records (macOS bsdtar/Go archives can emit `x`/`g`)
-      // and reject any path/linkpath/size override.
-      if (typeFlag === 0x78 || typeFlag === 0x67) {
-        if (size > maxPaxRecordBytes) {
-          throw new Error("The Antigravity archive contains an oversized PAX header");
-        }
-        remainingPaxBytes = size;
-        remainingPaddingBytes = paddedSize - size;
-        paxChunks = [];
-        continue;
-      }
-      // Accept only regular files (`0` or `\0`).
-      if (typeFlag !== 0x30 && typeFlag !== 0x00) {
-        throw new Error("The Antigravity archive contains unexpected members");
-      }
-      const name = normalizeTarMemberName(header);
-      const expectedSize = expected.get(name);
-      if (expectedSize === undefined || seen.has(name)) {
-        throw new Error("The Antigravity archive contains unexpected members");
-      }
-      if (size !== expectedSize) {
-        throw new Error(`The Antigravity archive member ${name} is invalid`);
-      }
-      seen.add(name);
-      const output = createWriteStream(join(directory, name), { flags: "wx", mode: 0o700 });
-      output.on("error", (error) => {
-        writeError ??= error;
-      });
-      outputs.push(output);
-      if (size === 0) {
-        output.end();
-      } else {
-        activeOutput = output;
-        remainingFileBytes = size;
-        remainingPaddingBytes = paddedSize - size;
-      }
-    }
-  };
-
-  try {
-    for await (const raw of gunzip) {
-      await consumeChunk(raw as Buffer);
-    }
+  const retired = [...(previous?.retired ?? [])];
+  if (previous && previous.directory !== directory) {
+    retired.push({ at: now, directory: previous.directory });
+  }
+  // An interrupted or concurrent install may have published without activating.
+  for (const entry of await readdir(paths.releases)) {
     if (
-      pending.byteLength > 0 ||
-      remainingFileBytes > 0 ||
-      remainingPaddingBytes > 0 ||
-      remainingPaxBytes > 0 ||
-      eofZeroBlocks < 2
+      releaseDirectoryPattern.test(entry) &&
+      entry !== directory &&
+      !retired.some((release) => release.directory === entry)
     ) {
-      throw new Error("The Antigravity archive ended unexpectedly");
+      retired.push({ at: now, directory: entry });
     }
-    await Promise.all(
-      outputs.map((output) =>
-        output.writableFinished || output.destroyed ? undefined : once(output, "finish"),
-      ),
-    );
-    if (writeError) throw writeError;
-  } catch (error) {
-    input.destroy();
-    gunzip.destroy();
-    await Promise.all(
-      outputs.map(
-        (output) =>
-          new Promise<void>((resolveClose) => {
-            if (output.closed) return resolveClose();
-            output.once("close", resolveClose);
-            output.destroy();
-          }),
-      ),
-    );
-    throw error;
   }
-}
-
-async function inspectExtractedRelease(
-  directory: string,
-  asset: AntigravityReleaseAsset,
-): Promise<void> {
-  const entries = await readdir(directory, { withFileTypes: true });
-  if (
-    entries.length !== asset.members.length ||
-    entries.some((entry) => !asset.members.some((member) => member.name === entry.name))
-  ) {
-    throw new Error("The Antigravity archive contains unexpected members");
-  }
-  for (const member of asset.members) {
-    const details = await lstat(join(directory, member.name));
-    if (!details.isFile() || details.isSymbolicLink() || details.size !== member.sizeBytes) {
-      throw new Error(`The Antigravity archive member ${member.name} is invalid`);
+  const kept: Pointer["retired"] = [];
+  for (const release of retired) {
+    if (release.directory === directory) continue;
+    const path = join(paths.releases, release.directory);
+    if (now - release.at < retiredRetentionMs || inUse.has(path) || !(await removeTree(path))) {
+      kept.push(release);
     }
-    // Read + execute only: prevents the CLI's built-in updater from replacing our pinned binary.
-    await setFileMode(join(directory, member.name), 0o555);
   }
-}
-
-/** Returns the already-cached pinned runtime from disk without downloading, or null on miss. */
-export async function tryPreparedAntigravityRuntime(
-  cacheDirectory: string,
-  platform: AntigravityPlatform | undefined = antigravityPlatform(),
-): Promise<PreparedAntigravityRuntime | null> {
-  if (!platform) return null;
-  const asset = antigravityReleaseManifest.platforms[platform];
-  const destination = join(resolve(cacheDirectory, "antigravity"), asset.archive.sha256);
+  const record: Pointer = { checkedAt: now, directory, retired: kept.slice(-256) };
+  const temporary = join(paths.root, `.current-${randomBytes(4).toString("hex")}.json`);
   try {
-    return await assertReleaseDirectory(destination, asset, antigravityReleaseManifest.version);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-}
-
-/** Downloads, verifies, validates, and atomically publishes Google's pinned runtime. */
-export async function prepareAntigravityRuntime(
-  options: PrepareAntigravityRuntimeOptions,
-): Promise<PreparedAntigravityRuntime> {
-  const platform = options.platform ?? antigravityPlatform();
-  if (!platform) throw new Error(antigravityUnavailableReason());
-  const asset = antigravityReleaseManifest.platforms[platform];
-  return prepareAntigravityRuntimeRelease({
-    ...options,
-    asset,
-    version: antigravityReleaseManifest.version,
-  });
-}
-
-/** The release-parametric core is exported for small, deterministic archive tests. */
-export async function prepareAntigravityRuntimeRelease(
-  options: PrepareAntigravityRuntimeReleaseOptions,
-): Promise<PreparedAntigravityRuntime> {
-  const { asset } = options;
-  const parent = resolve(options.cacheDirectory, "antigravity");
-  const destination = join(parent, asset.archive.sha256);
-  try {
-    return await assertReleaseDirectory(destination, asset, options.version);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-
-  options.signal.throwIfAborted();
-  await mkdir(parent, { mode: 0o700, recursive: true });
-  const staging = await mkdtemp(join(parent, `.install-${asset.archive.sha256.slice(0, 12)}-`));
-  const archive = join(staging, "release.tar.gz");
-  const extracted = join(staging, "runtime");
-  try {
-    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(45 * 60_000)]);
-    await downloadArchive(asset, archive, options.fetch ?? fetch, signal);
-    await mkdir(extracted, { mode: 0o700 });
-    await extractReleaseMembers(archive, extracted, asset, signal);
-    await inspectExtractedRelease(extracted, asset);
-    const runtime = releasePaths(extracted, options.version);
-    const identity = await options.validate(runtime, signal);
-    await writeFile(
-      join(extracted, completeMarkerName),
-      `${JSON.stringify({
-        archiveSha256: asset.archive.sha256,
-        protocolVersion: identity.protocolVersion,
-        version: options.version,
-      })}\n`,
-      { flag: "wx", mode: 0o400 },
-    );
-    try {
-      await rename(extracted, destination);
-    } catch (error) {
-      if (
-        !(["EEXIST", "ENOTEMPTY"] as const).includes(
-          (error as NodeJS.ErrnoException).code as "EEXIST" | "ENOTEMPTY",
-        )
-      ) {
-        throw error;
-      }
-      return assertReleaseDirectory(destination, asset, options.version);
-    }
-    // Lock the published directory read-only after moving it into place (macOS requires write
-    // permission on a directory while `rename` updates its `..` entry) so the Go CLI cannot
-    // replace its binary in place.
-    await setFileMode(destination, 0o500);
-    return assertReleaseDirectory(destination, asset, options.version);
+    await writeFile(temporary, `${JSON.stringify(record)}\n`, { flag: "wx", mode: 0o600 });
+    await whileWindowsHoldsHandles(() => rename(temporary, paths.pointer));
   } finally {
-    await setFileMode(extracted, 0o700).catch(() => undefined);
-    await rm(staging, { force: true, recursive: true });
+    await rm(temporary, { force: true }).catch(() => undefined);
+  }
+}
+
+/** Earlier builds pinned one digest-named release directly below `antigravity/`. */
+async function removeLegacyReleases(cacheDirectory: string): Promise<void> {
+  const root = join(resolve(cacheDirectory), "antigravity");
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    if (
+      entry.isDirectory() &&
+      !inUse.has(join(root, entry.name)) &&
+      (/^[a-f0-9]{64}$/u.test(entry.name) || /^\.install-[a-f0-9]{12}-/u.test(entry.name))
+    ) {
+      await removeTree(join(root, entry.name));
+    }
   }
 }

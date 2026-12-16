@@ -1,3 +1,6 @@
+import { fxSteering } from "../session-capabilities.js";
+import { kimiOutcome } from "./kimi.js";
+import { devinUpdates, devinTasks, droidForm } from "./registry-extensions.js";
 import { OpensteerError, harnessSessionBrokenFailureCode } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type {
@@ -69,7 +72,13 @@ export function agentHooks(
   kiro?: KiroSession,
 ): AcpNativeHooks {
   return {
-    ...(kiro ? { normalizeUpdate: kiro.normalize } : {}),
+    ...(kiro ? { normalizeUpdate: kiro.normalize, queueSteer: kiro.steer } : {}),
+    ...(id === "fx"
+      ? { steerPromptMetadata: (info) => (fxSteering(info) ? { fx: { steer: true } } : undefined) }
+      : {}),
+    ...(id === "devin" ? { normalizeUpdate: devinUpdates } : {}),
+    ...(id === "kimi-code" ? { watchPromptOutcome: kimiOutcome } : {}),
+    ...(id === "factory-droid" ? { extractElicitationForm: droidForm } : {}),
     ...(id === "github-copilot-cli" ? { normalizeUpdate: copilotUpdates() } : {}),
     classifyError(error, context) {
       if (error instanceof OpensteerError) return error;
@@ -90,10 +99,15 @@ export function agentHooks(
         retryable: lost,
       });
     },
-    permissionDisposition: (_request, context) =>
-      context.accessMode === "full-access" ? "allow" : "ask",
+    // Devin plan exits can put a bypass first among several allow_once choices.
+    permissionDisposition: (request, context) =>
+      context.accessMode === "full-access" &&
+      !(id === "devin" && request.options.some((o) => o.id.trim() === "plan_bypass"))
+        ? "allow"
+        : "ask",
     permissionChoices: (request) =>
       request.options
+        .filter((o) => id !== "devin" || o.id.trim() !== "plan_bypass")
         .filter(
           (o) =>
             !o.kind.endsWith("_always") ||
@@ -109,6 +123,7 @@ export function agentHooks(
                 ? "reject-once"
                 : "other",
         })),
-    toolUpdates: (call) => (id === "kiro" ? kiroTasks(call) : tasks(id, call)),
+    toolUpdates: (call) =>
+      id === "kiro" ? kiroTasks(call) : id === "devin" ? devinTasks(call) : tasks(id, call),
   };
 }

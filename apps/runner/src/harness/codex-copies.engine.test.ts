@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   createId,
   harnessKindRecord,
+  harnessRuntimeVersion,
   HarnessIdSchema,
   ModelSelectionSchema,
   type HarnessId,
@@ -150,7 +151,7 @@ it.skipIf(!oldCodex || !oldVersion)(
     );
     cleanups.push(() => harnesses.close());
     await expect(harnesses.installationNotice(codex)).resolves.toBe(
-      `Using Opensteer’s own Codex 0.162.0: the one on this computer (${oldVersion}) is too old.`,
+      `Using Opensteer’s own Codex ${harnessRuntimeVersion("codex")}: the one on this computer (${oldVersion}) is too old.`,
     );
 
     const definition = {

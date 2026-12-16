@@ -14,8 +14,8 @@ export function CopyBlock({
   readonly onCopy?: () => void;
   readonly value: string;
 }) {
-  const [copied, setCopied] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [result, setResult] = useState<{ value: string; copied: boolean }>();
+  const copied = result?.value === value ? result.copied : undefined;
   return (
     <div className={["computers-copy-block", className].filter(Boolean).join(" ")}>
       <div>
@@ -24,7 +24,7 @@ export function CopyBlock({
           className="btn btn--ghost btn--small"
           onClick={() => {
             onCopy?.();
-            void copyText(value).then((success) => (success ? setCopied(true) : setFailed(true)));
+            void copyText(value).then((copied) => setResult({ value, copied }));
           }}
           type="button"
         >
@@ -32,8 +32,10 @@ export function CopyBlock({
         </button>
       </div>
       <code>{value}</code>
-      {failed ? (
-        <small className="field__hint">Copy was blocked. Select the text to copy it.</small>
+      {copied === false ? (
+        <small className="field__hint" role="status">
+          Copy was blocked. Select the text to copy it.
+        </small>
       ) : null}
     </div>
   );

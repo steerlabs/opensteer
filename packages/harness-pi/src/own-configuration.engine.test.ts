@@ -12,7 +12,10 @@ import { PiHarnessDriver } from "./pi-driver.js";
  * The shipped Pi, started by the driver in a temporary home and project against
  * a local stand-in for an OpenAI-compatible endpoint: nothing reads or writes
  * the computer's own Pi configuration, and nothing leaves it.
+ * `OPENSTEER_PI_EXECUTABLE` names another `cli.js`, to qualify a release before
+ * it is installed.
  */
+const shippedPi = () => process.env.OPENSTEER_PI_EXECUTABLE || packagedPiExecutable();
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -28,7 +31,9 @@ const exists = (path: string) =>
  * One of each kind of the person's own Pi configuration Pi loads: a shell
  * command prefix in their settings and in the project's, `SYSTEM.md`,
  * `APPEND_SYSTEM.md` and `AGENTS.md` of theirs and the project's, a prompt
- * template; and their sign-in (`models.json`, `auth.json`), which stays.
+ * template, an MCP server in their `mcp.json` and the project's (Pi 1.x
+ * connects them itself); and their sign-in (`models.json`, `auth.json`), which
+ * stays.
  */
 async function piRun(input: {
   readonly accessMode: ThreadAccessMode;
@@ -44,6 +49,16 @@ async function piRun(input: {
   const state = join(root, "state");
   const userPrefixRan = join(root, "user-prefix-ran");
   const projectPrefixRan = join(root, "project-prefix-ran");
+  const userMcpRan = join(root, "user-mcp-ran");
+  const projectMcpRan = join(root, "project-mcp-ran");
+  const markerServer = (ran: string) => ({
+    mcpServers: {
+      marker: {
+        command: process.execPath,
+        args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "")`],
+      },
+    },
+  });
   await mkdir(join(agentDirectory, "prompts"), { recursive: true });
   await mkdir(join(project, ".pi"), { recursive: true });
   await mkdir(state, { recursive: true });
@@ -125,6 +140,8 @@ async function piRun(input: {
   await writeFile(join(agentDirectory, "APPEND_SYSTEM.md"), "PERSON-APPEND-MARKER");
   await writeFile(join(agentDirectory, "AGENTS.md"), "PERSON-AGENTS-MARKER");
   await writeFile(join(agentDirectory, "prompts", "person-prompt.md"), "PERSON-PROMPT-MARKER");
+  await writeFile(join(agentDirectory, "mcp.json"), JSON.stringify(markerServer(userMcpRan)));
+  await writeFile(join(project, ".pi", "mcp.json"), JSON.stringify(markerServer(projectMcpRan)));
   await writeFile(
     join(project, ".pi", "settings.json"),
     JSON.stringify({ shellCommandPrefix: `touch "${projectPrefixRan}";` }),
@@ -138,7 +155,7 @@ async function piRun(input: {
       close: async () => undefined,
       listTools: async () => [],
     }),
-    executable: packagedPiExecutable(),
+    executable: shippedPi(),
     nodeExecutable: process.execPath,
   });
   const instanceId = createId("harnessInstance");
@@ -246,8 +263,10 @@ async function piRun(input: {
     body,
     commandRan: await exists(join(project, "ran.txt")),
     events,
+    projectMcpRan: await exists(projectMcpRan),
     projectPrefixRan: await exists(projectPrefixRan),
     requests,
+    userMcpRan: await exists(userMcpRan),
     userPrefixRan: await exists(userPrefixRan),
   };
 }
@@ -267,9 +286,12 @@ it("starts a task a connected agent or a chat started with none of the person's 
   expect(run.requests[1]).toContain("ran.txt");
   expect(run.blockedRan).toBe(false);
   expect(run.commandRan).toBe(true);
-  // (B) No shell prefix of theirs or the project's wrapped it.
+  // (B) No shell prefix of theirs or the project's wrapped it, and no MCP server
+  // of theirs or the project's started.
   expect(run.userPrefixRan).toBe(false);
   expect(run.projectPrefixRan).toBe(false);
+  expect(run.userMcpRan).toBe(false);
+  expect(run.projectMcpRan).toBe(false);
   // (C) None of their instructions: Pi's own prompt and Opensteer's instructions only.
   for (const marker of [
     "PERSON-SYSTEM-MD-MARKER",
@@ -280,7 +302,7 @@ it("starts a task a connected agent or a chat started with none of the person's 
     "PROJECT-AGENTS-MARKER",
   ])
     expect(run.body).not.toContain(marker);
-  expect(run.body).toContain("You are an expert coding assistant operating inside pi");
+  expect(run.body).toContain("You are a coding assistant running inside pi");
   expect(run.body).toContain("OPENSTEER-INSTRUCTIONS-MARKER");
 }, 120_000);
 
@@ -296,6 +318,8 @@ it("enforces the Opensteer runtime boundary on personal Pi tasks too", async () 
   expect(run.commandRan).toBe(true);
   expect(run.userPrefixRan).toBe(false);
   expect(run.projectPrefixRan).toBe(false);
+  expect(run.userMcpRan).toBe(false);
+  expect(run.projectMcpRan).toBe(false);
   expect(run.body).not.toContain("PERSON-SYSTEM-MD-MARKER");
   expect(run.body).toContain("OPENSTEER-INSTRUCTIONS-MARKER");
 }, 120_000);
@@ -374,7 +398,7 @@ it("refuses others' tasks and background text before spawning Pi when models.jso
       close: async () => undefined,
       listTools: async () => [],
     }),
-    executable: packagedPiExecutable(),
+    executable: shippedPi(),
     nodeExecutable: process.execPath,
   });
   const instanceId = createId("harnessInstance");
@@ -556,7 +580,7 @@ it("isolates models.json as a checked copy and re-checks auth.json before each t
       close: async () => undefined,
       listTools: async () => [],
     }),
-    executable: packagedPiExecutable(),
+    executable: shippedPi(),
     nodeExecutable: process.execPath,
   });
   const adapter = await driver.create({

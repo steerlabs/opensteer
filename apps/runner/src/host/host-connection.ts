@@ -3,6 +3,7 @@ import { AppServerError } from "../apps/app-server-manager.js";
 import { harnessMinimumVersion } from "@opensteer/core";
 import { meetsMinimumVersion } from "@opensteer/harness";
 import { constants } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { open } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { setTimeout as waitForAgentHome } from "node:timers/promises";
@@ -484,7 +485,8 @@ export class ReconnectingHostConnection {
   /** What the current socket advertised at handshake. */
   #advertisedCapabilities:
     | {
-        readonly signature: string;
+        drivers: readonly HarnessDriverAvailability[];
+        readonly supportsHarnessDriverUpdates: boolean;
         readonly socket: WebSocket;
         readonly withheldContainment: boolean;
         readonly supportsHarnessCatalogReconciled: boolean;
@@ -829,8 +831,8 @@ export class ReconnectingHostConnection {
     this.#capabilityRecheckTimer.unref?.();
   }
 
-  // Engines and earlier-boot containment are advertised only at handshake.
-  // Runs survive a reconnect, but trigger programs and sign-ins may not.
+  // Engine readiness and earlier-boot containment require a handshake. A
+  // download or inspection must not disconnect other work on this computer.
   recheckEngines(): void {
     this.#clearCapabilityRecheckTimer();
     const advertised = this.#advertisedCapabilities;
@@ -842,8 +844,20 @@ export class ReconnectingHostConnection {
       advertised.supportsHarnessCatalogReconciled,
     );
     const containmentReady = advertised.withheldContainment && !runtime.pendingEarlierStops.length;
-    if (!containmentReady && engineSignature(drivers) === advertised.signature) {
+    const updates = liveDriverUpdates(advertised.drivers, drivers);
+    if (!containmentReady && updates) {
       if (advertised.withheldContainment) this.#scheduleCapabilityRecheck();
+      // Older Hosts learn these details at the next natural handshake.
+      const active = this.#activeSink;
+      if (!advertised.supportsHarnessDriverUpdates || active?.socket !== advertised.socket) return;
+      advertised.drivers = drivers;
+      for (const update of updates) {
+        void active.sink.send(update).catch(() => {
+          this.#logger.error("Could not report AI engine details", {
+            driverKind: update.driverKind,
+          });
+        });
+      }
       return;
     }
     const serving = this.#work;
@@ -1178,7 +1192,8 @@ export class ReconnectingHostConnection {
     );
     this.#advertisedCapabilities = advertisedDrivers
       ? {
-          signature: engineSignature(advertisedDrivers),
+          drivers: advertisedDrivers,
+          supportsHarnessDriverUpdates: first.harnessDriverUpdates === true,
           socket,
           supportsHarnessCatalogReconciled,
           withheldContainment,
@@ -3959,14 +3974,39 @@ function driversForHost<T extends HarnessDriverAvailability>(
     : drivers.filter(({ driverKind }) => driverKind !== "acp");
 }
 
-function engineSignature(drivers: readonly HarnessDriverAvailability[]): string {
-  return JSON.stringify(
-    drivers.map(({ driverKind, readiness, sources }) => [
+/**
+ * A newly installed or removed CLI changes which profiles a Host can seed
+ * and the driver's access modes. Only a new handshake can convey that.
+ */
+function liveDriverUpdates(
+  previous: readonly HarnessDriverAvailability[],
+  current: readonly HarnessDriverAvailability[],
+): Extract<RunnerOperationalReport, { type: "runner.harness-driver" }>[] | undefined {
+  if (previous.length !== current.length) return undefined;
+  const updates: Extract<RunnerOperationalReport, { type: "runner.harness-driver" }>[] = [];
+  for (const [index, driver] of current.entries()) {
+    const before = previous[index]!;
+    if (before.driverKind !== driver.driverKind || before.readiness !== driver.readiness)
+      return undefined;
+    if (driver.readiness === "unavailable" || before.readiness === "unavailable") continue;
+    const sourcesChanged = !isDeepStrictEqual(before.sources, driver.sources);
+    if (sourcesChanged && driver.managedRuntime?.kind !== "downloaded") return undefined;
+    if (
+      !sourcesChanged &&
+      (before.steering ?? false) === (driver.steering ?? false) &&
+      isDeepStrictEqual(before.managedRuntime, driver.managedRuntime)
+    )
+      continue;
+    const { driverKind, managedRuntime, sources, steering } = driver;
+    updates.push({
+      type: "runner.harness-driver",
       driverKind,
-      readiness,
-      (sources ?? []).map(({ sourceId, stateKinds }) => [sourceId, [...stateKinds]]),
-    ]),
-  );
+      managedRuntime,
+      sources,
+      steering: steering ?? false,
+    });
+  }
+  return updates;
 }
 
 /**

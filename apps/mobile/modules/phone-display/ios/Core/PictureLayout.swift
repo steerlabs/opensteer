@@ -13,8 +13,10 @@ struct PictureLayout: Equatable {
   var upscale: Bool
   /// The radius of a corner where the picture floats free of the view.
   var cornerRadius: Double
+  private let pinToTop: Bool
 
-  init(width: Int, height: Int, config: MediaConfigBody? = nil, upscale: Bool, cornerRadius: Double) {
+  init(width: Int, height: Int, config: MediaConfigBody? = nil, upscale: Bool, cornerRadius: Double,
+       browserPage: Bool = false) {
     self.width = width
     self.height = height
     self.cornerRadius = cornerRadius
@@ -23,7 +25,9 @@ struct PictureLayout: Equatable {
       regionWidth = crop.width
       regionHeight = crop.height
       self.upscale = false
+      pinToTop = false
     } else {
+      pinToTop = browserPage
       if let config, config.displayWindow != true,
          config.viewportWidth.isFinite, config.viewportWidth > 0,
          config.viewportHeight.isFinite, config.viewportHeight > 0 {
@@ -42,13 +46,14 @@ struct PictureLayout: Equatable {
     return Int(ceil(min(4096, pixels * zoom)))
   }
 
-  /// Where the raster draws inside a view of `size`, centred; nil when either is empty.
+  /// A browser page shares the top edge with its card through a resize. Other views stay centred.
   func rect(in size: CGSize) -> CGRect? {
     let values = [Double(size.width), Double(size.height), Double(width), Double(height), regionWidth, regionHeight]
     guard values.allSatisfy({ $0.isFinite && $0 > 0 }) else { return nil }
     let scale = min(upscale ? .infinity : 1, Double(size.width) / regionWidth, Double(size.height) / regionHeight)
     let fitted = CGSize(width: regionWidth * scale, height: regionHeight * scale)
-    return CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2, width: fitted.width, height: fitted.height)
+    return CGRect(x: (size.width - fitted.width) / 2, y: pinToTop ? 0 : (size.height - fitted.height) / 2,
+                  width: fitted.width, height: fitted.height)
   }
 
   /// Mirrors browserFrameCornerRadii: centred, the picture's corners are round

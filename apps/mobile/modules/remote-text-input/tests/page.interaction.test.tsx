@@ -137,6 +137,7 @@ vi.mock("../../../src/ui/motion.js", () => ({
   exit: undefined,
   move: undefined,
 }));
+vi.mock("expo-image", () => ({ Image: () => null }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("expo-haptics", () => ({}));
 vi.mock("../../../src/client/mobile-client.js", () => ({ operationDetail: () => "error" }));

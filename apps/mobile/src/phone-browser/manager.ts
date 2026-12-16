@@ -35,6 +35,7 @@ import {
   type RunnerAuxiliaryFrameFence,
 } from "@opensteer/protocol/runner-auxiliary";
 import { z } from "zod";
+import { decodeBase64Url } from "@opensteer/shared/base64url";
 import { safeMessage } from "@opensteer/shared/safeMessage";
 import type { ProtocolError } from "@opensteer/protocol";
 import { pageBrowserTabs } from "@opensteer/protocol/browser-actions";
@@ -463,6 +464,13 @@ export class PhoneBrowserManager {
       input.deploymentId === this.#deploymentId &&
       !!tab &&
       tab.state !== "closed" &&
+      tab.state !== "discarded" &&
+      !tab.dialog &&
+      !tab.metadata.loading &&
+      !tab.metadata.pendingUrl &&
+      !tab.metadata.navigationFailed &&
+      !tab.metadata.navigationError &&
+      /^https?:\/\//u.test(tab.metadata.url) &&
       !session?.closing &&
       identity?.kind === "profile-local" &&
       !!identity.binding.bindingId &&
@@ -484,7 +492,7 @@ export class PhoneBrowserManager {
   } | null> {
     const tab = this.#localTab(surfaceId);
     if (!tab || typeof this.#native.capturePreview !== "function") return null;
-    const { generation, documentId } = tab.metadata;
+    const { generation, documentId, url } = tab.metadata;
     const deploymentId = this.#deploymentId;
     const identity = { deploymentId, surfaceId, generation, documentId };
     if (!this.isPreviewCurrent(identity)) return null;
@@ -494,14 +502,26 @@ export class PhoneBrowserManager {
         epoch,
         surfaceId,
         maxWidth: 512,
-        quality: 60,
+        quality: 75,
         expectedGeneration: generation,
         expectedDocumentId: documentId,
+        expectedUrl: url,
       });
-      if (!result?.base64 || epoch !== this.#epoch || !this.isPreviewCurrent(identity)) return null;
-      const raw = globalThis.atob(result.base64);
-      const bytes = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      if (
+        !result?.base64 ||
+        epoch !== this.#epoch ||
+        this.#tabs.get(surfaceId) !== tab ||
+        tab.metadata.url !== url ||
+        !this.isPreviewCurrent(identity)
+      )
+        return null;
+      // Hermes doesn't always expose atob. Native returns padded standard Base64.
+      const bytes = decodeBase64Url(
+        result.base64
+          .replaceAll("+", "-")
+          .replaceAll("/", "_")
+          .replace(/={1,2}$/u, ""),
+      );
       return {
         uri: `data:image/jpeg;base64,${result.base64}`,
         bytes,

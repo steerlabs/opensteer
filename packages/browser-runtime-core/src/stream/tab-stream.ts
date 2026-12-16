@@ -101,10 +101,11 @@ const cdpAckTimeoutMs = 1_000;
 const cdpSettleMs = 350;
 const cdpSettleIntervalMs = 2_000;
 const cdpSharpQuality = 88;
+const cdpDenseQuality = 80;
 const cdpMinSettleBitrateBps = 600_000;
 const cdpQualityTiers = [
   { bitrateBps: 4_000_000, quality: cdpSharpQuality },
-  { bitrateBps: 1_500_000, quality: 80 },
+  { bitrateBps: 1_500_000, quality: cdpDenseQuality },
   { bitrateBps: cdpMinSettleBitrateBps, quality: 68 },
 ] as const;
 
@@ -136,7 +137,9 @@ export function readPageMediaConfig(
   const capture = binding.page.capture?.read();
   const viewportWidth = Math.max(1, viewport?.width ?? capture?.width ?? 1280);
   const viewportHeight = Math.max(1, viewport?.height ?? capture?.height ?? 800);
-  const deviceScaleFactor = Math.max(0.5, capture?.rasterScale ?? 1);
+  const rasterScale =
+    binding.page.media || binding.page.capture ? capture?.rasterScale : binding.cdp.rasterScale;
+  const deviceScaleFactor = Math.max(0.5, rasterScale ?? 1);
   return {
     viewportWidth,
     viewportHeight,
@@ -579,7 +582,7 @@ export class TabStream {
 
   async #pushStill(producer: PageMediaSession, owed: AbortSignal): Promise<void> {
     const configSeq = this.#configSeq;
-    const jpeg = await this.#captureStill(owed, 80);
+    const jpeg = await this.#captureStill(owed, 80, this.#cdpDriver?.stillBounds);
     if (
       jpeg &&
       !owed.aborted &&
@@ -790,6 +793,12 @@ class CdpJpegMediaDriver implements PageMediaSession {
     return (((this.#sessionGen & 0xffff) << 16) | (this.#localEpoch & 0xffff)) >>> 0;
   }
 
+  /** The fallback picture must fit the same decoder budget as a cast frame. */
+  get stillBounds(): StillBounds {
+    const { maxWidth, maxHeight } = this.#castSettings ?? this.#desiredScreencastSettings();
+    return { width: maxWidth, height: maxHeight, maxBytes: MEDIA_MAX_FRAME_PAYLOAD_BYTES };
+  }
+
   #desiredScreencastSettings(): ScreencastSettings {
     const bitrate = this.#budget.maxBitrateBps;
     const currentQuality = this.#castSettings?.quality;
@@ -798,26 +807,23 @@ class CdpJpegMediaDriver implements PageMediaSession {
       // A cast keeps its tier until the bitrate crosses the other side of the band.
       return bitrate >= bitrateBps * (currentQuality >= quality ? 0.85 : 1.15);
     });
+    // On the two lowest bandwidth tiers save the extra mobile pixels. Reuse
+    // the quality hysteresis so a fluctuating link cannot keep restarting the cast.
+    const scale = (tier?.quality ?? 0) >= cdpDenseQuality ? this.#config.deviceScaleFactor : 1;
     return {
       quality: tier?.quality ?? 55,
       maxWidth: Math.max(
         1,
         Math.min(
           this.#budget.maxLongSide,
-          Math.round(
-            (this.#config.crop?.width ?? this.#config.viewportWidth) *
-              this.#config.deviceScaleFactor,
-          ),
+          Math.round((this.#config.crop?.width ?? this.#config.viewportWidth) * scale),
         ),
       ),
       maxHeight: Math.max(
         1,
         Math.min(
           this.#budget.maxLongSide,
-          Math.round(
-            (this.#config.crop?.height ?? this.#config.viewportHeight) *
-              this.#config.deviceScaleFactor,
-          ),
+          Math.round((this.#config.crop?.height ?? this.#config.viewportHeight) * scale),
         ),
       ),
     };

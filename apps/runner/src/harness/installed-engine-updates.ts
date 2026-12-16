@@ -1,5 +1,7 @@
-import { release } from "node:os";
 import { codexCliVersion } from "@opensteer/harness-codex";
+import { release } from "node:os";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { harnessCatalog } from "@opensteer/core";
 import type { InstalledEngineUpdateFacts, ResolvedEngineInstall } from "@opensteer/harness";
 import { selectEnvironment } from "@opensteer/shared/userEnvironment";
@@ -9,6 +11,53 @@ type InstalledEngineKind = Extract<
   (typeof harnessCatalog)[number],
   { readonly runtime: { readonly shape: "installed" } } | { readonly installed: object }
 >["kind"];
+
+// The native Claude updater uses the computer's channel, which may trail npm.
+// Managed settings and ordered policy drop-ins override the user's settings.
+export async function claudeUpdateChannel(
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  signal: AbortSignal,
+) {
+  const managed =
+    platform === "win32"
+      ? join(
+          environment.ProgramFiles || environment.PROGRAMFILES || "C:\\Program Files",
+          "ClaudeCode",
+        )
+      : platform === "darwin"
+        ? "/Library/Application Support/ClaudeCode"
+        : "/etc/claude-code";
+  const dropIns = join(managed, "managed-settings.d");
+  const home = environment.USERPROFILE || environment.HOME;
+  const config = environment.CLAUDE_CONFIG_DIR || (home && join(home, ".claude"));
+  const names = await readdir(dropIns).catch(() => []);
+  const files = [
+    ...names
+      .filter((name) => name.endsWith(".json") && !name.startsWith("."))
+      .sort()
+      .reverse()
+      .map((name) => join(dropIns, name)),
+    join(managed, "managed-settings.json"),
+    ...(config ? [join(config, "settings.json")] : []),
+  ];
+  for (const path of files) {
+    signal.throwIfAborted();
+    try {
+      const settings: unknown = JSON.parse(await readFile(path, { encoding: "utf8", signal }));
+      if (
+        settings &&
+        typeof settings === "object" &&
+        "autoUpdatesChannel" in settings &&
+        (settings.autoUpdatesChannel === "stable" || settings.autoUpdatesChannel === "latest")
+      )
+        return settings.autoUpdatesChannel;
+    } catch {
+      // The file is optional and may be absent on a personal computer.
+    }
+  }
+  return "latest";
+}
 
 /**
  * Installation-specific facts only; ownership policy lives in the shared
@@ -30,7 +79,12 @@ export const installedEngineUpdateFacts: Record<
     ...(process.platform === "darwin" && Number.parseInt(release(), 10) < 24
       ? {}
       : {
-          native: { realPathIncludes: ["/.fx/bin/"], updateArgs: ["upgrade"] },
+          homebrew: { formula: "fx-agent" },
+          native: {
+            realPathIncludes: ["/.fx/bin/"],
+            updateArgs: ["upgrade"],
+            release: { url: "https://releases.fx.sh/latest.txt" },
+          },
         }),
     version: { args: ["--version"], pattern: /(?:^|\s)v?(\d+\.\d+\.\d+)/m },
   },
@@ -38,7 +92,15 @@ export const installedEngineUpdateFacts: Record<
     executableName: "Claude Code",
     homebrew: { cask: "claude-code" },
     native: {
-      realPathIncludes: ["/.local/share/claude/versions/"],
+      realPathIncludes: ["/claude/versions/"],
+      realPathEndsWith: "/.local/bin/claude.exe",
+      environmentVariables: ["CLAUDE_CONFIG_DIR"],
+      release: {
+        url: async (environment, platform, signal) => {
+          const channel = await claudeUpdateChannel(environment, platform, signal);
+          return `https://downloads.claude.ai/claude-code-releases/${channel}`;
+        },
+      },
       updateArgs: ["update"],
     },
     packageName: "@anthropic-ai/claude-code",
@@ -49,6 +111,10 @@ export const installedEngineUpdateFacts: Record<
     homebrew: { cask: "codex" },
     native: {
       realPathIncludes: ["/.codex/packages/standalone/", "/programs/openai/codex/bin/"],
+      release: {
+        url: "https://registry.npmjs.org/@openai%2fcodex/latest",
+        versionField: "version",
+      },
       updateArgs: ["update"],
     },
     packageName: "@openai/codex",

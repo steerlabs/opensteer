@@ -84,14 +84,12 @@ import {
   extractAntigravityElicitationForm,
   extractAntigravityPermissionQuestion,
 } from "./questions.js";
+import { antigravityTarget, antigravityUnavailableReason } from "./release.js";
 import {
-  antigravityPlatform,
-  antigravityReleaseManifest,
-  antigravityUnavailableReason,
-} from "./release.js";
-import {
+  antigravityUpdateIntervalMs,
   prepareAntigravityRuntime,
-  tryPreparedAntigravityRuntime,
+  readActiveAntigravityRuntime,
+  type AntigravityRuntimeCandidate,
   type AntigravityRuntimeIdentity,
   type PreparedAntigravityRuntime,
 } from "./runtime.js";
@@ -112,12 +110,13 @@ const initializeDeadlineMs = 20_000;
 const authenticationLifetimeMs = 5 * 60_000;
 const primaryConnectionSlot = "primary";
 const antigravityClientInfo = { name: "opensteer", version: "0.0.0" } as const;
-const requiredAuthMethods = new Set<AntigravityAuthMethod>([
+/** Every method a source can use. A release need offer only the one an account selects. */
+const knownAuthMethods = new Set<string>([
   "oauth-personal",
   "oauth-business",
   "gemini-api-key",
   "agent-platform",
-]);
+] satisfies AntigravityAuthMethod[]);
 
 export const antigravityHarnessCapabilities: HarnessCapabilities = Object.freeze({
   approvals: true,
@@ -156,6 +155,8 @@ function antigravityCapabilitiesForProtocol(protocolVersion: 1 | 2): HarnessCapa
 }
 
 export interface AntigravityHarnessDriverOptions {
+  /** Google's manifest and release downloads; tests replace it. */
+  readonly fetch?: typeof fetch;
   readonly nodeExecutable: string;
   readonly runtimeCacheDirectory: string;
 }
@@ -304,7 +305,16 @@ function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
     : undefined;
 }
 
-function assertRuntimeIdentity(
+/** The runtime answered ACP, but is not a release Opensteer may run. */
+class AntigravityIdentityError extends Error {}
+
+/**
+ * What every Antigravity release Opensteer runs must be: Google's ACP server at
+ * the version its manifest named, with session resume and logout, offering at
+ * least one sign-in method a source uses. Which of those methods it offers is
+ * recorded, so only the accounts whose method is missing become unavailable.
+ */
+export function assertAntigravityRuntimeIdentity(
   inspection: AcpInspectionSnapshot,
   expectedVersion: string,
 ): AntigravityRuntimeIdentity {
@@ -313,19 +323,40 @@ function assertRuntimeIdentity(
     inspection.agentInfo.version !== expectedVersion ||
     (inspection.protocolVersion !== 1 && inspection.protocolVersion !== 2)
   ) {
-    throw new Error("The downloaded runtime did not identify as the pinned Antigravity release");
+    throw new AntigravityIdentityError(
+      `The Antigravity runtime did not identify as Google's Antigravity ${expectedVersion}`,
+    );
   }
-  const capabilities = inspection.agentCapabilities;
-  const session = record(capabilities.sessionCapabilities);
-  const auth = record(capabilities.auth);
-  if (!record(session?.resume) || !record(auth?.logout)) {
-    throw new Error("The downloaded Antigravity runtime lacks resume or logout support");
+  // ACP 1 advertises resume and logout; ACP 2 makes `session/resume` and
+  // `auth/logout` part of every agent.
+  if (inspection.protocolVersion === 1) {
+    const capabilities = inspection.agentCapabilities;
+    const session = record(capabilities.sessionCapabilities);
+    const auth = record(capabilities.auth);
+    if (!record(session?.resume) || !record(auth?.logout)) {
+      throw new AntigravityIdentityError(
+        "The Antigravity runtime lacks session resume or logout support",
+      );
+    }
   }
-  const methods = new Set(inspection.authMethods.map((method) => method.id));
-  if ([...requiredAuthMethods].some((method) => !methods.has(method))) {
-    throw new Error("The downloaded Antigravity runtime lacks a required authentication method");
+  const authMethods = [
+    ...new Set(
+      inspection.authMethods.map((method) => method.id).filter((id) => knownAuthMethods.has(id)),
+    ),
+  ].sort();
+  if (authMethods.length === 0) {
+    throw new AntigravityIdentityError(
+      "The Antigravity runtime offers no sign-in method Opensteer supports",
+    );
   }
-  return { protocolVersion: inspection.protocolVersion };
+  return { authMethods, protocolVersion: inspection.protocolVersion };
+}
+
+function unsupportedSourceDetail(
+  runtime: Pick<PreparedAntigravityRuntime, "version">,
+  source: ReturnType<typeof antigravitySource>,
+): string {
+  return `Antigravity ${runtime.version} does not offer ${source.label} sign-in on this computer`;
 }
 
 function canonicalContainmentPath(target: string): string | undefined {
@@ -637,6 +668,19 @@ export function antigravityModelDescriptors(
   return first ? [{ ...first, isDefault: true }, ...rest] : [];
 }
 
+/**
+ * The release a new process of an adapter starts: the newest the driver has
+ * activated, as long as it speaks the ACP version the adapter's capabilities
+ * and session policy were built for. Processes already running keep the
+ * release they started with, so an update never interrupts an open session.
+ */
+export function antigravityLaunchRuntime(
+  adapterRuntime: PreparedAntigravityRuntime,
+  latest: PreparedAntigravityRuntime | undefined,
+): PreparedAntigravityRuntime {
+  return latest?.protocolVersion === adapterRuntime.protocolVersion ? latest : adapterRuntime;
+}
+
 export function antigravitySessionPolicy(protocolVersion: 1 | 2): AcpSessionPolicy {
   return {
     accessModeIds: {
@@ -665,7 +709,25 @@ export function antigravitySessionPolicy(protocolVersion: 1 | 2): AcpSessionPoli
 
 export class AntigravityHarnessDriver implements HarnessDriver {
   readonly kind = HarnessIdSchema.parse("antigravity");
-  readonly sources = antigravitySources;
+  get sources() {
+    const methods = this.#runtime?.authMethods;
+    // Before a first download, allow the driver to be configured. Thereafter
+    // expose only the methods the active release advertised. Existing accounts
+    // still resolve by ID and receive a precise explanation from inspect().
+    return methods
+      ? antigravitySources.filter((source) =>
+          methods.includes(antigravitySource(source.sourceId).authMethod),
+        )
+      : antigravitySources;
+  }
+
+  get downloadedVersion() {
+    return this.#runtime?.version;
+  }
+
+  async restoreSources(): Promise<void> {
+    if (!this.#runtime) await this.tryPrepareFast().catch(() => false);
+  }
   readonly accessModes = [
     "approval-required",
     "auto-accept-edits",
@@ -682,59 +744,89 @@ export class AntigravityHarnessDriver implements HarnessDriver {
     this.#options = options;
   }
 
+  /**
+   * One preparation per target and day, shared by every account: a new day's
+   * key asks Google's channel for a newer release while the installed one
+   * keeps serving (`tryPrepareFast` answers "refresh").
+   */
   preparationKey(): string {
-    const platform = antigravityPlatform();
-    return platform
-      ? `antigravity:${antigravityReleaseManifest.platforms[platform].archive.sha256}`
+    const target = antigravityTarget();
+    return target
+      ? `antigravity:${target}:${Math.floor(Date.now() / antigravityUpdateIntervalMs)}`
       : `antigravity:unsupported:${process.platform}-${process.arch}`;
   }
 
-  async tryPrepareFast(): Promise<boolean> {
+  async tryPrepareFast(): Promise<boolean | "refresh"> {
+    // `inspect` reports the missing release; there is nothing to download.
     if (antigravityUnavailableReason()) return true;
-    if (this.#runtime) return true;
-    const cached = await tryPreparedAntigravityRuntime(this.#options.runtimeCacheDirectory);
-    if (!cached) return false;
-    this.#runtime = cached;
-    return true;
+    const active = await readActiveAntigravityRuntime({
+      cacheDirectory: this.#options.runtimeCacheDirectory,
+    });
+    if (!active) return false;
+    this.#runtime = active.runtime;
+    return active.stale ? "refresh" : true;
   }
 
   async prepare(context: HarnessInspectionContext): Promise<void> {
-    // `inspect` reports the missing release; there is nothing to download.
     if (antigravityUnavailableReason()) return;
-    const config = AntigravityHarnessConfigSchema.parse(context.config);
-    const source = antigravitySource(context.sourceId);
     this.#runtime = await prepareAntigravityRuntime({
       cacheDirectory: this.#options.runtimeCacheDirectory,
+      ...(this.#options.fetch ? { fetch: this.#options.fetch } : {}),
       signal: context.signal,
-      validate: async (runtime, signal) => {
-        const launch = await prepareAntigravityLaunch({
-          authMethod: source.authMethod,
-          baseEnvironment: context.environment,
-          config,
-          nodeExecutable: this.#options.nodeExecutable,
-          providerState: context.providerState,
-          runtime,
-        });
-        let failure: unknown;
-        for (const protocolVersion of [1, 2] as const) {
-          const owned = await startProtocol({
-            launch: { ...launch, cwd: context.workingDirectory },
-            protocolVersion,
-            signal,
-          });
-          try {
-            return assertRuntimeIdentity(
-              await initializeProtocol(owned, protocolVersion, signal),
-              antigravityReleaseManifest.version,
-            );
-          } catch (error) {
-            failure = owned.error(error);
-          } finally {
-            await owned.close();
-          }
-        }
-        throw failure ?? new Error("Antigravity did not support ACP protocol 1 or 2");
+      validate: (candidate, signal) => this.#verifyRuntime(candidate, context.environment, signal),
+    });
+  }
+
+  /**
+   * Starts a candidate release for an ACP `initialize` handshake only: no
+   * sign-in, session or account. It runs from the install's private scratch
+   * directory as profile and home, so it reads no person's credentials and
+   * writes into no account's profile.
+   */
+  async #verifyRuntime(
+    candidate: AntigravityRuntimeCandidate,
+    baseEnvironment: Readonly<Record<string, string>>,
+    signal: AbortSignal,
+  ): Promise<AntigravityRuntimeIdentity> {
+    const profile = join(candidate.scratchDirectory, "profile");
+    const launch = await prepareAntigravityLaunch({
+      authMethod: "oauth-personal",
+      baseEnvironment,
+      config: { gcpLocation: "", gcpProject: "" },
+      isolateHome: true,
+      nodeExecutable: this.#options.nodeExecutable,
+      providerState: {
+        continuationKey: "antigravity-verification",
+        kind: "isolated",
+        privateStateRoot: candidate.scratchDirectory,
+        providerHomeDirectory: profile,
+        store: { directory: profile, id: "antigravity-verification" },
       },
+      runtime: candidate,
+    });
+    let failure: unknown;
+    for (const protocolVersion of [1, 2] as const) {
+      const owned = await startProtocol({
+        launch: { ...launch, cwd: candidate.scratchDirectory },
+        protocolVersion,
+        signal,
+      });
+      try {
+        return assertAntigravityRuntimeIdentity(
+          await initializeProtocol(owned, protocolVersion, signal),
+          candidate.version,
+        );
+      } catch (error) {
+        failure = owned.error(error);
+        // A release that answered but is the wrong one gets no second protocol.
+        if (failure instanceof AntigravityIdentityError) break;
+      } finally {
+        await owned.close();
+      }
+    }
+    signal.throwIfAborted();
+    throw new Error(`Google's Antigravity ${candidate.version} could not start on this computer`, {
+      cause: failure,
     });
   }
 
@@ -744,6 +836,9 @@ export class AntigravityHarnessDriver implements HarnessDriver {
     const runtime = this.#requireRuntime();
     const config = AntigravityHarnessConfigSchema.parse(context.config);
     const source = antigravitySource(context.sourceId);
+    if (runtime.authMethods && !runtime.authMethods.includes(source.authMethod)) {
+      return { detail: unsupportedSourceDetail(runtime, source), status: "unavailable" };
+    }
     const apiKey = await apiKeyFile(context.providerState).read();
     const issue = sourceConfigurationIssue(context.sourceId, config, apiKey);
     if (issue) return this.#authenticationRequired(source, issue);
@@ -767,7 +862,10 @@ export class AntigravityHarnessDriver implements HarnessDriver {
         signal: context.signal,
       });
       const initialized = await initializeProtocol(owned, runtime.protocolVersion, context.signal);
-      assertRuntimeIdentity(initialized, runtime.version);
+      const identity = assertAntigravityRuntimeIdentity(initialized, runtime.version);
+      if (!identity.authMethods.includes(source.authMethod)) {
+        return { detail: unsupportedSourceDetail(runtime, source), status: "unavailable" };
+      }
       await owned.client.authenticate(source.authMethod, context.signal);
       const session = await owned.client.newSession(
         { additionalDirectories: [], cwd: scratch, mcpServers: [] },
@@ -834,6 +932,18 @@ export class AntigravityHarnessDriver implements HarnessDriver {
       if (isAntigravityAuthenticationRequired(failure) || looksLikeAuthenticationFailure(failure)) {
         return this.#authenticationRequired(source, `Sign in to ${source.label} to continue`);
       }
+      context.signal.throwIfAborted();
+      // A removed or altered install is reinstalled rather than reported forever.
+      const active = await readActiveAntigravityRuntime({
+        cacheDirectory: this.#options.runtimeCacheDirectory,
+      }).catch(() => undefined);
+      if (!active) {
+        return {
+          detail: "The Antigravity runtime needs repair",
+          retryPreparation: true,
+          status: "unavailable",
+        };
+      }
       throw classifyError(failure);
     } finally {
       await owned?.close();
@@ -858,6 +968,13 @@ export class AntigravityHarnessDriver implements HarnessDriver {
       throw new OpensteerError({
         code: "bad_request",
         message: "Unknown Antigravity setup method",
+      });
+    }
+    const runtime = this.#runtime;
+    if (runtime?.authMethods && !runtime.authMethods.includes(source.authMethod)) {
+      throw new OpensteerError({
+        code: "harness_error",
+        message: unsupportedSourceDetail(runtime, source),
       });
     }
     if (source.authMethod === "oauth-personal" || source.authMethod === "oauth-business") {
@@ -924,6 +1041,7 @@ export class AntigravityHarnessDriver implements HarnessDriver {
       antigravitySource(context.sourceId).authMethod,
       this.#options,
       this.#requireRuntime(),
+      () => this.#runtime,
     );
   }
 
@@ -1221,6 +1339,7 @@ class AntigravityAdapter implements HarnessAdapter {
   readonly #adapter: AcpHarnessAdapter;
   readonly #authMethod: AntigravityAuthMethod;
   readonly #config: AntigravityHarnessConfig;
+  readonly #latestRuntime: () => PreparedAntigravityRuntime | undefined;
   readonly #options: AntigravityHarnessDriverOptions;
   readonly #runtime: PreparedAntigravityRuntime;
 
@@ -1230,11 +1349,13 @@ class AntigravityAdapter implements HarnessAdapter {
     authMethod: AntigravityAuthMethod,
     options: AntigravityHarnessDriverOptions,
     runtime: PreparedAntigravityRuntime,
+    latestRuntime: () => PreparedAntigravityRuntime | undefined,
   ) {
     this.capabilities = antigravityCapabilitiesForProtocol(runtime.protocolVersion);
     this.instanceId = instanceId;
     this.#authMethod = authMethod;
     this.#config = config;
+    this.#latestRuntime = latestRuntime;
     this.#options = options;
     this.#runtime = runtime;
     this.#adapter = new AcpHarnessAdapter(instanceId, {
@@ -1289,6 +1410,10 @@ class AntigravityAdapter implements HarnessAdapter {
     return this.#adapter.close();
   }
 
+  #currentRuntime(): PreparedAntigravityRuntime {
+    return antigravityLaunchRuntime(this.#runtime, this.#latestRuntime());
+  }
+
   async #launch(context: HarnessSessionContext): Promise<HarnessProcessLaunch> {
     const apiKey = await apiKeyFile(context.providerState).read();
     const launch = await prepareAntigravityLaunch({
@@ -1299,7 +1424,7 @@ class AntigravityAdapter implements HarnessAdapter {
       isolateHome: isolateEngineHome(context),
       nodeExecutable: this.#options.nodeExecutable,
       providerState: context.providerState,
-      runtime: this.#runtime,
+      runtime: this.#currentRuntime(),
     });
     return { ...launch, cwd: context.workspacePath };
   }
@@ -1322,6 +1447,7 @@ class AntigravityAdapter implements HarnessAdapter {
         const workspace = join(scratch, "workspace");
         await mkdir(workspace, { mode: 0o700 });
         const apiKey = await apiKeyFile(context.providerState).read();
+        const runtime = this.#currentRuntime();
         const base = await prepareAntigravityTitleLaunch({
           ...(apiKey ? { apiKey } : {}),
           authMethod: this.#authMethod,
@@ -1330,7 +1456,7 @@ class AntigravityAdapter implements HarnessAdapter {
           directory: scratch,
           nodeExecutable: this.#options.nodeExecutable,
           providerState: context.providerState,
-          runtime: this.#runtime,
+          runtime,
         });
         const launch: HarnessProcessLaunch = context.wrapProcessLaunch({ ...base, cwd: workspace });
         const generated = await generateContainedAcpTitle({
@@ -1344,7 +1470,7 @@ class AntigravityAdapter implements HarnessAdapter {
           },
           prompt: input.prompt,
           modelId: input.modelSelection.nativeModelId ?? input.modelSelection.modelId,
-          protocolVersion: this.#runtime.protocolVersion,
+          protocolVersion: runtime.protocolVersion,
           sessionMetadata: { antigravity: { enabledTools: [] } },
           signal: input.signal,
           transformStdout: (stdout) => transformAntigravityStdout(stdout),

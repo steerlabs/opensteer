@@ -123,6 +123,13 @@ describe("Host runtime wiring", () => {
           // An account has to name a source, and only the engine can say which
           // ones it drives. One that declares none has no account to seed.
           { driverKind: "opencode", readiness: "configured", sources: [] },
+          // Preparing a downloaded engine is an explicit choice even if the
+          // first sign-in method needs no additional fields.
+          {
+            driverKind: "antigravity",
+            readiness: "runtime-check",
+            sources: [{ sourceId: "google", stateKinds: ["isolated"] }],
+          },
           // No third-party agent is installed until someone picks one.
           {
             driverKind: "acp",

@@ -1,5 +1,6 @@
 import {
   acpAgents,
+  compareEngineRevisions,
   acpAgentId,
   acpKeyVariable,
   acpModelList,
@@ -157,6 +158,8 @@ export interface EngineGroup {
   readonly engineName: string;
   readonly install: HarnessInstallState | null;
   readonly installation: HarnessInstallation | null;
+  /** The Runner's own copy. A separate CLI can also be in use for the machine's account. */
+  readonly managedRuntime?: { readonly version: string; readonly label: string };
   readonly profiles: readonly HarnessSummary[];
   /** The sources a new, private account here may be added for. */
   readonly sources: readonly HarnessSourceDescriptor[];
@@ -209,12 +212,23 @@ export function engineGroups(
               (source) => source.stateKinds.includes("isolated") && !isModelServerSource(source),
             )
           : [];
+      const managed =
+        advertised?.readiness === "unavailable" ? undefined : advertised?.managedRuntime;
       return {
         addable: canAddAccounts && sources.length > 0,
         driverKind,
         engineName: harnessDriverLabel(driverKind),
         install: advertised?.install ?? null,
         installation: advertised?.installation ?? null,
+        ...(managed
+          ? {
+              managedRuntime: {
+                version: managed.version,
+                label:
+                  managed.kind === "bundled" ? "Included with Opensteer" : "Updated by Opensteer",
+              },
+            }
+          : {}),
         sources,
         // The default first, as the picker lists it; the rest keep the Host's
         // creation order so a rename never moves an account.
@@ -224,6 +238,266 @@ export function engineGroups(
         unavailableReason: advertised?.readiness === "unavailable" ? advertised.reason : null,
       };
     });
+}
+
+/**
+ * Whether this person can change an engine's installation on this work
+ * location: the Host takes updates, the computer is online, and the person
+ * manages its engines. Anything less shows the state with no control.
+ */
+export function engineUpdatesAllowed(
+  environment: Pick<EnvironmentSummary, "connected" | "harnessAuthenticationAllowed">,
+  hostTakesUpdates: boolean,
+): boolean {
+  return hostTakesUpdates && environment.connected && environment.harnessAuthenticationAllowed;
+}
+
+export const automaticUpdatesLabel = "Update automatically";
+
+/** What the automatic-updates switch does, said once beside it. */
+export function automaticUpdatesDescription(engineName: string): string {
+  return `Waits 24 hours, then updates this computer’s shared ${engineName} CLI when Opensteer is idle.`;
+}
+
+export type EngineStateTone = "bad" | "ok" | "quiet" | "warn";
+
+/** An installed engine's version and what can be done about it. */
+export interface EngineVersionView {
+  /**
+   * Present only where the Runner can keep this install current by itself;
+   * `changeable` is false where the switch is shown but cannot be flipped.
+   */
+  readonly automatic: { readonly changeable: boolean; readonly enabled: boolean } | null;
+  /** The Runner's own sentence, when it adds something the state does not. */
+  readonly detail: string | null;
+  /** The command that updates it by hand, where Opensteer cannot or did not. */
+  readonly manualCommand: string | null;
+  /** Why updating matters for its models, said once. */
+  readonly modelHint: string | null;
+  /** One short phrase beside the version. */
+  readonly state: string;
+  readonly tone: EngineStateTone;
+  /** The update this person can start here, or null. */
+  readonly update: { readonly label: string } | null;
+  readonly updating: boolean;
+  readonly version: string;
+}
+
+/**
+ * How an installed engine's version reads: one short state, the Runner's
+ * detail when it says more, and the one action that moves it forward. A failed
+ * update keeps its detail and the command that does it by hand beside Retry.
+ */
+export function engineVersionView({
+  allowed,
+  installation,
+  pending = false,
+}: {
+  /** From {@link engineUpdatesAllowed}. */
+  readonly allowed: boolean;
+  readonly installation: HarnessInstallation;
+  /** This screen has sent an update the snapshot has not caught up with. */
+  readonly pending?: boolean;
+}): EngineVersionView {
+  const { latestVersion, update, version } = installation;
+  const detail = installation.detail ?? null;
+  const newer =
+    latestVersion !== null && compareEngineRevisions(latestVersion, version) > 0
+      ? latestVersion
+      : null;
+  const base = {
+    // The Host refuses the switch for an install only its own tool can update.
+    automatic:
+      installation.automaticUpdates === undefined || update === "manual"
+        ? null
+        : {
+            changeable: allowed && !pending && update !== "updating",
+            enabled: installation.automaticUpdates,
+          },
+    detail: null,
+    manualCommand: null,
+    modelHint: installation.modelUpdateHint ?? null,
+    update: null,
+    updating: false,
+    version,
+  } as const;
+  if (pending || update === "updating") {
+    return {
+      ...base,
+      state: newer ? `Updating to ${newer}…` : "Updating…",
+      tone: "warn",
+      updating: true,
+    };
+  }
+  switch (update) {
+    case "available":
+      return {
+        ...base,
+        detail,
+        state: newer ? `${newer} available` : "Update available",
+        tone: "warn",
+        update: allowed ? { label: "Update" } : null,
+      };
+    case "current":
+      return { ...base, detail, state: "Up to date", tone: "quiet" };
+    case "succeeded":
+      return { ...base, state: "Updated", tone: "ok" };
+    case "unknown":
+      return {
+        ...base,
+        detail,
+        state: "Couldn’t check for updates",
+        tone: "quiet",
+        update: allowed ? { label: "Update" } : null,
+      };
+    case "failed":
+      return {
+        ...base,
+        detail: detail ?? "The update didn’t finish.",
+        manualCommand: installation.manualCommand ?? null,
+        state: "Update failed",
+        tone: "bad",
+        update: allowed ? { label: "Retry update" } : null,
+      };
+    case "manual":
+      // A copy another tool installed: the command is guidance only while it
+      // might be behind, and clutter once it is known to be current.
+      return {
+        ...base,
+        detail: detail ?? (newer ? "Update it with the tool that installed it." : null),
+        manualCommand: latestVersion && !newer ? null : (installation.manualCommand ?? null),
+        state: newer
+          ? `${newer} available`
+          : latestVersion
+            ? "Up to date"
+            : "Managed outside Opensteer",
+        tone: newer ? "warn" : "quiet",
+      };
+  }
+}
+
+/** An engine that is not installed here, and how it gets installed. */
+export interface EngineInstallView {
+  readonly detail: string | null;
+  readonly install: { readonly label: string } | null;
+  readonly installing: boolean;
+  readonly manualCommand: string | null;
+  readonly state: string;
+  readonly tone: EngineStateTone;
+}
+
+/**
+ * How an engine that is not installed here reads. Where Opensteer installs it
+ * in place, its Install button replaces the Runner's how-to-install sentence;
+ * where it cannot, that sentence and the command are the guidance.
+ */
+export function engineInstallView({
+  allowed,
+  install,
+  pending = false,
+  unavailableReason,
+}: {
+  /** The computer is online and this person manages its engines. */
+  readonly allowed: boolean;
+  readonly install: HarnessInstallState;
+  readonly pending?: boolean;
+  readonly unavailableReason: string | null;
+}): EngineInstallView {
+  if (pending || install.status === "installing") {
+    return {
+      detail: null,
+      install: null,
+      installing: true,
+      manualCommand: null,
+      state: "Installing…",
+      tone: "warn",
+    };
+  }
+  switch (install.status) {
+    case "succeeded":
+      return {
+        detail: null,
+        install: null,
+        installing: false,
+        manualCommand: null,
+        state: "Installed",
+        tone: "ok",
+      };
+    case "failed":
+      return {
+        detail: install.detail ?? "The install didn’t finish.",
+        install: allowed ? { label: "Retry install" } : null,
+        installing: false,
+        manualCommand: install.manualCommand ?? null,
+        state: "Install failed",
+        tone: "bad",
+      };
+    case "available":
+      return allowed
+        ? {
+            detail: null,
+            install: { label: "Install" },
+            installing: false,
+            manualCommand: null,
+            state: "Not installed",
+            tone: "quiet",
+          }
+        : {
+            detail: install.detail ?? unavailableReason,
+            install: null,
+            installing: false,
+            manualCommand: install.manualCommand ?? null,
+            state: "Not installed",
+            tone: "quiet",
+          };
+    case "manual":
+      return {
+        detail: install.detail ?? unavailableReason,
+        install: null,
+        installing: false,
+        manualCommand: install.manualCommand ?? null,
+        state: "Not installed",
+        tone: "quiet",
+      };
+  }
+}
+
+/**
+ * The command that updates an engine, or with `automaticUpdates` turns its
+ * automatic updates on or off. The switch is sent only where the installation
+ * advertises it; a plain update never names it.
+ */
+export function engineUpdateRequest(input: {
+  readonly automaticUpdates?: boolean;
+  readonly driverKind: string;
+  readonly environmentId: string;
+}): Extract<HostApiCommandInput, { type: "harness.update" }> {
+  return {
+    ...(input.automaticUpdates === undefined ? {} : { automaticUpdates: input.automaticUpdates }),
+    driverKind: input.driverKind,
+    environmentId: input.environmentId,
+    idempotencyKey: mutationIdempotencyKey(
+      input.automaticUpdates === undefined
+        ? `harness-update:${input.environmentId}:${input.driverKind}`
+        : `harness-automatic-updates:${input.environmentId}:${input.driverKind}:${input.automaticUpdates}`,
+    ),
+    type: "harness.update",
+  };
+}
+
+/** The command that installs an engine on its work location. */
+export function engineInstallRequest(input: {
+  readonly driverKind: string;
+  readonly environmentId: string;
+}): Extract<HostApiCommandInput, { type: "harness.install" }> {
+  return {
+    driverKind: input.driverKind,
+    environmentId: input.environmentId,
+    idempotencyKey: mutationIdempotencyKey(
+      `harness-install:${input.environmentId}:${input.driverKind}`,
+    ),
+    type: "harness.install",
+  };
 }
 
 /**

@@ -339,6 +339,8 @@ export class RunnerBrowserRuntimeRouter implements BrowserRuntimeTargetResolver 
       basicInput: browser.basicInput,
       surfaceState: browser.surfaceState,
       sharedControl: browser.sharedControl === 1,
+      mobileViewport: browser.mobileViewport,
+      tabPreview: browser.tabPreview === 1,
       passkeys: browser.passkeys === 1,
       editing: browser.editing,
       clipboard: browser.editing === 1 || browser.clipboard === true,

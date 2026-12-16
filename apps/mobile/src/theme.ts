@@ -87,7 +87,8 @@ export const color = {
   /** Grounds that must read over any photo: a remove badge, an upload's veil, a results scrim. */
   scrimBadge: "rgba(8, 8, 8, 0.72)",
   scrimMedia: "rgba(8, 8, 8, 0.46)",
-  scrimOverlay: "rgba(8, 8, 8, 0.6)",
+  // Keep the muted profile label legible even over a white tab preview.
+  scrimOverlay: "rgba(8, 8, 8, 0.92)",
 } as const;
 
 /** The web's even 2px rhythm through 24px, then 4px steps. */

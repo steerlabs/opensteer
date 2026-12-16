@@ -280,6 +280,7 @@ class PreviewRecord : EpochRecord {
   @Field var quality = PreviewCapturePolicy.DEFAULT_QUALITY.toDouble()
   @Field(key = "expectedGeneration") var encodedExpectedGeneration: Double? = null
   @Field var expectedDocumentId: String? = null
+  @Field var expectedUrl: String? = null
 }
 
 @OptimizedRecord

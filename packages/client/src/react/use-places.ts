@@ -3,12 +3,12 @@ import type { TabId } from "@opensteer/core";
 import type { RunPlace } from "../host/run-place.js";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import { placeList, placeByKey, type PlaceItem } from "../host/places.js";
-import { actingOccupants } from "../host/place-activity.js";
+import { actingOccupants, type PlaceActivity } from "../host/place-activity.js";
 import { placeAgents, samePlaceAgents, type PlaceAgents } from "../host/place-agents.js";
 import { runPlaceDestination, runPlaceSessionId } from "../host/run-place.js";
 import { hostSnapshotStore } from "../host/host-snapshot-store.js";
 import { useConnectedAgents } from "./use-connected-agents.js";
-import { useHostSelector, useHostSelectorWhen } from "./use-host-snapshot.js";
+import { useHostSelector, useHostSelectorWhen, useSnapshotSelector } from "./use-host-snapshot.js";
 
 const noPlaces: readonly PlaceItem[] = [];
 /** Every listed tab as drawn, in layout order. */
@@ -56,14 +56,36 @@ export function usePlaces(hostClient: HostClient, keys: readonly string[]): read
   }, [hostClient, keys]);
   return useSyncExternalStore(subscribe, get, get);
 }
-export function usePlaceActivity(hostClient: HostClient, placeKey: string) {
-  const subscribe = useCallback(
-    (listener: () => void) => hostClient.subscribePlaceActivity(placeKey, listener),
+function useActivitySource(hostClient: HostClient, placeKey: string) {
+  return useMemo(
+    () => ({
+      subscribe: (listener: () => void) => hostClient.subscribePlaceActivity(placeKey, listener),
+      getSnapshot: () => hostClient.placeActivity(placeKey),
+    }),
     [hostClient, placeKey],
   );
-  const get = useCallback(() => hostClient.placeActivity(placeKey), [hostClient, placeKey]);
-  return useSyncExternalStore(subscribe, get, get);
 }
+
+export function usePlaceActivity(hostClient: HostClient, placeKey: string) {
+  const { subscribe, getSnapshot } = useActivitySource(hostClient, placeKey);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+type ActingTask = Pick<PlaceActivity, "threadId">;
+const actingTasks = (activity: readonly PlaceActivity[]): readonly ActingTask[] => activity;
+function sameActingTasks(a: readonly ActingTask[], b: readonly ActingTask[]): boolean {
+  if (a.length !== b.length) return false;
+  if (a.length <= 1) return a[0]?.threadId === b[0]?.threadId;
+  // The store has one record per task and moves the latest pointer to the end.
+  const ids = new Set(a.map((task) => task.threadId));
+  return b.every((task) => ids.has(task.threadId));
+}
+
+/** Page controls care who is working, independently of cursor motion and frame geometry. */
+export function usePlaceActingTasks(hostClient: HostClient, placeKey: string) {
+  return useSnapshotSelector(useActivitySource(hostClient, placeKey), actingTasks, sameActingTasks);
+}
+
 const nobody: PlaceAgents = { agents: [], unnamedActing: false };
 /**
  * The tasks and connected agents using one tab that the reader can open, each working while the
@@ -72,7 +94,7 @@ const nobody: PlaceAgents = { agents: [], unnamedActing: false };
  */
 export function usePlaceAgents(hostClient: HostClient, placeKey: string | null): PlaceAgents {
   const place = usePlace(hostClient, placeKey);
-  const activity = usePlaceActivity(hostClient, placeKey ?? "");
+  const activity = usePlaceActingTasks(hostClient, placeKey ?? "");
   const hasAgent = place?.occupants.some(({ owner }) => owner.kind === "agent") ?? false;
   const { connections } = useConnectedAgents(hasAgent ? hostClient : null);
   const select = useCallback(

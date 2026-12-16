@@ -7,6 +7,7 @@ import { browserRows } from "./browser-rows.test-support.js";
 import {
   connectCallerMachine,
   dispatchCallerRun,
+  enrollmentToken,
   startPrivateMachineHost,
   type CallerMachine,
   type MachineAccessHost,
@@ -15,13 +16,19 @@ import {
 import { createId } from "@opensteer/core";
 import { createDatabase, migrateToLatest } from "@opensteer/database";
 
-import { BrowserServerMessageSchema, createBrowserSessionId } from "@opensteer/protocol";
+import {
+  BrowserServerMessageSchema,
+  createBrowserSessionId,
+  browserHostMethods,
+  BrowserClientMessageSchema,
+} from "@opensteer/protocol";
 
 import { sql } from "kysely";
 import { writeFile } from "node:fs/promises";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
+import sharp from "sharp";
 
 import { testRpcData, testRpcRequest } from "../server/test-host-api-request.js";
 import { startBrowserRuntime } from "./browser-runtime.test-support.js";
@@ -58,6 +65,123 @@ integration("Host browser broker vertical", () => {
     await Promise.allSettled([browserRuntime?.close()]);
   });
 
+  it("persists only checked live previews and fences same-site navigations, reloads and protection", async () => {
+    const host = (personalHost = await startPrivateMachineHost(databaseUrl!, {
+      remoteAccess: true,
+    }));
+    const remote = (browserRuntime = await startBrowserRuntime(
+      host.hostPort,
+      await enrollmentToken(host, {
+        allowedModules: ["browser"],
+        idempotencyKey: "preview",
+        name: "Browser",
+      }),
+      { agentReady: true, personalTabs: true, targetedStreaming: true, tabPreview: true },
+    ));
+    const { browser, tabs } = host.runtime;
+    const { ownerId } = host;
+    await vi.waitFor(() => expect(browser.available).toBe(true), { timeout: 5_000 });
+    const profile = await host.store.createBrowserProfile({
+      homeRunnerId: remote.runnerId,
+      ownerId,
+      name: "Saved",
+      idempotencyKey: "preview-profile",
+    });
+    const url = "https://first.example/";
+    const { tab } = await tabs.open(
+      { kind: "person", ownerId },
+      { kind: "page", profileId: profile.id, url },
+      "preview-tab",
+    );
+    const { tabId } = tab;
+    const session = remote.lastClaims()!.sessionId;
+    const navigate = async (documentId: string, url: string) => {
+      remote.publishTabs({ surfaces: [{ id: tabId, url, documentId, title: "Preview" }] });
+      await vi.waitFor(() =>
+        expect(browser.pageInventory(session)?.records.get(tabId)?.documentId).toBe(documentId),
+      );
+      await browser.flushPendingTabDescriptors(session);
+    };
+    const picture = async (width: number) =>
+      sharp({ create: { width, height: 120, channels: 3, background: "#369" } })
+        .jpeg()
+        .toBuffer();
+    const preview = async () => (await tabs.get(ownerId, tabId)).preview;
+    const request = async (documentId: string) => {
+      const start = remote.receivedCommands().length;
+      const result = browser.readTabStill(ownerId, { tabId });
+      const command = await vi.waitFor(() => {
+        const message = remote
+          .receivedCommands()
+          .slice(start)
+          .find((m) => m.type === "cdp.command");
+        const parsed = BrowserClientMessageSchema.parse(message);
+        if (parsed.type !== "cdp.command") throw new Error("Expected a preview command");
+        return parsed;
+      });
+      expect(command.command).toEqual({
+        method: browserHostMethods.tabPreview,
+        parameters: { surfaceId: tabId, documentId },
+      });
+      return async (width: number | null) => {
+        const data = width === null ? null : (await picture(width)).toString("base64");
+        remote.sendServer({ type: "cdp.result", requestId: command.requestId, result: { data } });
+        return result;
+      };
+    };
+    await navigate("first", url);
+    const upload = await host.runtime.app.inject({
+      method: "PUT",
+      url: `/v1/tabs/${tabId}/preview`,
+      headers: { ...host.ownerHeaders, "content-type": "image/jpeg" },
+      payload: await picture(220),
+    });
+    expect(upload.statusCode).toBe(204);
+    expect(await (await request("first"))(null)).toEqual({ still: null });
+    expect(await preview()).toBeNull();
+    expect((await (await request("first"))(200)).still?.width).toBe(200);
+    await vi.waitFor(async () => expect((await preview())?.width).toBe(200));
+    const ref = (await preview())!.ref;
+    const fetchPreview = (reference: string) =>
+      host.runtime.app.inject({
+        method: "GET",
+        url: `/v1/tabs/${tabId}/preview/${reference}`,
+        headers: host.ownerHeaders,
+      });
+    expect((await fetchPreview(ref)).statusCode).toBe(200);
+    const nextUrl = `${url}next`;
+    await navigate("second", nextUrl);
+    expect(await preview()).toBeNull();
+    expect((await fetchPreview(ref)).statusCode).toBe(404);
+    const late = await request("second");
+    await navigate("third", nextUrl);
+    expect(await late(270)).toEqual({ still: null });
+    expect(await preview()).toBeNull();
+    await (
+      await request("third")
+    )(300);
+    await vi.waitFor(async () => expect((await preview())?.width).toBe(300));
+    const third = (await preview())!.ref;
+    await navigate("reload", nextUrl);
+    expect(await preview()).toBeNull();
+    expect((await fetchPreview(third)).statusCode).toBe(404);
+    const protectedCapture = await request("reload");
+    browser.tabMediaProtection(session, tabId, true);
+    browser.tabMediaProtection(session, tabId, false);
+    expect(await protectedCapture(320)).toEqual({ still: null });
+    expect(await preview()).toBeNull();
+    await (
+      await request("reload")
+    )(340);
+    await vi.waitFor(async () => expect((await preview())?.width).toBe(340));
+    const saved = (await preview())!.ref;
+    browser.tabMediaProtection(session, tabId, true);
+    expect((await fetchPreview(saved)).statusCode).toBe(404);
+    await vi.waitFor(async () => expect(await preview()).toBeNull());
+    expect(await browser.readTabStill(ownerId, { tabId })).toEqual({ still: null });
+    expect(remote.receivedCommands().some((message) => message.type === "media.start")).toBe(false);
+  });
+
   it("keeps Browser Runtime private while relaying authenticated view and input", async () => {
     personalHost = await startPrivateMachineHost(databaseUrl!, { remoteAccess: true });
     runtime = personalHost.runtime;
@@ -87,6 +211,7 @@ integration("Host browser broker vertical", () => {
     browserRuntime = await startBrowserRuntime(hostPort, enrollment.token, {
       agentReady: true,
       navigation: true,
+      mobileViewport: true,
     });
 
     const owner = await runtime.store.firstUser();
@@ -134,6 +259,7 @@ integration("Host browser broker vertical", () => {
     });
     expect(browserRuntime.connectionCount()).toBe(1);
     const profileClaims = browserRuntime.lastClaims();
+    expect(profileClaims?.mobileViewport).toBe(1);
     expect(profileClaims?.identity).toMatchObject({ kind: "profile-local", initialized: false });
     await expect(
       runtime.store.getBrowserProfileStorage(createdProfile.profile.id),
@@ -149,7 +275,7 @@ integration("Host browser broker vertical", () => {
     );
 
     const connected = await openBrowserSocket(
-      `ws://127.0.0.1:${hostPort}/v1/browser-sessions/${started.session.id}/connect`,
+      `ws://127.0.0.1:${hostPort}/v1/browser-sessions/${started.session.id}/connect?mobileViewport=1`,
       { cookie, origin },
     );
     uiSocket = connected.socket;
@@ -159,6 +285,20 @@ integration("Host browser broker vertical", () => {
       type: "stream.subscribe",
       surfaceId: "page-integration",
     });
+    await vi.waitFor(() =>
+      expect(connected.messages.find((frame) => frame.type === "browser.surface")).toMatchObject({
+        surface: { mobileViewport: false },
+      }),
+    );
+    const phone = {
+      type: "viewport.follow",
+      surfaceId: "page-integration",
+      width: 382,
+      height: 575,
+      mobile: true,
+    };
+    uiSocket.send(JSON.stringify(phone));
+    await expect(browserRuntime.nextCommand()).resolves.toMatchObject(phone);
 
     uiSocket.send(
       JSON.stringify({
@@ -209,6 +349,7 @@ integration("Host browser broker vertical", () => {
           id: "page-integration",
           canGoBack: true,
           canGoForward: false,
+          mobileViewport: true,
           title: "Renamed page",
           url: "https://example.com/next",
         },
@@ -236,6 +377,8 @@ integration("Host browser broker vertical", () => {
       for (const surface of surfaces) expect(surface.id).toBe("page-integration");
       // The page's history travels with the surface its viewer shows.
       expect(surfaces.at(-1)).toMatchObject({ canGoBack: true, canGoForward: false });
+      if (frames === connected.messages) expect(surfaces.at(-1)?.mobileViewport).toBe(true);
+      else expect(surfaces.at(-1)).not.toHaveProperty("mobileViewport");
       expect(frames.some((frame) => frame.type === "browser.surfaces.changed")).toBe(false);
     }
     const catalog = await browserRows(runtime.browser, owner.id, started.session.id);

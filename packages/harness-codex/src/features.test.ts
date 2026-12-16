@@ -8,7 +8,7 @@ import {
   codexApprovedFeatures,
   codexBlockedFeatures,
   codexFeatureBoundary,
-  codexFeatureBoundaryArgument,
+  codexFeatureBoundaryArgs,
   codexRequiredFeatures,
   codexTitleFeatureBoundary,
 } from "./features.js";
@@ -23,6 +23,7 @@ import { CodexStdioClient, codexTransportDefaults } from "./process.js";
  * - the person's own configuration turns off a feature a Run relies on;
  * - another feature keeps one on that Opensteer asked to turn off;
  * - a feature name holds a dot, which a dotted `-c` path reads as a nested table;
+ * - a release refuses a listed feature through `-c` (0.177 and later);
  * - the table cannot be read, and the Run starts at Codex's own defaults.
  */
 describe("packaged Codex feature boundary", () => {
@@ -62,7 +63,7 @@ describe("packaged Codex feature boundary", () => {
 
   it("runs with exactly the approved features on, whatever the person configured", async () => {
     const boundary = await codexFeatureBoundary(launch);
-    const client = await startCodex(["-c", codexFeatureBoundaryArgument(boundary)]);
+    const client = await startCodex(codexFeatureBoundaryArgs(boundary, "exact"));
     try {
       await assertCodexFeatureBoundary(client, boundary, codexTransportDefaults.requestTimeoutMs);
       const listed = (await client.request("experimentalFeature/list", {})) as {
@@ -97,6 +98,18 @@ describe("packaged Codex feature boundary", () => {
     }
   });
 
+  it("runs a shipped title thread with its shell tools off and the exact boundary held", async () => {
+    const boundary = await codexTitleFeatureBoundary(launch);
+    const client = await startCodex(codexFeatureBoundaryArgs(boundary, "exact"));
+    try {
+      await assertCodexFeatureBoundary(client, boundary, codexTransportDefaults.requestTimeoutMs);
+      expect(boundary.shell_tool).toBe(false);
+      expect(boundary.plugins).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("reports a missing executable instead of starting without a boundary", async () => {
     await expect(
       codexFeatureBoundary({ arguments: [], executable: join(tmpdir(), "missing-codex") }),
@@ -108,7 +121,7 @@ describe("packaged Codex feature boundary", () => {
       { arguments: [], executable: join(tmpdir(), "never-spawned-for-invariants") },
       "invariants",
     );
-    const client = await startCodex(["-c", codexFeatureBoundaryArgument(boundary)]);
+    const client = await startCodex(codexFeatureBoundaryArgs(boundary, "invariants"));
     try {
       await assertCodexFeatureBoundary(
         client,
@@ -154,7 +167,7 @@ describe("packaged Codex feature boundary", () => {
 
   it("disables shell and blocked tools in ambient title mode", async () => {
     const boundary = await codexTitleFeatureBoundary(launch, "invariants");
-    const client = await startCodex(["-c", codexFeatureBoundaryArgument(boundary)]);
+    const client = await startCodex(codexFeatureBoundaryArgs(boundary, "invariants"));
     try {
       await assertCodexFeatureBoundary(
         client,
@@ -167,5 +180,27 @@ describe("packaged Codex feature boundary", () => {
     } finally {
       await client.close();
     }
+  });
+});
+
+describe("Codex feature boundary arguments", () => {
+  const boundary = { "guardianv3.shadow_enabled": false, plugins: false, shell_tool: true };
+
+  it("names each feature of a shipped release with its own flag", () => {
+    expect(codexFeatureBoundaryArgs(boundary, "exact")).toEqual([
+      "--disable",
+      "guardianv3.shadow_enabled",
+      "--disable",
+      "plugins",
+      "--enable",
+      "shell_tool",
+    ]);
+  });
+
+  it("bounds a person's own CLI with one table its older releases read without validating", () => {
+    expect(codexFeatureBoundaryArgs(boundary, "invariants")).toEqual([
+      "-c",
+      'features={"guardianv3.shadow_enabled"=false,"plugins"=false,"shell_tool"=true}',
+    ]);
   });
 });

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { HostClient } from "@opensteer/client/host";
 import { controlledClientSession } from "@opensteer/client/test-support";
+import { BrowserSurfaceIdSchema } from "@opensteer/core";
 import type {
   PhoneBrowserManager,
   PhonePresentationAdmission,
@@ -100,7 +101,9 @@ function fixture(
   const intents = { count: 0 };
   /** The tab's row as the Host lists it; `undefined` is a row this phone does not hold. */
   const rows = {
-    tab: { kind: "page", profile: { profileId: "profile" }, url: "https://example.com/path" } as
+    deploymentId: "deployment",
+    session: "authenticated",
+    tab: { kind: "page", profile: { profileId: "profile" }, url: "https://example.com/" } as
       Record<string, unknown> | undefined,
   };
   /** Whether the pictured page is still the live one, as this phone's own browser says. */
@@ -109,6 +112,7 @@ function fixture(
   const captureLocalPreview = vi.fn(
     (_surfaceId: string) =>
       new Promise((resolve) => {
+        const { nativeGeneration, documentId } = shown;
         captured = () =>
           resolve({
             uri: "file:///preview.jpg",
@@ -116,8 +120,8 @@ function fixture(
             height: 844,
             bytes: new Uint8Array([1, 2, 3]),
             deploymentId: "deployment",
-            generation: 1,
-            documentId: "document",
+            generation: nativeGeneration,
+            documentId,
           });
         if (!options.holdCapture) captured();
       }),
@@ -153,6 +157,8 @@ function fixture(
       };
     },
     getSnapshot: () => ({
+      deploymentId: rows.deploymentId,
+      session: rows.session,
       tabs: new Map(rows.tab === undefined ? [] : [["tab", rows.tab]]),
     }),
     uploadTabPreview,
@@ -204,6 +210,7 @@ beforeEach(() => {
   previews.bound.length = 0;
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -312,6 +319,181 @@ test("leaving the page writes its preview through: painted here at once, then se
   }
 });
 
+test("a settled document gets one preview while mounted, independent of progress and geometry", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    f.present({ loading: true, pendingUrl: "https://example.com/next" });
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(f.captureLocalPreview).not.toHaveBeenCalled();
+    const next = { url: "https://example.com/next", documentId: "next" };
+    f.rows.tab = { ...f.rows.tab, url: next.url };
+    f.present(next);
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    f.present({ ...next, geometryRevision: 3, progress: 1, title: "Ready" });
+    expect(f.captureLocalPreview).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(f.captureLocalPreview).toHaveBeenCalledOnce();
+    expect(f.uploadTabPreview).toHaveBeenCalledOnce();
+    expect(previews.remembered).toHaveLength(1);
+    f.render(underSheet);
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(f.captureLocalPreview).toHaveBeenCalledOnce();
+    await act(async () => f.render(underSheet));
+    expect(f.captureLocalPreview).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => f.root.unmount());
+  }
+});
+
+test("leaving while a preview encodes does not start another capture", async () => {
+  vi.useFakeTimers();
+  const f = fixture({ holdCapture: true });
+  try {
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(f.captureLocalPreview).toHaveBeenCalledOnce();
+    f.render(underSheet);
+    expect(f.captureLocalPreview).toHaveBeenCalledOnce();
+    await act(async () => f.finishCapture());
+    expect(previews.remembered).toHaveLength(1);
+  } finally {
+    act(() => f.root.unmount());
+  }
+});
+
+test("the settled page can be pictured once the Host catches up to its URL", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    const next = { url: "https://example.com/next", documentId: "next" };
+    f.present(next);
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    expect(f.captureLocalPreview).not.toHaveBeenCalled();
+    f.rows.tab = { ...f.rows.tab, url: next.url };
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(f.captureLocalPreview).toHaveBeenCalledOnce();
+    expect(f.uploadTabPreview).toHaveBeenCalledOnce();
+  } finally {
+    act(() => f.root.unmount());
+  }
+});
+
+test("a busy native snapshot slot is retried once while the page stays live", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    f.captureLocalPreview.mockResolvedValueOnce(null);
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    expect(f.captureLocalPreview).toHaveBeenCalledOnce();
+    expect(previews.remembered).toHaveLength(0);
+    await act(() => vi.advanceTimersByTimeAsync(800));
+    expect(f.captureLocalPreview).toHaveBeenCalledTimes(2);
+    expect(previews.remembered).toHaveLength(1);
+    f.captureLocalPreview.mockResolvedValue(null);
+    f.present({ documentId: "next" });
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(f.captureLocalPreview).toHaveBeenCalledTimes(4);
+    expect(previews.remembered).toHaveLength(1);
+  } finally {
+    act(() => f.root.unmount());
+  }
+});
+
+test("an older upload cannot bind its ref to a newer local capture", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const upload = Promise.withResolvers<{ previewId: string }>();
+  f.uploadTabPreview.mockImplementationOnce(() => upload.promise);
+  try {
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(4000));
+    expect(previews.remembered).toHaveLength(1);
+    await act(async () => f.render(underSheet));
+    expect(previews.remembered).toHaveLength(2);
+    await act(async () => upload.resolve({ previewId: "older" }));
+    expect(previews.bound).toEqual([{ tabId: "tab", preview: { previewId: "preview" } }]);
+  } finally {
+    act(() => f.root.unmount());
+  }
+});
+
+test("a valid upload still binds if its document was parked after capture", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const upload = Promise.withResolvers<{ previewId: string }>();
+  f.uploadTabPreview.mockImplementationOnce(() => upload.promise);
+  try {
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    f.present({ state: "retained", residency: "retained", mount: false, live: false });
+    await act(async () => upload.resolve({ previewId: "parked" }));
+    expect(f.captureLocalPreview).toHaveBeenCalledOnce();
+    expect(previews.bound).toEqual([{ tabId: "tab", preview: { previewId: "parked" } }]);
+  } finally {
+    act(() => f.root.unmount());
+  }
+});
+
+test.each([
+  { isGuest: true },
+  { profileId: null },
+  { mount: false, live: false },
+  { loading: true },
+  { pendingUrl: "https://example.com/next" },
+  { navigationFailed: true },
+  { url: "about:blank" },
+  { documentId: "" },
+  {
+    dialog: {
+      id: "dialog",
+      type: "alert" as const,
+      surfaceId: BrowserSurfaceIdSchema.parse("tab"),
+      message: "Modal",
+    },
+  },
+])("skips a page that cannot be pictured %o", async (page) => {
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    f.present(page);
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    f.render(underSheet);
+    expect(f.captureLocalPreview).not.toHaveBeenCalled();
+    expect(previews.remembered).toHaveLength(0);
+    expect(f.uploadTabPreview).not.toHaveBeenCalled();
+  } finally {
+    act(() => f.root.unmount());
+  }
+});
+
+test.each([
+  { state: "unavailable", unavailableCode: "protected" },
+  { state: "unavailable", unavailableCode: "locked" },
+  { profile: { profileId: "other" } },
+  { url: "https://example.com/other" },
+  { url: "https://other.example/" },
+  { loading: true },
+])("skips a protected or mismatched Host row %o", async (row) => {
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    f.rows.tab = { ...f.rows.tab, ...row };
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    f.render(underSheet);
+    expect(f.captureLocalPreview).not.toHaveBeenCalled();
+  } finally {
+    act(() => f.root.unmount());
+  }
+});
+
 test("a tab whose row this phone does not hold is never pictured", async () => {
   const f = fixture();
   try {
@@ -353,6 +535,23 @@ test.each([
       (f.rows.tab = { kind: "page", profile: { profileId: "other" }, url: "https://x.example/" }),
   ],
   ["revoked or replaced", (f: ReturnType<typeof fixture>) => (f.previewCurrent.value = false)],
+  ["signed out", (f: ReturnType<typeof fixture>) => (f.rows.session = "authentication-required")],
+  ["switched deployments", (f: ReturnType<typeof fixture>) => (f.rows.deploymentId = "other")],
+  [
+    "protected",
+    (f: ReturnType<typeof fixture>) =>
+      (f.rows.tab = { ...f.rows.tab, state: "unavailable", unavailableCode: "protected" }),
+  ],
+  [
+    "navigated in the Host",
+    (f: ReturnType<typeof fixture>) =>
+      (f.rows.tab = { ...f.rows.tab, url: "https://example.com/next" }),
+  ],
+  [
+    "navigated in the WebView",
+    (f: ReturnType<typeof fixture>) => f.present({ url: "https://example.com/next" }),
+  ],
+  ["loading a new document", (f: ReturnType<typeof fixture>) => f.present({ loading: true })],
 ])("a tab %s while its picture encodes keeps and sends nothing", async (_case, change) => {
   const f = fixture({ holdCapture: true });
   try {

@@ -1,16 +1,26 @@
+import { computerGlyph } from "@opensteer/client/computers";
 import { siteItemName, type HostClient, type StartPageResult } from "@opensteer/client/host";
 import { computerNotReadyStatus } from "@opensteer/client/integrations";
-import type { ReactNode } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
-import Animated from "react-native-reanimated";
+import { useCallback, useEffect, type ReactNode } from "react";
+import {
+  AccessibilityInfo,
+  FlatList,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from "react-native";
+import Animated, { type useAnimatedStyle } from "react-native-reanimated";
 import { MacAppIcon } from "../computers/app-mark.js";
 import { SiteArt } from "../screens/new-tab-library.js";
 import { OwnAppMark } from "../screens/own-apps.js";
+import { computerSymbols } from "../screens/settings-model.js";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { PlaceMark } from "../thread/shelf/place-mark.js";
-import { appear } from "../ui/motion.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
+import type { GuestPicker } from "./use-omnibox.js";
 
 export const matchGlyph: Record<StartPageResult["kind"], SFSymbolName> = {
   address: "globe",
@@ -42,37 +52,110 @@ export function matchVerb(result: StartPageResult): string {
   }
 }
 
-/** What typing finds, laid out top-to-bottom on New tab. */
+const resultKey = (item: StartPageResult) => item.key;
+
+/** Keep the Return action beside the field as matches, text size or keyboard height change. */
 export function OmniboxRows(props: {
   readonly empty?: string;
+  readonly guestPicker: GuestPicker | null;
   readonly hostClient: HostClient;
   readonly onChoose: (result: StartPageResult) => void;
   readonly opening: string | null;
   readonly profileId: string | null;
   readonly results: readonly StartPageResult[];
+  readonly style?: ReturnType<typeof useAnimatedStyle>;
+  readonly testID?: string;
 }): ReactNode {
-  if (props.results.length === 0)
-    return (
-      <View style={styles.empty}>
-        <AppText role="secondary" tone="muted">
-          {props.empty ?? "Nothing matches."}
-        </AppText>
-      </View>
-    );
+  const { guestPicker, hostClient, onChoose, opening, profileId, results } = props;
+  const prompt = guestPicker
+    ? guestPicker.computers.length > 0
+      ? "Choose a computer for Guest"
+      : "No computer is available for Guest."
+    : null;
+  // Announce result counts to screen readers after typing pauses briefly.
+  useEffect(() => {
+    const count = results.length;
+    const timer = setTimeout(() => {
+      AccessibilityInfo.announceForAccessibility?.(
+        prompt ?? (count === 0 ? "No results" : count === 1 ? "1 result" : `${count} results`),
+      );
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [prompt, results]);
+
+  const renderResult = useCallback(
+    ({ item, index }: { readonly item: StartPageResult; readonly index: number }) => (
+      <MatchRow
+        default={index === 0}
+        hostClient={hostClient}
+        onChoose={onChoose}
+        opening={opening}
+        profileId={profileId}
+        result={item}
+        separated={index < results.length - 1}
+      />
+    ),
+    [hostClient, onChoose, opening, profileId, results.length],
+  );
   return (
-    <Animated.View entering={appear} style={styles.matches}>
-      {props.results.map((result, index) => (
-        <MatchRow
-          default={index === 0}
-          hostClient={props.hostClient}
-          key={result.key}
-          onChoose={props.onChoose}
-          opening={props.opening === result.key}
-          profileId={props.profileId}
-          result={result}
-          separated={index > 0}
+    <Animated.View style={[styles.matches, props.style]} testID={props.testID}>
+      {guestPicker ? (
+        <ScrollView keyboardShouldPersistTaps="handled" style={styles.pickerList}>
+          <View style={styles.pickerHeading}>
+            <AppText role="secondaryMedium" style={styles.words}>
+              {prompt}
+            </AppText>
+            <Pressable
+              accessibilityLabel="Cancel computer selection"
+              accessibilityRole="button"
+              onPress={guestPicker.dismiss}
+              style={styles.cancel}
+            >
+              <Symbol name="xmark" size={14} tint={color.textSoft} />
+            </Pressable>
+          </View>
+          {guestPicker.computers.map((machine) => (
+            <Pressable
+              accessibilityLabel={`Open as Guest on ${machine.name}`}
+              accessibilityRole="button"
+              key={machine.id}
+              onPress={() => guestPicker.choose(machine.id)}
+              style={({ pressed }) => [
+                styles.match,
+                styles.matchSeparated,
+                pressed && styles.matchPressed,
+              ]}
+            >
+              <View style={styles.matchMark}>
+                <Symbol
+                  name={computerSymbols[computerGlyph(machine)]}
+                  size={18}
+                  tint={color.textSoft}
+                />
+              </View>
+              <AppText numberOfLines={2} role="secondary" style={styles.words}>
+                {machine.name}
+              </AppText>
+            </Pressable>
+          ))}
+        </ScrollView>
+      ) : results.length === 0 ? (
+        <View style={styles.empty}>
+          <AppText role="secondary" tone="muted">
+            {props.empty ?? "Nothing matches."}
+          </AppText>
+        </View>
+      ) : (
+        <FlatList
+          data={results}
+          inverted
+          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+          keyboardShouldPersistTaps="handled"
+          keyExtractor={resultKey}
+          renderItem={renderResult}
+          showsVerticalScrollIndicator={false}
         />
-      ))}
+      )}
     </Animated.View>
   );
 }
@@ -82,12 +165,12 @@ export function OmniboxRows(props: {
  * and verb badge. The `default` row wears a raised fill and solid ember badge to show what Return
  * executes.
  */
-export function MatchRow(props: {
+function MatchRow(props: {
   /** Whether Return executes this row (when available). */
   readonly default?: boolean;
   readonly hostClient: HostClient;
   readonly onChoose: (result: StartPageResult) => void;
-  readonly opening: boolean;
+  readonly opening: string | null;
   readonly profileId: string | null;
   readonly result: StartPageResult;
   /** Draws a hairline separator above this row. */
@@ -97,6 +180,10 @@ export function MatchRow(props: {
   const history = hostClient.browserHistory;
   const disabled = !result.available || result.notReady !== undefined;
   const isDefault = props.default === true && !disabled;
+  const busy = props.opening === result.key;
+  const blocked = disabled || props.opening !== null;
+  // Until the page supplies a title, its address can occupy both lines.
+  const detail = result.detail === result.title ? null : result.detail;
   const app = result.app;
   const mark =
     result.place !== undefined ? (
@@ -126,18 +213,18 @@ export function MatchRow(props: {
   const verb = matchVerb(result);
   return (
     <Pressable
-      accessibilityHint={isDefault ? "Also what Return does" : undefined}
-      accessibilityLabel={[result.title, result.detail, result.label]
+      accessibilityHint={isDefault && !blocked ? "Also what Return does" : undefined}
+      accessibilityLabel={[result.title, detail, result.label]
         .filter((part) => part !== null && part !== "")
         .join(", ")}
       accessibilityRole="button"
-      accessibilityState={{ busy: props.opening, disabled }}
-      disabled={disabled}
+      accessibilityState={{ busy, disabled: blocked }}
+      disabled={blocked}
       onPress={() => props.onChoose(result)}
       style={({ pressed }) => [
         styles.match,
         props.separated && styles.matchSeparated,
-        isDefault && styles.matchDefault,
+        (props.opening === null ? isDefault : busy) && styles.matchDefault,
         pressed && styles.matchPressed,
       ]}
       testID={`omnibox-row:${result.kind}`}
@@ -147,15 +234,13 @@ export function MatchRow(props: {
         <AppText numberOfLines={1} role="secondaryMedium" tone={disabled ? "muted" : "default"}>
           {result.title}
         </AppText>
-        {result.detail === null ? null : (
+        {detail === null ? null : (
           <AppText numberOfLines={1} role="caption" tone="muted">
-            {result.detail}
+            {detail}
           </AppText>
         )}
       </View>
-      {props.opening ? (
-        <ActivityIndicator color={color.muted} />
-      ) : isDefault ? (
+      {isDefault ? (
         <View style={styles.defaultBadge}>
           <AppText
             maxFontSizeMultiplier={controlFontScaleLimit}
@@ -182,6 +267,12 @@ export function MatchRow(props: {
 }
 
 const styles = StyleSheet.create({
+  cancel: {
+    alignItems: "center",
+    height: touchTarget,
+    justifyContent: "center",
+    width: touchTarget,
+  },
   defaultBadge: {
     backgroundColor: color.ember,
     borderRadius: radius.full,
@@ -192,7 +283,7 @@ const styles = StyleSheet.create({
   },
   defaultBadgeText: { color: color.inkOnEmber, fontWeight: "600" },
   dimmed: { opacity: 0.45 },
-  empty: { alignItems: "center", paddingHorizontal: space[16], paddingVertical: space[32] },
+  empty: { alignItems: "center", paddingHorizontal: space[16], paddingVertical: space[20] },
   match: {
     alignItems: "center",
     flexDirection: "row",
@@ -212,11 +303,12 @@ const styles = StyleSheet.create({
   matchSeparated: { borderColor: color.line, borderTopWidth: StyleSheet.hairlineWidth },
   matchTag: { flexShrink: 0, maxWidth: "35%" },
   matches: {
+    flexShrink: 1,
     backgroundColor: color.surface,
-    borderColor: color.line,
     borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
+  pickerHeading: { alignItems: "center", flexDirection: "row", paddingStart: space[16] },
+  pickerList: { flexGrow: 0 },
   words: { flex: 1, gap: space[2], minWidth: 0 },
 });

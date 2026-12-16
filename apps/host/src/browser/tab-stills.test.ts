@@ -1,15 +1,135 @@
+import { createId } from "@opensteer/core";
+import { createBrowserSessionId } from "@opensteer/protocol";
 import sharp from "sharp";
-import { describe, expect, it } from "vitest";
-import { TabStills, type TabPictureSource } from "./tab-stills.js";
+import { describe, expect, it, vi } from "vitest";
+import { TabStills } from "./tab-stills.js";
 
 async function picture(width: number, height: number, format: "jpeg" | "png" = "jpeg") {
   const image = sharp({ create: { background: "#3a6", channels: 3, height, width } });
   return format === "jpeg" ? image.jpeg().toBuffer() : image.png().toBuffer();
 }
 
-const poster = (data: Buffer): TabPictureSource => ({ data, kind: "poster" });
+const poster = (data: Buffer) => ({ data, kind: "poster" as const });
+const target = {
+  ownerId: createId("user"),
+  generation: 1,
+  page: { sessionId: createBrowserSessionId(), url: "https://example.test/" },
+};
 
 describe("a tab's still", () => {
+  it("joins concurrent requests for a missing picture and bounds the work across tabs", async () => {
+    const accept = vi.fn();
+    const stills = new TabStills({ onKeep: accept });
+    const gate = Promise.withResolvers<string>();
+    const capture = vi.fn(() => gate.promise);
+    const fill = (tab: string) => stills.fill(tab, "doc", target, capture, () => true);
+    const pending = ["a", "b", "a", "c", "d"].map(fill);
+    await fill("e");
+    expect(capture).toHaveBeenCalledTimes(4);
+    gate.resolve("picture");
+    await Promise.all(pending);
+    expect(accept).toHaveBeenCalledTimes(4);
+    await fill("e");
+    expect(accept).toHaveBeenCalledTimes(5);
+  });
+
+  it("lets protection, navigation and newer pictures supersede an outstanding capture", async () => {
+    const accept = vi.fn();
+    const stills = new TabStills({ onKeep: accept });
+    const gate = Promise.withResolvers<string>();
+    const capture = vi.fn(() => gate.promise);
+    const fill = (tab: string) => stills.fill(tab, "doc", target, capture, () => true);
+    const pending = ["locked", "navigating", "streaming"].map(fill);
+    await Promise.resolve();
+    expect(capture).toHaveBeenCalledTimes(3);
+    stills.settle("locked", null, target.ownerId, { persist: true, protect: true });
+    stills.unsuppress("locked", target.ownerId);
+    stills.settle("navigating", "next");
+    stills.keep("streaming", "doc", poster(Buffer.from([1])));
+    gate.resolve("old");
+    await Promise.all(pending);
+    expect(accept).not.toHaveBeenCalled();
+    stills.settle("locked", null, target.ownerId, { persist: true, protect: true });
+    await fill("locked");
+    expect(capture).toHaveBeenCalledTimes(3);
+    capture.mockRejectedValueOnce(new Error("busy"));
+    await fill("another");
+    await fill("another");
+    expect(accept).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["navigation", "replacement"])(
+    "can replace an in-flight capture after %s",
+    async (change) => {
+      const onKeep = vi.fn();
+      const stills = new TabStills({ onKeep });
+      const old = Promise.withResolvers<string>();
+      let current = true;
+      const request = stills.fill(
+        "tab",
+        "first",
+        target,
+        () => old.promise,
+        () => current,
+      );
+      await Promise.resolve();
+      if (change === "navigation") stills.settle("tab", "second");
+      else current = false;
+      await stills.fill(
+        "tab",
+        change === "navigation" ? "second" : "first",
+        target,
+        async () => "new",
+        () => true,
+      );
+      old.resolve("old");
+      await request;
+      expect(onKeep).toHaveBeenCalledOnce();
+      expect(onKeep.mock.calls[0]![1]).toEqual({ kind: "preview", base64: "new" });
+    },
+  );
+
+  it("drops in-flight writes on navigation, protection and eviction", async () => {
+    const current: Array<() => boolean> = [];
+    const stills = new TabStills({
+      onKeep: (_tab, _source, _target, isCurrent) => {
+        current.push(isCurrent);
+      },
+    });
+    const keep = (doc: string) =>
+      stills.fill(
+        "tab",
+        doc,
+        target,
+        async () => "picture",
+        () => true,
+      );
+    await keep("first");
+    expect(current[0]!()).toBe(true);
+    stills.settle("tab", "second");
+    expect(current[0]!()).toBe(false);
+    await keep("second");
+    expect(current[1]!()).toBe(true);
+    stills.settle("tab", null, target.ownerId, { persist: true, protect: true });
+    await keep("second");
+    expect(current).toHaveLength(2);
+    expect(current[1]!()).toBe(false);
+    stills.unsuppress("tab", target.ownerId);
+    await keep("second");
+    stills.keep("other", "doc", poster(Buffer.alloc(24 * 1024 * 1024)));
+    await stills.flush();
+    expect(current).toHaveLength(3);
+    expect(current[2]!()).toBe(false);
+  });
+
+  it("does not return a picture if the document changed during encoding", async () => {
+    const stills = new TabStills();
+    stills.keep("a", "doc-1", poster(await picture(800, 600)));
+    const pending = stills.read("a", undefined);
+    stills.settle("a", "doc-2");
+    expect(await pending).toBeNull();
+  });
+
   it("is the last picture carried, downscaled to a card and named by a revision", async () => {
     const stills = new TabStills();
     stills.keep("tab-a", "doc-1", poster(await picture(1280, 800)));
@@ -21,10 +141,16 @@ describe("a tab's still", () => {
     expect(await stills.read("tab-a", still.revision)).toBe("unchanged");
   });
 
-  it("never enlarges a small picture, and takes what an agent looked at as it came", async () => {
+  it("leaves a small checked picture at its original size", async () => {
     const stills = new TabStills();
     const png = await picture(390, 844, "png");
-    stills.keep("phone", "doc-1", { base64: png.toString("base64"), kind: "capture" });
+    await stills.fill(
+      "phone",
+      "doc-1",
+      target,
+      async () => png.toString("base64"),
+      () => true,
+    );
     expect(await stills.read("phone", undefined)).toMatchObject({ height: 844, width: 390 });
   });
 

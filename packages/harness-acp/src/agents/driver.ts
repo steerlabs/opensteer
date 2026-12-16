@@ -1,3 +1,4 @@
+import { acpAcceptsImages, fxSteering } from "../session-capabilities.js";
 import { mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -5,6 +6,9 @@ import { z } from "zod";
 import {
   acpAgentId,
   acpKeyVariable,
+  attachmentImageMaxPixels,
+  attachmentMaxBytes,
+  attachmentNativeImageMediaTypes,
   acpModelList,
   HarnessIdSchema,
   OpensteerError,
@@ -132,7 +136,9 @@ const primary = "primary";
 // Copilot currently negotiates v1. Start there to avoid launching it twice,
 // while keeping the normal fallback for agents that only support v2.
 function preferredProtocol(integration: AgentIntegration): AcpProtocolVersion {
-  return integration === "generic" ? 2 : 1;
+  return integration === "kiro" || integration === "fx" || integration === "github-copilot-cli"
+    ? 1
+    : 2;
 }
 
 export class AcpAgentDriver implements HarnessDriver {
@@ -144,7 +150,15 @@ export class AcpAgentDriver implements HarnessDriver {
   readonly capabilities = {
     approvals: true,
     attachments: true,
-    messageAttachments: { nativeImages: null },
+    // The Host checks each live model's acceptsImages before admitting an image.
+    messageAttachments: {
+      nativeImages: {
+        maxBytes: attachmentMaxBytes,
+        maxPixels: attachmentImageMaxPixels,
+        mediaTypes: attachmentNativeImageMediaTypes,
+        steering: false,
+      },
+    },
     interruption: true,
     mcpImageContent: false,
     resume: true,
@@ -162,6 +176,7 @@ export class AcpAgentDriver implements HarnessDriver {
 
   constructor(options: Options) {
     this.#options = options;
+    this.capabilities.steering = options.kind === "kiro";
     this.kind = HarnessIdSchema.parse(options.kind);
     this.#registry =
       options.kind === "acp" ? new RegistryInstaller(options.cache, options.request) : undefined;
@@ -211,8 +226,17 @@ export class AcpAgentDriver implements HarnessDriver {
     const config = settings.parse(context.config);
     // A local registration is an arbitrary alias. Calling a command "fx" must
     // never opt it into fx's permission or configuration protocol.
-    const copilot = context.sourceId === "acp-registry" && config.agent === "github-copilot-cli";
-    return { ...config, integration: copilot ? "github-copilot-cli" : "generic" };
+    if (context.sourceId === "acp-registry") {
+      const id: string = config.agent;
+      switch (id) {
+        case "github-copilot-cli":
+        case "devin":
+        case "factory-droid":
+        case "kimi-code":
+          return { ...config, integration: id };
+      }
+    }
+    return { ...config, integration: "generic" };
   }
   preparationKey(context: HarnessInspectionContext) {
     const { agent } = this.#config(context);
@@ -375,10 +399,32 @@ export class AcpAgentDriver implements HarnessDriver {
           this.#options.kind === "kiro"
             ? await kiroCatalog(launch, signal)
             : await fxCatalog(launch, signal, cliJson);
-        if (models)
-          return models.length
-            ? { status: "ready", models, connections: [{ ...connection, status: "connected" }] }
-            : signIn();
+        if (models) {
+          if (!models.length) return signIn();
+          // fx's model listing does not speak ACP. Check its prompt capabilities
+          // without opening a session or changing the selected backend.
+          const capabilities =
+            this.#options.kind === "fx"
+              ? await withAgent(
+                  launch,
+                  AbortSignal.any([signal, AbortSignal.timeout(6_000)]),
+                  1,
+                  async (_client, info) => ({
+                    images: acpAcceptsImages(info),
+                    steering: fxSteering(info),
+                  }),
+                ).catch(() => undefined)
+              : undefined;
+          signal.throwIfAborted();
+          if (capabilities) this.capabilities.steering = capabilities.steering;
+          return {
+            status: "ready",
+            models: capabilities
+              ? models.map((model) => ({ ...model, acceptsImages: capabilities.images }))
+              : models,
+            connections: [{ ...connection, status: "connected" }],
+          };
+        }
       }
       const info = await inspectAgent(
         launch,
@@ -389,6 +435,7 @@ export class AcpAgentDriver implements HarnessDriver {
         config.integration,
       );
       this.#versions.set(state.continuationKey, info.version);
+      if (this.kind === "fx" && info.models) this.capabilities.steering = info.steering;
       // A local session may still open after a provider refused a Run. Keep
       // its supported sign-in methods available for reconnecting the account.
       if (this.kind === "acp" && !setupMethods.length)

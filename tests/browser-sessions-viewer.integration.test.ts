@@ -1,5 +1,19 @@
 import { sql } from "kysely";
-import { BrowserSurfaceIdSchema } from "../packages/core/src/index.js";
+import {
+  BrowserProfileIdSchema,
+  BrowserSurfaceIdSchema,
+  TabIdSchema,
+} from "../packages/core/src/index.js";
+import { TabStore } from "../packages/database/src/tab-store.js";
+import {
+  MediaRecordType,
+  encodeAckRecord,
+  encodeControlRecord,
+  peekMediaRecord,
+  readFrameHeader,
+} from "../packages/media/src/index.js";
+import { rawDataBuffer } from "../packages/shared/src/webSocketFrame.js";
+import { once } from "node:events";
 import { runtimeBrowserCommand } from "./browser-sessions.test-support.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { browserInventory } from "./browser-sessions.test-support.js";
@@ -12,7 +26,7 @@ import {
   nextJson,
   startBrowserRuntime,
 } from "../apps/host/src/browser/browser-runtime.test-support.js";
-import { WebSocket } from "../apps/host/src/browser/browser-watch-e2e.test-support.js";
+import { sharp, WebSocket } from "../apps/host/src/browser/browser-watch-e2e.test-support.js";
 import { injectRpcRequest } from "../apps/host/src/server/test-host-api-request.js";
 
 import {
@@ -29,6 +43,7 @@ import {
   browserFixtureOwner,
   addCleanup,
   browserAvailable,
+  createProfile,
   deployment,
   enrollBrowserComputer,
   killChromium,
@@ -47,6 +62,29 @@ import {
   writeViewReport,
   type ViewerEntry,
 } from "./browser-sessions.test-support.js";
+
+async function tabClient(stack: Awaited<ReturnType<typeof deployment>>) {
+  const client = new HttpHostClient({
+    baseUrl: stack.hostOrigin,
+    fetch: (input, init) => {
+      const headers = new Headers(init?.headers);
+      headers.set("cookie", stack.sessionCookie);
+      headers.set("origin", stack.hostOrigin.origin);
+      return fetch(input, { ...init, headers });
+    },
+    webSocketFactory: (url) =>
+      new WebSocket(url, {
+        headers: { cookie: stack.sessionCookie, origin: stack.hostOrigin.origin },
+      }) as unknown as WebSocketClient,
+  });
+  const releaseTabs = client.watchPersonalResource("tab", () => {});
+  addCleanup("Host client", async () => {
+    releaseTabs();
+    client.dispose();
+  });
+  await client.load();
+  return client;
+}
 
 function holdAdmittedTabOpen(
   store: Awaited<ReturnType<typeof deployment>>["host"]["store"],
@@ -440,25 +478,7 @@ run("Browser Sessions through a whole deployment", () => {
     }
     const catalog = await browserInventory(stack, sessionId);
     expect(catalog.tabs).toHaveLength(9);
-    const client = new HttpHostClient({
-      baseUrl: stack.hostOrigin,
-      fetch: (input, init) => {
-        const headers = new Headers(init?.headers);
-        headers.set("cookie", stack.sessionCookie);
-        headers.set("origin", stack.hostOrigin.origin);
-        return fetch(input, { ...init, headers });
-      },
-      webSocketFactory: (url) =>
-        new WebSocket(url, {
-          headers: { cookie: stack.sessionCookie, origin: stack.hostOrigin.origin },
-        }) as unknown as WebSocketClient,
-    });
-    const releaseTabs = client.watchPersonalResource("tab", () => {});
-    addCleanup("Host client", async () => {
-      releaseTabs();
-      client.dispose();
-    });
-    await client.load();
+    const client = await tabClient(stack);
     const targets = catalog.tabs.map((tab) => tab.id);
     for (const tabId of targets) await client.activateTab(BrowserSurfaceIdSchema.parse(tabId));
     // Every tab is watched at once: a Watch is admitted to its tab, and its pictures (over the
@@ -877,6 +897,32 @@ run("Browser Sessions through a whole deployment", () => {
     expect(reload).toMatchObject(followed);
     expect(viewer.entries.filter((entry) => entry.kind === "binary")).toEqual([]);
 
+    // Through the Host and Runner, a phone gets Chromium's mobile layout. A site
+    // without a viewport tag uses a wider layout. A responsive site takes the
+    // actual phone width, even on its first load in this tab.
+    const phone = { height: 752, width: 390 };
+    expect(shown()?.mobileViewport).toBe(false);
+    control.socket.send(
+      JSON.stringify({ ...phone, mobile: true, surfaceId, type: "viewport.follow" }),
+    );
+    await waitFor(
+      async () =>
+        shown()?.mobileViewport === true &&
+        site.seen.some((entry) => entry.at === "resize" && entry.width === 980),
+      10_000,
+    );
+    control.socket.send(
+      JSON.stringify({ type: "navigation.go", surfaceId, url: `${site.origin}/responsive` }),
+    );
+    await waitFor(
+      async () => site.seen.some((entry) => entry.at === "load" && entry.width === phone.width),
+      10_000,
+    );
+    expect(site.seen.filter((entry) => entry.at === "load").at(-1)).toMatchObject(phone);
+    expect(shown()?.mobileViewport).toBe(true);
+    control.socket.send(JSON.stringify({ ...phone, surfaceId, type: "viewport.follow" }));
+    await waitFor(async () => shown()?.mobileViewport === false, 10_000);
+
     // A tab opened into the running browser starts at its own view's size, not
     // the size the browser last followed: an unfocused view never corrects it.
     const tabView = { height: 640, width: 1_180 };
@@ -906,6 +952,147 @@ run("Browser Sessions through a whole deployment", () => {
       openedTab: { requested: tabView, load: tabLoad },
       pageSizeLog: site.seen,
     });
+  }, 120_000);
+
+  it.each([
+    ["no saved preview", { width: 1024, height: 768 }, { width: 512, height: 384 }],
+    ["missing file", { width: 390, height: 780 }, { width: 320, height: 640 }],
+    ["Guest", { width: 390, height: 780 }, { width: 320, height: 640 }],
+  ] as const)(
+    "fills a missing thumbnail without a viewer or reflow (%s)",
+    async (reason, viewport, expected) => {
+      const browser = await startBrowser();
+      addCleanup("local Browser Runtime", () => browser.close());
+      const stack = await deployment(browser);
+      const site = await sizeReportingSite();
+      addCleanup("test site", () => site.close());
+      await browserAvailable(stack);
+      const identity =
+        reason === "Guest"
+          ? { guest: true as const }
+          : { profileId: BrowserProfileIdSchema.parse(await createProfile(stack)) };
+      const client = await tabClient(stack);
+      const url = `${site.origin}/responsive`;
+      const { tabId } = await client.openTab({ kind: "page", ...identity, viewport, url });
+      const tab = () => client.getSnapshot().tabs.get(tabId);
+      await waitFor(async () => tab()?.title === "Sized page" && !tab()?.loading, 15_000);
+      expect(tab()?.preview).toBeFalsy();
+      const headers = { cookie: stack.sessionCookie, origin: stack.hostOrigin.origin };
+      const previewUrl = () => client.tabPreviewSource(tabId, tab()!.preview!)!.uri;
+      if (reason === "missing file") {
+        // A restored catalog can still point at bytes that did not survive on this Host.
+        const owner = await browserFixtureOwner(stack);
+        const store = new TabStore(stack.host.store.database);
+        const missing = { ref: "lost", width: 512, height: 384 };
+        const row = (await store.get(owner.id, TabIdSchema.parse(tabId)))!;
+        await store.setPreview(owner.id, row.id, {
+          ...missing,
+          generation: row.generation,
+          page: { sessionId: row.pageBinding!.sessionId, url },
+        });
+        await waitFor(async () => tab()?.preview?.ref === missing.ref, 10_000);
+        expect((await fetch(previewUrl(), { headers })).status).toBe(404);
+      }
+      const picture = await client.readBrowserTabStill(tabId);
+      expect(picture.still).toMatchObject(expected);
+      if (reason === "Guest") {
+        const owner = await browserFixtureOwner(stack);
+        const store = new TabStore(stack.host.store.database);
+        const row = await store.get(owner.id, TabIdSchema.parse(tabId));
+        expect(row).toMatchObject({ profileId: null, previewRef: null });
+        expect(tab()?.preview).toBeFalsy();
+      } else {
+        await waitFor(async () => !!tab()?.preview && tab()?.preview?.ref !== "lost", 10_000);
+        expect(tab()?.preview).toMatchObject(expected);
+        expect((await fetch(previewUrl(), { headers })).status).toBe(200);
+      }
+      expect(await client.readBrowserTabStill(tabId, picture.still!.revision)).toEqual({
+        still: null,
+        unchanged: true,
+      });
+      expect(site.seen).toEqual([{ at: "load", ...viewport }]);
+    },
+    120_000,
+  );
+
+  it("opens at phone width and serves a portrait card after the viewer leaves the stream", async () => {
+    const browser = await startBrowser();
+    addCleanup("local Browser Runtime", () => browser.close());
+    const stack = await deployment(browser);
+    const site = await sizeReportingSite();
+    addCleanup("test site", () => site.close());
+    await browserAvailable(stack);
+    const profileId = BrowserProfileIdSchema.parse(await createProfile(stack));
+    const client = await tabClient(stack);
+    const viewport = { width: 390, height: 752 };
+    const { tabId } = await client.openTab(
+      { kind: "page", profileId, viewport, url: `${site.origin}/responsive` },
+      { typed: true },
+    );
+    const activated = await client.activateTab(tabId);
+    if (activated.kind !== "page") throw new Error("Expected a browser tab");
+    const { sessionId } = activated;
+    const surfaceId = BrowserSurfaceIdSchema.parse(tabId);
+    const release = client.retainBrowserViewer(sessionId, tabId, { selected: true });
+    addCleanup("phone viewer", async () => release());
+    const surface = () => client.browserViewerSurface(sessionId, tabId);
+    await waitFor(async () => surface()?.mobileViewport === false, 20_000);
+    await waitFor(async () => site.seen.some((entry) => entry.at === "load"), 20_000);
+    expect(site.seen.find((entry) => entry.at === "load")).toMatchObject(viewport);
+    client.sendBrowserCommand(sessionId, {
+      type: "viewport.follow",
+      surfaceId,
+      ...viewport,
+      mobile: true,
+    });
+    await waitFor(async () => surface()?.mobileViewport === true, 10_000);
+
+    const headers = { cookie: stack.sessionCookie, origin: stack.hostOrigin.origin };
+    const media = new WebSocket(client.mediaWebSocketUrl(), { headers });
+    addCleanup("phone media", async () => media.terminate());
+    await once(media, "open", { signal: AbortSignal.timeout(10_000) });
+    const pictures: { width: number; height: number }[] = [];
+    media.on("message", (raw) => {
+      const bytes = rawDataBuffer(raw);
+      if (peekMediaRecord(bytes).type !== MediaRecordType.FRAME) return;
+      const frame = readFrameHeader(bytes);
+      pictures.push({ width: frame.width, height: frame.height });
+      media.send(encodeAckRecord(frame.stream, frame.epoch, frame.sequence));
+    });
+    media.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: randomUUID(),
+          target: { kind: "browser", sessionId, surfaceId },
+          mode: "control",
+          maxLongSide: 1920,
+          viewLongSide: viewport.height,
+        },
+      }),
+    );
+    await waitFor(async () => pictures.length > 0, 20_000, "The viewer never received a frame");
+    expect(pictures[0]).toEqual(viewport);
+    media.close();
+    await once(media, "close", { signal: AbortSignal.timeout(10_000) });
+    release();
+    const preview = () => client.getSnapshot().tabs.get(tabId)?.preview;
+    await waitFor(async () => !!preview(), 15_000, "The tab never received a persisted preview");
+    const source = client.tabPreviewSource(tabId, preview()!)!;
+    expect(source).toMatchObject({ width: 332, height: 640 });
+    const image = await fetch(source.uri, { headers });
+    expect(image.status).toBe(200);
+    expect(image.headers.get("content-type")).toBe("image/webp");
+    const bytes = Buffer.from(await image.arrayBuffer());
+    expect(bytes.toString("ascii", 8, 12)).toBe("WEBP");
+    const { data, info } = await sharp(bytes).raw().toBuffer({ resolveWithObject: true });
+    expect(info).toMatchObject({ width: 332, height: 640 });
+    // The grid clips its own card. The transition needs the whole viewport, including the foot.
+    const pixel = (y: number) => (y * info.width + Math.floor(info.width / 2)) * info.channels;
+    expect(data[pixel(48)]! - data[pixel(48) + 1]!).toBeGreaterThan(100);
+    expect(data[pixel(380) + 1]! - data[pixel(380) + 2]!).toBeGreaterThan(100);
+    expect(data[pixel(610) + 2]! - data[pixel(610)]!).toBeGreaterThan(100);
   }, 120_000);
 
   it("keeps the session when a popup asks before it draws, and shows a waiting tab's dialog again", async () => {

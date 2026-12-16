@@ -696,3 +696,51 @@ it("leaves another Runner's idle worker available during an overlapping update",
   ).toEqual(["creating", "attached", "idle", "idle", "retiring", "closed"]);
   expect(JSON.stringify(f.log.mock.calls)).not.toMatch(/test-secret|browser-secret|agent-secret/u);
 });
+
+it("forces TMP, TEMP, TMPDIR and XDG_CACHE_HOME into worker-local storage and defaults UV_LINK_MODE", async (t) => {
+  const f = await fixture(t);
+  const first = await f.place(32000);
+  expect(first).toBeDefined();
+  const inheritedLaunch: HarnessProcessLaunch = {
+    cwd: f.root,
+    executable: "/bin/sh",
+    args: [
+      "-c",
+      `
+      test "$TMPDIR" != /var/tmp/host && test "$XDG_CACHE_HOME" != /var/tmp/host-cache || exit 1
+      test "$TMP" = "$TMPDIR" && test "$TEMP" = "$TMPDIR" || exit 2
+      test "$UV_LINK_MODE" = copy || exit 3
+      test -z "$NPM_CONFIG_CACHE$YARN_CACHE_FOLDER$PIP_CACHE_DIR$UV_CACHE_DIR$GOCACHE" || exit 4
+      `,
+    ],
+    environment: {
+      PATH: "/bin:/usr/bin",
+      TMP: "/var/tmp/host",
+      TEMP: "/var/tmp/host",
+      TMPDIR: "/var/tmp/host",
+      XDG_CACHE_HOME: "/var/tmp/host-cache",
+      ...first!.command.credentials,
+    },
+  };
+  const proc = first!.wrap(inheritedLaunch).start?.();
+  expect((await proc!.exited).code).toBe(0);
+  await f.finish(first!);
+
+  const second = await f.place(32010);
+  expect(second).toBeDefined();
+  const overrideLaunch: HarnessProcessLaunch = {
+    cwd: f.root,
+    executable: "/bin/sh",
+    args: ["-c", 'test "$UV_LINK_MODE" = hardlink'],
+    environment: {
+      PATH: "/bin:/usr/bin",
+      UV_LINK_MODE: "hardlink",
+      ...second!.command.credentials,
+    },
+  };
+  const custom = second!.wrap(overrideLaunch).start?.();
+  expect((await custom!.exited).code).toBe(0);
+  await f.finish(second!);
+  // Worker remained clean and reusable across both runs.
+  expect(f.calls.filter((c) => c.method === "create")).toHaveLength(1);
+});

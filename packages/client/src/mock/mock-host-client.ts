@@ -72,6 +72,7 @@ import {
   chatGrantShape,
   connectionModeRefusal,
   DeviceIdSchema,
+  harnessRuntimeVersion,
   isPhoneDisplayDefinitionId,
   type WorkOwner,
 } from "@opensteer/core";
@@ -3566,6 +3567,7 @@ async function executeMockCommand(
       const installation = client.updateHarnessInstallation(
         command.environmentId,
         command.driverKind,
+        command.automaticUpdates,
       );
       return rpcSuccess(
         hostApi["commands.dispatch"].success.parse({ installation, type: command.type }),
@@ -6609,7 +6611,9 @@ class MockHostState {
             : { kind: "guest" },
         // As on the Host, Guest without a computer is placed only when one computer can browse.
         ...(runnerId ? { placement: { kind: "runner", runnerId } } : {}),
-        url: target.url,
+        // The browser command opens a blank page when its optional HTTP(S) address is absent.
+        ...(target.url === "about:blank" ? {} : { url: target.url }),
+        ...(target.viewport ? { viewport: target.viewport } : {}),
         ...(typed ? { typed: true } : {}),
         idempotencyKey,
       });
@@ -8816,7 +8820,7 @@ class MockHostState {
     this.update(snapshot);
   }
 
-  updateHarnessInstallation(environmentId: string, driverKind: string) {
+  updateHarnessInstallation(environmentId: string, driverKind: string, automaticUpdates?: boolean) {
     let installation: HarnessInstallation | undefined;
     this.update({
       ...this.snapshot,
@@ -8827,12 +8831,17 @@ class MockHostState {
               ...environment,
               harnessDrivers: environment.harnessDrivers.map((driver) => {
                 if (driver.driverKind !== driverKind || !driver.installation) return driver;
-                installation = {
-                  ...driver.installation,
-                  detail: "Update finished.",
-                  latestVersion: driver.installation.latestVersion ?? driver.installation.version,
-                  update: "succeeded",
-                };
+                installation =
+                  automaticUpdates !== undefined
+                    ? { ...driver.installation, automaticUpdates }
+                    : {
+                        ...driver.installation,
+                        detail: "Update finished.",
+                        version: driver.installation.latestVersion ?? driver.installation.version,
+                        latestVersion:
+                          driver.installation.latestVersion ?? driver.installation.version,
+                        update: "succeeded",
+                      };
                 return { ...driver, installation };
               }),
             },
@@ -16893,12 +16902,14 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
           {
             accessModes: [...mockThreeAccessModes],
             driverKind: "opencode",
+            managedRuntime: { kind: "bundled", version: harnessRuntimeVersion("opencode") },
             readiness: "runtime-check",
             sources: [...mockOpencodeSources],
           },
           {
             accessModes: [...mockThreeAccessModes],
             driverKind: "pi",
+            managedRuntime: { kind: "bundled", version: harnessRuntimeVersion("pi") },
             readiness: "runtime-check",
             sources: [...mockPiSources],
           },

@@ -188,6 +188,7 @@ import {
   BrowserDialogSchema,
   BrowserHistoryUrlSchema,
   browserHostMethods,
+  browserTabPreviewLimits,
   browserPageSite,
   browserStateImportHostTimeoutMs,
   BrowserSurfaceIdSchema,
@@ -291,6 +292,7 @@ const maxBrowserTextBytes = 1 * 1_024 * 1_024;
 const phoneEngines = new Set(["wkwebview", "android-webview"]);
 const maxPendingAgentRequests = 32;
 const agentRequestTimeoutMs = 15_000;
+const tabPreviewTimeoutMs = browserTabPreviewLimits.captureMs + 1_000;
 /** The immediate close of a closed tab's page tries this many times, then leaves it to rule B. */
 const pageCloseAttempts = 3;
 /** V3: a tab's wake (up to 18 s) and its page's load (up to 15 s), for an agent's bind. */
@@ -841,10 +843,12 @@ export interface BrowserRuntimeTarget {
   /** The Runtime enforces the agent CDP boundary; agents get no CDP on one without it. */
   readonly cdpBoundary?: boolean;
   readonly agentActions?: boolean | undefined;
+  readonly tabPreview?: boolean | undefined;
   readonly basicInput?: 1 | undefined;
   readonly surfaceState?: 1 | undefined;
   /** Shared pages, dialog IDs, view following and the attach ticket's initial size. */
   readonly sharedControl?: boolean;
+  readonly mobileViewport?: 1 | undefined;
   readonly navigationVersion?: boolean;
   readonly navigationAttributionVersion?: boolean;
   readonly tabRestoreVersion?: boolean;
@@ -2139,6 +2143,7 @@ export class BrowserService {
           subject: ownerId,
           ...(target.tabRestoreVersion ? { tabRestoreVersion: 1 as const } : {}),
           ...(target.surfaceState ? { surfaceState: target.surfaceState } : {}),
+          ...(target.mobileViewport ? { mobileViewport: target.mobileViewport } : {}),
           ...(target.basicInput ? { basicInput: target.basicInput } : {}),
           ...(target.navigationVersion ? { navigationVersion: 1 as const } : {}),
           ...(target.navigationAttributionVersion
@@ -2158,6 +2163,7 @@ export class BrowserService {
       };
       const broker = new HostedBrowserBroker({
         holdsHomeAddresses: true,
+        ownerId,
         poolAdmission: this.#poolAdmission(pool, adopting),
         onChannelLost: (documents) => pool.channelLost(sessionId, documents),
         adoptedFromPool: true,
@@ -2189,10 +2195,9 @@ export class BrowserService {
         },
         readSessionState: () => this.#sessionState(sessionId),
         onPageChanged: () => this.#announcePresence(sessionId),
-        onTabCapture: (surfaceId, documentId, base64) =>
-          this.#tabStills.keep(surfaceId, documentId, { kind: "capture", base64 }),
-        onTabDocument: (surfaceId, documentId, state) => {
-          this.#tabStills.settle(surfaceId, documentId);
+        onViewerLeft: (page) => void this.#capturePagePreview(sessionId, page),
+        onTabDocument: (surfaceId, documentId, state, url) => {
+          this.#tabStills.settle(surfaceId, documentId, undefined, { url });
           this.#media?.setTargetDocument(sessionId, surfaceId, documentId);
           if (state === "asleep") this.#media?.notifyTargetAsleep(sessionId, surfaceId);
           else if (state === "live") this.#media?.notifyTargetAwake(sessionId, surfaceId);
@@ -2212,6 +2217,7 @@ export class BrowserService {
         onActivity: (activity) => this.#runtimeActivity(sessionId, activity),
         cdpBoundary: target.cdpBoundary === true,
         agentActions: target.agentActions === true,
+        tabPreview: target.tabPreview === true,
         basicInput: target.basicInput,
         surfaceState: target.surfaceState,
         sharedControl: target.sharedControl === true,
@@ -2249,8 +2255,8 @@ export class BrowserService {
           if (this.#brokers.get(sessionId) !== broker) return;
           await this.#flushTabDescriptors(sessionId, broker).catch(this.#onError);
           if (this.#brokers.get(sessionId) === broker) {
-            this.#brokers.delete(sessionId);
             this.#media?.notifySessionEnded(sessionId);
+            this.#brokers.delete(sessionId);
             this.#dropSessionHolds(sessionId);
             this.#sessionProfiles.delete(sessionId);
           }
@@ -2379,6 +2385,7 @@ export class BrowserService {
     const pass: BrowserPoolReservation = { release: () => {} };
     return {
       runnerId: pool.identity().runnerId,
+      allowsPreview: () => !adopting?.active && pool.gate.admits,
       now: () => (adopting?.active ? pass : pool.gate.backgroundNow()),
       wait: (signal) => (adopting?.active ? Promise.resolve(pass) : pool.gate.background(signal)),
       retiring: () => pool.gate.retiringOrAdopting,
@@ -2820,22 +2827,76 @@ export class BrowserService {
     };
   }
 
-  /**
-   * A small still of one of the person's own page or window tabs, from a picture this Home already
-   * carried (`TabStills`). It reaches no runtime, starts no stream, and neither wakes the tab nor
-   * marks it used. A tab that is not this person's reads as one with no still.
-   */
+  /** Read the owner's card without activating, waking or starting a stream for a tab. */
   async readTabStill(ownerId: UserId, input: BrowserTabStillInput): Promise<BrowserTabStillResult> {
     if (!this.#workspaceTabs) return { still: null };
-    const { rows } = await this.#workspaceTabs.snapshot(ownerId);
-    const tab = rows.find(({ id }) => id === input.tabId);
+    const [tab] = await this.#workspaceTabs.rows(ownerId, [input.tabId]);
     const still =
-      tab?.kind === "page"
-        ? await this.#tabStills.read(input.tabId, input.have)
+      tab?.kind === "page" && tab.pageBinding?.surfaceId === input.tabId
+        ? await this.#readPageStill(tab, tab.pageBinding.sessionId, input)
         : tab?.kind === "window"
           ? await this.#readWindowStill?.(ownerId, input.tabId, input.have)
           : null;
     return still === "unchanged" ? { still: null, unchanged: true } : { still: still ?? null };
+  }
+
+  async #readPageStill(tab: TabRecord, sessionId: BrowserSessionId, input: BrowserTabStillInput) {
+    const broker = this.#brokers.get(sessionId);
+    const page = broker?.tabRecord(input.tabId);
+    const read = () => this.#tabStills.read(input.tabId, input.have, page?.documentId, tab);
+    const still = await read();
+    if (
+      still !== null ||
+      tab.closedAt ||
+      !broker ||
+      broker.ownerId !== tab.ownerId ||
+      broker.profileId !== tab.profileId ||
+      !page ||
+      page.url !== tab.url ||
+      broker.pageGenerations.get(page.id) !== tab.generation
+    )
+      return still;
+    await this.#capturePagePreview(sessionId, page);
+    return read();
+  }
+
+  /** Only the runtime's bounded, privacy-checked capture can enter the web preview cache. */
+  async #capturePagePreview(sessionId: BrowserSessionId, page: BrowserTabRecord): Promise<void> {
+    const broker = this.#brokers.get(sessionId);
+    const generation = broker?.pageGenerations.get(page.id);
+    const ownerId = broker?.ownerId;
+    if (
+      !broker?.tabPreview ||
+      !ownerId ||
+      generation === undefined ||
+      page.url === "about:blank" ||
+      !storablePageUrl(page.url)
+    )
+      return;
+    const current = () => {
+      const now = broker.tabRecord(page.id);
+      return (
+        !this.#closed &&
+        this.#brokers.get(sessionId) === broker &&
+        broker.live &&
+        broker.pageGenerations.get(page.id) === generation &&
+        now?.state === "live" &&
+        now.documentId === page.documentId &&
+        now.geometryRevision === page.geometryRevision &&
+        now.url === page.url &&
+        !now.loading &&
+        !now.navigationFailed &&
+        !now.pendingUrl
+      );
+    };
+    if (!current()) return;
+    await this.#tabStills.fill(
+      page.id,
+      page.documentId,
+      { ownerId, generation, page: { sessionId, url: page.url }, memoryOnly: !broker.profileId },
+      () => broker.captureTabPreview(page),
+      current,
+    );
   }
 
   async readContextCandidate(
@@ -4904,7 +4965,16 @@ export class BrowserService {
     });
   }
 
-  async flushPendingTabDescriptors(): Promise<void> {
+  async flushPendingTabDescriptors(onlySession?: BrowserSessionId): Promise<void> {
+    if (onlySession) {
+      const broker = this.#brokers.get(onlySession);
+      if (
+        broker?.live &&
+        (broker.hasTabChanges || this.#sessionOperations.has(`catalog:${onlySession}`))
+      )
+        await this.#flushTabDescriptors(onlySession, broker);
+      return;
+    }
     await Promise.all(
       [...this.#brokers]
         .filter(
@@ -6124,6 +6194,7 @@ export class BrowserService {
             row.pageBinding?.sessionId === record.id &&
             row.pageBinding.lineageId === lineageId &&
             row.pageBinding.surfaceId === row.id &&
+            !(row.previewRef && descriptor.documentChanged) &&
             row.title === descriptor.title &&
             row.url === descriptor.url &&
             row.favicon === (descriptor.favicon ?? null)
@@ -9263,6 +9334,7 @@ export class BrowserService {
       readonly editing?: 1 | 2 | undefined;
       readonly basicInput?: 1 | undefined;
       readonly surfaceState?: 1 | undefined;
+      readonly mobileViewport?: 1 | undefined;
       /**
        * Whether the login that opened the socket is still signed in. Read once,
        * after this peer can be reached by `closeAuthSession`, so a login ended
@@ -9347,6 +9419,7 @@ export class BrowserService {
         {
           basicInput: options.basicInput,
           surfaceState: options.surfaceState,
+          mobileViewport: options.mobileViewport,
           autofill: options.autofill,
         },
       );
@@ -9381,9 +9454,13 @@ export class BrowserService {
     return promise;
   }
 
-  keepTabPoster(surfaceId: string, documentId: string | null, payload: Uint8Array): void {
-    if (!documentId) return;
-    this.#tabStills.keep(surfaceId, documentId, { kind: "poster", data: payload });
+  tabMediaProtection(sessionId: string, surfaceId: string, protectedPicture: boolean): void {
+    const session = BrowserSessionIdSchema.safeParse(sessionId);
+    const broker = session.success ? this.#brokers.get(session.data) : undefined;
+    if (!broker?.ownerId || !broker.hasSurface(surfaceId)) return;
+    if (protectedPicture)
+      this.#tabStills.settle(surfaceId, null, broker.ownerId, { persist: true, protect: true });
+    else this.#tabStills.unsuppress(surfaceId, broker.ownerId);
   }
 
   async authorizeMediaViewer(input: {
@@ -10129,6 +10206,7 @@ export class BrowserService {
         ...(target.popupFollowVersion ? { popupFollowVersion: 1 } : {}),
         ...(target.basicInput ? { basicInput: target.basicInput } : {}),
         ...(target.surfaceState ? { surfaceState: target.surfaceState } : {}),
+        ...(target.mobileViewport ? { mobileViewport: target.mobileViewport } : {}),
         ...(target.editing
           ? {
               editingVersion: target.editing,
@@ -10235,6 +10313,7 @@ export class BrowserService {
         () =>
           new HostedBrowserBroker({
             holdsHomeAddresses,
+            ownerId: input.ownerId,
             ...(pooled
               ? {
                   poolAdmission: this.#poolAdmission(pooled),
@@ -10273,10 +10352,9 @@ export class BrowserService {
               : {}),
             readSessionState: () => this.#sessionState(sessionId),
             onPageChanged: () => this.#announcePresence(sessionId),
-            onTabCapture: (surfaceId, documentId, base64) =>
-              this.#tabStills.keep(surfaceId, documentId, { kind: "capture", base64 }),
-            onTabDocument: (surfaceId, documentId, state) => {
-              this.#tabStills.settle(surfaceId, documentId);
+            onViewerLeft: (page) => void this.#capturePagePreview(sessionId, page),
+            onTabDocument: (surfaceId, documentId, state, url) => {
+              this.#tabStills.settle(surfaceId, documentId, undefined, { url });
               this.#media?.setTargetDocument(sessionId, surfaceId, documentId);
               if (state === "asleep") this.#media?.notifyTargetAsleep(sessionId, surfaceId);
               else if (state === "live") this.#media?.notifyTargetAwake(sessionId, surfaceId);
@@ -10309,6 +10387,7 @@ export class BrowserService {
             onActivity: (activity) => this.#runtimeActivity(sessionId, activity),
             cdpBoundary: target.cdpBoundary === true,
             agentActions: target.agentActions === true,
+            tabPreview: target.tabPreview === true,
             basicInput: target.basicInput,
             surfaceState: target.surfaceState,
             sharedControl: target.sharedControl === true,
@@ -10398,8 +10477,8 @@ export class BrowserService {
                 if (!current || current === broker) {
                   this.#forgetActing(sessionId);
                   this.#announcePresence(sessionId);
-                  this.#brokers.delete(sessionId);
                   this.#media?.notifySessionEnded(sessionId);
+                  this.#brokers.delete(sessionId);
                   this.#taskPageOpens.delete(sessionId);
                   this.#shadows.get(sessionId)?.stop();
                   this.#shadows.delete(sessionId);
@@ -11616,6 +11695,7 @@ interface PendingStateImport {
 /** How a pooled broker's sends pass the gate. */
 interface PoolBrokerAdmission {
   readonly runnerId: RunnerId;
+  allowsPreview(): boolean;
   now(): BrowserPoolReservation | undefined;
   wait(signal: AbortSignal): Promise<BrowserPoolReservation>;
   retiring(): boolean;
@@ -11624,6 +11704,7 @@ interface PoolBrokerAdmission {
 }
 
 interface HostedBrowserBrokerOptions {
+  readonly ownerId?: UserId;
   /** Its runtime reads the actor claim, and holds this Home's addresses as its own state (G1). */
   readonly holdsHomeAddresses?: boolean;
   readonly poolAdmission?: PoolBrokerAdmission;
@@ -11654,13 +11735,14 @@ interface HostedBrowserBrokerOptions {
   readonly personTabGeneration?: (surfaceId: BrowserSurfaceId) => Promise<number | null>;
   readonly onTabsChanged: (structural?: boolean) => void;
   readonly onRecordsChanged: (ids: readonly string[]) => void;
-  /** The whole viewport an agent just looked at, base64 as it came: the tab's picture for stills. */
-  readonly onTabCapture?: (surfaceId: string, documentId: string, base64: string) => void;
+  /** The last viewer left a still-live page. A lingering media stream is not a viewer. */
+  readonly onViewerLeft?: (page: BrowserTabRecord) => void;
   /** The document a tab shows now, or null once it is closed, for whoever keeps its picture. */
   readonly onTabDocument?: (
     surfaceId: string,
     documentId: string | null,
     state?: "live" | "asleep" | "removed",
+    url?: string,
   ) => void;
   readonly onViewerInput?: (userId: UserId, surfaceId: string) => void;
   /** `BrowserServiceOptions.admitViewerSend`. */
@@ -11672,6 +11754,7 @@ interface HostedBrowserBrokerOptions {
   readonly onPageChanged: () => void;
   readonly cdpBoundary: boolean;
   readonly agentActions?: boolean | undefined;
+  readonly tabPreview?: boolean | undefined;
   readonly basicInput?: 1 | undefined;
   readonly surfaceState?: 1 | undefined;
   readonly sharedControl: boolean;
@@ -11705,6 +11788,7 @@ export class HostedBrowserBroker {
   readonly #adoptedFromPool: boolean;
   /** A pooled broker's end, for sends waiting on admission; an ordinary broker has none. */
   readonly #poolEnded: AbortController | undefined;
+  readonly ownerId: UserId | undefined;
   readonly profileId: BrowserProfileId | null;
   readonly #historyWrite: HostedBrowserBrokerOptions["historyWrite"];
   readonly #historyNavigations = new Map<
@@ -11845,6 +11929,7 @@ export class HostedBrowserBroker {
       descriptor &&
       ((descriptor.url === "about:blank" && row.url !== "about:blank") ||
         (descriptor.url === row.url &&
+          !(row.previewRef && descriptor.documentChanged) &&
           descriptor.title === row.title &&
           (descriptor.favicon ?? null) === row.favicon))
     )
@@ -11891,7 +11976,7 @@ export class HostedBrowserBroker {
   /** The surfaces the runtime was told some viewer follows. */
   readonly #runtimeTargets = new Set<string>();
   readonly #onPageChanged: () => void;
-  readonly #onTabCapture: HostedBrowserBrokerOptions["onTabCapture"];
+  readonly #onViewerLeft: HostedBrowserBrokerOptions["onViewerLeft"];
   readonly #onTabDocument: HostedBrowserBrokerOptions["onTabDocument"];
   readonly #onTabDialog: HostedBrowserBrokerOptions["onTabDialog"];
   readonly #onViewerInput: HostedBrowserBrokerOptions["onViewerInput"];
@@ -11923,7 +12008,6 @@ export class HostedBrowserBroker {
     {
       readonly attachmentId: string;
       readonly action: string;
-      readonly surfaceId: string | undefined;
       readonly resolve: (result: BrowserActionResult) => void;
       readonly reject: (error: unknown) => void;
       readonly timeout: NodeJS.Timeout;
@@ -11975,6 +12059,7 @@ export class HostedBrowserBroker {
 
   readonly cdpBoundary: boolean;
   readonly agentActions?: boolean | undefined;
+  readonly tabPreview?: boolean | undefined;
   readonly basicInput?: 1 | undefined;
   readonly surfaceState?: 1 | undefined;
   readonly sharedControl: boolean;
@@ -12002,6 +12087,7 @@ export class HostedBrowserBroker {
   readonly holdsHomeAddresses: boolean;
 
   constructor(options: HostedBrowserBrokerOptions) {
+    this.ownerId = options.ownerId;
     this.holdsHomeAddresses = options.holdsHomeAddresses === true;
     this.#poolAdmission = options.poolAdmission;
     this.#poolEnded = options.poolAdmission ? new AbortController() : undefined;
@@ -12070,13 +12156,14 @@ export class HostedBrowserBroker {
     this.#onRecordsChanged = options.onRecordsChanged;
     this.#onActivity = options.onActivity;
     this.#onPageChanged = options.onPageChanged;
-    this.#onTabCapture = options.onTabCapture;
+    this.#onViewerLeft = options.onViewerLeft;
     this.#onTabDocument = options.onTabDocument;
     this.#onTabDialog = options.onTabDialog;
     this.#onViewerInput = options.onViewerInput;
     this.#admitViewerSend = options.admitViewerSend;
     this.cdpBoundary = options.cdpBoundary;
     this.agentActions = options.agentActions;
+    this.tabPreview = options.tabPreview;
     this.basicInput = options.basicInput;
     this.surfaceState = options.surfaceState;
     this.sharedControl = options.sharedControl;
@@ -12630,6 +12717,7 @@ export class HostedBrowserBroker {
     negotiation: {
       readonly basicInput?: 1 | undefined;
       readonly surfaceState?: 1 | undefined;
+      readonly mobileViewport?: 1 | undefined;
       readonly autofill?: PersonFillVersion | undefined;
     } = {},
   ): Promise<BrowserConsumerAttachment> {
@@ -12678,6 +12766,7 @@ export class HostedBrowserBroker {
     try {
       outlet.basicInput = negotiation.basicInput === 1 && this.#snapshot.basicInput === 1;
       outlet.surfaceState = negotiation.surfaceState === 1 && this.#snapshot.surfaceState === 1;
+      outlet.mobileViewport = negotiation.mobileViewport === 1;
       const version = this.#snapshot.editingVersion;
       outlet.editing = browserViewerEditingVersion(this.#snapshot, editing);
       outlet.clipboard = Boolean(
@@ -12719,6 +12808,34 @@ export class HostedBrowserBroker {
         outlet.close();
       },
     );
+  }
+
+  tabRecord(surfaceId: string): BrowserTabRecord | undefined {
+    return this.#tabs.rows.get(surfaceId);
+  }
+
+  async captureTabPreview(page: BrowserTabRecord): Promise<string | null> {
+    // A thumbnail should never veto a park or wait for a browser to return.
+    if (this.#poolAdmission && !this.#poolAdmission.allowsPreview()) return null;
+    const { result } = await this.requestCdp(
+      {
+        type: "cdp.command",
+        requestId: randomUUID(),
+        command: {
+          method: browserHostMethods.tabPreview,
+          parameters: { surfaceId: page.id, documentId: page.documentId },
+        },
+      },
+      AbortSignal.timeout(tabPreviewTimeoutMs),
+    );
+    return z
+      .object({
+        data: z
+          .string()
+          .max(Math.ceil(browserTabPreviewLimits.maxBytes / 3) * 4)
+          .nullable(),
+      })
+      .parse(result).data;
   }
 
   describeMediaSurface(surfaceId: string): {
@@ -12826,7 +12943,6 @@ export class HostedBrowserBroker {
       this.#pendingActions.set(message.requestId, {
         attachmentId: message.attachmentId,
         action: message.request.action.type,
-        surfaceId: message.request.surfaceId,
         resolve,
         reject,
         timeout,
@@ -12903,19 +13019,24 @@ export class HostedBrowserBroker {
       // nothing above retries it; before the write it is the time-out it always was.
       const timeout = parsed.replyBudget
         ? undefined
-        : setTimeout(() => {
-            this.#pendingCdpRequests.delete(parsed.requestId);
-            pending.removeAbort();
-            reject(
-              pending.submitted
-                ? browserCommandOutcomeUnknown("unanswered")
-                : new OpensteerError({
-                    code: "timeout",
-                    message: "Browser Runtime did not answer the CDP request in time.",
-                    retryable: true,
-                  }),
-            );
-          }, agentRequestTimeoutMs);
+        : setTimeout(
+            () => {
+              this.#pendingCdpRequests.delete(parsed.requestId);
+              pending.removeAbort();
+              reject(
+                pending.submitted
+                  ? browserCommandOutcomeUnknown("unanswered")
+                  : new OpensteerError({
+                      code: "timeout",
+                      message: "Browser Runtime did not answer the CDP request in time.",
+                      retryable: true,
+                    }),
+              );
+            },
+            parsed.command.method === browserHostMethods.tabPreview
+              ? tabPreviewTimeoutMs
+              : agentRequestTimeoutMs,
+          );
       timeout?.unref();
       const cancel = () => {
         if (!pending.submitted || this.#pendingCdpRequests.get(parsed.requestId) !== pending)
@@ -13386,20 +13507,7 @@ export class HostedBrowserBroker {
         pending.reject(
           browserActionFailure("outcome-unknown", "The browser answered a different action."),
         );
-      else {
-        // What an agent just looked at is the tab's picture for the person's grid: the whole
-        // viewport, kept as it came.
-        if (
-          message.result.type === "page.capture" &&
-          message.result.clip === undefined &&
-          pending.surfaceId !== undefined
-        ) {
-          const documentId = this.#tabs.rows.get(pending.surfaceId)?.documentId;
-          if (documentId !== undefined)
-            this.#onTabCapture?.(pending.surfaceId, documentId, message.result.data);
-        }
-        pending.resolve(message.result);
-      }
+      else pending.resolve(message.result);
       return false;
     }
     if (isCdpResponse(message)) {
@@ -13523,6 +13631,7 @@ export class HostedBrowserBroker {
         if (
           (this.#restoreTabs || row.creatorAttachmentId !== undefined) &&
           (!previous ||
+            previous.documentId !== row.documentId ||
             previous.title !== row.title ||
             previous.url !== row.url ||
             previous.order !== row.order ||
@@ -13536,6 +13645,10 @@ export class HostedBrowserBroker {
             id: row.id,
             title: row.title,
             url: row.url,
+            // Keep the commit through coalesced title and icon updates before the catalog flush.
+            documentChanged:
+              this.#dirtyTabs.get(id)?.documentChanged === true ||
+              (row.state === "live" && previous?.documentId !== row.documentId),
             ...(row.loading ? { loading: true } : {}),
             order: row.order,
             openerId: row.openerId,
@@ -13615,12 +13728,13 @@ export class HostedBrowserBroker {
         this.#noticePage();
       void this.#reconcileStreaming().catch(() => undefined);
       if (this.#onTabDocument) {
-        for (const id of changes.updated) {
+        for (const id of [...changes.added, ...changes.updated]) {
           const row = this.#tabs.rows.get(id);
           this.#onTabDocument(
             id,
             row?.documentId ?? null,
             row?.state === "suspended" ? "asleep" : "live",
+            row?.url,
           );
         }
         for (const id of changes.removed) {
@@ -14003,6 +14117,7 @@ export class HostedBrowserBroker {
       openerId: _opener,
       creatorAttachmentId: _creator,
       sizeHolder,
+      mobileViewport,
       ...surface
     } = row;
     const icon = this.#surfaceIcon(row);
@@ -14011,6 +14126,7 @@ export class HostedBrowserBroker {
       {
         ...surface,
         favicon: null,
+        ...(outlet.mobileViewport && mobileViewport !== undefined ? { mobileViewport } : {}),
         sizeOwner:
           sizeHolder == null ? "none" : sizeHolder === outlet.clipboardToken ? "self" : "other",
       },
@@ -14545,6 +14661,13 @@ export class HostedBrowserBroker {
       delete message.releaseViewport;
       outlet.inputGeneration++;
     }
+    if (
+      (message.type === "viewport.follow" || message.type === "viewport.set") &&
+      message.mobile &&
+      (!outlet.mobileViewport ||
+        this.#tabs.rows.get(message.surfaceId)?.mobileViewport === undefined)
+    )
+      delete message.mobile;
     const continuous =
       message.type === "input.wheel" ||
       (message.type === "input.pointer" && message.action === "move");
@@ -14689,6 +14812,8 @@ export class HostedBrowserBroker {
             surfaceId: BrowserSurfaceIdSchema.parse(target),
           });
           this.#runtimeTargets.delete(target);
+          const page = this.#tabs.rows.get(target);
+          if (page) this.#onViewerLeft?.(page);
         }
       for (const target of wanted)
         if (!this.#runtimeTargets.has(target)) {
@@ -15067,6 +15192,7 @@ export class BrowserConsumerOutlet {
   targetEpoch = 0;
   basicInput = false;
   surfaceState = false;
+  mobileViewport = false;
   readonly basicClipboardResults = new Map<string, { next: number; readonly total: number }>();
   readonly writtenClipboardParts = new Map<string, { next: number; readonly total: number }>();
   editing: 1 | 2 | undefined;
@@ -15537,6 +15663,7 @@ type PageDescriptor = Pick<
   "id" | "title" | "url" | "order" | "openerId" | "creatorAttachmentId"
 > & {
   readonly favicon?: string | null;
+  readonly documentChanged?: boolean;
   /** The document is still loading: an empty title then keeps the tab's last one. */
   readonly loading?: boolean;
 };

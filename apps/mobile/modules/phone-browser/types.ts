@@ -240,6 +240,7 @@ export interface PhoneBrowserNativePort extends Pick<
       quality: number;
       readonly expectedGeneration?: number;
       readonly expectedDocumentId?: string;
+      readonly expectedUrl?: string;
     },
   ): Promise<{ base64: string; width: number; height: number } | null>;
   stageChunk(

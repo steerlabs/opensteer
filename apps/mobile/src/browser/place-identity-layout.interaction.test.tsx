@@ -94,6 +94,7 @@ vi.mock("./place-bar.js", () => ({
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
 
+const { useTabSwipe } = await import("./tab-swipe.js");
 const { AddressCapsule } = await import("./address-bar.js");
 const { Toolbar, ToolbarButton, toolbarRoom } = await import("./toolbar.js");
 const { usePlaceBanner } = await import("./place-foot.js");
@@ -153,6 +154,7 @@ async function draw(node: ReactNode, phone: (typeof layoutPhones)[number]) {
 function PageBar(props: { readonly wide?: boolean; readonly width: number }): ReactNode {
   const noop = () => undefined;
   const wide = props.wide === true;
+  const swipe = useTabSwipe(undefined, undefined, props.width, noop);
   return (
     <Toolbar edge={wide ? "top" : "bottom"} testID="bar">
       <ToolbarButton label="Back" onPress={noop} symbol="chevron.left" />
@@ -163,7 +165,7 @@ function PageBar(props: { readonly wide?: boolean; readonly width: number }): Re
         forward={wide ? { enabled: false, onPress: noop } : null}
         loading={false}
         onEdit={noop}
-        onSwitch={null}
+        swipe={swipe}
         place={place}
         secure
         site="x.ai"
@@ -193,6 +195,26 @@ const barPhones = [
   },
 ] as const;
 
+describe("a toolbar's tab count", () => {
+  it.each([16, 100, 999, 1017])(
+    "keeps %i legible inside its button at large text sizes",
+    async (count) => {
+      layoutWindow.fontScale = 2;
+      const { container, frames } = await draw(
+        <Toolbar edge="bottom">
+          <ToolbarButton count={count} label="Tabs" onPress={() => undefined} />
+        </Toolbar>,
+        layoutPhones[0]!,
+      );
+      const label = textElement(container, count > 999 ? "999+" : String(count));
+      const button = container.querySelector(`[aria-label="Tabs, ${count}"]`)!;
+      expect(frames.cut(label)).toBe(false);
+      expect(inside(frames.frame(label), frames.frame(button))).toBe(true);
+      expect(inside(frames.frame(label), frames.frame(label.parentElement!))).toBe(true);
+    },
+  );
+});
+
 describe("the address capsule and its inline Ask / Agent pill", () => {
   for (const phone of barPhones)
     for (const fontScale of layoutTextSizes)
@@ -208,6 +230,12 @@ describe("the address capsule and its inline Ask / Agent pill", () => {
         const askPill = idle.container.querySelector('[data-testid="place-ask-pill"]')!;
         const idleSite = idle.container.querySelector('[aria-label="x.ai"]')!;
         expect(overlaps(idle.frames.frame(idleSite), idle.frames.frame(askPill))).toBe(false);
+        // Android may ellipsize the last few letters at fractional density if the site
+        // gets only its own rounded text width instead of the space left by the pill.
+        const idleAddress = idle.container.querySelector('[aria-label="Address, x.ai"]')!;
+        const addressBox = idle.frames.frame(idleAddress);
+        const siteBox = idle.frames.frame(idleSite);
+        expect(addressBox.x + addressBox.width - siteBox.x - siteBox.width).toBeCloseTo(6, 0);
         expect(idle.frames.cut(textElement(idle.container, "Ask"))).toBe(false);
         for (const root of roots.splice(0)) act(() => root.unmount());
         document.body.replaceChildren();

@@ -327,7 +327,7 @@ describe.skipIf(!qualify).each([
           runEvents.push(event.type);
           if (event.type === "voice.heard") recorded.push(event.data.text);
           // Nobody taps in qualification: decline with the offered declining option
-          // (Codex 0.162.0 command approvals offer `cancel`, not `reject`), so the
+          // (Codex 0.178.0 command approvals offer `cancel`, not `reject`), so the
           // agent never sits waiting on a shell approval.
           if (event.type === "request.opened") {
             const presentation = event.data.request.presentation;

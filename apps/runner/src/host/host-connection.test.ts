@@ -3196,6 +3196,65 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     },
   );
 
+  it.each([true, false])(
+    "keeps the connection when a download changes sign-in methods or a driver learns to steer (live updates %s)",
+    async (supported) => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const host = await fakeAgentsHost(supported ? { harnessDriverUpdates: true } : {});
+      const runner = engineRecheckRunner(host.url, () => true);
+      const [base] = await runner.runtime.harnessDrivers();
+      if (!base || base.readiness === "unavailable") throw new Error("Missing test driver");
+      const initial = {
+        ...base,
+        driverKind: HarnessIdSchema.parse("antigravity"),
+        sources: [...base.sources, { ...base.sources[0]!, sourceId: "enterprise" }],
+      };
+      vi.spyOn(runner.runtime, "harnessDrivers").mockResolvedValue([initial]);
+      const updated = {
+        ...initial,
+        managedRuntime: { kind: "downloaded" as const, version: "1.5.32" },
+        sources: base.sources,
+      };
+      const availability = vi
+        .spyOn(runner.runtime, "harnessDriverAvailability")
+        .mockReturnValue([updated]);
+      const abort = new AbortController();
+      const running = runner.connection.run(abort.signal);
+      try {
+        await host.until(() => host.attaches.length === 1, "the first connection");
+        runner.connection.recheckEngines();
+        runner.connection.recheckEngines();
+        availability.mockReturnValue([{ ...updated, steering: true }]);
+        runner.connection.recheckEngines();
+        vi.advanceTimersByTime(1_000);
+        await host.until(
+          () => host.heartbeats(1) === 1 || host.hellos.length > 1,
+          "the next heartbeat or reconnect",
+        );
+        expect(host.hellos).toHaveLength(1);
+        expect(host.driverUpdates).toEqual(
+          supported
+            ? [false, true].map((steering) =>
+                expect.objectContaining({
+                  driverKind: updated.driverKind,
+                  managedRuntime: updated.managedRuntime,
+                  sources: updated.sources,
+                  steering,
+                }),
+              )
+            : [],
+        );
+        expect(runner.errors).toEqual([]);
+      } finally {
+        abort.abort();
+        await running;
+        await runner.runtime.close();
+        await host.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("never reconnects while its engines are unchanged, and re-advertises one installed since its hello with its Runs held", async () => {
     // Only the heartbeat's interval is faked, so each heartbeat is one the test sends.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -3803,6 +3862,7 @@ async function fakeAgentsHost(
     | {
         readonly agentHome?: string;
         readonly harnessCatalogReconciled?: true;
+        readonly harnessDriverUpdates?: true;
         readonly legacyAgentHome?: string;
         readonly usageWindowProviderIds?: true;
         readonly catalogSignInAge?: true;
@@ -3828,6 +3888,7 @@ async function fakeAgentsHost(
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
   const address = server.address() as AddressInfo;
   const hellos: unknown[] = [];
+  const driverUpdates: unknown[] = [];
   const advertisedCapabilities: (readonly string[])[] = [];
   const agentsModules: unknown[] = [];
   const catalogs: Extract<RunnerToHostMessage, { type: "runner.harness-catalog" }>[] = [];
@@ -3871,6 +3932,7 @@ async function fakeAgentsHost(
         ...(options.usageWindowProviderIds ? { usageWindowProviderIds: true } : {}),
         ...(options.harnessCatalogReconciled ? { harnessCatalogReconciled: true } : {}),
         ...(options.catalogSignInAge ? { catalogSignInAge: true } : {}),
+        ...(options.harnessDriverUpdates ? { harnessDriverUpdates: true } : {}),
         type: "host.challenge",
       }),
     );
@@ -3919,6 +3981,8 @@ async function fakeAgentsHost(
       } else if (message.type === "runner.heartbeat") {
         heartbeats.set(generation, (heartbeats.get(generation) ?? 0) + 1);
         machines.push(message.machine);
+      } else if (message.type === "runner.harness-driver") {
+        driverUpdates.push(message);
       } else if (message.type === "runner.harness-catalog") {
         catalogs.push(message);
       } else if (message.type === "runner.harness-catalog-invalidated") {
@@ -3935,6 +3999,7 @@ async function fakeAgentsHost(
     firstAttach: firstAttach.promise,
     rejected: rejected.promise,
     agentsModules,
+    driverUpdates,
     invalidations,
     catalogs,
     settingsReports,

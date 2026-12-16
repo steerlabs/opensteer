@@ -1464,6 +1464,127 @@ describe("SurfaceLedger", () => {
     await ledger.close();
   });
 
+  it("bounds compact mobile rendering independently of CSS size and explicit agent metrics", async () => {
+    const page = new FakePage();
+    Object.assign(page.cdpSession, { rasterScale: 1 });
+    const ledger = new SurfaceLedger(new FakeContext([page]));
+    await ledger.start();
+    const id = ledger.snapshot()[0]!.id;
+    const metrics = () =>
+      page.cdpSession.sent.findLast(({ method }) => method === "Emulation.setDeviceMetricsOverride")
+        ?.parameters;
+    try {
+      for (const [width, height, density] of [
+        [382, 599, 2],
+        [440, 956, 2],
+        [600, 720, 1],
+        [599, 950, 1],
+        [390, 1_100, 1],
+        [390, 844, 2],
+      ] as const) {
+        await ledger.followViewport(id, "phone", { width, height, mobile: true });
+        expect(ledger.viewportOf(id)).toEqual({ width, height });
+        expect(metrics()).toEqual({
+          width,
+          height,
+          screenWidth: width,
+          screenHeight: height,
+          mobile: true,
+          deviceScaleFactor: density,
+          ...(density === 2 ? { scale: 2, dontSetVisibleSize: true } : {}),
+        });
+      }
+      const target = await page.targetId();
+      const phone = { width: 390, height: 844 };
+      await ledger.agentMetrics(target, { ...phone, mobile: true, deviceScaleFactor: 3 });
+      expect(metrics()).toMatchObject({ ...phone, mobile: true, deviceScaleFactor: 3 });
+      expect(metrics()).not.toHaveProperty("scale");
+      expect(metrics()).not.toHaveProperty("dontSetVisibleSize");
+      await ledger.agentMetrics(target, null);
+      expect(metrics()).toMatchObject({ ...phone, deviceScaleFactor: 2, scale: 2 });
+      await ledger.followViewport(id, "phone", phone);
+      expect(metrics()).toMatchObject({ ...phone, mobile: false, deviceScaleFactor: 1 });
+      expect(metrics()).not.toHaveProperty("scale");
+    } finally {
+      await ledger.close();
+    }
+  });
+
+  it("opens a popup in the visible mobile layout without sharing the holder or changing other tabs", async () => {
+    const root = new FakePage();
+    const context = new FakeContext([root]);
+    const ledger = new SurfaceLedger(context);
+    await ledger.start();
+    const id = ledger.snapshot()[0]!.id;
+    const desktop = { width: 1_200, height: 800 };
+    const phone = { width: 382, height: 599 };
+    try {
+      await ledger.followViewport(id, "viewer", desktop);
+      await ledger.followViewport(id, "viewer", { ...phone, mobile: true });
+      const popup = new FakePage({ opener: root });
+      context.addPage(popup);
+      const target = await popup.targetId();
+      await ledger.resolveTarget(target);
+      const popupId = ledger.surfaceIdForTarget(target)!;
+      expect(ledger.viewportOf(popupId)).toEqual(phone);
+      expect(ledger.toRecord(popupId)).toMatchObject({
+        mobileViewport: true,
+        sizeHolder: null,
+        sizedByAgent: false,
+      });
+      await ledger.fitViewport(popupId, desktop);
+      expect(ledger.viewportOf(id)).toEqual(phone);
+      expect(ledger.toRecord(id)).toMatchObject({ mobileViewport: true, sizeHolder: "viewer" });
+      expect(ledger.viewportOf((await ledger.openSurface()).id)).toEqual(desktop);
+    } finally {
+      await ledger.close();
+    }
+  });
+
+  it("keeps a mobile follow under agent metrics and local to its held page", async () => {
+    const page = new FakePage();
+    const ledger = new SurfaceLedger(new FakeContext([page]));
+    await ledger.start();
+    const id = ledger.snapshot()[0]!.id;
+    const target = await page.targetId();
+    const desktop = { width: 1_200, height: 800 };
+    const phone = { width: 390, height: 844, mobile: true } as const;
+    const release = vi.fn(async () => undefined);
+    try {
+      await ledger.followViewport(id, "window", desktop);
+      await ledger.agentMetrics(target, { ...desktop, mobile: false, deviceScaleFactor: 2 });
+      ledger.releaseViewportHolder("window");
+      expect(await ledger.followViewport(id, "phone", phone, release)).toEqual({ changed: false });
+      expect(ledger.toRecord(id)).toMatchObject({
+        sizeHolder: "phone",
+        sizedByAgent: true,
+        mobileViewport: false,
+      });
+      expect(ledger.viewportOf(id)).toEqual(desktop);
+      expect(release).not.toHaveBeenCalled();
+      await ledger.followViewport(id, "window", desktop);
+      await ledger.agentMetrics(target, null);
+      expect(ledger.binding(id)?.surface).toMatchObject({
+        mobileViewport: true,
+        sizedByAgent: false,
+      });
+      expect(ledger.viewportOf(id)).toEqual({ width: 390, height: 844 });
+      const other = await ledger.openSurface();
+      expect(other.mobileViewport).toBe(false);
+      expect(ledger.viewportOf(other.id)).toEqual(desktop);
+      await ledger.agentMetrics(target, { ...phone, deviceScaleFactor: 3 });
+      await ledger.claimViewport(id, "window", desktop, release);
+      expect(ledger.toRecord(id)).toMatchObject({
+        sizeHolder: "window",
+        sizedByAgent: false,
+        mobileViewport: false,
+      });
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await ledger.close();
+    }
+  });
+
   it("gives one viewer the size hold and clears agent metrics only on Fit", async () => {
     const page = new FakePage({ title: "Page" });
     const ledger = new SurfaceLedger(new FakeContext([page]));

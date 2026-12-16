@@ -1,10 +1,17 @@
 // @vitest-environment happy-dom
 import { MockHostClient } from "@opensteer/client/mock";
-import { act, createElement, type ReactNode } from "react";
+import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
+import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { layoutPanes, type LayoutPhone } from "../../test-support/layout-phones.js";
-import { layout, layoutWindow, type Frames, type Rect } from "../../test-support/yoga-frames.js";
+import {
+  layout,
+  layoutWindow,
+  textFaults,
+  type Frames,
+  type Rect,
+} from "../../test-support/yoga-frames.js";
 
 /*
  * Tabs' bottom omnibox laid out together with the TabDock by React Native's own Yoga engine
@@ -22,6 +29,7 @@ import { layout, layoutWindow, type Frames, type Rect } from "../../test-support
 
 const geometry = vi.hoisted(() => ({
   frame: { height: 0, width: 0 },
+  glass: false,
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
   keyboard: false,
   keyboardHeight: 0,
@@ -37,7 +45,6 @@ const geometry = vi.hoisted(() => ({
 
 vi.mock("react-native", async () => {
   const base = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
-  const { ScrollView, View } = base;
   return {
     ...base,
     BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
@@ -52,32 +59,6 @@ vi.mock("react-native", async () => {
         geometry.plusLongPress = (props["onLongPress"] as (() => void) | undefined) ?? null;
       }
       return base.Pressable(props);
-    },
-    FlatList: <T,>(props: {
-      readonly contentContainerStyle?: unknown;
-      readonly data: readonly T[];
-      readonly inverted?: boolean;
-      readonly keyExtractor: (item: T) => string;
-      readonly ListEmptyComponent?: ReactNode;
-      readonly onLayout?: unknown;
-      readonly renderItem: (info: { readonly item: T; readonly index: number }) => ReactNode;
-      readonly style?: unknown;
-      readonly testID?: string;
-    }) => {
-      const items = props.data.map((item, index) =>
-        createElement(View, { key: props.keyExtractor(item) }, props.renderItem({ index, item })),
-      );
-      if (props.inverted) items.reverse();
-      return createElement(
-        ScrollView,
-        {
-          contentContainerStyle: props.contentContainerStyle,
-          onLayout: props.onLayout,
-          style: props.style,
-          testID: props.testID,
-        },
-        props.data.length === 0 ? props.ListEmptyComponent : items,
-      );
     },
     TextInput: (props: Record<string, unknown>) => {
       geometry.inputHandlers = {
@@ -238,9 +219,16 @@ vi.mock("../screens/tab-picture.js", async () => {
 vi.mock("../navigation-header.js", () => ({ useMenuAttention: () => 0 }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => geometry.keyboard }));
 vi.mock("../ui/mobile-client-context.js", () => ({ useSelectedHostClient: () => null }));
+vi.mock("../voice/use-voice-action.js", () => ({ useVoiceAction: () => ({}) }));
+vi.mock("../ui/glass.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ui/glass.js")>()),
+  useLiquidGlass: () => geometry.glass,
+}));
 
 const { TabDockLayer } = await import("../shell/tab-dock.js");
-const { TabList } = await import("./tab-list.js");
+const { EmptyTabs, TabList } = await import("./tab-list.js");
+const { TabHeading } = await import("./tab-heading.js");
+const { SecondaryButton } = await import("../ui/primitives.js");
 const { layoutReactNative } = await import("../../test-support/yoga-frames.js");
 const { View } = layoutReactNative;
 
@@ -254,6 +242,7 @@ afterEach(() => {
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
   layoutReactNative.I18nManager.isRTL = false;
+  geometry.glass = false;
   geometry.keyboard = false;
   geometry.keyboardHeight = 0;
   geometry.keyboardProgress = 0;
@@ -326,7 +315,7 @@ async function mountTabs(
               onOpenAgent={() => undefined}
               shown
               tabDock
-              title={verticalBar ? "Tabs" : null}
+              onHeaderChange={verticalBar ? undefined : () => {}}
               topInset={verticalBar ? pane.insets.top : 0}
             />
           </View>
@@ -336,6 +325,93 @@ async function mountTabs(
   );
   return { container, frames: await layout(container, pane.window), host };
 }
+
+describe("Tabs at the largest text size", () => {
+  async function mountContent(content: ReactNode, width: number) {
+    geometry.frame = { width, height: 568 };
+    geometry.insets = { bottom: 0, left: 0, right: 0, top: 0 };
+    Object.assign(layoutWindow, geometry.frame, { fontScale: 3.571 });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(content));
+    return { container, frames: await layout(container, geometry.frame) };
+  }
+
+  it.each([["Show all tabs"], ["New tab", "Reopen closed tab"]])(
+    "centers %s and wraps a second action within the narrowest grid",
+    async (...labels) => {
+      const { container, frames } = await mountContent(
+        <View style={{ width: 320, paddingHorizontal: 12 }}>
+          <EmptyTabs title={labels.length === 1 ? "No tabs match" : "No tabs yet"}>
+            {labels.map((label) => (
+              <SecondaryButton compact key={label} label={label} onPress={() => undefined} />
+            ))}
+          </EmptyTabs>
+        </View>,
+        320,
+      );
+      const actions = [...container.querySelectorAll("[data-pressable]")].map(frames.frame);
+      expect(actions).toHaveLength(labels.length);
+      for (const action of actions) {
+        expect(Math.abs(action.x + action.width / 2 - 160)).toBeLessThanOrEqual(1);
+        expect(action.x).toBeGreaterThanOrEqual(12);
+        expect(right(action)).toBeLessThanOrEqual(308);
+        expect(action.height).toBeGreaterThanOrEqual(44);
+      }
+      if (actions[1]) expect(actions[1].y).toBeGreaterThan(bottom(actions[0]!));
+      expect(textFaults(frames, { column: 264 })).toEqual([]);
+    },
+  );
+
+  it.each(
+    [320, 375, 402].flatMap((width) => [
+      { width, group: false },
+      { width, group: true },
+    ]),
+  )(
+    "keeps the count clear of both glass button groups at $width pt (group $group)",
+    async ({ width, group }) => {
+      geometry.glass = true;
+      const action = <View />;
+      const onBack = group ? vi.fn() : undefined;
+      const label = group ? "Launch prep" : "Agents · Alex's iPhone";
+      function Stack() {
+        const [header, setHeader] = useState<NativeStackNavigationOptions | null>(null);
+        return (
+          <View style={{ alignItems: "flex-start" }}>
+            <TabHeading
+              label={label}
+              groupColor={group ? "#ffcc66" : undefined}
+              onBack={onBack}
+              count={123}
+              action={action}
+              onHeaderChange={setHeader}
+            />
+            {typeof header?.headerTitle === "function"
+              ? header.headerTitle({ children: "Tabs" })
+              : null}
+          </View>
+        );
+      }
+      const { container, frames } = await mountContent(<Stack />, width);
+      const count = frames.texts().find(({ words }) => words === "123")!.element;
+      // On iOS the title begins 145pt from the leading edge. The filter starts 69pt from the other side.
+      expect(145 + right(frames.frame(count))).toBeLessThan(width - 69);
+      expect(frames.cut(count)).toBe(false);
+      const name = frames.texts().find(({ words }) => words === label)!.element;
+      expect(frames.shown(name).length).toBeGreaterThan(0);
+      if (onBack) {
+        const back = container.querySelector<HTMLElement>("[data-pressable]")!;
+        expect(frames.frame(back).height).toBeGreaterThanOrEqual(44);
+        expect(frames.frame(back).width).toBeGreaterThanOrEqual(44);
+        await act(async () => back.click());
+        expect(onBack).toHaveBeenCalledOnce();
+      }
+    },
+  );
+});
 
 describe("Tabs bottom omnibox layout across panes and text sizes", () => {
   for (const pane of layoutPanes) {
@@ -397,6 +473,8 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
         expect(closeButtons.length).toBeGreaterThan(0);
         for (const closeButton of closeButtons) {
           const closeFrame = frames.frame(closeButton);
+          expect(closeFrame.width).toBeGreaterThanOrEqual(44);
+          expect(closeFrame.height).toBeGreaterThanOrEqual(44);
           expect(closeFrame.x).toBeGreaterThanOrEqual(pane.insets.left - 0.5);
           expect(right(closeFrame)).toBeLessThanOrEqual(
             pane.window.width - pane.insets.right + 0.5,
@@ -518,6 +596,20 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
       });
     }
   }
+
+  it("keeps the two new-tab actions next to the plus button on the Duo cover", async () => {
+    const cover = layoutPanes.find((pane) => pane.name === "iPhone Duo beside its vertical bar")!;
+    const { container } = await mountTabs(cover);
+    await act(async () => geometry.plusLongPress?.());
+    const frames = await layout(container, cover.window);
+    const menu = frames.frame(byTestId(container, "tabs-plus-menu"));
+    const plus = frames.frame(byTestId(container, "tabs-plus-slot"));
+    const guest = frames.frame(container.querySelector('[aria-label="New Guest tab"]')!);
+    expect(inside(guest, menu)).toBe(true);
+    expect(guest.height).toBeGreaterThanOrEqual(44);
+    expect(plus.y - bottom(guest)).toBeLessThanOrEqual(24);
+    expect(menu.height).toBeLessThanOrEqual(2 * guest.height + 12);
+  });
 
   it("keeps TabsBar, results, Cancel and PlusMenu clear of the physical right rail and TabDock in RTL on iPhone Duo cover", async () => {
     const duoCover = layoutPanes.find(

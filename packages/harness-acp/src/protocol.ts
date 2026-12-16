@@ -117,7 +117,10 @@ export interface AcpProtocolClient {
     sessionId: string,
     blocks: readonly AcpPromptBlock[],
     signal: AbortSignal,
-    options?: { readonly onWritten?: () => void },
+    options?: {
+      readonly onWritten?: () => void;
+      readonly metadata?: Readonly<Record<string, unknown>>;
+    },
   ): Promise<AcpPromptResult>;
   cancel(sessionId: string, metadata?: Readonly<Record<string, unknown>>): Promise<void>;
   closeSession(sessionId: string): Promise<void>;
@@ -387,7 +390,11 @@ function createV1Client(
       try {
         const response = await agent.request(
           acpV1.methods.agent.session.prompt,
-          { sessionId, prompt: blocks.map(v1Block) },
+          {
+            sessionId,
+            prompt: blocks.map(v1Block),
+            ...(options?.metadata ? { _meta: { ...options.metadata } } : {}),
+          },
           { cancellationSignal: signal },
         );
         return {

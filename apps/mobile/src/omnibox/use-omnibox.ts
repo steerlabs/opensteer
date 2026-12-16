@@ -1,5 +1,6 @@
 import {
   everyProfile,
+  machineSelfRunnerId,
   newTabProfiles,
   newTabTarget,
   pageOpenTarget,
@@ -22,6 +23,7 @@ import {
   type StartPageProfileChoice,
   type StartPageResult,
 } from "@opensteer/client/host";
+import { orderDevices } from "@opensteer/client/computers";
 import { browserPoolRefusalWords } from "@opensteer/client/feedback";
 import { computerReasonWords } from "@opensteer/client/integrations";
 import {
@@ -31,18 +33,20 @@ import {
   useStartPagePlugins,
 } from "@opensteer/client/react";
 import type { ClientReadState } from "@opensteer/client/reads";
-import { DeviceIdSchema, type TabId, type TabTarget } from "@opensteer/core";
+import { DeviceIdSchema, type DeviceId, type TabId, type TabTarget } from "@opensteer/core";
 import type { ApprovedComputerApp, PluginSummaryView } from "@opensteer/protocol";
 import * as Haptics from "expo-haptics";
 import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import { withOpeningViewport } from "../browser/browser-viewport.js";
 import { openOnPhone, useLocalBrowserRunner } from "../browser/local-tabs.js";
 import { preconnectRemotePageMedia } from "../browser/preconnect-remote-page-media.js";
 import { useHereDeviceId } from "../computers/here-device.js";
@@ -197,7 +201,18 @@ export function useStartPageSources(
   };
 }
 
-function initialChoice(hostClient: HostClient, guest: boolean): BrowserIdentityChoice {
+/** A saved profile has its own home. Guest is scoped to the opener's computer. */
+export type NewTabBrowser = { readonly profileId: string } | { readonly computerId: DeviceId };
+
+function initialChoice(
+  hostClient: HostClient,
+  guest: boolean,
+  browser: NewTabBrowser | undefined,
+): BrowserIdentityChoice {
+  if (browser)
+    return "profileId" in browser
+      ? { kind: "profile", profileId: browser.profileId }
+      : { kind: "guest" };
   return guest
     ? { kind: "guest" }
     : startPageChoice({ lastChoice: hostClient.browserPreferences.lastBrowsingChoice });
@@ -209,7 +224,11 @@ function initialChoice(hostClient: HostClient, guest: boolean): BrowserIdentityC
  */
 export function useBrowseChoice(
   hostClient: HostClient,
-  options: { readonly guest?: boolean; readonly active: boolean },
+  options: {
+    readonly guest?: boolean;
+    readonly active: boolean;
+    readonly browser?: NewTabBrowser | undefined;
+  },
 ): {
   readonly choice: BrowserIdentityChoice;
   readonly pick: (identity: BrowserIdentityChoice) => void;
@@ -217,14 +236,14 @@ export function useBrowseChoice(
   const guest = options.guest === true;
   const [held, setHeld] = useState(() => ({
     active: options.active,
-    choice: initialChoice(hostClient, guest),
+    choice: initialChoice(hostClient, guest, options.browser),
     guest,
     hostClient,
   }));
   if (held.hostClient !== hostClient || held.guest !== guest || (options.active && !held.active)) {
     setHeld({
       active: options.active,
-      choice: initialChoice(hostClient, guest),
+      choice: initialChoice(hostClient, guest, options.browser),
       guest,
       hostClient,
     });
@@ -269,6 +288,7 @@ export function useHistoryWhile(
 
 /** What is opening, so its row or tile says so and a refusal can name it. */
 interface Opening {
+  readonly guest: { readonly url: string; readonly typed: boolean } | null;
   readonly key: string;
   readonly name: string;
   readonly machineId: string | null;
@@ -276,10 +296,17 @@ interface Opening {
   readonly token: number;
 }
 
+export interface GuestPicker {
+  readonly computers: readonly HostSnapshot["machines"][number][];
+  readonly choose: (computerId: string) => void;
+  readonly dismiss: () => void;
+}
+
 const cancelledOpen = Symbol("cancelled-open");
 
 export interface TabOpener {
   readonly dismiss: () => void;
+  readonly guestPicker: GuestPicker | null;
   readonly line: ActionLineValue | null;
   readonly openResolvedTarget: (
     input: TabTarget | (() => Promise<TabTarget | null> | TabTarget | null),
@@ -294,7 +321,12 @@ export interface TabOpener {
     name: string,
     phone: boolean,
   ) => Promise<void>;
-  readonly openUrl: (identity: BrowserIdentityChoice, url: string, key: string) => void;
+  readonly openUrl: (
+    identity: BrowserIdentityChoice,
+    url: string,
+    key: string,
+    typed?: boolean,
+  ) => void;
   readonly openingKey: string | null;
   readonly warnUnavailable: (message?: string | null) => void;
 }
@@ -307,6 +339,7 @@ export interface TabOpener {
  */
 export function useTabOpener(config: {
   readonly actionKey: string;
+  readonly guestComputerId?: DeviceId | undefined;
   readonly viewport?: { width: number; height: number } | undefined;
   readonly choice: BrowserIdentityChoice;
   readonly hostClient: HostClient;
@@ -315,31 +348,25 @@ export function useTabOpener(config: {
   readonly onShow: (tabId: TabId) => void;
   readonly sources: Pick<
     StartPageSources,
-    "browserProfileHomes" | "browsing" | "hereId" | "machines" | "localRunner"
+    "browserProfileHomes" | "browsing" | "hereId" | "machines" | "localRunner" | "snapshot"
   >;
-  /** Scopes unavailable warnings to the identity + query that produced them. */
-  readonly warningScope?: string;
+  /** The query and identity the person is still editing. */
+  readonly scope: string;
 }): TabOpener {
-  const { actionKey, choice, hostClient, index, isCurrent, onShow, sources } = config;
-  const warningScope =
-    config.warningScope ?? (choice.kind === "guest" ? "guest" : `profile:${choice.profileId}`);
+  const { actionKey, choice, hostClient, index, isCurrent, onShow, scope, sources } = config;
   const [opening, setOpening] = useState<Opening | null>(null);
-  const [unavailable, setUnavailable] = useState<{
-    readonly line: ActionLineValue;
-    readonly scope: string;
-  } | null>(null);
+  const [unavailable, setUnavailable] = useState<ActionLineValue | null>(null);
   const warnings = useRef(0);
   const generationRef = useRef(0);
   const activeTokenRef = useRef<number | null>(null);
   const cancelListeners = useRef(new Set<() => void>());
   const latestIsCurrentRef = useRef(isCurrent);
   const latestOnShowRef = useRef(onShow);
-  const latestWarningScopeRef = useRef(warningScope);
+  const lastScope = useRef(scope);
   useEffect(() => {
     latestIsCurrentRef.current = isCurrent;
     latestOnShowRef.current = onShow;
-    latestWarningScopeRef.current = warningScope;
-  }, [isCurrent, onShow, warningScope]);
+  }, [isCurrent, onShow]);
   const invalidatePending = useCallback(() => {
     generationRef.current += 1;
     activeTokenRef.current = null;
@@ -380,25 +407,23 @@ export function useTabOpener(config: {
     {
       readonly input: TabTarget | (() => Promise<TabTarget | null> | TabTarget | null);
       readonly token: number;
+      readonly typed: boolean;
     },
     void
   >(hostClient, actionKey, {
     label: "open it",
     done: "opened",
     happened: "it opened",
-    execute: async ({ input, token }) => {
+    execute: async ({ input, token, typed }) => {
       if (token !== generationRef.current || !latestIsCurrentRef.current()) return;
-      const target =
+      const resolved =
         typeof input === "function"
           ? await raceCancellation(Promise.resolve().then(input), token)
           : input;
-      if (target === cancelledOpen || target === null) return;
+      if (resolved === cancelledOpen || resolved === null) return;
       if (token !== generationRef.current || !latestIsCurrentRef.current()) return;
-      const local = openOnPhone(
-        hostClient,
-        target,
-        config.viewport ? { viewport: config.viewport } : {},
-      );
+      const target = withOpeningViewport(resolved, config.viewport);
+      const local = openOnPhone(hostClient, target);
       if (local) {
         latestOnShowRef.current(local.tabId);
         await raceCancellation(local.opened, token);
@@ -407,7 +432,10 @@ export function useTabOpener(config: {
       preconnectRemotePageMedia(hostClient, target, {
         localMachineId: hereIdRef.current,
       });
-      const tab = await raceCancellation(hostClient.openTab(target), token);
+      const tab = await raceCancellation(
+        typed ? hostClient.openTab(target, { typed }) : hostClient.openTab(target),
+        token,
+      );
       if (tab === cancelledOpen) return;
       if (token !== generationRef.current || !latestIsCurrentRef.current()) return;
       latestOnShowRef.current(tab.tabId);
@@ -420,14 +448,16 @@ export function useTabOpener(config: {
       name: string,
       machineId: string | null,
       phone: boolean,
+      page?: { readonly typed: boolean; readonly guestUrl?: string | undefined },
     ) => {
       if (activeTokenRef.current !== null) return;
       const token = ++generationRef.current;
       activeTokenRef.current = token;
-      setOpening({ key, machineId, name, phone, token });
+      const guest = page?.guestUrl ? { url: page.guestUrl, typed: page.typed } : null;
+      setOpening({ guest, key, machineId, name, phone, token });
       setUnavailable(null);
       try {
-        await opener.run({ input, token });
+        await opener.run({ input, token, typed: page?.typed === true });
       } finally {
         if (activeTokenRef.current === token) activeTokenRef.current = null;
       }
@@ -448,22 +478,26 @@ export function useTabOpener(config: {
     setUnavailable(null);
     dismissOpen();
   }, [dismissOpen, invalidatePending]);
+  // A reply can still add the requested tab on the Host. Once the person edits
+  // the address or profile it must never take over their field, even briefly.
+  useLayoutEffect(() => {
+    if (lastScope.current === scope) return;
+    lastScope.current = scope;
+    if (opening || unavailable) dismiss();
+  }, [dismiss, opening, scope, unavailable]);
   const warnUnavailable = useCallback((message?: string | null) => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     if (message) {
       setUnavailable({
-        line: {
-          haptic: null,
-          key: `unavailable:${++warnings.current}`,
-          text: message,
-          tone: "muted",
-        },
-        scope: latestWarningScopeRef.current,
+        haptic: null,
+        key: `unavailable:${++warnings.current}`,
+        text: message,
+        tone: "muted",
       });
     }
   }, []);
   const openUrl = useCallback(
-    (identity: BrowserIdentityChoice, url: string, key: string) => {
+    (identity: BrowserIdentityChoice, url: string, key: string, typed = false) => {
       const targetProfile = startPageProfile(index, identity);
       if (!sources.browsing || !targetProfile.available) {
         warnUnavailable(profileAwayWords(targetProfile));
@@ -474,11 +508,12 @@ export function useTabOpener(config: {
       // refusal line instead of an uncaught exception.
       void openResolvedTarget(
         () => {
-          if (sources.localRunner && identity.kind === "guest")
+          const guestComputer = config.guestComputerId ?? sources.localRunner;
+          if (guestComputer && identity.kind === "guest")
             return {
               kind: "page",
               guest: true,
-              computerId: DeviceIdSchema.parse(sources.localRunner),
+              computerId: DeviceIdSchema.parse(guestComputer),
               url,
             };
           const input = newTabTarget(
@@ -492,10 +527,12 @@ export function useTabOpener(config: {
         "The new tab",
         null,
         false,
+        { typed, guestUrl: identity.kind === "guest" ? url : undefined },
       );
     },
     [
       choice,
+      config.guestComputerId,
       hostClient,
       index,
       openResolvedTarget,
@@ -507,8 +544,57 @@ export function useTabOpener(config: {
       warnUnavailable,
     ],
   );
-  const unavailableLine = unavailable?.scope === warningScope ? unavailable.line : null;
+  // Only the Host knows whether Guest already has a default. If it needs a choice,
+  // offer live, available placements for this request and keep the original address.
+  const ambiguous =
+    opener.state.outcome?.kind === "rejected" &&
+    opener.state.issue?.reason === "browser-placement-ambiguous" &&
+    opening?.guest
+      ? opening.guest
+      : null;
+  const guestPicker = useMemo((): GuestPicker | null => {
+    if (!ambiguous || !opening) return null;
+    const available = new Set(
+      sources.snapshot.browserPlacements.filter((place) => place.available).map((p) => p.runnerId),
+    );
+    const computers = orderDevices(
+      sources.machines.filter((machine) => {
+        const runnerId = machineSelfRunnerId(machine);
+        return runnerId !== null && available.has(runnerId);
+      }),
+      sources.hereId,
+    );
+    return {
+      computers,
+      dismiss,
+      choose: (computerId) => {
+        if (opening.token !== generationRef.current) return;
+        void openResolvedTarget(
+          () => ({
+            kind: "page",
+            guest: true,
+            computerId: DeviceIdSchema.parse(computerId),
+            url: ambiguous.url,
+          }),
+          opening.key,
+          opening.name,
+          computerId,
+          false,
+          { typed: ambiguous.typed },
+        );
+      },
+    };
+  }, [
+    ambiguous,
+    dismiss,
+    opening,
+    openResolvedTarget,
+    sources.hereId,
+    sources.machines,
+    sources.snapshot.browserPlacements,
+  ]);
   const line = useMemo((): ActionLineValue | null => {
+    if (ambiguous) return null;
     const { outcome, issue } = opener.state;
     if (outcome?.kind === "rejected" && issue?.reason !== undefined && opening !== null) {
       const poolWords = browserPoolRefusalWords(issue.reason);
@@ -532,11 +618,12 @@ export function useTabOpener(config: {
         tone: "danger",
       };
     }
-    return opener.line ?? unavailableLine;
-  }, [opener.line, opener.state, opening, sources.machines, unavailableLine]);
+    return opener.line ?? unavailable;
+  }, [ambiguous, opener.line, opener.state, opening, sources.machines, unavailable]);
   const openingKey = opener.running && opening !== null ? opening.key : null;
   return {
     dismiss,
+    guestPicker,
     line,
     openResolvedTarget,
     openTarget,
@@ -552,6 +639,7 @@ export interface Omnibox {
   readonly choose: (result: StartPageResult) => void;
   readonly dismiss: () => void;
   readonly enterRow: StartPageResult | null;
+  readonly guestPicker: GuestPicker | null;
   readonly history: readonly BrowserHistoryPage[];
   readonly index: StartPageIndex;
   readonly line: ActionLineValue | null;
@@ -567,7 +655,7 @@ export interface Omnibox {
   readonly showBrowseWith: boolean;
   readonly sources: StartPageSources;
   readonly submit: () => void;
-  readonly typing: boolean;
+  readonly showResults: boolean;
 }
 
 /**
@@ -576,6 +664,7 @@ export interface Omnibox {
  */
 export function useOmnibox(config: {
   readonly actionKey: string;
+  readonly browser?: NewTabBrowser | undefined;
   readonly viewport?: { width: number; height: number } | undefined;
   readonly active: boolean;
   readonly deploymentId: string;
@@ -602,7 +691,11 @@ export function useOmnibox(config: {
     query,
   } = config;
   const sources = useStartPageSources(hostClient, deploymentId, active);
-  const { choice, pick } = useBrowseChoice(hostClient, { active, guest: guest === true });
+  const { choice, pick } = useBrowseChoice(hostClient, {
+    active,
+    guest: guest === true,
+    browser: config.browser,
+  });
   const profileId = choice.kind === "profile" ? choice.profileId : null;
   const history = useHistoryWhile(hostClient, active && sources.browsing);
   const catalog = useMemo(
@@ -657,6 +750,8 @@ export function useOmnibox(config: {
   const choiceKey = choice.kind === "guest" ? "guest" : `profile:${choice.profileId}`;
   const opener = useTabOpener({
     viewport: config.viewport,
+    guestComputerId:
+      config.browser && "computerId" in config.browser ? config.browser.computerId : undefined,
     actionKey,
     choice,
     hostClient,
@@ -664,7 +759,7 @@ export function useOmnibox(config: {
     isCurrent,
     onShow,
     sources,
-    warningScope: `${choiceKey}\0${query}`,
+    scope: `${choiceKey}\0${query}`,
   });
   const wasActive = useRef(active);
   useEffect(() => {
@@ -710,13 +805,13 @@ export function useOmnibox(config: {
       else if (action.kind === "open-tab")
         void opener.openTarget(action.target, result.key, result.title, result.kind === "phone");
       else if (action.kind === "open-url")
-        opener.openUrl(action.target.identity, action.url, result.key);
+        opener.openUrl(action.target.identity, action.url, result.key, result.kind === "address");
       else opener.openUrl(action.target.identity, webSearchUrl(action.query), result.key);
     },
     [onShow, opener],
   );
   const submit = useCallback(() => {
-    if (opener.openingKey !== null || !typing) return;
+    if (opener.openingKey !== null || opener.guestPicker || !typing) return;
     // Compute against the live `query` if Return arrived before the deferred render committed.
     const liveRows =
       deferredQuery === query
@@ -765,6 +860,7 @@ export function useOmnibox(config: {
     choose,
     dismiss: opener.dismiss,
     enterRow,
+    guestPicker: opener.guestPicker,
     history,
     index,
     line: opener.line,
@@ -780,6 +876,8 @@ export function useOmnibox(config: {
     showBrowseWith,
     sources,
     submit,
-    typing,
+    // Don't draw or announce an empty state before the first ranking has run.
+    // Return always uses the live query, even during this deferred render.
+    showResults: opener.guestPicker !== null || (typing && deferredTyping),
   };
 }

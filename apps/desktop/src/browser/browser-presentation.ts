@@ -1737,7 +1737,8 @@ export class DesktopBrowserPresentationManager {
       holder !== null &&
       !page.following &&
       person?.width === page.stage.width &&
-      person.height === page.stage.height
+      person.height === page.stage.height &&
+      !person.mobile
     )
       return;
     const following = page.surface.follow(

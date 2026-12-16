@@ -1,5 +1,13 @@
 import { TabIdSchema } from "@opensteer/core";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   bindLocalTabPreviewRef,
   rememberLocalTabPreview,
@@ -16,7 +24,7 @@ import { PhoneBrowserTabHost } from "./tab-host.js";
 
 interface LocalTabSlice {
   readonly mount: boolean;
-  readonly isGuest: boolean;
+  readonly preview: PhoneTabPresentation | null;
   readonly admission: PhonePresentationAdmission | null;
 }
 
@@ -35,10 +43,37 @@ function sameAdmission(
   );
 }
 
+function previewPage(page: PhoneTabPresentation | null): PhoneTabPresentation | null {
+  return page?.documentId &&
+    page.profileId &&
+    !page.isGuest &&
+    !page.loading &&
+    !page.pendingUrl &&
+    !page.navigationFailed &&
+    !page.navigationError &&
+    !page.dialog &&
+    /^https?:\/\//u.test(page.url)
+    ? page
+    : null;
+}
+
+function samePage(left: PhoneTabPresentation | null, right: PhoneTabPresentation | null): boolean {
+  return (
+    left === right ||
+    (!!left &&
+      !!right &&
+      left.surfaceId === right.surfaceId &&
+      left.nativeGeneration === right.nativeGeneration &&
+      left.documentId === right.documentId &&
+      left.profileId === right.profileId &&
+      left.url === right.url)
+  );
+}
+
 function sameLocalTabSlice(left: LocalTabSlice, right: LocalTabSlice): boolean {
   return (
     left.mount === right.mount &&
-    left.isGuest === right.isGuest &&
+    samePage(left.preview, right.preview) &&
     sameAdmission(left.admission, right.admission)
   );
 }
@@ -58,7 +93,7 @@ export function LocalPhoneTab(props: {
   const selectSlice = useCallback(
     (presentation: PhoneTabPresentation | null): LocalTabSlice => ({
       mount: presentation?.mount === true,
-      isGuest: presentation?.isGuest === true,
+      preview: presentation?.mount && presentation.live ? previewPage(presentation) : null,
       admission: manager.localPresentation(deploymentId, admission.surfaceId),
     }),
     [admission.surfaceId, deploymentId, manager],
@@ -85,79 +120,128 @@ export function LocalPhoneTab(props: {
     if (!shown || !ready) return;
     return manager.markLocalPresentation(admission.surfaceId);
   }, [shown, manager, admission.surfaceId, ready]);
-  // Local-first write-through: snap a lightweight preview when the person leaves or opens Tabs
-  // over a live local WebView tab, paint it locally at 0 ms, and upload to the Host in background.
-  useEffect(() => {
-    if (!ready || !props.presence.interactive || slice.isGuest) return;
-    return () => {
-      if (!manager.captureLocalPreview || typeof hostClient.getSnapshot !== "function") return;
-      const parsedTabId = TabIdSchema.safeParse(admission.surfaceId);
-      if (!parsedTabId.success) return;
-      const tabId = parsedTabId.data;
-      const surfaceId = admission.surfaceId;
-      const tab = hostClient.getSnapshot().tabs.get(tabId);
-      // Only a page with a known profile is ever pictured: never a Guest tab, and never a tab
-      // whose row this phone does not hold.
-      if (tab?.kind !== "page" || !tab.profile) return;
-      const profileId = tab.profile.profileId;
-      // The Host row's generation when it says one: a delayed upload against a reopened tab is
-      // dropped here and refused by the Host.
-      const rowGeneration = tabRowGeneration(tab);
-      let origin: string | null = null;
-      if (tab.url) {
-        try {
-          origin = new URL(tab.url).origin;
-        } catch {
-          origin = null;
-        }
+  const latest = useRef<{ page: PhoneTabPresentation; at: number; pending: boolean } | null>(null);
+  const page = slice.preview;
+  useLayoutEffect(() => {
+    if (
+      !props.presence.interactive ||
+      !ready?.bindingId ||
+      !page ||
+      !manager.captureLocalPreview ||
+      typeof hostClient.getSnapshot !== "function"
+    )
+      return;
+    const { surfaceId } = ready;
+    const parsed = TabIdSchema.safeParse(surfaceId);
+    if (!parsed.success) return;
+    const tabId = parsed.data;
+    let address: URL;
+    try {
+      address = new URL(page.url);
+    } catch {
+      return;
+    }
+    const currentRow = () => {
+      const snapshot = hostClient.getSnapshot();
+      const row = snapshot.tabs.get(tabId);
+      if (
+        snapshot.deploymentId !== deploymentId ||
+        snapshot.session !== "authenticated" ||
+        row?.kind !== "page" ||
+        row.state === "unavailable" ||
+        row.unavailableCode ||
+        row.loading ||
+        row.pendingUrl ||
+        row.navigationError ||
+        !row.url ||
+        row.profile?.profileId !== page.profileId ||
+        !sameAdmission(ready, manager.localPresentation(deploymentId, surfaceId)) ||
+        !samePage(page, previewPage(manager.getTabPresentation(surfaceId)))
+      )
+        return null;
+      try {
+        return new URL(row.url).href === address.href ? row : null;
+      } catch {
+        return null;
       }
-      void manager.captureLocalPreview(surfaceId).then((shot) => {
-        if (!shot) return;
-        // The picture is kept only for the very page it was taken of: the same tab, under the
-        // same profile, and the same live document on this deployment.
-        const stillCurrent = (): boolean => {
-          const now = hostClient.getSnapshot().tabs.get(tabId);
-          if (now?.kind !== "page" || now.profile?.profileId !== profileId) return false;
-          if (tabRowGeneration(now) !== rowGeneration) return false;
-          if (shot.deploymentId !== undefined && shot.deploymentId !== deploymentId) return false;
-          return (
-            manager.isPreviewCurrent?.({
-              deploymentId,
-              surfaceId,
-              generation: shot.generation,
-              documentId: shot.documentId,
-            }) !== false
-          );
-        };
-        if (!stillCurrent()) return;
-        rememberLocalTabPreview(hostClient, surfaceId, {
-          uri: shot.uri,
-          width: shot.width,
-          height: shot.height,
-          origin,
-        });
-        void hostClient
-          .uploadTabPreview?.(
-            surfaceId,
-            shot.bytes,
-            "image/jpeg",
-            ...(rowGeneration === undefined ? [] : [{ generation: rowGeneration }]),
-          )
-          .then((preview) => {
-            if (preview && stillCurrent()) bindLocalTabPreviewRef(hostClient, surfaceId, preview);
-          })
-          .catch(() => undefined);
-      });
     };
-  }, [
-    admission.surfaceId,
-    deploymentId,
-    hostClient,
-    manager,
-    slice.isGuest,
-    props.presence.interactive,
-    ready,
-  ]);
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const capture = async (retry: boolean) => {
+      // Only start on the live page. An upload may finish after this same document was parked.
+      if (!manager.getTabPresentation(surfaceId)?.mount) return;
+      const row = currentRow();
+      if (!row) {
+        // The Host can still be publishing the URL of a locally committed navigation.
+        if (active && retry) timer = setTimeout(take, 800);
+        return;
+      }
+      const previous = latest.current;
+      if (
+        previous &&
+        samePage(previous.page, page) &&
+        (previous.pending || Date.now() - previous.at < 3000)
+      )
+        return;
+      const request = { page, at: Date.now(), pending: true };
+      latest.current = request;
+      const rowGeneration = tabRowGeneration(row);
+      const shot = await manager.captureLocalPreview(surfaceId).catch(() => null);
+      request.pending = false;
+      if (
+        !shot ||
+        shot.deploymentId !== deploymentId ||
+        shot.generation !== page.nativeGeneration ||
+        shot.documentId !== page.documentId
+      ) {
+        if (latest.current === request) {
+          latest.current = null;
+          // The native snapshot slot is shared with media. Retry a busy slot only once.
+          if (!shot && active && retry) timer = setTimeout(take, 800);
+        }
+        return;
+      }
+      const stillCurrent = () => {
+        const now = currentRow();
+        return (
+          latest.current === request &&
+          now &&
+          tabRowGeneration(now) === rowGeneration &&
+          manager.isPreviewCurrent({
+            deploymentId,
+            surfaceId,
+            generation: shot.generation,
+            documentId: shot.documentId,
+          })
+        );
+      };
+      if (!stillCurrent()) return;
+      rememberLocalTabPreview(hostClient, surfaceId, {
+        uri: shot.uri,
+        width: shot.width,
+        height: shot.height,
+        origin: address.origin,
+      });
+      const preview = await hostClient.uploadTabPreview?.(
+        surfaceId,
+        shot.bytes,
+        "image/jpeg",
+        ...(rowGeneration === undefined ? [] : [{ generation: rowGeneration }]),
+      );
+      if (preview && stillCurrent()) bindLocalTabPreviewRef(hostClient, surfaceId, preview);
+    };
+    // Give the committed page a chance to paint while its WebView is still attached. A quick
+    // exit or a later scroll gets a fresh attempt before the host's passive cleanup parks it.
+    const take = (retry = false) => {
+      void capture(retry).catch(() => undefined);
+    };
+    timer = setTimeout(() => take(true), 400);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      take();
+    };
+  }, [deploymentId, hostClient, manager, page, props.presence.interactive, ready]);
   useEffect(() => {
     if (!held || !ready || !props.connected) return;
     try {

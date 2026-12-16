@@ -58,12 +58,16 @@ describe("LocalBrowserRuntimeBridge", () => {
     const localProfileStorage = { storageInstanceId: randomUUID(), engine: "electron" };
     const f = await fixture({
       localProfileStorage,
+      mobileViewport: 1,
+      tabPreview: 1,
     });
     const old = await fixture();
     try {
       expect(await f.bridge.capabilities()).toEqual({
         wireVersion: 1,
         localProfileStorage,
+        mobileViewport: 1,
+        tabPreview: 1,
       });
       expect(await old.bridge.capabilities()).toEqual({ wireVersion: 1 });
     } finally {

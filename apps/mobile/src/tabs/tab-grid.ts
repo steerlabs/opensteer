@@ -29,11 +29,11 @@ export interface GridRow {
 }
 
 /** The space between two cards, across and down. */
-export const cardGap = space[16];
+export const cardGap = space[12];
 /** The gutter the screen or sheet holding the grid keeps on each side of it. */
-export const gridEdge = space[16];
+export const gridEdge = space[12];
 /** The narrowest a card is drawn before the grid takes one fewer across. */
-const cardLeast = 156;
+const cardLeast = 158;
 /**
  * A card's picture, a little taller than wide, as a phone's browser draws its tabs: a page reads
  * from its top, so a phone's page shows its head and what is under it, and a computer's wider
@@ -127,5 +127,23 @@ export function rowOfTab(rows: readonly GridRow[], tabId: TabId): number {
     row.cells.some((cell) =>
       cell.kind === "tab" ? cell.tabId === tabId : cell.tabIds.includes(tabId),
     ),
+  );
+}
+
+/** A single hole closed in this order. A reorder, batch, or replacement doesn't slide its neighbours. */
+export function removedCell(before: readonly GridCell[], after: readonly GridCell[]): number {
+  if (before.length !== after.length + 1) return -1;
+  const at = before.findIndex((cell, index) => cell.key !== after[index]?.key);
+  for (let index = at; index < after.length; index++) {
+    if (after[index]?.key !== before[index + 1]?.key) return -1;
+  }
+  return at;
+}
+
+/** Start virtualization around the selection, or the newest rows, even in a very long list. */
+export function firstGridRow(length: number, selected: number, page: number) {
+  return Math.max(
+    0,
+    Math.min(length - page, selected < 0 ? length : selected - Math.floor(page / 2)),
   );
 }

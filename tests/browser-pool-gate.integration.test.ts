@@ -4902,6 +4902,7 @@ it("vetoes a park attempted during the first session.state send after a re-attac
     sessionId,
     groupId: sessionId,
     poolAdmission: {
+      allowsPreview: () => gate.admits,
       now: () => gate.backgroundNow(),
       wait: (signal: AbortSignal) => gate.background(signal),
       retiring: () => gate.retiringOrAdopting,
@@ -4995,6 +4996,13 @@ it("vetoes a park attempted during the first session.state send after a re-attac
     await reattached;
     expect(gate.held).toBe(0);
     expect(gate.beginPark()).toBe(true);
+    // A visible tab card can ask for a missing picture while the computer is going to sleep.
+    // That passive read must neither hold the gate nor wake the browser.
+    const page = broker.tabRecord(surfaceId)!;
+    await expect(broker.captureTabPreview(page)).resolves.toBeNull();
+    expect(gate.committed()).toBe(true);
+    await expect(broker.captureTabPreview(page)).resolves.toBeNull();
+    expect(gate.demand).toBe(false);
   } finally {
     releaseReattachStateSend.resolve();
     socket.emit("close", 1000, Buffer.from("closed"));
@@ -5015,6 +5023,7 @@ it("V4, V5 & V6 (Opus N2/N5/N7): Stop during reserve wait reports task ended, CO
   const connectingBroker = new HostedBrowserBroker({
     poolAdmission: {
       runnerId: createId("runner"),
+      allowsPreview: () => gate.admits,
       now: () => gate.backgroundNow(),
       wait: (signal) => gate.background(signal),
       retiring: () => gate.retiringOrAdopting,

@@ -547,6 +547,7 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
       tab.state !== "live" ||
       (input.expectedGeneration !== undefined &&
         input.expectedGeneration !== tab.metadata.generation) ||
+      (input.expectedUrl !== undefined && input.expectedUrl !== tab.metadata.url) ||
       (input.expectedDocumentId !== undefined &&
         input.expectedDocumentId !== tab.metadata.documentId)
     )

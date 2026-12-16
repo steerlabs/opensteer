@@ -1,5 +1,6 @@
 import {
   keepSignInFresh,
+  readPrivateJsonFile,
   renewSignIn,
   trackSignInRenewal,
   type HarnessWorkerRelay,
@@ -7,7 +8,6 @@ import {
   type SignInRenewalOutcome,
   type SignInRenewalResult,
 } from "@opensteer/harness";
-import { readPrivateFileText } from "@opensteer/shared/atomicPrivateFile";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -15,8 +15,6 @@ import { claudeRenewalDue, startClaudeWorkerRelay, type ClaudeSignInRead } from 
 
 /** How long one request waits on a renewal before leaving it to finish by itself. */
 const renewalWaitMs = 60_000;
-/** A sign-in being rewritten is read again after these pauses. */
-const readPausesMs = [50, 150, 400] as const;
 
 /**
  * Every start of Claude renews a sign-in about to expire, beside whatever else
@@ -264,32 +262,12 @@ export async function holdClaudeStart(file: string): Promise<ClaudeStartHold> {
  */
 export async function readClaudeSignIn(
   file: string,
-  wait: (ms: number) => Promise<void> = pause,
+  wait?: (ms: number) => Promise<void>,
 ): Promise<ClaudeSignInRead> {
-  for (let attempt = 0; ; attempt += 1) {
-    const read = await readClaudeSignInOnce(file);
-    const again = readPausesMs[attempt];
-    if (read.state !== "unreadable" || again === undefined) return read;
-    await wait(again);
-  }
-}
-
-async function readClaudeSignInOnce(file: string): Promise<ClaudeSignInRead> {
-  const invalid = () => new Error("Cannot read the Claude sign-in");
-  let text: string | undefined;
-  try {
-    text = await readPrivateFileText(file, 64 * 1024, { exposed: invalid, invalid });
-  } catch {
-    return { state: "unreadable" };
-  }
-  if (text === undefined) return { state: "signed-out" };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return { state: "unreadable" };
-  }
-  const oauth = isRecord(parsed) ? parsed.claudeAiOauth : undefined;
+  const read = await readPrivateJsonFile(file, 64 * 1024, wait);
+  if (read.state === "unreadable") return { state: "unreadable" };
+  if (read.state === "missing") return { state: "signed-out" };
+  const oauth = isRecord(read.value) ? read.value.claudeAiOauth : undefined;
   if (!isRecord(oauth) || typeof oauth.accessToken !== "string" || !oauth.accessToken)
     return { state: "signed-out" };
   if (Array.isArray(oauth.scopes) && !oauth.scopes.includes("user:inference"))

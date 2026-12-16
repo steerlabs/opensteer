@@ -79,7 +79,7 @@ interface CdpLogEntry {
 interface CastPicture {
   readonly at: number;
   readonly data: Buffer;
-  /** The page's CSS size the picture shows. */
+  /** Chromium's visible surface size before the encoder applies its dimensional limits. */
   readonly deviceHeight: number;
   readonly deviceWidth: number;
   readonly pageScale: number;
@@ -330,13 +330,13 @@ async function startFollowSession(
     screencastStarts: (surfaceId: BrowserSurfaceId) => sent(surfaceId, "Page.startScreencast"),
     sink,
     /** A person watches the page: its media stream starts, as the Host starts one for a viewer. */
-    watch: (surfaceId: BrowserSurfaceId) => {
+    watch: (surfaceId: BrowserSurfaceId, maxLongSide = 2_560) => {
       streamedSurfaces.set(++mediaStreams, surfaceId);
       return controller.handle({
         type: "media.start",
         stream: mediaStreams,
         surfaceId,
-        maxLongSide: 2_560,
+        maxLongSide,
         maxBitrateBps: 2_500_000,
         maxFps: 30,
       });
@@ -505,6 +505,9 @@ function observeCdp(
 ): CdpSession {
   tap.attach(session);
   return {
+    get rasterScale() {
+      return session.rasterScale;
+    },
     close: () => session.close(),
     detach: () => session.detach(),
     off: (event, listener) => session.off(event, listener),

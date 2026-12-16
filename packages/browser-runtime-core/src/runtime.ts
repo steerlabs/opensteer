@@ -121,6 +121,8 @@ export interface BrowserOpenTiming {
 
 export interface BrowserRuntimeHealth {
   wireVersion: 2;
+  mobileViewport: 1;
+  tabPreview: 1;
   standardCdp: 1;
   standardCdpLineage: 1;
   connectionCommands: 1;
@@ -435,6 +437,8 @@ export class BrowserRuntime implements NativePresentationSource {
   health(): BrowserRuntimeHealth {
     return {
       wireVersion: 2,
+      mobileViewport: 1,
+      tabPreview: 1,
       standardCdp: 1,
       standardCdpLineage: 1,
       connectionCommands: 1,

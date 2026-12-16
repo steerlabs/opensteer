@@ -223,6 +223,8 @@ export const BrowserAttachTicketClaimsSchema = z
     editingVersion: z.union([z.literal(1), z.literal(2)]).optional(),
     basicInput: z.literal(1).optional(),
     surfaceState: z.literal(1).optional(),
+    /** Both ends understand mobile layout on viewport commands and tab records. */
+    mobileViewport: z.literal(1).optional(),
     /** V2 makes the isolated engine clipboard explicit; v1 implies true. */
     clipboard: z.boolean().optional(),
     tabRestoreVersion: z.literal(1).optional(),
@@ -306,6 +308,8 @@ export const BrowserSurfaceSchema = z
      * older Browser Runtime.
      */
     sizedByAgent: z.boolean().optional(),
+    /** The effective page layout. Absent when the runtime cannot take a mobile viewport. */
+    mobileViewport: z.boolean().optional(),
     /** Runtime → Host only. The viewer or native presentation following this page's size. */
     sizeHolder: z.string().nullable().optional(),
     /**
@@ -525,6 +529,8 @@ const BaselineBrowserClientMessageSchema = z
     z.strictObject({
       ...browserBase,
       height: z.number().int().positive().max(browserFrameLimits.maxHeight),
+      /** Request mobile layout at this CSS size. Omit for desktop layout. */
+      mobile: z.literal(true).optional(),
       surfaceId: BrowserSurfaceIdSchema,
       type: z.literal("viewport.set"),
       width: z.number().int().positive().max(browserFrameLimits.maxWidth),
@@ -540,6 +546,8 @@ const BaselineBrowserClientMessageSchema = z
     z.strictObject({
       ...browserBase,
       height: z.number().int().positive().max(browserFrameLimits.maxHeight),
+      /** Request mobile layout at this CSS size. Omit for desktop layout. */
+      mobile: z.literal(true).optional(),
       surfaceId: BrowserSurfaceIdSchema,
       type: z.literal("viewport.follow"),
       width: z.number().int().positive().max(browserFrameLimits.maxWidth),
@@ -1389,9 +1397,8 @@ export type BrowserTabIconInput = z.infer<typeof BrowserTabIconInputSchema>;
 export type BrowserTabIconResult = z.infer<typeof BrowserTabIconResultSchema>;
 
 /**
- * A small still of one page tab for the person's own app: the last picture the Home already
- * carried of it, or none. `have` is the revision the reader holds, answered with `unchanged`
- * and no image when it is still the newest.
+ * A small still for the person's own app. The Home can fill a missing picture from an
+ * already live page without activating it. A matching `have` returns no image bytes.
  */
 export const BrowserTabStillInputSchema = z.strictObject({
   tabId: BrowserSurfaceIdSchema,
@@ -1413,6 +1420,17 @@ export const BrowserTabStillResultSchema = z.object({
 export type BrowserTabStillInput = z.infer<typeof BrowserTabStillInputSchema>;
 export type BrowserTabStill = z.infer<typeof BrowserTabStillSchema>;
 export type BrowserTabStillResult = z.infer<typeof BrowserTabStillResultSchema>;
+/** A one-shot JPEG from a live tab, before the Host normalizes it for storage. */
+export const browserTabPreviewLimits = {
+  width: 512,
+  height: 640,
+  // Save a whole phone viewport so it can expand out of its card. Only crop
+  // unusually long captures, which would otherwise shrink below 256px wide.
+  maxHeightRatio: 2.5,
+  maxBytes: 128 * 1024,
+  // A background document can take multiple rendering cycles to paint under load.
+  captureMs: 4_000,
+} as const;
 
 /** A browsing-history address: web only, without credentials. */
 export const BrowserHistoryUrlSchema = z
@@ -1485,6 +1503,7 @@ export const browserHostMethods = {
   resumeTab: "Opensteer.resumeTab",
   listTabs: "Opensteer.listTabs",
   contextCandidate: "Opensteer.contextCandidate",
+  tabPreview: "Opensteer.tabPreview",
   closeScriptAttachment: "Opensteer.closeScriptAttachment",
   cancelScriptCommand: "Opensteer.cancelScriptCommand",
 } as const;

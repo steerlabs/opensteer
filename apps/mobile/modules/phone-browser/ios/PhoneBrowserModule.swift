@@ -105,6 +105,7 @@ struct BrowserPreviewInput: Record {
   @Field var quality: Double = 60
   @Field var expectedGeneration: Int?
   @Field var expectedDocumentId: String?
+  @Field var expectedUrl: String?
 }
 
 public final class PhoneBrowserModule: Module {
@@ -390,7 +391,8 @@ public final class PhoneBrowserModule: Module {
       quality: input.quality,
       epoch: input.epoch,
       expectedGeneration: input.expectedGeneration,
-      expectedDocumentId: input.expectedDocumentId
+      expectedDocumentId: input.expectedDocumentId,
+      expectedUrl: input.expectedUrl
     )
   }
 }

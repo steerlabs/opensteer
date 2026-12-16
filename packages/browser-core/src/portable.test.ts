@@ -135,6 +135,8 @@ it("derives the shared ticket vectors, with every claim a phone browser can rece
   // which no phone browser does. The reattach marker is only sent on the reconnect after a
   // planned restart of a Mac's Runner.
   const advertisedOnly = new Set([
+    // Native phone WebViews own their layout. Only a capable streamed runtime opts in.
+    "mobileViewport",
     "personFillVersion",
     "standardCdp",
     "standardCdpLease",

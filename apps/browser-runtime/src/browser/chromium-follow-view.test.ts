@@ -1695,6 +1695,164 @@ describe("real Chromium pages follow the person's view", () => {
     expect(session.screencastStarts(tabB)).toEqual([]);
   }, 30_000);
 
+  it("streams a scrolling mobile page at 2× and keeps viewer and agent clicks in CSS pixels", async () => {
+    const session = await startFollowSession({ path: "/plain" });
+    const surfaceId = session.rootSurfaceId;
+    const size = { width: 382, height: 599 };
+    const userAgent = await session.read(surfaceId, "navigator.userAgent");
+    await session.fit(surfaceId, size);
+    expect(await session.pageState(surfaceId)).toMatchObject({ ...size, screenWidth: 1_920 });
+
+    await session.controller.handle({ type: "viewport.follow", surfaceId, ...size, mobile: true });
+    await session.controller.handle({ type: "stream.subscribe", surfaceId });
+    await session.watch(surfaceId);
+    // Without a viewport tag Chromium scales down its 980 CSS pixel layout to fit the phone.
+    await waitFor(() => session.pictures(surfaceId).some((picture) => picture.pageScale < 0.5));
+    expect(await session.pageState(surfaceId)).toMatchObject({
+      width: 980,
+      dpr: 2,
+      screenWidth: size.width,
+      screenHeight: size.height,
+    });
+    expect(await session.read(surfaceId, "navigator.userAgent")).toBe(userAgent);
+    const click = async (x: number, y: number) => {
+      for (const action of ["down", "up"] as const) {
+        await session.controller.handle({
+          type: "input.pointer",
+          action,
+          button: "left",
+          surfaceId,
+          viewportWidth: size.width,
+          viewportHeight: size.height,
+          x,
+          y,
+        });
+      }
+    };
+    await click(0.5, 0.25);
+    const events = (await session.read(surfaceId, "window.pointerLog")) as PointerEntry[];
+    expect(events.find((event) => event.type === "mousedown")?.x).toBeCloseTo(490, -1);
+
+    // A responsive document uses the device's CSS width at its initial scale.
+    await rootCdpNavigate(session.ledger, surfaceId, `${session.origin}/mobile`);
+    await waitForAsync(
+      async () => (await session.read(surfaceId, "document.title")) === "Phone layout",
+    );
+    expect(await session.pageState(surfaceId)).toMatchObject({
+      ...size,
+      dpr: 2,
+      screenWidth: size.width,
+    });
+    // Match real encoder output to a scrolled page before using its coordinates.
+    await session.read(
+      surfaceId,
+      `(() => {
+      document.body.style.height = "3000px";
+      document.body.insertAdjacentHTML("beforeend", '<button id="mark" style="position:absolute;top:800px;left:180px;width:36px;height:36px;background:red;border:0"></button>');
+      scrollTo(0, 600);
+    })()`,
+    );
+    const seen: { box: PictureBox | null } = { box: null };
+    await waitForAsync(async () => {
+      const latest = session.pictures(surfaceId).at(-1);
+      if (!latest || latest.pageScale !== 1) return false;
+      seen.box = await redBoxInFrame((expression) => session.read(surfaceId, expression), latest);
+      return !!seen.box;
+    });
+    const box = seen.box!;
+    expect(box).toMatchObject({ width: 764, height: 1_198 });
+    expect(box.top).toBeCloseTo(400, -1);
+    await click((box.left + box.right) / 2 / box.width, (box.top + box.bottom) / 2 / box.height);
+    expect(await session.read(surfaceId, "window.pointerLog.at(-1).target")).toBe("mark");
+
+    // A second CDP session takes its own screenshot and clicks its CSS-sized image.
+    const agentId = String(
+      asRecord(
+        await session.agent("Target.attachToTarget", {
+          flatten: true,
+          targetId: session.rootTargetId,
+        }),
+      ).sessionId,
+    );
+    const screenshot = asRecord(
+      await session.agent("Page.captureScreenshot", { format: "jpeg" }, agentId),
+    );
+    const agentBox = await redBoxInFrame((expression) => session.read(surfaceId, expression), {
+      data: Buffer.from(String(screenshot.data), "base64"),
+    });
+    expect(agentBox).toMatchObject(size);
+    const aim = {
+      x: (agentBox!.left + agentBox!.right) / 2,
+      y: (agentBox!.top + agentBox!.bottom) / 2,
+    };
+    await session.read(
+      surfaceId,
+      `(() => {
+      window.pointerLog = [];
+      window.targets = [];
+      for (const type of ["dragenter", "touchstart"]) {
+        addEventListener(type, event => targets.push([type, event.target.id]), { once: true });
+      }
+    })()`,
+    );
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await session.agent(
+        "Input.dispatchMouseEvent",
+        { type, button: "left", clickCount: 1, ...aim },
+        agentId,
+      );
+    }
+    expect(await session.read(surfaceId, "window.pointerLog.at(-1).target")).toBe("mark");
+    for (const type of ["dragEnter", "dragCancel"]) {
+      await session.agent(
+        "Input.dispatchDragEvent",
+        { type, ...aim, data: { items: [], dragOperationsMask: 1 } },
+        agentId,
+      );
+    }
+    await session.agent(
+      "Input.dispatchTouchEvent",
+      { type: "touchStart", touchPoints: [aim] },
+      agentId,
+    );
+    await session.agent("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, agentId);
+    expect(await session.read(surfaceId, "window.targets")).toEqual([
+      ["dragenter", "mark"],
+      ["touchstart", "mark"],
+    ]);
+    await session.controller.handle({
+      type: "input.wheel",
+      surfaceId,
+      x: 0.5,
+      y: 0.5,
+      deltaX: 0,
+      deltaY: 120,
+      viewportWidth: size.width,
+      viewportHeight: size.height,
+    });
+    await waitForAsync(async () => (await session.read(surfaceId, "scrollY")) === 720);
+
+    // A smaller decoder budget shrinks only the JPEG. The page keeps both its size and DPR.
+    const writes = session.metricsWrites(surfaceId).length;
+    await session.watch(surfaceId, 900);
+    await waitFor(() => {
+      const picture = session.pictures(surfaceId).at(-1);
+      return !!picture && jpegSize(picture.data).height === 900;
+    });
+    expect(jpegSize(session.pictures(surfaceId).at(-1)!.data)).toEqual({ width: 574, height: 900 });
+    expect(session.metricsWrites(surfaceId)).toHaveLength(writes);
+    expect(await session.pageState(surfaceId)).toMatchObject({ ...size, dpr: 2 });
+    await session.follow(surfaceId, size);
+    expect(await session.pageState(surfaceId)).toMatchObject({
+      ...size,
+      dpr: 1,
+      screenWidth: 1_920,
+    });
+    await click(0.5, 0.5);
+    expect(await session.read(surfaceId, "window.pointerLog.at(-1).x")).toBe(191);
+    expect(session.errors()).toEqual([]);
+  });
+
   it("lands the person's click where an agent's phone layout pictures a button, zoomed out or not", async () => {
     const directory = join(
       process.env.OPENSTEER_BROWSER_FOLLOW_E2E_ARTIFACT_DIR ??

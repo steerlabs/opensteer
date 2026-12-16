@@ -137,6 +137,8 @@ const BrowserTabRecordBaseSchema = z.strictObject({
   canGoBack: z.boolean(),
   canGoForward: z.boolean(),
   sizedByAgent: z.boolean(),
+  /** The effective page layout. Absent when the runtime cannot take a mobile viewport. */
+  mobileViewport: z.boolean().optional(),
   /** Runtime → Host only. */
   sizeHolder: z.string().nullable().optional(),
   /**

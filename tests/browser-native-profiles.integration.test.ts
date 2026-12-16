@@ -451,6 +451,8 @@ it("advertises exact prepared storage through the reachable Personal browser com
   const capabilities = await bridge.capabilities();
   expect(capabilities).toEqual({
     wireVersion: 2,
+    mobileViewport: 1,
+    tabPreview: 1,
     standardCdp: 1,
     standardCdpLineage: 1,
     // The runtime holds a connected agent's command lists itself where it unpacks a command.
