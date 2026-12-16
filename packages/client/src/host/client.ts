@@ -152,7 +152,12 @@ export interface EnvironmentSummary {
   status: EnvironmentStatus;
   managedWorkspace?: true | undefined;
 
-  can: { readonly executeTasks: boolean; readonly wakeWorkspace?: true | undefined };
+  can: {
+    readonly executeTasks: boolean;
+    readonly wakeWorkspace?: true | undefined;
+    /** The computer keeps one automatic-updates preference for its engines. */
+    readonly automaticEngineUpdates?: true | undefined;
+  };
   /** When the person stopped agents on this location's computer, while that holds. */
   agentsStoppedSince?: string | null | undefined;
 }

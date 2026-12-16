@@ -521,6 +521,7 @@ describe("Host signing keys", () => {
           "quiet-tasks-v1",
           "task-arrangement-v1",
           "harness-update-v1",
+          "automatic-engine-updates-v1",
           "iphone-apps-v1",
           "ownerViewWindows",
           "browser-target-control-v1",
@@ -674,6 +675,7 @@ describe("Host signing keys", () => {
           "quiet-tasks-v1",
           "task-arrangement-v1",
           "harness-update-v1",
+          "automatic-engine-updates-v1",
           "iphone-apps-v1",
           "ownerViewWindows",
           "browser-target-control-v1",
@@ -3749,6 +3751,90 @@ describe("durable harness catalogs", () => {
       );
     } finally {
       await busyApp.close();
+    }
+  });
+
+  it("changes a computer's automatic updates only where its Runner keeps the one preference", async () => {
+    const driver: TestRunnerHarnessDriver = {
+      accessModes: ["full-access"],
+      driverKind: "native",
+      installation: {
+        automaticUpdates: false,
+        latestVersion: "2.0.0",
+        scope: "all",
+        update: "available",
+        version: "1.0.0",
+      },
+      readiness: "configured",
+      sources: [
+        {
+          fields: [],
+          kind: "first-party",
+          label: "Native",
+          quota: "none",
+          sourceId: "native",
+          stateKinds: ["ambient", "isolated"],
+        },
+      ],
+    };
+    const set = (enabled: boolean, idempotencyKey: string) => ({
+      enabled,
+      environmentId,
+      idempotencyKey,
+      type: "harness.automaticUpdates.set",
+    });
+    // An older Runner's strict commands would refuse this one, so it never reaches it.
+    const older = harnessCatalogServer({
+      connected: true,
+      environmentKind: "main",
+      harnessDrivers: [driver],
+      runnerOwner: ownerId,
+    });
+    const olderApp = await older.server;
+    try {
+      const refused = await injectRpcRequest(olderApp, "commands.dispatch", set(true, "older"));
+      expect(refused.statusCode).toBe(409);
+      expect(rpcError(refused).message).toBe(
+        "Update Opensteer on that computer before changing its automatic updates",
+      );
+      expect(older.dispatch).not.toHaveBeenCalled();
+    } finally {
+      await olderApp.close();
+    }
+
+    const current = harnessCatalogServer({
+      activeRun: true,
+      connected: true,
+      environmentKind: "main",
+      harnessDrivers: [driver],
+      runnerCapabilities: ["agent-tools-plan-v1", "automatic-engine-updates-v1"],
+      runnerOwner: ownerId,
+    });
+    const currentApp = await current.server;
+    try {
+      // A preference never runs an installer, so a Run in progress does not hold it.
+      const enabled = await injectRpcRequest(currentApp, "commands.dispatch", set(true, "on"));
+      expect(enabled.statusCode).toBe(200);
+      expect(rpcData(enabled)).toEqual({ enabled: true, type: "harness.automaticUpdates.set" });
+      expect(current.dispatch).toHaveBeenCalledWith(
+        {
+          commandId: expect.any(String),
+          correlationId: expect.any(String),
+          enabled: true,
+          environmentId,
+          type: "harness.automatic-updates.set",
+        },
+        expect.any(AbortSignal),
+      );
+      const repeated = await injectRpcRequest(currentApp, "commands.dispatch", set(true, "on"));
+      expect(repeated.statusCode).toBe(200);
+      const disabled = await injectRpcRequest(currentApp, "commands.dispatch", set(false, "on"));
+      expect(disabled.statusCode).toBe(200);
+      const [first, second, third] = current.dispatch.mock.calls.map(([command]) => command);
+      expect(second?.commandId).toBe(first?.commandId);
+      expect(third?.commandId).not.toBe(first?.commandId);
+    } finally {
+      await currentApp.close();
     }
   });
 

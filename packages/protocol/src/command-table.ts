@@ -642,6 +642,13 @@ export const commandTable: CommandTable = {
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.driverKind),
   },
+  "harness.automaticUpdates.set": {
+    family: "engines",
+    scope: "home",
+    faces: one("preference"),
+    governsKinds: ["engine"],
+    governs: () => resource("engine"),
+  },
   "harness.install": {
     family: "engines",
     scope: "home",

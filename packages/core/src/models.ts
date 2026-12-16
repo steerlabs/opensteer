@@ -219,6 +219,9 @@ export const RunnerCapabilitySchema = z.enum([
   // naming a plugin ID). Removal order: this value, and the Runner's advert, stay until no supported
   // Home gates on it; the Home's gates go first, once no supported Runner lacks it.
   "plugin-servers-v1",
+  // Keeps one automatic-updates preference for its computer's engines and accepts
+  // `harness.automatic-updates.set`, which an older Runner's strict commands refuse.
+  "automatic-engine-updates-v1",
 ]);
 export type RunnerCapability = z.infer<typeof RunnerCapabilitySchema>;
 

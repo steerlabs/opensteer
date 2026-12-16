@@ -31,37 +31,49 @@ export interface AiAccountRow {
 }
 
 /**
- * An engine's install on the chosen computer: its version and state, the one
- * action that moves it forward, and how to do it by hand when Opensteer can't.
+ * An engine on the chosen computer as a phone shows it: one row with the one
+ * step that moves it on, then why updating matters and how to do it by hand.
  */
-export interface AiEngineInstallation {
-  /** Present only where the Runner keeps this install current by itself. */
-  readonly automatic: {
-    readonly changeable: boolean;
-    readonly description: string;
-    readonly enabled: boolean;
-  } | null;
+export interface AiEngineStatus {
+  /** Its version, or its state where it has none, such as "Not installed". */
+  readonly title: string;
+  /** Its state, then what went wrong or what to do; one per line. */
+  readonly detail: string | null;
+  readonly tone: import("@opensteer/client/host").EngineTone;
   /** Installing or updating, here or on the computer. */
   readonly busy: boolean;
-  /** The state, then the Runner's own sentence when it says more. */
-  readonly detail: string;
-  readonly action: { readonly kind: "install" | "update"; readonly label: string } | null;
-  readonly manualCommand: { readonly command: string; readonly lead: string } | null;
+  readonly action: {
+    readonly accessibilityLabel: string;
+    readonly kind: "install" | "update";
+    readonly label: string;
+  } | null;
+  /** How to do it by hand: a command to copy, or the page that explains it. */
+  readonly manual: {
+    readonly command: string | null;
+    /** What to do with the command, or whether copying it worked. */
+    readonly lead: string;
+    readonly title: string;
+    readonly url: string | null;
+  } | null;
   readonly modelHint: string | null;
-  /** "Version 1.2.3", or the install state of an engine that isn't installed. */
-  readonly title: string;
-  readonly tone: "bad" | "ok" | "quiet" | "warn";
 }
 
-/** One engine on the chosen computer: its install, then its accounts. */
+/** One engine on the chosen computer: its status, then its accounts. */
 export interface AiEngineAccounts {
   readonly addable: boolean;
   readonly driverKind: string;
   /** Why it has no account, when Add account can't say so. */
   readonly empty: string | null;
-  readonly installation: AiEngineInstallation | null;
   readonly name: string;
   readonly rows: readonly AiAccountRow[];
+  readonly status: AiEngineStatus;
+}
+
+/** An engine the chosen computer could run once it is installed. */
+export interface AiInstallableEngine {
+  readonly driverKind: string;
+  /** Titled with the engine's name; its detail says what installing takes. */
+  readonly status: AiEngineStatus;
 }
 
 export interface AiAccountsForm {
@@ -70,16 +82,21 @@ export interface AiAccountsForm {
   readonly confirmation: string | null;
   /** The last action's outcome or a sign-in that didn't finish. */
   readonly line: NativeSettingsFooter | null;
+  /** The engines installed on the chosen computer, each with its accounts. */
   readonly groups: readonly AiEngineAccounts[];
+  readonly installable: readonly AiInstallableEngine[];
+  /** The computer's one automatic-updates switch; null where it keeps none. */
+  readonly automaticUpdates: import("@opensteer/client/host").AutomaticUpdatesView | null;
   readonly locationId: string | null;
   /** Empty with only one computer to choose. */
   readonly locations: readonly { readonly id: string; readonly title: string }[];
   readonly onAction: (harnessInstanceId: string, action: AiAccountAction) => void;
   readonly onAdd: (driverKind: string) => void;
-  readonly onAutomaticUpdates: (driverKind: string, enabled: boolean) => void;
+  readonly onAutomaticUpdates: (enabled: boolean) => void;
   readonly onChooseLocation: (environmentId: string) => void;
   readonly onCopyCommand: (command: string) => void;
   readonly onEngineAction: (driverKind: string, kind: "install" | "update") => void;
+  readonly onOpenGuide: (url: string) => void;
 }
 
 /** The open Deployment's pages for the browsers agents sign in with, which belong to it. */

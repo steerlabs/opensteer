@@ -19,8 +19,8 @@ import {
   aiEngineActions,
   aiSettingsEnvironment,
   cloudAiOffline,
-  automaticUpdatesDescription,
-  automaticUpdatesLabel,
+  automaticUpdatesRequest,
+  automaticUpdatesView,
   backgroundModelRows,
   backgroundModelsFileError,
   backgroundModelsNote,
@@ -28,10 +28,9 @@ import {
   directSource,
   engineGroups,
   engineInstallRequest,
-  engineInstallView,
+  engineInstalled,
+  engineStatus,
   engineUpdateRequest,
-  engineUpdatesAllowed,
-  engineVersionView,
   getAutomaticModels,
   notUsedForBackgroundWork,
   isModelServerSource,
@@ -42,7 +41,10 @@ import {
   unwrapRpcResult,
   type AddAccountChoice,
   type AiEngineAction,
+  type AutomaticUpdatesView,
   type EngineGroup,
+  type EngineManualStep,
+  type EngineStatus,
   type HarnessAuthenticationRun,
   type EnvironmentSummary,
   type HarnessSummary,
@@ -53,6 +55,7 @@ import { outcomeWords, runAction } from "../../use-action.js";
 import type { AddHarnessAccount } from "../../account-sign-in-dialog.js";
 import { useShell } from "../../app-shell.js";
 import { CopyBlock } from "../../copy-block.js";
+import { ExternalLink } from "../../external-link.js";
 import { Icon } from "../../icon.js";
 import { Popover } from "../../popover.js";
 import { engineProviderId, ProviderLogo } from "../../provider-brand.js";
@@ -517,32 +520,27 @@ export function AiEngineSettings({
     });
   };
 
-  /**
-   * Updates an engine now, or with `automaticUpdates` turns its automatic
-   * updates on or off. The switch is sent only where the installation
-   * advertises it and this person may change it.
-   */
-  const updateEngine = (engine: EngineGroup, automaticUpdates?: boolean) => {
+  const updateEngine = (engine: EngineGroup) => {
     if (!environment || pending || !engine.installation) return;
-    if (!engineUpdatesAllowed(environment, updatesAvailable)) return;
-    if (automaticUpdates !== undefined && engine.installation.automaticUpdates === undefined)
-      return;
-    run(
-      automaticUpdates === undefined
-        ? `update:${environment.id}:${engine.driverKind}`
-        : `automatic:${environment.id}:${engine.driverKind}:${automaticUpdates}`,
-      async () => {
-        const result = await client.dispatch(
-          engineUpdateRequest({
-            ...(automaticUpdates === undefined ? {} : { automaticUpdates }),
-            driverKind: engine.driverKind,
-            environmentId: environment.id,
-          }),
-        );
-        if (result.type !== "harness.update") throw new Error("AI engine update command mismatch.");
-        await client.refresh();
-      },
-    );
+    run(`update:${environment.id}:${engine.driverKind}`, async () => {
+      const result = await client.dispatch(
+        engineUpdateRequest({ driverKind: engine.driverKind, environmentId: environment.id }),
+      );
+      if (result.type !== "harness.update") throw new Error("AI engine update command mismatch.");
+      await client.refresh();
+    });
+  };
+
+  const setAutomaticUpdates = (enabled: boolean) => {
+    if (!environment || pending) return;
+    run(`automatic:${environment.id}:${enabled}`, async () => {
+      const result = await client.dispatch(
+        automaticUpdatesRequest({ enabled, environmentId: environment.id }),
+      );
+      if (result.type !== "harness.automaticUpdates.set")
+        throw new Error("Automatic updates command mismatch.");
+      await client.refresh();
+    });
   };
 
   const signOut = (profile: HarnessSummary, catalog: HarnessCatalog | undefined) => {
@@ -838,6 +836,27 @@ export function AiEngineSettings({
     );
   };
 
+  const pendingStep = (engine: EngineGroup) =>
+    pending === `install:${environment.id}:${engine.driverKind}`
+      ? "install"
+      : pending === `update:${environment.id}:${engine.driverKind}`
+        ? "update"
+        : null;
+  const statusOf = (engine: EngineGroup) =>
+    engineStatus({
+      engine,
+      environment,
+      hostTakesUpdates: updatesAvailable,
+      pending: pendingStep(engine),
+    });
+  const installed = engines.filter(engineInstalled);
+  const installable = engines.filter((engine) => !engineInstalled(engine));
+  const automaticUpdates = automaticUpdatesView({
+    engines,
+    environment,
+    pending: pending?.startsWith(`automatic:${environment.id}:`) ? pending.endsWith(":true") : null,
+  });
+
   const serverAccounts: ModelServerAccountRow[] = serverProfiles.map((profile) => {
     const advertised = environment.harnessDrivers.find(
       (driver) => driver.driverKind === profile.driverKind,
@@ -916,43 +935,49 @@ export function AiEngineSettings({
           </button>
         </div>
       ) : null}
-      <SettingsGroup heading="AI accounts" headingId="settings-ai-accounts">
-        {engines.map((engine) => {
-          const automaticPending = pending?.startsWith(
-            `automatic:${environment.id}:${engine.driverKind}:`,
-          )
-            ? pending.endsWith(":true")
-            : null;
-          return (
-            <EngineSection
+      <SettingsGroup heading="AI accounts" headingId="settings-ai-accounts" plain>
+        <div className="settings-engines">
+          {installed.map((engine) => (
+            <EngineCard
               addDisabled={pending !== null || signInAfterCreate !== null}
-              automaticPending={automaticPending}
               busy={pending !== null}
               engine={engine}
-              installAllowed={environment.connected && environment.harnessAuthenticationAllowed}
-              installPending={pending === `install:${environment.id}:${engine.driverKind}`}
               key={engine.driverKind}
               onAdd={() => addAccount(engine)}
-              onAutomaticUpdates={(enabled) => updateEngine(engine, enabled)}
-              onInstall={() => installEngine(engine)}
-              onUpdate={() => updateEngine(engine)}
-              updatePending={pending === `update:${environment.id}:${engine.driverKind}`}
-              updatesAllowed={engineUpdatesAllowed(environment, updatesAvailable)}
+              onStep={(kind) => (kind === "install" ? installEngine(engine) : updateEngine(engine))}
+              status={statusOf(engine)}
             >
               {engine.profiles.map((profile) =>
                 renderAccount(profile, engine.engineName, engine.unavailableReason),
               )}
-            </EngineSection>
-          );
-        })}
-        {engines.length === 0 ? (
-          <p className="card__empty">
-            {environment.connected
-              ? "This work location has no agents installed."
-              : "Reconnect this work location to see its agents."}
-          </p>
-        ) : null}
+            </EngineCard>
+          ))}
+          {installed.length === 0 ? (
+            <div className="card">
+              <p className="card__empty">
+                {environment.connected
+                  ? "This work location has no agents installed."
+                  : "Reconnect this work location to see its agents."}
+              </p>
+            </div>
+          ) : null}
+          {installable.length > 0 ? (
+            <InstallableEngines
+              busy={pending !== null}
+              engines={installable}
+              onInstall={installEngine}
+              statusOf={statusOf}
+            />
+          ) : null}
+        </div>
       </SettingsGroup>
+      {automaticUpdates ? (
+        <AutomaticUpdatesSetting
+          busy={pending !== null}
+          onChange={setAutomaticUpdates}
+          view={automaticUpdates}
+        />
+      ) : null}
       <ModelServersCard
         accounts={serverAccounts}
         client={client}
@@ -965,232 +990,393 @@ export function AiEngineSettings({
   );
 }
 
+/** The engine's lab mark, or a terminal for an engine no lab is named for. */
+function EngineMark({ driverKind }: { readonly driverKind: string }) {
+  const providerId = engineProviderId(driverKind);
+  return (
+    <span aria-hidden className="settings-engine__mark">
+      {providerId !== null ? <ProviderLogo providerId={providerId} /> : <Icon name="terminal" />}
+    </span>
+  );
+}
+
 /**
- * One engine on this work location: its name, the version installed and the
- * one thing to do about it in the header; what went wrong and how to do it by
- * hand under that, only when there is something to say; then its accounts,
- * and last the quiet setting that keeps it current.
+ * One engine on this work location, as one card: its name over one status
+ * line, and Add account always in the same place. Under them, only when there
+ * is something to say, why a step failed and how to do it by hand; then the
+ * engine's accounts, lined up under its name.
  */
-function EngineSection({
+function EngineCard({
   addDisabled,
-  automaticPending,
   busy,
   children,
   engine,
-  installAllowed,
-  installPending,
   onAdd,
-  onAutomaticUpdates,
-  onInstall,
-  onUpdate,
-  updatePending,
-  updatesAllowed,
+  onStep,
+  status,
 }: {
   readonly addDisabled: boolean;
-  /** The value a sent automatic-updates change asked for, until the snapshot catches up. */
-  readonly automaticPending: boolean | null;
   readonly busy: boolean;
   readonly children: ReactNode;
   readonly engine: EngineGroup;
-  readonly installAllowed: boolean;
-  readonly installPending: boolean;
   readonly onAdd: () => void;
-  readonly onAutomaticUpdates: (enabled: boolean) => void;
-  readonly onInstall: () => void;
-  readonly onUpdate: () => void;
-  readonly updatePending: boolean;
-  readonly updatesAllowed: boolean;
+  readonly onStep: (kind: "install" | "update") => void;
+  readonly status: EngineStatus;
 }) {
-  const providerId = engineProviderId(engine.driverKind);
   const headingId = `settings-engine-${engine.driverKind}`;
   const heading = useRef<HTMLHeadingElement>(null);
-  // The action disappears when maintenance begins. Keep keyboard focus on
-  // this same engine and let the live status announce progress.
-  const startMaintenance = (action: () => void) => {
+  const [manualOpen, setManualOpen] = useState(false);
+  // The step's button goes away once it starts. Keep keyboard focus on this
+  // same engine and let its status line announce the progress.
+  const step = (kind: "install" | "update") => {
     heading.current?.focus({ preventScroll: true });
-    action();
+    onStep(kind);
   };
-  const version = engine.installation
-    ? engineVersionView({
-        allowed: updatesAllowed,
-        installation: engine.installation,
-        pending: updatePending,
-      })
-    : null;
-  const install =
-    version === null && engine.install
-      ? engineInstallView({
-          allowed: installAllowed,
-          install: engine.install,
-          pending: installPending,
-          unavailableReason: engine.unavailableReason,
-        })
-      : null;
-  const state = version ?? install;
-  const managed = engine.managedRuntime;
-  const detail = state?.detail ?? null;
-  const manualCommand = state?.manualCommand ?? null;
-  const hasAccounts = engine.profiles.length > 0;
-  // An engine with no account says why once: what to install, or the Runner's
-  // reason it cannot run here. One that can add an account says nothing more
-  // than its Add account button already does.
+  // An engine with no account says why once, unless Add account says it.
   const empty =
-    hasAccounts || engine.addable || install !== null
+    engine.profiles.length > 0 || engine.addable
       ? null
       : (engine.unavailableReason ?? `No ${engine.engineName} account on this computer.`);
   return (
-    <section aria-labelledby={headingId} className="settings-engine settings-provider">
+    <section aria-labelledby={headingId} className="card settings-engine">
       <header className="settings-engine__head">
-        <span className="settings-engine__mark">
-          {providerId !== null ? (
-            <ProviderLogo providerId={providerId} />
-          ) : (
-            <Icon name="terminal" />
-          )}
-        </span>
-        <span className="settings-engine__heading">
+        <EngineMark driverKind={engine.driverKind} />
+        <div className="settings-engine__heading">
           <h3 className="settings-engine__title" id={headingId} ref={heading} tabIndex={-1}>
             {engine.engineName}
           </h3>
-          {managed ? (
-            <span className="settings-engine__meta">
-              <span className="settings-engine__version">{managed.version}</span>
-              <span className="settings-engine__state settings-engine__state--quiet">
-                {managed.label}
-              </span>
-            </span>
-          ) : null}
-          {version || install || (!managed && !hasAccounts && engine.addable) ? (
-            <span className="settings-engine__meta">
-              {version ? (
-                <span className="settings-engine__version">
-                  {managed ? "Installed CLI " : <span className="visually-hidden">Version </span>}
-                  {version.version}
-                </span>
-              ) : null}
-              {state ? (
-                <span
-                  className={`settings-engine__state settings-engine__state--${state.tone}`}
-                  role="status"
-                >
-                  {version?.updating || install?.installing ? (
-                    <span aria-hidden className="spinner spinner--tiny" />
-                  ) : null}
-                  {state.state}
-                </span>
-              ) : (
-                <span className="settings-engine__state settings-engine__state--quiet">
-                  No account yet
-                </span>
-              )}
-            </span>
-          ) : null}
-        </span>
-        {version?.update || install?.install || engine.addable ? (
-          <span className="settings-engine__actions">
-            {version?.update ? (
-              <button
-                className="btn btn--small settings-engine__update"
-                disabled={busy}
-                onClick={() => startMaintenance(onUpdate)}
-                type="button"
-              >
-                {version.update.label}
-              </button>
-            ) : null}
-            {install?.install ? (
-              <button
-                className="btn btn--small settings-engine__install"
-                disabled={busy}
-                onClick={() => startMaintenance(onInstall)}
-                type="button"
-              >
-                {install.install.label}
-              </button>
-            ) : null}
-            {engine.addable ? (
-              <button
-                className="btn btn--small settings-engine__add"
-                disabled={addDisabled || version?.updating || install?.installing}
-                onClick={onAdd}
-                type="button"
-              >
-                Add account
-              </button>
-            ) : null}
-          </span>
+          <EngineStatusLine
+            busy={busy}
+            manualId={`${headingId}-manual`}
+            manualOpen={manualOpen}
+            onManual={() => setManualOpen((open) => !open)}
+            onStep={step}
+            status={status}
+          />
+        </div>
+        {engine.addable ? (
+          <button
+            aria-label={`Add account for ${engine.engineName}`}
+            className="btn btn--small settings-engine__add"
+            disabled={addDisabled || status.working}
+            onClick={onAdd}
+            type="button"
+          >
+            <Icon name="plus" />
+            Add account
+          </button>
         ) : null}
       </header>
-      {detail || manualCommand || version?.modelHint ? (
-        <div className="settings-engine__notes">
-          {state && detail ? (
-            <p className={`settings-engine__detail settings-engine__detail--${state.tone}`}>
-              {state.tone === "bad" ? <Icon name="alert-circle" /> : null}
-              <span>{detail}</span>
-            </p>
-          ) : null}
-          {manualCommand ? (
-            <CopyBlock
-              className="settings-engine__command"
-              label={install ? "To install it yourself, run" : "To update it yourself, run"}
-              value={manualCommand}
-            />
-          ) : null}
-          {version?.modelHint ? <p className="settings-engine__hint">{version.modelHint}</p> : null}
-        </div>
-      ) : null}
+      <EngineNotes manualId={`${headingId}-manual`} manualOpen={manualOpen} status={status} />
       {children}
       {empty !== null ? <p className="settings-engine__empty">{empty}</p> : null}
-      {version?.automatic ? (
-        <AutomaticUpdatesRow
-          busy={busy}
-          changeable={version.automatic.changeable}
-          enabled={automaticPending ?? version.automatic.enabled}
-          engineName={engine.engineName}
-          id={`${headingId}-automatic`}
-          onChange={onAutomaticUpdates}
-        />
-      ) : null}
     </section>
   );
 }
 
-/** The switch that keeps this computer's shared CLI current by itself. */
-function AutomaticUpdatesRow({
+/**
+ * The engine's state, its one version and at most one step, on one line. The
+ * step is a small chip: warm when something new is waiting or a step failed,
+ * plain when it is only an offer.
+ */
+function EngineStatusLine({
   busy,
-  changeable,
-  enabled,
-  engineName,
-  id,
-  onChange,
+  manualId,
+  manualOpen,
+  onManual,
+  onStep,
+  status,
 }: {
   readonly busy: boolean;
-  readonly changeable: boolean;
-  readonly enabled: boolean;
-  readonly engineName: string;
-  readonly id: string;
+  readonly manualId: string;
+  readonly manualOpen: boolean;
+  readonly onManual: () => void;
+  readonly onStep: (kind: "install" | "update") => void;
+  readonly status: EngineStatus;
+}) {
+  const { action, label, manual, version } = status;
+  if (label === null && version === null && action === null && manual === null) return null;
+  return (
+    <div className="settings-engine__status">
+      {status.working ? (
+        <span aria-hidden className="spinner spinner--tiny" />
+      ) : (
+        <span aria-hidden className={`settings-engine__dot settings-engine__dot--${status.tone}`} />
+      )}
+      <span className="settings-engine__state" role="status">
+        {label !== null ? (
+          <span className={`settings-engine__label settings-engine__label--${status.tone}`}>
+            {label}
+          </span>
+        ) : null}
+        {/* Read aloud as words; the row's own gap spaces them on screen. */}
+        {label !== null && version ? " " : null}
+        {version ? (
+          <span className="settings-engine__version" title={status.fullVersion ?? undefined}>
+            {label === null ? <span className="visually-hidden">Version </span> : null}
+            {version.current}
+            {version.next !== null ? (
+              <>
+                <span aria-hidden> → </span>
+                <span className="visually-hidden"> to </span>
+                {version.next}
+              </>
+            ) : null}
+          </span>
+        ) : null}
+      </span>
+      {action ? (
+        <button
+          aria-label={action.accessibleLabel}
+          className={`settings-engine__chip${action.prominent ? " settings-engine__chip--accent" : ""}`}
+          disabled={busy}
+          onClick={() => onStep(action.kind)}
+          type="button"
+        >
+          {action.label}
+        </button>
+      ) : null}
+      {manual && !manual.open ? (
+        <button
+          aria-controls={manualId}
+          aria-expanded={manualOpen}
+          className="settings-engine__chip"
+          onClick={onManual}
+          type="button"
+        >
+          {manual.label}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Why a step failed, how to do it by hand, and why updating matters for the models. */
+function EngineNotes({
+  manualId,
+  manualOpen,
+  status,
+}: {
+  readonly manualId: string;
+  readonly manualOpen: boolean;
+  readonly status: EngineStatus;
+}) {
+  const { detail, manual, modelHint } = status;
+  if (detail === null && manual === null && modelHint === null) return null;
+  const manualShown = manual !== null && (manual.open || manualOpen);
+  if (detail === null && modelHint === null && !manualShown)
+    return manual ? <div hidden id={manualId} /> : null;
+  return (
+    <div className="settings-engine__notes">
+      {detail !== null ? (
+        <p
+          className={`settings-engine__detail${status.tone === "bad" ? " settings-engine__detail--bad" : ""}`}
+        >
+          {status.tone === "bad" ? <Icon name="alert-circle" /> : null}
+          <span>{detail}</span>
+        </p>
+      ) : null}
+      {manual ? (
+        <div hidden={!manualShown} id={manualId}>
+          <ManualStep manual={manual} />
+        </div>
+      ) : null}
+      {modelHint !== null ? <p className="settings-engine__hint">{modelHint}</p> : null}
+    </div>
+  );
+}
+
+/** A command to copy and run, or the page that explains the install. */
+function ManualStep({ manual }: { readonly manual: EngineManualStep }) {
+  if (manual.command !== null)
+    return (
+      <CopyBlock className="settings-engine__command" label={manual.lead} value={manual.command} />
+    );
+  return (
+    <p className="settings-engine__detail">
+      <span>{manual.lead}</span>
+      {manual.url !== null ? (
+        <ExternalLink className="settings-link" href={manual.url}>
+          Open the install guide
+        </ExternalLink>
+      ) : null}
+    </p>
+  );
+}
+
+/**
+ * Engines this computer could run once installed, folded into one line so the
+ * engines in use lead the page. An install under way, or one that failed,
+ * keeps the list open so its progress stays in view.
+ */
+function InstallableEngines({
+  busy,
+  engines,
+  onInstall,
+  statusOf,
+}: {
+  readonly busy: boolean;
+  readonly engines: readonly EngineGroup[];
+  readonly onInstall: (engine: EngineGroup) => void;
+  readonly statusOf: (engine: EngineGroup) => EngineStatus;
+}) {
+  const [open, setOpen] = useState(false);
+  const rows = engines.map((engine) => ({ engine, status: statusOf(engine) }));
+  const expanded = open || rows.some(({ status }) => status.working || status.tone === "bad");
+  return (
+    <section aria-labelledby="settings-engines-more-title" className="card settings-engines__more">
+      <button
+        aria-controls="settings-engines-more"
+        aria-expanded={expanded}
+        className="settings-engines__toggle"
+        onClick={() => setOpen(!expanded)}
+        type="button"
+      >
+        <span className="settings-engines__toggle-text">
+          <span id="settings-engines-more-title">
+            {engines.length === 1
+              ? "1 more engine you can install"
+              : `${engines.length} more engines you can install`}
+          </span>{" "}
+          <span className="settings-engines__toggle-names">
+            {engines.map((engine) => engine.engineName).join(", ")}
+          </span>
+        </span>
+        <Icon name="chevron-right" />
+      </button>
+      <div hidden={!expanded} id="settings-engines-more">
+        {rows.map(({ engine, status }) => (
+          <InstallableEngine
+            busy={busy}
+            engine={engine}
+            key={engine.driverKind}
+            onInstall={() => onInstall(engine)}
+            status={status}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function InstallableEngine({
+  busy,
+  engine,
+  onInstall,
+  status,
+}: {
+  readonly busy: boolean;
+  readonly engine: EngineGroup;
+  readonly onInstall: () => void;
+  readonly status: EngineStatus;
+}) {
+  const [commandOpen, setCommandOpen] = useState(false);
+  const { action, manual } = status;
+  const commandId = `settings-engine-${engine.driverKind}-install`;
+  const line = status.working ? status.label : (status.detail ?? status.label);
+  return (
+    <div className="settings-engines__installable">
+      <div className="card__row">
+        <EngineMark driverKind={engine.driverKind} />
+        <span className="card__row-body">
+          <span className="card__row-title">{engine.engineName}</span>
+          <span
+            className={`card__row-detail${status.tone === "bad" ? " settings-engine__detail--bad" : ""}`}
+            role="status"
+          >
+            {status.working ? <span aria-hidden className="spinner spinner--tiny" /> : null}
+            {line}
+          </span>
+        </span>
+        <span className="card__row-actions">
+          {action ? (
+            <button
+              aria-label={action.accessibleLabel}
+              className="btn btn--small"
+              disabled={busy}
+              onClick={onInstall}
+              type="button"
+            >
+              {action.label}
+            </button>
+          ) : null}
+          {manual && !manual.open && manual.command !== null ? (
+            <button
+              aria-controls={commandId}
+              aria-expanded={commandOpen}
+              className="btn btn--small btn--ghost"
+              onClick={() => setCommandOpen((open) => !open)}
+              type="button"
+            >
+              {manual.label}
+            </button>
+          ) : manual && manual.url !== null ? (
+            <ExternalLink
+              aria-label={`How to install ${engine.engineName}`}
+              className="btn btn--small btn--ghost"
+              href={manual.url}
+            >
+              {manual.label}
+              <Icon name="external-link" />
+            </ExternalLink>
+          ) : null}
+        </span>
+      </div>
+      {manual?.command != null ? (
+        <div
+          className="settings-engines__command"
+          hidden={!(manual.open || commandOpen)}
+          id={commandId}
+        >
+          <CopyBlock
+            className="settings-engine__command"
+            label={manual.lead}
+            value={manual.command}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The computer's one automatic-updates switch, which covers every engine
+ * Opensteer can keep current by itself and names them.
+ */
+function AutomaticUpdatesSetting({
+  busy,
+  onChange,
+  view,
+}: {
+  readonly busy: boolean;
   readonly onChange: (enabled: boolean) => void;
+  readonly view: AutomaticUpdatesView;
 }) {
   return (
-    <SettingsRow
-      action={
-        <label className="settings-switch-target">
-          <input
-            aria-describedby={`${id}-detail`}
-            aria-label={`Update ${engineName} automatically`}
-            checked={enabled}
-            className="switch"
-            disabled={!changeable || busy}
-            onChange={(event) => onChange(event.currentTarget.checked)}
-            role="switch"
-            type="checkbox"
-          />
-        </label>
-      }
-      className="settings-engine__automatic"
-      detail={<span id={`${id}-detail`}>{automaticUpdatesDescription(engineName)}</span>}
-      title={automaticUpdatesLabel}
-    />
+    <SettingsGroup heading={null} headingId="settings-engine-updates">
+      <SettingsRow
+        action={
+          <label className="settings-switch-target">
+            <input
+              aria-describedby="settings-engine-updates-detail"
+              aria-disabled={busy || undefined}
+              aria-label={view.title}
+              checked={view.enabled}
+              className="switch"
+              disabled={!view.changeable}
+              onChange={(event) => {
+                if (!busy) onChange(event.currentTarget.checked);
+              }}
+              role="switch"
+              type="checkbox"
+            />
+          </label>
+        }
+        className="settings-engine-updates"
+        detail={<span id="settings-engine-updates-detail">{view.description}</span>}
+        title={view.title}
+      />
+    </SettingsGroup>
   );
 }
 

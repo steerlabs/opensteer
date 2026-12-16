@@ -2366,7 +2366,7 @@ describe("RunnerRuntime", () => {
     }
   });
 
-  it("persists an opt-in without running an installer and checks the same exact release a day later", async () => {
+  it("turns on this computer's automatic updates without running an installer and checks the same exact release a day later", async () => {
     const directory = await mkdtemp(join(tmpdir(), "engine-preference-"));
     const versionFile = join(directory, "version");
     await writeFile(versionFile, "1.0.0");
@@ -2418,15 +2418,10 @@ describe("RunnerRuntime", () => {
         { ...testConnectionFence, leaseMs: 60_000, results: [], type: "host.executions.attached" },
         sink,
       );
-      const preference = (automaticUpdates: boolean) =>
-        runtime.handleCommand(
-          RunnerCommandSchema.parse({
-            ...updateCommand(environmentId, driverKind),
-            automaticUpdates,
-          }),
-          sink,
-        );
+      const preference = (enabled: boolean) =>
+        runtime.handleCommand(automaticUpdatesCommand(environmentId, enabled), sink);
       expect(await preference(true)).toEqual({ status: "accepted" });
+      // Reported before the command is accepted, so the Host's answer already has it.
       expect(reports().at(-1)).toMatchObject({ automaticUpdates: true, update: "available" });
       expect(await readFile(versionFile, "utf8")).toBe("1.0.0");
       vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
@@ -2468,6 +2463,64 @@ describe("RunnerRuntime", () => {
     } finally {
       await runtime.close();
       vi.useRealTimers();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("takes an older Home's per-engine switch as the computer's one preference", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "engine-preference-legacy-"));
+    const first = HarnessIdSchema.parse("installed-legacy-first");
+    const second = HarnessIdSchema.parse("installed-legacy-second");
+    const registry = new HarnessRegistry();
+    for (const kind of [first, second])
+      registry.registerDriver(catalogDriver(kind), { status: "configured" });
+    const environmentId = createId("environment");
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    const installed = join(directory, "installed");
+    vi.spyOn(registry, "driverInstallation").mockImplementation(async (kind) => ({
+      descriptor: { latestVersion: "2.0.0", scope: "all", update: "available", version: "1.0.0" },
+      plan: {
+        // Never runs: a preference changes nothing installed.
+        args: ["-e", "require('node:fs').writeFileSync(process.argv[1], '')", installed],
+        environment: {},
+        executable: process.execPath,
+        installationKey: `npm:${kind}`,
+        serializationKey: "npm",
+        targetVersion: "2.0.0",
+      },
+    }));
+    const runtime = configuredRuntime({
+      environmentId,
+      registry,
+      privateStateDirectory: directory,
+    });
+    try {
+      await runtime.attach(
+        { ...testConnectionFence, leaseMs: 60_000, results: [], type: "host.executions.attached" },
+        sink,
+      );
+      const legacy = RunnerCommandSchema.parse({
+        ...updateCommand(environmentId, first),
+        automaticUpdates: true,
+      });
+      expect(await runtime.handleCommand(legacy, sink)).toEqual({ status: "accepted" });
+      const reported = new Map(
+        messages.flatMap((message) =>
+          message.type === "runner.harness-installation"
+            ? [[message.driverKind, message.installation] as const]
+            : [],
+        ),
+      );
+      for (const kind of [first, second])
+        expect(reported.get(kind), kind).toMatchObject({
+          automaticUpdates: true,
+          update: "available",
+          version: "1.0.0",
+        });
+      await expect(readFile(installed)).rejects.toThrow();
+    } finally {
+      await runtime.close();
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -10458,6 +10511,20 @@ function updateCommand(
     environmentId,
     type: "harness.update",
   }) as Extract<RunnerCommand, { readonly type: "harness.update" }>;
+}
+
+function automaticUpdatesCommand(
+  environmentId: RunnerCommand["environmentId"],
+  enabled: boolean,
+): Extract<RunnerCommand, { readonly type: "harness.automatic-updates.set" }> {
+  const commandId = createId("command");
+  return RunnerCommandSchema.parse({
+    commandId,
+    correlationId: CorrelationIdSchema.parse(commandId),
+    enabled,
+    environmentId,
+    type: "harness.automatic-updates.set",
+  }) as Extract<RunnerCommand, { readonly type: "harness.automatic-updates.set" }>;
 }
 
 function resumedExecuteCommand(

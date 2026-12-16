@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,23 +32,41 @@ describe("automatic CLI updates", () => {
     vi.useRealTimers();
     await rm(directory, { recursive: true, force: true });
   });
-  it("requires explicit opt-in for each installation and persists it across restarts", async () => {
+  it("is off until the person turns it on, and then covers every pinnable installation across restarts", async () => {
     expect(await updates.inspect(current, true)).toEqual({ enabled: false, due: false });
-    await updates.set(current, true);
+    await updates.setEnabled(true);
+    updates = new AutomaticEngineUpdates(directory);
     expect(await updates.inspect(installation("2.0.0", "other"))).toEqual({
-      enabled: false,
+      enabled: true,
       due: false,
     });
-    updates = new AutomaticEngineUpdates(directory);
+    expect(await updates.inspect(current)).toEqual({ enabled: true, due: false });
     vi.setSystemTime(Date.now() + day - 1);
     expect(await updates.inspect(current)).toEqual({ enabled: true, due: false });
     vi.setSystemTime(Date.now() + 1);
     expect(await updates.inspect(current)).toEqual({ enabled: true, due: true });
-    await updates.set(current, false);
+    await updates.setEnabled(false);
     expect(await updates.inspect(current, true)).toEqual({ enabled: false, due: false });
   });
+  it("starts each engine's wait again when the preference changes, but not when it is resent", async () => {
+    await updates.setEnabled(true);
+    await updates.inspect(current);
+    vi.setSystemTime(Date.now() + day);
+    await updates.setEnabled(true);
+    expect((await updates.inspect(current)).due).toBe(true);
+    await updates.setEnabled(false);
+    await updates.setEnabled(true);
+    expect((await updates.inspect(current)).due).toBe(false);
+    vi.setSystemTime(Date.now() + day);
+    expect((await updates.inspect(current)).due).toBe(true);
+  });
+  it("ignores an unreadable preference rather than turning updates on", async () => {
+    await writeFile(join(directory, "engine-updates.json"), "{ not json");
+    expect(await updates.inspect(current)).toEqual({ enabled: false, due: false });
+  });
   it("requires the same exact version for a day and retries at most once the next day", async () => {
-    await updates.set(current, true);
+    await updates.setEnabled(true);
+    await updates.inspect(current);
     vi.setSystemTime(Date.now() + day);
     const newer = installation("2.0.1");
     expect((await updates.inspect(newer, true)).due).toBe(false);
@@ -66,7 +84,8 @@ describe("automatic CLI updates", () => {
       descriptor: { ...current.descriptor, latestVersion: null, update: "unknown" },
       plan,
     } as const;
-    await updates.set(current, true);
+    await updates.setEnabled(true);
+    await updates.inspect(current);
     vi.setSystemTime(Date.now() + day);
     expect((await updates.inspect(offline, true)).due).toBe(false);
     expect((await updates.inspect(installation(targetVersion), true)).due).toBe(true);
@@ -78,8 +97,9 @@ describe("automatic CLI updates", () => {
     vi.setSystemTime(Date.now() + day);
     expect((await updates.inspect(current, true)).due).toBe(false);
   });
-  it("clears a withdrawn candidate and refuses unpinnable or manual installers", async () => {
-    await updates.set(current, true);
+  it("clears a withdrawn candidate and leaves unpinnable or manual installers out", async () => {
+    await updates.setEnabled(true);
+    await updates.inspect(current);
     vi.setSystemTime(Date.now() + day);
     expect(
       (
@@ -91,8 +111,7 @@ describe("automatic CLI updates", () => {
     ).toBe(false);
     expect((await updates.inspect(current, true)).due).toBe(false);
     const manual = { descriptor: current.descriptor };
-    await expect(updates.set(manual, true)).rejects.toThrow("does not support");
-    expect((await updates.inspect(manual, true)).enabled).toBeUndefined();
+    expect(await updates.inspect(manual, true)).toEqual({ enabled: undefined, due: false });
   });
 });
 

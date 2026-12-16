@@ -2609,9 +2609,12 @@ export class RunnerRuntime {
         case "run.steer":
           return this.#steer(command);
         case "harness.update":
+          // A Home from before the one preference sends one engine's switch here.
           return command.automaticUpdates === undefined
             ? this.#startHarnessUpdate(command.driverKind, sink)
-            : this.#setAutomaticUpdates(command.driverKind, command.automaticUpdates, sink);
+            : this.#setAutomaticUpdates(command.automaticUpdates, sink);
+        case "harness.automatic-updates.set":
+          return this.#setAutomaticUpdates(command.enabled, sink);
         case "harness.install":
           return this.#startHarnessInstall(command.driverKind, sink);
       }
@@ -2691,26 +2694,25 @@ export class RunnerRuntime {
     return { status: "accepted", stopState: "never-seen" };
   }
 
-  async #setAutomaticUpdates(
-    driverKind: HarnessId,
-    enabled: boolean,
-    sink: RunnerMessageSink,
-  ): Promise<CommandDecision> {
-    if (this.#driverMaintenance.has(driverKind))
-      return reject("conflict", "This AI engine is updating", true);
-    const resolved = await this.#harnesses.driverInstallation(
-      driverKind,
-      this.#installationLifetime.signal,
+  /**
+   * Changes the computer's preference, then reports it on every engine it
+   * covers before accepting, so the Host's answer already reads the new value.
+   * An engine that is updating reports it when its update ends.
+   */
+  async #setAutomaticUpdates(enabled: boolean, sink: RunnerMessageSink): Promise<CommandDecision> {
+    await this.#automaticUpdates.setEnabled(enabled);
+    const signal = this.#installationLifetime.signal;
+    await Promise.all(
+      this.#harnesses.listDrivers().map(async ({ kind }) => {
+        if (this.#driverMaintenance.has(kind)) return;
+        const resolved = await this.#harnesses.driverInstallation(kind, signal).catch(() => null);
+        if (!resolved?.plan?.installationKey || this.#driverMaintenance.has(kind)) return;
+        const { descriptor } = await this.#installationSnapshot(kind, resolved);
+        const generation = this.#advanceDriverInstallationGeneration(kind);
+        this.#observeInstallation(kind, descriptor);
+        await this.#publishDriverInstallation(kind, descriptor, sink, generation);
+      }),
     );
-    if (!resolved?.plan?.installationKey)
-      return reject("conflict", "This installation cannot update automatically.", false);
-    if (this.#driverMaintenance.has(driverKind))
-      return reject("conflict", "This AI engine is updating", true);
-    await this.#automaticUpdates.set(resolved, enabled);
-    const { descriptor } = await this.#installationSnapshot(driverKind, resolved);
-    const generation = this.#advanceDriverInstallationGeneration(driverKind);
-    this.#observeInstallation(driverKind, descriptor);
-    await this.#publishDriverInstallation(driverKind, descriptor, sink, generation);
     return { status: "accepted" };
   }
 

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   compareRevisionVersions,
   spawnSupervised,
@@ -14,12 +14,13 @@ import { ensurePrivateDirectory } from "@opensteer/shared/privateFiles";
 import { z } from "zod";
 
 const day = 86_400_000;
-const preference = z.strictObject({
+const preference = z.strictObject({ enabled: z.boolean() });
+const schedule = z.strictObject({
   target: z.string().nullable(),
   nextAttempt: z.number().int().nonnegative(),
   attempts: z.number().int().min(0).max(2),
 });
-type Preference = z.infer<typeof preference>;
+type Schedule = z.infer<typeof schedule>;
 
 function observedTarget(installation: ResolvedEngineInstallation) {
   return installation.descriptor.update === "available"
@@ -27,55 +28,59 @@ function observedTarget(installation: ResolvedEngineInstallation) {
     : null;
 }
 
+async function readRecord<T>(file: string, schema: z.ZodType<T>): Promise<T | undefined> {
+  try {
+    return schema.parse(JSON.parse(await readFile(file, "utf8")));
+  } catch {
+    // A missing or unreadable record never grants permission.
+    return undefined;
+  }
+}
+
+async function writeRecord(file: string, record: unknown) {
+  await ensurePrivateDirectory(dirname(file));
+  const temporary = file + "." + randomUUID();
+  try {
+    await writeFile(temporary, JSON.stringify(record), { flag: "wx", mode: 0o600 });
+    await rename(temporary, file);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
 /**
- * A preference belongs to a particular package installation on this Runner.
- * Persist when a release was first observed so a daily restart cannot prevent
- * updates forever. Only a locally resolved plan can supply a command.
+ * This computer's one automatic-updates preference, off until the person turns
+ * it on. It covers every installation a package manager can move to an exact
+ * version. Each of those keeps its own schedule, persisted from when its
+ * release was first observed so a daily restart cannot put an update off
+ * forever. Only a locally resolved plan can supply a command.
  */
 export class AutomaticEngineUpdates {
   readonly #changes = new MutationQueue();
-  readonly #root: string;
+  readonly #preference: string;
+  readonly #schedules: string;
+  #enabled: boolean | undefined;
   constructor(directory: string) {
-    this.#root = join(directory, "engine-updates");
+    this.#preference = join(directory, "engine-updates.json");
+    this.#schedules = join(directory, "engine-updates");
   }
 
-  #file(key: string) {
-    return join(this.#root, createHash("sha256").update(key).digest("hex") + ".json");
+  #schedule(key: string) {
+    return join(this.#schedules, createHash("sha256").update(key).digest("hex") + ".json");
   }
 
-  async #read(key: string): Promise<Preference | undefined> {
-    try {
-      return preference.parse(JSON.parse(await readFile(this.#file(key), "utf8")));
-    } catch {
-      // A missing or unreadable preference never grants permission.
-      return undefined;
-    }
+  async #isEnabled(): Promise<boolean> {
+    this.#enabled ??= (await readRecord(this.#preference, preference))?.enabled === true;
+    return this.#enabled;
   }
 
-  async #save(key: string, record: Preference) {
-    await ensurePrivateDirectory(this.#root);
-    const destination = this.#file(key);
-    const temporary = destination + "." + randomUUID();
-    try {
-      await writeFile(temporary, JSON.stringify(record), { flag: "wx", mode: 0o600 });
-      await rename(temporary, destination);
-    } finally {
-      await rm(temporary, { force: true });
-    }
-  }
-
-  set(installation: ResolvedEngineInstallation, enabled: boolean) {
+  /** A change starts every engine's wait again, so turning it on never updates at once. */
+  setEnabled(enabled: boolean): Promise<void> {
     return this.#changes.run(async () => {
-      const key = installation.plan?.installationKey;
-      if (!key) throw new Error("This installation does not support automatic updates.");
-      if (!enabled) return rm(this.#file(key), { force: true });
-      if (!(await this.#read(key))) {
-        await this.#save(key, {
-          target: observedTarget(installation),
-          nextAttempt: Date.now() + day,
-          attempts: 0,
-        });
-      }
+      if ((await this.#isEnabled()) === enabled) return;
+      await rm(this.#schedules, { force: true, recursive: true });
+      await writeRecord(this.#preference, { enabled });
+      this.#enabled = enabled;
     });
   }
 
@@ -84,20 +89,25 @@ export class AutomaticEngineUpdates {
     return this.#changes.run(async () => {
       const key = installation.plan?.installationKey;
       if (!key) return { enabled: undefined, due: false };
-      const record = await this.#read(key);
-      if (!record) return { enabled: false, due: false };
+      if (!(await this.#isEnabled())) return { enabled: false, due: false };
+      const file = this.#schedule(key);
+      const record: Schedule | undefined = await readRecord(file, schedule);
+      const target = observedTarget(installation);
+      const now = Date.now();
+      if (!record) {
+        await writeRecord(file, { target, nextAttempt: now + day, attempts: 0 });
+        return { enabled: true, due: false };
+      }
       // An offline registry says nothing about whether a release was withdrawn.
       // Retain its observation time and retry count until it can be checked.
       if (installation.descriptor.latestVersion === null) return { enabled: true, due: false };
-      const target = observedTarget(installation);
-      const now = Date.now();
       if (record.target !== target || record.nextAttempt > now + day) {
-        await this.#save(key, { target, nextAttempt: now + day, attempts: 0 });
+        await writeRecord(file, { target, nextAttempt: now + day, attempts: 0 });
         return { enabled: true, due: false };
       }
       const due = target !== null && record.attempts < 2 && record.nextAttempt <= now;
       if (claim && due)
-        await this.#save(key, { target, nextAttempt: now + day, attempts: record.attempts + 1 });
+        await writeRecord(file, { target, nextAttempt: now + day, attempts: record.attempts + 1 });
       return { enabled: true, due };
     });
   }
