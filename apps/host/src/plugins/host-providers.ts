@@ -708,17 +708,19 @@ export class HostProviders {
                     (state?.code === "ACCESS_GRANT_REQUIRED"
                       ? "Agents need access. Request it from a task."
                       : `${entry.installation.title} is unavailable on ${connection.runnerName}.`)),
-                tools: definition.config.operations.map((operation) => ({
-                  name: operation.name,
-                  description: `${operation.title}. ${skillReference(operation.description)}`.slice(
-                    0,
-                    2000,
-                  ),
-                  inputSchema: metadataOnly
-                    ? {}
-                    : JSON.parse(JSON.stringify(operation.inputSchema)),
-                  readOnly: operation.effect === "read",
-                })),
+                tools: definition.config.operations
+                  .filter(
+                    (operation) => !connection.tools || connection.tools.includes(operation.name),
+                  )
+                  .map((operation) => ({
+                    name: operation.name,
+                    description:
+                      `${operation.title}. ${skillReference(operation.description)}`.slice(0, 2000),
+                    inputSchema: metadataOnly
+                      ? {}
+                      : JSON.parse(JSON.stringify(operation.inputSchema)),
+                    readOnly: operation.effect === "read",
+                  })),
               }),
             );
           }
@@ -737,7 +739,7 @@ export class HostProviders {
             caller.kind === "connection" ? "discover" : "plugin_search",
           ),
         );
-    // A data app its device cannot serve now (its Apps switch off, offline, asleep, stopped) reads
+    // A data app its device cannot serve now (off, offline, asleep, stopped) reads
     // as a call to it says it, for a connected agent and a Run alike, each in its own words: the
     // device's own refusal first, for the app and each operation. Once per device, from the
     // device's switches and name the approval's row brought (facts.connectionFor, read for the
@@ -760,6 +762,7 @@ export class HostProviders {
                   removed: row.runnerRevoked,
                 }
               : undefined,
+            row?.connection.definitionId ?? undefined,
           );
         })()
           // A device the Home no longer knows, or whose driver is not loaded, is left to what the

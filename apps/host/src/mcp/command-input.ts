@@ -227,6 +227,18 @@ export function commandInputSources(
       if (offers("opensteer_task_list")) from("input.threadId", tasks);
     }
   }
+  if (type === "access.set" && (!grant || connectionStateAreas(grant).includes("access"))) {
+    for (const name of ["change.deviceId", "change.source.deviceId"])
+      from(name, "opensteer_state access → devices[].deviceId");
+    from("change.pluginId", "opensteer_state access → plugins[].pluginId");
+    from(
+      "change.source.accountId",
+      "opensteer_state access → plugins[].sources[].source.accountId",
+    );
+    for (const field of ["appUserModelId", "bundleId", "desktopId", "teamId"])
+      from("change.app." + field, "opensteer_state access → devices[].apps.set[].app");
+    from("expectedRevision", "opensteer_state access → devices[].revision or plugins[].revision");
+  }
   if (!grant || connectionStateAreas(grant).includes("devices")) {
     for (const field of ["machineId", "deviceId", "targetDeviceId"])
       from(field, "opensteer_state devices → machines[].id");

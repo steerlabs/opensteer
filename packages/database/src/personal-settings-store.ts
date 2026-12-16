@@ -1,3 +1,6 @@
+import { compileDeviceAccess, deviceRules } from "./device-access-compiler.js";
+import { MachineAccessPolicySchema, machineAccessShareIssues } from "@opensteer/protocol";
+import { withPersonalTransaction } from "./personal-transaction.js";
 import { randomUUID } from "node:crypto";
 import { PrincipalIdSchema } from "@opensteer/channel-core";
 import {
@@ -15,7 +18,7 @@ import type { DatabaseSchema } from "./schema.js";
 import { personalDeploymentOwner } from "./machine-store.js";
 import { systemPrincipalId } from "./store-primitives.js";
 
-export async function initializePersonalSettings(
+export async function insertPersonalSettings(
   transaction: Kysely<DatabaseSchema>,
   ownerId: UserId,
   agentHome: ComputerFolder,
@@ -53,7 +56,45 @@ export async function initializePersonalSettings(
     })
     .onConflict((c) => c.column("singletonKey").doNothing())
     .executeTakeFirstOrThrow();
-  return (inserted.numInsertedOrUpdatedRows ?? 0n) > 0n;
+  return Boolean(inserted.numInsertedOrUpdatedRows);
+}
+
+export async function initializePersonalSettings(
+  transaction: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  agentHome: ComputerFolder,
+) {
+  return withPersonalTransaction(transaction, async (tx) => {
+    if (!(await insertPersonalSettings(tx, ownerId, agentHome))) return false;
+    const home = await tx
+      .selectFrom("devices")
+      .innerJoin("deviceDrivers", "deviceDrivers.deviceId", "devices.id")
+      .select(["devices.id", "devices.accessPolicy"])
+      .where("deviceDrivers.runnerId", "=", agentHome.computerId)
+      .where("deviceDrivers.role", "=", "self")
+      .where("deviceDrivers.detachedAt", "is", null)
+      .where("devices.kind", "=", "home")
+      .where("devices.removedAt", "is", null)
+      .forNoKeyUpdate("devices")
+      .executeTakeFirst();
+    if (!home) return true;
+    const rules = deviceRules(home.accessPolicy);
+    const shares = [
+      ...home.accessPolicy.shares,
+      { mode: "read-write" as const, path: agentHome.path },
+    ];
+    const valid =
+      MachineAccessPolicySchema.shape.shares.safeParse(shares).success &&
+      !machineAccessShareIssues(shares).length;
+    await compileDeviceAccess(tx, home.id, {
+      policy: {
+        ...home.accessPolicy,
+        shares: valid ? shares : home.accessPolicy.shares,
+        rules: { ...rules, files: "allow", kept: { ...rules.kept, forwarding: true } },
+      },
+    });
+    return true;
+  });
 }
 
 function settingsRow(database: Kysely<DatabaseSchema>) {

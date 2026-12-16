@@ -71,7 +71,12 @@ async function enrolled() {
     "messaging",
     "shell",
   ]);
-  expect(device.access?.policy).toMatchObject({ browser: false, apps: false, reach: "nobody" });
+  expect(device.access?.policy).toMatchObject({
+    use: false,
+    browser: false,
+    apps: true,
+    reach: "nobody",
+  });
   return { ...keys, runnerId };
 }
 
@@ -99,6 +104,7 @@ it("asks for the person present to turn on what agents may use on a device, and 
       policy: withDeviceSwitch(current.policy, "apps", apps),
     });
   };
+  await set("apps-start-refused", false);
   // A sign-in from long ago, on a session no device can prompt for.
   await signedIn(new Date(Date.now() - 60 * 60_000));
   expect(await set("apps-on-absent", true)).toMatchObject({
@@ -272,4 +278,68 @@ it("accepts signed leave without a session, version header or module admission a
         .executeTakeFirstOrThrow()
     ).revokedAt,
   ).toBeNull();
+});
+
+it("reads the saved rule and admits each access change once under the current session", async () => {
+  const deviceId = DeviceIdSchema.parse((await enrolled()).runnerId);
+  const read = async () => {
+    const view = await host.api["access.get"]({});
+    if (!view.ok) throw new Error(view.error.message);
+    return view.data.devices.find((d) => d.deviceId === deviceId)!;
+  };
+  const original = await read();
+  expect(original.access).toBe("none");
+  const view = await host.api["access.get"]({});
+  if (!view.ok) throw new Error(view.error.message);
+  const source = view.data.plugins
+    .find((p) => p.pluginId === "apple-calendar")
+    ?.sources.find((s) => s.source.kind === "device" && s.source.deviceId === deviceId);
+  expect(source).toMatchObject({
+    decision: "refuse",
+    own: null,
+    grantTarget: { kind: "device-account" },
+  });
+  const apps = await host.store.database
+    .selectFrom("integrationConnections as c")
+    .innerJoin("integrationGrants as g", "g.connectionId", "c.id")
+    .select(["c.id", "c.status", "g.status as granted"])
+    .where("c.deviceId", "=", deviceId)
+    .execute();
+  expect(apps).toContainEqual({
+    id:
+      source?.grantTarget?.kind === "device-account"
+        ? source.grantTarget.integrationConnectionId
+        : null,
+    status: "paused",
+    granted: "paused",
+  });
+  const command = {
+    type: "access.set",
+    change: { kind: "device", deviceId, access: "ask" },
+    expectedRevision: original.revision,
+    idempotencyKey: "access-on",
+  } as const;
+  const signedIn = (at: Date) =>
+    host.store.database
+      .updateTable("authSessions")
+      .set({ signedInAt: at })
+      .where("userId", "=", host.ownerId)
+      .execute();
+  await signedIn(new Date(Date.now() - 3600000));
+  await expect(host.api["commands.dispatch"](command)).resolves.toMatchObject({
+    ok: false,
+    error: { reason: "presence-required" },
+  });
+  await signedIn(new Date());
+  const saved = await host.api["commands.dispatch"](command);
+  expect(saved).toMatchObject({ ok: true, data: { outcome: "saved", decision: "ask" } });
+  expect(await read()).toMatchObject({
+    access: "ask",
+    apps: { rule: "ask" },
+    files: { rule: "ask" },
+  });
+  expect(await host.api["commands.dispatch"](command)).toMatchObject(saved);
+  expect(
+    await host.api["commands.dispatch"]({ ...command, idempotencyKey: "access-stale" }),
+  ).toMatchObject({ ok: true, data: { outcome: "conflict" } });
 });

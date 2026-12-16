@@ -106,6 +106,7 @@ export const stateAreas = [
   "ui",
   "connections",
   "devices",
+  "access",
   "device-apps",
   "chats",
   "engines",
@@ -129,11 +130,22 @@ export type StateArea = (typeof stateAreas)[number];
 export function connectionStateAreas(
   grant:
     | { readonly scope: "everything" }
-    | { readonly scope: "selected"; readonly resources: readonly { readonly kind: string }[] },
+    | {
+        readonly scope: "selected";
+        readonly files?: readonly string[] | undefined;
+        readonly resources: readonly { readonly kind: string }[];
+      },
 ): readonly StateArea[] {
   return stateAreas.filter((area) => {
     if (area === "chats" || area === "view") return false;
     if (grant.scope === "everything") return true;
+    if (area === "access")
+      return (
+        Boolean(grant.files?.length) ||
+        grant.resources.some((r) =>
+          ["computer-app", "device", "device-apps", "plugin"].includes(r.kind),
+        )
+      );
     if (area === "devices")
       return grant.resources.some((resource) =>
         ["computer-app", "device", "device-apps", "guest-browser"].includes(resource.kind),
@@ -149,6 +161,7 @@ const stateAreaWords: Readonly<Record<StateArea, string>> = {
   ui: "ui: Home source revision and interface builds.",
   connections:
     "connections: connected agents (other AI apps the person connected) and what each may use.",
+  access: "access: devices, apps, folders and plugin rules you may see.",
   devices: "devices: devices and what each allows.",
   "device-apps":
     "device-apps: app connections, grants, pending setup requests and enablement settings for plugins, apps and skills.",

@@ -183,6 +183,7 @@ export interface DeviceNeedEvaluationState {
   readonly facts: DeviceFacts | null;
   readonly appApprovalMode?: "ask" | "automatic" | null;
   readonly approvedBundleIds?: ReadonlySet<string>;
+  readonly pausedBundleIds?: ReadonlySet<string>;
   /** Approved Windows and Linux apps by their opaque `desktopAppKey`. */
   readonly approvedAppKeys?: ReadonlySet<string>;
   readonly approvedDefinitionIds?: ReadonlySet<string>;
@@ -204,7 +205,12 @@ export function isDeviceNeedMet(need: DeviceNeed, state: DeviceNeedEvaluationSta
     case "os-permission":
       return state.facts?.permissions[need.permission] === "granted";
     case "app-approval":
-      if (state.appApprovalMode === "automatic") return true;
+      if (
+        need.bundleId &&
+        state.appApprovalMode === "automatic" &&
+        (!need.definitionId || need.definitionId === "macos-app")
+      )
+        return !state.pausedBundleIds?.has(need.bundleId.toLowerCase());
       if (need.definitionId && state.approvedDefinitionIds?.has(need.definitionId)) return true;
       if (need.bundleId && state.approvedBundleIds?.has(need.bundleId.toLowerCase())) return true;
       if (need.appKey && state.approvedAppKeys?.has(need.appKey)) return true;

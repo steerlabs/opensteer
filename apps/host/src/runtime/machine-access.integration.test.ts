@@ -403,7 +403,7 @@ integration("Machine access, end to end", () => {
       await updateAccessPolicy(host, {
         expectedRevision: 2,
         key: "policy-forwarding",
-        policy: { commands: false, forwarding: true, reach: "owner", shares: [] },
+        policy: { commands: true, forwarding: true, reach: "owner", shares: [] },
         runnerId: target.runnerId,
       });
       const allowedPort = await freePort();

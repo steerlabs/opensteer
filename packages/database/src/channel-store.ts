@@ -1,3 +1,4 @@
+import { messagesSourceOn } from "./connection-liveness.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
@@ -517,7 +518,7 @@ export class ChannelStore {
       .where("integrationDefinitionId", "=", input.definitionId)
       .where("ownerUserId", "=", input.ownerUserId)
       .where(computerConnectionDeviceId, "=", deviceId)
-      .where("status", "!=", "revoked")
+      .where(messagesSourceOn())
       .executeTakeFirst();
     return row?.id ?? null;
   }
@@ -546,6 +547,9 @@ export class ChannelStore {
       ])
       .where("integrationConnections.id", "=", input.connectionId)
       .where("integrationConnections.provider", "=", input.provider)
+      .where(
+        sql<boolean>`(integration_connections.transport_kind <> 'computer' or exists(select from integration_connections messages where messages.id=integration_connections.source_connection_id and ${messagesSourceOn("messages")}))`,
+      )
       .where("integrationConnections.runnerId", "=", input.runnerId)
       .where("integrationConnections.status", "in", ["pending", "connected", "needs-attention"])
       .where("channelAccounts.status", "=", "connected")
@@ -1351,6 +1355,7 @@ async function requireComputerChannelSource(
           "status",
         ])
         .where("id", "=", input.sourceConnectionId)
+        .where(messagesSourceOn())
         .forNoKeyUpdate()
         .executeTakeFirst()
     : undefined;

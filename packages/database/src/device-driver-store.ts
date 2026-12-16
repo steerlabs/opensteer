@@ -1,3 +1,4 @@
+import { initialDevicePolicy, compileDeviceAccess } from "./device-access-compiler.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   createId,
@@ -26,7 +27,7 @@ import { requestSettlementActor } from "./request-settlement.js";
 import { cancelPending } from "./request-cancellation.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import { revokeComputerConnectionsInTransaction } from "./integration-platform-stores.js";
-import { deviceApprovalInForce, deviceApprovalStanding } from "./resource-access.js";
+import { deviceSwitchAdmits } from "./resource-access.js";
 import {
   clearRemovedDeviceStopsInTransaction,
   revokeDeviceBrowserSourcesInTransaction,
@@ -344,7 +345,7 @@ async function foldScreenPhoneInTransaction(
     .execute();
   const screens = await transaction
     .selectFrom("integrationConnections")
-    .select(["id", "deviceId", "status", "computerBlockedAt", "computerAccess"])
+    .select(["id", "deviceId", "status", "computerRule", "computerAccess"])
     .where("connectionKind", "=", "computer")
     .where("status", "!=", "revoked")
     .where("integrationDefinitionId", "=", "iphone-screen")
@@ -354,6 +355,9 @@ async function foldScreenPhoneInTransaction(
     .execute();
   const moved = screens.find((row) => row.deviceId === input.from);
   const kept = screens.find((row) => row.deviceId === input.into);
+  const saved = (row: typeof moved) => (row?.computerRule === "allow" ? row.computerAccess : null);
+  const active = (row: typeof moved, on: DeviceId) =>
+    deviceSwitchAdmits(policies.get(on), "apps") ? saved(row) : null;
   const rises = (before: ResourceAccessLevel | null, after: ResourceAccessLevel | null) =>
     after !== null && deviceApprovalWidened(before, after);
   // Authority only narrows by itself. The approval is read by every agent the phone's row admits
@@ -362,12 +366,7 @@ async function foldScreenPhoneInTransaction(
   // row had "Let agents use" off gave nothing, and must not start working because the phone's
   // switch is on. Left where it is, it is revoked with its row below, and an agent asks again.
   const carried =
-    moved !== undefined &&
-    !kept &&
-    !rises(
-      deviceApprovalStanding(moved, policies.get(input.from)),
-      deviceApprovalStanding(moved, policies.get(input.into)),
-    );
+    moved !== undefined && !kept && !rises(active(moved, input.from), active(moved, input.into));
   if (moved && carried)
     await transaction
       .updateTable("integrationConnections")
@@ -376,7 +375,7 @@ async function foldScreenPhoneInTransaction(
       .execute();
   // A connected agent's grant of that screen follows it, as the screen it named, nothing more. A
   // `computer-app` grant carries no level of its own: what it reaches is the approval it names,
-  // within its device's switch and Allowed list (`deviceApprovalStanding`). So it moves onto the
+  // within its device's switch and Allowed list. So it moves onto the
   // phone's row only when that lets it do no more than it could on the folded row (a blocked or
   // paused approval, or a switch turned off, gave nothing); otherwise it is dropped and the agent
   // asks again. Both rows are locked by the caller; their policies were read before the fold.
@@ -387,13 +386,31 @@ async function foldScreenPhoneInTransaction(
     const target = kept ?? (carried ? moved : null);
     const wider =
       target === null ||
-      rises(deviceApprovalInForce(moved), deviceApprovalInForce(target)) ||
-      rises(
-        deviceApprovalStanding(moved, policies.get(input.from)),
-        deviceApprovalStanding(target, policies.get(input.into)),
-      );
+      rises(saved(moved), saved(target)) ||
+      rises(active(moved, input.from), active(target, input.into));
     await moveScreenGrantsInTransaction(transaction, input, moved.id, wider ? null : target.id);
   }
+  if (moved && kept) {
+    const rank = { refuse: 0, ask: 1, allow: 2 };
+    const rule =
+      rank[moved.computerRule ?? "ask"] < rank[kept.computerRule ?? "ask"]
+        ? moved.computerRule
+        : kept.computerRule;
+    await compileDeviceAccess(transaction, input.into, {
+      edits: [
+        {
+          definitionId: "iphone-screen",
+          app: null,
+          rule,
+          access:
+            moved.computerAccess === "read" || kept.computerAccess === "read"
+              ? "read"
+              : "read-write",
+          names: null,
+        },
+      ],
+    });
+  } else if (carried) await compileDeviceAccess(transaction, input.into, { forceRevision: true });
   const revoked = await revokeComputerConnectionsInTransaction(transaction, {
     deviceId: input.from,
   });
@@ -655,12 +672,14 @@ export async function attachIphoneScreen(
               kind: "phone",
               platform: "ios",
               form: "phone",
-              accessPolicy: jsonValue({
-                ...newDeviceAccessPolicy,
-                browser: false,
-                apps: false,
-                reach: "nobody",
-              }),
+              accessPolicy: jsonValue(
+                initialDevicePolicy({
+                  ...newDeviceAccessPolicy,
+                  browser: false,
+                  apps: false,
+                  reach: "nobody",
+                }),
+              ),
               accessPolicyRevision: 1,
               screenIdentityHash: input.identityHash ?? null,
               removedAt: null,
@@ -788,6 +807,7 @@ export async function attachIphoneScreen(
             }),
           )
           .execute();
+        await compileDeviceAccess(transaction, deviceId);
         await audit(transaction, input, "device.screen.attached", deviceId, generation);
         return { deviceId, generation, ...(fold.length ? { mergedDeviceIds: fold } : {}) };
       },

@@ -552,7 +552,7 @@ describeStore("adopting a Deployment", (test) => {
     const before = await f.database
       .updateTable("devices")
       .set({
-        accessPolicy: sql`access_policy || '{"use": false, "browser": false, "agents": false, "apps": false}'::jsonb`,
+        accessPolicy: sql`jsonb_set(access_policy, '{rules,apps}', '"refuse"') || '{"use": false, "browser": false, "agents": false, "apps": false}'::jsonb`,
       })
       .where("id", "=", (await selfDevice(f, device.runnerId)).id)
       .returning(["accessPolicyRevision"])

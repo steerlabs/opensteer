@@ -216,6 +216,8 @@ export interface ComputerAppApprovalServiceOptions {
     ownerUserId: UserId,
   ) => Promise<readonly IntegrationConnectionSummary[]>;
   readonly onConnectionsChanged: () => void;
+  readonly onPluginNarrowed?:
+    ((owner: UserId, id: IntegrationConnectionId) => Promise<void>) | undefined;
   readonly onInputAccessWithdrawn?: (deviceId: DeviceId) => void | Promise<void>;
   readonly store: IntegrationPlatformStore;
 }
@@ -239,6 +241,7 @@ export class ComputerAppApprovalService {
   readonly #listCallableTools: ComputerAppApprovalServiceOptions["listCallableTools"];
   readonly #listConnections: ComputerAppApprovalServiceOptions["listConnections"];
   readonly #onConnectionsChanged: () => void;
+  readonly #onPluginNarrowed;
   readonly #onInputAccessWithdrawn: (deviceId: DeviceId) => void | Promise<void>;
   readonly #store: IntegrationPlatformStore;
 
@@ -250,6 +253,7 @@ export class ComputerAppApprovalService {
     this.#listCallableTools = options.listCallableTools;
     this.#listConnections = options.listConnections;
     this.#onConnectionsChanged = options.onConnectionsChanged;
+    this.#onPluginNarrowed = options.onPluginNarrowed;
     this.#onInputAccessWithdrawn = options.onInputAccessWithdrawn ?? (() => undefined);
     this.#store = options.store;
   }
@@ -638,6 +642,8 @@ export class ComputerAppApprovalService {
         });
         if (isPhoneDisplayDefinitionId(input.definitionId) && input.access !== "read-write")
           await this.#onInputAccessWithdrawn(input.deviceId);
+        if (mutation.pluginNarrowed)
+          await this.#onPluginNarrowed?.(input.actorUserId, mutation.connection.id);
         const reset = mutation.sessionReset;
         if (reset) {
           await this.#computerUse?.closeForConnection(
@@ -664,6 +670,17 @@ export class ComputerAppApprovalService {
     return mutation.connection;
   }
 
+  async accessChanged(owner: UserId, narrowed: readonly RemovedDeviceComputerApp[]) {
+    await endComputerUseSessions(this.#computerUse, this.#definitions, narrowed);
+    for (const row of narrowed) {
+      if (isPhoneDisplayDefinitionId(row.definitionId))
+        await this.#onInputAccessWithdrawn(row.deviceId);
+      else if (row.definitionId !== computerUseDefinitionId)
+        await this.#onPluginNarrowed?.(owner, row.connectionId);
+    }
+    this.#onConnectionsChanged();
+  }
+
   /** Remove under ask, block under automatic: the words the page uses for each. */
   async disconnectComputerConnection(input: {
     readonly administration?: AdministrationCommandIdentity | undefined;
@@ -676,24 +693,9 @@ export class ComputerAppApprovalService {
       throw new OpensteerError({ code: "not_found", message: "Computer app not found" });
     }
     await this.#computerApps.withAdmission(connection.deviceId, async () => {
-      const policy =
-        connection.connection.definitionId === computerUseDefinitionId
-          ? await this.#store.getDeviceComputerUsePolicy({
-              deviceId: connection.deviceId,
-              ownerUserId: input.ownerUserId,
-            })
-          : null;
-      const revoked =
-        connection.connection.definitionId === computerUseDefinitionId &&
-        policy?.appApproval === "automatic"
-          ? await this.#store.blockComputerApp(input)
-          : await this.#store.revokeComputerConnection(input);
-      if (isPhoneDisplayDefinitionId(connection.connection.definitionId))
-        await this.#onInputAccessWithdrawn(connection.deviceId);
-      await endComputerUseSessions(this.#computerUse, this.#definitions, revoked.removedApps);
-      return revoked;
+      const revoked = await this.#store.revokeComputerConnection(input);
+      await this.accessChanged(input.ownerUserId, revoked.removedApps);
     });
-    this.#onConnectionsChanged();
     return { notice: null, revokedUpstream: false };
   }
 
@@ -759,10 +761,10 @@ export class ComputerAppApprovalService {
     appApproval: "ask";
   }) {
     const input = await this.#target(inputRaw);
-    await this.#computerApps.withAdmission(input.deviceId, () =>
-      this.#store.setDeviceComputerUsePolicy(input),
-    );
-    this.#onConnectionsChanged();
+    await this.#computerApps.withAdmission(input.deviceId, async () => {
+      const { narrowed } = await this.#store.setDeviceComputerUsePolicy(input);
+      await this.accessChanged(input.ownerUserId, narrowed);
+    });
     // Switching off also withdraws a waiting "Allow any app" approval.
     return { appApproval: "ask" as const };
   }
@@ -1096,7 +1098,8 @@ export class ComputerAppApprovalService {
       threadId: input.threadId,
     };
     if (
-      connection?.computer &&
+      connection?.status === "connected" &&
+      connection.computer &&
       computerAppIdentitiesEqual(computerConnectionApp(connection.computer), resolved.identity) &&
       integrationAccessCovers(connection.computer.access, input.access)
     ) {
@@ -1154,7 +1157,7 @@ export class ComputerAppApprovalService {
     const connection = (await this.#listConnections(input.ownerUserId)).find(
       (candidate) =>
         candidate.definitionId === phone.definitionId &&
-        candidate.status !== "revoked" &&
+        candidate.status === "connected" &&
         candidate.computer?.deviceId === input.deviceId,
     );
     if (

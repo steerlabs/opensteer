@@ -169,7 +169,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "See what is set up in Opensteer now, limited to what you may see. view: the foreground app during a live call. settings: owner name, model and access defaults, quietTaskDays and idleCompactionPolicy. ui: Home source revision and interface builds. connections: connected agents (other AI apps the person connected) and what each may use. devices: devices and what each allows. device-apps: app connections, grants, pending setup requests and enablement settings for plugins, apps and skills. chats: chat accounts/chats. engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs. sessions: signed-in devices and session IDs. browser-sources: paired Chrome sources and connectivity. remote-access: mode, reachability and current operation. requests: what waits for the person and the results of recent approvals and declines. activity: agent actions. problems: what is going wrong with this Home. Use connectionId for its activity and before for the next page. During a live call, view includes visible IDs, atSpeech and the current actions for show_to_person.",
+    "description": "See what is set up in Opensteer now, limited to what you may see. view: the foreground app during a live call. settings: owner name, model and access defaults, quietTaskDays and idleCompactionPolicy. ui: Home source revision and interface builds. connections: connected agents (other AI apps the person connected) and what each may use. devices: devices and what each allows. access: devices, apps, folders and plugin rules you may see. device-apps: app connections, grants, pending setup requests and enablement settings for plugins, apps and skills. chats: chat accounts/chats. engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs. sessions: signed-in devices and session IDs. browser-sources: paired Chrome sources and connectivity. remote-access: mode, reachability and current operation. requests: what waits for the person and the results of recent approvals and declines. activity: agent actions. problems: what is going wrong with this Home. Use connectionId for its activity and before for the next page. During a live call, view includes visible IDs, atSpeech and the current actions for show_to_person.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -181,6 +181,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
             "ui",
             "connections",
             "devices",
+            "access",
             "device-apps",
             "chats",
             "engines",
@@ -2166,6 +2167,22 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                     {
                       "additionalProperties": false,
                       "properties": {
+                        "files": {
+                          "items": {
+                            "anyOf": [
+                              {
+                                "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string",
+                              },
+                              {
+                                "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string",
+                              },
+                            ],
+                          },
+                          "maxItems": 64,
+                          "type": "array",
+                        },
                         "resources": {
                           "items": {
                             "oneOf": [
@@ -2303,6 +2320,15 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                                           "pattern": "^acc_.*",
                                           "type": "string",
                                         },
+                                        "tools": {
+                                          "items": {
+                                            "maxLength": 255,
+                                            "minLength": 1,
+                                            "type": "string",
+                                          },
+                                          "maxItems": 500,
+                                          "type": "array",
+                                        },
                                       },
                                       "required": [
                                         "accountId",
@@ -2357,6 +2383,15 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                                         "type": "object",
                                       },
                                     ],
+                                  },
+                                  "tools": {
+                                    "items": {
+                                      "maxLength": 255,
+                                      "minLength": 1,
+                                      "type": "string",
+                                    },
+                                    "maxItems": 500,
+                                    "type": "array",
                                   },
                                 },
                                 "required": [

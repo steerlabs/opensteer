@@ -596,7 +596,10 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
     const calWhileOff = await agent.call("plugin_call", {
       calls: { path: calendarPath, input: {} },
     });
-    expect(JSON.stringify(calWhileOff)).toMatch(/can't use|access|blocked|off/i);
+    expect(calWhileOff).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "not_found" } },
+    });
     expect(phoneInvocations).toHaveLength(1);
 
     const screenWhileOff = await agent.call("computer_use", {

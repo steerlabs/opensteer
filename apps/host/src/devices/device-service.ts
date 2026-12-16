@@ -56,7 +56,7 @@ import {
 } from "@opensteer/database";
 import { accessCoversEffect, type IntegrationAccess } from "@opensteer/integration-core/access";
 import type { IntegrationDefinition } from "@opensteer/integration-core/adapter";
-import { integrationDefinitionSummary } from "@opensteer/integration-core/adapter";
+import { prepareDeviceDefinition } from "@opensteer/database";
 import {
   computerAppIdentityKey,
   computerAppNamesApp,
@@ -67,16 +67,12 @@ import {
   type ComputerAppDefinition,
   type ComputerAppOperation,
 } from "@opensteer/integration-core/computer-app";
-import {
-  computerAppOperationContract,
-  computerAppTools,
-} from "@opensteer/integration-core/computer-app-tools";
+import { computerAppOperationContract } from "@opensteer/integration-core/computer-app-tools";
 import {
   integrationDefinitionDigest,
   integrationSchemaDigest,
 } from "@opensteer/integration-core/digest";
 import {
-  createIntegrationId,
   IntegrationConnectionIdSchema,
   type IntegrationConnectionId,
   type IntegrationInstallationId,
@@ -144,10 +140,7 @@ import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { sanitizeToolResult, type ServerToolResult } from "../plugins/parts/server-mcp.js";
 import type { ServerPart } from "../plugins/parts/server-part.js";
 import type { TabServicePort } from "../tabs/ports.js";
-import {
-  ComputerAppApprovalService,
-  computerUseHoldingOf,
-} from "./computer-app-approval-service.js";
+import { ComputerAppApprovalService } from "./computer-app-approval-service.js";
 import {
   computerObservationContent,
   iphoneScreenStatusContent,
@@ -453,6 +446,7 @@ export class DeviceService {
     /** Plugin servers on computers: a Run's sessions with them end with the Run. */
     readonly servers: Pick<ServerPart, "endRun">;
     readonly onConnectionsChanged: () => void;
+    readonly onPluginNarrowed?: (owner: UserId, id: IntegrationConnectionId) => Promise<void>;
     readonly onSettingsChanged?: (input: {
       installationId?: string;
       ownerUserId?: UserId;
@@ -503,6 +497,7 @@ export class DeviceService {
       listCallableTools: (scope) => this.listCallableTools(scope),
       listConnections: this.#listConnections,
       onConnectionsChanged: options.onConnectionsChanged,
+      onPluginNarrowed: options.onPluginNarrowed,
       onInputAccessWithdrawn:
         options.onDeviceInputAccessWithdrawn ??
         (async (id) => {
@@ -804,7 +799,13 @@ export class DeviceService {
       connectionId: input.connectionId,
       ownerUserId: input.ownerUserId,
     });
-    return computer ? this.#deviceApps.withAdmission(computer.deviceId, create) : create();
+    if (!computer) return create();
+    return this.#deviceApps.withAdmission(computer.deviceId, async () => {
+      const grant = await create();
+      if (computer.access === "read-write" && grant.access === "read")
+        await this.#grantNarrowed(input.ownerUserId, computer);
+      return grant;
+    });
   }
 
   async revokeGrant(input: {
@@ -822,23 +823,7 @@ export class DeviceService {
       : null;
     const revoke = async () => {
       await this.#store.revokeGrant(input);
-      // The task's session on that app, or on that phone, ran on this
-      // grant, so it ends with it rather than at its next call.
-      const holding = computer
-        ? computerUseHoldingOf(this.#definitions, {
-            appKey: computerConnectionAppKey(computer.connection.computer),
-            definitionId: computer.connection.definitionId,
-          })
-        : null;
-      if (computer && holding) {
-        for (const [key, targets] of this.#replTargets)
-          if (grant?.connectionId && targets.has(grant.connectionId)) {
-            const caller = this.#replCallers.get(key);
-            if (caller?.run)
-              this.resetComputerGeneration(caller.run.runId, caller.run.bindingGeneration);
-          }
-        await this.#computerUse?.closeForConnection(computer.deviceId, holding);
-      }
+      if (computer) await this.#grantNarrowed(input.ownerUserId, computer);
     };
     const runners = computer
       ? [computer.deviceId]
@@ -846,6 +831,26 @@ export class DeviceService {
         ? await this.#store.listComputerDeviceIdsForInstallation(grant.installationId)
         : [];
     await this.withDeviceAdmissions(runners, revoke);
+  }
+
+  async #grantNarrowed(owner: UserId, computer: ComputerPlacement) {
+    const { connection, deviceId } = computer;
+    for (const [key, targets] of this.#replTargets)
+      if (targets.has(connection.id)) {
+        const caller = this.#replCallers.get(key);
+        if (caller?.run)
+          this.resetComputerGeneration(caller.run.runId, caller.run.bindingGeneration);
+      }
+    const app = computerConnectionApp(connection.computer);
+    await this.computerAppApprovals.accessChanged(owner, [
+      {
+        app,
+        appKey: app ? computerAppIdentityKey(app) : null,
+        deviceId,
+        definitionId: connection.definitionId,
+        connectionId: connection.id,
+      },
+    ]);
   }
 
   computerToolEnabled(context: RunCapabilityClaims<string>): boolean | Promise<boolean> {
@@ -2678,40 +2683,7 @@ export class DeviceService {
     readonly current?: IntegrationInstallation;
     readonly definition: ComputerAppDefinition;
   }): PreparedIntegrationMaterial {
-    const { definition } = input;
-    const summary = integrationDefinitionSummary(definition);
-    const digest = integrationDefinitionDigest(definition);
-    return {
-      computerConnectionTools: (connectionId: IntegrationConnectionId, access: IntegrationAccess) =>
-        computerAppTools(definition, access, connectionId),
-      installation: {
-        description: definition.description,
-        id: input.current?.id ?? createIntegrationId("installation"),
-        manifest: { definition: summary },
-        name: definition.id,
-        provenance: {
-          definitionDigest: digest,
-          definitionId: definition.id,
-          maintainedBy: "opensteer",
-        },
-        sourceKind: "built-in",
-        status: "active",
-        title: definition.name,
-        trust: "built-in",
-        version: digest,
-      },
-      servers: [
-        {
-          catalog: { definitions: {}, tools: [] },
-          connectionRequirement: { definitionId: definition.id, kind: "computer" },
-          id: createIntegrationId("server"),
-          name: "default",
-          status: "active",
-          statusDetail: null,
-          transport: { definitionId: definition.id, type: "computer" },
-        },
-      ],
-    };
+    return prepareDeviceDefinition(input);
   }
 
   async close(): Promise<void> {
@@ -2736,14 +2708,6 @@ function computerUseScope(
   if (computerAppNamesApp(definition.config)) return app ? { app, kind: "app" } : null;
   if (!isPhoneDisplayDefinitionId(definition.id) || app !== null) return null;
   return { definitionId: definition.id, kind: "display" };
-}
-
-/** The stored key of the app a connection names, on any OS, or null for none. */
-function computerConnectionAppKey(
-  computer: Parameters<typeof computerConnectionApp>[0],
-): string | null {
-  const app = computerConnectionApp(computer);
-  return app === null ? null : computerAppIdentityKey(app);
 }
 
 /**

@@ -682,6 +682,7 @@ export async function createHostRuntime(
   // The person's read handlers, handed over when the server builds them; read by the state tool.
   let personReadHandlers: OwnerStateReads | undefined;
   // The owner's own commands the agents' door runs for an admitted agent, once the server is up.
+  let accessCommand: import("../access/access-command.js").AccessCommand | undefined;
   let ownerCommandRun: OwnerCommandRun | undefined;
   let executionLeaseLoop: DeadlineDrain | undefined;
   let finishLoop: DeadlineDrain | undefined;
@@ -1268,7 +1269,12 @@ export async function createHostRuntime(
         await requireDeviceAccess(
           database,
           deviceId,
-          "apps",
+          definitionId &&
+            definitionId !== "macos-app" &&
+            definitionId !== "iphone-screen" &&
+            definitionId !== "android-phone"
+            ? definitionId
+            : "apps",
           !binding ||
             (binding.role === "self"
               ? runners.isRunnerConnected(binding.runnerId)
@@ -1304,12 +1310,18 @@ export async function createHostRuntime(
         tabs?.changed();
         announceResources("tab");
       },
-      requireAgentAccess: async (runnerId, db = database, server = false) =>
-        requireRunnerDeviceAccess(db, runnerId, "apps", runners.isRunnerConnected(runnerId), {
-          asleep: runners.isRunnerAsleep(runnerId),
-          stopped: runners.agentsStoppedSince(runnerId) !== null,
-          agents: server,
-        }),
+      requireAgentAccess: async (runnerId, db = database, server = false, definitionId) =>
+        requireRunnerDeviceAccess(
+          db,
+          runnerId,
+          definitionId ?? "apps",
+          runners.isRunnerConnected(runnerId),
+          {
+            asleep: runners.isRunnerAsleep(runnerId),
+            stopped: runners.agentsStoppedSince(runnerId) !== null,
+            agents: server,
+          },
+        ),
       packageSource: (serverId, runnerId, launch) =>
         serverSources?.computerSource(serverId, runnerId, launch),
       knownDefinitionIds: () => computerAppDefinitionIds,
@@ -2652,7 +2664,7 @@ export async function createHostRuntime(
       tabs?.changed();
       announceResources("machine", "tab");
       void channelService?.syncRuntimes();
-      // A bridge whose computer app lost its approval ends: the cleanup worker revokes it now.
+      // A bridge whose source is gone ends. A temporary loss of access pauses it.
       connectionMaintenance?.wake();
     };
     const onSettingsChanged = async ({
@@ -2827,6 +2839,9 @@ export async function createHostRuntime(
       },
       onInputAccessWithdrawn: (runnerId) => displayStreams?.withdrawOwnerInput(runnerId),
       onConnectionsChanged,
+      onPluginNarrowed: async (owner, id) => {
+        await pluginExecutions?.cancelPlugin(owner, `app_device_${id}`, "off");
+      },
       onSettingsChanged,
       store: integrationPlatformStore,
     });
@@ -4896,6 +4911,7 @@ export async function createHostRuntime(
         tabs: tabTools,
         threads: threadService,
         requests: productHandlers,
+        access: () => accessCommand,
         owner: () => ownerCommandRun,
       }),
       requests: () => commandRequestsForTools,
@@ -5168,6 +5184,13 @@ export async function createHostRuntime(
           : {}),
         problems: homeProblems,
         commandRequests,
+        accessCommand: (run) => {
+          accessCommand = run;
+        },
+        deviceRulesChanged: async (owner, narrowed) => {
+          await devices.computerAppApprovals.accessChanged(owner, narrowed);
+          pluginsChanged(owner);
+        },
         personReads: (handlers) => {
           personReadHandlers = handlers;
         },

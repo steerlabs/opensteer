@@ -202,8 +202,7 @@ function tabTargetAuthority(
     .select(["id", "deviceId", "computerAccess", "computerApp", "integrationDefinitionId"])
     .where("ownerUserId", "=", ownerId)
     .where("connectionKind", "=", "computer")
-    .where("status", "!=", "revoked")
-    .where("computerBlockedAt", "is", null);
+    .where("status", "=", "connected");
   let native: ReturnType<typeof connectionRows.execute> | undefined;
   const profileRows = database
     .selectFrom("browserProfiles")

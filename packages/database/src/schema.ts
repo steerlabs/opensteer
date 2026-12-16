@@ -115,7 +115,7 @@ import type {
   BrowserSessionOpenerRecord,
   BrowserTabOpenBinding,
   HarnessInstanceCatalog,
-  MachineAccessPolicy,
+  StoredDevicePolicy,
   RunnerAuxiliaryFrameFence,
   RunnerDevice,
   RunnerModuleName,
@@ -1745,7 +1745,8 @@ export interface IntegrationConnectionTable {
    * index is byte-for-byte the key the code queries with.
    */
   computerAppKey: Generated<string | null>;
-  computerBlockedAt: NullableTimestamp;
+  computerRule: Generated<import("@opensteer/core").AccessDecision | null>;
+  computerTools: Generated<string[] | null>;
   computerPolicyRevision: Generated<number | null>;
   provider: string;
   integrationServerId: IntegrationServerId | null;
@@ -1882,7 +1883,7 @@ export interface IntegrationGrantTable {
   createdAt: Timestamp;
   updatedAt: Timestamp;
   revokedAt: NullableTimestamp;
-  status: "active" | "revoked";
+  status: "active" | "paused" | "revoked";
 }
 
 export interface ChannelAccountTable {
@@ -1929,16 +1930,6 @@ interface ChannelIngressEventTable {
   receivedAt: Timestamp;
   processedAt: NullableTimestamp;
   createdAt: Timestamp;
-  updatedAt: Timestamp;
-}
-
-interface ComputerUsePolicyTable {
-  deploymentId: DeploymentId;
-  /** Legacy storage name retained while the previous Host runs. */
-  runnerId: DeviceId;
-  ownerUserId: UserId;
-  appApproval: "ask" | "automatic";
-  revision: number;
   updatedAt: Timestamp;
 }
 
@@ -2534,7 +2525,6 @@ export interface DatabaseSchema {
     deploymentId: string | null;
   };
   attachments: AttachmentTable;
-  computerUsePolicies: ComputerUsePolicyTable;
   computerUseStops: ComputerUseStopTable;
   computerAppSetupRequests: ComputerAppSetupRequestTable;
   deployments: DeploymentTable;
@@ -2951,7 +2941,7 @@ export interface DeviceTable {
   kind: DeviceKind;
   platform: DevicePlatform | null;
   form: DeviceForm | null;
-  accessPolicy: JsonColumn<MachineAccessPolicy>;
+  accessPolicy: JsonColumn<StoredDevicePolicy>;
   accessPolicyRevision: Generated<number>;
   screenIdentityHash: ColumnType<string | null, string | null | undefined, string | null>;
   facts: ColumnType<DeviceFacts, DeviceFacts | undefined, DeviceFacts>;

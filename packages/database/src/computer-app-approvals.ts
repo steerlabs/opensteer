@@ -1,3 +1,4 @@
+import { deviceRules } from "./device-access-compiler.js";
 import { ResolvedRequestSchema } from "@opensteer/core";
 import { refreshRequestState } from "./request-persistence.js";
 import { assertPersonalOwner } from "./private-resource-owner.js";
@@ -36,8 +37,7 @@ import {
 } from "./computer-app-setup.js";
 import {
   activeIntegrationGrantInTransaction,
-  lockIntegrationGrantScopeInTransaction,
-  writeIntegrationGrantInTransaction,
+  integrationGrantFromRow,
 } from "./integration-grant-write.js";
 import { requestFromRow } from "./request-persistence.js";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
@@ -81,21 +81,23 @@ export interface ComputerUsePolicy {
 export async function computerUsePolicyInTransaction(
   database: Kysely<DatabaseSchema>,
   deviceId: DeviceId,
-  ownerUserId: UserId,
+  _ownerUserId: UserId,
 ): Promise<ComputerUsePolicy> {
-  const deployment = await database
-    .selectFrom("deployments")
-    .select("id")
-    .where("singletonKey", "=", "primary")
-    .executeTakeFirstOrThrow();
   const row = await database
-    .selectFrom("computerUsePolicies")
-    .select(["appApproval", "revision"])
-    .where("deploymentId", "=", deployment.id)
-    .where("runnerId", "=", deviceId)
-    .where("ownerUserId", "=", ownerUserId)
-    .executeTakeFirst();
-  return row ?? { appApproval: "ask", revision: 0 };
+    .selectFrom("devices")
+    .select(["accessPolicy", "accessPolicyRevision", "platform"])
+    .where("id", "=", deviceId)
+    .executeTakeFirstOrThrow();
+  const rules = deviceRules(row.accessPolicy);
+  return {
+    appApproval:
+      row.platform === "macos" &&
+      row.accessPolicy.use !== false &&
+      (rules.apps ?? rules.preset) === "allow"
+        ? "automatic"
+        : "ask",
+    revision: row.accessPolicyRevision,
+  };
 }
 
 /** The task an approval names, which is what the Mac's reviewer shows it for. */
@@ -289,9 +291,7 @@ export async function settleComputerAppApprovalInTransaction(
   }
   const grants: IntegrationGrant[] = [];
   if (wanted)
-    grants.push(
-      await grantComputerAppInTransaction(transaction, { ...connection, access: wanted }),
-    );
+    grants.push(await compiledComputerGrant(transaction, { ...connection, access: wanted }));
   // Linked computer access and personal integration access settle together. Fence
   // their complete Request set in one order after personal grants.
   const requestIdsToLock = [
@@ -365,21 +365,14 @@ export async function settleComputerAppApprovalInTransaction(
   return { grants, reissuedSetupRequestId, requestIds };
 }
 
-async function grantComputerAppInTransaction(
+async function compiledComputerGrant(
   transaction: Transaction<DatabaseSchema>,
   input: SettledComputerConnection,
 ): Promise<IntegrationGrant> {
-  await lockIntegrationGrantScopeInTransaction(transaction, input);
-  const existing = await activeIntegrationGrantInTransaction(transaction, input);
-  return writeIntegrationGrantInTransaction(transaction, {
-    access: existing ? widerIntegrationAccess(existing.access, input.access) : input.access,
-    alias: existing?.alias ?? input.alias,
-    connectionId: input.connectionId,
-    createdBy: input.ownerUserId,
-    installationId: input.installationId,
-    isDefault: existing?.isDefault ?? false,
-    ownerUserId: input.ownerUserId,
-  });
+  const grant = await activeIntegrationGrantInTransaction(transaction, input);
+  if (!grant || grant.status !== "active" || !integrationAccessCovers(grant.access, input.access))
+    throw new Error("Computer access settlement requires the compiled personal grant");
+  return integrationGrantFromRow(grant);
 }
 
 async function linkedPendingRequests(

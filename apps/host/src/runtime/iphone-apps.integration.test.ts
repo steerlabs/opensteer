@@ -233,14 +233,15 @@ integration.sequential("iPhone integrations Host contract", () => {
       "phone-calendar",
       phoneAccess,
     );
-    // Neither has a grant of the person's own agents: only the person's approval.
+    // Each approval also covers the person’s tasks.
     expect(
       await host.store.database
         .selectFrom("integrationGrants")
         .select("id")
         .where("connectionId", "in", [macCalendar, phoneCalendar])
+        .where("status", "=", "active")
         .execute(),
-    ).toEqual([]);
+    ).toHaveLength(2);
     const path = (slug: string, connectionId: string, tool = "list_calendars") =>
       `tools[${JSON.stringify(localNamespace(slug, `app_device_${connectionId}`))}].${tool}`;
     return {
@@ -505,6 +506,39 @@ integration.sequential("iPhone integrations Host contract", () => {
         ],
       }),
     );
+    const access = await agent.call("opensteer_state", { area: "access" });
+    expect(access.structuredContent).toMatchObject({
+      area: "access",
+      view: {
+        devices: [{ deviceId: world.mac.runnerId, files: null, apps: null }],
+        plugins: [
+          {
+            pluginId: "apple-calendar",
+            sources: [
+              {
+                grantTarget: { kind: "device-account", integrationConnectionId: world.macCalendar },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(access)).not.toContain(world.phone.runnerId);
+    const propose = (deviceId: string) =>
+      agent.call("opensteer_command", {
+        command: {
+          type: "access.set",
+          change: {
+            kind: "plugin",
+            pluginId: "apple-calendar",
+            source: { kind: "device", deviceId },
+            rule: "allow",
+          },
+        },
+        reason: "Use Calendar",
+      });
+    const other = await propose(world.phone.runnerId);
+    expect(other.structuredContent).toMatchObject({ error: { code: "not_found" } });
     const named = await agentPluginCall(agent, world.macPath());
     expect(named, JSON.stringify(named.raw)).toMatchObject({ value: { calendars: [] } });
     const unnamed = await agentPluginCall(agent, world.phonePath());
@@ -521,7 +555,7 @@ integration.sequential("iPhone integrations Host contract", () => {
   });
 
   it.each(["everything", "selected"] as const)(
-    "reads a %s connection's replay of an operation on a removed data app as unavailable, after it is approved again",
+    "restores a %s connection's selection and replay when a removed data app is allowed again",
     async (scope) => {
       const world = await calendarsTurnedOn();
       const agent = keep(
@@ -549,7 +583,7 @@ integration.sequential("iPhone integrations Host contract", () => {
       const first = await agent.call("plugin_call", input);
       const { operationId } = first.structuredContent as { operationId?: string };
       expect(operationId, JSON.stringify(first)).toMatch(/^aop_/u);
-      // The person removes Calendar from the Mac and turns it on again: a new approval.
+      // The approval keeps its identity but lends nothing until allowed again.
       expect(
         (
           await command(host, {
@@ -559,6 +593,8 @@ integration.sequential("iPhone integrations Host contract", () => {
           })
         ).ok,
       ).toBe(true);
+      const paused = await agent.call("plugin_call", { ...input, operationId });
+      expect(paused.structuredContent).toMatchObject({ error: { code: "not_found" } });
       const again = await requestComputerAppSetup(
         host,
         world.mac.runnerId as never,
@@ -570,10 +606,8 @@ integration.sequential("iPhone integrations Host contract", () => {
         { kind: "allowed" },
       );
       const replay = await agent.call("plugin_call", { ...input, operationId });
-      expect(replay.structuredContent, JSON.stringify(replay)).toMatchObject({
-        error: { code: "not_found", message: "Operation is unavailable." },
-      });
-      expect(JSON.stringify(replay)).not.toContain("calendars");
+      expect(replay.structuredContent).toMatchObject({ operationId, status: "completed" });
+      expect(world.macCalls).toHaveLength(1);
     },
   );
 
@@ -610,7 +644,7 @@ integration.sequential("iPhone integrations Host contract", () => {
     expect(world.phone.invocations).toHaveLength(0);
   });
 
-  it("refuses a connected agent a data app while the device's apps are off, in its own words", async () => {
+  it("keeps a device plugin available while GUI apps are off", async () => {
     const world = await calendarsTurnedOn();
     const agent = keep(await connectAgent(host, { scope: "everything" }));
     await host.store.database
@@ -621,17 +655,9 @@ integration.sequential("iPhone integrations Host contract", () => {
       })
       .where("id", "=", await host.store.requireSelfDeviceId(world.mac.runnerId as never))
       .execute();
-    const off = await agentPluginCall(agent, world.macPath());
-    expect(JSON.stringify(off.raw)).toContain(
-      "Screen & apps access is off on Studio Mac. The person can turn it on in Opensteer.",
-    );
-    expect(JSON.stringify(off.raw)).not.toContain("access_request");
-    // Discover says the same reason, word for word, on the app, its tools and a tool by id.
-    const refusal = (off.raw.structuredContent as { error: unknown }).error;
-    expect(await discoverReasons(agent, world.macPath("list_events"))).toEqual(
-      saysEverywhere(refusal),
-    );
-    expect(world.macCalls).toHaveLength(0);
+    const read = await agentPluginCall(agent, world.macPath());
+    expect(read.failure, JSON.stringify(read.raw)).toBeUndefined();
+    expect(world.macCalls).toHaveLength(1);
   });
 
   /** macOS has not yet let the Mac's helper read calendars: the person allows it on the Mac. */
@@ -875,7 +901,7 @@ integration.sequential("iPhone integrations Host contract", () => {
       else
         await host.store.database
           .updateTable("integrationConnections")
-          .set({ computerBlockedAt: new Date() })
+          .set({ computerRule: "refuse" as const, status: "paused" })
           .where("id", "=", world.macCalendar as never)
           .execute();
       if (serverState === "needs-attention")
@@ -984,7 +1010,7 @@ integration.sequential("iPhone integrations Host contract", () => {
         expect.objectContaining({
           title: "Calendar on Test iPhone · Setup 2",
           computer: { id: latest.runnerId, name: "Test iPhone" },
-          unavailable: "Agents need access. Request it from a task.",
+          unavailable: null,
         }),
       ]),
     );
@@ -1700,7 +1726,7 @@ integration.sequential("iPhone integrations Host contract", () => {
           .where("id", "=", connection.id)
           .executeTakeFirstOrThrow()
       ).status,
-    ).toBe("revoked");
+    ).toBe("paused");
     const revoked = waitForClose(phone.primary.socket);
     await revokeMachine(host, { runnerId: phone.runnerId, key: "iphone-revoke" });
     expect((await revoked).code).toBe(4010);
@@ -1760,7 +1786,6 @@ integration.sequential("iPhone integrations Host contract", () => {
     });
     closers.unshift(() => run.complete());
     const gateway = keep(await integrationGateway(run.integrationTools));
-    await grant(host, gateway, connection.id, "read-write");
     const phoneNamespace = localNamespace("calendar-test-iphone", `app_device_${connection.id}`);
     const phoneCalendar = `tools[${JSON.stringify(phoneNamespace)}]`;
     const createEvent = { title: "no write", start: "2026-10-28T12:00", end: "2026-10-28T13:00" };
@@ -1956,7 +1981,7 @@ integration.sequential("iPhone integrations Host contract", () => {
         error: {
           code: "computer_offline",
           message: "Device is offline. Do not request access.",
-          next: `computerId=${phone.runnerId}, access=apps. Continue without it and tell the person what the message says.`,
+          next: `computerId=${phone.runnerId}, access=apple-calendar. Continue without it and tell the person what the message says.`,
         },
       },
     });
@@ -2237,41 +2262,4 @@ async function refusal(
       await closing;
     }
   }
-}
-async function grant(
-  host: MachineAccessWireHost,
-  gateway: Awaited<ReturnType<typeof integrationGateway>>,
-  connectionId: string,
-  access: IntegrationAccess,
-) {
-  const held = gateway.call("access_request", {
-    ask: { kind: "data-app", access, dataApp: "calendar" },
-    reason: "Use phone Calendar",
-  });
-  const pending = () =>
-    host.store.integrationRequests.listPendingIntegrationAccessRequests(host.ownerId);
-  await waitForCondition(async () => (await pending()).length > 0);
-  const request = (await pending()).at(-1)!;
-  await testRpcData(
-    host.origin,
-    "commands.dispatch",
-    {
-      type: "request.respond",
-      idempotencyKey: randomUUID(),
-      requestId: request.request.id,
-      expectedRevision: (await host.store.requests.revision(request.request.id))!,
-      response: {
-        kind: "external",
-        value: {
-          access,
-          alias: "Calendar on iPhone",
-          connectionId,
-          decision: "fulfilled",
-          isDefault: true,
-        },
-      },
-    },
-    { headers: host.ownerHeaders },
-  );
-  await held;
 }

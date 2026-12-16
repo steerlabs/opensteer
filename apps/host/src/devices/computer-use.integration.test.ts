@@ -85,7 +85,14 @@ integration.sequential("Host computer-use approval transactions", () => {
         revokedAt: null,
       })
       .execute();
-    await upsertSelfDeviceInTransaction(database, runnerId);
+    await upsertSelfDeviceInTransaction(database, runnerId, {
+      use: true,
+      apps: true,
+      commands: false,
+      forwarding: false,
+      reach: "nobody",
+      shares: [],
+    });
     // The desktop's approval key, which the owner registered on this Mac; the
     // Runner's own key above signs nothing the Host accepts as consent.
 
@@ -412,7 +419,7 @@ integration.sequential("Host computer-use approval transactions", () => {
     expect(await list(whole.id)).toEqual([]);
   });
 
-  it("creates automatically, keeps connections when policy turns off, blocks, and unblocks only through owner approval", async () => {
+  it("creates automatically, pauses inherited approvals when policy turns off, blocks, and unblocks only through owner approval", async () => {
     const test = await fixture();
     await test.automatic();
     expect(
@@ -438,7 +445,15 @@ integration.sequential("Host computer-use approval transactions", () => {
       appApproval: "ask",
       requestId: "ask",
     });
-    expect(await test.connections.listConnections(test.task.userId)).toEqual([connection]);
+    expect(await test.connections.listConnections(test.task.userId)).toEqual([]);
+    expect(
+      await database
+        .selectFrom("integrationConnections")
+        .select("status")
+        .where("id", "=", connection!.id)
+        .executeTakeFirst(),
+    ).toEqual({ status: "paused" });
+    await test.automatic();
     await test.service.devices.computerAppApprovals.blockComputerApp({
       connectionId: connection!.id,
       ownerUserId: test.task.userId,
@@ -469,7 +484,7 @@ integration.sequential("Host computer-use approval transactions", () => {
     });
   });
 
-  it("never widens an existing connection automatically and routes grant-only requests through ordinary access", async () => {
+  it("never widens an existing connection automatically or undoes a revocation under Allow", async () => {
     const test = await fixture();
     await test.service.devices.computerAppApprovals.requestComputerAppAccess({
       ...test.input,
@@ -500,33 +515,31 @@ integration.sequential("Host computer-use approval transactions", () => {
       appApproval: "ask",
       requestId: "ask",
     });
-    const requested = await test.service.devices.computerAppApprovals.requestComputerAppAccess({
-      ...test.input,
-      access: "read",
-      callId: "grant-only",
-    });
-    expect(requested).toMatchObject({ status: "pending", request: { kind: "integration.access" } });
+    await expect(
+      test.service.devices.computerAppApprovals.requestComputerAppAccess({
+        ...test.input,
+        access: "read",
+        callId: "grant-only",
+      }),
+    ).rejects.toThrow("blocked");
     await test.automatic();
-    expect(
-      await test.service.devices.computerAppApprovals.requestComputerAppAccess({
+    await expect(
+      test.service.devices.computerAppApprovals.requestComputerAppAccess({
         ...test.input,
         access: "read",
         callId: "grant-automatic",
       }),
-    ).toMatchObject({ status: "fulfilled" });
+    ).rejects.toThrow("blocked");
     expect(
-      (
-        await test.service.listCallableTools({
-          ownerUserId: test.task.userId,
-
-          threadId: test.task.threadId,
-        })
-      ).map((row) => row.tool.name),
-    ).toEqual(["observe"]);
+      await test.service.listCallableTools({
+        ownerUserId: test.task.userId,
+        threadId: test.task.threadId,
+      }),
+    ).toEqual([]);
     expect((await test.connections.listConnections(test.task.userId))[0]?.id).toBe(connection!.id);
   });
 
-  it("keeps a computer-app reason longer than 500 characters on the grant-only request", async () => {
+  it("keeps a computer-app reason longer than 500 characters on the new app request after revocation", async () => {
     const test = await fixture();
     await test.service.devices.computerAppApprovals.requestComputerAppAccess({
       ...test.input,
@@ -551,7 +564,7 @@ integration.sequential("Host computer-use approval transactions", () => {
     });
     expect(requested).toMatchObject({
       status: "pending",
-      request: { kind: "integration.access", payload: { reason } },
+      request: { kind: "computer.app.access", payload: { reason } },
     });
     if (requested.status !== "pending") throw new Error("Expected Request");
     const stored = await database
@@ -559,7 +572,7 @@ integration.sequential("Host computer-use approval transactions", () => {
       .select("payload")
       .where("id", "=", requested.request.id)
       .executeTakeFirstOrThrow();
-    expect(stored.payload).toMatchObject({ kind: "integration.access", reason });
+    expect(stored.payload).toMatchObject({ kind: "computer.app.access", reason });
   });
 });
 async function createComputerUseTask(store: OpensteerStore, suffix: string, directory: string) {

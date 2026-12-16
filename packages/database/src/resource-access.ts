@@ -1,3 +1,5 @@
+import { reachesAccessTarget } from "./access-target.js";
+import { accessChangeTarget } from "@opensteer/protocol";
 import { integrationAccessCeilingForRun } from "@opensteer/integration-core/effective-grants";
 import type {
   IntegrationConnectionId,
@@ -217,7 +219,6 @@ export function grantCoverage(
         where approvals.owner_user_id = ${ownerUserId}
           and approvals.connection_kind = 'computer'
           and approvals.status = 'connected'
-          and approvals.computer_blocked_at is null
           and approvals.computer_access is not null
           and (approvals.integration_definition_id = any(${phoneScreens})
             or approvals.computer_app is null)
@@ -1601,36 +1602,6 @@ export function deviceSwitchAdmits(accessPolicy: unknown, capability: string): b
 }
 
 /**
- * What one approval on a device (a Mac app, a phone screen) lets a grant of it do now, as the
- * admission of an app or a screen reads it: nothing while the approval is not in force (paused,
- * blocked, no level) or the device's switch does not admit apps ("Let agents use" off, or Screen &
- * apps not on its Allowed list); otherwise the approval's own level.
- */
-export function deviceApprovalStanding(
-  approval: DeviceApprovalTerms,
-  accessPolicy: unknown,
-): ResourceAccessLevel | null {
-  return deviceSwitchAdmits(accessPolicy, "apps") ? deviceApprovalInForce(approval) : null;
-}
-
-interface DeviceApprovalTerms {
-  readonly status: string;
-  readonly computerBlockedAt: Date | null;
-  readonly computerAccess: ResourceAccessLevel | null;
-}
-
-/**
- * The level one approval gives by its own terms, whatever its device's switch says now: nothing
- * while it is paused, blocked or has no level. The switch can be turned back on without asking
- * about each approval, so a grant must never come to name an approval that gives more by its own
- * terms than the one it named.
- */
-export function deviceApprovalInForce(approval: DeviceApprovalTerms): ResourceAccessLevel | null {
-  if (approval.status !== "connected" || approval.computerBlockedAt !== null) return null;
-  return approval.computerAccess;
-}
-
-/**
  * The device term of what a device lends an agent that is not a task place (a Chrome sign-in
  * connected on it), as SQL over a device id: the device is still a device of this Opensteer,
  * and it is the main computer or its "Let agents use this device" switch is on
@@ -1986,7 +1957,6 @@ export async function grantedDeviceApprovals(
     .where("integrationConnections.ownerUserId", "=", ownerUserId)
     .where("integrationConnections.connectionKind", "=", "computer")
     .where("integrationConnections.status", "=", "connected")
-    .where("integrationConnections.computerBlockedAt", "is", null)
     .where("integrationConnections.computerAccess", "is not", null)
     .where("devices.removedAt", "is", null)
     // The device is the person's, as their device list reads it: their own, or the Home's.
@@ -2791,6 +2761,13 @@ function selectedHoldsKind(
   const named = grantNamed[(reachedThrough[kind] ?? kind) as keyof typeof grantNamed];
   if (named) return grant.resources.some((entry) => named.holds(entry));
   switch (kind) {
+    case "access":
+      return (
+        Boolean(grant.files?.length) ||
+        grant.resources.some((r) =>
+          ["device", "device-apps", "computer-app", "plugin"].includes(r.kind),
+        )
+      );
     case "task":
     case "assignment":
     case "automation":
@@ -3037,6 +3014,28 @@ async function commandReach(
   )
     return outOfReach;
   const owner = execution.ownerUserId;
+  if (resource.kind === "access" && command.type === "access.set") {
+    if (!selected) return inReach;
+    if (connection?.grant.scope !== "selected") return outOfReach;
+    const target = accessChangeTarget(command.change);
+    const deviceId =
+      target.kind === "plugin"
+        ? target.source.kind === "device"
+          ? target.source.deviceId
+          : null
+        : target.deviceId;
+    const rows = deviceId
+      ? await database
+          .selectFrom("integrationConnections")
+          .selectAll()
+          .where("connectionKind", "=", "computer")
+          .where("ownerUserId", "=", owner)
+          .where("deviceId", "=", deviceId)
+          .where("status", "!=", "revoked")
+          .execute()
+      : [];
+    return reachesAccessTarget(connection.grant, target, rows) ? inReach : outOfReach;
+  }
   /**
    * Who this caller works for: the task it works in, or the agent working directly in its open
    * work. What it opens is its own work, and only that.

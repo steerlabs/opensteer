@@ -1,3 +1,4 @@
+import { messagesSourceOn } from "./connection-liveness.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import { getDeviceSelfRunnerId } from "./device-inventory-store.js";
 import { stripRefs } from "@opensteer/shared/stripRefs";
@@ -66,14 +67,13 @@ export async function channelSourceAllows(
   // then the source, then the channel; callers needing a Workspace lock it first.
   const source = await transaction
     .selectFrom("integrationConnections")
-    .select(["computerAccess", "ownerUserId", computerConnectionDeviceId.as("deviceId"), "status"])
+    .select(["ownerUserId", computerConnectionDeviceId.as("deviceId")])
+    .where(messagesSourceOn())
     .where("id", "=", channel.sourceConnectionId)
     .$if(lock, (query) => query.forShare())
     .executeTakeFirst();
   return (
     source !== undefined &&
-    source.status !== "revoked" &&
-    source.computerAccess === "read-write" &&
     source.ownerUserId === channel.ownerUserId &&
     source.deviceId !== null &&
     (await getDeviceSelfRunnerId(transaction, source.deviceId)) === channel.runnerId

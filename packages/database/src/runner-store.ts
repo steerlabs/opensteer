@@ -1,3 +1,4 @@
+import { policyView } from "./device-access-compiler.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import {
@@ -890,7 +891,7 @@ export async function listRunners(
     const device = devices.find((device) => device.runnerId === row.id);
     return {
       ...row,
-      accessPolicy: device?.accessPolicy ?? newDeviceAccessPolicy,
+      accessPolicy: policyView(device?.accessPolicy ?? newDeviceAccessPolicy),
       accessPolicyRevision: device?.accessPolicyRevision ?? 1,
       facts: DeviceFactsSchema.safeParse(device?.facts).data ?? emptyDeviceFacts,
       factsReportedAt: device?.factsReportedAt ?? null,
@@ -2324,7 +2325,13 @@ export async function enrollRunnerConnection(
         : enrollment.ephemeral
           ? // A temporary computer exists only to run the task it was added for, and adding it was
             // the person's to approve: agents may use it from the start, as they always could.
-            { ...machineAccessPolicyDefault, use: true }
+            {
+              ...machineAccessPolicyDefault,
+              use: true,
+              reach: "owner",
+              commands: true,
+              agents: true,
+            }
           : newDeviceAccessPolicy,
     );
     await bindRunnerEnvironments(transaction, input.descriptor, enrollment.name);

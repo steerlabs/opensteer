@@ -124,6 +124,7 @@ export const hostApiScopes = {
   "integration.computer.apps.installed": "mutation",
   "integration.platform.get": "session",
   "integrations.get": "session",
+  "access.get": "session",
   "machines.list": "session",
   "problems.get": "session",
   "machine.access.history": "session",

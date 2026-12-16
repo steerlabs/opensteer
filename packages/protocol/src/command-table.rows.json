@@ -1134,7 +1134,7 @@
       "note": "the store compares both under the row lock",
       "effect": {
         "where": "outside",
-        "why": "access-rule-store.ts:1: the rules and what is compiled from them commit in one transaction; sessions it takes away end after it",
+        "why": "access-rule-store.ts:126: the rules and what is compiled from them commit in one transaction; sessions it takes away end after it",
         "ongoing": false
       }
     },

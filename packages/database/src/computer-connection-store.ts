@@ -1,3 +1,4 @@
+import { compileDeviceAccess, deviceRules } from "./device-access-compiler.js";
 import {
   legacySelfConnection,
   legacySelfSetupRequest,
@@ -123,10 +124,11 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
         }
     ),
   ) {
-    return this.setDeviceComputerUsePolicy({
+    const { appApproval, revision } = await this.setDeviceComputerUsePolicy({
       ...input,
       deviceId: await this.requireSelfDeviceId(input.runnerId),
     });
+    return { appApproval, revision };
   }
 
   async listComputerAppSetupRequests(owner: UserId) {
@@ -335,9 +337,13 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
           readonly widens?: (tx: Kysely<DatabaseSchema>) => Promise<void>;
         }
     ),
-  ): Promise<{ readonly appApproval: "ask" | "automatic"; readonly revision: number }> {
+  ) {
     return commitPersonalMutation(this.database, async (transaction) => {
-      await this.#computerUsePolicyOwner(transaction, input.deviceId, input.ownerUserId);
+      const device = await this.#computerUsePolicyOwner(
+        transaction,
+        input.deviceId,
+        input.ownerUserId,
+      );
       const now = new Date();
       const deployment = await transaction
         .selectFrom("deployments")
@@ -377,25 +383,21 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
         appApprovalModeWidened(previous.appApproval, input.appApproval)
       )
         await input.widens(transaction);
-      const revision = previous.revision + 1;
-      await transaction
-        .insertInto("computerUsePolicies")
-        .values({
-          deploymentId: deployment.id,
-          runnerId: input.deviceId,
-          ownerUserId: input.ownerUserId,
-          appApproval: input.appApproval,
-          revision,
-          updatedAt: now,
-        })
-        .onConflict((conflict) =>
-          conflict.columns(["deploymentId", "runnerId", "ownerUserId"]).doUpdateSet({
-            appApproval: input.appApproval,
-            revision,
-            updatedAt: now,
-          }),
-        )
-        .execute();
+      const rules = deviceRules(device.accessPolicy);
+      const { revision, narrowed } = await compileDeviceAccess(transaction, input.deviceId, {
+        policy: {
+          ...device.accessPolicy,
+          rules: {
+            ...rules,
+            ...(input.appApproval === "automatic"
+              ? { apps: "allow" as const }
+              : (rules.apps ?? rules.preset) === "allow"
+                ? { apps: "ask" as const }
+                : {}),
+          },
+        },
+        requestId: input.requestId,
+      });
       await transaction
         .deleteFrom("computerAppSetupRequests")
         .where("runnerId", "=", input.deviceId)
@@ -416,7 +418,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
         })
         .execute();
       await requestSettlementActor(transaction, input.ownerUserId, input.settlementSessionId);
-      return { appApproval: input.appApproval, revision };
+      return { appApproval: input.appApproval, revision, narrowed };
     });
   }
 
@@ -704,7 +706,10 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
         });
       const target = await computerConnectionTargetInTransaction(transaction, input);
       // Decided against the approval row just locked: an edit racing this one cannot widen past it.
-      const held = target.current && !target.current.computerBlockedAt ? target.current : null;
+      const held =
+        target.current?.computerRule === "allow" || target.current?.status === "connected"
+          ? target.current
+          : null;
       if (
         input.widens &&
         (deviceApprovalWidened(held?.computerAccess ?? null, input.access) ||
@@ -776,12 +781,6 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
           });
         }
         const mutation = await revokeComputerConnectionsInTransaction(transaction, input);
-        const now = new Date();
-        await transaction
-          .updateTable("integrationConnections")
-          .set({ computerBlockedAt: now, status: "paused", updatedAt: now })
-          .where("id", "=", input.connectionId)
-          .execute();
         await transaction
           .insertInto("securityAudit")
           .values({
@@ -851,6 +850,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
     readonly access: IntegrationAccess;
     readonly connection: IntegrationConnectionSummary;
     readonly recordedAppName?: string | null;
+    readonly tools?: readonly string[] | null;
     readonly deviceId: DeviceId;
     readonly deviceName: string;
     readonly deviceAddedAt: Date;
@@ -896,11 +896,12 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
       .where("integrationConnections.id", "=", input.connectionId)
       .where("integrationConnections.ownerUserId", "=", input.ownerUserId)
       .where("integrationConnections.connectionKind", "=", "computer")
-      .where("integrationConnections.status", "!=", "revoked")
+      .where("integrationConnections.status", "=", "connected")
       .executeTakeFirst();
-    if (!row?.deviceId || !row.computerAccess || row.computerBlockedAt !== null) return null;
+    if (!row?.deviceId || !row.computerAccess) return null;
     return {
       access: row.computerAccess,
+      tools: row.computerTools,
       connection: integrationConnectionFromRow(row),
       ...(input.includeRecordedAppName ? { recordedAppName: row.recordedAppName ?? null } : {}),
       deviceId: row.deviceId,

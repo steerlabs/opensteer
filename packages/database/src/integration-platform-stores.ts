@@ -1,3 +1,4 @@
+import { narrowComputerRule, editComputerGrant } from "./access-rule-store.js";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { createHash } from "node:crypto";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -265,6 +266,9 @@ export abstract class IntegrationPlatformStoreBase {
       ])
       .where("ownerUserId", "=", ownerUserId)
       .where("status", "!=", "revoked")
+      .where((eb) =>
+        eb.or([eb("connectionKind", "!=", "computer"), eb("status", "=", "connected")]),
+      )
       .orderBy("displayName", "asc")
       .orderBy("id", "asc")
       .execute();
@@ -290,7 +294,7 @@ export abstract class IntegrationPlatformStoreBase {
       .selectFrom("integrationGrants")
       .selectAll()
       .where("ownerUserId", "=", input.ownerUserId)
-      .where("revokedAt", "is", null)
+      .where("status", "=", "active")
       .orderBy("installationId", "asc")
       .orderBy("isDefault", "desc")
       .orderBy("alias", "asc")
@@ -429,6 +433,13 @@ export async function revokeComputerConnectionsInTransaction(
         : query.where("integrationConnections.runnerId", "=", selector.runnerId);
   }
   const discoveredConnections = await query.execute();
+  if ("connectionId" in selector && discoveredConnections[0]?.deviceId)
+    await transaction
+      .selectFrom("devices")
+      .select("id")
+      .where("id", "=", discoveredConnections[0].deviceId)
+      .forNoKeyUpdate()
+      .execute();
   const discoveredIds = discoveredConnections.map(({ id }) => id);
   if (discoveredIds.length)
     await transaction
@@ -470,29 +481,9 @@ export async function revokeComputerConnectionsInTransaction(
         : { definitionId: connection.integrationDefinitionId }),
     });
   })();
-  if ("deviceId" in selector || "runnerId" in selector) {
-    const targetDeviceId =
-      "deviceId" in selector ? selector.deviceId : DeviceIdSchema.parse(selector.runnerId);
-    const policies = await transaction
-      .selectFrom("computerUsePolicies")
-      .select(["deploymentId", "ownerUserId", "runnerId"])
-      .where("runnerId", "=", targetDeviceId)
-      .orderBy("deploymentId", "asc")
-      .orderBy("ownerUserId", "asc")
-      .orderBy("runnerId", "asc")
-      // FOR UPDATE: device removal deletes its automatic app-approval policy.
-      .forUpdate()
-      .execute();
-    if (policies.length > 0) {
-      await transaction
-        .deleteFrom("computerUsePolicies")
-        .where("runnerId", "=", targetDeviceId)
-        .execute();
-    }
-  }
   const connectionIds = connections.map(({ id }) => id);
   const now = new Date();
-  if (connectionIds.length > 0) {
+  if (connectionIds.length > 0 && !("connectionId" in selector)) {
     await transaction
       .selectFrom("integrationGrants")
       .select("id")
@@ -531,28 +522,39 @@ export async function revokeComputerConnectionsInTransaction(
       removedApps: [],
     };
   }
-  await transaction
-    .updateTable("integrationConnections")
-    .set({ status: "revoked", statusDetail: null, updatedAt: now })
-    .where("id", "in", connectionIds)
-    .where("connectionKind", "=", "computer")
-    .where("status", "!=", "revoked")
-    .execute();
-  // A channel that is a use of one of these apps — iMessage of the Mac's
-  // Messages — never outlives it.
-  const dependentChannels = await transaction
-    .selectFrom("integrationConnections")
-    .select("id")
-    .where("sourceConnectionId", "in", connectionIds)
-    .where("connectionKind", "=", "channel")
-    .where("status", "!=", "revoked")
-    .orderBy("id", "asc")
-    .forNoKeyUpdate()
-    .execute();
-  await revokeChannelConnectionsInTransaction(
-    transaction,
-    dependentChannels.map(({ id }) => id),
-  );
+  if ("connectionId" in selector) {
+    await narrowComputerRule(
+      transaction,
+      await transaction
+        .selectFrom("integrationConnections")
+        .selectAll()
+        .where("id", "=", selector.connectionId)
+        .executeTakeFirstOrThrow(),
+    );
+  } else {
+    await transaction
+      .updateTable("integrationConnections")
+      .set({ status: "revoked", statusDetail: null, updatedAt: now })
+      .where("id", "in", connectionIds)
+      .where("connectionKind", "=", "computer")
+      .where("status", "!=", "revoked")
+      .execute();
+    // A channel that is a use of one of these apps — iMessage of the Mac's
+    // Messages — never outlives it.
+    const dependentChannels = await transaction
+      .selectFrom("integrationConnections")
+      .select("id")
+      .where("sourceConnectionId", "in", connectionIds)
+      .where("connectionKind", "=", "channel")
+      .where("status", "!=", "revoked")
+      .orderBy("id", "asc")
+      .forNoKeyUpdate()
+      .execute();
+    await revokeChannelConnectionsInTransaction(
+      transaction,
+      dependentChannels.map(({ id }) => id),
+    );
+  }
   const requestIds = new Set<RequestId>();
   for (const connection of connections) {
     const pending = await transaction
@@ -1333,6 +1335,20 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
 
   async createGrant(input: CreateIntegrationGrantInput): Promise<IntegrationGrant> {
     return commitPersonalMutation(this.database, async (transaction) => {
+      if (input.connectionId) {
+        const named = await transaction
+          .selectFrom("integrationConnections")
+          .select(computerConnectionDeviceId.as("deviceId"))
+          .where("id", "=", input.connectionId)
+          .executeTakeFirst();
+        if (named?.deviceId)
+          await transaction
+            .selectFrom("devices")
+            .select("id")
+            .where("id", "=", named.deviceId)
+            .forNoKeyUpdate()
+            .execute();
+      }
       // Standalone grants have no Request/approval transaction to fence their
       // parents. Hold those fences before the grant scope, then validate current
       // membership and resource state in createGrantInTransaction.
@@ -1364,7 +1380,9 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
     transaction: Transaction<DatabaseSchema>,
     input: CreateIntegrationGrantInput,
   ): Promise<IntegrationGrant> {
-    return writeIntegrationGrantInTransaction(transaction, input);
+    return input.connectionId
+      ? editComputerGrant(transaction, input)
+      : writeIntegrationGrantInTransaction(transaction, input);
   }
 
   async listGrants(input: { readonly ownerUserId: UserId }): Promise<readonly IntegrationGrant[]> {
@@ -1372,7 +1390,7 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
       .selectFrom("integrationGrants")
       .selectAll()
       .where("ownerUserId", "=", input.ownerUserId)
-      .where("revokedAt", "is", null)
+      .where("status", "=", "active")
       .orderBy("installationId", "asc")
       .orderBy("isDefault", "desc")
       .orderBy("alias", "asc")
@@ -1425,19 +1443,33 @@ export class IntegrationGrantStore extends IntegrationPlatformStoreBase {
   }): Promise<void> {
     await commitPersonalMutation(this.database, async (transaction) =>
       administrationCommand(transaction, input.administration, async () => {
-        const row = await transaction
-          .updateTable("integrationGrants")
-          .set({
-            isDefault: false,
-            revokedAt: new Date(),
-            status: "revoked",
-            updatedAt: new Date(),
-          })
+        const grant = await transaction
+          .selectFrom("integrationGrants")
+          .selectAll()
           .where("id", "=", input.grantId)
           .where("ownerUserId", "=", input.ownerUserId)
           .where("revokedAt", "is", null)
-          .returning(["id", "installationId"])
           .executeTakeFirst();
+        if (grant?.connectionId)
+          await revokeComputerConnectionsInTransaction(transaction, {
+            connectionId: grant.connectionId,
+            ownerUserId: input.ownerUserId,
+          });
+        const row = grant?.connectionId
+          ? grant
+          : await transaction
+              .updateTable("integrationGrants")
+              .set({
+                isDefault: false,
+                revokedAt: new Date(),
+                status: "revoked",
+                updatedAt: new Date(),
+              })
+              .where("id", "=", input.grantId)
+              .where("ownerUserId", "=", input.ownerUserId)
+              .where("revokedAt", "is", null)
+              .returning(["id", "installationId"])
+              .executeTakeFirst();
         if (!row)
           throw new OpensteerError({ code: "not_found", message: "Integration grant not found" });
         await transaction
@@ -1913,7 +1945,7 @@ async function reconcileComputerConnectionToolsInTransaction(
   }
   const connections = await transaction
     .selectFrom("integrationConnections")
-    .select(["computerAccess", "computerBlockedAt", "id"])
+    .select(["computerAccess", "computerTools", "status", "id"])
     .where("connectionKind", "=", "computer")
     .where("integrationDefinitionId", "=", input.definitionId)
     .where("integrationServerId", "=", server.id)
@@ -1947,8 +1979,13 @@ async function reconcileComputerConnectionToolsInTransaction(
       {
         definitions: {},
         tools:
-          connection.computerBlockedAt === null
-            ? input.tools(connection.id, connection.computerAccess)
+          connection.status === "connected"
+            ? input
+                .tools(connection.id, connection.computerAccess)
+                .filter(
+                  (tool) =>
+                    !connection.computerTools || connection.computerTools.includes(tool.name),
+                )
             : [],
       },
       now,

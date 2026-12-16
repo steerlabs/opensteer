@@ -290,6 +290,43 @@ integration("Machine access session lifecycle", () => {
     expect(after).toMatchObject({ code: 0, stdout: "after\n" });
   }, 180_000);
 
+  it("closes an active SSH session and disables commands, forwarding and task placement on selecting folders", async () => {
+    scenario = await startShellAccessScenario(databaseUrl, {
+      policy: { ...openPolicy, agents: true, forwarding: true },
+    });
+    const { alias, host, launch, target } = scenario;
+    const command = startShim(launch, "ssh", [alias, "sleep 60"]);
+    const id = await activeSessionId(host, target.runnerId);
+    const deviceId = await host.store.requireSelfDeviceId(target.runnerId);
+    const saved = await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "access.set",
+        idempotencyKey: "folder-only",
+        change: {
+          kind: "files",
+          deviceId,
+          rule: "selected",
+          folders: [{ path: "/tmp", mode: "read" }],
+        },
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect(saved).toMatchObject({ outcome: "saved" });
+    expect((await command.exited).code).not.toBe(0);
+    await waitForCondition(async () =>
+      (await shellSessionRows(host)).some((r) => r.id === id && r.endReason === "policy-changed"),
+    );
+    expect((await host.store.getDevice(deviceId))?.accessPolicy).toMatchObject({
+      agents: false,
+      commands: false,
+      forwarding: false,
+      reach: "owner",
+    });
+    expect((await runShim(launch, "ssh", [alias, "true"])).code).toBe(126);
+  }, 90000);
+
   it("ends a live session on Stop, and says a second Stop ended nothing", async () => {
     scenario = await startShellAccessScenario(databaseUrl, {
       policy: openPolicy,

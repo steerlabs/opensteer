@@ -1,3 +1,4 @@
+import { accessView } from "../../access/access-view.js";
 import { commandInputSchemas, commandInputSources, commandListed } from "../command-input.js";
 import { agentRequest } from "../request-result.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
@@ -468,6 +469,8 @@ export class CommandTools {
         // A chat account and its chats are other connections (X13).
         if (connectionId) throw notFound();
         return { area: input.area, view: await read(reads?.chats) };
+      case "access":
+        return { area: input.area, view: await accessView(this.#database, caller.userId, grant) };
       case "device-apps":
         if (scope === "selected") throw notFound();
         return { area: input.area, view: await read(reads?.deviceApps) };

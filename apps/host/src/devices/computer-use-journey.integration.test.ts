@@ -2702,15 +2702,14 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       },
     ]);
 
-    // Turning automatic off keeps every connection, block included.
-    const before = await world.appAccess();
+    // Turning automatic off pauses inherited approvals. Explicit approvals and blocks remain.
     await world.platform.devices.computerAppApprovals.setComputerUsePolicy({
       runnerId: world.macId,
       ownerUserId: world.owner.userId,
       appApproval: "ask",
       requestId: "policy-ask",
     });
-    expect(await world.appAccess()).toEqual(before);
+    expect(await world.appAccess()).toEqual({ Notes: "read-write", Calendar: "blocked" });
     expect(
       macRow(json(await a.call("computer_apps", { query: "Computer use" }))).computers[0],
     ).toMatchObject({ computerId: world.macId });

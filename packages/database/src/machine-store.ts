@@ -1,3 +1,6 @@
+import { policyWidens } from "./access-rule-store.js";
+import { compileDeviceAccess, policyView, deviceRules } from "./device-access-compiler.js";
+import { deviceRulesAfterPolicyEdit, compileDevicePolicy } from "@opensteer/protocol";
 import { requireSelfDeviceId } from "./device-inventory-store.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import type { DeviceId, DeviceKind } from "@opensteer/core";
@@ -30,7 +33,6 @@ import {
 import {
   deviceAccess,
   deviceAllowed,
-  machineAccessWidens,
   mainComputerPolicyRefusal,
   isDevicePolicyCapability,
   type MachineAccessPolicy,
@@ -313,6 +315,7 @@ export async function updateDeviceAccessPolicy(
       readonly replayed: boolean;
       readonly revision: number;
       readonly fulfilledRequestIds: readonly RequestId[];
+      readonly effects?: import("./access-rule-store.js").DeviceAccessEffects;
       readonly changed: {
         readonly shell: boolean;
         readonly browser: boolean;
@@ -377,7 +380,7 @@ export async function updateDeviceAccessPolicy(
     const previous = deviceAllowed(stored.accessPolicy);
     const keepAwakeWhilePluggedIn =
       input.policy.keepAwakeWhilePluggedIn ?? stored.accessPolicy.keepAwakeWhilePluggedIn;
-    const policy = {
+    const edited = {
       ...input.policy,
       use: stored.kind === "home" ? true : (input.policy.use ?? previous.use),
       browser: input.policy.browser ?? previous.browser,
@@ -385,6 +388,14 @@ export async function updateDeviceAccessPolicy(
       agents: input.policy.agents ?? previous.agents,
       ...(keepAwakeWhilePluggedIn !== undefined ? { keepAwakeWhilePluggedIn } : {}),
     };
+    const policy = compileDevicePolicy({
+      ...edited,
+      main: stored.kind === "home",
+      ...deviceRulesAfterPolicyEdit(
+        { ...stored.accessPolicy, rules: deviceRules(stored.accessPolicy) },
+        edited,
+      ),
+    });
     if (input.requestReview) {
       const request = await transaction
         .selectFrom("requests")
@@ -431,7 +442,7 @@ export async function updateDeviceAccessPolicy(
       agents: _oldAgents,
       keepAwakeWhilePluggedIn: _oldKeepAwake,
       ...oldShell
-    } = stored.accessPolicy;
+    } = policyView(stored.accessPolicy);
     const {
       use: _use,
       browser: _browser,
@@ -439,7 +450,7 @@ export async function updateDeviceAccessPolicy(
       agents: _agents,
       keepAwakeWhilePluggedIn: _keepAwake,
       ...newShell
-    } = policy;
+    } = policyView(policy);
     const before = deviceAccess(stored.accessPolicy);
     const after = deviceAccess(policy);
     const changed = {
@@ -452,23 +463,15 @@ export async function updateDeviceAccessPolicy(
     if (
       input.widens &&
       stored.accessPolicyRevision === input.expectedRevision &&
-      machineAccessWidens(stored.accessPolicy, policy)
+      policyWidens(stored.accessPolicy, policy)
     )
       await input.widens(transaction);
-    const updated = await transaction
-      .updateTable("devices")
-      .set({
-        accessPolicy: jsonValue(policy),
-        accessPolicyRevision: sql`access_policy_revision + 1`,
-        updatedAt: new Date(),
-      })
-      .where("id", "=", input.deviceId)
-      .where("removedAt", "is", null)
-      .where("accessPolicyRevision", "=", input.expectedRevision)
-      .returning("accessPolicyRevision")
-      .executeTakeFirst();
+    const updated =
+      stored.accessPolicyRevision === input.expectedRevision
+        ? await compileDeviceAccess(transaction, input.deviceId, { policy, forceRevision: true })
+        : null;
     const result = updated
-      ? { outcome: "updated" as const, revision: updated.accessPolicyRevision, changed }
+      ? { outcome: "updated" as const, revision: updated.revision, changed }
       : { outcome: "conflict" as const };
     if (updated) {
       mutation.bumpResource("machine");
@@ -503,6 +506,7 @@ export async function updateDeviceAccessPolicy(
       ? {
           ...result,
           replayed: false,
+          effects: { before: stored.accessPolicy, after: policy, narrowed: updated!.narrowed },
           fulfilledRequestIds: await fulfillDeviceAccessRequestsInTransaction(
             transaction,
             input.deviceId,
@@ -664,7 +668,7 @@ export async function getMachineAccessTarget(
   return {
     lastSeenAt: runner.lastSeenAt,
     name: runner.name,
-    policy: runner.accessPolicy,
+    policy: policyView(runner.accessPolicy),
     revision: runner.accessPolicyRevision,
     shell: runner.moduleDescriptors.shell ?? null,
   };

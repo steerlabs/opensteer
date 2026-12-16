@@ -419,11 +419,19 @@ describeStore("one admission for Home commands", (it) => {
     };
     const taskRows = taskScopedRows();
     const onTask = (type: CommandType, threadId: string) =>
-      ({
-        ...sample(type),
-        threadId,
-        input: { anchorThreadId: threadId },
-      }) as unknown as Command;
+      type === "thread.sendMessage"
+        ? ({
+            type,
+            threadId,
+            content: [{ type: "text", text: "Hello" }],
+            delivery: "queue",
+            idempotencyKey: randomUUID(),
+          } as Command)
+        : ({
+            ...sample(type),
+            threadId,
+            input: { anchorThreadId: threadId },
+          } as unknown as Command);
     expect(taskRows.length).toBeGreaterThan(10);
     const nf = expect.objectContaining({ answer: "not_found", reason: undefined });
     for (const type of taskRows) {
