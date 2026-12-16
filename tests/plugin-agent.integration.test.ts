@@ -20,6 +20,7 @@ import {
   agentOperationHoldMs,
   requestOperationCallsMaxLength,
   type PluginAccountAccess,
+  type ToolScope,
   type AgentGrant,
   type ThreadAccessMode,
   type RequestId,
@@ -791,7 +792,7 @@ const writeCall = { calls: { path: "tools.fixture.reviewed", input: { amount: 7 
 const ruleFor = (
   pluginId: string,
   rule: "allow" | "refuse" | "ask",
-  tools: import("../packages/core/src/index.js").ToolScope,
+  tools: ToolScope,
   accountId?: string,
 ) =>
   setPluginRule(
@@ -810,26 +811,23 @@ const ruleFor = (
     { ownerUserId: personal.userId },
   );
 
-test("search, describe, calls and programs use the same plugin and agent tools", async () => {
-  const readers = await connectedRun(
-    await connect("full-access", "read", plugin, true, undefined, ["read", "periodic"]),
-  );
-  const writers = await connectedRun(
-    await connect("full-access", "read-write", plugin, true, undefined, ["periodic"]),
-  );
-  const all = await run("full-access");
-  try {
-    for (const decision of ["allow", "ask", "refuse"] as const)
-      for (const tools of [
-        { kind: "all" },
-        { kind: "readOnly" },
-        { kind: "selected", names: ["periodic"] },
-      ] as const) {
-        await ruleFor(
-          plugin,
-          decision,
-          tools.kind === "selected" ? { kind: "selected", names: [...tools.names] } : tools,
-        );
+// Each combination gets fresh runs. Their execution bindings expire after one minute.
+for (const decision of ["allow", "ask", "refuse"] as const)
+  for (const tools of [
+    { kind: "all" },
+    { kind: "readOnly" },
+    { kind: "selected", names: ["periodic"] },
+  ] satisfies ToolScope[])
+    test(`search, describe, calls and programs use the same plugin and agent tools (${decision}, ${tools.kind})`, async () => {
+      const readers = await connectedRun(
+        await connect("full-access", "read", plugin, true, undefined, ["read", "periodic"]),
+      );
+      const writers = await connectedRun(
+        await connect("full-access", "read-write", plugin, true, undefined, ["periodic"]),
+      );
+      const all = await run("full-access");
+      try {
+        await ruleFor(plugin, decision, tools);
         for (const caller of [all, readers, writers]) {
           const paths = ["tools.fixture.read", "tools.fixture.periodic"];
           const lists = [
@@ -876,12 +874,12 @@ test("search, describe, calls and programs use the same plugin and agent tools",
               ).toBe(allowed);
             }
           }
+          await store.assertActiveGrant(caller.claims);
         }
+      } finally {
+        await ruleFor(plugin, "allow", { kind: "all" });
       }
-  } finally {
-    await ruleFor(plugin, "allow", { kind: "all" });
-  }
-}, 180_000);
+    }, 60_000);
 
 test("renaming a query never adds it to a specific selection", async ({ onTestFinished }) => {
   const name = "Renamed";
