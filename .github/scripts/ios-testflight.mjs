@@ -67,17 +67,17 @@ async function findBuild(request, version, number, submittedAt) {
   )?.attributes.internalBuildState;
   if (
     expired ||
-    ["FAILED", "INVALID"].includes(processingState) ||
-    (state && !["PROCESSING", "READY_FOR_BETA_TESTING", "IN_BETA_TESTING"].includes(state))
+    !["PROCESSING", "VALID"].includes(processingState) ||
+    ["PROCESSING_EXCEPTION", "EXPIRED"].includes(state)
   ) {
     throw Error(
       `Cannot distribute ${version} (${number}): ${expired ? "expired" : processingState + " / " + state}`,
     );
   }
-  if (processingState !== "VALID" || !state || state === "PROCESSING") return;
   return {
     id: resourceId(build.id),
-    testing: state === "IN_BETA_TESTING",
+    processingState,
+    state,
     groups: build.relationships.betaGroups?.data ?? [],
   };
 }
@@ -113,16 +113,25 @@ export async function distribute(
     let delay = Math.min(5 * 2 ** attempt, 30);
     try {
       const build = await findBuild(request, version, number, submittedAt);
-      if (build) {
-        if (!uploaded) {
-          onUploaded?.();
-          uploaded = true;
-        }
+      // Apple can acknowledge the exact IPA long before processing or compliance clears.
+      // Preserve that receipt even if this verification run never reaches distribution.
+      if (build && !uploaded) {
+        onUploaded?.();
+        uploaded = true;
+      }
+      if (
+        build?.state &&
+        !["PROCESSING", "READY_FOR_BETA_TESTING", "IN_BETA_TESTING"].includes(build.state)
+      ) {
+        throw Error(`Cannot distribute ${version} (${number}): ${build.state}`);
+      }
+      if (build?.processingState === "VALID" && build.state && build.state !== "PROCESSING") {
         groups ??= await internalGroups(request);
         const { autoId, manualId } = groups;
         const assigned = manualId && build.groups.some((group) => group.id === manualId);
         // Apple grants automatic groups every build, even when absent from betaGroups.
-        if (build.testing && (autoId || assigned)) return assigned ? manual : automatic;
+        if (build.state === "IN_BETA_TESTING" && (autoId || assigned))
+          return assigned ? manual : automatic;
         // Give automatic distribution time to take effect before using the original group.
         readyChecks++;
         if (manualId && !assigned && !posted && (!autoId || readyChecks > 3)) {

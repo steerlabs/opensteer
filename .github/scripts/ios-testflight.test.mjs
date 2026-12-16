@@ -180,11 +180,29 @@ test("an unsuccessful submission never adopts an old build or an unrelated Apple
   assert.equal(missing.log.posts, 0);
 });
 
-test("auth errors, export compliance, expired and rejected builds fail immediately", async () => {
+test("an upload still processing when verification times out can be reused after an EAS disconnect", async () => {
+  const { run, log } = scenario({
+    submittedAt: submission,
+    reads: [build({ processingState: "PROCESSING", state: "PROCESSING" })],
+  });
+  await assert.rejects(run(), /not confirmed/u);
+  assert.equal(log.receipts, 1);
+  assert.equal(log.posts, 0);
+});
+
+test("export compliance blocks distribution but preserves a fresh Apple upload receipt", async () => {
+  for (const state of ["MISSING_EXPORT_COMPLIANCE", "IN_EXPORT_COMPLIANCE_REVIEW"]) {
+    const { run, log } = scenario({ submittedAt: submission, reads: [build({ state })] });
+    await assert.rejects(run(), new RegExp(state, "u"));
+    assert.deepEqual(log, { delays: [], posts: 0, receipts: 1, reads: 1 });
+  }
+});
+
+test("auth errors, expired and rejected builds fail immediately without a receipt", async () => {
   for (const response of [
     http(401),
     http(403),
-    build({ state: "MISSING_EXPORT_COMPLIANCE" }),
+    build({ state: "EXPIRED" }),
     build({ expired: true }),
     build({ processingState: "INVALID" }),
     build({ processingState: "FAILED" }),
