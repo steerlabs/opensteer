@@ -22,7 +22,7 @@ export const computerGuestLibrary = String.raw`
   globalThis.apps = () => call("apps");
   globalThis.phones = () => call("phones");
   async function resolve(kind, query, computer) {
-    const entries = await call(kind);
+    const entries = await call(kind,null,{query:String(query),...(computer?{computer:String(computer)}:{})});
     const q = String(query).toLowerCase();
     const matches = entries.filter(entry => [entry.id,entry.name,entry.bundleId,entry.computerId].some(value => value && value.toLowerCase() === q) && (!computer || entry.computer === computer));
     if(matches.length !== 1) throw new ComputerError("not_found",matches.length ? "Choose one: " + matches.map(entry=>kind === "phones" ? entry.name+" (computerId "+entry.computerId+")" : entry.name+" on "+entry.computer).join(", ") : "No visible " + (kind === "apps" ? "app" : "phone") + " matches " + query + ".", [], lookupNext);

@@ -13,17 +13,9 @@ import {
   type RunnerId,
   isPhoneDisplayDefinitionId,
   type PhoneDisplayDefinitionId,
-  type ThreadId,
-  type TriggerOccurrenceId,
-  type TriggerWatchActivationId,
   type UserId,
 } from "@opensteer/core";
-import {
-  ComputerAppNotOfferedError,
-  type CallableIntegrationTool,
-  type IntegrationRequester,
-  type IntegrationPlatformStore,
-} from "@opensteer/database";
+import { ComputerAppNotOfferedError, type IntegrationPlatformStore } from "@opensteer/database";
 import {
   canonicalComputerAppSlot,
   computerAppIdentitiesEqual,
@@ -39,13 +31,8 @@ import {
   splitDesktopAppSlotValid,
   type CanonicalDesktopAppIdentity,
   type ComputerAppIdentity,
-  type DesktopAppIdentity,
   type PortableDesktopAppIdentity,
 } from "@opensteer/integration-core/computer-app";
-import {
-  integrationAccessCovers,
-  type IntegrationAccess,
-} from "@opensteer/integration-core/access";
 import {
   type IntegrationConnectionId,
   type DeviceIntegrationConnectionSummary as IntegrationConnectionSummary,
@@ -53,7 +40,6 @@ import {
   type DeviceRequestComputerAppSetupSchema as RequestComputerAppSetupSchema,
   type DeviceSetComputerAppConnection as SetComputerAppConnection,
 } from "@opensteer/integration-core";
-import type { ComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import { computerAppTools } from "@opensteer/integration-core/computer-app-tools";
 import { computerAppApprovalChangedReason } from "@opensteer/integration-core/computer-app-setup";
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
@@ -77,7 +63,6 @@ import {
   computerUseDefinitionId,
   type ComputerUseHolding,
 } from "../computer-use/computer-use-service.js";
-import { computerToolRefs, unknownComputerUseMac, unknownPhone } from "./computer-use-discovery.js";
 
 /** What the approval surfaces and `access_request` need of sessions. */
 export type ComputerUseApprovalGateway = DeviceComputerUseGateway;
@@ -168,14 +153,6 @@ function ingressApp(input: {
   return canonicalComputerAppSlot(input);
 }
 
-/** The stored key of the app a connection names, on any OS, or null for none. */
-function computerConnectionAppKey(
-  computer: Parameters<typeof computerConnectionApp>[0],
-): string | null {
-  const app = computerConnectionApp(computer);
-  return app === null ? null : computerAppIdentityKey(app);
-}
-
 /** Owner decisions consume exact pending requests; reductions need no new approval. */
 type DeviceInput = { readonly deviceId?: DeviceId; readonly runnerId?: RunnerId };
 type TargetInput<T> = T extends { deviceId: DeviceId } ? Omit<T, "deviceId"> & DeviceInput : never;
@@ -209,9 +186,6 @@ export interface ComputerAppApprovalServiceOptions {
     readonly digest: string;
     readonly requestId: string;
   }) => Promise<unknown>;
-  readonly listCallableTools: (
-    scope: IntegrationRequester,
-  ) => Promise<readonly CallableIntegrationTool[]>;
   readonly listConnections: (
     ownerUserId: UserId,
   ) => Promise<readonly IntegrationConnectionSummary[]>;
@@ -238,7 +212,6 @@ export class ComputerAppApprovalService {
   readonly #computerUse: ComputerUseApprovalGateway | null;
   readonly #definitions: readonly IntegrationDefinition[];
   readonly #installCatalogDefinition: ComputerAppApprovalServiceOptions["installCatalogDefinition"];
-  readonly #listCallableTools: ComputerAppApprovalServiceOptions["listCallableTools"];
   readonly #listConnections: ComputerAppApprovalServiceOptions["listConnections"];
   readonly #onConnectionsChanged: () => void;
   readonly #onPluginNarrowed;
@@ -250,7 +223,6 @@ export class ComputerAppApprovalService {
     this.#computerUse = options.computerUse;
     this.#definitions = options.definitions;
     this.#installCatalogDefinition = options.installCatalogDefinition;
-    this.#listCallableTools = options.listCallableTools;
     this.#listConnections = options.listConnections;
     this.#onConnectionsChanged = options.onConnectionsChanged;
     this.#onPluginNarrowed = options.onPluginNarrowed;
@@ -991,276 +963,22 @@ export class ComputerAppApprovalService {
     return { request: declined.request };
   }
 
-  /**
-   * How a task asks for one app on one Mac, or for a whole phone display.
-   *
-   * For a Mac, the Mac resolves the app, because a model naming one has a
-   * name, a path or a bundle identifier and never an identity anybody
-   * resolved. A phone is asked for whole, by its id, and names no app. What
-   * happens next — inline approval, a grant Request, or an approval on the
-   * computer itself — is decided by the store under that computer's lock,
-   * against the policy as it is at that moment.
-   */
-  async requestComputerAppAccess(inputRaw: {
-    readonly access: IntegrationAccess;
-    /** The app on a Mac, in the model's words; null asks for a whole phone. */
-    readonly app: string | null;
-    readonly callId?: string;
-    readonly reason: string;
-    readonly ownerUserId: UserId;
-    readonly originatingRunId?: RunId | null;
-    readonly originatingOccurrenceId?: TriggerOccurrenceId | null;
-    readonly originatingWatchActivationId?: TriggerWatchActivationId | null;
-    readonly deviceId?: DeviceId;
-    readonly runnerId?: RunnerId;
-    readonly threadId: ThreadId;
-  }) {
-    const input = await this.#target(inputRaw);
+  /** Only the device can turn a name or path into the exact identity the person allows. */
+  async resolveComputerApp(input: { deviceId: DeviceId; app: string; originatingRunId?: RunId }) {
     const computerUse = this.#computerUse;
-    if (!computerUse) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Computer use isn’t available in this Opensteer.",
-      });
-    }
-    return input.app === null
-      ? this.#requestPhoneAccess(computerUse, input)
-      : this.#requestMacAppAccess(computerUse, { ...input, app: input.app });
-  }
-
-  async #requestMacAppAccess(
-    computerUse: ComputerUseApprovalGateway,
-    input: Omit<
-      Parameters<ComputerAppApprovalService["requestComputerAppAccess"]>[0],
-      "deviceId" | "runnerId"
-    > & { readonly deviceId: DeviceId } & {
-      readonly app: string;
-    },
-  ) {
-    const definition = this.#definitions.find(({ id }) => id === computerUseDefinitionId);
-    if (!definition || !isComputerAppDefinition(definition)) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Computer use isn’t available in this Opensteer.",
-      });
-    }
-    const machine = (
-      await computerUse.eligibleMachines(input.ownerUserId, computerUseDefinitionId)
-    ).find(({ deviceId }) => deviceId === input.deviceId);
-    if (!machine) {
-      // A phone has no apps to name; the one way to ask for it is whole.
-      const phone = (await computerUse.eligibleInventory(input.ownerUserId)).phones.find(
-        ({ deviceId }) => deviceId === input.deviceId,
-      );
-      throw new OpensteerError({
-        code: "forbidden",
-        message: phone
-          ? `${phone.name} is a phone, which is asked for whole: omit app.`
-          : unknownComputerUseMac(input.deviceId),
-      });
-    }
-    if (!(await this.#computerApps.attached(input.deviceId, computerUseDefinitionId)))
-      throw new ComputerUseError("offline", `${machine.name} is offline.`);
-    // The Mac answers whether an app is installed only while agents may use it: the device's own
-    // refusal is read before the app is resolved there (and again in `#decide`).
+    if (!computerUse)
+      throw new OpensteerError({ code: "conflict", message: "Computer Use is unavailable." });
     await this.#computerApps.requireAgentAccess(input.deviceId, undefined, computerUseDefinitionId);
-    let resolved;
-    try {
-      resolved = await computerUse.resolveApp({
-        app: input.app,
-        ...(input.originatingRunId ? { runId: input.originatingRunId } : {}),
-        deviceId: input.deviceId,
-      });
-    } catch (error) {
-      if (error instanceof ComputerUseError && error.code === "offline")
-        throw new ComputerUseError("offline", `${machine.name} is offline.`);
-      throw error;
-    }
-    const connection = (await this.#listConnections(input.ownerUserId)).find(
-      (connection) =>
-        connection.definitionId === computerUseDefinitionId &&
-        connection.status !== "revoked" &&
-        connection.computer?.deviceId === input.deviceId &&
-        computerConnectionAppKey(connection.computer) === computerAppIdentityKey(resolved.identity),
-    );
-    if (connection?.computer?.blockedAt)
-      throw new OpensteerError({
-        code: "forbidden",
-        message: `${resolved.identity.displayName} is blocked on ${machine.name}. The owner can unblock it from any Opensteer app.`,
-      });
+    const resolved = await computerUse.resolveApp({
+      app: input.app,
+      deviceId: input.deviceId,
+      ...(input.originatingRunId ? { runId: input.originatingRunId } : {}),
+    });
     if (!resolved.allowed)
       throw new OpensteerError({
         code: "bad_request",
-        message: resolved.reason ?? `${resolved.identity.displayName} cannot be used by agents.`,
+        message: resolved.reason ?? "This app cannot be used by agents.",
       });
-    const scope = {
-      ownerUserId: input.ownerUserId,
-      threadId: input.threadId,
-    };
-    if (
-      connection?.status === "connected" &&
-      connection.computer &&
-      computerAppIdentitiesEqual(computerConnectionApp(connection.computer), resolved.identity) &&
-      integrationAccessCovers(connection.computer.access, input.access)
-    ) {
-      const toolRefs = computerToolRefs(await this.#listCallableTools(scope), connection.id);
-      if (toolRefs.observe && (input.access === "read" || toolRefs.act))
-        return {
-          status: "fulfilled" as const,
-          app: resolved.identity,
-          computer: machine.name,
-          computerId: input.deviceId,
-        };
-    }
-    return this.#decide(computerUse, {
-      app: resolved.identity,
-      computer: machine.name,
-      definition,
-      input,
-    });
-  }
-
-  /**
-   * A task asking for a whole phone: it must be one of this person's phones
-   * here, attached, before anything is written. Access a connection already
-   * covers comes straight back; otherwise the owner answers from any Opensteer app.
-   */
-  async #requestPhoneAccess(
-    computerUse: ComputerUseApprovalGateway,
-    input: Omit<
-      Parameters<ComputerAppApprovalService["requestComputerAppAccess"]>[0],
-      "deviceId" | "runnerId"
-    > & { readonly deviceId: DeviceId },
-  ) {
-    const phone = (await computerUse.eligibleInventory(input.ownerUserId)).phones.find(
-      ({ deviceId }) => deviceId === input.deviceId,
-    );
-    const definition = this.#definitions.find(({ id }) => id === phone?.definitionId);
-    if (phone && (!definition || !isComputerAppDefinition(definition)))
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Phone screens aren’t available in this Opensteer.",
-      });
-    if (!phone) {
-      const mac = (
-        await computerUse.eligibleMachines(input.ownerUserId, computerUseDefinitionId)
-      ).find(({ deviceId }) => deviceId === input.deviceId);
-      throw new OpensteerError({
-        code: "forbidden",
-        message: mac
-          ? `${mac.name} is a Mac, whose apps are asked for one at a time: name the app.`
-          : unknownPhone(input.deviceId),
-      });
-    }
-    if (!(await this.#computerApps.attached(input.deviceId, phone.definitionId)))
-      throw new ComputerUseError("offline", `${phone.name} is offline.`);
-    const connection = (await this.#listConnections(input.ownerUserId)).find(
-      (candidate) =>
-        candidate.definitionId === phone.definitionId &&
-        candidate.status === "connected" &&
-        candidate.computer?.deviceId === input.deviceId,
-    );
-    if (
-      connection?.computer &&
-      !connection.computer.blockedAt &&
-      integrationAccessCovers(connection.computer.access, input.access)
-    ) {
-      const toolRefs = computerToolRefs(
-        await this.#listCallableTools({
-          ownerUserId: input.ownerUserId,
-          threadId: input.threadId,
-        }),
-        connection.id,
-      );
-      if (toolRefs.observe && (input.access === "read" || toolRefs.act))
-        return {
-          status: "fulfilled" as const,
-          app: null,
-          computer: phone.name,
-          computerId: input.deviceId,
-        };
-    }
-    if (!definition || !isComputerAppDefinition(definition))
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Phone display definition unavailable.",
-      });
-    return this.#decide(computerUse, { app: null, computer: phone.name, definition, input });
-  }
-
-  /** The store's decision on one ask, taken in the computer's admission turn, and what it owes. */
-  async #decide(
-    computerUse: ComputerUseApprovalGateway,
-    ask: {
-      readonly app: DesktopAppIdentity | null;
-      readonly computer: string;
-      readonly definition: ComputerAppDefinition;
-      readonly input: Omit<
-        Parameters<ComputerAppApprovalService["requestComputerAppAccess"]>[0],
-        "deviceId" | "runnerId"
-      > & { readonly deviceId: DeviceId };
-    },
-  ) {
-    const { definition, input } = ask;
-    const definitionId = isPhoneDisplayDefinitionId(definition.id)
-      ? definition.id
-      : computerUseDefinitionId;
-    // Read before the admission turn: nothing else waiting on this computer
-    // should wait on this Thread's name.
-    const threadTitle = await computerUse.threadTitle(input.threadId, input.ownerUserId);
-    const decision = await this.#computerApps.withAdmission(input.deviceId, async () => {
-      if (!(await this.#computerApps.attached(input.deviceId, definitionId)))
-        throw new ComputerUseError("offline", `${ask.computer} is offline.`);
-      await this.#computerApps.requireAgentAccess(input.deviceId, undefined, definitionId);
-      return this.#store.requestDeviceComputerAppAccess({
-        access: input.access,
-        app: ask.app,
-        auditRequestId:
-          input.callId ??
-          input.originatingRunId ??
-          input.originatingOccurrenceId ??
-          input.originatingWatchActivationId ??
-          input.threadId,
-        definitionDigest: integrationDefinitionDigest(definition),
-        definitionId,
-        ...(input.callId === undefined ? {} : { idempotencyKey: input.callId }),
-        originatingRunId: input.originatingRunId ?? null,
-        ...(input.originatingOccurrenceId
-          ? { originatingOccurrenceId: input.originatingOccurrenceId }
-          : {}),
-        ...(input.originatingWatchActivationId
-          ? { originatingWatchActivationId: input.originatingWatchActivationId }
-          : {}),
-        ownerUserId: input.ownerUserId,
-        reason: input.reason,
-        deviceId: input.deviceId,
-        threadId: input.threadId,
-        threadTitle,
-        tools: (connectionId) => computerAppTools(definition, input.access, connectionId),
-      });
-    });
-    switch (decision.kind) {
-      case "approved":
-        this.#onConnectionsChanged();
-        return {
-          status: "fulfilled" as const,
-          app: ask.app,
-          computer: ask.computer,
-          computerId: input.deviceId,
-        };
-      case "personal-grant":
-        return {
-          status: "pending" as const,
-          request: decision.request,
-          replayed: decision.replayed,
-        };
-      case "computer":
-        this.#onConnectionsChanged();
-        return {
-          status: "pending" as const,
-          request: decision.request,
-          replayed: decision.replayed,
-        };
-    }
+    return resolved.identity;
   }
 }

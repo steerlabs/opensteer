@@ -1,3 +1,7 @@
+import { AccessAsk } from "../access/access-ask.js";
+import { CommandRequestService } from "../commands/requests.js";
+import { CommandRequestStore, setAccessRule } from "@opensteer/database";
+import { AccessChangeSchema, type AccessChange } from "@opensteer/protocol";
 import {
   upsertSelfDeviceInTransaction,
   createDatabase,
@@ -1472,7 +1476,68 @@ export async function createWorld(
       throw new Error(outcome.kind === "refused" ? outcome.message : outcome.kind);
     }
   };
+  const commands = new CommandRequestService({
+    database,
+    requests: store.requests,
+    store: new CommandRequestStore(database, store.requests),
+  });
+  const setRule = async (change: AccessChange) => {
+    const key = randomUUID();
+    await setAccessRule(
+      database,
+      { type: "access.set", idempotencyKey: key, change },
+      {
+        ownerUserId: owner.userId,
+        identity: {
+          type: "access.set",
+          idempotencyKey: key,
+          request: { change },
+          requestedBy: owner.userId,
+          authoritySource: { kind: "person" },
+        },
+      },
+    );
+  };
   const world = {
+    setRule,
+    commands,
+    access: new AccessAsk(database, () => commands),
+    async allowRequest(id: string) {
+      const request = await store.requests.get(id as never);
+      expect(request?.command).toMatchObject({
+        type: "access.set",
+        command: { change: { rule: "allow" } },
+      });
+      const change = AccessChangeSchema.parse(request?.command?.command.change);
+      await setRule(change);
+      expect((await store.requests.get(id as never))?.status).toBe("fulfilled");
+    },
+    async allowMac(name: string, access: "read" | "read-write") {
+      const app = Object.values(apps).find((a) => a.displayName === name);
+      if (!app) throw new Error("Unknown test app " + name);
+      await allowOnMac(
+        await platform.devices.computerAppApprovals.requestComputerAppSetup({
+          kind: "app",
+          app,
+          access,
+          definitionId: "macos-app",
+          actorUserId: owner.userId,
+          runnerId: macId,
+        }),
+      );
+    },
+    async allowPhone(access: "read" | "read-write") {
+      if (!phoneId) throw new Error("Missing phone");
+      return platform.devices.computerAppApprovals.setComputerConnection({
+        access,
+        actorUserId: owner.userId,
+        app: null,
+        definitionId: "android-phone",
+        kind: "app",
+        requestId: randomUUID(),
+        runnerId: phoneId,
+      });
+    },
     database,
     store,
     imageGate,

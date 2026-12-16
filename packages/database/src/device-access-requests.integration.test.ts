@@ -22,7 +22,14 @@ async function calendarDevice(database: Kysely<DatabaseSchema>, runnerId: Runner
   const id = createId("device");
   await database
     .insertInto("devices")
-    .values({ ...computer, id, kind: "computer", ownerKind: "user", ownerUserId: owner })
+    .values({
+      ...computer,
+      id,
+      platform: "macos",
+      kind: "computer",
+      ownerKind: "user",
+      ownerUserId: owner,
+    })
     .execute();
   return id;
 }
@@ -324,8 +331,8 @@ describeStore("Device app access settlement", (it) => {
     const connections = [createIntegrationId("connection"), createIntegrationId("connection")];
     for (const connectionId of connections) {
       await sql`insert into integration_connections
-        (id,owner_user_id,connection_kind,provider,connection_method,status,display_name,capabilities,integration_definition_id,integration_server_id,device_id,computer_access)
-        values(${connectionId},${fixture.userId},'computer','apple-calendar','computer','connected','Calendar','[]','apple-calendar',${material.servers[0]!.id},${await calendarDevice(database, fixture.runnerId, fixture.userId)},'read-write')`.execute(
+        (id,owner_user_id,connection_kind,provider,connection_method,status,display_name,capabilities,integration_definition_id,integration_server_id,device_id,computer_access,computer_rule)
+        values(${connectionId},${fixture.userId},'computer','apple-calendar','computer','connected','Calendar','[]','apple-calendar',${material.servers[0]!.id},${await calendarDevice(database, fixture.runnerId, fixture.userId)},'read-write','allow')`.execute(
         database,
       );
       await platform.createGrant({

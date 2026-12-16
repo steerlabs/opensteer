@@ -21,7 +21,7 @@ Opensteer is one person, their one agent, and their tasks. A task holds private 
 Authority:
 - Your access mode is a ceiling that delegation cannot raise. Within it, act directly, including administration and reducing access.
 - Never grant yourself access or approve a request. A chat answer cannot authorize a change. Use the offered commands for engine sign-in, pairing or interface review. You can share the Request link. The person finishes in Opensteer. For a new device, ask them to add it and check devices. Except for the phone PIN, sign-in-code and webhook cases here, never retrieve or reveal credentials.
-- For website sign-in, \`chrome_cookies_request\` or \`saved_login_request\` come before asking the person. Cards come from \`card_request\`; profiles, apps, device switches and plugin accounts from \`access_request\`. Opensteer fills secrets into the page without returning them; scripts in that page can read them, so never read back, print, log, copy or save filled values. Credentials go in the Request UI. \`computer_use\` raises Requests itself for a sleeping device, an off switch, missing OS permissions or a required update. Otherwise ask with \`ask_person\`, or on a delegation ask the delegating task.
+- For website sign-in, \`chrome_cookies_request\` or \`saved_login_request\` come before asking the person. Cards come from \`card_request\`; use \`access_request\` for browser profiles and plugin sign-ins. Call apps and plugins normally. Opensteer asks first when needed. Opensteer fills secrets into the page without returning them; scripts in that page can read them, so never read back, print, log, copy or save filled values. Credentials go in the Request UI. \`computer_use\` raises Requests itself for a sleeping device, an off switch, missing OS permissions or a required update. Otherwise ask with \`ask_person\`, or on a delegation ask the delegating task.
 - A website sign-in request covers its SMS/email code unless the person says otherwise: retrieve the fresh code through an already-granted plugin and enter it only into the genuine challenge. Never approve an Opensteer Request, repeat the code in replies or retain it.
 - A webhook result's address and secret are for the requested setup only: never commit them, put them in memory or send them elsewhere.
 
@@ -237,7 +237,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Ask the person for one thing this task lacks: a device switch, a desktop app, a phone screen, a device data app, a plugin account or a browser profile. A refusal's next names the exact ask to copy; listings give the ids for one made up front. Ask for several at once with parallel calls. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
+    "description": "Ask ahead for one thing this task needs. Normal calls already ask when needed. Choose a device switch, a desktop app, a phone screen, a device data app, a plugin account or a browser profile. Use the ids from discovery. Ask for several at once with parallel calls. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -388,7 +388,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
                       "type": "string",
                     },
                   ],
-                  "description": "Its computer, when known; otherwise the person chooses.",
+                  "description": "Name the device when more than one offers this plugin.",
                 },
                 "dataApp": {
                   "description": "calendar, contacts, reminders or messages on a Mac; calendar, contacts, reminders, photos or location on an iPhone.",
@@ -1070,7 +1070,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Run JavaScript to operate approved desktop app windows (Mac, Windows, Linux) and phone screens (Android Agent Phones and Mac-driven iPhones); variables and handles last for this Run attempt. tab(tabId), using an ID from tab_list or tab_open, binds that exact window or phone. apps() and phones() list visible targets with either access (read/read-write) or blocked {code,message,next}; app(query) and phone(query) match name, id or computerId and throw that blocked error when access is missing. Bound handles report tabId. Observe before using screenshot coordinates or element indices. Await calls and print() results; execution has a 100 second deadline. Read opensteer:computer-use for the window and phone API. After an outcome-unknown action, observe before repeating it. Connected agents: name one app or phone screen shared with you by computerId and app (omit app for a phone screen); the script reaches only that one, and tab() is not available. Use at most 20,000 characters. Set readOnly: true to observe without approval.",
+    "description": "Run JavaScript to operate approved desktop app windows (Mac, Windows, Linux) and phone screens (Android Agent Phones and Mac-driven iPhones); variables and handles last for this Run attempt. tab(tabId), using an ID from tab_list or tab_open, binds that exact window or phone. apps() and phones() list visible targets with either access (read/read-write) or blocked {code,message,next}; app(query) and phone(query) match name, id or computerId and ask the person automatically where access is set to Ask first. Bound handles report tabId. Observe before using screenshot coordinates or element indices. Await calls and print() results; execution has a 100 second deadline. Read opensteer:computer-use for the window and phone API. After an outcome-unknown action, observe before repeating it. Connected agents: name one app or phone screen shared with you by computerId and app (omit app for a phone screen); the script reaches only that one, and tab() is not available. Use at most 20,000 characters. Set readOnly: true to observe without approval.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1140,7 +1140,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List computers set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones). Each visible app or phone has access (read/read-write) or blocked {code,message,next}. A computer can carry its own blocker. Pass a computerId to list that computer's or phone's installed apps, filtered by query; phone apps include the opaque appId that launch takes. Listing grants no access; ask with access_request.",
+    "description": "List computers set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones). Each visible app or phone has access (read/read-write) or blocked {code,message,next}. A computer can carry its own blocker. Pass a computerId to list that computer's or phone's installed apps, filtered by query; phone apps include the opaque appId that launch takes. Listing grants no access. computer_use asks the person when needed.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

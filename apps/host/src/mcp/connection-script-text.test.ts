@@ -77,19 +77,9 @@ const runOnly: Readonly<Record<string, RunOnly>> = {
     reason:
       "#finish is the broker's own lifecycle, and an internal error reads as a generic failure to any agent.",
   },
-  "Apps access is off on ${phone.name}. Use access_request": {
-    reason: "phoneDeviceUnavailableDetail, for the person's own agents.",
-    connection: "Apps access is off on ${phone.name}. The person can turn it on in Opensteer.",
-  },
   "Call computer_apps to find targets and access instructions.": {
     reason: "The computer REPL guest library's lookupNext, for a task's context.",
     connection: "Use target, or call discover to see what is shared with you.",
-  },
-  'access_request with ask {kind:"app", computerId, app, access}': {
-    reason: "computerAppRequestShape is used only by access_request, a Run tool.",
-  },
-  'access_request with ask {kind:"phone", computerId, access}': {
-    reason: "phoneRequestShape is used only by access_request, a Run tool.",
   },
   "No phone display set up for agents has computerId ${computerId}. Call computer_apps": {
     reason: "unknownPhone is a not_found refusal; a connection reads the fixed not_found message.",
@@ -98,30 +88,6 @@ const runOnly: Readonly<Record<string, RunOnly>> = {
     reason:
       "unknownComputerUseMac is a not_found refusal; a connection reads the fixed not_found message.",
   },
-  "The owner can answer the pending request for ${machine} from any Opensteer app. A pending request grants nothing yet. Its outcome":
-    {
-      reason: "pendingOnComputerNextAction, for the person's own agents.",
-      connection:
-        "The owner can answer the pending request for ${machine} from any Opensteer app. A pending request grants nothing yet.`",
-    },
-  'Request access with ${accessRequestCall({ kind: "app"': {
-    reason: "computerAppDiscovery, for the person's own agents.",
-    connection: "? connectionAccessRequired",
-  },
-  'Request access with ${accessRequestCall({ kind: "phone"': {
-    reason: "phoneDiscovery, for the person's own agents.",
-    connection: "? connectionAccessRequired",
-  },
-  'Ask with ${accessRequestCall({ kind: "computer"': {
-    reason: "phoneProblem access-off, for the person's own agents.",
-    connection: "Ask the person to turn on Apps access for ${phone.name} in Opensteer.",
-  },
-  "${connection.runnerName} allows seeing only. Ask for read-write access to act: call access_request":
-    {
-      reason: "#callComputerOperation, for a Run.",
-      connection:
-        "${connection.runnerName} allows seeing only. The person can share it with read-write access under Connected agents",
-    },
   "This app or phone is no longer approved for this task. Call computer_apps": {
     reason: "#callComputerOperation, for a Run.",
     connection:
@@ -215,7 +181,7 @@ it("tells a connected agent what the person decides, never a request tool", () =
         connectedAgent: true,
       }),
     ),
-    pendingOnComputerNextAction("Studio", true),
+    pendingOnComputerNextAction("Studio"),
     phoneDeviceUnavailableDetail({ name: "Pixel", availability: accessOff, connection: true }) ??
       "",
   ];
@@ -223,10 +189,9 @@ it("tells a connected agent what the person decides, never a request tool", () =
     expect(text.length).toBeGreaterThan(0);
     expect(text).not.toMatch(/access_request|computer_apps/u);
   }
-  // The person's own agents keep every word.
-  expect(JSON.stringify(computerAppDiscovery(app))).toContain('access_request {\\"ask\\"');
-  expect(pendingOnComputerNextAction("Studio")).toMatch(/\baccess_request\b/u);
+  expect(JSON.stringify(computerAppDiscovery(app))).not.toContain("access_request");
+  expect(pendingOnComputerNextAction("Studio")).not.toContain("access_request");
   expect(phoneDeviceUnavailableDetail({ name: "Pixel", availability: accessOff })).toBe(
-    "Apps access is off on Pixel. Use access_request if needed.",
+    "Apps access is off on Pixel. The person can turn it on in Opensteer.",
   );
 });

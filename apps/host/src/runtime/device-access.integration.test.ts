@@ -68,15 +68,6 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
         ]),
       },
     });
-    const opened = Promise.withResolvers<string>();
-    const create = host.store.requests.createDeviceAccessRequest.bind(host.store.requests);
-    vi.spyOn(host.store.requests, "createDeviceAccessRequest").mockImplementation(
-      async (...args) => {
-        const result = await create(...args);
-        opened.resolve(result.request.id);
-        return result;
-      },
-    );
     const stopped = Promise.withResolvers<void>();
     const stop = host.store.stopHeldRun.bind(host.store);
     vi.spyOn(host.store, "stopHeldRun").mockImplementation(async (...args) => {
@@ -89,9 +80,20 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
       reason: "Read project",
     });
     void held.catch(() => undefined);
-    const requestId = await withTimeout(opened.promise, 5000, {
-      timeoutError: () => new Error("MCP never created the device access Request"),
-    });
+    const requestId = await vi.waitFor(
+      async () => {
+        const waiting = await host.store.requests.waitingOnUserPage({
+          userId: host.ownerId,
+          limit: 10,
+        });
+        const requests = waiting.requests
+          .map((r) => r.request)
+          .filter((r) => r.originatingRunId === run.runId);
+        expect(requests).toHaveLength(1);
+        return requests[0]!.id;
+      },
+      { timeout: 10000 },
+    );
     // The person's app reads the task, then reviews the Requests it lists, as shipped apps do.
     const owner = { headers: host.ownerHeaders };
     const task = await testRpcData(
@@ -111,14 +113,26 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
           owner,
         )
       ).requests,
-    ).toMatchObject([{ id: requestId, kind: "device.access", status: "pending" }]);
+    ).toMatchObject([
+      {
+        id: requestId,
+        kind: "person.question",
+        status: "pending",
+        command: {
+          type: "access.set",
+          agentReason: "Read project",
+          alsoCovers: [],
+          command: { change: { kind: "files", deviceId: target.runnerId, rule: "allow" } },
+        },
+      },
+    ]);
     expect(
       await host.store.database
         .selectFrom("agentControlRequests")
         .select("action")
         .where("runId", "=", run.runId)
         .execute(),
-    ).toEqual([{ action: "device.access.request" }]);
+    ).not.toContainEqual({ action: "device.access.request" });
     await updateAccessPolicy(host, {
       runnerId: target.runnerId,
       expectedRevision: 1,

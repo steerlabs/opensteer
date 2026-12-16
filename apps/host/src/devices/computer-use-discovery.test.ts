@@ -145,8 +145,8 @@ describe("computer access", () => {
     expect(phoneDiscovery(phone)).toEqual({
       blocked: {
         code: "access_required",
-        message: "Pixel needs access for this task.",
-        next: 'Request access with access_request {"ask":{"kind":"phone","computerId":"rnr_pixel","access":"read-write"},"reason":"<why you need it>"}; the owner can approve from any Opensteer app.',
+        message: "Pixel asks first.",
+        next: "Use computer_use. Opensteer asks the person before it starts.",
       },
     });
   });

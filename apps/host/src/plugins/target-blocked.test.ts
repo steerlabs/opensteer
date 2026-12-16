@@ -57,13 +57,11 @@ it.each([{ dataApp: "Calendar", computerId: "dev_mac" }, { server: "Issues" }])(
     };
     const blocked = localTargetBlocked(readiness, "Local", target)!;
     expect(BlockedSchema.parse(blocked).code).toBe("access_required");
-    // Only a data app is asked for; a server's access is the person's to allow in Plugins.
     expect(blocked.next).toBe(
       "dataApp" in target
-        ? `Call access_request ${JSON.stringify({ ask: { kind: "data-app", ...target, access: "read-write" }, reason: "<why you need it>" })}.`
+        ? "Ask the person to manage this data app in the device's settings in Opensteer."
         : "Ask the person to allow read-write access to this server in Plugins in Opensteer.",
     );
-    // An agent that cannot ask (a connected agent has no task to ask from) is never told to.
     const cannotAsk = localTargetBlocked(readiness, "Local", target, false);
     expect(cannotAsk).toMatchObject({
       code: "access_required",

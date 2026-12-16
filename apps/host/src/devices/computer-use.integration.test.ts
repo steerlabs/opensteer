@@ -1,3 +1,5 @@
+import { computerAppTools } from "@opensteer/integration-core/computer-app-tools";
+import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import { AgentConnectionStore, upsertSelfDeviceInTransaction } from "@opensteer/database";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { createDeviceServices } from "../devices/device-services.test-support.js";
@@ -215,7 +217,31 @@ integration.sequential("Host computer-use approval transactions", () => {
         requestId: "approve-notes",
       });
     }
+    // Seed pre-upgrade rows through the old store to exercise answers from older desktops.
+    async function legacy(
+      before: Omit<typeof input, "access"> & { access: "read" | "read-write" },
+    ) {
+      const input = before;
+      if (!isComputerAppDefinition(definition)) throw new Error("Expected desktop app");
+      const next = admission.next;
+      admission.next = undefined;
+      await next?.();
+      const decision = await persistence.requests.requestComputerAppAccess({
+        ...input,
+        threadTitle: "Shopping list",
+        app: notes,
+        auditRequestId: input.callId,
+        definitionId: "macos-app",
+        definitionDigest: integrationDefinitionDigest(definition),
+        idempotencyKey: input.callId,
+        tools: (id) => computerAppTools(definition, input.access, id),
+      });
+      return decision.kind === "approved"
+        ? { status: "fulfilled" as const }
+        : { status: "pending" as const, request: decision.request };
+    }
     return {
+      legacy,
       admission,
       service,
       store,
@@ -240,9 +266,7 @@ integration.sequential("Host computer-use approval transactions", () => {
       });
     };
 
-    const requested = await test.service.devices.computerAppApprovals.requestComputerAppAccess(
-      test.input,
-    );
+    const requested = await test.legacy(test.input);
 
     expect(requested).toMatchObject({
       status: "pending",
@@ -254,9 +278,7 @@ integration.sequential("Host computer-use approval transactions", () => {
 
   it("stores task context, exposes owner review context, and atomically fulfils the app Request with tools and a Workspace grant", async () => {
     const test = await fixture();
-    const requested = await test.service.devices.computerAppApprovals.requestComputerAppAccess(
-      test.input,
-    );
+    const requested = await test.legacy(test.input);
     expect(requested.status).toBe("pending");
     const [setup] = await test.persistence.listComputerAppSetupRequests(test.task.userId);
     expect(setup).toMatchObject({
@@ -269,7 +291,9 @@ integration.sequential("Host computer-use approval transactions", () => {
     const connection = await test.approve("read-write");
     expect(connection?.displayName).toBe("Notes on Alex's Mac");
     expect(
-      await test.service.devices.computerAppApprovals.requestComputerAppAccess(test.input),
+      requested.status === "pending"
+        ? await test.persistence.requests.get(requested.request.id)
+        : null,
     ).toMatchObject({ status: "fulfilled" });
     expect(
       (
@@ -293,11 +317,13 @@ integration.sequential("Host computer-use approval transactions", () => {
 
   it("lists a selected connection's callable tools by its grant as it is when the answer is returned", async () => {
     const test = await fixture();
-    await test.service.devices.computerAppApprovals.requestComputerAppAccess(test.input);
+    const requested = await test.legacy(test.input);
     const approval = await test.approve("read-write");
     if (!approval) throw new Error("Expected an approval");
     expect(
-      await test.service.devices.computerAppApprovals.requestComputerAppAccess(test.input),
+      requested.status === "pending"
+        ? await test.persistence.requests.get(requested.request.id)
+        : null,
     ).toMatchObject({ status: "fulfilled" });
     const connections = new AgentConnectionStore(database);
     const grant = {
@@ -392,9 +418,7 @@ integration.sequential("Host computer-use approval transactions", () => {
     expect(await list(apps.id)).toEqual([]);
     // The Mac approves apps automatically; a task asks for Notes and it is approved at once.
     await test.automatic();
-    expect(
-      await test.service.devices.computerAppApprovals.requestComputerAppAccess(test.input),
-    ).toMatchObject({ status: "fulfilled" });
+    expect(await test.legacy(test.input)).toMatchObject({ status: "fulfilled" });
     // Both covering grants reach it now, with no change to either: the same revision.
     expect(await list(apps.id)).toEqual(["act", "observe"]);
     expect(await list(whole.id)).toEqual(["act", "observe"]);
@@ -422,9 +446,7 @@ integration.sequential("Host computer-use approval transactions", () => {
   it("creates automatically, pauses inherited approvals when policy turns off, blocks, and unblocks only through owner approval", async () => {
     const test = await fixture();
     await test.automatic();
-    expect(
-      await test.service.devices.computerAppApprovals.requestComputerAppAccess(test.input),
-    ).toMatchObject({ status: "fulfilled" });
+    expect(await test.legacy(test.input)).toMatchObject({ status: "fulfilled" });
     expect(
       (
         await test.service.listCallableTools({
@@ -460,9 +482,7 @@ integration.sequential("Host computer-use approval transactions", () => {
       requestId: "block",
     });
     await test.automatic();
-    await expect(
-      test.service.devices.computerAppApprovals.requestComputerAppAccess(test.input),
-    ).rejects.toThrow("Notes is blocked on Alex's Mac.");
+    await expect(test.legacy(test.input)).rejects.toThrow("Notes is blocked on Alex's Mac.");
     expect(
       await test.service.listCallableTools({
         ownerUserId: test.task.userId,
@@ -486,14 +506,14 @@ integration.sequential("Host computer-use approval transactions", () => {
 
   it("never widens an existing connection automatically or undoes a revocation under Allow", async () => {
     const test = await fixture();
-    await test.service.devices.computerAppApprovals.requestComputerAppAccess({
+    await test.legacy({
       ...test.input,
       access: "read",
     });
     const connection = await test.approve("read");
     await test.automatic();
     expect(
-      await test.service.devices.computerAppApprovals.requestComputerAppAccess({
+      await test.legacy({
         ...test.input,
         callId: "widen",
       }),
@@ -516,7 +536,7 @@ integration.sequential("Host computer-use approval transactions", () => {
       requestId: "ask",
     });
     await expect(
-      test.service.devices.computerAppApprovals.requestComputerAppAccess({
+      test.legacy({
         ...test.input,
         access: "read",
         callId: "grant-only",
@@ -524,7 +544,7 @@ integration.sequential("Host computer-use approval transactions", () => {
     ).rejects.toThrow("blocked");
     await test.automatic();
     await expect(
-      test.service.devices.computerAppApprovals.requestComputerAppAccess({
+      test.legacy({
         ...test.input,
         access: "read",
         callId: "grant-automatic",
@@ -541,7 +561,7 @@ integration.sequential("Host computer-use approval transactions", () => {
 
   it("keeps a computer-app reason longer than 500 characters on the new app request after revocation", async () => {
     const test = await fixture();
-    await test.service.devices.computerAppApprovals.requestComputerAppAccess({
+    await test.legacy({
       ...test.input,
       access: "read",
     });
@@ -556,7 +576,7 @@ integration.sequential("Host computer-use approval transactions", () => {
     });
     const reason = "Add every item from the shared shopping list. ".repeat(20).trim();
     expect(reason.length).toBeGreaterThan(500);
-    const requested = await test.service.devices.computerAppApprovals.requestComputerAppAccess({
+    const requested = await test.legacy({
       ...test.input,
       access: "read",
       callId: "grant-only-long-reason",

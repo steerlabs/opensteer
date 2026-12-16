@@ -51,7 +51,7 @@ export const AccessAskSchema = z.discriminatedUnion("kind", [
     .strictObject({
       kind: z.literal("data-app"),
       computerId: DeviceIdSchema.optional().describe(
-        "Its computer, when known; otherwise the person chooses.",
+        "Name the device when more than one offers this plugin.",
       ),
       dataApp: z
         .string()
@@ -122,7 +122,7 @@ export const access_request = defineAgentTool({
   opensRequest: true,
   title: "Request access",
   description:
-    "Ask the person for one thing this task lacks: a device switch, a desktop app, a phone screen, a device data app, a plugin account or a browser profile. A refusal's next names the exact ask to copy; listings give the ids for one made up front. Ask for several at once with parallel calls. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
+    "Ask ahead for one thing this task needs. Normal calls already ask when needed. Choose a device switch, a desktop app, a phone screen, a device data app, a plugin account or a browser profile. Use the ids from discovery. Ask for several at once with parallel calls. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
   input: z.strictObject({
     ask: AccessAskSchema,
     reason: z

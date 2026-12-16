@@ -204,6 +204,7 @@ interface ShellAuditMarkerDebt {
 }
 
 export interface ShellHubOptions {
+  readonly askFiles?: (token: string, deviceId: DeviceId, signal: AbortSignal) => Promise<string>;
   readonly authenticator: Pick<
     RunnerAuthenticator,
     "issueShellDataTicket" | "verifyShellDataTicket"
@@ -470,13 +471,23 @@ export class ShellHub implements ShellControlStreamHandler {
         `No computer ${input.target} is enrolled in this Deployment.`,
       );
     }
+    const ownership = await this.#options.store.effectiveMachineOwner(input.target);
+    if (
+      ownership?.effectiveOwner === scope.requestedBy &&
+      input.target !== scope.runnerId &&
+      !deviceAccess(target.policy).files &&
+      this.#options.askFiles
+    ) {
+      const machineId = await this.#options.store.requireSelfDeviceId(input.target);
+      const message = await this.#options.askFiles(input.token, machineId, input.signal);
+      throw rejection("reach_denied", message);
+    }
     if (!target.shell) {
       throw rejection(
         "module_unavailable",
         `${target.name} cannot accept connections from other computers yet; update Opensteer on it.`,
       );
     }
-    const ownership = await this.#options.store.effectiveMachineOwner(input.target);
     const reachableByPolicy = await this.#reachAdmits(input.target, target.policy, scope);
     const stopped = async () =>
       stoppedShell(target.name, await this.#options.store.requireSelfDeviceId(input.target));

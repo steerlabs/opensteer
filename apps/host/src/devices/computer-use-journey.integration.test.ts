@@ -1,3 +1,7 @@
+import { AccessAsk } from "../access/access-ask.js";
+import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
+import { RequestHold } from "../mcp/request-hold.js";
+import { computer_use } from "@opensteer/agent-tools/tools";
 import {
   DeviceIdSchema,
   createId,
@@ -406,22 +410,70 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
 
   async function replPhone(
     world: Awaited<ReturnType<typeof createWorld>>,
-    gateway: Awaited<ReturnType<typeof world.gateway>>,
+    _gateway: Awaited<ReturnType<typeof world.gateway>>,
     access: "read" | "read-write" = "read-write",
   ) {
     if (!world.phoneId || !world.fakePhone) throw new Error("Missing phone");
-    const result = await gateway.call("access_request", {
-      ask: { kind: "phone", computerId: world.phoneId, access },
-      reason: "Use the phone",
-    });
-    expect(result.isError).toBeUndefined();
-    const setup = (await world.persistence.listComputerAppSetupRequests(world.owner.userId)).find(
-      (row) => row.definitionId === "android-phone",
-    );
-    if (!setup) throw new Error("Missing phone approval");
-    await world.allowPhoneFromClient(setup);
+    await world.allowPhone(access);
     return world.fakePhone;
   }
+
+  it("automatically asks from an unresolved app lookup and continues the held script exactly once", async () => {
+    const world = await createWorld(database);
+    const abort = new AbortController();
+    try {
+      const run = await world.startRun("Find my notes");
+      const hold = new RequestHold({
+        store: world.store,
+        onError: (error) => {
+          throw error;
+        },
+        onStopped: () => {},
+        continuations: {
+          outcome: async (request) =>
+            request.status === "pending"
+              ? null
+              : {
+                  request,
+                  text: await continuationMessage(request, inventorySource(world.platform)),
+                },
+        },
+      });
+      const handlers = new DeviceToolHandlers({
+        devices: world.platform.devices,
+        access: new AccessAsk(database, () => world.commands, hold),
+      });
+      const thread = (await world.store.getThreadForOwner(run.threadId, world.owner.userId))!;
+      const call = handlers.computer_use({
+        caller: {
+          kind: "run",
+          key: "run:" + run.runId,
+          userId: world.owner.userId,
+          thread,
+          claims: run.claims,
+          accessMode: thread.accessMode,
+        },
+        operationKey: "use-notes",
+        input: computer_use.input.parse({
+          code: 'await (await (await app("Notes")).window()).observe()',
+        }),
+        signal: abort.signal,
+      });
+      const waiting = async () =>
+        (await world.store.requests.waitingOnUserPage({ userId: world.owner.userId, limit: 5 }))
+          .requests;
+      await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10000 });
+      expect(world.fakeMac.frames.filter((f) => f.operation === "observe")).toHaveLength(0);
+      await world.allowRequest((await waiting())[0]!.request.id);
+      const result = await call;
+      expect(result, JSON.stringify(result)).not.toHaveProperty("isError", true);
+      expect(world.fakeMac.frames.filter((f) => f.operation === "observe")).toHaveLength(1);
+      expect(await waiting()).toEqual([]);
+    } finally {
+      abort.abort();
+      await world.close();
+    }
+  });
 
   it("keeps the Run inventory fixed and checks computer execution availability per call", async () => {
     const world = await createWorld(database);
@@ -670,13 +722,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       try {
         const run = await world.startRun("Retain cancelled action audit");
         const gateway = await world.gateway(run);
-        await gateway.call("access_request", {
-          ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
-          reason: "Audit partial actions",
-        });
-        const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-        if (!setup) throw new Error("Missing approval");
-        await world.approveOnMac(setup);
+        await world.allowMac("Notes", "read-write");
         expect(
           (
             await gateway.call("computer_use", {
@@ -859,13 +905,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     try {
       const run = await world.startRun("Type a saved login");
       const gateway = await world.gateway(run);
-      await gateway.call("access_request", {
-        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
-        reason: "Type a saved login",
-      });
-      const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-      if (!setup) throw new Error("Missing approval");
-      await world.approveOnMac(setup);
+      await world.allowMac("Notes", "read-write");
       const loginRef = `lgn_${"a".repeat(32)}`;
       const result = await gateway.call("computer_use", {
         code: `const a=await app("Notes");const w=await a.window("${windowIds[0]}");await w.observe();await w.type({loginRef:"${loginRef}",field:"password"})`,
@@ -897,13 +937,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       const run = await world.startRun("Observe Notes, Calendar, Notes");
       const gateway = await world.gateway(run);
       for (const app of ["Notes", "Calendar"]) {
-        await gateway.call("access_request", {
-          ask: { kind: "app", computerId: world.macId, app, access: "read" },
-          reason: "Read app",
-        });
-        const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-        if (!setup) throw new Error("Missing approval");
-        await world.approveOnMac(setup);
+        await world.allowMac(app, "read");
       }
       world.imageGate.on = true;
       const result = await gateway.call("computer_use", {
@@ -1070,13 +1104,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     try {
       const run = await world.startRun("Use Notes code");
       const gateway = await world.gateway(run);
-      await gateway.call("access_request", {
-        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
-        reason: "Write Notes",
-      });
-      const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-      if (!setup) throw new Error("Missing Mac approval");
-      await world.approveOnMac(setup);
+      await world.allowMac("Notes", "read-write");
       world.imageGate.on = true;
       const result = await gateway.call("computer_use", {
         code: `const a=await app("Notes"); print(await apps()); print(await a.windows()); const w=await a.window("${windowIds[1]}"); const alias=await a.window("${windowIds[1]}"); await Promise.all([w.observe({screenshot:true}),alias.click(1)]); await w.type("milk"); return "finished"`,
@@ -1247,13 +1275,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     try {
       const run = await world.startRun("Mac guest result contract");
       const gateway = await world.gateway(run);
-      await gateway.call("access_request", {
-        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
-        reason: "Check action results",
-      });
-      const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-      if (!setup) throw new Error("Missing approval");
-      await world.approveOnMac(setup);
+      await world.allowMac("Notes", "read-write");
       const result = await gateway.call("computer_use", {
         code: 'globalThis.w=await (await app("Notes")).window(); await w.observe(); return [await w.click(1),await w.type("milk"),await w.key("cmd+s"),await w.setValue(1,"saved"),await w.scroll(1,"down"),await w.act([{type:"key",keys:"escape"}])]',
       });
@@ -1303,13 +1325,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     try {
       const run = await world.startRun("Mixed Mac version");
       const gateway = await world.gateway(run);
-      await gateway.call("access_request", {
-        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read" },
-        reason: "Read Notes",
-      });
-      const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-      if (!setup) throw new Error("Missing approval");
-      await world.approveOnMac(setup);
+      await world.allowMac("Notes", "read");
       world.macVersion.value = 1;
       const result = await gateway.call("computer_use", {
         code: 'const a=await app("Notes"); await a.windows()',
@@ -1388,13 +1404,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     try {
       const run = await world.startRun("Remember Notes after finishing");
       const gateway = await world.gateway(run);
-      await gateway.call("access_request", {
-        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
-        reason: "Read Notes",
-      });
-      const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-      if (!setup) throw new Error("Missing app approval");
-      await world.approveOnMac(setup);
+      await world.allowMac("Notes", "read-write");
       expect(
         (
           await gateway.call("computer_use", {
@@ -1562,21 +1572,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     let closeHost: (() => Promise<void>) | null = null;
     try {
       const run = await world.startRun("Included places");
-      const gateway = await world.gateway(run);
-      await gateway.call("access_request", {
-        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read" },
-        reason: "Read included Notes",
-      });
-      let [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-      if (!setup) throw new Error("Missing app approval");
-      await world.approveOnMac(setup);
-      await gateway.call("access_request", {
-        ask: { kind: "phone", computerId: world.phoneId, access: "read" },
-        reason: "Read included phone",
-      });
-      [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-      if (!setup) throw new Error("Missing phone approval");
-      await world.allowPhoneFromClient(setup);
+      await world.allowMac("Notes", "read");
+      await world.allowPhone("read");
       const places = new PlaceContextService({
         browser: {
           assertPagesUsable: async () => {
@@ -2318,7 +2315,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       computer: { apps: [{ name: "Notes" }] },
     });
 
-    // 3. Request under ask: pending, and the Mac is told to review it now.
+    // The task opens one command card. No setup request goes to the Mac.
     const pending = await a.call("access_request", {
       ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
       reason: "Add the groceries to the shared list.",
@@ -2326,29 +2323,16 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     expect(pending.isError).toBeUndefined();
     const pendingBody = json(pending);
     expect(pendingBody).toMatchObject({
-      kind: "computer.app.access",
+      kind: "person.question",
       status: "pending",
       replayed: false,
-      next: expect.stringContaining("Nothing is granted until they answer"),
     });
-    const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-    expect(setup).toMatchObject({
-      app: apps.notes,
-      reason: "Add the groceries to the shared list.",
-      threadTitle: "Shopping list",
+    expect(await world.persistence.listComputerAppSetupRequests(world.owner.userId)).toEqual([]);
+    expect((await world.requestById(pendingBody.requestId)).command).toMatchObject({
+      command: { change: { kind: "app", app: apps.notes, rule: "allow" } },
+      agentReason: "Add the groceries to the shared list.",
     });
-    await vi.waitFor(() => expect(world.fakeMac.reviews).toEqual([setup!.id]));
-
-    // Discovery reports pending access while the owner has not answered.
-    const waiting = json(await a.call("computer_apps", { computerId: world.macId }));
-    expect(waiting.computer.apps.find(({ name }: { name: string }) => name === "Notes")).toEqual({
-      name: "Notes",
-      bundleId: "com.apple.Notes",
-      blocked: expect.objectContaining({ code: "access_pending" }),
-    });
-
-    // 4. The person allows it on the Mac, which signs and consumes the request.
-    await world.approveOnMac(setup!);
+    await world.allowRequest(pendingBody.requestId);
     const fulfilled = await world.requestById(pendingBody.requestId);
     expect(fulfilled.status).toBe("fulfilled");
 
@@ -2361,10 +2345,9 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
 
       access: "read-write",
     });
-    expect(await continuationMessage(fulfilled, inventorySource(world.platform))).toBe(
-      `Request ${fulfilled.id} was fulfilled. Notes on ${mac} is ready. Use app("Notes", {computer:"Alex's Mac"}) in computer_use.`,
+    expect(await continuationMessage(fulfilled, inventorySource(world.platform))).toContain(
+      "access.set",
     );
-
     expect(notes).not.toHaveProperty("toolRefs");
     expect(notes).not.toHaveProperty("next");
     const [legacy] = await world.platform.listCallableTools({
@@ -2450,7 +2433,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     await world.close();
   });
 
-  it("keeps every Thread waiting on one approval per app, widening it rather than declining anyone", async () => {
+  it("settles all waiting tasks on Settings allow and scopes Not now to the same Run", async () => {
     const world = await createWorld(database);
     const runA = await world.startRun("Shopping list");
     const runB = await world.startRun("Weekly review");
@@ -2467,63 +2450,19 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
           reason: `Use ${app}.`,
         }),
       );
-      expect(body).toMatchObject({ kind: "computer.app.access", status: "pending" });
+      expect(body).toMatchObject({ kind: "person.question", status: "pending" });
       return body.requestId;
     };
-    const approvalFor = async (app: string) => {
-      const rows = (
-        await world.persistence.listComputerAppSetupRequests(world.owner.userId)
-      ).filter((row) => row.app?.displayName === app);
-      expect(rows).toHaveLength(1);
-      return rows[0]!;
-    };
-    const linkedTo = async (requestId: string) => {
-      const request = await world.requestById(requestId);
-      if (request.payload.kind !== "computer.app.access") throw new Error("Not an app Request");
-      return { status: request.status, setupRequestId: request.payload.setupRequestId };
-    };
-
-    // A wider ask first: the narrower one joins it, and nobody is declined.
     const notesA = await ask(a, "Notes", "read-write");
-    const notesApproval = await approvalFor("Notes");
     const notesB = await ask(b, "Notes", "read");
-    expect(await approvalFor("Notes")).toEqual(notesApproval);
-    expect(await linkedTo(notesA)).toEqual({ status: "pending", setupRequestId: notesApproval.id });
-    expect(await linkedTo(notesB)).toEqual({ status: "pending", setupRequestId: notesApproval.id });
-
-    // A narrower ask first: the approval widens under a new id, still naming the first task.
     const calendarA = await ask(a, "Calendar", "read");
-    const narrow = await approvalFor("Calendar");
     const calendarB = await ask(b, "Calendar", "read-write");
-    const widened = await approvalFor("Calendar");
-    expect(widened).toMatchObject({
-      access: "read-write",
-      threadId: runA.threadId,
-      threadTitle: "Shopping list",
-      reason: "Use Calendar.",
-    });
-    expect(widened.id).not.toBe(narrow.id);
-    expect(await linkedTo(calendarA)).toEqual({ status: "pending", setupRequestId: widened.id });
-    expect(await linkedTo(calendarB)).toEqual({ status: "pending", setupRequestId: widened.id });
-    await vi.waitFor(() => expect(world.fakeMac.reviews).toContain(widened.id));
-    // The narrow approval is gone, so a signature taken over it consumes nothing.
-    await expect(world.approveOnMac(narrow)).rejects.toThrow();
-
-    // One Allow each fulfils every Thread waiting on it, with a usable app selector.
-    await world.approveOnMac(notesApproval);
-    await world.approveOnMac(widened);
-    for (const [requestId, app] of [
-      [notesA, "Notes"],
-      [notesB, "Notes"],
-      [calendarA, "Calendar"],
-      [calendarB, "Calendar"],
-    ] as const) {
-      const request = await world.requestById(requestId);
-      expect(request.status).toBe("fulfilled");
-      expect(await continuationMessage(request, inventorySource(world.platform))).toBe(
-        `Request ${requestId} was fulfilled. ${app} on ${mac} is ready. Use app(${JSON.stringify(app)}, {computer:${JSON.stringify(mac)}}) in computer_use.`,
-      );
-    }
+    expect(await world.persistence.listComputerAppSetupRequests(world.owner.userId)).toEqual([]);
+    await world.allowRequest(notesA);
+    expect((await world.requestById(notesB)).status).toBe("fulfilled");
+    expect((await world.requestById(calendarB)).status).toBe("pending");
+    await world.allowRequest(calendarB);
+    expect((await world.requestById(calendarA)).status).toBe("fulfilled");
     // Both Threads share the wider personal grant, independent of ask order.
     const callable = await world.platform.listCallableTools({
       ownerUserId: world.owner.userId,
@@ -2539,20 +2478,25 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       ).toContain("act");
     }
 
-    // One Don't allow on the Mac declines every Thread waiting on it.
     const textEditA = await ask(a, "TextEdit", "read");
     const textEditB = await ask(b, "TextEdit", "read");
-    await world.platform.devices.computerAppApprovals.cancelComputerAppSetup({
-      requestId: (await approvalFor("TextEdit")).id,
-      ownerUserId: world.owner.userId,
+    const id = (await world.requestById(textEditA)).id;
+    await world.commands.decline({
+      requestId: id,
+      expectedRevision: (await world.store.requests.revision(id))!,
+      resolvedBy: world.owner.userId,
+      response: { kind: "form", answers: {} },
     });
-    for (const requestId of [textEditA, textEditB]) {
-      const request = await world.requestById(requestId);
-      expect(request.status).toBe("declined");
-      expect(await continuationMessage(request, inventorySource(world.platform))).toBe(
-        `Request ${requestId} was declined by the user. Continue the task without TextEdit on ${mac} and do not request it again unless the user asks.`,
-      );
-    }
+    const again = json(
+      await a.call("access_request", {
+        ask: { kind: "app", app: "TextEdit", access: "read" },
+        reason: "Same task.",
+      }),
+    );
+    expect(again).toMatchObject({ status: "declined", requestId: id });
+    expect((await world.requestById(textEditB)).status).toBe("pending");
+    const c = await world.gateway(await world.startRun("A new run"));
+    expect(await ask(c, "TextEdit", "read")).not.toBe(id);
     await world.close();
   });
 
@@ -2560,13 +2504,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     const world = await createWorld(database);
     const runA = await world.startRun("Shopping list");
     const a = await world.gateway(runA);
-    await a.call("access_request", {
-      ask: { kind: "app", app: "Notes", access: "read-write" },
-      reason: "Add the groceries.",
-    });
-    const [notesSetup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-    await world.approveOnMac(notesSetup!);
-
+    await world.allowMac("Notes", "read-write");
     // The Mac's owner turns on automatic approval there.
     await world.automaticOnMac();
     const catalog = json(await a.call("computer_apps", { query: "Computer use" }));
@@ -2583,9 +2521,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     );
     expect(calendar).toMatchObject({
       computerId: world.macId,
-      computer: mac,
-      app: { displayName: "Calendar", bundleId: "com.apple.iCal" },
-      kind: "computer.app.access",
+      kind: "person.question",
+      app: apps.calendar,
       requestId: null,
       status: "fulfilled",
     });
@@ -2597,48 +2534,17 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       ),
     ).toMatch(/^Looked at Calendar\nObservation obs-\d+ of Calendar \(Groceries\) — 2 elements\./u);
 
-    // More access than an approval holds is a prompt on the Mac, even now.
-    const textEdit = json(
-      await a.call("access_request", {
-        ask: { kind: "app", app: "TextEdit", access: "read" },
-        reason: "Read the draft.",
-      }),
-    );
-    expect(textEdit).toMatchObject({
-      kind: "computer.app.access",
-      requestId: null,
-      status: "fulfilled",
+    // The access adapter never widens a read-only rule.
+    await world.allowMac("TextEdit", "read");
+    const widen = await a.call("access_request", {
+      ask: { kind: "app", app: "TextEdit", access: "read-write" },
+      reason: "Fix the draft.",
     });
-    const reviews = world.fakeMac.reviews.length;
-    const widen = json(
-      await a.call("access_request", {
-        ask: { kind: "app", app: "TextEdit", access: "read-write" },
-        reason: "Fix the typo in the draft.",
-      }),
-    );
-    expect(widen).toMatchObject({
-      kind: "computer.app.access",
-      status: "pending",
-      next: expect.stringContaining("Nothing is granted until they answer"),
+    expect(widen.structuredContent).toMatchObject({
+      error: { access: { because: "tools", target: { kind: "app", app: apps.textEdit } } },
     });
-    await vi.waitFor(() => expect(world.fakeMac.reviews).toHaveLength(reviews + 1));
     expect(await world.appAccess()).toMatchObject({ TextEdit: "read" });
-    // The person declines it from anywhere; the thread is told to carry on without it.
-    const { request: declined } =
-      await world.platform.devices.computerAppApprovals.declineComputerAppAccess({
-        requestId: widen.requestId,
-        expectedRevision: (await world.store.requests.revision(widen.requestId))!,
-        resolvedBy: world.owner.userId,
-        response: { kind: "external", value: { decision: "declined" } },
-      });
-    expect(await continuationMessage(declined, inventorySource(world.platform))).toBe(
-      `Request ${declined.id} was declined by the user. Continue the task without TextEdit on ${mac} and do not request it again unless the user asks.`,
-    );
-    expect(await world.appAccess()).toMatchObject({ TextEdit: "read" });
-    // Declined elsewhere, so the Mac's panel for it closes: its next list no
-    // longer holds it.
-    const widenSetup = world.fakeMac.reviews.at(-1);
-    await vi.waitFor(() => expect(world.fakeMac.waiting()).not.toContain(widenSetup));
+    expect(await world.persistence.listComputerAppSetupRequests(world.owner.userId)).toEqual([]);
 
     // The deny list and an unknown app answer in the Mac's own words.
     expect(
@@ -2672,15 +2578,18 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
         ask: { kind: "app", app: "Calendar", access: "read" },
         reason: "Look at the week.",
       }),
-    ).toEqual(
-      toolRefusal(
-        "access_denied",
-        `Calendar is blocked on ${mac}. The owner can unblock it from any Opensteer app.`,
-      ),
-    );
-    expect(await a.call("computer_use", { code: 'await app("Calendar")' })).toEqual(
-      refusal(`blocked_by_owner: Calendar on ${mac} is blocked by its owner.`),
-    );
+    ).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { access: { because: "rule", target: { kind: "app", app: apps.calendar } } },
+      },
+    });
+    expect(await a.call("computer_use", { code: 'await app("Calendar")' })).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { access: { because: "rule", target: { kind: "app", app: apps.calendar } } },
+      },
+    });
     const listing = json(await a.call("computer_apps", { computerId: world.macId }));
     expect(listing.computer.apps).toEqual([
       expect.objectContaining({
@@ -2709,26 +2618,25 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       appApproval: "ask",
       requestId: "policy-ask",
     });
-    expect(await world.appAccess()).toEqual({ Notes: "read-write", Calendar: "blocked" });
+    expect(await world.appAccess()).toEqual({
+      Notes: "read-write",
+      Calendar: "blocked",
+      TextEdit: "read",
+    });
     expect(
       macRow(json(await a.call("computer_apps", { query: "Computer use" }))).computers[0],
     ).toMatchObject({ computerId: world.macId });
 
     const runD = await world.startRun("More notes");
     // Several Macs and no runnerId: the refusal names each with its id.
-    const studio = await world.addMac("Studio Mac");
+    await world.addMac("Studio Mac");
     const d2 = await world.gateway(runD);
     expect(
       await d2.call("access_request", {
         ask: { kind: "app", app: "Notes", access: "read" },
         reason: "Read the notes.",
       }),
-    ).toEqual(
-      toolRefusal(
-        "invalid_input",
-        `This task is not running on a Mac set up for computer use, so name one with computerId. These are set up: ${mac} (${world.macId}), Studio Mac (${studio}).`,
-      ),
-    );
+    ).toEqual(toolRefusal("invalid_input", "Name one computer for this app."));
 
     // An offline Mac is named, and nothing is created.
     world.fakeMac.detach();
