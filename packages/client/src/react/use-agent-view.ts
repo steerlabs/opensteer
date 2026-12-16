@@ -1,5 +1,7 @@
+import { accessProposal } from "../access/requests.js";
+import { useAccessReceipt } from "./use-access-request.js";
 import type { AgentConnectionId, AgentOperationView } from "@opensteer/core";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState, useEffect, useRef } from "react";
 import { agentActivityRevision, agentLiveOf } from "../host/agent-live.js";
 import { requestAgentId } from "../host/agent-work.js";
 import { agentDock, agentHistory } from "../host/agent-view.js";
@@ -23,7 +25,7 @@ const sameAsks = (left: readonly WaitingRequestView[], right: readonly WaitingRe
 export function useAgentView(
   client: HostClient,
   connectionId: string,
-  options: { readonly sharedDeviceName?: string | null } = {},
+  options: { readonly sharedDeviceName?: string | null; readonly requestId?: string | null } = {},
 ) {
   const agents = useConnectedAgents(client);
   const connection = agents.connections?.find(({ id }) => id === connectionId) ?? null;
@@ -40,6 +42,29 @@ export function useAgentView(
     [connectionId],
   );
   const asks = useHostSelector(client, selectAsks, sameAsks);
+  // A connected agent has no task transcript to hold the receipt. Read the answer
+  // when the ask leaves the live list, even if a different device answered it.
+  const previous = useRef(asks);
+  const [last, setLast] = useState<string | null>(null);
+  useEffect(() => setLast(null), [connectionId, options.requestId]);
+  useEffect(() => {
+    const settled = previous.current.find(
+      ({ request }) =>
+        requestAgentId(request) === connectionId &&
+        request.command &&
+        accessProposal(request.command) &&
+        !asks.some((item) => item.request.id === request.id),
+    );
+    previous.current = asks;
+    if (settled) setLast(settled.request.id);
+  }, [connectionId, asks]);
+  const focused = last ?? options.requestId ?? null;
+  const receipt = useAccessReceipt(
+    client,
+    null,
+    asks.some(({ request }) => request.id === focused) ? null : focused,
+    connectionId,
+  );
   const read = useConnectedAgentHistory(client, connectionId, agentActivityRevision(live));
   const targets = useMemo(
     () => read.page?.operations.map(({ target }) => target) ?? [],
@@ -80,6 +105,7 @@ export function useAgentView(
     phase,
     live,
     asks,
+    receipt,
     history,
     dock,
     /** Stop or Resume is on its way to the Home. */
