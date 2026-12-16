@@ -24,7 +24,15 @@ test.each(["page", "webhook"])(
     const authority = new PluginAuthority({
       store: {} as OpensteerStore,
       settings: {
-        settings: async () => [{ pluginId: "app_test", access: "off" }],
+        settings: async () => [
+          {
+            pluginId: "app_test",
+            access: "off",
+            decision: "refuse",
+            tools: { kind: "all" },
+            accountRules: [],
+          },
+        ],
       } as unknown as PluginAgentStore,
       owner: async () => owner,
     });
@@ -45,7 +53,15 @@ test.each(["all", "read-only", "off"] as const)(
     const authority = new PluginAuthority({
       store: {} as OpensteerStore,
       settings: {
-        settings: async () => [{ pluginId: "app_test", access }],
+        settings: async () => [
+          {
+            pluginId: "app_test",
+            access,
+            decision: access === "off" ? "refuse" : "allow",
+            tools: { kind: "all" },
+            accountRules: [],
+          },
+        ],
       } as unknown as PluginAgentStore,
       owner: async () => createId("user"),
     });
@@ -59,6 +75,53 @@ test.each(["all", "read-only", "off"] as const)(
     ).toMatchObject({ allowed: access === "all" });
   },
 );
+
+test("the engine must account for every link in a single dispatch, in either order", async () => {
+  const owner = createId("user");
+  const authority = new PluginAuthority({
+    store: {} as OpensteerStore,
+    settings: {
+      settings: async () => [
+        {
+          pluginId: "app_test",
+          access: "all",
+          decision: "allow",
+          tools: { kind: "all" },
+          askUnlisted: true,
+          linkedAccounts: ["acc_work", "acc_private", "acc_unlisted"],
+          accountRules: [
+            { accountId: "acc_work", decision: "allow", tools: { kind: "readOnly" } },
+            { accountId: "acc_private", decision: "allow", tools: { kind: "all" } },
+          ],
+        },
+      ],
+    } as unknown as PluginAgentStore,
+    owner: async () => owner,
+  });
+  const dispatch = (write: boolean, ...userAccounts: string[]) =>
+    authority.authorize({
+      caller: "personal",
+      mode: "automatic",
+      operation: "background",
+      plugin: "app_test",
+      version: "v1",
+      tool: "mail",
+      write,
+      userAccounts,
+    });
+  expect(await dispatch(true, "acc_private")).toMatchObject({ allowed: true });
+  for (const ids of [
+    ["acc_private", "acc_work"],
+    ["acc_work", "acc_private"],
+  ]) {
+    expect(await dispatch(true, ...ids)).toMatchObject({ allowed: false });
+    expect(await dispatch(false, ...ids)).toMatchObject({ allowed: true });
+  }
+  expect(await dispatch(false, "acc_private", "acc_unlisted")).toMatchObject({
+    allowed: false,
+    reason: "plugin-ask",
+  });
+});
 
 test("retires completed occurrences while retaining a handed-off execution", async () => {
   const authority = new PluginAuthority({

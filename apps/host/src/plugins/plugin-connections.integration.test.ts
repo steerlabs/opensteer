@@ -23,6 +23,60 @@ const tasksOnly = { scope: "selected", tasks: true, resources: [] } as const;
 const person = { kind: "person" } as const;
 
 describeStore("plugin connections", (test) => {
+  test("a delegated plugin cannot add a tool and loses it when its parent does", async ({
+    storeFixture,
+  }) => {
+    const { database, startRunFixture } = storeFixture;
+    const { userId } = await startRunFixture("plugin-parent-tools");
+    const connections = new AgentConnectionStore(database);
+    const grant = (tools: string[]): AgentGrant => ({
+      scope: "selected",
+      tasks: false,
+      resources: [
+        { kind: "plugin", access: "read", target: { kind: "installed", pluginId: "mail" }, tools },
+      ],
+    });
+    const parent = await connections.create({
+      userId,
+      label: "Publisher",
+      clientName: "Publisher",
+      accessMode: "auto",
+      resource: "local",
+      grant: grant(["list", "read"]),
+    });
+    await connections.connect(parent.id, { accessHash: randomUUID() });
+    const app = await new PagePlugins(database).commit({
+      scope: {
+        userId,
+        threadId: null,
+        runId: null,
+        callerKey: `connection:${parent.id}`,
+        originConnectionId: parent.id,
+      },
+      name: "Reader",
+      publishKey: randomUUID(),
+      html: { sha256: "a".repeat(64), sizeBytes: 20 },
+    });
+    const bind = (tools: string[]) =>
+      connections.bindPlugin({
+        userId,
+        pluginId: app.appId,
+        version: app.version,
+        subject: { kind: "connection", agentConnectionId: parent.id },
+        connection: { grant: grant(tools), accessMode: "auto" },
+        widening: "parent-delegation",
+      });
+    await expect(bind(["read", "other"])).rejects.toMatchObject({ code: "not_found" });
+    await bind(["read", "list"]);
+    const child = await connections.pluginBinding(userId, app.appId, app.version);
+    await connections.update(userId, {
+      connectionId: parent.id,
+      expectedRevision: 1,
+      grant: grant(["list"]),
+    });
+    const held = await liveAgentConnection(database, userId, child!.id, { acting: false });
+    expect(held.grant).toMatchObject(grant(["list"]));
+  });
   for (const version of [1, 2] as const) {
     test(`joins live v${version} MCP ancestry and cleans the child before finishing parent Disconnect`, async ({
       storeFixture,
@@ -274,7 +328,7 @@ describeStore("plugin connections", (test) => {
       // The version commit wrote the plugin's switch; the person turns it Off.
       const switched = await database
         .updateTable("pluginAgentSettings")
-        .set({ access: "off" })
+        .set({ decision: "refuse" })
         .where("ownerUserId", "=", userId)
         .where("pluginId", "=", app.appId)
         .executeTakeFirstOrThrow();

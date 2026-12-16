@@ -177,14 +177,15 @@ export function grantCoverage(
         on drivers.device_id = whole.id and drivers.role = 'self' and drivers.detached_at is null
       join runners on runners.id = drivers.runner_id and runners.revoked_at is null
     ), reached_servers as (
-      select placement.plugin_id, true as writes
+      select placement.plugin_id, true as writes, null::jsonb as tools
       from held join plugin_servers placement on placement.computer_id = held.runner_id
       union all
-      select entry->'target'->>'pluginId', entry->>'access' = 'read-write'
+      select entry->'target'->>'pluginId', entry->>'access' = 'read-write', entry->'tools'
       from named where entry->>'kind' = 'plugin' and entry->'target'->>'kind' = 'installed'
     ), server_parts as (
       select plugin.id, coalesce(version.server->>'transportId', plugin.id) as transport_id,
-        case when bool_or(reached.writes) then 'read-write' else 'read' end as access
+        case when bool_or(reached.writes) then 'read-write' else 'read' end as access,
+        case when bool_and(reached.tools is not null) then (jsonb_agg(reached.tools)->0) end as tools
       from reached_servers reached join plugins plugin on plugin.id = reached.plugin_id
       join plugin_servers placement on placement.plugin_id = plugin.id and placement.version = plugin.active_version
       join plugin_versions version on (version.plugin_id, version.version) = (plugin.id, placement.version)
@@ -193,8 +194,8 @@ export function grantCoverage(
       group by plugin.id, transport_id
     )
     select jsonb_build_object(
-      'serverParts', coalesce((select jsonb_agg(jsonb_build_object(
-        'pluginId', id, 'transportId', transport_id, 'access', access)) from server_parts), '[]'::jsonb),
+      'serverParts', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+        'pluginId', id, 'transportId', transport_id, 'access', access, 'tools', tools))) from server_parts), '[]'::jsonb),
       'devices', coalesce((select jsonb_agg(distinct id) from live), '[]'::jsonb),
       'homes', coalesce((select jsonb_agg(distinct id) from live where device_kind = 'home'), '[]'::jsonb),
       'resources', coalesce((select jsonb_agg(resource) from (
@@ -234,6 +235,7 @@ const GrantCoverageSchema = z.object({
       z.object({
         pluginId: z.string(),
         transportId: z.string(),
+        tools: z.array(z.string()).optional(),
         access: z.enum(["read", "read-write"]),
       }),
     )
@@ -354,7 +356,11 @@ export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): Held
       server.access,
       pluginServerAccess(parent, server.pluginId),
     );
-    return access ? [{ ...server, access }] : [];
+    const parentServer = coveredPluginServers(parent).find(
+      (part) => part.pluginId === server.pluginId,
+    );
+    const tools = intersectToolNames(server.tools, parentServer?.tools);
+    return access ? [{ ...server, access, ...(tools ? { tools } : {}) }] : [];
   });
   return {
     scope: "selected",
@@ -1549,34 +1555,33 @@ async function ownedThread(database: Kysely<DatabaseSchema>, id: ThreadId, owner
   return thread;
 }
 
-/**
- * May this admitted execution touch this concrete resource? The grant's ceiling only: the
- * owner's own approval, its access level and the Device switch are intersected by the caller.
- */
-/**
- * The person's switch on a plugin, Off or All, read here and nowhere else. Off: for every agent the
- * plugin is nothing at all (its tools, its page, its schedules, its engine's calls). All: the grant
- * and the task's mode decide, at the door, as for anything else the Home holds.
- */
+/** SQL preflight only. An allowed account can run under an Ask default.
+ * The actual tool and accounts are checked at dispatch. */
+export const pluginUnavailable = sql<boolean>`(settings.decision = 'refuse' or
+  (settings.decision = 'ask' and not settings.account_rules @> '[{"decision":"allow"}]'::jsonb))`;
+
 export function pluginsOff(database: Kysely<DatabaseSchema>, ownerId: UserId) {
   return database
-    .selectFrom("pluginAgentSettings as switch")
-    .select("switch.pluginId")
-    .where("switch.ownerUserId", "=", ownerId)
-    .where("switch.access", "=", "off");
+    .selectFrom("pluginAgentSettings as settings")
+    .select("settings.pluginId")
+    .where("settings.ownerUserId", "=", ownerId)
+    .where(pluginUnavailable);
 }
-/** Whether the person left this plugin on (All); see `pluginsOff`. */
 export async function pluginOn(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
   pluginId: string,
 ): Promise<boolean> {
   const off = await pluginsOff(database, ownerId)
-    .where("switch.pluginId", "=", pluginId)
+    .where("settings.pluginId", "=", pluginId)
     .executeTakeFirst();
   return off === undefined;
 }
 
+/**
+ * May this admitted execution touch this concrete resource? The grant's ceiling only: the
+ * owner's own approval, its access level and the Device switch are intersected by the caller.
+ */
 export function authorizeTarget(
   execution: Pick<ExecutionAuthority, "actor" | "agentConnection">,
   target: ExecutionGrantTarget,
@@ -1667,7 +1672,7 @@ export async function executionEnvironmentIsAvailableToUser(
  * the Home's own computer needs only what a task needs (Tasks, read by the caller's standing);
  * any other computer needs what a shell there needs (`authorizeTarget` over `grantAsHeld` with
  * `{ kind: "shell", deviceId }`): `everything` (never a chat anyone may speak in,
- * `effectiveConnectionGrant`), or a selected grant naming that computer's live device whole. A
+ * `effectiveConnectionGrant`), or a selected grant naming that computer's live device or its files. A
  * task there runs commands there. The only definition: the connection's standing reads it for a
  * target (`readConnectionStanding`), the door asks it (`admitExecutionComputer`), and the
  * Disconnect set reads it over its own row (`connectionAttempts`).
@@ -1690,8 +1695,9 @@ export function lineageHoldsComputer(
         where held_driver.runner_id = held_environment.runner_id and held_driver.role = 'self'
           and held_driver.detached_at is null and held_device.removed_at is null
           and held_device.kind <> 'home'
-          and ${grant}->'resources' @> jsonb_build_array(
-            jsonb_build_object('kind', 'device', 'deviceId', held_device.id)))))))`;
+          and (${grant}->'resources' @> jsonb_build_array(
+            jsonb_build_object('kind', 'device', 'deviceId', held_device.id))
+            or ${grant}->'files' ? held_device.id))))))`;
 }
 
 /** A standing read's computer: the environment named, the one a task runs on, or an automation's. */

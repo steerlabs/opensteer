@@ -15,6 +15,7 @@ import {
   pluginScheduleApprovalsPageMax,
   type PluginResourceCategory,
 } from "@opensteer/protocol";
+import { pluginAskMessage } from "./plugin-permission.js";
 import { CurrentPluginRequest } from "./engine-authority.js";
 import {
   engineHomeCall,
@@ -68,6 +69,7 @@ import { SqlClient } from "effect/sql";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   createPluginEngine,
+  invocationAccounts,
   toEffectRuntime,
   runtimeAdapter,
   makePluginEngineStorage,
@@ -390,7 +392,12 @@ export async function startEngine(
                 permission.allowed
                   ? Effect.void
                   : Effect.fail(
-                      new PluginServiceError("forbidden", "Plugin access does not allow this work"),
+                      new PluginServiceError(
+                        "forbidden",
+                        permission.reason === "plugin-ask"
+                          ? pluginAskMessage
+                          : "Plugin access does not allow this work",
+                      ),
                     ),
               ),
             ),
@@ -495,7 +502,15 @@ export async function startEngine(
             new PluginServiceError("forbidden", "Plugin authority changed before dispatch"),
         ) =>
           callback("authorize", input).pipe(
-            Effect.flatMap(({ allowed }) => (allowed ? Effect.void : Effect.fail(refusal()))),
+            Effect.flatMap(({ allowed, reason }) =>
+              allowed
+                ? Effect.void
+                : Effect.fail(
+                    reason === "plugin-ask"
+                      ? new PluginServiceError("forbidden", pluginAskMessage)
+                      : refusal(),
+                  ),
+            ),
           );
         /**
          * The owner's standing for background work. With a workflow run, the Home also admits it
@@ -511,6 +526,8 @@ export async function startEngine(
           run?: string,
           userAccounts?: string[],
           write = true,
+          tool?: string,
+          version?: string,
         ) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
@@ -526,20 +543,25 @@ export async function startEngine(
               ...(run ? { workflowRun: run } : {}),
               ...(scheduledExecution ? { scheduledExecution } : {}),
               ...(userAccounts ? { userAccounts, write } : {}),
+              ...(tool ? { tool } : {}),
+              ...(version ? { version } : {}),
             });
             if (allowed) return;
+            if (refusal) return yield* Effect.fail(refusal());
             return yield* Effect.fail(
-              reason === "starter_changed"
+              reason === "plugin-ask"
                 ? new WorkflowFailure({
                     reason: "approval",
                     retryable: false,
-                    message: workflowStarterRefusedMessage,
+                    message: pluginAskMessage,
                   })
-                : (refusal?.() ??
-                    new PluginServiceError(
-                      "forbidden",
-                      "Plugin authority changed before dispatch",
-                    )),
+                : reason === "starter_changed"
+                  ? new WorkflowFailure({
+                      reason: "approval",
+                      retryable: false,
+                      message: workflowStarterRefusedMessage,
+                    })
+                  : new PluginServiceError("forbidden", "Plugin authority changed before dispatch"),
             );
           });
         const beforeResourceWrite = (
@@ -582,24 +604,31 @@ export async function startEngine(
           }).pipe(Effect.orDie);
         const nativeRuntime = toEffectRuntime(local.runtime, blobs);
         const dispatch = <A, E, R>(
-          input: { app: string } & HostContext,
+          input: { app: string; build: string; tool?: string; name?: string } & HostContext,
           write: boolean,
           work: Effect.Effect<A, E, R>,
         ) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
             const userAccounts = userAccountIds(Redacted.value(input.accounts));
+            const tool = input.tool ?? input.name;
+            const version = yield* engineDeploymentOfBuild(sql, input.app, input.build).pipe(
+              Effect.mapError(() => new RuntimeProtocolFailed({ reason: "unrecognized" })),
+            );
+            if (!version) return yield* new RuntimeProtocolFailed({ reason: "unrecognized" });
             yield* (
               request
                 ? check({
                     ...request.context,
                     operation: request.operation,
                     plugin: input.app,
+                    version,
+                    ...(tool ? { tool } : {}),
                     write,
                     userAccounts,
                     ...(request.execution ? { execution: request.execution } : {}),
                   })
-                : standing(input.app, undefined, undefined, userAccounts, write)
+                : standing(input.app, undefined, undefined, userAccounts, write, tool, version)
             ).pipe(Effect.mapError(() => new RuntimeProtocolFailed({ reason: "unrecognized" })));
             yield* accountAdapter
               .recheckLinks(input.app, Redacted.value(input.accounts))
@@ -988,7 +1017,9 @@ export async function startEngine(
                     )
                   : new PluginExecutionRefused(
                       "forbidden",
-                      "Plugin operation is not authorized",
+                      result.reason === "plugin-ask"
+                        ? pluginAskMessage
+                        : "Plugin operation is not authorized",
                       result.reason,
                     ),
               ),
@@ -2024,6 +2055,9 @@ export async function startEngine(
                 ...context,
                 operation: "resultAccess",
                 plugin: target.plugin,
+                version: target.version,
+                tool: target.tool,
+                userAccounts: target.userAccounts,
                 write: target.write,
               });
               if (!permission.allowed) return false;
@@ -2031,8 +2065,15 @@ export async function startEngine(
                 const providers = yield* callback("providers", context);
                 if (
                   !providers.some(
-                    ({ id, version, blocked }) =>
-                      id === target.plugin && version === target.version && !blocked,
+                    ({ id, version, blocked, tools }) =>
+                      id === target.plugin &&
+                      version === target.version &&
+                      !blocked &&
+                      (!target.tool ||
+                        tools.some(
+                          (tool) =>
+                            tool.name === target.tool && (tool.readOnly !== true) === target.write,
+                        )),
                   )
                 )
                   return false;
@@ -2047,6 +2088,7 @@ export async function startEngine(
                       undefined,
                       permission.accountAccess?.[app],
                       target.write,
+                      target.tool,
                     ),
                   ) !== target.accountSelection
                 )
@@ -2140,6 +2182,40 @@ export async function startEngine(
               );
             const requestId = Schema.decodeUnknownSync(InteractionId)(interaction.requestId);
             const pending = yield* manager.pendingInteraction(context.caller, requestId);
+            const targets = [...record.targets.values()];
+            if (pending?.status === "approval-required") {
+              const call = pending.invocation;
+              targets.push({
+                plugin: call.app,
+                tool: call.tool,
+                version: call.version,
+                write: call.kind !== "query",
+                userAccounts: Object.values(invocationAccounts(call).user ?? {}).flat(),
+              });
+            }
+            for (const { plugin, version, tool, write, userAccounts } of targets) {
+              const access = yield* callback("authorize", {
+                ...context,
+                execution: record.view.id,
+                operation,
+                plugin,
+                version,
+                tool,
+                write,
+                userAccounts,
+              });
+              if (!access.allowed) {
+                yield* manager.discard(context.caller, requestId);
+                return update(record, {
+                  state: "cancelled",
+                  interaction: null,
+                  reason:
+                    access.reason === "plugin-ask"
+                      ? pluginAskMessage
+                      : "Plugin access changed while the call was waiting.",
+                });
+              }
+            }
             if (pending)
               yield* backend(context, record.view.id, record.direct).authorizeElicitation(
                 pending.status === "approval-required"

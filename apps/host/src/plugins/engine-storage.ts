@@ -404,3 +404,48 @@ export const engineDeploymentOfBuild = (sql: SqlClient.SqlClient, app: string, b
     where app.id = ${app} and deployment.build = ${build}
     order by (deployment.id = app.active_deployment) desc
     limit 1`.pipe(Effect.map(([row]) => row?.deployment));
+
+/** Read the active build's published tools and user links without running plugin code. */
+export async function installedPluginSources(database: Kysely<DatabaseSchema>, ids: string[]) {
+  if (!ids.length) return [];
+  const {
+    rows: [schema],
+  } = await sql<{
+    present: boolean;
+  }>`select to_regclass('plugin_engine.opensteer_account_links') is not null as present`.execute(
+    database,
+  );
+  if (!schema?.present) return [];
+  const { rows } = await sql<{
+    id: string;
+    tools: { name: string; readOnly: boolean }[] | null;
+    accounts: { accountId: string; label: string }[];
+    missing: boolean;
+  }>`
+    select app.id,
+      (select jsonb_agg(jsonb_build_object('name',name,'readOnly',read_only) order by name)
+        from (select tool.name, bool_and(tool.read_only) as read_only
+          from plugin_engine.plugin_engine_tool_search_listings listing
+          join plugin_engine.plugin_engine_tool_search tool using(listing)
+          where listing.app=app.id and listing.deployment=deployment.id and listing.superseded is null
+          group by tool.name order by tool.name limit 1000) tools) as tools,
+      coalesce((select jsonb_agg(jsonb_build_object('accountId',account.id,'label',account.label) order by account.id)
+        from plugin_engine.plugin_engine_accounts account
+        where account.id in (
+          select link.account from plugin_engine.opensteer_account_links link
+          where link.app=app.id and link.scope='user' and
+            deployment.requirements::jsonb->'accounts'->link.requirement->>'scope'='user'
+            and (deployment.requirements::jsonb->'accounts'->link.requirement->>'cardinality'='many'
+              or link.account=(select latest.account from plugin_engine.opensteer_account_links latest
+                where latest.app=app.id and latest.requirement=link.requirement and latest.scope='user'
+                order by latest.created_at desc,latest.account desc limit 1)))), '[]') as accounts,
+      exists(select 1 from jsonb_each(deployment.requirements::jsonb->'accounts') required
+        where required.value->>'cardinality'='one' and not exists (
+          select 1 from plugin_engine.opensteer_account_links link where link.app=app.id
+          and link.requirement=required.key and link.scope=required.value->>'scope')) as missing
+    from plugin_engine.plugin_engine_apps app
+    join plugin_engine.plugin_engine_deployments deployment on deployment.id=app.active_deployment
+    where app.owner=${pluginOwnerId} and app.id=any(${ids}::text[])
+  `.execute(database);
+  return rows;
+}

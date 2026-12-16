@@ -147,6 +147,7 @@ export * from "./device-store.js";
 
 export type { DatabaseSchema, PersonalTabTable, TabLayoutTable } from "./schema.js";
 export * from "./plugin-agent-store.js";
+export * from "./plugin-rule-store.js";
 export * from "./plugin-schedule-store.js";
 export * from "./plugin-workflow-authority-store.js";
 

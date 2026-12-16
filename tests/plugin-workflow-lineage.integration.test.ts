@@ -19,6 +19,7 @@ import {
 } from "../packages/core/src/index.js";
 import {
   admitPluginSchedule,
+  setPluginRule,
   AgentConnectionStore,
   CommandRequestStore,
   createDatabase,
@@ -445,6 +446,84 @@ test("narrowing the starter's task after the start refuses the run's next step, 
   expect(await deadline(settled(runId), "The refused run never ended")).toMatchObject(refused);
   expect(await openRequests()).toEqual([]);
 });
+
+function changeAccess(rule: "ask" | "refuse") {
+  return setPluginRule(
+    database,
+    {
+      type: "access.set",
+      idempotencyKey: randomUUID(),
+      change: { kind: "plugin", pluginId: plugin, source: { kind: "plugin" }, rule },
+    },
+    { ownerUserId: personal.userId },
+  );
+}
+
+test.each(["ask", "refuse"] as const)(
+  "%s stops the next workflow step without a request",
+  async (decision) => {
+    const caller = await run("full-access");
+    beforeFirstStep = () => changeAccess(decision);
+    const answer = await send(caller, startCommand());
+    if (answer.status !== "done") throw new Error("The start asked");
+    const { runId } = z.object({ runId: z.string() }).parse(answer.result);
+    expect(await deadline(settled(runId), "Workflow still running")).toMatchObject({
+      status: "errored",
+      error: "approval",
+      failure: {
+        message:
+          decision === "ask" ? expect.stringMatching(/asked first/) : workflowStarterRefusedMessage,
+      },
+    });
+    expect(await openRequests()).toEqual([]);
+  },
+);
+
+test.each(["ask", "refuse"] as const)(
+  "%s skips a due schedule and refuses webhooks",
+  async (decision) => {
+    const caller = await run("full-access");
+    const enabled = await send(caller, {
+      type: "plugins.schedule.configure",
+      pluginId: plugin,
+      schedule: "begin",
+      enabled: true,
+    });
+    if (enabled.status === "pending") await approve(enabled.requestId);
+    await changeAccess(decision);
+    await expect(
+      service.webhook(
+        {
+          plugin,
+          subscription: "whk_skipped_fixture",
+          request: { url: "https://example.com/", method: "GET", headers: {}, body: "" },
+        },
+        owner,
+      ),
+    ).rejects.toMatchObject({
+      message:
+        decision === "ask"
+          ? expect.stringMatching(/asked first/)
+          : "Plugin operation is not authorized",
+    });
+    await sql`update plugin_engine.plugin_engine_schedules set next_at=now() at time zone 'UTC' where app=${plugin} and name='begin'`.execute(
+      database,
+    );
+    await vi.waitFor(
+      async () => {
+        const { rows } = await sql<{
+          skipped: boolean;
+        }>`select next_at > (now() at time zone 'UTC') as skipped from plugin_engine.plugin_engine_schedules where app=${plugin} and name='begin'`.execute(
+          database,
+        );
+        expect(rows).toEqual([{ skipped: true }]);
+      },
+      { timeout: 20000 },
+    );
+    expect(await openRequests()).toEqual([]);
+    expect(await runIds()).toEqual([]);
+  },
+);
 
 test("an unchanged start the door ran now runs every step", async () => {
   const caller = await run("full-access");

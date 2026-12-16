@@ -41,7 +41,7 @@ import {
 } from "./device-access-compiler.js";
 import { storedComputerApp } from "./computer-connection-writes.js";
 import { fulfillDeviceAccessRequestsInTransaction } from "./request-store.js";
-import { setPluginRule } from "./plugin-rule-store.js";
+import { setPluginRule, type PluginRuleEffect } from "./plugin-rule-store.js";
 
 type Tx = Transaction<DatabaseSchema>;
 export interface DeviceAccessEffects {
@@ -130,11 +130,18 @@ export async function setAccessRule(
 ) {
   const { identity, ownerUserId } = writer;
   return commitPersonalMutation(database, async (tx, mutation) => {
-    const savedEffects: { current: DeviceAccessEffects | null } = { current: null };
+    const savedEffects: { current: DeviceAccessEffects | null; plugin: PluginRuleEffect | null } = {
+      current: null,
+      plugin: null,
+    };
     const result = await administrationCommand<AccessSetResult>(tx, identity, async () => {
       const change = command.change;
       const deviceId = accessDeviceId(change);
-      if (!deviceId) return setPluginRule(tx, command, writer);
+      if (!deviceId)
+        return setPluginRule(tx, command, {
+          ...writer,
+          pluginChanged: (effect) => (savedEffects.plugin = effect),
+        });
       const device = await tx
         .selectFrom("devices")
         .selectAll()
@@ -278,10 +285,8 @@ export async function setAccessRule(
         await fulfillDeviceAccessRequestsInTransaction(tx, deviceId, saved.policy);
       return { type: command.type, outcome: "saved", decision, revision: String(saved.revision) };
     });
-    return {
-      result,
-      effects: savedEffects.current,
-    };
+    // Nothing to act on when the command was a replay or a conflict.
+    return { result, effects: savedEffects.current, plugin: savedEffects.plugin };
   });
 }
 

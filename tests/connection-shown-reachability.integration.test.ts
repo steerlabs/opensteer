@@ -4,10 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { AgentGrant } from "../packages/core/src/index.js";
 
 import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
-import {
-  grantAccess,
-  integrationGateway,
-} from "../apps/host/src/runtime/computer-apps.test-support.js";
+import { integrationGateway } from "../apps/host/src/runtime/computer-apps.test-support.js";
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import { statementsSent } from "../apps/host/src/runtime/statements.test-support.js";
 import {
@@ -121,12 +118,6 @@ integration("what a connection is shown", () => {
         ),
       );
       const first = await dispatchCallerRun(w.host, w.caller, { key: "calendar", title: "Plan" });
-      const firstGateway = keep(await integrationGateway(first.integrationTools));
-      await grantAccess(w.host, firstGateway, {
-        access: "read-write",
-        connectionId: w.calendar,
-        integration: "apple-calendar",
-      });
       await first.complete();
       await w.host.store.updateThreadAccessMode({
         threadId: first.threadId,
@@ -201,11 +192,6 @@ integration("what a connection is shown", () => {
     const run = await dispatchCallerRun(w.host, w.caller, { key: "cost", title: "Plan" });
     closers.unshift(() => run.complete());
     const gateway = keep(await integrationGateway(run.integrationTools));
-    await grantAccess(w.host, gateway, {
-      access: "read-write",
-      connectionId: w.calendar,
-      integration: "apple-calendar",
-    });
     // Warm, as a Run's first listing is.
     await gateway.call("plugin_search", { query: "calendar" });
     const sent = await statements(() => gateway.call("plugin_search", { query: "calendar" }));
@@ -294,11 +280,6 @@ integration("what a connection is shown", () => {
     const run = await dispatchCallerRun(w.host, w.caller, { key: "setting", title: "Plan" });
     closers.unshift(() => run.complete());
     const gateway = keep(await integrationGateway(run.integrationTools));
-    await grantAccess(w.host, gateway, {
-      access: "read-write",
-      connectionId: w.calendar,
-      integration: "apple-calendar",
-    });
     await setPluginAccess(w, "off");
     const path = pathForms(namespaceOf(w.calendar), "create_event")[0]!;
     const off = {

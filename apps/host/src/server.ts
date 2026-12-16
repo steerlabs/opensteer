@@ -3303,7 +3303,11 @@ export async function createHostServer(
   const accessCommand: AccessCommand = async (command, writer) => {
     const deviceId = accessDeviceId(command.change);
     const save = () => setAccessRule(dependencies.store.database, command, writer);
-    if (!deviceId) return (await save()).result;
+    if (!deviceId) {
+      const { result, plugin } = await save();
+      if (plugin) await dependencies.plugins?.ruleChanged(writer.ownerUserId, plugin);
+      return result;
+    }
     const runner = await dependencies.store.getDeviceSelfRunnerId(deviceId);
     const apply = async () => {
       const { result, effects } = await save();

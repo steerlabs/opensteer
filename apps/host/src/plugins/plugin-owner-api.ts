@@ -212,6 +212,15 @@ export class PluginOwnerApi {
     return promise.catch(hostError);
   }
 
+  async ruleChanged(
+    userId: UserId,
+    { pluginId, accessChanged, narrowed, off }: import("@opensteer/database").PluginRuleEffect,
+  ) {
+    if (off || narrowed)
+      await this.#options.cancelPlugin?.(userId, pluginId, off ? "off" : "account");
+    this.#options.changed(userId, accessChanged ? pageChange(pluginId) : { pluginIds: [pluginId] });
+  }
+
   /** Every plugin an agent may see, as its list shows it: the inventory cut to `visible`. */
   agentInventory(
     userId: UserId,
@@ -676,17 +685,12 @@ export class PluginOwnerApi {
           command.accountAccess,
           command.expectedAccountAccess,
         );
-        if (command.access === "off" || narrowed)
-          await this.#options.cancelPlugin?.(
-            userId,
-            pluginId,
-            command.access === "off" ? "off" : "account",
-          );
-        // Only changing plugin access takes the page away or brings it back.
-        this.#options.changed(
-          userId,
-          accessChanged ? pageChange(pluginId) : { pluginIds: [pluginId] },
-        );
+        await this.ruleChanged(userId, {
+          pluginId,
+          accessChanged,
+          narrowed,
+          off: command.access === "off",
+        });
         return {
           type: command.type,
           access: command.access,

@@ -2,6 +2,7 @@ import {
   applyDeviceAccessRules,
   deviceAccessRulesMigrationName,
 } from "./device-access-rules-migration.js";
+import { migratePluginRules } from "./plugin-rules-migration.js";
 import { UI_BUILDS_SQL, uiBuildsMigrationName } from "./ui-builds-migration.js";
 import {
   applyDeviceUseSwitch,
@@ -137,6 +138,7 @@ import {
 } from "./guest-tab-tombstones-migration.js";
 export const hostedPreviewMigrationName = "0207_hosted_preview";
 export const pluginAccountAccessMigrationName = "0208_plugin_account_access";
+export const pluginRulesMigrationName = "0212_plugin_rules_contract";
 export const harnessAuthRefusalMigrationName = "0210_harness_auth_refusal";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
@@ -1643,6 +1645,7 @@ export function migrationProvider(options?: {
                 },
               },
               [deviceAccessRulesMigrationName]: { up: applyDeviceAccessRules },
+              [pluginRulesMigrationName]: { up: migratePluginRules },
             }
           : {}),
       };

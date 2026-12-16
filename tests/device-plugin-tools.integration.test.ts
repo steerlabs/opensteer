@@ -24,7 +24,6 @@ import {
   connectComputerAppMachine,
   contractOf,
   expectPluginSettingRefusal,
-  grantAccess,
   integrationGateway,
   pluginCall,
   pluginPath,
@@ -127,16 +126,6 @@ integration("device data apps as plugin tools", () => {
     closers.unshift(() => run.complete());
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
-    await grantAccess(host, gateway, {
-      access: "read",
-      connectionId: calendar.connection.id,
-      integration: "apple-calendar",
-    });
-    await grantAccess(host, gateway, {
-      access: "read-write",
-      connectionId: reminders.connection.id,
-      integration: "apple-reminders",
-    });
     return { host, helper, caller, computer, gateway, calendar, reminders, run };
   }
 
@@ -301,6 +290,63 @@ integration("device data apps as plugin tools", () => {
       expectOwnReasons(await answers(supervised));
     }
     expect(helper.invocations).toEqual([]);
+  });
+
+  it("saves an installed plugin's rule from Settings and holds the next call to it", async () => {
+    const { host, gateway } = await start();
+    const installed = await host.runtime.plugins!.install(
+      {
+        kind: "files",
+        name: "Fixture",
+        files: pluginFixtureFiles(1),
+        publication: await new EngineHome(host.store.database, host.ownerId).publication("Fixture"),
+      },
+      { caller: "personal", mode: "automatic" as const },
+    );
+    expect(installed.status).toBe("installed");
+    const headers = { headers: host.ownerHeaders };
+    const rule = async () =>
+      (await testRpcData(host.origin, "access.get", {}, headers)).plugins.find(
+        ({ name }) => name === "Fixture",
+      )!;
+    const read = async () =>
+      JSON.stringify(
+        await gateway.call("plugin_call", {
+          calls: { path: "tools.fixture.read", input: { amount: 2 } },
+        }),
+      );
+    const set = async (decision: "allow" | "ask" | "refuse", expectedRevision: string) => {
+      const { pluginId } = await rule();
+      const command = {
+        type: "access.set" as const,
+        idempotencyKey: randomUUID(),
+        expectedRevision,
+        change: {
+          kind: "plugin" as const,
+          pluginId,
+          source: { kind: "plugin" as const },
+          rule: decision,
+        },
+      };
+      const saved = await testRpcData(host.origin, "commands.dispatch", command, headers);
+      // A replay answers the same and does nothing again.
+      expect(await testRpcData(host.origin, "commands.dispatch", command, headers)).toEqual(saved);
+      return saved;
+    };
+
+    const first = await rule();
+    expect(first).toMatchObject({ fromDevice: false, sources: [{ decision: "allow", own: null }] });
+    expect(await read()).toContain('"value":3');
+
+    expect(await set("ask", first.revision)).toMatchObject({ outcome: "saved", decision: "ask" });
+    expect((await rule()).sources).toMatchObject([{ decision: "ask", own: "ask" }]);
+    expect(await read()).toContain("must be asked first");
+    expect(await set("allow", first.revision)).toMatchObject({ outcome: "conflict" });
+
+    expect(await set("refuse", (await rule()).revision)).toMatchObject({ decision: "refuse" });
+    expect(await read()).not.toContain('"value":3');
+    expect(await set("allow", (await rule()).revision)).toMatchObject({ decision: "allow" });
+    expect(await read()).toContain('"value":3');
   });
 
   it("finds, describes and calls device tools, mixes them with a cloud plugin, and refuses what approvals do not allow", async () => {

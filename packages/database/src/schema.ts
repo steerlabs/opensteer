@@ -1,6 +1,7 @@
 import type {
   AgentGrant,
-  PluginAccountAccess,
+  AccessDecision,
+  ToolScope,
   AgentOperationDecision,
   AgentOperationId,
   AgentOperationEnding,
@@ -2241,10 +2242,15 @@ export interface DatabaseSchema {
     encryptedPayload: Buffer;
   };
   pluginAgentSettings: {
-    accountAccess: Generated<PluginAccountAccess | null>;
+    decision: Generated<AccessDecision>;
+    tools: Generated<ToolScope>;
+    accountRules: Generated<
+      { accountId: string; decision: AccessDecision | null; tools: ToolScope }[]
+    >;
+    askUnlisted: Generated<boolean>;
+    revision: Generated<number>;
     ownerUserId: UserId;
     pluginId: string;
-    access: "all" | "off";
     author: "catalog" | "agent";
     versionAuthors: JsonColumn<Record<string, "catalog" | "agent">>;
   };

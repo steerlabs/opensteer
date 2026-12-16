@@ -6,10 +6,12 @@ import {
 } from "./provider-names.js";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import type { Blocked } from "@opensteer/core";
+import { pluginDecision, pluginAskMessage } from "./plugin-permission.js";
+import { intersectToolNames, type Blocked, type RuledTool } from "@opensteer/core";
 import { Effect, Schema } from "effect";
 import {
   AppId,
+  ToolName,
   AccountId,
   AppSlug,
   VersionId,
@@ -84,6 +86,7 @@ export interface EngineHostCallbacks {
     tool?: string;
     execution?: string;
     version?: string;
+    userAccounts?: string[];
     write?: boolean;
   }): Effect.Effect<PluginAuthorizationResult, Error>;
   providers(): Effect.Effect<PluginHostProvider[], Error>;
@@ -109,9 +112,11 @@ type GrantApp = Extract<Grant["policy"], { kind: "tools" }>["apps"][number];
 /** One entry must cover the entire invocation. A read can span both readable and
  * writable accounts, whereas a mutation receives only the writable subset. */
 function engineGrantPolicy(
-  { grants, visible, accountAccess }: PluginAuthorizationResult,
+  permission: PluginAuthorizationResult,
   apps: readonly AppId[],
+  toolName?: string,
 ): Grant["policy"] {
+  const { grants, visible, accountAccess, rules, givenTools } = permission;
   if (!grants) return { kind: "all" };
   return {
     kind: "tools",
@@ -119,23 +124,56 @@ function engineGrantPolicy(
     apps: apps.flatMap((app): GrantApp[] => {
       const access = grants[app] ?? "all";
       if (access === "off" || (visible && !visible.includes(app))) return [];
+      const rule = rules?.[app];
       const selection = accountAccess?.[app];
-      if (!selection)
-        return [{ app, tools: { kind: access === "read-only" ? "readOnly" : "all" } }];
-      // The app target covers calls with zero user accounts, including an empty
-      // many() slot. The app can still write using its own account.
-      const targets = (rows: typeof selection) => [
-        { kind: "app" as const },
-        ...rows.map(({ accountId }) => ({
-          kind: "account" as const,
-          id: AccountId.make(accountId),
-        })),
-      ];
-      const read: GrantApp = { app, tools: { kind: "readOnly" }, targets: targets(selection) };
-      const writable = selection.filter((row) => row.access === "read-write");
-      return access === "read-only"
-        ? [read]
-        : [read, { app, tools: { kind: "all" }, targets: targets(writable) }];
+      const names = intersectToolNames(
+        givenTools?.[app],
+        rule?.tools.kind === "selected" ? rule.tools.names : undefined,
+      );
+      const readOnly = access === "read-only" || rule?.tools.kind === "readOnly";
+      const entries: GrantApp[] = [];
+      // The app target covers only calls without user accounts. Without account
+      // overrides the same rule also covers all links, including future ones.
+      if (
+        (!rule || rule.decision === "allow") &&
+        (!readOnly || !names || (toolName && names.includes(toolName)))
+      ) {
+        entries.push({
+          app,
+          tools: readOnly
+            ? { kind: "readOnly" }
+            : names
+              ? { kind: "selected", names: names.map((name) => ToolName.make(name)) }
+              : { kind: "all" },
+          ...(selection ? { targets: [{ kind: "app" as const }] } : {}),
+        });
+      }
+      if (!selection) return entries;
+      // Each entry must span the entire invocation. Bind any name restriction
+      // before granting a query so a name and a read ceiling stay conjunctive.
+      for (const read of [true, false]) {
+        if (!read && access === "read-only") continue;
+        const given = givenTools?.[app];
+        if (given && (!toolName || !given.includes(toolName))) continue;
+        const targets = selection
+          .filter(
+            (row) =>
+              (read || row.access === "read-write") &&
+              (!row.tools || (toolName && row.tools.includes(toolName))),
+          )
+          .map(({ accountId }) => ({ kind: "account" as const, id: AccountId.make(accountId) }));
+        if (targets.length)
+          entries.push({
+            app,
+            targets,
+            tools: read
+              ? { kind: "readOnly" }
+              : toolName
+                ? { kind: "selected", names: [ToolName.make(toolName)] }
+                : { kind: "all" },
+          });
+      }
+      return entries;
     }),
   };
 }
@@ -161,26 +199,47 @@ export function compositeBackend(
    * provider) is said once, on the app (see listApps); a tool carries only what keeps it alone
    * (Read-only for a write, one operation's own blocker).
    */
-  const projectTool = (
-    tool: Tool,
-    access: "all" | "read-only" | "off" | undefined,
+  const blocker = (
+    permission: PluginAuthorizationResult,
+    app: string,
+    tool: RuledTool,
     local?: PluginHostProvider,
-    /** Apps a connection's grant holds for reading only. */
-    readOnlyGrant?: readonly string[],
-  ): McpTool => {
-    // The one order a call reads too (pluginToolReason). A write a connection's grant does not
-    // hold is marked so every listing leaves it out; what keeps the whole app (the person's Off,
-    // what keeps a local provider) is said once, on the app: a tool carries only a reason of its
-    // own, other than its app's.
-    const write = tool.readOnly !== true;
-    const blocked = pluginToolReason({
+  ) => {
+    const decision = pluginDecision(permission, app, tool);
+    if (decision.answer === "ask" || (!permission.allowed && permission.reason === "plugin-ask"))
+      return {
+        code: "access_denied" as const,
+        message: pluginAskMessage,
+        next: "Ask the person to review this plugin in Plugins.",
+      };
+    if (decision.because === "tools")
+      return {
+        code: "access_denied" as const,
+        message: "This tool is outside the tools allowed for this plugin.",
+        next: "Continue with the tools you can use.",
+      };
+    return pluginToolReason({
       tool: tool.name,
-      write,
-      outsideGrant: write && readOnlyGrant?.includes(tool.app) === true,
-      setting: access,
+      write: !tool.readOnly,
+      outsideGrant: decision.because === "not-given" || decision.because === "agent-tools",
+      setting: permission.grants?.[app],
       ...(local ? { local } : {}),
     });
-    const appLine = access === "off" ? pluginAccessBlocked(access, write) : local?.blocked;
+  };
+  const projectTool = (
+    tool: Tool,
+    permission: PluginAuthorizationResult,
+    local?: PluginHostProvider,
+  ): McpTool => {
+    const blocked = blocker(
+      permission,
+      tool.app,
+      { name: tool.name, readOnly: tool.readOnly === true },
+      local,
+    );
+    const access = permission.grants?.[tool.app];
+    const appLine =
+      access === "off" ? pluginAccessBlocked(access, tool.readOnly !== true) : local?.blocked;
     return blocked && !(appLine && sameBlocked(blocked, appLine)) ? { ...tool, blocked } : tool;
   };
 
@@ -188,7 +247,7 @@ export function compositeBackend(
     operation: string,
     plugin?: string,
     tool?: string,
-    facts?: { version?: string | undefined; write?: boolean },
+    facts?: { version?: string | undefined; write?: boolean; userAccounts?: string[] },
   ) =>
     Effect.flatMap(CurrentMcpExecution, (execution) =>
       host.authorize({
@@ -196,6 +255,7 @@ export function compositeBackend(
         ...(plugin === undefined ? {} : { plugin }),
         ...(tool === undefined ? {} : { tool }),
         ...(facts?.version === undefined ? {} : { version: facts.version }),
+        ...(facts?.userAccounts ? { userAccounts: facts.userAccounts } : {}),
         ...(facts?.write === undefined ? {} : { write: facts.write }),
         ...(execution === undefined ? {} : { execution }),
       }),
@@ -207,6 +267,30 @@ export function compositeBackend(
         permission.allowed ? Effect.succeed(permission) : Effect.fail(forbidden()),
       ),
     );
+  const authorizeTool = (
+    app: AppId,
+    name: ToolName,
+    version: string | undefined,
+    write: boolean,
+    userAccounts: AccountId[],
+  ) =>
+    Effect.gen(function* () {
+      const resolved = yield* permissionFor("callTool", app, name, {
+        version,
+        write,
+        userAccounts,
+      });
+      if (!resolved.allowed)
+        return yield* Effect.fail(
+          resolved.reason === "plugin-ask"
+            ? new PluginServiceError("forbidden", pluginAskMessage)
+            : forbidden(),
+        );
+      const tool = { name, readOnly: !write };
+      const policy = grantAuthorization(engineGrantPolicy(resolved, [app], name));
+      const decision = runPermission(policy, { app, tool, accounts: userAccounts });
+      if (!decision || (write && decision === "query")) return yield* Effect.fail(forbidden());
+    });
   const provider = (app: string) =>
     isLocalProviderId(app)
       ? Effect.map(host.providers(), (providers) =>
@@ -256,7 +340,16 @@ export function compositeBackend(
     input: { app: AppId; version?: VersionId | undefined },
     permission: PluginAuthorizationResult,
     write = false,
-  ) => accounts.accounts(input.app, input.version, permission.accountAccess?.[input.app], write);
+    tool?: string,
+  ) =>
+    accounts.accounts(
+      input.app,
+      input.version,
+      permission.accountAccess?.[input.app],
+      write,
+      tool,
+      permission.askAccounts?.[input.app],
+    );
   const userLinks = (app: AppId, version?: VersionId) =>
     engine.apps.get({ app, owner }).pipe(
       Effect.flatMap((app) => accounts.resolved(app, version)),
@@ -308,7 +401,8 @@ export function compositeBackend(
   const raw: McpBackend<Error> = {
     listApps: (input) =>
       Effect.gen(function* () {
-        const { grants, visible } = yield* checked("listApps");
+        const permission = yield* checked("listApps");
+        const { grants, visible } = permission;
         const installed = yield* engine.apps.list({
           owner,
           ...(input?.ids === undefined ? {} : { ids: input.ids }),
@@ -342,7 +436,13 @@ export function compositeBackend(
             namespaces.set(app.id, app.slug);
             // The person's setting first, then what keeps a local provider.
             const blocked =
-              pluginAccessBlocked(grants?.[app.id], false) ??
+              (pluginDecision(permission, app.id).answer === "ask"
+                ? {
+                    code: "access_denied" as const,
+                    message: pluginAskMessage,
+                    next: "Ask the person to review this plugin in Plugins.",
+                  }
+                : pluginAccessBlocked(grants?.[app.id], false)) ??
               providers.find((entry) => entry.id === app.id)?.blocked;
             if (blocked) appBlockers.set(app.id, blocked);
             else appBlockers.delete(app.id);
@@ -362,14 +462,14 @@ export function compositeBackend(
     listTools: (input, options) =>
       Effect.gen(function* () {
         const permission = yield* checked("listTools", input.app);
-        const { grants, readOnlyGrant, serverComponent } = permission;
+        const { grants, serverComponent } = permission;
         const access = grants?.[input.app];
         const local = yield* provider(input.app);
         if (local)
           return {
             version: version(local),
             accounts: { app: {}, user: {} },
-            items: hostTools(local).map((tool) => projectTool(tool, access, local, readOnlyGrant)),
+            items: hostTools(local).map((tool) => projectTool(tool, permission, local)),
             routers: [],
           };
         const page = yield* listCloud(
@@ -379,17 +479,13 @@ export function compositeBackend(
           permission,
         );
         const component = yield* componentFor(input.app, serverComponent, page.version);
-        const sandbox = page.items.map((tool) =>
-          projectTool(tool, access, undefined, readOnlyGrant),
-        );
+        const sandbox = page.items.map((tool) => projectTool(tool, permission));
         return {
           ...page,
           items: component
             ? [
                 ...sandbox,
-                ...hostTools(component).map((tool) =>
-                  projectTool(tool, grants?.[component.id], component, readOnlyGrant),
-                ),
+                ...hostTools(component).map((tool) => projectTool(tool, permission, component)),
               ]
             : sandbox,
         };
@@ -397,7 +493,7 @@ export function compositeBackend(
     searchableTools: (input, options) =>
       Effect.gen(function* () {
         const permission = yield* checked("searchableTools", input.app);
-        const { grants, readOnlyGrant, serverComponent } = permission;
+        const { grants, serverComponent } = permission;
         const local = yield* provider(input.app);
         if (local)
           return {
@@ -417,9 +513,7 @@ export function compositeBackend(
           retained.set(input.app, [
             ...page.items,
             ...(component
-              ? hostTools(component).map((tool) =>
-                  projectTool(tool, grants?.[component.id], component, readOnlyGrant),
-                )
+              ? hostTools(component).map((tool) => projectTool(tool, permission, component))
               : []),
           ]);
           return {
@@ -434,7 +528,7 @@ export function compositeBackend(
       }),
     searchTools: (input) =>
       Effect.gen(function* () {
-        const { grants, readOnlyGrant } = yield* checked("searchTools");
+        const permission = yield* checked("searchTools");
         const providers = input.targets.some(({ app }) => isLocalProviderId(app))
           ? yield* host.providers()
           : [];
@@ -456,9 +550,7 @@ export function compositeBackend(
             entry.id,
             {
               name: entry.name,
-              tools: hostTools(entry).map((tool) =>
-                projectTool(tool, grants?.[entry.id], entry, readOnlyGrant),
-              ),
+              tools: hostTools(entry).map((tool) => projectTool(tool, permission, entry)),
             },
           ]),
         );
@@ -466,13 +558,13 @@ export function compositeBackend(
           hostCatalog.set(app, {
             name: namespaces.get(app) ?? app,
             // The person may have changed this plugin's access since the listing was kept.
-            tools: tools.map((tool) => projectTool(tool, grants?.[app], undefined, readOnlyGrant)),
+            tools: tools.map((tool) => projectTool(tool, permission)),
           });
         const local = searchHost(input, hostCatalog);
         const all = [
           ...remote.items.map((item) => ({
             ...item,
-            tool: projectTool(item.tool, grants?.[item.tool.app], undefined, readOnlyGrant),
+            tool: projectTool(item.tool, permission),
             target: remoteTargets[item.target]!.index,
             also: item.also.map((index) => remoteTargets[index]!.index),
           })),
@@ -488,6 +580,7 @@ export function compositeBackend(
       Effect.gen(function* () {
         const permission = yield* permissionFor("callTool", input.app, input.tool, {
           version: input.version,
+          ...(input.kind ? { write: input.kind !== "query" } : {}),
         });
         if (!isLocalProviderId(input.app)) {
           const component = yield* componentFor(
@@ -515,18 +608,12 @@ export function compositeBackend(
           ? hostTools(local).find((tool) => tool.name === input.tool)
           : undefined;
         const write = listed ? listed.readOnly !== true : input.kind !== "query";
-        // The order its listing said it in (pluginToolReason).
-        const blocked = pluginToolReason({
-          tool: input.tool,
-          write,
-          outsideGrant: write && permission.readOnlyGrant?.includes(input.app) === true,
-          setting: permission.grants?.[input.app],
-          ...(local ? { local } : {}),
-        });
+        const tool = { name: input.tool, readOnly: !write };
+        const blocked = blocker(permission, input.app, tool, local);
         if (blocked) return yield* refused(blocked);
         if (!permission.allowed) return yield* Effect.fail(forbidden());
         if (local) {
-          const current = hostTools(local).find((tool) => tool.name === input.tool);
+          const current = listed;
           if (
             !current ||
             ((permission.pinnedVersion ?? input.version) !== undefined &&
@@ -545,9 +632,12 @@ export function compositeBackend(
             return yield* Effect.fail(
               new PluginServiceError("invalid", "Host tool call has no execution identity"),
             );
+          yield* authorizeTool(input.app, input.tool, local.version, write, []);
           recordTarget?.({
             plugin: input.app,
             version: local.version,
+            tool: input.tool,
+            userAccounts: [],
             write: current.readOnly !== true,
           });
           const result = yield* host
@@ -587,21 +677,23 @@ export function compositeBackend(
           { app: input.app, version: selectedVersion ?? engineVersion },
           permission,
           write,
+          input.tool,
         );
-        if (permission.accountAccess?.[input.app]) {
-          const policy = grantAuthorization(engineGrantPolicy(permission, [input.app]));
-          const decision = runPermission(policy, {
-            app: input.app,
-            tool: { name: input.tool, readOnly: !write },
-            accounts: Object.values(selection.user ?? {}).flat(),
-          });
-          if (!decision || (write && decision === "query")) return yield* Effect.fail(forbidden());
-        }
+        const userAccounts = Object.values(selection.user ?? {}).flat();
+        yield* authorizeTool(
+          input.app,
+          input.tool,
+          selectedVersion ?? undefined,
+          write,
+          userAccounts,
+        );
         if (selectedVersion)
           recordTarget?.({
             plugin: input.app,
             version: selectedVersion,
-            write: input.kind !== "query",
+            tool: input.tool,
+            userAccounts,
+            write,
             accountSelection: accountSelectionDigest(selection),
           });
         return yield* engine.tools
@@ -620,6 +712,7 @@ export function compositeBackend(
         const { app, tool, version } = pending.invocation;
         const permission = yield* permissionFor("resumeInvocation", app, tool, {
           version,
+          userAccounts: Object.values(invocationAccounts(pending.invocation).user ?? {}).flat(),
           write: pending.invocation.kind !== "query",
         });
         if (!permission.allowed) return yield* Effect.fail(forbidden());
@@ -636,6 +729,7 @@ export function compositeBackend(
           pending.invocation.version,
           permission.accountAccess?.[app],
           pending.invocation.kind !== "query",
+          tool,
         );
         if (JSON.stringify(current) !== JSON.stringify(invocationAccounts(pending.invocation)))
           return yield* Effect.fail(
@@ -646,7 +740,9 @@ export function compositeBackend(
           );
         recordTarget?.({
           plugin: app,
+          tool,
           version,
+          userAccounts: Object.values(invocationAccounts(pending.invocation).user ?? {}).flat(),
           write: pending.invocation.kind !== "query",
           accountSelection: accountSelectionDigest(current),
         });
@@ -704,7 +800,7 @@ export function compositeBackend(
         Effect.andThen(engine.events.unsubscribe({ ...key, principal: context.caller })),
       ),
   };
-  const grant = (ids?: readonly AppId[]) =>
+  const grant = (ids?: readonly AppId[], toolName?: string) =>
     Effect.gen(function* () {
       const allowed = yield* checked("grant");
       const apps = !allowed.grants
@@ -716,11 +812,12 @@ export function compositeBackend(
       return {
         id: GrantId.make(context.caller),
         target: { kind: "mcp", mode: context.mode === "automatic" ? "automatic" : "model" },
-        policy: engineGrantPolicy(allowed, apps),
+        policy: engineGrantPolicy(allowed, apps, toolName),
       } satisfies Grant;
     });
   // A named operation already has the ids its live setting applies to.
-  const restricted = (ids?: readonly AppId[]) => restrictMcpBackend(raw, grant(ids));
+  const restricted = (ids?: readonly AppId[], toolName?: string) =>
+    restrictMcpBackend(raw, grant(ids, toolName));
   const named = (id: AppId) => restricted([id]);
   const backend: McpBackend<Error> = {
     ...restricted(),
@@ -731,8 +828,13 @@ export function compositeBackend(
     searchTools: raw.searchTools,
     callTool: raw.callTool,
     resumeInvocation: (pending, response, options) =>
-      named(pending.invocation.app).resumeInvocation(pending, response, options),
-    authorizeElicitation: (input) => named(input.app).authorizeElicitation(input),
+      restricted([pending.invocation.app], pending.invocation.tool).resumeInvocation(
+        pending,
+        response,
+        options,
+      ),
+    authorizeElicitation: (input) =>
+      restricted([input.app], input.tool).authorizeElicitation(input),
     listSkills: (input, options) => named(input.app).listSkills(input, options),
     readSkill: (input) => named(input.app).readSkill(input),
   };

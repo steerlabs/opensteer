@@ -1,5 +1,6 @@
 import { sql, type Kysely } from "kysely";
 import { expect } from "vitest";
+import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
 import { hostPluginsMigrationName } from "./host-plugins-migration.js";
 import { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { initializePluginHistory } from "./migration-replay.test-support.js";
@@ -8,6 +9,7 @@ import {
   uiRestoreMigrationName,
   hostedPreviewMigrationName,
   pluginAccountAccessMigrationName,
+  pluginRulesMigrationName,
   migrateToLatest,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -64,6 +66,8 @@ describeStore(
         { migrationName: guestTabTombstonesMigrationName, direction: "Up", status: "Success" },
         { migrationName: hostedPreviewMigrationName, direction: "Up", status: "Success" },
         { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
+        { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
+        { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
       ]);
       await previousHomeWrites(database, { ...ids, execution: "pex_after" });
       expect((await migrateToLatest(database)).results).toEqual([]);

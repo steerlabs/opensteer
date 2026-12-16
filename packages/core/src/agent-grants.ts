@@ -337,7 +337,8 @@ function canonicalAgentGrant(
     resources: [...byKey.entries()]
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([, resource]) => resource),
-    ...(grant.files?.length ? { files: grant.files } : {}),
+    // An explicit empty list clears a previous selection. Older editors omit the field.
+    ...(grant.files ? { files: grant.files } : {}),
   };
 }
 

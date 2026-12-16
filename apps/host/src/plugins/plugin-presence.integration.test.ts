@@ -1083,7 +1083,10 @@ it(
           { proofFor: { ...createCmd, idempotencyKey: `command-request:${setReqId}` } },
         ),
       ).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
-      expect((await askedSet).structuredContent).toMatchObject({ status: "fulfilled" });
+      expect((await askedSet).structuredContent).toMatchObject({
+        status: "answered",
+        outcome: { status: "done" },
+      });
       expect(await home.liveBinding(plainPlugin.id)).toMatchObject({
         grant: everything,
         accessMode: "full-access",

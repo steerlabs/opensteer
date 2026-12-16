@@ -104,7 +104,7 @@ integration("what a connection is shown", () => {
       async (w) => {
         await w.host.store.database
           .updateTable("integrationConnections")
-          .set({ computerBlockedAt: new Date() })
+          .set({ computerRule: "refuse", status: "paused" })
           .where("id", "in", [w.calendar, w.notes] as never)
           .execute();
         return {

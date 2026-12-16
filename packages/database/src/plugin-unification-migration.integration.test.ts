@@ -10,6 +10,7 @@ import { sql, type Kysely } from "kysely";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase } from "./connection.js";
+import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
 import {
   migrateToLatest,
@@ -39,6 +40,7 @@ import {
   guestTabTombstonesMigrationName,
   taskArrangementMigrationName,
   harnessAuthRefusalMigrationName,
+  pluginRulesMigrationName,
 } from "./migrations.js";
 import { PluginStore } from "./plugin-store.js";
 import { PluginServerStore } from "./plugin-server-store.js";
@@ -1521,6 +1523,8 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskArrangementMigrationName, direction: "Up", status: "Success" },
     { migrationName: harnessAuthRefusalMigrationName, direction: "Up", status: "Success" },
+    { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
     { kind: "plugin", pluginId: id },
@@ -1959,13 +1963,13 @@ it("carries active Runner grants to plugin access, keeps Off, and turns Read-onl
     on conflict (owner_user_id, plugin_id) do update set access = 'off'`.execute(database);
   await migrateToLatest(database);
   expect(
-    await database.selectFrom("pluginAgentSettings").select(["pluginId", "access"]).execute(),
+    await database.selectFrom("pluginAgentSettings").select(["pluginId", "decision"]).execute(),
   ).toEqual(
     // 0189_plugin_final_cutover_contract carried the read grant as Read-only;
     // 0190_plugin_access_off_or_all turns Read-only into All, and keeps Off.
     expect.arrayContaining([
-      { pluginId, access: "all" },
-      { pluginId: id, access: "off" },
+      { pluginId, decision: "allow" },
+      { pluginId: id, decision: "refuse" },
     ]),
   );
   expect(await database.selectFrom("integrationGrants").select("id").execute()).toEqual([]);
@@ -2008,19 +2012,21 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskArrangementMigrationName, direction: "Up", status: "Success" },
     { migrationName: harnessAuthRefusalMigrationName, direction: "Up", status: "Success" },
+    { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database
       .selectFrom("pluginAgentSettings")
-      .select("access")
+      .select("decision")
       .where("pluginId", "=", id)
       .executeTakeFirstOrThrow(),
-  ).toEqual({ access: "all" });
+  ).toEqual({ decision: "allow" });
   await expect(
-    sql`update plugin_agent_settings set access = 'read-only' where plugin_id = ${id}`.execute(
+    sql`update plugin_agent_settings set decision = 'read-only' where plugin_id = ${id}`.execute(
       database,
     ),
-  ).rejects.toThrow(/plugin_agent_settings_access_check/u);
+  ).rejects.toThrow(/plugin_agent_settings_decision_check/u);
 });
 
 it("removes a rebuildable Runner connection and detaches an independently retained one", async () => {
