@@ -905,6 +905,42 @@ for (const decision of ["allow", "ask", "refuse"] as const)
       }
     }, 60_000);
 
+// A program meets the person's rule at each tool call it makes, as plugin_call does before it starts.
+test("a program's own tool call asks, refuses or runs by the plugin's rule, for every caller", async () => {
+  const callers = {
+    task: () => run("full-access"),
+    child: () => run("full-access", true),
+    automation: () => program("trigger", "full-access"),
+  };
+  const asks = async () =>
+    (await store.requests.waitingOnUserPage({ userId: personal.userId, limit: 50 })).requests
+      .map((row) => row.request.command)
+      .filter((part) => part?.type === "access.set");
+  // As the Host wires it, a program's own tool call can ask the person.
+  authority.options.access = () => new AccessAsk(store.database, () => commandRequests);
+  try {
+    for (const decision of ["allow", "ask", "refuse"] as const)
+      for (const [name, caller] of Object.entries(callers)) {
+        await ruleFor(plugin, decision, { kind: "all" });
+        const result = await call(
+          await caller(),
+          "plugin_execute",
+          { code: "return await tools.fixture.read({amount: 1});" },
+          true,
+        );
+        const detail = JSON.stringify({ decision, name, result }).slice(0, 800);
+        expect(JSON.stringify(result).includes('"value":2'), detail).toBe(decision === "allow");
+        expect(await asks(), detail).toHaveLength(decision === "ask" ? 1 : 0);
+        // Settings answering Allow settles the waiting card.
+        await ruleFor(plugin, "allow", { kind: "all" });
+        expect(await asks(), detail).toEqual([]);
+      }
+  } finally {
+    delete authority.options.access;
+    await ruleFor(plugin, "allow", { kind: "all" });
+  }
+}, 120_000);
+
 test("renaming a query never adds it to a specific selection", async ({ onTestFinished }) => {
   const name = "Renamed";
   const first = await service.install(
