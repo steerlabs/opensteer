@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { builtProcessSupervisor } from "../../../scripts/process-supervisor-path.js";
 
 const require = createRequire(import.meta.url);
 const signing = require("./windows-signing.cjs") as typeof import("./windows-signing.cjs");
@@ -17,6 +18,7 @@ const { verifySignature } = desktopRequire(
   ) => Promise<string | null>;
 };
 
+const repositoryRoot = path.resolve(import.meta.dirname, "../../..");
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
@@ -26,8 +28,9 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
   it("reads and verifies a real signed Windows PE even under a polluted pwsh PSModulePath", async () => {
     const scratch = await mkdtemp(path.join(tmpdir(), "opensteer-win-sign-"));
     roots.push(scratch);
-    const unsignedExe = path.join(scratch, "unsigned.exe");
-    await writeFile(unsignedExe, Buffer.from("MZ\x90\x00not a signed executable"));
+    const unsignedExe = builtProcessSupervisor(repositoryRoot);
+    const malformedExe = path.join(scratch, "malformed.exe");
+    await writeFile(malformedExe, Buffer.from("MZ\x90\x00not a valid PE executable"));
 
     const pollutedEnv = {
       ...process.env,
@@ -66,15 +69,24 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
       }),
     ).toThrow(/not the Windows publisher Wrong Publisher, Inc\./u);
 
-    // Multi-file read returns one signature per file in order, and fails closed on unsigned files.
-    const multi = signing.readAuthenticodeSignatures([process.execPath, unsignedExe], pollutedEnv);
-    expect(multi.map((entry) => entry.status)).toEqual(["Valid", "NotSigned"]);
+    // Multi-file read preserves order and fails closed on both unsigned and malformed PEs.
+    const multi = signing.readAuthenticodeSignatures(
+      [process.execPath, unsignedExe, malformedExe],
+      pollutedEnv,
+    );
+    expect(multi.map((entry) => entry.status)).toEqual(["Valid", "NotSigned", "UnknownError"]);
     expect(() =>
       signing.verifyWindowsSignatures([process.execPath, unsignedExe], {
         env: pollutedEnv,
         expectedPublisher: nodeSig.subject!,
       }),
     ).toThrow(/does not carry a valid Authenticode signature \(NotSigned\)/u);
+    expect(() =>
+      signing.verifyWindowsSignatures([malformedExe], {
+        env: pollutedEnv,
+        expectedPublisher: nodeSig.subject!,
+      }),
+    ).toThrow(/does not carry a valid Authenticode signature \(UnknownError\)/u);
 
     // electron-updater's verifier accepts the matching full DN and rejects a different publisher.
     const quiet = () => {};
