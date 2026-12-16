@@ -1,3 +1,7 @@
+import { PagePreview, TabSwipeStage, useSwipeArrival } from "./tab-swipe-stage.js";
+import { pagePictureStyle } from "./browser-frame.js";
+import { useTabSwipe } from "./tab-swipe.js";
+import { useTabZoom } from "../shell/tab-zoom.js";
 import { useVoiceAction } from "../voice/use-voice-action.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { useTabSuggestions } from "./tab-suggestions.js";
@@ -10,8 +14,8 @@ import {
   useBrowserSleep,
   useBrowserViewerSurface,
   useHostSelector,
-  usePlaceActivity,
-  useTabStill,
+  usePlaceActingTasks,
+  useTabPreviewImage,
   useTabStrip,
 } from "@opensteer/client/react";
 import {
@@ -54,6 +58,7 @@ import {
   StyleSheet,
   useWindowDimensions,
   View,
+  type HostInstance,
   type LayoutChangeEvent,
 } from "react-native";
 import { useSafeAreaFrame } from "react-native-safe-area-context";
@@ -65,13 +70,10 @@ import {
 } from "react-native-gesture-handler";
 import { scheduleOnRN } from "react-native-worklets";
 import Animated, {
-  Easing,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withSpring,
   withTiming,
-  type LayoutAnimation,
   type SharedValue,
 } from "react-native-reanimated";
 import type { EditingOperation } from "@opensteer/client/editing";
@@ -93,10 +95,12 @@ import type { NativeMenuOption, NativeMenuSection } from "../thread/composer-men
 import { useAppForeground } from "../ui/foreground.js";
 import { GlassSurface } from "../ui/glass.js";
 import { useHeld, useVeiledGeometry } from "../ui/held.js";
+import { useNativeLayoutMetrics } from "../ui/native-layout.js";
 import { appear, duration, exit, move } from "../ui/motion.js";
 import {
   TopBandRow,
   useContentInsets,
+  usePaneClearance,
   usePaneGeometry,
   usePaneInView,
   useTopBand,
@@ -111,7 +115,10 @@ import { miniPillHeight } from "./bar-collapse.js";
 import { BrowserStream, submitBrowserCommand, useBrowserFeedState } from "./browser-stream.js";
 import {
   regularWidth,
-  restedBrowserViewport,
+  pageTopInset,
+  pageViewport,
+  useDesktopSite,
+  type PageViewport,
   useBrowserViewportFollow,
 } from "./browser-viewport.js";
 import { ChromeSignInAction } from "./chrome-sign-in-action.js";
@@ -124,13 +131,8 @@ import { ToolbarLeave, ToolbarTabs, useNativeBarAway, useTabsInMore } from "./pl
 import { FitToScreenChip } from "./fit-chip.js";
 import { FloatingPlaceBanner, PlaceVoiceDock, usePlaceBanner } from "./place-foot.js";
 import { barFloats } from "./floating-bar.js";
-import {
-  headBarGap,
-  PageChromeProvider,
-  PageEdge,
-  useFloatingBar,
-  type PageChrome,
-} from "./floating-page.js";
+import { PageChromeProvider, PageEdge, useFloatingBar, type PageChrome } from "./floating-page.js";
+import { headBarGap } from "./toolbar-model.js";
 import { PageRail } from "./page-rail.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
 import type { PagePresence } from "../ui/page-presence.js";
@@ -151,8 +153,6 @@ const identityPresentation = (
 /** What a control on a page this phone draws was for, when its own browser refuses it. */
 const localCommandWords = { label: "reach this page" } as const;
 
-/** The shape a page takes before its first picture says otherwise. */
-const defaultPageAspect = 16 / 9;
 /** How long a fill that did not happen is said, over a page the person is still using. */
 const fillNoticeMs = 5000;
 /** What the page's bar adds while a Thread is beside it. */
@@ -187,10 +187,9 @@ export interface PageDevice {
  * address, as Safari on iPad has it. While an agent in the tab waits on the
  * person, a banner at the page's foot says so, with Answer.
  *
- * The page is drawn at its own shape, as wide as its place and pinned to the
- * top; a page taller than the room fits by its height. On a phone, Fit claims
- * the page's size. At regular widths the page follows its place while this
- * viewer can size it. A page that leaves room beside or under it offers Fit there.
+ * The page keeps its aspect ratio and follows the settled space in this pane.
+ * A capable stream requests mobile layout below 600 points. If another viewer
+ * or an agent owns the size, only an explicit Fit can take it over.
  *
  * Tapping a field the page reports opens the keyboard at once, and the page
  * slides up so the caret stays in view over it rather than shrinking. The
@@ -206,13 +205,10 @@ export function BrowserPage(props: {
   readonly onViewing: (page: BrowserPageContentPart | null) => void;
   /** The person is typing into the page, and the page's pane should make room. */
   readonly onTyping: (typing: boolean) => void;
-  /**
-   * The Host's session for the page. A page on this phone keeps its whole bar while the Host is
-   * away or catching up, so it may have none for a while; a streamed page always has one.
-   */
+  /** Until activation, a page has navigation controls but no stream or input target. */
   readonly session: BrowserSessionSummary | null;
-  /** The session the page belongs to, whether or not the Host has said so yet. */
-  readonly sessionId: string;
+  readonly sessionId: string | undefined;
+  readonly pendingStatus?: ReactNode;
   /**
    * This phone's own browser, for a page it draws itself: the page's title, address, history and
    * dialogs are read from it, and the bar's controls answered by it at once, Host or no Host.
@@ -241,11 +237,12 @@ export function BrowserPage(props: {
   const { interactive } = props.presence;
   const surfaceId = BrowserSurfaceIdSchema.parse(tabId);
   useNativeBarAway();
-  // A page on this phone runs under its own controls, as Safari's does: they float over it and
-  // the bar shrinks as it is read. A streamed page cannot leave room for them, so its bar stands.
+  // The local WebView can scroll underneath its controls. A stream needs a measured,
+  // unobscured rectangle for both the picture and the input coordinates.
   const local =
     (props.nativeContent !== undefined && props.nativeContent !== null) ||
     props.localExpired === true;
+  const opening = !local && session === null;
   const localManager = local ? (props.phoneManager ?? null) : null;
   // What this phone's own browser says of the page, ignoring rapid progress and geometry ticks
   // which are handled by leaf UI-thread subscribers.
@@ -393,6 +390,7 @@ export function BrowserPage(props: {
   // Null shows the page's own address; anything else is the person's, kept
   // until they go there or put it away.
   const [addressDraft, setAddressDraft] = useState<string | null>(null);
+  const draftValue = addressDraft ?? (addressUrl === "about:blank" ? "" : addressUrl);
   const proxy = useRef<NativeEditingProxyHandle>(null);
   const menuInteraction = useRef(0);
   useEffect(
@@ -421,7 +419,23 @@ export function BrowserPage(props: {
   useEffect(() => () => onTyping(false), [onTyping]);
   // The Home's still of the page: what the view shows while the media link has drawn nothing yet,
   // and what seeds initial aspect ratio before the first live frame or native poster reports size.
-  const still = useTabStill(hostClient, tabId, catalogTab?.documentId ?? "");
+  const { picture: still, onError: onStillError } = useTabPreviewImage(
+    hostClient,
+    local ? null : (listed ?? null),
+    {
+      enabled: props.presence.shown,
+      stamp: catalogTab?.documentId ?? "",
+    },
+  );
+  const cardZoom = useTabZoom();
+  const [arrivalId] = useState(() => cardZoom?.activeId?.(tabId) ?? null);
+  const stage = useRef<HostInstance>(null);
+  const reportStage = useCallback(() => {
+    if (!props.presence.shown || !cardZoom?.stage) return;
+    stage.current?.measureInWindow?.((x, y, width, height) => {
+      if (width > 0 && height > 0) cardZoom.stage(tabId, { x, y, width, height });
+    });
+  }, [cardZoom, props.presence.shown, tabId]);
   const [reportedAspect, setReportedAspect] = useState<number | null>(null);
   const [drawnGeometry, setDrawnGeometry] = useState<number | null>(null);
   const onPageSize = useCallback((size: { readonly height: number; readonly width: number }) => {
@@ -429,15 +443,17 @@ export function BrowserPage(props: {
   }, []);
   const stillAspect =
     still !== null && still.width > 0 && still.height > 0 ? still.width / still.height : null;
-  const aspect = reportedAspect ?? stillAspect ?? defaultPageAspect;
   const feed = useBrowserFeedState(hostClient, sessionId, tabId);
   const subscribePasskeys = useCallback(
     (listener: () => void) =>
-      hostClient.browserPasskeys?.subscribe(sessionId, tabId, listener) ?? (() => {}),
+      sessionId === undefined
+        ? () => {}
+        : (hostClient.browserPasskeys?.subscribe(sessionId, tabId, listener) ?? (() => {})),
     [hostClient, sessionId, tabId],
   );
   const readPasskeys = useCallback(
-    () => hostClient.browserPasskeys?.get(sessionId, tabId) ?? null,
+    () =>
+      sessionId === undefined ? null : (hostClient.browserPasskeys?.get(sessionId, tabId) ?? null),
     [hostClient, sessionId, tabId],
   );
   const passkey = useSyncExternalStore(subscribePasskeys, readPasskeys, readPasskeys);
@@ -614,7 +630,7 @@ export function BrowserPage(props: {
   }, [clearTapReopen, fieldContextId, fieldFocused, mayType, ready, typing]);
 
   const viewed =
-    tab === undefined
+    tab === undefined || sessionId === undefined
       ? null
       : viewedPage({ id: sessionId }, { ...tab, navigationFailed: navigationFailed === true });
   const viewedKey =
@@ -636,11 +652,14 @@ export function BrowserPage(props: {
   // in. The resting room is kept while the keyboard is up, so the page keeps
   // its size and slides instead of shrinking under it.
   const [width, setWidth] = useState(0);
-  const regular = width >= regularWidth;
+  const frame = useSafeAreaFrame();
+  const pageWidth = width > 0 ? width : frame.width;
+  const regular = pageWidth >= regularWidth;
   const [room, setRoom] = useState({ height: 0, width: 0 });
   const [visibleHeight, setVisibleHeight] = useState(0);
   const lifted = typing || addressOpen || prompting;
   const onStage = (event: LayoutChangeEvent) => {
+    reportStage();
     const { height, width: stageWidth } = event.nativeEvent.layout;
     setVisibleHeight(height);
     // The keyboard only takes height: while it is up, the resting height is
@@ -660,19 +679,42 @@ export function BrowserPage(props: {
     () => ({ height: Math.max(0, room.height - banner.height), width: room.width }),
     [room.height, room.width, banner.height],
   );
+  const supportsMobile = viewer?.mobileViewport !== undefined;
+  const siteMode = useDesktopSite(hostClient, tabId);
+  const viewport = pageViewport(rested, supportsMobile, siteMode.desktop);
+  // Activity and an explicit agent size are independent. Opening a page to
+  // watch a running task must leave its breakpoints and coordinates intact.
+  const acting = usePlaceActingTasks(hostClient, tabId).length > 0;
+  const agentInControl = acting || viewer?.sizedByAgent === true;
+  const canClaimFit = sizeOwner === "other" || agentInControl;
+  const compactLayout = supportsMobile && rested.width > 0 && rested.width < regularWidth;
+  // Give the decoder the whole target rectangle during a resize. Constraining a
+  // new portrait frame to an old desktop poster would fit it twice for a frame.
+  const autoFit = compactLayout && !canClaimFit && viewport !== null;
+  const awaitingLayout =
+    autoFit &&
+    (reportedAspect === null ||
+      viewer?.mobileViewport !== (viewport.mobile === true) ||
+      drawnGeometry !== viewer.geometryRevision);
+  // Native can draw before the first size callback. Leave it the full stage
+  // until a real picture defines the bounds for zoom, input and Fit.
+  const aspect = awaitingLayout
+    ? viewport.width / viewport.height
+    : (reportedAspect ?? stillAspect ?? 0);
   const picture = pictureBox(rested, aspect);
-  const viewport = restedBrowserViewport(rested);
   const follow = useCallback(
-    (size: NonNullable<typeof viewport>) =>
+    (size: PageViewport) =>
+      sessionId !== undefined &&
       submitBrowserCommand(hostClient, sessionId, { ...size, surfaceId, type: "viewport.follow" }),
     [hostClient, sessionId, surfaceId],
   );
-  useBrowserViewportFollow({
-    enabled: !local && ready && props.presence.shown && !lifted && dialog === null,
-    pageWidth: width,
-    size: viewport,
+  const noteClaim = useBrowserViewportFollow({
+    enabled: !local && ready && !!viewer && props.presence.shown,
+    pageWidth: rested.width,
+    supportsMobile,
+    size: lifted || dialog !== null ? null : viewport,
     sizeOwner,
-    sizedByAgent: liveTab?.sizedByAgent === true,
+    agentInControl,
     follow,
   });
 
@@ -720,7 +762,7 @@ export function BrowserPage(props: {
     }
     if (local) return sendLocal(command);
     const targeted = { ...command, surfaceId };
-    const taken = submitBrowserCommand(hostClient, sessionId, targeted);
+    const taken = sessionId !== undefined && submitBrowserCommand(hostClient, sessionId, targeted);
     if (!taken) setRefusals((count) => count + 1);
     return taken;
   };
@@ -766,9 +808,36 @@ export function BrowserPage(props: {
       latestSend.current({ type: "navigation.go", url: navigationError.failedUrl });
     }
   }, [crashed, interactive, navigationError, network, props.connected, ready]);
+  // The address is editable during activation. Only an explicit submission
+  // can navigate, and a later edit, cancel or tab switch supersedes it.
+  const submitted = useRef<string | null>(null);
+  const changeDraft = (text: string | null) => {
+    submitted.current = null;
+    setAddressDraft(text);
+  };
+  const go = useCallback(
+    (url: string) => {
+      if (!latestSend.current({ type: "navigation.go", url, typed: true })) return;
+      if (session !== null && hostClient.browserPreferences)
+        hostClient.browserPreferences.lastBrowsingChoice = session.profileId
+          ? { kind: "profile", profileId: session.profileId }
+          : { kind: "guest" };
+      setProblem(null);
+      setAddressDraft(null);
+      setAddressOpen(false);
+    },
+    [hostClient, session],
+  );
+  useEffect(() => {
+    if (!interactive || !addressOpen || !props.connected) submitted.current = null;
+    if (!ready || submitted.current === null) return;
+    const url = submitted.current;
+    submitted.current = null;
+    go(url);
+  }, [addressOpen, go, interactive, props.connected, ready]);
   const navigate = () => {
-    if (!ready) return;
-    const address = (addressDraft ?? addressUrl).trim();
+    const address = draftValue.trim();
+    if (!address) return;
     const parsed = address === "about:blank" ? null : parseNavigationInput(address);
     const url =
       address === "about:blank"
@@ -782,15 +851,8 @@ export function BrowserPage(props: {
       setProblem("Enter a valid website address.");
       return;
     }
-    // The address stays as typed until the page has taken it.
-    if (!send({ type: "navigation.go", url, typed: true })) return;
-    if (session !== null && hostClient.browserPreferences)
-      hostClient.browserPreferences.lastBrowsingChoice = session.profileId
-        ? { kind: "profile", profileId: session.profileId }
-        : { kind: "guest" };
-    setProblem(null);
-    setAddressDraft(null);
-    setAddressOpen(false);
+    if (ready) go(url);
+    else if (interactive && props.connected) submitted.current = url;
   };
   // Closing takes the tab off the list; an agent working in it keeps working.
   const closeTab = () => {
@@ -813,21 +875,29 @@ export function BrowserPage(props: {
   const openTab = () => {
     props.onOpenTab("about:blank");
   };
-  // Fit takes away a size an agent chose for its own work, so it asks first.
-  const fit = () => {
-    if (tab === undefined || viewport === null) return;
-    const apply = () => send({ type: "viewport.set", surfaceId: tab.id, ...viewport });
-    if (liveTab?.sizedByAgent === true)
+  // Only an explicit choice can take over the size from a second viewer or an agent.
+  const setPageLayout = (desktop: boolean) => {
+    const next = pageViewport(rested, supportsMobile, desktop);
+    if (tab === undefined || next === null) return;
+    const apply = () => {
+      if (!send({ type: "viewport.set", surfaceId: tab.id, ...next })) return;
+      siteMode.choose(desktop);
+      noteClaim(next);
+    };
+    if (agentInControl)
       Alert.alert(
-        "Fit this page to your screen?",
-        "An agent set this page’s size for its work. It will see the page at your size from now on.",
+        desktop ? "Request the desktop site?" : "Fit this page to your screen?",
+        acting
+          ? "An agent is working on this page. Resizing it may move controls the agent is using."
+          : "An agent set this page’s size for its work. It will see the page at your size from now on.",
         [
           { style: "cancel", text: "Cancel" },
-          { onPress: apply, text: "Fit" },
+          { onPress: apply, text: desktop ? "Continue" : "Fit" },
         ],
       );
     else apply();
   };
+  const fit = () => setPageLayout(false);
 
   const navigationProblem =
     navigationFailed && !failed ? "This page could not be loaded. Reload to try again." : null;
@@ -839,11 +909,12 @@ export function BrowserPage(props: {
       ? browserSiteForTab({ navigationFailed: navigationFailed === true, url: tab.url })
       : null;
   const pageUrl = site === null ? null : addressUrl;
-  // An agent acts in this very tab now, as the Host's activity for it says.
-  const acting = usePlaceActivity(hostClient, tabId).length > 0;
   const place = useMemo(() => ({ hostClient, tabId }), [hostClient, tabId]);
   const loading =
-    !failed && (localPresentation?.loading ?? viewer?.loading ?? listed?.loading ?? false);
+    !failed &&
+    (opening
+      ? props.pendingStatus == null
+      : (localPresentation?.loading ?? viewer?.loading ?? listed?.loading ?? false));
   // A browser that reports where its history goes says so; one that does not
   // leaves both ways open, as it did before it could say. This phone's own browser always says.
   const canGoBack = localPresentation ? localPresentation.canGoBack : viewer?.canGoBack !== false;
@@ -871,20 +942,28 @@ export function BrowserPage(props: {
   const tabs = useTabSuggestions(hostClient, addressOpen);
   const otherTabs = useMemo(() => tabs.filter(({ id }) => id !== tabId), [tabId, tabs]);
   const position = useMemo(() => tabIds.indexOf(tabId), [tabId, tabIds]);
-  const switchBy = useCallback(
-    (direction: -1 | 1) => {
-      const next = tabIds[position + direction];
-      if (position >= 0 && next !== undefined) onSwitchTab(next);
-    },
-    [onSwitchTab, position, tabIds],
-  );
-  const canSwitch =
-    position >= 0 && (tabIds[position - 1] !== undefined || tabIds[position + 1] !== undefined);
   const fitted =
     picture.height > 0 &&
     Math.abs(picture.width - rested.width) <= 2 &&
     Math.abs(picture.height - rested.height) <= 2;
-  const canClaimFit = regular && (sizeOwner === "other" || liveTab?.sizedByAgent === true);
+  // A still can decode before the first surface record or layout. Keep the card
+  // or swipe preview until we know whose size to show and have drawn it.
+  const framing =
+    !local &&
+    (!viewer || (supportsMobile && !viewport) || (autoFit && (awaitingLayout || !fitted)));
+  const swipeArrived = useSwipeArrival();
+  const pictureReady = useCallback(
+    (presentation: "ready" | "protected") => {
+      if (presentation === "protected" || !framing) swipeArrived?.();
+      if (arrivalId === null) return;
+      if (presentation === "protected") cardZoom?.cancel(arrivalId);
+      else if (!framing) cardZoom?.arrived(arrivalId);
+    },
+    [arrivalId, cardZoom, framing, swipeArrived],
+  );
+  useEffect(() => {
+    if (local && (localPresentation?.mount || failed || props.localExpired)) pictureReady("ready");
+  }, [failed, local, localPresentation?.mount, pictureReady, props.localExpired]);
   const navigationKey = `${inputEpoch}:${catalogTab?.documentId ?? ""}:${tab?.url ?? ""}:${loading}`;
   useEffect(() => {
     editing.dismissMenu();
@@ -958,11 +1037,12 @@ export function BrowserPage(props: {
   // The bar is over the page where it is wide, and always while a Thread is beside it.
   const top = regular || pair !== null;
   const { fontScale } = useWindowDimensions();
-  const frame = useSafeAreaFrame();
-  const pageWidth = width > 0 ? width : frame.width;
-  const reduceMotion = useReducedMotion();
   const arrival = props.arrival ?? 0;
   const edge = top ? "top" : "bottom";
+  const screenReaderEnabled = useScreenReaderEnabled();
+  const keyboardUp = useKeyboardVisible();
+  // A stream maps input to a specific frame. Only local pages can scroll under
+  // a moving toolbar without also changing the page's coordinate system.
   const floats = local && barFloats({ paired: pair !== null });
   const floating = useFloatingBar(
     edge,
@@ -976,7 +1056,6 @@ export function BrowserPage(props: {
   const focused = useIsFocused();
   const paneInView = usePaneInView();
   const paneGeometry = usePaneGeometry();
-  const screenReaderEnabled = useScreenReaderEnabled();
   const liveBand = useTopBand();
   const liveInsets = useContentInsets();
   const veilEligible =
@@ -1005,9 +1084,14 @@ export function BrowserPage(props: {
   });
   useStatusBarVeil(veil);
   const bottomBar = useBottomBar();
+  const pageTop = pageTopInset(
+    frame,
+    heldInsets.top,
+    usePaneClearance().top,
+    useNativeLayoutMetrics(),
+  );
   const rail = useRailDock();
   const standing = usePlaceStanding(hostClient, tabId);
-  const keyboardUp = useKeyboardVisible();
   // One bottom baseline across all phones: level with TabDock, PageRail and Home's composer.
   const footOutset = keyboardUp ? 0 : bottomBar.bottom;
   const sides = useMemo(
@@ -1099,7 +1183,7 @@ export function BrowserPage(props: {
                 ? floats
                   ? Math.max(headRegion, band.inBand ? band.under : 0)
                   : 0
-                : heldInsets.top,
+                : pageTop,
             },
             onPageScroll: floats ? floating.onPageScroll : null,
           }
@@ -1111,7 +1195,7 @@ export function BrowserPage(props: {
       floats,
       footHeight,
       headRegion,
-      heldInsets.top,
+      pageTop,
       local,
       top,
     ],
@@ -1121,6 +1205,12 @@ export function BrowserPage(props: {
     width > 0
       ? Math.max(0, width - (top ? band.left + band.right : heldInsets.left + heldInsets.right))
       : null;
+  const swipe = useTabSwipe(
+    interactive && position > 0 ? tabIds[position - 1] : undefined,
+    interactive && position >= 0 ? tabIds[position + 1] : undefined,
+    Math.max(0, pageWidth - heldInsets.left - heldInsets.right),
+    onSwitchTab,
+  );
   const voice = useVoiceAction();
   const tabsInMore = useTabsInMore(barWidth, rail ? "rail" : "bar");
   const device = props.device ?? null;
@@ -1180,6 +1270,17 @@ export function BrowserPage(props: {
         onPress: openTab,
       },
       // A page on this phone always fills its place: there is nothing to fit.
+      ...(local || !compactLayout
+        ? []
+        : [
+            {
+              id: "website-layout",
+              icon: siteMode.desktop ? "smartphone" : "desktopcomputer",
+              label: siteMode.desktop ? "Request mobile website" : "Request desktop website",
+              disabled: !ready || !tab || !viewport,
+              onPress: () => setPageLayout(!siteMode.desktop),
+            } satisfies NativeMenuOption,
+          ]),
       ...(local || (fitted && !canClaimFit)
         ? []
         : [
@@ -1290,7 +1391,7 @@ export function BrowserPage(props: {
       localManager={localManager}
       progress={viewer?.progress ?? null}
       onEdit={openAddressEditor}
-      onSwitch={canSwitch ? switchBy : null}
+      swipe={swipe}
       secure={
         !navigationFailed &&
         !navigation?.pendingUrl &&
@@ -1309,13 +1410,12 @@ export function BrowserPage(props: {
       {rail ? null : more}
     </Toolbar>
   );
-  const draftValue = addressDraft ?? (addressUrl === "about:blank" ? "" : addressUrl);
   const cancelAddress = () => {
-    setAddressDraft(null);
+    changeDraft(null);
     setAddressOpen(false);
   };
   const switchFromEditor = (next: string) => {
-    setAddressDraft(null);
+    changeDraft(null);
     setAddressOpen(false);
     onSwitchTab(next);
   };
@@ -1325,7 +1425,7 @@ export function BrowserPage(props: {
       editable
       inTopRow
       onCancel={cancelAddress}
-      onChange={setAddressDraft}
+      onChange={changeDraft}
       onGo={navigate}
     />
   );
@@ -1334,7 +1434,7 @@ export function BrowserPage(props: {
       draft={draftValue}
       editable
       onCancel={cancelAddress}
-      onChange={setAddressDraft}
+      onChange={changeDraft}
       onGo={navigate}
       onSwitch={switchFromEditor}
       tabs={otherTabs}
@@ -1378,16 +1478,9 @@ export function BrowserPage(props: {
   }, [slide, slideTo]);
   const zoom = usePageZoom(picture, keyboardOpen || addressOpen);
   const offer =
-    ready && tab !== undefined && !lifted && !zoom.zoomed ? fitOffer(rested, picture) : null;
-  // The page's box follows the banner's room on the UI thread, so the
-  // page eases into the room it leaves rather than jumping when it comes or goes.
-  const { reserve } = banner;
-  const roomHeight = room.height;
-  const roomWidth = room.width;
-  const box = useAnimatedStyle(() => {
-    const next = pictureBox({ height: roomHeight - reserve.value, width: roomWidth }, aspect);
-    return { height: next.height, left: next.left, width: next.width };
-  });
+    ready && tab !== undefined && !autoFit && !lifted && !zoom.zoomed
+      ? fitOffer(rested, picture)
+      : null;
   // Capturing zoom itself also sends the gesture's native event handlers to the UI thread.
   const { x: zoomX, y: zoomY, scale: zoomScale } = zoom;
   const placed = useAnimatedStyle(() => ({
@@ -1468,9 +1561,14 @@ export function BrowserPage(props: {
               styles.native,
               !top ? physicalMargin(heldInsets.left, heldInsets.right, rtl) : null,
             ]}
+            ref={stage}
+            collapsable={false}
+            onLayout={reportStage}
             testID="local-content"
           >
-            <PageChromeProvider value={chrome}>{props.nativeContent}</PageChromeProvider>
+            <TabSwipeStage swipe={swipe}>
+              <PageChromeProvider value={chrome}>{props.nativeContent}</PageChromeProvider>
+            </TabSwipeStage>
             {errorPage}
             {offline.cover ? <OfflineCover onRetry={() => hostClient.connection.retry()} /> : null}
             {pageDialog}
@@ -1482,7 +1580,7 @@ export function BrowserPage(props: {
                 styles.localTopNotice,
                 physicalInset(heldInsets.left, heldInsets.right, rtl),
                 {
-                  top: top ? (floats ? headRegion : 0) : heldInsets.top,
+                  top: top ? (floats ? headRegion : 0) : pageTop,
                 },
               ]}
               testID="page-notices"
@@ -1550,8 +1648,6 @@ export function BrowserPage(props: {
         ) : null}
       </View>
     );
-  // A streamed page is drawn from its Host session; without one there is nothing to draw yet.
-  if (session === null) return null;
   return (
     <View onLayout={onPageLayout} style={styles.page} testID="browser-page">
       {historySheet}
@@ -1573,8 +1669,8 @@ export function BrowserPage(props: {
         >
           {addressOpen ? topAddressField : bar}
         </TopBandRow>
-      ) : band.under > 0 ? (
-        <View style={{ height: band.under }} />
+      ) : pageTop > 0 ? (
+        <View style={{ height: pageTop }} />
       ) : null}
       <View
         style={[
@@ -1586,15 +1682,25 @@ export function BrowserPage(props: {
         ]}
         testID="page-column"
       >
-        {props.nativeContent ?? (
-          <GestureDetector gesture={zoom.gesture}>
-            <View onLayout={onStage} style={styles.stage} testID="page-stage">
-              <Animated.View
-                {...(arrival === 0 || reduceMotion ? {} : { entering: arriveFrom(arrival) })}
-                pointerEvents="box-none"
-                style={styles.arrival}
-              >
-                <Animated.View style={[styles.picture, box, placed]}>
+        <GestureDetector gesture={zoom.gesture}>
+          <View
+            ref={stage}
+            collapsable={false}
+            onLayout={onStage}
+            style={styles.stage}
+            testID="page-stage"
+          >
+            <TabSwipeStage swipe={swipe} restingHeight={room.height} bannerInset={banner.reserve}>
+              {session === null ? (
+                <View style={styles.pending} pointerEvents="box-none" testID="pending-page">
+                  {props.pendingStatus ?? (
+                    <PagePreview tab={listed} picture={still} onError={onStillError} />
+                  )}
+                </View>
+              ) : (
+                <Animated.View
+                  style={[styles.picture, pagePictureStyle(room.width, aspect), placed]}
+                >
                   <BrowserStream
                     // The device check takes the app inactive; keeping the stream keeps
                     // its connection, and with it the offer the person chose from.
@@ -1608,6 +1714,8 @@ export function BrowserPage(props: {
                     inputEpoch={`${navigationKey}:${keyboardOpen}:${slideTo}`}
                     label={label}
                     onPageSize={onPageSize}
+                    onPicture={pictureReady}
+                    onStillError={onStillError}
                     onPresentedGeometry={setDrawnGeometry}
                     onPointerDown={() => {
                       if (sleep.note) sleep.seen();
@@ -1638,175 +1746,170 @@ export function BrowserPage(props: {
                     still={still}
                   />
                 </Animated.View>
+              )}
+            </TabSwipeStage>
+            {offer !== null ? (
+              <Animated.View
+                entering={appear}
+                exiting={exit}
+                pointerEvents="box-none"
+                style={[
+                  styles.fitBand,
+                  offer.place === "below"
+                    ? {
+                        bottom: banner.height,
+                        height: rested.height - picture.height,
+                        left: 0,
+                        right: 0,
+                      }
+                    : { bottom: banner.height, right: 0, top: 0, width: picture.left },
+                ]}
+              >
+                <FitToScreenChip onPress={fit} words={offer.words} />
               </Animated.View>
-              {offer !== null ? (
-                <Animated.View
-                  entering={appear}
-                  exiting={exit}
-                  pointerEvents="box-none"
-                  style={[
-                    styles.fitBand,
-                    offer.place === "below"
-                      ? {
-                          bottom: banner.height,
-                          height: rested.height - picture.height,
-                          left: 0,
-                          right: 0,
-                        }
-                      : { bottom: banner.height, right: 0, top: 0, width: picture.left },
-                  ]}
-                >
-                  <FitToScreenChip onPress={fit} words={offer.words} />
-                </Animated.View>
-              ) : null}
-              {errorPage}
-              {addressOpen ? (
-                <Pressable
-                  accessibilityLabel="Keep this page"
-                  accessibilityRole="button"
-                  onPress={() => {
-                    setAddressDraft(null);
-                    setAddressOpen(false);
-                  }}
-                  style={styles.dim}
-                />
-              ) : null}
-              {(props.notices === null || props.notices === undefined) &&
-              pageProblem === null &&
-              !feed.inputError &&
-              !passkey &&
-              !fillNotice &&
-              !saveNotice &&
-              !sleep.note ? null : (
-                <View pointerEvents="box-none" style={styles.stageTopStack}>
-                  {props.notices === null || props.notices === undefined ? null : (
-                    <View pointerEvents="box-none" testID="page-notices">
-                      {props.notices}
-                    </View>
-                  )}
-                  {pageProblem === null &&
-                  !feed.inputError &&
-                  !passkey &&
-                  !fillNotice &&
-                  !saveNotice &&
-                  !sleep.note ? null : (
-                    <View pointerEvents="box-none" style={styles.top}>
-                      {passkey ? (
-                        <View style={styles.card}>
-                          <AppText role="secondary">{passkeyNotice}</AppText>
-                        </View>
-                      ) : null}
-                      {pageProblem !== null ? (
-                        <Notice detail={pageProblem} title="Page unavailable" tone="neutral" />
-                      ) : feed.inputError ? (
-                        // The page refused a touch or key, and says why; the next one clears it.
+            ) : null}
+            {errorPage}
+            {addressOpen ? (
+              <Pressable
+                accessibilityLabel="Keep this page"
+                accessibilityRole="button"
+                onPress={() => {
+                  setAddressDraft(null);
+                  setAddressOpen(false);
+                }}
+                style={styles.dim}
+              />
+            ) : null}
+            {(props.notices === null || props.notices === undefined) &&
+            pageProblem === null &&
+            !feed.inputError &&
+            !passkey &&
+            !fillNotice &&
+            !saveNotice &&
+            !sleep.note ? null : (
+              <View pointerEvents="box-none" style={styles.stageTopStack}>
+                {props.notices === null || props.notices === undefined ? null : (
+                  <View pointerEvents="box-none" testID="page-notices">
+                    {props.notices}
+                  </View>
+                )}
+                {pageProblem === null &&
+                !feed.inputError &&
+                !passkey &&
+                !fillNotice &&
+                !saveNotice &&
+                !sleep.note ? null : (
+                  <View pointerEvents="box-none" style={styles.top}>
+                    {passkey ? (
+                      <View style={styles.card}>
+                        <AppText role="secondary">{passkeyNotice}</AppText>
+                      </View>
+                    ) : null}
+                    {pageProblem !== null ? (
+                      <Notice detail={pageProblem} title="Page unavailable" tone="neutral" />
+                    ) : feed.inputError ? (
+                      // The page refused a touch or key, and says why; the next one clears it.
+                      <Notice
+                        detail={presentClientIssue(feed.inputError).title}
+                        title="That didn’t reach the page"
+                        tone="neutral"
+                      />
+                    ) : fillNotice !== null ? (
+                      <Animated.View entering={appear} exiting={exit}>
                         <Notice
-                          detail={presentClientIssue(feed.inputError).title}
-                          title="That didn’t reach the page"
+                          detail={fillNotice}
+                          title="Your login wasn’t filled"
                           tone="neutral"
                         />
-                      ) : fillNotice !== null ? (
-                        <Animated.View entering={appear} exiting={exit}>
-                          <Notice
-                            detail={fillNotice}
-                            title="Your login wasn’t filled"
-                            tone="neutral"
-                          />
-                        </Animated.View>
-                      ) : saveNotice !== null ? (
-                        <Animated.View entering={appear} exiting={exit}>
-                          <Notice
-                            detail={saveNotice.detail}
-                            title={saveNotice.title}
-                            tone="neutral"
-                          />
-                        </Animated.View>
-                      ) : sleep.note !== null ? (
-                        <Animated.View entering={appear} exiting={exit}>
-                          <Notice
-                            action={{ label: browserSleepWords.dismiss, onPress: sleep.seen }}
-                            detail={sleep.note.detail}
-                            title={sleep.note.title}
-                            tone="neutral"
-                          />
-                        </Animated.View>
-                      ) : null}
-                    </View>
-                  )}
-                </View>
-              )}
-              {pageDialog}
-              {passwordSave &&
-              !passwordSave.result &&
-              passwordSave.offer.offer.kind === "save" &&
-              !signingIn &&
-              !keyboardOpen ? (
-                <PasswordSaveBanner
-                  bottom={space[12] + banner.height}
-                  onAnswer={(save) => {
-                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    editing.answerPasswordSave(save);
-                  }}
-                  save={passwordSave}
-                />
-              ) : null}
-              {signingIn && signInSite !== null && tab !== undefined ? (
-                <View style={[styles.card, styles.bottom, { bottom: space[12] + banner.height }]}>
-                  <View style={styles.row}>
-                    <View style={styles.grow}>
-                      <ChromeSignInAction
-                        connected={props.connected}
-                        hostClient={hostClient}
-                        key={`${sessionId}:${signInSite}`}
-                        sessionId={sessionId}
-                        tabId={tabId}
-                        site={signInSite}
-                        url={tab.url}
-                      />
-                    </View>
-                    <Pressable
-                      accessibilityLabel="Close"
-                      accessibilityRole="button"
-                      hitSlop={space[8]}
-                      onPress={() => setSigningIn(false)}
-                      style={styles.iconButton}
-                    >
-                      <Symbol name="xmark" size={13} tint={color.muted} weight="semibold" />
-                    </Pressable>
+                      </Animated.View>
+                    ) : saveNotice !== null ? (
+                      <Animated.View entering={appear} exiting={exit}>
+                        <Notice
+                          detail={saveNotice.detail}
+                          title={saveNotice.title}
+                          tone="neutral"
+                        />
+                      </Animated.View>
+                    ) : sleep.note !== null ? (
+                      <Animated.View entering={appear} exiting={exit}>
+                        <Notice
+                          action={{ label: browserSleepWords.dismiss, onPress: sleep.seen }}
+                          detail={sleep.note.detail}
+                          title={sleep.note.title}
+                          tone="neutral"
+                        />
+                      </Animated.View>
+                    ) : null}
                   </View>
-                </View>
-              ) : !keyboardOpen && mayType && ready && editable && !editingState.negotiated ? (
-                <Animated.View
-                  entering={appear}
-                  exiting={exit}
-                  style={[styles.keyboard, { bottom: space[12] + banner.height }]}
-                >
+                )}
+              </View>
+            )}
+            {pageDialog}
+            {passwordSave &&
+            !passwordSave.result &&
+            passwordSave.offer.offer.kind === "save" &&
+            !signingIn &&
+            !keyboardOpen ? (
+              <PasswordSaveBanner
+                bottom={space[12] + banner.height}
+                onAnswer={(save) => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  editing.answerPasswordSave(save);
+                }}
+                save={passwordSave}
+              />
+            ) : null}
+            {signingIn && sessionId !== undefined && signInSite !== null && tab !== undefined ? (
+              <View style={[styles.card, styles.bottom, { bottom: space[12] + banner.height }]}>
+                <View style={styles.row}>
+                  <View style={styles.grow}>
+                    <ChromeSignInAction
+                      connected={props.connected}
+                      hostClient={hostClient}
+                      key={`${sessionId}:${signInSite}`}
+                      sessionId={sessionId}
+                      tabId={tabId}
+                      site={signInSite}
+                      url={tab.url}
+                    />
+                  </View>
                   <Pressable
-                    accessibilityHint="Types into the page"
-                    accessibilityLabel="Keyboard"
+                    accessibilityLabel="Close"
                     accessibilityRole="button"
-                    onPress={() => {
-                      setPageFocused(true);
-                      setTyping(true);
-                    }}
-                    style={({ pressed }) => pressed && styles.pressed}
+                    hitSlop={space[8]}
+                    onPress={() => setSigningIn(false)}
+                    style={styles.iconButton}
                   >
-                    <GlassSurface interactive shape="capsule" style={styles.keyboardFace}>
-                      <Symbol name="keyboard" size={19} tint={color.text} />
-                    </GlassSurface>
+                    <Symbol name="xmark" size={13} tint={color.muted} weight="semibold" />
                   </Pressable>
-                </Animated.View>
-              ) : null}
-              {banner.row}
-            </View>
-          </GestureDetector>
-        )}
-        {!props.nativeContent &&
-        ready &&
-        tab !== undefined &&
-        !addressOpen &&
-        !dialog &&
-        !signingIn ? (
+                </View>
+              </View>
+            ) : !keyboardOpen && mayType && ready && editable && !editingState.negotiated ? (
+              <Animated.View
+                entering={appear}
+                exiting={exit}
+                style={[styles.keyboard, { bottom: space[12] + banner.height }]}
+              >
+                <Pressable
+                  accessibilityHint="Types into the page"
+                  accessibilityLabel="Keyboard"
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setPageFocused(true);
+                    setTyping(true);
+                  }}
+                  style={({ pressed }) => pressed && styles.pressed}
+                >
+                  <GlassSurface interactive shape="capsule" style={styles.keyboardFace}>
+                    <Symbol name="keyboard" size={19} tint={color.text} />
+                  </GlassSurface>
+                </Pressable>
+              </Animated.View>
+            ) : null}
+            {banner.row}
+          </View>
+        </GestureDetector>
+        {ready && tab !== undefined && !addressOpen && !dialog && !signingIn ? (
           <PageTyping
             ref={proxy}
             focused={pageFocused}
@@ -1970,25 +2073,6 @@ function usePageZoom(
 }
 
 const settle = { damping: 24, stiffness: 240 } as const;
-
-/**
- * A tab arriving from another: the picture fades in from a few points toward
- * the side it came from by tab order, so the change is seen without the pane
- * itself moving.
- */
-function arriveFrom(direction: -1 | 1): () => LayoutAnimation {
-  const from = direction * (I18nManager.isRTL ? -8 : 8);
-  return () => {
-    "worklet";
-    const timing = { duration: 180, easing: Easing.out(Easing.quad) };
-    return {
-      animations: {
-        transform: [{ translateX: withTiming(0, timing) }],
-      },
-      initialValues: { transform: [{ translateX: from }] },
-    };
-  };
-}
 
 /**
  * Where a pinch puts the picture: the point of the page that was under the
@@ -2177,14 +2261,19 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     width: touchTarget + space[4],
   },
-  arrival: { ...StyleSheet.absoluteFill },
   column: { flex: 1, minHeight: 0 },
   localNotice: { paddingBottom: space[8], paddingHorizontal: space[12] },
   localTopNotice: { position: "absolute" },
   native: { flex: 1, minHeight: 0 },
   page: { flex: 1, minHeight: 0 },
   // Zoom grows the picture from its top-leading corner, where its offset is measured from.
-  picture: { position: "absolute", top: 0, transformOrigin: "left top" },
+  pending: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: color.surfaceElevated,
+  },
+  picture: { transformOrigin: "left top" },
   pressed: { opacity: 0.7 },
   row: { alignItems: "center", flexDirection: "row", gap: space[8] },
   stage: { backgroundColor: color.background, flex: 1, minHeight: 0, overflow: "hidden" },

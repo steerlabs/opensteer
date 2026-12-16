@@ -1,5 +1,5 @@
 import { StyleSheet } from "react-native";
-import { touchTarget } from "../theme.js";
+import { space, touchTarget } from "../theme.js";
 
 /**
  * Shared dimensional constants for the bottom chrome row and upright rail capsules
@@ -15,6 +15,9 @@ export const bottomBarRim = StyleSheet.hairlineWidth;
  * with two points of glass around it, as the composer's capsule.
  */
 export const bottomBarHeight = 48 + 2 * bottomBarRim;
+
+/** The browser toolbar and its editor share the same gap above this row. */
+export const bottomToolbarHeight = bottomBarHeight + space[6];
 
 /** Each place's square in the dock or rail capsule, a full touch target. */
 export const tabDockItem = touchTarget;

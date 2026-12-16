@@ -167,6 +167,7 @@ async function browserUseHome() {
           cdpBoundary: 1,
           sharedControl: 1,
           tabRestoreVersion: 1,
+          tabPreview: 1,
           surfaceState: 1,
           popupFollowVersion: 1,
         },
@@ -474,6 +475,99 @@ async function browserUseHome() {
     faults,
   };
 }
+
+it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
+  "keeps script screenshots and sensitive fields out of checked browser previews",
+  async () => {
+    const { browser, origin, a, profile, run, text } = await browserUseHome();
+    // The script's own screenshot is delivered, but only an independently checked
+    // capture can enter the person's grid. An ordinary session here has no editing observer.
+    const sensitive = await run(`
+      globalThis.page = await newPage("about:blank", { profileId: ${JSON.stringify(profile.id)} });
+      await page.goto(${JSON.stringify(origin)});
+      print({ tabId: page.tabId });
+      await page.evaluate(() => {
+        const field = document.createElement("input");
+        field.autocomplete = "one-time-code";
+        field.value = "123456";
+        document.body.prepend(field);
+        field.focus();
+      });
+      await page.screenshot();
+    `);
+    expect(sensitive.content.some((item) => item.type === "image")).toBe(true);
+    const { tabId } = JSON.parse(text(sensitive));
+    await browser.flushPendingTabDescriptors();
+    const read = () => browser.readTabStill(a.ownerId, { tabId });
+    const changePage = async (code: string) => {
+      expect(await run(`await page.evaluate(async () => { ${code} });`)).not.toHaveProperty(
+        "isError",
+        true,
+      );
+    };
+    expect(await read()).toEqual({ still: null });
+    await changePage('document.querySelector("input").blur()');
+    expect(await read()).toEqual({ still: null });
+    await changePage(`
+      const field = document.querySelector("input");
+      field.autocomplete = "cc-number";
+      const host = document.createElement("div");
+      host.id = "checkout";
+      document.body.prepend(host);
+      host.attachShadow({ mode: "open" }).append(field);
+    `);
+    expect(await read()).toEqual({ still: null });
+    await changePage(`
+      const host = document.getElementById("checkout");
+      const field = host.shadowRoot.querySelector("input");
+      host.remove();
+      const wrapper = document.createElement("div");
+      wrapper.id = "closed-checkout";
+      document.body.prepend(wrapper);
+      wrapper.attachShadow({ mode: "closed" }).append(field);
+    `);
+    expect(await read()).toEqual({ still: null });
+    await changePage(`
+      document.getElementById("closed-checkout").remove();
+      const wrapper = document.createElement("div");
+      wrapper.id = "closed-otp";
+      document.body.prepend(wrapper);
+      wrapper.attachShadow({ mode: "closed" }).innerHTML =
+        '<input autocomplete="section-login ONE-TIME-CODE" value="123456">';
+    `);
+    expect(await read()).toEqual({ still: null });
+    await changePage(`
+      document.getElementById("closed-otp").remove();
+      const frame = document.createElement("iframe");
+      frame.sandbox = "";
+      frame.srcdoc = '<input type="password">';
+      await new Promise((resolve) => {
+        frame.onload = resolve;
+        document.body.prepend(frame);
+      });
+    `);
+    expect(await read()).toEqual({ still: null });
+    await changePage(`
+      document.querySelector("iframe").remove();
+      const field = document.createElement("input");
+      field.type = "password";
+      field.hidden = true;
+      document.body.append(field);
+    `);
+    const still = await read();
+    expect(still.still?.image).toMatch(/^data:image\/jpeg;base64,/u);
+    expect(still.still?.width).toBeLessThanOrEqual(512);
+    expect(
+      await run(`await page.cdp("Page.captureScreenshot", {
+        format: "png", clip: { x: 0, y: 0, width: 80, height: 80, scale: 1 }
+      });`),
+    ).not.toHaveProperty("isError", true);
+    expect(await browser.readTabStill(a.ownerId, { tabId, have: still.still!.revision })).toEqual({
+      still: null,
+      unchanged: true,
+    });
+  },
+);
 
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
   "runs sandboxed browser scripts through Home and a Device without sharing task tabs",

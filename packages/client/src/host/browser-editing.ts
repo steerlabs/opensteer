@@ -122,7 +122,7 @@ const baseline: EditingTargetAbilities = {
 };
 /** The browser targets' abilities, as negotiation picks them (for tests that draw real targets). */
 export const browserEditingAbilities = { full, textClipboard, basic, baseline } as const;
-const empty: BrowserEditingState = {
+export const emptyBrowserEditingState: BrowserEditingState = {
   input: "none",
   negotiated: false,
   abilities: baseline,
@@ -187,7 +187,7 @@ export class BrowserEditingStore {
       target = {
         sessionId,
         surfaceId,
-        state: this.#versions.get(sessionId) ?? empty,
+        state: this.#versions.get(sessionId) ?? emptyBrowserEditingState,
         listeners: new Set(),
         active: null,
       };
@@ -315,7 +315,7 @@ export class BrowserEditingStore {
             ? basic
             : baseline;
     const state: BrowserEditingState = {
-      ...empty,
+      ...emptyBrowserEditingState,
       input: browserInputMode(version, basicInput),
       negotiated: version !== undefined || basicInput === 1,
       abilities,
@@ -840,7 +840,7 @@ export class BrowserEditingStore {
     for (const target of this.#targets.values()) {
       if (target.sessionId !== sessionId || (surfaceId && target.surfaceId !== surfaceId)) continue;
       this.#cancel(target, "The browser viewer disconnected.");
-      this.#set(target, empty);
+      this.#set(target, emptyBrowserEditingState);
     }
   }
   dispose(): void {

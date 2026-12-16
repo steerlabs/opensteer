@@ -2,7 +2,7 @@
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
-import { HttpHostClient, type WebSocketClient } from "@opensteer/client/host";
+import { getLocalTabPreview, HttpHostClient, type WebSocketClient } from "@opensteer/client/host";
 import { MockHostClient, MockPersonalSocket } from "@opensteer/client/mock";
 import { DeploymentIdSchema, TabIdSchema, TabSchema, type Tab } from "@opensteer/core";
 import { BrowserSessionIdSchema, hostApi, type TabBootstrap } from "@opensteer/protocol";
@@ -87,7 +87,9 @@ test.each([false, true])(
   "local presentation precedes Host admission and survives covers and background (foreground restore: %s)",
   async (restore) => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    const f = await setup();
+    const f = await setup("ios", {
+      initialNavigation: { operationKey: "page", url: "https://example.com/" },
+    });
     const original = f.manager.localPresentation(f.deploymentId, f.surfaceId)!;
     if (restore) {
       await f.native.transition("background");
@@ -130,7 +132,7 @@ test.each([false, true])(
           kind: "page",
           title: record.title,
           url: record.url || "about:blank",
-          profile: null,
+          profile: record.id === tabId ? { profileId: f.binding.profileId, name: "Phone" } : null,
           computer: { computerId: f.fence.runnerId, name: "Phone" },
           groupId: null,
           state: record.state === "live" ? "open" : "asleep",
@@ -206,6 +208,7 @@ test.each([false, true])(
         viewer: { kind: "page", sessionId, surfaceId: tabId },
       };
     });
+    const uploads: Uint8Array[] = [];
     const client = new HttpHostClient({
       baseUrl: "http://composition.test",
       capabilities: ["browser-target-control-v1"],
@@ -226,6 +229,10 @@ test.each([false, true])(
       },
       fetch: async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.pathname === `/v1/tabs/${tabId}/preview` && init?.method === "PUT") {
+          uploads.push(new Uint8Array(init.body as ArrayBuffer));
+          return Response.json({ preview: { ref: "phone-preview", width: 32, height: 16 } });
+        }
         const name = url.pathname.slice("/v1/rpc/".length) as keyof typeof hostApi;
         if (name === "personal.shell.get")
           return Response.json({ ok: true, data: { ...base, deploymentId: f.deploymentId } });
@@ -349,6 +356,12 @@ test.each([false, true])(
         expect(container.textContent).toBe("Presented");
         expect(f.presentation().state).toBe("live-visible");
       }
+      expect(uploads).toEqual([Uint8Array.of(1)]);
+      expect(getLocalTabPreview(client, tabId, null, "https://example.com")).toMatchObject({
+        uri: "data:image/jpeg;base64,AQ==",
+        width: 32,
+        height: 16,
+      });
       expect(viewers()).toHaveLength(1);
       expect(viewers()[0]!.socket.readyState).toBe(1);
       expect(present).toHaveBeenCalledTimes(1);

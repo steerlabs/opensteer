@@ -17,7 +17,6 @@ import {
 } from "@react-navigation/native";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ActivityIndicator,
   I18nManager,
   Platform,
   ScrollView,
@@ -26,7 +25,9 @@ import {
   View,
   type LayoutChangeEvent,
 } from "react-native";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { KeyboardAvoidingView, KeyboardController } from "react-native-keyboard-controller";
+import Animated from "react-native-reanimated";
+import { useOpeningViewport } from "../browser/opening-viewport.js";
 import { ToolbarLeave } from "../browser/place-bar.js";
 import { selectedTabParams, tabRoute } from "../browser/surface-route.js";
 import { Toolbar, ToolbarButton, ToolbarCapsule } from "../browser/toolbar.js";
@@ -34,13 +35,15 @@ import { BrowseWith } from "../omnibox/browse-with.js";
 import { OmniboxField } from "../omnibox/omnibox-field.js";
 import { omniboxAccessibilityHint } from "../omnibox/omnibox-placeholder.js";
 import { OmniboxRows } from "../omnibox/omnibox-rows.js";
-import { useOmnibox } from "../omnibox/use-omnibox.js";
+import { useOmnibox, type NewTabBrowser } from "../omnibox/use-omnibox.js";
 import { color, space, touchTarget } from "../theme.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { readLine } from "../ui/client-feedback.js";
 import { EdgeFade } from "../ui/edge-fade.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
+import { appear } from "../ui/motion.js";
+import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
 import { useContentInsets } from "../ui/pane.js";
 import { physicalMargin } from "../ui/physical-edges.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
@@ -57,10 +60,18 @@ import {
 } from "./new-tab-library.js";
 import { NewTabPlaces } from "./new-tab-places.js";
 
-export type OpenAppScreenProps = StaticScreenProps<{
+export type OpenAppRoute = {
   readonly deploymentId: string;
+  /** Held + always starts in Guest, without changing the remembered choice. */
   readonly guest?: boolean;
-}>;
+  /** New tab from a page keeps that browser and opens above its caller. */
+  readonly fromPage?: {
+    readonly threadId?: string;
+    readonly browser: NewTabBrowser;
+  };
+};
+
+export type OpenAppScreenProps = StaticScreenProps<OpenAppRoute>;
 
 /**
  * New tab: a page of its own, as a phone browser's is, with the bar a tab has at its foot, where a
@@ -72,12 +83,10 @@ export type OpenAppScreenProps = StaticScreenProps<{
  * this page's place; the Host reuses a window's or phone's one tab, so nothing opens twice.
  */
 export function OpenAppScreen(props: OpenAppScreenProps): ReactNode {
-  const { deploymentId, guest } = props.route.params;
+  const { deploymentId } = props.route.params;
   const { selection } = useMobileState();
   if (selection.deploymentId !== deploymentId || selection.hostClient === null) return null;
-  return (
-    <OpenApp deploymentId={deploymentId} guest={guest === true} hostClient={selection.hostClient} />
-  );
+  return <OpenApp {...props.route.params} hostClient={selection.hostClient} />;
 }
 
 /** An app's windows as its Mac last said, or null while unknown or unreadable. */
@@ -89,17 +98,15 @@ const footFade = space[24];
 /** The page's side margins: the stage the tiles are laid in. */
 const pageEdge = space[16];
 
-function OpenApp(props: {
-  readonly deploymentId: string;
-  readonly guest: boolean;
-  readonly hostClient: HostClient;
-}) {
-  const { deploymentId, hostClient } = props;
+function OpenApp(props: OpenAppRoute & { readonly hostClient: HostClient }) {
+  const { deploymentId, hostClient, fromPage } = props;
   const voice = useVoiceAction();
   const navigation = useNavigation();
   const insets = useContentInsets();
   const keyboardVisible = useKeyboardVisible();
+  const barBottom = deriveComposerBottomInset(insets.bottom, useDuoBottomBarInset());
   const window = useWindowDimensions();
+  const viewport = useOpeningViewport(window, insets);
   const pins = useStartPagePins(hostClient);
   const [windows, setWindows] = useState<Windows>(new Map());
   const [query, setQuery] = useState("");
@@ -127,14 +134,17 @@ function OpenApp(props: {
   );
   /**
    * The chosen tab takes this page's place, fading in where it stood, as a phone browser's new tab
-   * becomes the page typed into it. Over a tab, that tab's screen shows it, as choosing in its Tabs
-   * does, so a tab is never stacked on a tab; anywhere else it replaces this page.
+   * becomes the page typed into it. The tab sheet changes the existing selection in place.
+   * New tab from a page's own menu keeps that page underneath for Back.
    */
   const show = useCallback(
     (tabId: TabId) => {
+      // Dismiss through the native input manager before the page takes hardware
+      // focus. A React TextInput blur can be lost when the stack replaces it.
+      void KeyboardController.dismiss();
       const state = navigation.getState();
       const under = state?.routes[state.index - 1];
-      if (under?.name === "WorkspaceBrowser") {
+      if (!fromPage && under?.name === "WorkspaceBrowser") {
         navigation.setOptions({ animation: "fade" });
         navigation.dispatch({
           ...CommonActions.setParams(selectedTabParams(tabId)),
@@ -145,22 +155,23 @@ function OpenApp(props: {
       }
       navigation.dispatch(
         StackActions.replace("WorkspaceBrowser", {
-          ...tabRoute(deploymentId, tabId),
+          ...tabRoute(deploymentId, tabId, fromPage?.threadId),
           arrival: "new-tab",
         }),
       );
     },
-    [deploymentId, navigation],
+    [deploymentId, fromPage, navigation],
   );
   const omnibox = useOmnibox({
-    viewport: { width: Math.round(window.width), height: Math.round(window.height) },
+    viewport,
     actionKey: "open-app-sheet",
     active: true,
     deploymentId,
-    guest: props.guest,
+    guest: props.guest === true,
+    browser: fromPage?.browser,
     hostClient,
     isCurrent: stillHere,
-    lead: "exact-tab",
+    lead: fromPage ? "web" : "exact-tab",
     onShow: show,
     query,
   });
@@ -193,7 +204,7 @@ function OpenApp(props: {
     results,
     selected,
     submit,
-    typing,
+    showResults,
   } = omnibox;
 
   // Leaving New tab invalidates any in-flight open immediately so even blur -> refocus cannot
@@ -515,78 +526,89 @@ function OpenApp(props: {
       style={[styles.screen, { paddingTop: insets.top }]}
     >
       {/* Beside iPhone Duo's vertical bar the content keeps clear of the bar's column, as the bar does. */}
-      <View style={[styles.flex, physicalMargin(insets.left, insets.right, rtl)]}>
-        <ScrollView
-          contentContainerStyle={[styles.page, { paddingBottom: footHeight + space[16] }]}
-          keyboardDismissMode="on-drag"
-          keyboardShouldPersistTaps="handled"
-          onLayout={measure}
-          style={styles.flex}
-        >
-          {typing ? (
+      <View
+        onLayout={measure}
+        style={[styles.flex, physicalMargin(insets.left, insets.right, rtl)]}
+      >
+        {showResults ? (
+          <Animated.View
+            entering={appear}
+            style={[styles.results, { paddingBottom: footHeight + space[16] }]}
+          >
             <OmniboxRows
+              guestPicker={omnibox.guestPicker}
               hostClient={hostClient}
               onChoose={choose}
               opening={openingKey}
               profileId={profileId}
               results={results}
+              testID="new-tab-results"
             />
-          ) : approvedApps === null ? (
-            approved.status === "failed" ? (
-              <ActionLine line={readLine(approved, approved.refresh)!} />
+          </Animated.View>
+        ) : (
+          <ScrollView
+            contentContainerStyle={[styles.page, { paddingBottom: footHeight + space[16] }]}
+            keyboardDismissMode="on-drag"
+            keyboardShouldPersistTaps="handled"
+            style={styles.flex}
+          >
+            {approvedApps === null ? (
+              approved.status === "failed" ? (
+                <ActionLine line={readLine(approved, approved.refresh)!} />
+              ) : (
+                <PlaceholderRows />
+              )
             ) : (
-              <PlaceholderRows />
-            )
-          ) : (
-            <>
-              {library.pinned.length === 0 ? null : (
-                <View testID="new-tab-pinned">
-                  <ShelfHeading>Pinned</ShelfHeading>
-                  <TileGrid metrics={metrics}>
-                    {library.pinned.map((item, at) =>
-                      tileFor(item, item.provenance, pinnedWhere[at]!),
-                    )}
-                  </TileGrid>
-                </View>
-              )}
-              {recent.length === 0 ? null : (
-                <View testID="new-tab-section:recent">
-                  <ShelfHeading>Recent</ShelfHeading>
-                  <TileGrid metrics={metrics}>
-                    {recent.map((item, at) => tileFor(item, item.provenance, recentWhere[at]!))}
-                  </TileGrid>
-                </View>
-              )}
-              {place === null ? null : (
-                <NewTabPlaces
-                  chosen={place}
-                  edge={pageEdge}
-                  metrics={metrics}
-                  onAllApps={openAllApps}
-                  onChoose={choosePlace}
-                  onComputer={openComputer}
-                  places={library.places}
-                  renderItem={tileFor}
-                />
-              )}
-              {library.pinned.length === 0 && recent.length === 0 && place === null ? (
-                <View style={styles.empty}>
-                  <AppText role="secondary" style={styles.centred} tone="muted">
-                    {browsing
-                      ? "Type a website or a search below."
-                      : "On your Mac, choose the apps Opensteer may use. They appear here to open from your phone."}
-                  </AppText>
-                </View>
-              ) : null}
-            </>
-          )}
-        </ScrollView>
+              <>
+                {library.pinned.length === 0 ? null : (
+                  <View testID="new-tab-pinned">
+                    <ShelfHeading>Pinned</ShelfHeading>
+                    <TileGrid metrics={metrics}>
+                      {library.pinned.map((item, at) =>
+                        tileFor(item, item.provenance, pinnedWhere[at]!),
+                      )}
+                    </TileGrid>
+                  </View>
+                )}
+                {recent.length === 0 ? null : (
+                  <View testID="new-tab-section:recent">
+                    <ShelfHeading>Recent</ShelfHeading>
+                    <TileGrid metrics={metrics}>
+                      {recent.map((item, at) => tileFor(item, item.provenance, recentWhere[at]!))}
+                    </TileGrid>
+                  </View>
+                )}
+                {place === null ? null : (
+                  <NewTabPlaces
+                    chosen={place}
+                    edge={pageEdge}
+                    metrics={metrics}
+                    onAllApps={openAllApps}
+                    onChoose={choosePlace}
+                    onComputer={openComputer}
+                    places={library.places}
+                    renderItem={tileFor}
+                  />
+                )}
+                {library.pinned.length === 0 && recent.length === 0 && place === null ? (
+                  <View style={styles.empty}>
+                    <AppText role="secondary" style={styles.centred} tone="muted">
+                      {browsing
+                        ? "Type a website or a search below."
+                        : "On your Mac, choose the apps Opensteer may use. They appear here to open from your phone."}
+                    </AppText>
+                  </View>
+                ) : null}
+              </>
+            )}
+          </ScrollView>
+        )}
         {/* The foot stands on the page's own ground, so tiles scroll under it and out of sight;
             a short fade above it says the page goes on. Its bar is a tab's, where a tab's is, so
             the field is where the chosen tab's address then stands. */}
         <View
           onLayout={measureFoot}
-          style={[styles.foot, { paddingBottom: keyboardVisible ? 0 : insets.bottom }]}
+          style={[styles.foot, { paddingBottom: keyboardVisible ? 0 : barBottom }]}
         >
           <View pointerEvents="none" style={styles.footFade}>
             <EdgeFade edge="bottom" height={footFade} tint={color.background} />
@@ -603,17 +625,15 @@ function OpenApp(props: {
           )}
           <Toolbar edge="bottom" testID="new-tab-bar">
             <ToolbarLeave ownRow />
-            <ToolbarCapsule style={styles.grow}>
+            <ToolbarCapsule style={styles.field}>
               <View style={styles.fieldGlyph}>
-                {typing && openingKey !== null ? (
-                  <ActivityIndicator color={color.muted} size="small" />
-                ) : (
-                  <Symbol name="magnifyingglass" size={15} tint={color.muted} weight="medium" />
-                )}
+                <Symbol name="magnifyingglass" size={15} tint={color.muted} weight="medium" />
               </View>
               <OmniboxField
+                autoFocus
                 accessibilityHint={omniboxAccessibilityHint}
                 accessibilityLabel={prompt}
+                loading={showResults && openingKey !== null}
                 onChangeText={setQuery}
                 onSubmitEditing={submit}
                 // What is drawn is as short as a browser's own, so it is never cut off beside
@@ -652,7 +672,6 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 16,
     minWidth: 0,
-    paddingEnd: space[12],
   },
   foot: {
     backgroundColor: color.background,
@@ -663,11 +682,17 @@ const styles = StyleSheet.create({
     right: 0,
   },
   footFade: { height: footFade, left: 0, position: "absolute", right: 0, top: -footFade },
-  grow: { flex: 1, minWidth: 0 },
+  field: { flex: 1, minWidth: 0, paddingEnd: space[14] },
   // What stands over the bar (the profile line, a refusal) starts on the page's one edge.
   overField: { paddingHorizontal: pageEdge + libraryInset },
   // Shelves stand 28 apart; the first starts a little under the status bar, as a browser's own
   // start page does.
   page: { gap: space[28], paddingHorizontal: pageEdge, paddingTop: space[16] },
+  results: {
+    flex: 1,
+    justifyContent: "flex-end",
+    paddingHorizontal: pageEdge,
+    paddingTop: space[8],
+  },
   screen: { backgroundColor: color.background, flex: 1 },
 });

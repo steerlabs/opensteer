@@ -1115,9 +1115,9 @@ class PhoneMediaSurfaceView(
     val regionPxW: Double
     val regionPxH: Double
     val allowUpscale: Boolean
-    if (crop != null &&
+    val cropped = crop != null &&
       (crop.width != activeConfig.viewportWidth || crop.height != activeConfig.viewportHeight)
-    ) {
+    if (cropped) {
       regionPxW = crop.width * density
       regionPxH = crop.height * density
       allowUpscale = false
@@ -1137,7 +1137,9 @@ class PhoneMediaSurfaceView(
     val fittedW = (regionPxW * scale).toFloat()
     val fittedH = (regionPxH * scale).toFloat()
     val left = ((viewW - fittedW) / 2.0).toFloat()
-    val top = ((viewH - fittedH) / 2.0).toFloat()
+    // Keep the page and its poster at the same top edge through a viewport change.
+    val browserPage = target is MediaSubscribeTarget.Browser && mode == "control"
+    val top = if (browserPage && !cropped) 0f else ((viewH - fittedH) / 2.0).toFloat()
     stillRect.set(left, top, left + fittedW, top + fittedH)
     stillRadiusPx = if (left >= density && top >= density) (cornerRadiusDp * density).toFloat() else 0f
 

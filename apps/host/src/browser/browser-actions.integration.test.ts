@@ -1,5 +1,6 @@
 import { AgentGrantSchema, DeviceIdSchema } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
+import sharp from "sharp";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { testResourceData } from "../server/test-host-api-request.js";
 import { browserRows } from "./browser-rows.test-support.js";
@@ -189,6 +190,55 @@ async function setup(surfaceState = true) {
 }
 
 integration("session-scoped browser agent backends", () => {
+  it("never reuses agent screenshot pixels as a preview, even on the current document", async () => {
+    const f = await setup();
+    const socket = await f.actions();
+    const tabId = BrowserSurfaceIdSchema.parse("page-integration");
+    const { browser } = f.host.runtime;
+    const read = () => browser.readTabStill(f.host.ownerId, { tabId });
+    const size = { width: 320, height: 200 };
+    const data = await sharp({ create: { ...size, channels: 3, background: "#369" } })
+      .jpeg()
+      .toBuffer();
+    const capture = async (documentId: string, navigate?: string) => {
+      const before = f.phone.receivedCommands().length;
+      const pending = f.act(socket, { type: "page.capture", format: "jpeg" }, { documentId });
+      const action = await vi.waitFor(() =>
+        BrowserAgentActionSchema.parse(
+          f.phone
+            .receivedCommands()
+            .slice(before)
+            .find((m) => m.type === "agent.action"),
+        ),
+      );
+      if (navigate) {
+        f.phone.publishTabs({
+          surfaces: [{ id: tabId, documentId: navigate, geometryRevision: 1, title: "New page" }],
+        });
+        await vi.waitFor(() =>
+          expect(browser.pageInventory(f.sessionId)?.records.get(tabId)?.documentId).toBe(navigate),
+        );
+      }
+      f.phone.sendServer({
+        type: "agent.result",
+        attachmentId: action.attachmentId,
+        requestId: action.requestId,
+        result: {
+          type: "page.capture",
+          format: "jpeg",
+          data: data.toString("base64"),
+          viewport: size,
+          ...size,
+        },
+      });
+      expect(await pending).toMatchObject({ result: { type: "page.capture" } });
+    };
+    await capture("document-integration", "new-document");
+    expect(await read()).toEqual({ still: null });
+    await capture("new-document");
+    expect(await read()).toEqual({ still: null });
+  });
+
   it("reports an observation deadline as timeout and never treats uncertain input as retryable", async () => {
     const fixture = await setup();
     const socket = await fixture.actions();

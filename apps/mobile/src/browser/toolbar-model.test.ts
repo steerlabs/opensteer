@@ -33,7 +33,9 @@ describe("a control's count", () => {
     expect(countFace(0)).toEqual({ drawn: "0", said: "0" });
   });
 
-  it("says what its sign for many stands for", () => {
-    expect(countFace(100)).toEqual({ drawn: "∞", said: "more than 99" });
+  it("fits three digits and always speaks the exact count", () => {
+    expect(countFace(100)).toEqual({ drawn: "100", said: "100" });
+    expect(countFace(999)).toEqual({ drawn: "999", said: "999" });
+    expect(countFace(1000)).toEqual({ drawn: "999+", said: "1000" });
   });
 });

@@ -210,6 +210,7 @@ internal class BrowserChrome(
     emit(pool.documentRef(tab) + mapOf("type" to "dialog", "dialog" to null, "dialogId" to pending.id))
   }
   fun hasDialog(tab: NativeTab) = dialogs.containsKey(tab.id)
+  fun hasChooser(tab: NativeTab) = choosers.containsKey(tab.id)
   fun respond(input: DialogRecord) {
     pool.gate.execute(input.epoch) {
       val execute: () -> Unit = {

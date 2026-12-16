@@ -97,8 +97,6 @@ const defaultProducerGraceMs = 5_000;
 const keyRequestCoalesceMs = 300;
 /** A viewer socket queueing this much of a stream's bitrate skips to the next keyframe. */
 const maxQueuedMs = 250;
-/** JPEG keyframes become tab stills at most this often. */
-const stillIntervalMs = 1_000;
 const defaultRoundTripPingMs = 2_000;
 const defaultProfileHysteresisMs = 150;
 const bitrateUpscaleHysteresisMs = 500;
@@ -288,6 +286,8 @@ interface MediaStreamEntry {
   reason: string | undefined;
   withheldThrough: number;
   documentId: string | null;
+  /** Last epoch with a frame for this document. Navigation can keep the same encoder. */
+  documentFrameEpoch: number | null;
   codec: MediaCodecValue | undefined;
   state: MediaStreamLifecycleState;
   epoch: number;
@@ -318,8 +318,6 @@ interface MediaStreamEntry {
   config: Uint8Array | null;
   configEpoch: number;
   poster: Uint8Array | null;
-  still: { readonly payload: Uint8Array; readonly width: number; readonly height: number } | null;
-  stillAtMs: number;
   readonly subscribers: Set<ViewerSubscription>;
 }
 
@@ -530,7 +528,7 @@ export class MediaHub {
           this.#handleProducerConfig(stream, received, now);
           return;
         case MediaRecordType.STATE:
-          if (stream.target.kind === "display") this.#handleProducerState(stream, received, now);
+          this.#handleProducerState(stream, received, now);
           return;
         case MediaRecordType.POSTER:
           this.#handleProducerPoster(stream, received);
@@ -638,9 +636,10 @@ export class MediaHub {
     }
   }
 
-  /** Updates the tab's document ID (for `TabStills` poster correlation). */
+  /** Discard the previous page's poster before another viewer can join. */
   setTargetDocument(sessionId: string, surfaceId: string, documentId: string | null): void {
-    const stream = this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId));
+    const key = targetKeyOf(sessionId, surfaceId);
+    const stream = this.#streamsByTarget.get(key);
     if (stream) this.#setDocument(stream, documentId);
   }
 
@@ -648,13 +647,16 @@ export class MediaHub {
   #setDocument(stream: MediaStreamEntry, documentId: string | null): void {
     if (stream.documentId === documentId) return;
     stream.documentId = documentId;
-    stream.still = null;
+    stream.documentFrameEpoch = null;
+    stream.poster = null;
   }
 
   /** Transitions a tab to asleep: stops capture immediately and sends `STATE asleep` + cached poster. */
   notifyTargetAsleep(sessionId: string, surfaceId: string): void {
     const stream = this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId));
     if (!stream || stream.state === "asleep") return;
+    // An empty warm stream has nobody to notify. Clearing its expiry would keep it forever.
+    if (!stream.subscribers.size) return this.#teardownStream(stream, "no-viewers", true);
     stream.state = "asleep";
     stream.rateDownscale = null;
     stream.warmExpiresAtMs = null;
@@ -881,7 +883,6 @@ export class MediaHub {
         this.#teardownStream(stream, "producer-lost", true);
         continue;
       }
-      if (stream.still && now - stream.stillAtMs >= stillIntervalMs) this.#keepStill(stream, now);
       if (stream.subscribers.size === 0) continue;
       if (
         stream.producerStarted &&
@@ -967,13 +968,13 @@ export class MediaHub {
     const native = stream.target.kind === "display";
     const nativeStale =
       native &&
-      (header.epoch <= stream.withheldThrough ||
-        stream.config === null ||
+      (stream.config === null ||
         header.epoch !== stream.configEpoch ||
         (stream.state !== "live" && !isKeyFrame(header)));
     const staleGeneration = stream.minGeneration > 0 && header.epoch >>> 16 < stream.minGeneration;
     if (
       nativeStale ||
+      header.epoch <= stream.withheldThrough ||
       staleGeneration ||
       header.epoch < Math.max(stream.epoch, stream.publishedEpoch)
     ) {
@@ -993,6 +994,7 @@ export class MediaHub {
     stream.producerGraceUntilMs = null;
     if (header.epoch > stream.epoch) this.#advanceEpoch(stream, header.epoch, now);
     stream.lastSequence = header.sequence;
+    stream.documentFrameEpoch = header.epoch;
 
     if (key) {
       if (header.codec === MediaCodec.H264_ANNEX_B) {
@@ -1007,21 +1009,6 @@ export class MediaHub {
       if (stream.state !== "live") {
         stream.reason = undefined;
         this.#publishState(stream, "live");
-      }
-      if (
-        !native &&
-        stream.subscribers.size > 0 &&
-        header.codec === MediaCodec.JPEG &&
-        this.#options.onPoster
-      ) {
-        stream.still = {
-          // Use copyExact (not Buffer.prototype.slice, which returns a shared view on Node Buffers)
-          // so a retained JPEG still never pins a socket's receive slab.
-          payload: copyExact(raw.subarray(MEDIA_FRAME_HEADER_BYTES)),
-          width: header.width,
-          height: header.height,
-        };
-        if (now - stream.stillAtMs >= stillIntervalMs) this.#keepStill(stream, now);
       }
     }
 
@@ -1128,6 +1115,12 @@ export class MediaHub {
     const record = decodeMediaRecord(raw);
     if (record.type !== MediaRecordType.STATE || !stream.producerStarted) return;
     const { state, epoch } = record.body;
+    // The browser broker owns sleep/wake. A producer can still withhold a protected picture.
+    if (
+      stream.target.kind === "browser" &&
+      (state !== "protected" || epoch >>> 16 < stream.minGeneration)
+    )
+      return;
     const reason = record.body.reason ?? (state === "failed" ? "capture-failed" : undefined);
     if (epoch < Math.max(stream.epoch, stream.publishedEpoch) || state === "live") return;
     if (state === "protected" || state === "failed" || state === "asleep") {
@@ -1136,7 +1129,6 @@ export class MediaHub {
       stream.config = null;
       stream.viewportLongSide = 0;
       stream.poster = null;
-      stream.still = null;
       stream.pictureOwedSinceMs = null;
       stream.firstPictureDeadlineMs = null;
       this.#cancelKeyRequest(stream);
@@ -1166,9 +1158,16 @@ export class MediaHub {
 
   #handleProducerPoster(stream: MediaStreamEntry, raw: Uint8Array): void {
     const parsed = readPosterRecord(raw);
+    const epoch = parsed.header.epoch;
     if (
-      stream.target.kind === "display" &&
-      (!stream.producerStarted || stream.state !== "live" || parsed.header.epoch !== stream.epoch)
+      !stream.producerStarted ||
+      stream.state === "asleep" ||
+      (stream.withheldThrough >= 0 && stream.state !== "live") ||
+      epoch <= stream.withheldThrough ||
+      epoch < Math.max(stream.epoch, stream.publishedEpoch) ||
+      epoch >>> 16 < stream.minGeneration ||
+      (stream.lastSequence > 0 && epoch === stream.epoch && stream.documentFrameEpoch === null) ||
+      (stream.target.kind === "display" && (stream.state !== "live" || epoch !== stream.epoch))
     )
       return;
     // Exact-size copy after validation/drop guards so cached POSTER never pins a socket receive slab.
@@ -1185,19 +1184,6 @@ export class MediaHub {
     for (const sub of stream.subscribers) {
       if (!sub.delivered) this.#sendBinary(sub.viewer.socket, kept);
     }
-  }
-
-  /** Hands the newest JPEG keyframe to tab stills, at most once per `stillIntervalMs`. */
-  #keepStill(stream: MediaStreamEntry, now: number): void {
-    const still = stream.still;
-    if (!still) return;
-    stream.still = null;
-    stream.stillAtMs = now;
-    this.#options.onPoster?.({
-      ...this.#streamIdentity(stream),
-      documentId: stream.documentId,
-      ...still,
-    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1374,6 +1360,7 @@ export class MediaHub {
         reason: auth.reason,
         withheldThrough: -1,
         documentId: auth.documentId ?? null,
+        documentFrameEpoch: null,
         // The producer's OPEN, CONFIG and frames say what it encodes.
         codec: undefined,
         state: auth.state === "asleep" ? "asleep" : "starting",
@@ -1402,8 +1389,6 @@ export class MediaHub {
         config: null,
         configEpoch: 0,
         poster: null,
-        still: null,
-        stillAtMs: -Infinity,
         subscribers: new Set(),
       };
       this.#streamsByHandle.set(handle, stream);

@@ -3171,30 +3171,38 @@ class PlaywrightPageHandle implements BrowserPage {
         this.captureSession = undefined;
         throw error;
       }));
-    const encoding = { format, ...(quality === undefined ? {} : { quality }) };
-    const direct = format === "jpeg" && !clip ? "jpeg" : "png";
-    const { data } = await session.send(
-      "Page.captureScreenshot",
-      direct === format ? encoding : { format: direct },
-    );
-    const decodedBytes =
-      (data.length / 4) * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
-    if (maxImageBytes !== undefined && decodedBytes > maxImageBytes && !clip && direct === format)
-      throw screenshotImageLimit(decodedBytes, maxImageBytes);
-    const bitmap = readImageDimensions(Buffer.from(data, "base64"), direct);
-    if (!bitmap) throw new Error("Chromium returned an unreadable screenshot.");
     const visible = {
       height: Math.round(layout.height / pageScale),
       width: Math.round(layout.width / pageScale),
     };
-    if (
-      !clip &&
-      direct === format &&
-      bitmap.width === visible.width &&
-      bitmap.height === visible.height
-    )
-      return { data };
+    // A sharp settled frame can request the whole 2× backing surface as a clip.
+    // Let the compositor encode it once, without a PNG round trip through JavaScript.
+    const whole =
+      !clip ||
+      (clip.x === 0 &&
+        clip.y === 0 &&
+        clip.width === visible.width &&
+        clip.height === visible.height);
+    const encoding = { format, ...(quality === undefined ? {} : { quality }) };
+    const direct = format === "jpeg" && whole ? "jpeg" : "png";
+    const { data } = await session.send(
+      "Page.captureScreenshot",
+      direct === format ? encoding : { format: direct },
+    );
+    const bytes = Buffer.from(data, "base64");
+    const bitmap = readImageDimensions(bytes, direct);
+    if (!bitmap) throw new Error("Chromium returned an unreadable screenshot.");
     const plan = viewportCapturePlan(bitmap, visible, clip);
+    if (
+      whole &&
+      direct === format &&
+      bitmap.width === plan.output.width &&
+      bitmap.height === plan.output.height
+    ) {
+      if (maxImageBytes !== undefined && bytes.byteLength > maxImageBytes)
+        throw screenshotImageLimit(bytes.byteLength, maxImageBytes);
+      return { data };
+    }
     const encoded = await this.inCaptureWorld(
       session,
       viewportImageScript(data, plan, {
@@ -3239,13 +3247,31 @@ class PlaywrightPageHandle implements BrowserPage {
     }
   }
 
+  /** Both the viewer and attached agents address the same page in CSS pixels. */
+  private readonly prepareCommand = (method: string, parameters: CdpParameters | undefined) => {
+    this.contextHandle.observeInput(this, method, parameters);
+    const scale = this.cdpChannel?.rasterScale ?? 1;
+    if (scale === 1 || !parameters || !method.startsWith("Input.")) return parameters;
+    const point = (value: CdpParameters) =>
+      typeof value.x === "number" && typeof value.y === "number"
+        ? { ...value, x: value.x * scale, y: value.y * scale }
+        : value;
+    // Only mouse and touch anchors use scaled coordinates. Chromium already
+    // takes drag positions and wheel distances in the original units.
+    if (method === "Input.dispatchMouseEvent") return point(parameters);
+    if (method === "Input.dispatchTouchEvent" && Array.isArray(parameters.touchPoints))
+      return {
+        ...parameters,
+        touchPoints: parameters.touchPoints.map((p: unknown) => (isRecord(p) ? point(p) : p)),
+      };
+    return parameters;
+  };
+
   agentCdp(): Promise<CdpSession> {
     if (this.closing)
       return Promise.reject(new BrowserRuntimeError("not_found", "The browser page closed."));
     return this.context.newCDPSession(this.page).then(async (session) => {
-      const channel = new PlaywrightCdpHandle(session, (method, parameters) =>
-        this.contextHandle.observeInput(this, method, parameters),
-      );
+      const channel = new PlaywrightCdpHandle(session, this.prepareCommand);
       if (this.closing) {
         await channel.detach();
         throw new BrowserRuntimeError("not_found", "The browser page closed.");
@@ -3264,7 +3290,7 @@ class PlaywrightPageHandle implements BrowserPage {
         this.page,
         this.openDialogs,
         this.contextHandle.authenticator ? ["Network", "Security"] : [],
-        (method, parameters) => this.contextHandle.observeInput(this, method, parameters),
+        this.prepareCommand,
       );
       this.cdpChannel = channel;
       if (this.closing) {
@@ -3784,23 +3810,24 @@ function titleObserverScript(binding: string): string {
 })()`;
 }
 
+type PrepareCommand = (
+  method: string,
+  parameters: CdpParameters | undefined,
+) => CdpParameters | undefined;
+
 class PlaywrightCdpHandle implements CdpSession {
   protected detached = false;
   readonly eventRelay: PlaywrightCdpEventRelay;
   private readonly session: PlaywrightCdpSession;
-  private readonly onSend:
-    ((method: string, parameters: Record<string, unknown> | undefined) => void) | undefined;
+  private readonly prepareCommand: PrepareCommand | undefined;
   private readonly subscriptions = new Map<
     string,
     Map<(parameters: unknown) => void, (parameters: unknown) => void>
   >();
 
-  constructor(
-    session: PlaywrightCdpSession,
-    onSend?: (method: string, parameters: Record<string, unknown> | undefined) => void,
-  ) {
+  constructor(session: PlaywrightCdpSession, prepareCommand?: PrepareCommand) {
     this.session = session;
-    this.onSend = onSend;
+    this.prepareCommand = prepareCommand;
     this.eventRelay = new PlaywrightCdpEventRelay(session);
   }
 
@@ -3854,7 +3881,7 @@ class PlaywrightCdpHandle implements CdpSession {
 
   send<Result = unknown>(method: string, parameters?: Record<string, unknown>): Promise<Result> {
     if (this.detached) return Promise.reject(new Error("CDP session is closed."));
-    this.onSend?.(method, parameters);
+    if (this.prepareCommand) parameters = this.prepareCommand(method, parameters);
     this.eventRelay.observeDomain(method);
     return untypedCdp(this.session).send<Result>(method, parameters);
   }
@@ -3866,6 +3893,7 @@ class PlaywrightCdpHandle implements CdpSession {
  * its own Page handler, so the platform channel uses that original handle.
  */
 class PlaywrightPageCdpHandle extends PlaywrightCdpHandle {
+  rasterScale = 1;
   private readonly persistentDomains: ReadonlySet<string>;
   private readonly page: Page;
   private readonly openDialogs: Map<Page, Dialog>;
@@ -3880,9 +3908,9 @@ class PlaywrightPageCdpHandle extends PlaywrightCdpHandle {
     page: Page,
     openDialogs: Map<Page, Dialog>,
     persistentDomains: readonly string[] = [],
-    onSend?: (method: string, parameters: Record<string, unknown> | undefined) => void,
+    prepareCommand?: PrepareCommand,
   ) {
-    super(session, onSend);
+    super(session, prepareCommand);
     this.persistentDomains = new Set(persistentDomains);
     this.page = page;
     this.openDialogs = openDialogs;
@@ -3919,6 +3947,20 @@ class PlaywrightPageCdpHandle extends PlaywrightCdpHandle {
     parameters?: Record<string, unknown>,
   ): Promise<Result> {
     if (this.detached) throw new Error("CDP session is closed.");
+    if (method === "Emulation.setDeviceMetricsOverride") {
+      // DPR alone leaves the cast at 1×. The ledger reserves dontSetVisibleSize for this
+      // case. A CDP viewport clip would pin the picture to one document position on scroll.
+      const result = await super.send<Result>(method, parameters);
+      const scale = parameters?.dontSetVisibleSize ? Number(parameters.scale) : 1;
+      if (scale > 1) {
+        await super.send("Emulation.setVisibleSize", {
+          width: Number(parameters?.width) * scale,
+          height: Number(parameters?.height) * scale,
+        });
+      }
+      this.rasterScale = scale;
+      return result;
+    }
     // Short platform leases cannot stop the provider's document observations.
     // Detaching this same session releases the domains for the owning page.
     if (

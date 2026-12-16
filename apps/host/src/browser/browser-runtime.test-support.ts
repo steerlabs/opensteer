@@ -49,6 +49,8 @@ export async function startBrowserRuntime(
     readonly agentActions?: boolean;
     readonly basicInput?: boolean;
     readonly surfaceState?: boolean;
+    readonly mobileViewport?: boolean;
+    readonly tabPreview?: boolean;
     readonly navigation?: boolean;
     readonly navigationAttribution?: boolean;
     readonly editing?: boolean;
@@ -115,6 +117,8 @@ export async function startBrowserRuntime(
         ...(options.agentActions ? { agentActions: 1, sharedControl: 1 } : {}),
         ...(options.basicInput ? { basicInput: 1 } : {}),
         ...(options.surfaceState ? { surfaceState: 1 } : {}),
+        ...(options.mobileViewport ? { mobileViewport: 1 } : {}),
+        ...(options.tabPreview ? { tabPreview: 1 } : {}),
         ...(options.editing ? { editing: 1 } : {}),
         ...(options.navigation ? { navigationVersion: 1 } : {}),
         ...(options.navigationAttribution ? { navigationAttributionVersion: 1 } : {}),
@@ -461,6 +465,7 @@ export async function startBrowserRuntime(
                 ? { documentId: "document-integration", geometryRevision: 1 }
                 : {}),
               ...(latestClaims.surfaceState ? { state: "live" } : {}),
+              ...(latestClaims.mobileViewport ? { mobileViewport: false } : {}),
               ...(options.navigation && latestClaims.navigationVersion === 1
                 ? { canGoBack: false, canGoForward: false }
                 : {}),

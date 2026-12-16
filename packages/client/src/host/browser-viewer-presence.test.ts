@@ -151,6 +151,16 @@ async function viewing(visible = true) {
 }
 
 describe("a client is a browser viewer only while the person can see the picture", () => {
+  it("opts both viewer modes into mobile layout metadata", async () => {
+    const { client, page, sessionId, open } = await viewing();
+    client.retainBrowserViewer(sessionId, page.tabId);
+    client.retainBrowserWatch(sessionId, page.tabId);
+    expect(open().map((socket) => new URL(socket.url).searchParams.get("mobileViewport"))).toEqual([
+      "1",
+      "1",
+    ]);
+  });
+
   it("keeps its viewers through a hidden spell shorter than the grace", async () => {
     const { client, device, page, sessionId, open } = await viewing();
     client.retainBrowserViewer(sessionId, page.tabId);

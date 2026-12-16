@@ -9,10 +9,12 @@ import type {
   LocalProfileBinding,
 } from "@opensteer/protocol/browser";
 import type { PageEndReason } from "./page-ownership.js";
-import type { PageSize } from "./surface-ledger.js";
+import type { PageSize, PersonViewport } from "./surface-ledger.js";
 import type { ViewportCapture, ViewportCaptureRequest } from "./viewport-capture.js";
 
 export interface CdpSession extends CdpChannel {
+  /** Present on channels that can size the backing surface separately and keep input in CSS pixels. */
+  readonly rasterScale?: number | undefined;
   /** Keeps native compositing demanded across an atomic screencast restart. */
   retainRendering?(): () => void;
   close(): Promise<void>;
@@ -29,13 +31,13 @@ export interface CdpSession extends CdpChannel {
  */
 export interface PageGeometry {
   readonly agent: CdpParameters | null;
-  readonly person: PageSize;
+  readonly person: PersonViewport;
 }
 
 /** The CSS size a page is laid out at: the agent's override when it has one, else the person's size. */
 export function pageViewport(geometry: PageGeometry): PageSize {
-  if (!geometry.agent) return geometry.person;
-  return { height: Number(geometry.agent.height), width: Number(geometry.agent.width) };
+  const { width, height } = geometry.agent ?? geometry.person;
+  return { height: Number(height), width: Number(width) };
 }
 
 /** A person's input an engine saw arrive at the page itself, never an agent's. */

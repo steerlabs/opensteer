@@ -5,7 +5,6 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 enum class PhoneLifecyclePhase(val wire: String) {
   ACTIVE("active"),
@@ -542,19 +541,17 @@ internal class PageClose {
 }
 
 /**
- * Pure policy for lightweight local tab preview snapshots: validates exact tab generation and
- * document identity, clamps JPEG quality onto the 20..90 scale, and computes aspect-preserving
- * target raster dimensions bounded by [MAX_WIDTH], [MAX_DIMENSION], and [MAX_PIXELS].
+ * Match the Host's preview budget before allocating a bitmap. Keep the viewport intact
+ * for the tab transition and let the grid crop its own cards.
  */
 internal object PreviewCapturePolicy {
   const val MIN_WIDTH = 64
   const val MAX_WIDTH = 512
+  const val MAX_HEIGHT = 640
   const val DEFAULT_WIDTH = 512
   const val MIN_QUALITY = 20
   const val MAX_QUALITY = 90
   const val DEFAULT_QUALITY = 60
-  const val MAX_PIXELS = 512 * 1280
-  const val MAX_DIMENSION = 2048
   const val MAX_JPEG_BYTES = 2 * 1024 * 1024
 
   fun matches(
@@ -589,19 +586,9 @@ internal object PreviewCapturePolicy {
     } else {
       DEFAULT_WIDTH
     }
-    var width = minOf(sourceWidth, maxWidth).coerceAtLeast(1)
-    var height = (sourceHeight.toDouble() * width / sourceWidth.toDouble()).roundToInt().coerceAtLeast(1)
-    if (height > MAX_DIMENSION) {
-      val shrink = MAX_DIMENSION.toDouble() / height.toDouble()
-      width = (width * shrink).roundToInt().coerceAtLeast(1)
-      height = MAX_DIMENSION
-    }
-    val pixels = width.toLong() * height.toLong()
-    if (pixels > MAX_PIXELS) {
-      val shrink = sqrt(MAX_PIXELS.toDouble() / pixels.toDouble())
-      width = (width * shrink).toInt().coerceAtLeast(1)
-      height = (height * shrink).toInt().coerceAtLeast(1)
-    }
+    val ratio = minOf(2.5, sourceHeight.toDouble() / sourceWidth)
+    val width = minOf(sourceWidth, maxWidth, (MAX_HEIGHT / ratio).toInt())
+    val height = (width * ratio).roundToInt().coerceAtLeast(1)
     return width to height
   }
 }

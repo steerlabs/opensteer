@@ -43,9 +43,6 @@ class InMemoryRepo implements TabPreviewRepository {
   async hasPreview(ownerId: UserId, tabId: TabId, ref: string) {
     return this.rows.get(`${ownerId}:${tabId}`)?.ref === ref;
   }
-  async activePreviewRefs() {
-    return [];
-  }
 }
 
 const dirs: string[] = [];

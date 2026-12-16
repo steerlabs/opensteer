@@ -50,6 +50,7 @@ describe("TabStream", () => {
   it("preserves capture revisions and emits a crop for any capture size different from the viewport", () => {
     let capture = { width: 1280, height: 800, rasterScale: 2, revision: 4 };
     const binding = {
+      cdp: { rasterScale: 1 },
       page: { capture: { read: () => capture } },
       surface: { geometryRevision: 3 },
     } as unknown as SurfaceBinding;
@@ -895,7 +896,7 @@ describe("TabStream CDP JPEG producer", () => {
     vi.useRealTimers();
   });
 
-  function cdpHarness() {
+  function cdpHarness(rasterScale = 1) {
     const records: MediaRecord[] = [];
     const commands: string[] = [];
     const settings: Array<Record<string, unknown> | undefined> = [];
@@ -907,6 +908,7 @@ describe("TabStream CDP JPEG producer", () => {
       data: jpegOf(800, 600).toString("base64"),
     }));
     const cdp = {
+      rasterScale,
       on: (event: string, listener: (p: unknown) => void) => {
         if (event === "Page.screencastFrame") onFrame = listener;
       },
@@ -973,6 +975,65 @@ describe("TabStream CDP JPEG producer", () => {
 
   const frames = (records: MediaRecord[]) =>
     records.flatMap((record) => (record.type === MediaRecordType.FRAME ? [record] : []));
+
+  it("keeps CSS geometry and raster density separate when the Host caps mobile frames", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness(2);
+    cdp.resize(382, 599);
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 2_500_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cdp.settings.at(-1)).toMatchObject({ maxWidth: 764, maxHeight: 1198 });
+    cdp.frame(jpegOf(764, 1198));
+    cdp.ack(1);
+    await vi.advanceTimersByTimeAsync(350);
+    expect(cdp.captureViewport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        layout: { width: 382, height: 599 },
+        clip: { x: 0, y: 0, width: 382, height: 599, scale: 2 },
+      }),
+      expect.any(AbortSignal),
+    );
+    cdp.rate(2_500_000, 900);
+    expect(cdp.settings.at(-1)).toMatchObject({ maxHeight: 900 });
+    cdp.frame(jpegOf(574, 900));
+    cdp.rate(900_000, 1920);
+    expect(cdp.settings.at(-1)).toMatchObject({ maxWidth: 382, maxHeight: 599 });
+    cdp.frame(jpegOf(382, 599));
+    const configs = cdp.records.flatMap((record) =>
+      record.type === MediaRecordType.CONFIG ? [record.body] : [],
+    );
+    expect(configs.map((config) => [config.captureWidth, config.captureHeight])).toEqual([
+      [764, 1198],
+      [574, 900],
+      [382, 599],
+    ]);
+    for (const config of configs) {
+      expect(config).toMatchObject({
+        viewportWidth: 382,
+        viewportHeight: 599,
+        deviceScaleFactor: 2,
+        geometryRevision: 1,
+      });
+    }
+    cdp.rate(2_500_000);
+    expect(cdp.settings.at(-1)).toMatchObject({ maxWidth: 764, maxHeight: 1198 });
+    await cdp.stream.close();
+  });
+
+  it("keeps an owed mobile still within the negotiated long side", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness(2);
+    cdp.resize(382, 599);
+    cdp.captureViewport.mockResolvedValue({ data: jpegOf(574, 900).toString("base64") });
+    cdp.stream.start({ maxLongSide: 900, maxBitrateBps: 2_500_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(cdp.captureViewport).toHaveBeenCalledWith(
+      expect.objectContaining({ clip: { x: 0, y: 0, width: 382, height: 599, scale: 900 / 599 } }),
+      expect.any(AbortSignal),
+    );
+    expect(frames(cdp.records)[0]?.header).toMatchObject({ width: 574, height: 900 });
+    await cdp.stream.close();
+  });
 
   it("backpressures a warm cast and releases it immediately when a viewer returns", async () => {
     vi.useFakeTimers();

@@ -6,12 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
  * A tab opening out of its card: the destination is pushed immediately underneath the growing
- * card overlay so activation, media subscription, and first frame overlap with the 320 ms grow
+ * card overlay so activation, media subscription, and first frame overlap with the 300 ms grow
  * transition; the overlay releases once both the grow animation has finished and the page has
  * arrived (or the fallback timer fires).
  *
  * What can go wrong:
- * - pushing waits for the 320 ms grow animation instead of overlapping with it;
+ * - pushing waits for the 300 ms grow animation instead of overlapping with it;
  * - the overlay releases before the grow finishes or before the destination arrives;
  * - the page is pushed twice, or a second card opens while one grows;
  * - the card stays over a page that never arrives, or stays after cancelling on back navigation;
@@ -25,11 +25,13 @@ const harness = vi.hoisted(() => ({
   ends: [] as (() => void)[],
   /** Android's Back listeners, newest last. */
   back: [] as (() => boolean)[],
+  decoded: true,
   measured: true,
   reduceMotion: false,
 }));
 
 vi.mock("react-native", () => ({
+  I18nManager: { isRTL: false },
   BackHandler: {
     addEventListener: (_event: string, listener: () => boolean) => {
       harness.back.push(listener);
@@ -69,12 +71,22 @@ vi.mock("react-native-worklets", () => ({
   scheduleOnRN: <Args extends unknown[]>(run: (...args: Args) => void, ...args: Args) =>
     run(...args),
 }));
-vi.mock("../screens/tab-picture.js", () => ({ TabPicture: () => <i data-picture="" /> }));
+vi.mock("../screens/tab-picture.js", async () => {
+  const { useLayoutEffect } = await import("react");
+  return {
+    TabPicture: ({ onDisplay }: { onDisplay: () => void }) => {
+      useLayoutEffect(() => {
+        if (harness.decoded) onDisplay();
+      }, [onDisplay]);
+      return <i data-picture="" />;
+    },
+  };
+});
 vi.mock("../theme.js", () => ({ color: {}, radius: { lg: 16 } }));
 vi.mock("../ui/motion.js", () => ({ duration: { enter: 220 } }));
 vi.mock("../ui/pane.js", () => ({ useContentInsets: () => ({ top: 47 }) }));
 
-const { TabZoomLayer, cardFrame, useTabZoom } = await import("./tab-zoom.js");
+const { TabZoomLayer, cardFrame, cardPictureScale, useTabZoom } = await import("./tab-zoom.js");
 type TabZoom = NonNullable<ReturnType<typeof useTabZoom>>;
 
 const roots: Root[] = [];
@@ -82,6 +94,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   harness.ends = [];
   harness.back = [];
+  harness.decoded = true;
   harness.measured = true;
   harness.reduceMotion = false;
   vi.useRealTimers();
@@ -131,7 +144,7 @@ describe("a tab opening out of its card", () => {
     const { container, zoom } = await mount();
     const push = vi.fn();
     await act(async () => zoom.open(card, push));
-    // Destination mounts immediately without waiting 320 ms for the grow animation.
+    // Destination mounts immediately without waiting 300 ms for the grow animation.
     expect(push.mock.calls).toEqual([["card"]]);
     expect(growing(container)).toBe(true);
     // Grow finishes before destination arrives: overlay holds until arrival.
@@ -150,7 +163,7 @@ describe("a tab opening out of its card", () => {
     await act(async () => zoom.open(card, push));
     expect(push.mock.calls).toEqual([["card"]]);
     expect(growing(container)).toBe(true);
-    // Destination arrives while the 320 ms grow is still running.
+    // Destination arrives while the 300 ms grow is still running.
     await act(async () => zoom.arrived());
     expect(growing(container)).toBe(true);
     // Grow completes -> fade starts -> fade completes -> overlay released.
@@ -183,6 +196,98 @@ describe("a tab opening out of its card", () => {
     expect(second.mock.calls).toEqual([["card"]]);
     expect(growing(container)).toBe(true);
   });
+
+  it("returns to the current measured card and never animates into a different or missing preview", async () => {
+    const { container, zoom } = await mount();
+    const origin = { ...card, page: true, tabId: "one" };
+    const grid = { current: () => ({ ...card, page: true, tabId: "two" }) };
+    const pop = vi.fn(() => {
+      // The overlay must already be committed before the native screen disappears.
+      expect(growing(container)).toBe(true);
+    });
+    await act(async () => zoom.open(origin, vi.fn(), grid));
+    const id = zoom.activeId("one");
+    if (id === null) throw new Error("No active card");
+    expect(zoom.waitsForPicture(id)).toBe(true);
+    expect(zoom.activeId?.("two")).toBeNull();
+    await act(async () => zoom.stage("one", { height: 575, width: 306, x: 0, y: 24 }));
+    await act(async () => zoom.arrived(id));
+    await finish();
+    await finish();
+    expect(zoom.back("one", pop)).toBe(false);
+    expect(pop).not.toHaveBeenCalled();
+    await act(async () => {
+      expect(zoom.back("two", pop)).toBe(true);
+      expect(pop).not.toHaveBeenCalled();
+    });
+    expect(pop).toHaveBeenCalledOnce();
+    expect(growing(container)).toBe(true);
+    await act(async () => zoom.cancel(id));
+    expect(growing(container)).toBe(true);
+    await finish();
+    // A slow pop must never expose the page behind its own shrinking card.
+    expect(growing(container)).toBe(true);
+    await act(async () => zoom.revealed({ current: null }));
+    await finish();
+    expect(growing(container)).toBe(true);
+    await act(async () => zoom.revealed(grid));
+    await finish();
+    expect(growing(container)).toBe(false);
+    expect(zoom.back("two", pop)).toBe(false);
+  });
+
+  it("uses native navigation both ways for a card without a picture", async () => {
+    const { container, zoom } = await mount();
+    const push = vi.fn();
+    const grid = { current: () => ({ ...card, tabId: "one" }) };
+    await act(async () => zoom.open({ ...card, picture: null, tabId: "one" }, push, grid));
+    expect(push.mock.calls).toEqual([[]]);
+    expect(growing(container)).toBe(false);
+    expect(zoom.activeId?.()).toBeNull();
+    expect(zoom.back("one", vi.fn())).toBe(false);
+  });
+
+  it("starts from the same physical card on a pane with a left rail", () => {
+    const page = { width: 382, height: 575, left: 84, top: 24 };
+    const rect = { ...card, x: 100 };
+    expect(cardFrame(0, rect, page)).toMatchObject({ translateX: 16, translateY: 176 });
+    expect(cardFrame(1, rect, page)).toMatchObject({
+      translateX: 0,
+      translateY: 0,
+      scaleX: 1,
+      scaleY: 1,
+    });
+  });
+
+  it("opens normally if the card image cannot be decoded, without waiting for the grow", async () => {
+    vi.useFakeTimers();
+    harness.decoded = false;
+    const { container, zoom } = await mount();
+    const push = vi.fn();
+    await act(async () => zoom.open(card, push));
+    expect(push).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(120));
+    expect(push.mock.calls).toEqual([[]]);
+    expect(growing(container)).toBe(false);
+    expect(harness.back).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "hands off once if the pane splits mid-open (image decoded = %s)",
+    async (decoded) => {
+      vi.useFakeTimers();
+      harness.decoded = decoded;
+      const { container, zoom } = await mount();
+      const push = vi.fn();
+      await act(async () => zoom.open(card, push));
+      const root = roots.at(-1)!;
+      await act(async () => root.render(<TabZoomLayer enabled={false}>{null}</TabZoomLayer>));
+      await act(async () => vi.advanceTimersByTime(1000));
+      expect(push.mock.calls).toEqual(decoded ? [["card"]] : [[]]);
+      expect(growing(container)).toBe(false);
+      expect(zoom.activeId()).toBeNull();
+    },
+  );
 
   it("lets go of a page that never says it is there", async () => {
     vi.useFakeTimers();
@@ -329,8 +434,8 @@ describe("where the growing card stands", () => {
   const onScreen = (t: number) => {
     const frame = cardFrame(t, card, page);
     return {
-      height: frame.height * frame.scale,
-      width: page.width * frame.scale,
+      height: page.height * frame.scaleY,
+      width: page.width * frame.scaleX,
       x: frame.translateX,
       y: page.top + frame.translateY,
     };
@@ -350,7 +455,25 @@ describe("where the growing card stands", () => {
 
   it("goes from the card's corner on screen to none", () => {
     const start = cardFrame(0, card, page);
-    expect(start.radius * start.scale).toBeCloseTo(16);
+    expect(start.radius * start.scaleX).toBeCloseTo(16);
     expect(cardFrame(1, card, page).radius).toBe(0);
   });
+
+  it.each([1120 / 780, 4 / 5, 382 / 575, 411 / 784, 288 / 640])(
+    "keeps a preview of aspect %f covering the growing phone page without stretching",
+    (shape) => {
+      const crop = Math.max(1, (card.height * shape) / card.width);
+      for (const t of [0, 0.2, 0.5, 0.75, 1]) {
+        const frame = cardFrame(t, card, page);
+        const { scaleX, scaleY } = cardPictureScale(
+          frame,
+          crop + (1 - crop) * t,
+          (page.height * shape) / page.width,
+        );
+        expect(scaleX * frame.scaleX).toBeCloseTo(scaleY * frame.scaleY);
+        expect(scaleX).toBeGreaterThanOrEqual(1);
+        expect((page.width / shape) * scaleY).toBeGreaterThanOrEqual(page.height - 0.01);
+      }
+    },
+  );
 });

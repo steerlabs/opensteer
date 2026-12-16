@@ -1,10 +1,19 @@
 // @vitest-environment happy-dom
 
+import type { NativeStackNavigationOptions as Header } from "@react-navigation/native-stack";
 import { bindLocalTabs } from "../browser/local-tabs.js";
 import { setup as phoneSetup } from "../phone-browser/manager.test-support.js";
 import { MockHostClient } from "@opensteer/client/mock";
 import { BrowserProfileIdSchema, TabIdSchema, type TabId } from "@opensteer/core";
-import { createContext, act, useImperativeHandle, type ReactNode, type Ref } from "react";
+import {
+  createContext,
+  act,
+  useImperativeHandle,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import {
   emitKeyboardEvent,
   pressHardwareBack,
@@ -62,11 +71,9 @@ const harness = vi.hoisted(() => ({
   scrollOffsets: [] as number[],
   listLayout: null as
     ((event: { nativeEvent: { layout: { width: number; height: number } } }) => void) | null,
+  viewRows: null as ((first: number, last: number) => void) | null,
   listDrag: null as (() => void) | null,
-  segmentLayouts: new Map<
-    string,
-    (event: { nativeEvent: { layout: { x: number; width: number } } }) => void
-  >(),
+  setOptions: undefined as ((options: Header | null) => void) | undefined,
   animatedStyleByElement: new WeakMap<
     Element,
     { readonly base: Record<string, unknown>; readonly evaluate: () => Record<string, unknown> }
@@ -86,6 +93,9 @@ vi.mock("react-native", async () => {
           nativeEvent: { layout: { width: number; height: number } };
         }) => void;
         readonly onScrollBeginDrag?: () => void;
+        readonly onViewableItemsChanged?: (args: {
+          viewableItems: { item: T; index: number }[];
+        }) => void;
         readonly ref?: Ref<{
           scrollToOffset: (params: { animated?: boolean; offset: number }) => void;
           scrollToEnd: (params?: { animated?: boolean }) => void;
@@ -95,7 +105,16 @@ vi.mock("react-native", async () => {
       if (props.testID === "tabs-grid") {
         harness.listLayout = props.onLayout ?? null;
         harness.listDrag = props.onScrollBeginDrag ?? null;
+        harness.viewRows = (first, last) =>
+          props.onViewableItemsChanged?.({
+            viewableItems: props.data
+              .map((item, index) => ({ item, index }))
+              .slice(first, last + 1),
+          });
       }
+      useLayoutEffect(() => {
+        if (props.testID === "tabs-grid") harness.viewRows?.(0, props.data.length - 1);
+      }, [props.data, props.testID]);
       useImperativeHandle(props.ref, () => ({
         scrollToOffset: ({ offset }) => {
           harness.scrollOffsets.push(offset);
@@ -104,21 +123,9 @@ vi.mock("react-native", async () => {
       }));
       return base.FlatList(props);
     },
-    Pressable: (
-      props: Parameters<typeof base.Pressable>[0] & {
-        readonly accessibilityRole?: string;
-        readonly onLayout?: (event: {
-          nativeEvent: { layout: { x: number; width: number } };
-        }) => void;
-      },
-    ) => {
-      if (props.accessibilityRole === "tab" && props.accessibilityLabel && props.onLayout) {
-        harness.segmentLayouts.set(props.accessibilityLabel, props.onLayout);
-      }
-      return base.Pressable(props);
-    },
     View: (props: {
       readonly accessibilityElementsHidden?: boolean;
+      readonly accessibilityLabel?: string;
       readonly accessibilityRole?: string;
       readonly accessibilityViewIsModal?: boolean;
       readonly children?: ReactNode;
@@ -128,6 +135,7 @@ vi.mock("react-native", async () => {
     }) => (
       <div
         aria-hidden={props.accessibilityElementsHidden || undefined}
+        aria-label={props.accessibilityLabel}
         aria-modal={props.accessibilityViewIsModal || undefined}
         data-collapsable={props.collapsable}
         data-important-for-accessibility={props.importantForAccessibility}
@@ -139,6 +147,11 @@ vi.mock("react-native", async () => {
     ),
   };
 });
+vi.mock("../ui/bar-title.js", () => ({
+  barGlassInset: 8,
+  barItemWidth: 44,
+  useBarTitleWidth: () => 200,
+}));
 vi.mock("../theme.js", async () => (await import("../../test-support/tab-screen-mocks.js")).theme);
 vi.mock(
   "../ui/primitives.js",
@@ -313,6 +326,7 @@ vi.mock("../ui/screen.js", () => ({
   useReadingColumn: () => ({}),
 }));
 vi.mock("../ui/pane.js", () => ({
+  useTopBand: () => ({ under: 24 }),
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 24 }),
 }));
 vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => harness.verticalBar }));
@@ -345,6 +359,7 @@ vi.mock("@react-navigation/native", () => ({
   },
   useIsFocused: () => harness.focused,
   useNavigation: () => ({
+    setOptions: harness.setOptions,
     addListener: (event: string, listener: () => void) => {
       if (event === "blur") harness.blurListeners.add(listener);
       return () => {
@@ -389,7 +404,7 @@ afterEach(() => {
   harness.scrollOffsets = [];
   harness.listLayout = null;
   harness.listDrag = null;
-  harness.segmentLayouts.clear();
+  harness.setOptions = undefined;
   harness.state = { index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] };
   document.body.replaceChildren();
 });
@@ -410,6 +425,29 @@ const outside = [
   "Inventory sync",
 ];
 
+function Stack({ deploymentId, threadId }: { deploymentId: string; threadId: string | null }) {
+  const [header, setHeader] = useState<Header | null>(null);
+  harness.setOptions = setHeader;
+  return (
+    <>
+      <div data-stack-bar>
+        {typeof header?.headerTitle === "function"
+          ? header.headerTitle({ children: "Tabs" })
+          : null}
+        {header?.headerRight?.({})}
+      </div>
+      {threadId === null ? (
+        <TabsPlace
+          deploymentId={deploymentId}
+          onHeaderChange={harness.verticalBar ? undefined : setHeader}
+        />
+      ) : (
+        <ThreadTabsScreen route={{ params: { deploymentId, originThreadId: threadId } }} />
+      )}
+    </>
+  );
+}
+
 async function mount(screen: "tabs" | "sheet" | "thread" = "tabs", threadId: string | null = null) {
   const host = new MockHostClient({
     automations: "absent",
@@ -427,12 +465,8 @@ async function mount(screen: "tabs" | "sheet" | "thread" = "tabs", threadId: str
   roots.push(root);
   await act(async () =>
     root.render(
-      screen === "tabs" ? (
-        <TabsPlace deploymentId={actualDeploymentId} />
-      ) : screen === "thread" ? (
-        <ThreadTabsScreen
-          route={{ params: { deploymentId: actualDeploymentId, originThreadId: threadId! } }}
-        />
+      screen !== "sheet" ? (
+        <Stack deploymentId={actualDeploymentId} threadId={screen === "thread" ? threadId : null} />
       ) : (
         <BrowserTabsScreen
           route={
@@ -521,12 +555,12 @@ function cardLabels(container: HTMLElement): string[] {
       : each.getAttribute("aria-label")!.split(", ")[0]!,
   );
 }
-/** One choice of the scope's switch, by its name whatever it counts. */
 function scope(container: HTMLElement, name: string): HTMLButtonElement {
-  const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find((each) => {
-    const label = each.getAttribute("aria-label");
-    return label === name || label?.startsWith(`${name}, `) === true;
-  });
+  const found = [
+    ...container.querySelectorAll<HTMLButtonElement>(
+      '[data-menu][aria-label^="Filter tabs"] button',
+    ),
+  ].find((each) => each.textContent === name || each.textContent?.startsWith(`${name} (`));
   if (!found) throw new Error(`No scope ${name}`);
   return found;
 }
@@ -589,7 +623,9 @@ describe("one mixed grid", () => {
     await openGroup(container, "Launch prep");
     expect(cardLabels(container)).toEqual(launchPrep);
     expect(container.querySelector('[aria-label="Launch prep actions"]')).not.toBeNull();
-    expect(container.textContent).toContain("4 tabs");
+    expect(container.querySelector('[data-role="header"]')?.getAttribute("aria-label")).toBe(
+      "Launch prep, 4 tabs",
+    );
     await press(button(container, "Tabs"));
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
   });
@@ -690,7 +726,7 @@ describe("one mixed grid", () => {
     );
   });
 
-  it("narrows to the tabs agents use, or to one computer, from the scope, and draws no counts", async () => {
+  it("offers scope and computer in a single menu, counts actual tabs and keeps checked choices", async () => {
     const { container } = await mount();
     const withAgents = [
       "Launch plan",
@@ -702,10 +738,6 @@ describe("one mixed grid", () => {
       "Launch brief",
       "Flight award alerts",
     ];
-    // How many is said to a screen reader, never drawn.
-    expect(scope(container, "Agents").getAttribute("aria-label")).toBe(
-      `Agents, ${withAgents.length}`,
-    );
     expect(scope(container, "Agents").textContent).toBe("Agents");
     expect(scope(container, "All tabs").getAttribute("aria-selected")).toBe("true");
     await press(scope(container, "Agents"));
@@ -714,11 +746,40 @@ describe("one mixed grid", () => {
     expect(cardLabels(container)).toEqual(withAgents);
     expect(scope(container, "Agents").getAttribute("aria-selected")).toBe("true");
     await press(scope(container, "All tabs"));
-    await press(menuChoice(container, "All computers", "Alex's iPhone"));
+    await press(scope(container, "Alex's iPhone"));
     await waitFor(() => rowTitles(container).length === 1, "the grid narrowed to one computer");
     expect(rowTitles(container)).toEqual(["Running shoes – Allbirds"]);
-    await press(menuChoice(container, "Only Alex's iPhone", "All computers"));
+    await press(scope(container, "All computers"));
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+  });
+
+  it.each(["new tab", "swipe"])(
+    "reveals a destination outside the open group after a %s",
+    async (path) => {
+      const { container, host } = await mount();
+      await openGroup(container, "Launch prep");
+      if (path === "new tab") await press(button(container, "New tab"));
+      else {
+        await press(row(container, "Your reading list"));
+        await act(async () => rememberShownTab(host, idOf(host, "Your reading list")));
+        expect(cardLabels(container)).toEqual(launchPrep);
+      }
+      await act(async () => rememberShownTab(host, idOf(host, "Coffee shortlist")));
+      expect(cardLabels(container)).toContain("Coffee shortlist");
+      expect(row(container, "Coffee shortlist").getAttribute("aria-selected")).toBe("true");
+    },
+  );
+
+  it("keeps the chosen filter until a new selection falls outside it", async () => {
+    const { container, host } = await mount();
+    await act(async () => rememberShownTab(host, idOf(host, "Coffee shortlist")));
+    await press(scope(container, "Agents"));
+    expect(cardLabels(container)).not.toContain("Coffee shortlist");
+    await act(async () => rememberShownTab(host, idOf(host, "Launch brief")));
+    expect(scope(container, "Agents").getAttribute("aria-selected")).toBe("true");
+    await act(async () => rememberShownTab(host, idOf(host, "Coffee shortlist")));
+    expect(cardLabels(container)).toContain("Coffee shortlist");
+    expect(scope(container, "Agents").getAttribute("aria-selected")).toBe("false");
   });
 
   it("rings the tab this phone showed last, and no other", async () => {
@@ -779,6 +840,30 @@ describe("unified omnibox", () => {
     expect(groupRows.some((label) => label.includes("Pixel 7"))).toBe(true);
   });
 
+  it("keeps a Guest search in the grid until a required computer is chosen", async () => {
+    const { container, host } = await mount();
+    const studio = host.getSnapshot().machines.find((machine) => machine.name === "Studio Mac")!;
+    const open = vi.spyOn(host, "openTab");
+    await search(container, "weather in tokyo");
+    await submitSearch(container);
+    expect(omniboxInput(container).value).toBe("weather in tokyo");
+    expect(pushes()).toEqual([]);
+    await press(button(container, "Open as Guest on Studio Mac"));
+    await waitFor(() => pushes().length === 1, "Guest search opened");
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open.mock.calls.at(-1)).toEqual([
+      {
+        computerId: studio.id,
+        guest: true,
+        kind: "page",
+        url: "https://www.google.com/search?q=weather%20in%20tokyo",
+        viewport: { width: 390, height: 754 },
+      },
+    ]);
+    expect(omniboxInput(container).value).toBe("");
+    expect(container.querySelector('[data-testid="tabs-omnibox-results"]')).toBeNull();
+  });
+
   it("opens typed addresses and web searches on Return, and opens Mac and Opensteer apps", async () => {
     const { container, host } = await mount();
     const phone = host.getSnapshot().machines.find((machine) => machine.name === "Alex's iPhone")!;
@@ -788,7 +873,14 @@ describe("unified omnibox", () => {
     await submitSearch(container);
     await waitFor(() => pushes().length === 1, "stripe.com opened");
     expect(open.mock.calls.at(-1)).toEqual([
-      { computerId: phone.id, guest: true, kind: "page", url: "https://stripe.com/" },
+      {
+        computerId: phone.id,
+        guest: true,
+        kind: "page",
+        url: "https://stripe.com/",
+        viewport: { width: 390, height: 754 },
+      },
+      { typed: true },
     ]);
     expect(pushes().at(-1)).toMatchObject({
       name: "WorkspaceBrowser",
@@ -804,6 +896,7 @@ describe("unified omnibox", () => {
         guest: true,
         kind: "page",
         url: "https://www.google.com/search?q=weather%20in%20tokyo",
+        viewport: { width: 390, height: 754 },
       },
     ]);
 
@@ -884,7 +977,13 @@ describe("unified omnibox", () => {
     await submitSearch(container);
     await waitFor(() => pushes().length === 1, "stripe.com opened with Work");
     expect(open.mock.calls.at(-1)).toEqual([
-      { kind: "page", profileId: work.id, url: "https://stripe.com/" },
+      {
+        kind: "page",
+        profileId: work.id,
+        url: "https://stripe.com/",
+        viewport: { width: 390, height: 754 },
+      },
+      { typed: true },
     ]);
   });
 
@@ -1110,11 +1209,15 @@ describe("the Tabs root", () => {
   });
 
   it("names itself over the grid beside the vertical bar, where Home's bar has no row to", async () => {
-    const titled = (container: HTMLElement) =>
-      [...container.querySelectorAll("span")].filter((span) => span.textContent === "Tabs").length;
-    const withRow = titled((await mount()).container);
+    const regular = (await mount()).container;
+    expect(regular.querySelector('[data-testid="tabs-heading"]')).toBeNull();
+    expect(regular.querySelector('[data-stack-bar] [aria-label="Filter tabs"]')).not.toBeNull();
     harness.verticalBar = true;
-    expect(titled((await mount()).container)).toBe(withRow + 1);
+    const cover = (await mount()).container;
+    expect(cover.querySelector("[data-stack-bar]")?.textContent).toBe("");
+    expect(
+      cover.querySelector('[data-testid="tabs-heading"] [aria-label="Filter tabs"]'),
+    ).not.toBeNull();
   });
 
   it("asks the dock to step aside while the omnibox is in use, with or without a keyboard", async () => {
@@ -1577,7 +1680,11 @@ describe("the tab sheet over a tab", () => {
 
   it("opens all tabs when a thread is using none", async () => {
     const { container } = await mount("thread", "unused");
-    expect(container.querySelector('[aria-label="This task"]')).toBeNull();
+    expect(
+      [...container.querySelectorAll("[data-menu] button")].find(
+        (item) => item.textContent === "This task",
+      ) ?? null,
+    ).toBeNull();
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
   });
 
@@ -1638,7 +1745,11 @@ describe("the tab sheet over a tab", () => {
 
   it("offers no conversation's tabs when no conversation opened the tab", async () => {
     const { container } = await mount("sheet");
-    expect(container.querySelector('[aria-label="This task"]')).toBeNull();
+    expect(
+      [...container.querySelectorAll("[data-menu] button")].find(
+        (item) => item.textContent === "This task",
+      ) ?? null,
+    ).toBeNull();
   });
 });
 
@@ -1670,7 +1781,7 @@ describe("the grid's pictures", () => {
         .filter((button) => button.querySelector("[data-picture]") !== null)
         .map((button) => button.getAttribute("aria-label")!.split(", ")[0]!);
     const grouped = new Set(launchPrep);
-    // As the Home serves stills: a page's or a window's, never a phone's.
+    // A Guest's picture, when available, is a still in the Home's memory only.
     const expected = [...host.getSnapshot().tabs.rows.values()]
       .filter(
         (tab) =>
@@ -1684,38 +1795,33 @@ describe("the grid's pictures", () => {
   });
 });
 
-describe("segments pill and group scroll anchoring", () => {
-  it("animates the segment indicator width and translateX without scaleX distortion", async () => {
-    const { container } = await mount();
-    const allLayout = harness.segmentLayouts.get("All tabs")!;
-    const agentsKey = [...harness.segmentLayouts.keys()].find((key) => key.startsWith("Agents, "))!;
-    const agentsLayout = harness.segmentLayouts.get(agentsKey)!;
-
-    await act(async () => {
-      allLayout({ nativeEvent: { layout: { width: 54, x: 3 } } });
-      agentsLayout({ nativeEvent: { layout: { width: 82, x: 57 } } });
-    });
-
-    const tablist = container.querySelector('[data-role="tablist"]')!;
-    const indicator = tablist.querySelector("[data-animated-view]")!;
-    const initial = harness.animatedStyleByElement.get(indicator)!;
-    expect(initial.base["width"]).toBeUndefined();
-    expect(initial.evaluate()).toEqual({
-      transform: [{ translateX: 3 }],
-      width: 54,
-    });
-
-    await press(scope(container, "Agents"));
-    const updated = harness.animatedStyleByElement.get(indicator)!.evaluate();
-    expect(updated).toEqual({
-      transform: [{ translateX: 57 }],
-      width: 82,
-    });
-    const transformKeys = (updated["transform"] as Record<string, unknown>[]).flatMap((entry) =>
-      Object.keys(entry),
-    );
-    expect(transformKeys).not.toContain("scaleX");
-  });
+describe("filter heading and group scroll anchoring", () => {
+  it.each(["Show all tabs", "Clear filters"])(
+    "shows the exact count including grouped tabs and resets empty results with %s",
+    async (reset) => {
+      const { container, host } = await mount();
+      const header = () =>
+        container.querySelector('[data-stack-bar] [data-role="header"]')?.textContent;
+      const selected = () =>
+        container
+          .querySelector('[data-menu][aria-label^="Filter tabs"]')
+          ?.getAttribute("aria-selected");
+      expect(header()).toBe(`Tabs${host.getSnapshot().tabs.strip.ordered.length}`);
+      expect(selected()).toBe("false");
+      expect(container.querySelector('[data-role="tablist"]')).toBeNull();
+      await press(scope(container, "Agents"));
+      expect(header()).toBe(`Agents${rowTitles(container).length}`);
+      expect(selected()).toBe("true");
+      await press(scope(container, "Alex's iPhone"));
+      expect(header()).toBe("Agents · Alex's iPhone0");
+      expect(scope(container, "Alex's iPhone").getAttribute("aria-selected")).toBe("true");
+      expect(container.textContent).toContain("No tabs match");
+      await press(button(container, reset));
+      expect(header()).toBe(`Tabs${host.getSnapshot().tabs.strip.ordered.length}`);
+      expect(container.textContent).not.toContain("No tabs match");
+      expect(selected()).toBe("false");
+    },
+  );
 
   it("re-anchors scroll immediately on entering and exiting a tab group, even when row counts match", async () => {
     const { container, host } = await mount();

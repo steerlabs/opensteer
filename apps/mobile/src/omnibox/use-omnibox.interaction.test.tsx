@@ -2,7 +2,7 @@
 import { everyProfile, HttpHostClient, resourceBackedFields } from "@opensteer/client/host";
 import { MockHostClient, MockPersonalHost } from "@opensteer/client/mock";
 import { BrowserProfileIdSchema } from "@opensteer/core";
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -46,6 +46,7 @@ describe("useOmnibox network hygiene and lifecycle", () => {
     const listWindows = vi.spyOn(host, "listComputerAppWindows");
 
     let latest!: ReturnType<typeof useOmnibox>;
+    const visibleCounts: number[] = [];
     function Harness(props: { readonly active: boolean; readonly query: string }) {
       latest = useOmnibox({
         actionKey: "test-omnibox",
@@ -56,6 +57,9 @@ describe("useOmnibox network hygiene and lifecycle", () => {
         lead: "open-tab",
         onShow: () => undefined,
         query: props.query,
+      });
+      useLayoutEffect(() => {
+        if (latest.showResults) visibleCounts.push(latest.results.length);
       });
       return null;
     }
@@ -119,6 +123,9 @@ describe("useOmnibox network hygiene and lifecycle", () => {
     expect(latest.choice).toEqual({ kind: "profile", profileId: personal.id });
     expect(latest.sources.approvedApps).not.toBeNull();
     expect(latest.results[0]).toMatchObject({ kind: "app", title: "Calendar" });
+    // The field renders first. There must be no intermediate "Nothing matches" frame.
+    expect(visibleCounts.length).toBeGreaterThan(0);
+    expect(visibleCounts).not.toContain(0);
     expect(listApps).toHaveBeenCalledTimes(2);
     expect(loadHistory).toHaveBeenCalledTimes(2);
     expect(loadHistory).toHaveBeenLastCalledWith(everyProfile);

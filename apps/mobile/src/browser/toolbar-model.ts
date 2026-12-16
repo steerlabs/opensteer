@@ -5,6 +5,9 @@ import { space, touchTarget } from "../theme.js";
  * views measures with the same numbers the bar does.
  */
 
+/** Gaps around a top browser toolbar when standing outside iPhone Duo's top band. */
+export const headBarGap = { above: space[4], below: space[8] } as const;
+
 /**
  * The narrowest a toolbar's capsule is drawn: room for a glyph, the place's own
  * name ("stripe.com"), and its inline Ask or Agent pill beside it.
@@ -23,7 +26,5 @@ export function toolbarRoom(controls: number): number {
 
 /** A control's count as it is drawn and as it is said, from the one number. */
 export function countFace(count: number): { readonly drawn: string; readonly said: string } {
-  return count > 99
-    ? { drawn: "∞", said: "more than 99" }
-    : { drawn: String(count), said: String(count) };
+  return { drawn: count > 999 ? "999+" : String(count), said: String(count) };
 }

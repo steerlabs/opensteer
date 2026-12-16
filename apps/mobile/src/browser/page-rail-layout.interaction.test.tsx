@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { layout, layoutWindow, overlaps } from "../../test-support/yoga-frames.js";
 import type { NativeLayoutMetrics } from "../../modules/native-layout/index.js";
+import { pagePictureStyle } from "./browser-frame.js";
 
 /*
  * iPhone Duo cover screen (466×678, verticalBarEdge right/left, 84pt rail column, bottomBarInset 14)
@@ -96,6 +97,7 @@ vi.mock("./place-bar.js", () => ({
   usePlaceAction: () => ({ onAsk: () => undefined, onShowAgents: () => undefined }),
 }));
 
+const { useTabSwipe } = await import("./tab-swipe.js");
 const { AddressCapsule } = await import("./address-bar.js");
 const { PageRail } = await import("./page-rail.js");
 const { Toolbar, ToolbarButton, ToolbarMenu } = await import("./toolbar.js");
@@ -130,6 +132,7 @@ function DuoCoverPage(): ReactNode {
     />
   );
   const tabs = <ToolbarButton count={4} label="Tabs" onPress={noop} />;
+  const swipe = useTabSwipe(undefined, undefined, 466, noop);
   return (
     <View style={{ flex: 1 }}>
       <View
@@ -151,7 +154,7 @@ function DuoCoverPage(): ReactNode {
             forward={null}
             loading={false}
             onEdit={noop}
-            onSwitch={null}
+            swipe={swipe}
             place={place}
             secure
             site="apple.com"
@@ -179,6 +182,45 @@ async function draw() {
   expect(frames.settled).toBe(true);
   return { container, frames };
 }
+
+describe("the page inside the browser pane", () => {
+  it.each([
+    { width: 411, height: 784 },
+    { width: 382, height: 575 },
+    { width: 669, height: 815 },
+    { width: 844, height: 320 },
+  ])("replaces a card crop with the live frame at $width × $height", async ({ width, height }) => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    for (const [aspect, inset] of [
+      [0, 0], // Native may display a frame before its dimensions reach JS.
+      [4 / 5, 0],
+      [width / height, 0],
+      [width / height, 48],
+      [16 / 9, 0],
+      [width / height, 0],
+    ] as const) {
+      await act(async () =>
+        root.render(
+          <View style={{ width, height, paddingBottom: inset }}>
+            <View testID="picture" style={pagePictureStyle(width, aspect)} />
+          </View>,
+        ),
+      );
+      const frames = await layout(container, { width, height });
+      const picture = frames.frame(container.querySelector('[data-testid="picture"]')!);
+      const expected = aspect ? Math.min(width, (height - inset) * aspect) : width;
+      expect(Math.abs(picture.width - expected)).toBeLessThanOrEqual(1);
+      expect(Math.abs(picture.x - (width - expected) / 2)).toBeLessThanOrEqual(1);
+      expect(Math.abs(picture.height - (aspect ? expected / aspect : height))).toBeLessThanOrEqual(
+        1,
+      );
+      expect(picture.y).toBe(0);
+    }
+  });
+});
 
 describe("iPhone Duo cover vertical rail layout", () => {
   for (const rtl of [false, true] as const) {

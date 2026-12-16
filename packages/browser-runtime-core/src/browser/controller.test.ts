@@ -7,6 +7,7 @@ import {
   browserHostMethods,
   BrowserSessionTabOpenCommandSchema,
   BrowserSurfaceIdSchema,
+  LocalProfileBindingSchema,
   type BrowserAttachTicketClaims,
   type BrowserClientMessage,
 } from "@opensteer/protocol";
@@ -3527,6 +3528,338 @@ describe("BrowserController", () => {
     expect(commandsNamed("Emulation.setDeviceMetricsOverride", page)).toHaveLength(1);
     await controller.close();
     await ledger.close();
+  });
+
+  describe("a missing grid thumbnail", () => {
+    const profile = validClaims({
+      identity: {
+        kind: "profile-local",
+        initialized: true,
+        readyUrl: "http://127.0.0.1:9/ready",
+        binding: LocalProfileBindingSchema.parse({
+          version: 1,
+          engine: "chromium",
+          bindingId: randomUUID(),
+          storageInstanceId: randomUUID(),
+          deploymentId: "dep_00000000-0000-4000-8000-000000000001",
+          runnerId: "rnr_00000000-0000-4000-8000-000000000001",
+          profileId: "bpr_00000000-0000-4000-8000-000000000001",
+        }),
+      },
+    });
+
+    beforeEach(() => {
+      page.cdpSession.responses.set("Page.createIsolatedWorld", { executionContextId: 7 });
+      page.cdpSession.responses.set("Runtime.evaluate", { result: { value: 0 } });
+      page.cdpSession.responses.set("DOM.performSearch", { searchId: "preview", resultCount: 0 });
+    });
+
+    async function preview(controller: BrowserController, surfaceId: string, documentId: string) {
+      const requestId = randomUUID();
+      await controller.handle({
+        type: "cdp.command",
+        requestId,
+        command: { method: browserHostMethods.tabPreview, parameters: { surfaceId, documentId } },
+      });
+      const response = sink.messages.find(
+        (m) => m.type === "cdp.result" && m.requestId === requestId,
+      );
+      if (response?.type !== "cdp.result") throw new Error("Missing preview reply");
+      return response.result;
+    }
+
+    it("reads one bounded image without changing layout, selection or activity", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const surfaceId = activeSurfaceId();
+      const before = ledger.toRecord(surfaceId)!;
+      const capture = vi.spyOn(page, "captureResult").mockReturnValue({ data: "picture" });
+      try {
+        await controller.handle({ type: "surface.open" });
+        const active = activeSurfaceId();
+        expect(active).not.toBe(surfaceId);
+        expect(await preview(controller, surfaceId, before.documentId)).toEqual({
+          data: "picture",
+        });
+        expect(capture).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            format: "jpeg",
+            maxImageBytes: 128 * 1024,
+            clip: { x: 0, y: 0, width: 1280, height: 720, scale: 0.4 },
+          }),
+        );
+        expect(activeSurfaceId()).toBe(active);
+        expect(ledger.toRecord(surfaceId)).toEqual(before);
+        expect(controller.sleepProtection(surfaceId)).toBeNull();
+        expect(controller.diagnostics()).toEqual([]);
+      } finally {
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("uses the same checked capture for a Guest's in-memory still", async () => {
+      const controller = createController();
+      await controller.start();
+      const id = activeSurfaceId();
+      const capture = vi.spyOn(page, "captureResult").mockReturnValue({ data: "picture" });
+      try {
+        expect(await preview(controller, id, ledger.toRecord(id)!.documentId)).toEqual({
+          data: "picture",
+        });
+        expect(capture).toHaveBeenCalledOnce();
+      } finally {
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("fails closed when sensitivity is unknown or changes during capture", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const id = activeSurfaceId();
+      const read = () => preview(controller, id, ledger.toRecord(id)!.documentId);
+      const capture = vi.spyOn(page, "captureResult").mockReturnValue({ data: "sensitive" });
+      try {
+        const cdp = page.cdpSession;
+        cdp.responses.set("Runtime.evaluate", { result: { value: false } });
+        expect(await read()).toEqual({ data: null });
+        cdp.responses.set("Runtime.evaluate", {});
+        expect(await read()).toEqual({ data: null });
+        cdp.responses.set("Runtime.evaluate", () => {
+          throw new Error("Frame changed");
+        });
+        expect(await read()).toEqual({ data: null });
+        expect(capture).not.toHaveBeenCalled();
+        let eligible = true;
+        cdp.responses.set("Runtime.evaluate", () => ({ result: { value: eligible ? 0 : null } }));
+        capture.mockImplementationOnce(() => {
+          eligible = false;
+          return { data: "sensitive" };
+        });
+        expect(await read()).toEqual({ data: null });
+        expect(capture).toHaveBeenCalledOnce();
+        expect(
+          cdp.sent.filter((call) => call.method === "Runtime.evaluate").slice(-2),
+        ).toMatchObject([{ parameters: { contextId: 7 } }, { parameters: { contextId: 7 } }]);
+        cdp.responses.set("Page.createIsolatedWorld", {});
+        eligible = true;
+        expect(await read()).toEqual({ data: null });
+        expect(capture).toHaveBeenCalledOnce();
+      } finally {
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("requires browser coverage before and after capture and releases each search", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const id = activeSurfaceId();
+      const read = () => preview(controller, id, ledger.toRecord(id)!.documentId);
+      const capture = vi.spyOn(page, "captureResult");
+      const cdp = page.cdpSession;
+      try {
+        cdp.responses.set("DOM.performSearch", () => {
+          throw new Error("Inspector unavailable");
+        });
+        expect(await read()).toEqual({ data: null });
+        cdp.responses.set("DOM.performSearch", { searchId: "hidden", resultCount: 1 });
+        expect(await read()).toEqual({ data: null });
+        expect(capture).not.toHaveBeenCalled();
+        cdp.responses.set("DOM.performSearch", { searchId: "before", resultCount: 0 });
+        capture.mockImplementationOnce(() => {
+          cdp.responses.set("DOM.performSearch", { searchId: "after", resultCount: 1 });
+          return { data: "sensitive" };
+        });
+        expect(await read()).toEqual({ data: null });
+        expect(capture).toHaveBeenCalledOnce();
+        expect(commandsNamed("DOM.disable", page)).toHaveLength(4);
+        expect(
+          commandsNamed("DOM.discardSearchResults", page).map((c) => c.parameters?.searchId),
+        ).toEqual(["hidden", "before", "after"]);
+      } finally {
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("never wakes a tab or captures a stale, loading, dialog or already watched page", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const id = activeSurfaceId();
+      const doc = ledger.toRecord(id)!.documentId;
+      const capture = vi.spyOn(page, "captureResult");
+      const frameId = await page.targetId();
+      try {
+        expect(await preview(controller, id, "stale")).toEqual({ data: null });
+        page.cdpSession.emit("Page.frameStartedLoading", { frameId });
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        page.cdpSession.emit("Page.frameStoppedLoading", { frameId });
+        page.cdpSession.emit("Page.javascriptDialogOpening", { message: "Wait", type: "alert" });
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        page.cdpSession.emit("Page.javascriptDialogClosed", {});
+        await controller.handle({ type: "stream.subscribe", surfaceId: id });
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        await controller.handle({ type: "stream.unsubscribe", surfaceId: id });
+        expect(await ledger.sleep(id, () => null)).toBe(true);
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        expect(ledger.binding(id)).toBeNull();
+        expect(capture).not.toHaveBeenCalled();
+      } finally {
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("honors an unsubscribe immediately followed by a checked preview", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const id = activeSurfaceId();
+      const capture = vi.spyOn(page, "captureResult").mockReturnValue({ data: "picture" });
+      try {
+        await controller.handle({ type: "stream.subscribe", surfaceId: id });
+        const release = controller.handle({ type: "stream.unsubscribe", surfaceId: id });
+        const result = preview(controller, id, ledger.toRecord(id)!.documentId);
+        await release;
+        expect(await result).toEqual({ data: "picture" });
+        expect(capture).toHaveBeenCalledOnce();
+      } finally {
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("lets a slow background tab finish once and bounds a stalled renderer", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const id = activeSurfaceId();
+      const doc = ledger.toRecord(id)!.documentId;
+      const slow = Promise.withResolvers<{ data: string }>();
+      const stalled = Promise.withResolvers<{ data: string }>();
+      const capture = vi
+        .spyOn(page, "captureResult")
+        .mockReturnValueOnce(slow.promise)
+        .mockReturnValueOnce(stalled.promise);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const first = preview(controller, id, doc);
+        await vi.advanceTimersByTimeAsync(2_000);
+        slow.resolve({ data: "picture" });
+        expect(await first).toEqual({ data: "picture" });
+        const next = preview(controller, id, doc);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await next).toEqual({ data: null });
+        expect(capture).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+        slow.resolve({ data: "picture" });
+        stalled.resolve({ data: "late" });
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("drops late pixels after a navigation and treats a busy renderer as no picture", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const id = activeSurfaceId();
+      const doc = ledger.toRecord(id)!.documentId;
+      const gate = Promise.withResolvers<{ data: string }>();
+      const capture = vi
+        .spyOn(page, "captureResult")
+        .mockRejectedValueOnce(new Error("busy"))
+        .mockReturnValueOnce(gate.promise);
+      try {
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        const pending = preview(controller, id, doc);
+        await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(2));
+        page.setMetadata("Next", "https://example.test/next");
+        gate.resolve({ data: "previous" });
+        expect(await pending).toEqual({ data: null });
+      } finally {
+        gate.resolve({ data: "previous" });
+        await controller.close();
+        await ledger.close();
+      }
+    });
+  });
+
+  it("omits layout metadata from tab records for older Hosts", async () => {
+    const controller = createController();
+    try {
+      await controller.start();
+      const surfaceId = activeSurfaceId();
+      expect(ledger.toRecord(surfaceId)?.mobileViewport).toBe(false);
+      expect(sink.tabs.rows.get(surfaceId)).toBeDefined();
+      expect(sink.tabs.rows.get(surfaceId)).not.toHaveProperty("mobileViewport");
+    } finally {
+      await controller.close();
+      await ledger.close();
+    }
+  });
+
+  it("changes layout at a fixed size, fences old input and restores the desktop screen", async () => {
+    const controller = createController(undefined, {}, validClaims({ mobileViewport: 1 }));
+    await controller.start();
+    const surfaceId = activeSurfaceId();
+    const size = { width: 390, height: 844 };
+    const viewport = { surfaceId, ...size, producerId: randomUUID() };
+    const method = "Emulation.setDeviceMetricsOverride";
+    try {
+      await controller.handle({ ...viewport, type: "viewport.follow" });
+      const previous = ledger.binding(surfaceId)!.surface.geometryRevision!;
+      expect(ledger.toRecord(surfaceId)?.mobileViewport).toBe(false);
+      const writes = commandsNamed(method, page).length;
+      await controller.handle({ ...viewport, type: "viewport.set", mobile: true });
+      await controller.handle({ ...viewport, type: "viewport.follow", mobile: true });
+      expect(commandsNamed(method, page)).toHaveLength(writes + 1);
+      expect(command(method, page)?.parameters).toEqual({
+        ...size,
+        deviceScaleFactor: 1,
+        mobile: true,
+        screenHeight: size.height,
+        screenWidth: size.width,
+      });
+      await vi.waitFor(() =>
+        expect(sink.tabs.rows.get(surfaceId)).toMatchObject({
+          geometryRevision: previous + 1,
+          mobileViewport: true,
+          sizedByAgent: false,
+        }),
+      );
+      const input = {
+        type: "input.pointer",
+        action: "move",
+        button: "none",
+        surfaceId,
+        viewportWidth: size.width,
+        viewportHeight: size.height,
+        x: 0.5,
+        y: 0.5,
+      } as const;
+      await controller.handle({ ...input, geometryRevision: previous });
+      expect(commandsNamed("Input.dispatchMouseEvent", page)).toHaveLength(0);
+      await controller.handle({ ...input, geometryRevision: previous + 1 });
+      expect(command("Input.dispatchMouseEvent", page)?.parameters).toMatchObject({
+        x: 195,
+        y: 422,
+      });
+      await controller.handle({ ...viewport, type: "viewport.follow" });
+      expect(command(method, page)?.parameters).toMatchObject({
+        ...size,
+        mobile: false,
+        screenWidth: 1_920,
+        screenHeight: 1_080,
+      });
+      expect(ledger.binding(surfaceId)?.surface).toMatchObject({
+        mobileViewport: false,
+        geometryRevision: previous + 2,
+      });
+    } finally {
+      await controller.close();
+      await ledger.close();
+    }
   });
 
   it("sizes only the page a Fit names and starts a person's tab at the size they ask for", async () => {

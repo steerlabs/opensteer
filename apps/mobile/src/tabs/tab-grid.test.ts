@@ -1,7 +1,17 @@
 import type { TabStripEntry } from "@opensteer/client/host";
 import { TabGroupIdSchema, TabIdSchema, type TabGroup } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
-import { cardRows, gridCells, gridColumns, rowOfTab } from "./tab-grid.js";
+import {
+  cardRows,
+  gridCells,
+  gridColumns,
+  rowOfTab,
+  removedCell,
+  firstGridRow,
+  cardSize,
+  gridEdge,
+  cardGap,
+} from "./tab-grid.js";
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios", select: () => undefined } }));
 
@@ -73,5 +83,31 @@ describe("the grid's rows", () => {
     expect(rowOfTab(rows, id("b"))).toBe(0);
     expect(rowOfTab(rows, id("y"))).toBe(1);
     expect(rowOfTab(rows, id("missing"))).toBe(-1);
+  });
+});
+
+describe("grid placement", () => {
+  it("opens near the active row without mounting the start of a large strip", () => {
+    expect(firstGridRow(60, -1, 4)).toBe(56);
+    expect(firstGridRow(60, 25, 4)).toBe(23);
+    expect(firstGridRow(60, 0, 4)).toBe(0);
+    expect(firstGridRow(1, 0, 4)).toBe(0);
+  });
+  it("slides only the neighbours of a single removed cell", () => {
+    const cells = (keys: string) => gridCells([...keys].map(tab), null, null);
+    for (const index of [0, 1, 2, 3]) {
+      expect(removedCell(cells("abcd"), cells("abcd".replace("abcd"[index]!, "")))).toBe(index);
+    }
+    for (const keys of ["abcde", "a", "abcx", "bac", "acdX", "xyz"])
+      expect(removedCell(cells("abcd"), cells(keys))).toBe(-1);
+  });
+  it("uses the entire available width beside rails without crossing either gutter", () => {
+    for (const width of [280, 320, 382, 390, 424, 508, 595, 744, 1024, 1366]) {
+      const columns = gridColumns(width);
+      const card = cardSize(width, columns);
+      const used = card.width * columns + cardGap * (columns - 1) + gridEdge * 2;
+      expect(used).toBeLessThanOrEqual(width);
+      expect(width - used).toBeLessThan(columns);
+    }
   });
 });

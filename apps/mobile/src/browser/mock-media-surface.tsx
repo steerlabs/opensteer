@@ -14,6 +14,7 @@ import type { MobileMockMedia } from "./media-host-registry.js";
 export function MockMediaSurface(props: {
   readonly media: MobileMockMedia;
   readonly target: MediaSubscribeTarget | null;
+  readonly mode: "control" | "watch";
   readonly active: boolean;
   readonly accessibilityLabel?: string | undefined;
   readonly style?: StyleProp<ViewStyle>;
@@ -41,8 +42,11 @@ export function MockMediaSurface(props: {
     () => (shown ? `data:image/png;base64,${encodeBase64(shown.image)}` : null),
     [shown],
   );
+  // A mock raster is only a picture once the image view has actually decoded it.
+  // The native media surface also reports its first frame at presentation.
+  const [decoded, setDecoded] = useState<string | null>(null);
   useEffect(() => {
-    const geometry = shown?.geometry;
+    const geometry = shown && uri === decoded ? shown.geometry : null;
     const live = active && current !== null && shown === current;
     const asleep = active && target?.kind === "display" && current === null;
     report.current?.({
@@ -71,7 +75,7 @@ export function MockMediaSurface(props: {
           ? { phase: "failed", reason: "asleep", stale: true, hasPicture: false }
           : { phase: "connecting", stale: true, hasPicture: false },
     });
-  }, [active, current, shown, target?.kind]);
+  }, [active, current, decoded, shown, target?.kind, uri]);
   const [stage, setStage] = useState({ width: 0, height: 0 });
   return (
     <View
@@ -87,6 +91,7 @@ export function MockMediaSurface(props: {
         <View
           style={[
             styles.frame,
+            target?.kind === "browser" && styles.paper,
             framePlacement(
               stage,
               target?.kind === "display" && !isBrowserPictureCropped(shown.geometry)
@@ -95,6 +100,7 @@ export function MockMediaSurface(props: {
                     rasterHeight: shown.geometry.rasterHeight,
                   }
                 : shown.geometry,
+              props.mode === "control" && target?.kind === "browser" ? "top" : "center",
             ),
           ]}
         >
@@ -102,9 +108,17 @@ export function MockMediaSurface(props: {
             accessibilityIgnoresInvertColors
             accessibilityLabel={props.accessibilityLabel}
             fadeDuration={0}
-            resizeMode="stretch"
+            onLoad={() => setDecoded(uri)}
+            resizeMode="contain"
             source={{ uri }}
-            style={StyleSheet.absoluteFill}
+            style={
+              target?.kind === "browser"
+                ? {
+                    width: "100%",
+                    aspectRatio: shown.geometry.rasterWidth / shown.geometry.rasterHeight,
+                  }
+                : StyleSheet.absoluteFill
+            }
           />
         </View>
       ) : null}
@@ -112,4 +126,8 @@ export function MockMediaSurface(props: {
   );
 }
 
-const styles = StyleSheet.create({ frame: { position: "absolute", overflow: "hidden" } });
+const styles = StyleSheet.create({
+  frame: { position: "absolute", overflow: "hidden" },
+  // The static browser fixtures have a paper background and no responsive DOM.
+  paper: { backgroundColor: "#f7f5f0" },
+});

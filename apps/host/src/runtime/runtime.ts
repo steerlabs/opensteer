@@ -1658,50 +1658,42 @@ export async function createHostRuntime(
       temporaryRunnerAdmitted: (runnerId, connectionGeneration) =>
         temporaryComputers.admitted(runnerId, connectionGeneration),
     });
-    let tabPreviews: TabPreviewService | undefined;
-    const tabStills = new TabStills({
-      onKeep: (rawTabId, source, meta) => {
-        const service = tabPreviews;
-        if (!service) return;
+    const tabPreviews = new TabPreviewService({ repository: tabStore, dataDirectory });
+    // Sweep before accepting pictures so it cannot race freshly written preview files.
+    const activePreviews = await tabStore.preparePreviewSweep();
+    await tabPreviews.sweep(activePreviews).catch(reportMutationFailure);
+    const tabStills: TabStills = new TabStills({
+      onKeep: async (rawTabId, source, target, isCurrent) => {
         const parsed = TabIdSchema.safeParse(rawTabId);
         if (!parsed.success) return;
-        const tabId = parsed.data;
-        const bytes =
-          source.kind === "poster"
-            ? source.data
-            : new Uint8Array(Buffer.from(source.base64, "base64"));
-        void (async () => {
-          const ownerId = meta?.ownerId ?? (await tabStore.ownerOf(tabId));
-          if (!ownerId) return;
-          await service.put(ownerId, tabId, { bytes, generation: meta?.generation });
-        })().catch(() => undefined);
+        // A capture can finish before the coalesced navigation has reached the tab row.
+        if (target.page) await browser.flushPendingTabDescriptors(target.page.sessionId);
+        if (!isCurrent()) return;
+        await tabPreviews.put(target.ownerId, parsed.data, {
+          bytes: source.kind === "poster" ? source.data : Buffer.from(source.base64, "base64"),
+          generation: target.generation,
+          page: target.page,
+          // A checked one-shot capture can replace a recently saved document.
+          ...(target.page ? { force: true, isCurrent } : {}),
+        });
       },
-      onClear: (rawTabId, explicitOwnerId, clearOptions) => {
-        const service = tabPreviews;
-        if (!service) return;
+      onClear: async (rawTabId, explicitOwnerId, clearOptions) => {
         const parsed = TabIdSchema.safeParse(rawTabId);
         if (!parsed.success) return;
         const tabId = parsed.data;
-        void (async () => {
-          const ownerId = explicitOwnerId ?? (await tabStore.ownerOf(tabId));
-          if (!ownerId) return;
-          if (clearOptions?.protect) {
-            await service.suppress(ownerId, tabId);
-          } else {
-            await service.clear(ownerId, tabId);
-          }
-        })().catch(() => undefined);
+        const ownerId = explicitOwnerId ?? (await tabStore.ownerOf(tabId));
+        if (!ownerId) return;
+        if (clearOptions?.protect) await tabPreviews.suppress(ownerId, tabId);
+        else await tabPreviews.clear(ownerId, tabId);
       },
       onUnsuppress: (rawTabId, explicitOwnerId) => {
-        const service = tabPreviews;
-        if (!service) return;
         const parsed = TabIdSchema.safeParse(rawTabId);
         if (!parsed.success) return;
         const tabId = parsed.data;
         void (async () => {
           const ownerId = explicitOwnerId ?? (await tabStore.ownerOf(tabId));
           if (!ownerId) return;
-          service.unsuppress(ownerId, tabId);
+          tabPreviews.unsuppress(ownerId, tabId);
         })().catch(() => undefined);
       },
     });
@@ -4240,15 +4232,6 @@ export async function createHostRuntime(
       runTokens: runToolTokens,
     });
     deferStartupTask("Attachment garbage collection", () => attachments.collectGarbage());
-    tabPreviews = new TabPreviewService({
-      repository: tabStore,
-      dataDirectory,
-    });
-    // Sweep orphaned preview files synchronously before listening so it cannot race
-    // with newly written `.tmp-*` or `.webp` previews.
-    await tabPreviews.sweep().catch((error) => {
-      reportMutationFailure(error);
-    });
     const triggerControlTokens = new TriggerControlTokenService({
       store: triggerStore,
       tokens,
@@ -6015,6 +5998,7 @@ export async function createHostRuntime(
         });
         await step("managed browser pool", () => managedBrowserPool?.close());
         await step("browser", () => browser.close());
+        await step("tab previews", () => tabStills.flush());
         await step("password sign-ins", () => passwordSignIns.close());
         browserSources.close();
         savedLogins.close();

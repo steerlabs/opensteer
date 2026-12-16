@@ -146,50 +146,58 @@ public struct PhoneBrowserAgentCapture {
       "documentId": document, "geometryRevision": geometry]
   }
 
-  /// Lightweight JPEG snapshot of a live local WebView tab for the Tabs switcher write-through cache.
+  /// The same document can change URLs through the history API while a preview is encoding.
+  private func previewable(_ tab: PhoneBrowserTab, url: String?) -> Bool {
+    guard pool.foreground, capturable(tab), pool.stores.held[tab.storeHandle]?.binding != nil,
+      tab.navigationError == nil, tab.pendingURL == nil, tab.chooser == nil, tab.externalPrompt == nil,
+      !tab.secureInput,
+      let view = tab.webView, !view.isLoading, let current = view.url,
+      ["http", "https"].contains(current.scheme?.lowercased()) else { return false }
+    return url == nil || current.absoluteString == url
+  }
+
+  /// Lightweight JPEG snapshot of a live local WebView tab for the Tabs switcher.
   func preview(
     tabId: String,
     maxWidth: Double,
     quality: Double,
     epoch: Int,
     expectedGeneration: Int? = nil,
-    expectedDocumentId: String? = nil
+    expectedDocumentId: String? = nil,
+    expectedUrl: String? = nil
   ) async throws -> (base64: String, width: Int, height: Int)? {
-    let captured = try pool.gate.perform(epoch) { () -> (tab: PhoneBrowserTab, generation: Int, documentId: String)? in
-      guard !outstanding, pool.foreground, let tab = pool.tabs[tabId], pool.state.tabs[tabId] == .live,
-        tab.webView?.window != nil,
+    let captured = try pool.gate.perform(epoch) { () -> (tab: PhoneBrowserTab, generation: Int, documentId: String, url: String)? in
+      guard !outstanding, let tab = pool.tabs[tabId], previewable(tab, url: expectedUrl),
+        let url = tab.webView?.url?.absoluteString,
         PreviewCapturePolicy.matches(
           actualGeneration: tab.generation,
           actualDocumentId: tab.documentId,
           expectedGeneration: expectedGeneration,
           expectedDocumentId: expectedDocumentId
-        ),
-        pool.stores.held[tab.storeHandle]?.binding != nil else { return nil }
-      return (tab, tab.generation, tab.documentId)
+        ) else { return nil }
+      return (tab, tab.generation, tab.documentId, url)
     }
-    guard let captured else { return nil }
-    let width = max(64, min(512, maxWidth))
-    let q = max(0.2, min(0.9, quality / 100.0))
-    let image = try await snapshot(captured.tab, width: width, clip: nil, maxPixels: 512 * 1024, epoch: epoch)
+    guard let captured, let view = captured.tab.webView, let scale = view.window?.screen.scale,
+      let layout = PreviewCapturePolicy.layout(bounds: view.bounds, screenScale: scale, maxWidth: maxWidth)
+      else { return nil }
+    let clip = BrowserClip()
+    clip.x = layout.rect.minX; clip.y = layout.rect.minY
+    clip.width = layout.rect.width; clip.height = layout.rect.height
+    let q = quality.isFinite ? max(0.2, min(0.9, quality / 100.0)) : 0.6
+    let image = try await snapshot(captured.tab, width: layout.width, clip: clip, maxPixels: 512 * 1024, epoch: epoch)
     let encoded = try await encode(image, format: "jpeg", quality: q)
+    guard encoded.count <= 2 * 1024 * 1024 else { return nil }
+    let base64 = await withCheckedContinuation { continuation in
+      encoder.async { continuation.resume(returning: encoded.base64EncodedString()) }
+    }
     let stillValid = (try? pool.gate.perform(epoch) {
-      guard pool.foreground,
-        let current = pool.tabs[tabId],
-        current === captured.tab,
-        pool.state.tabs[tabId] == .live,
-        current.generation == captured.generation,
-        current.documentId == captured.documentId,
-        PreviewCapturePolicy.matches(
-          actualGeneration: current.generation,
-          actualDocumentId: current.documentId,
-          expectedGeneration: expectedGeneration,
-          expectedDocumentId: expectedDocumentId
-        ),
-        pool.stores.held[current.storeHandle]?.binding != nil else { return false }
-      return true
+      let current = captured.tab
+      return pool.tabs[tabId] === current && current.webView === view &&
+        current.generation == captured.generation && current.documentId == captured.documentId &&
+        previewable(current, url: captured.url)
     }) ?? false
     guard stillValid else { return nil }
-    return (base64: encoded.base64EncodedString(), width: image.width, height: image.height)
+    return (base64: base64, width: image.width, height: image.height)
   }
 
   /// The WebView drawn `width` pixels wide (its `clip` only, when given), one snapshot at a time.

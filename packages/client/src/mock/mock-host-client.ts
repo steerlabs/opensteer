@@ -6579,7 +6579,9 @@ class MockHostState {
             : { kind: "guest" },
         // As on the Host, Guest without a computer is placed only when one computer can browse.
         ...(runnerId ? { placement: { kind: "runner", runnerId } } : {}),
-        url: target.url,
+        // The browser command opens a blank page when its optional HTTP(S) address is absent.
+        ...(target.url === "about:blank" ? {} : { url: target.url }),
+        ...(target.viewport ? { viewport: target.viewport } : {}),
         ...(typed ? { typed: true } : {}),
         idempotencyKey,
       });

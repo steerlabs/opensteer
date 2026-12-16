@@ -205,7 +205,7 @@ internal class ViewerInput(private val pool: PhoneBrowserPool, private val emit:
     }
   }
   private fun server(tab: NativeTab, channel: String, message: Map<String, Any?>) { emit(pool.documentRef(tab) + mapOf("type" to "serverMessage", "channelId" to channel, "message" to message)) }
-  private fun sensitive(tab: NativeTab): Boolean {
+  fun sensitive(tab: NativeTab): Boolean {
     val type = tab.editor?.inputType ?: return false
     val variation = type and InputType.TYPE_MASK_VARIATION
     return if (type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_NUMBER) variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD

@@ -1,16 +1,11 @@
 import type { HostClient } from "@opensteer/client/host";
-import { memo, useCallback, useRef, useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, TextInput, View, useWindowDimensions } from "react-native";
-import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
-import Animated, {
-  FadeIn,
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withSpring,
-} from "react-native-reanimated";
-import { scheduleOnRN } from "react-native-worklets";
-import { bottomBarHeight } from "../shell/bottom-bar-metrics.js";
+import { memo, useState, type ReactNode } from "react";
+import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
+import { GestureDetector } from "react-native-gesture-handler";
+import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
+import { useAddressSwipe, type TabSwipe } from "./tab-swipe.js";
+import { bottomToolbarHeight } from "../shell/bottom-bar-metrics.js";
+import { OmniboxField } from "../omnibox/omnibox-field.js";
 import {
   color,
   controlFontScaleLimit,
@@ -48,9 +43,6 @@ const LoadingProgressLine = memo(function LoadingProgressLine(props: {
   return <ActivityLine tone="loading" progress={progress} />;
 });
 
-/** How far the address is dragged before letting go moves to the next tab. */
-const switchDistance = 56;
-
 /**
  * The page itself, in the bar: where the page is wide, the way back through its
  * history, then its address on one clean line (site + favicon), and on the
@@ -84,8 +76,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly localManager?: PhoneBrowserManager | null;
   readonly progress?: number | null;
   readonly onEdit: () => void;
-  /** Given while there is a tab that way to move to. */
-  readonly onSwitch: ((direction: -1 | 1) => void) | null;
+  readonly swipe: TabSwipe;
   /** The tab, whose Ask / Agent pill sits at the capsule's trailing edge. */
   readonly place: { readonly hostClient: HostClient; readonly tabId: string };
   readonly secure: boolean;
@@ -93,28 +84,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   /** Wide bars show the lead task's title inside the agent pill; compact phones stay concise. */
   readonly wide?: boolean;
 }): ReactNode {
-  const latest = useRef(props.onSwitch);
-  latest.current = props.onSwitch;
-  const switchTab = useCallback((direction: -1 | 1) => latest.current?.(direction), []);
-  const canSwitch = props.onSwitch !== null;
-  const drag = useSharedValue(0);
-  const swipe = usePanGesture({
-    activeOffsetX: [-12, 12],
-    enabled: canSwitch,
-    failOffsetY: [-10, 10],
-    onDeactivate: (event) => {
-      "worklet";
-      if (Math.abs(event.translationX) > switchDistance)
-        scheduleOnRN(switchTab, event.translationX < 0 ? 1 : -1);
-      drag.value = withSpring(0, { damping: 22, stiffness: 260 });
-    },
-    onUpdate: (event) => {
-      "worklet";
-      // Resisted, so the address follows the finger but never leaves the bar.
-      drag.value = event.translationX * 0.55;
-    },
-  });
-  const moved = useAnimatedStyle(() => ({ transform: [{ translateX: drag.value }] }));
+  const { gesture: swipe, moved, enabled: canSwitch } = useAddressSwipe(props.swipe);
   const reduceMotion = useReducedMotion();
   const [visibleHostWidth, setVisibleHostWidth] = useState<number | null>(null);
   const ranked = useRankedPlaceAgents(props.place.hostClient, props.place.tabId);
@@ -183,6 +153,25 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
             </ShrinkFade>
           )}
           <Pressable
+            accessibilityActions={
+              canSwitch
+                ? [
+                    ...(props.swipe.previous
+                      ? [{ name: "previousTab", label: "Previous tab" }]
+                      : []),
+                    ...(props.swipe.next ? [{ name: "nextTab", label: "Next tab" }] : []),
+                  ]
+                : undefined
+            }
+            onAccessibilityAction={({ nativeEvent }) => {
+              const id =
+                nativeEvent.actionName === "previousTab"
+                  ? props.swipe.previous
+                  : nativeEvent.actionName === "nextTab"
+                    ? props.swipe.next
+                    : undefined;
+              if (id) props.swipe.finish(id);
+            }}
             accessibilityHint={
               canSwitch
                 ? "Edits the address. Swipe sideways for the next tab."
@@ -203,7 +192,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
             >
               {glyph === null ? null : <ShrinkFade>{glyph}</ShrinkFade>}
               <ShrinkLabel
-                style={styles.siteText}
+                style={styles.addressLabel}
                 visibleWidth={props.site === null ? null : visibleHostWidth}
               >
                 {props.site === null ? (
@@ -226,7 +215,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
                     oneLine
                     onVisibleWidth={setVisibleHostWidth}
                     role="secondaryMedium"
-                    style={styles.siteText}
+                    style={styles.addressLabel}
                   />
                 )}
               </ShrinkLabel>
@@ -319,29 +308,19 @@ export function AddressField(props: {
       style={[styles.editRow, props.inTopRow === true ? styles.editRowTop : null]}
       testID="address-field"
     >
-      <ToolbarCapsule style={styles.grow}>
+      <ToolbarCapsule style={styles.field}>
         <View style={styles.searchGlyph}>
           <Symbol name="magnifyingglass" size={15} tint={color.muted} weight="medium" />
         </View>
-        <TextInput
+        <OmniboxField
           accessibilityHint="Enter an address or search the web"
           accessibilityLabel="Website address"
-          autoCapitalize="none"
-          autoCorrect={false}
           autoFocus
-          clearButtonMode="while-editing"
           editable={props.editable}
-          enterKeyHint="go"
-          keyboardAppearance="dark"
-          keyboardType="web-search"
-          maxFontSizeMultiplier={controlFontScaleLimit}
           onChangeText={props.onChange}
           onSubmitEditing={props.onGo}
           placeholder="Search or enter address"
-          placeholderTextColor={color.muted}
-          returnKeyType="go"
           selectTextOnFocus
-          selectionColor={color.ember}
           style={styles.input}
           value={props.draft}
         />
@@ -459,6 +438,7 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     minWidth: 0,
+    overflow: "hidden",
     paddingEnd: space[6],
     paddingStart: space[4],
   },
@@ -474,12 +454,12 @@ const styles = StyleSheet.create({
     paddingTop: space[8],
   },
   editorBottom: {
-    minHeight: bottomBarHeight + space[6],
+    minHeight: bottomToolbarHeight,
     paddingBottom: 0,
     paddingTop: space[6],
   },
   favicon: { borderRadius: 3, height: 15, width: 15 },
-  grow: { flex: 1, minWidth: 0 },
+  field: { flex: 1, minWidth: 0, paddingEnd: space[14] },
   history: {
     alignItems: "center",
     height: touchTarget,
@@ -492,11 +472,11 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 16,
     minWidth: 0,
-    paddingEnd: space[12],
   },
   pressed: { opacity: 0.6 },
   searchGlyph: { paddingEnd: space[8], paddingStart: space[14] },
-  site: { alignItems: "center", flexDirection: "row", gap: space[6], maxWidth: "100%" },
+  site: { alignItems: "center", flexDirection: "row", gap: space[6], width: "100%" },
+  addressLabel: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   siteText: { flexShrink: 1 },
   slot: { flex: 1, minWidth: 0 },
   suggestion: {

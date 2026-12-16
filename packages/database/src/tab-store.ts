@@ -28,7 +28,14 @@ import { BrowserFaviconSchema } from "@opensteer/protocol";
 import type { TabGroupUpdateInput, TabOrganizeInput } from "@opensteer/protocol";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { createHash, randomUUID } from "node:crypto";
-import { sql, type Kysely, type RawBuilder, type Selectable, type Transaction } from "kysely";
+import {
+  expressionBuilder,
+  sql,
+  type Kysely,
+  type RawBuilder,
+  type Selectable,
+  type Transaction,
+} from "kysely";
 import { z } from "zod";
 import type { DatabaseSchema } from "./schema.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
@@ -68,7 +75,14 @@ export const pageDescriptorBatchLimit = 64;
 export interface PageUpdate {
   readonly generation: number;
   readonly binding: PageBinding;
-  readonly descriptor: { title: string; url: string; favicon?: string | null; loading?: boolean };
+  readonly descriptor: {
+    title: string;
+    url: string;
+    favicon?: string | null;
+    loading?: boolean;
+    /** A new document can have exactly the same URL, title and icon as its predecessor. */
+    documentChanged?: boolean;
+  };
   readonly restoring?: boolean;
 }
 
@@ -201,6 +215,53 @@ function pageOrigin(value: string): string {
     return value;
   }
 }
+
+/** Distinguishes checked web previews from older unverified poster and screenshot hashes. */
+export const checkedPagePreviewPrefix = "web2-";
+
+/** A remote picture belongs to the exact bound page that the runtime checked. */
+export interface TabPreviewTarget {
+  readonly generation?: number | undefined;
+  readonly page?: { readonly sessionId: BrowserSessionId; readonly url: string } | undefined;
+}
+
+function phoneProfiles(database: TabDatabase) {
+  return database
+    .selectFrom("browserProfiles")
+    .select("id")
+    .where("storageEngine", "in", ["wkwebview", "android-webview"]);
+}
+
+async function allowsPreview(
+  database: TabDatabase,
+  row: TabRecord,
+  target: TabPreviewTarget,
+): Promise<boolean> {
+  if (row.closedAt || isGuestPageTab(row)) return false;
+  if (target.generation !== undefined && row.generation !== target.generation) return false;
+  // Generic uploads are for device-local tabs and displays. Remote browser pages must
+  // pass through the runtime's checked capture, including at the locked write below.
+  if (!target.page) {
+    if (row.pageBinding) return false;
+    // Only local pages can be created unbound. Closing also unbinds remote pages,
+    // so a reopened page must positively identify a phone WebView before uploading.
+    if (row.kind !== "page" || row.generation === 1) return true;
+    return (
+      !!row.profileId &&
+      !!(await phoneProfiles(database)
+        .where("id", "=", row.profileId)
+        .executeTakeFirst(databaseOperationOptions()))
+    );
+  }
+  return (
+    row.kind === "page" &&
+    row.pageBinding?.sessionId === target.page.sessionId &&
+    row.pageBinding.surfaceId === row.id &&
+    row.generation === target.generation &&
+    row.url === target.page.url
+  );
+}
+
 function failure(code: "not_found" | "conflict" | "bad_request", message: string): never {
   throw new OpensteerError({ code, message });
 }
@@ -1619,10 +1680,8 @@ export class TabStore {
           : descriptor.url === row.url
             ? row.iconRef
             : null;
-        const crossOrigin =
-          row.previewRef !== null &&
-          row.url !== null &&
-          pageOrigin(row.url) !== pageOrigin(descriptor.url);
+        const clearPreview =
+          row.previewRef !== null && (descriptor.documentChanged || row.url !== descriptor.url);
         // Keep an untitled load's old title until the document has loaded.
         const named = outsideName(descriptor.title, 1024);
         const title =
@@ -1631,13 +1690,13 @@ export class TabStore {
           row.title === title &&
           row.url === descriptor.url &&
           row.iconRef === icon &&
-          !crossOrigin
+          !clearPreview
         )
           continue;
         const favicon = icon === row.iconRef ? null : (descriptor.favicon ?? null);
         changed.push(row.id);
         values.push(
-          sql`(${row.id}, ${title}, ${descriptor.url}, ${favicon}, ${icon}, ${crossOrigin}::boolean)`,
+          sql`(${row.id}, ${title}, ${descriptor.url}, ${favicon}, ${icon}, ${clearPreview}::boolean)`,
         );
       }
       if (changed.length) {
@@ -1657,16 +1716,20 @@ export class TabStore {
     });
   }
 
-  async allowsPreview(ownerId: UserId, tabId: TabId): Promise<boolean> {
+  async allowsPreview(
+    ownerId: UserId,
+    tabId: TabId,
+    target: TabPreviewTarget = {},
+  ): Promise<boolean> {
     TabIdSchema.parse(tabId);
-    const row = await this.get(ownerId, tabId, false);
-    return row !== null && !isGuestPageTab(row);
+    const [row] = await this.rows(ownerId, [tabId]);
+    return !!row && allowsPreview(this.database, row, target);
   }
   async setPreview(
     ownerId: UserId,
     tabId: TabId,
-    input: {
-      readonly generation?: number | undefined;
+    input: TabPreviewTarget & {
+      readonly isCurrent?: () => boolean;
       readonly ref: string;
       readonly width: number;
       readonly height: number;
@@ -1674,13 +1737,12 @@ export class TabStore {
   ): Promise<{ readonly updated: boolean; readonly previousRef: string | null }> {
     TabIdSchema.parse(tabId);
     return commitPersonalMutation(this.database, async (tx, mutation) => {
-      await this.#lock(tx, ownerId, [], [tabId]);
-      const row = await this.get(ownerId, tabId, false, tx);
-      if (!row) return { updated: false, previousRef: null };
-      // Guest browser tabs are never persisted to disk.
-      if (row.kind === "page" && row.profileId === null)
-        return { updated: false, previousRef: null };
-      if (input.generation !== undefined && row.generation !== input.generation)
+      // Navigation and preview updates take the same lock. A preflight check alone can race
+      // a navigation that just cleared the pointer, even without a change of generation.
+      const {
+        rows: [row],
+      } = await this.#lock(tx, ownerId, [], [tabId]);
+      if (!row || !(await allowsPreview(tx, row, input)) || input.isCurrent?.() === false)
         return { updated: false, previousRef: null };
       if (
         row.previewRef === input.ref &&
@@ -1738,16 +1800,44 @@ export class TabStore {
       return row !== undefined;
     });
   }
-  async activePreviewRefs(): Promise<
+  /** Retire unverified browser pictures and return the references the startup sweep must keep. */
+  async preparePreviewSweep(): Promise<
     readonly { readonly ownerId: UserId; readonly tabId: TabId; readonly ref: string }[]
   > {
+    const eb = expressionBuilder<DatabaseSchema, "personalTabs">();
+    const unchecked = eb.and([
+      eb("kind", "=", "page"),
+      sql<boolean>`preview_ref !~ ${`^${checkedPagePreviewPrefix}[A-Za-z0-9_-]{32}$`}`,
+      eb.or([
+        eb("pageBinding", "is not", null),
+        // Closed and reopened browser tabs have already released their bindings.
+        eb.and([eb("generation", ">", 1), eb("profileId", "not in", phoneProfiles(this.database))]),
+      ]),
+    ]);
     const rows = await this.database
       .selectFrom("personalTabs")
-      .select(["ownerId", "id", "previewRef"])
+      .select(["ownerId", "id", "previewRef", unchecked.as("unchecked")])
       .where("previewRef", "is not", null)
       .execute(databaseOperationOptions());
+
+    // Only an upgrade needs the sync lock. Recheck the same condition under that lock.
+    if (rows.some((row) => row.unchecked)) {
+      await commitPersonalMutation(this.database, async (tx, mutation) => {
+        const cleared = await tx
+          .updateTable("personalTabs")
+          .set({ previewRef: null, previewWidth: null, previewHeight: null, updatedAt: new Date() })
+          .where(unchecked)
+          .returning("id")
+          .execute(databaseOperationOptions());
+        if (!cleared.length) return;
+        mutation.bumpResource("tab");
+        mutation.changeTabs(cleared.map(({ id }) => id));
+      });
+    }
     return rows.flatMap((row) =>
-      row.previewRef ? [{ ownerId: row.ownerId, tabId: row.id, ref: row.previewRef }] : [],
+      row.previewRef && !row.unchecked
+        ? [{ ownerId: row.ownerId, tabId: row.id, ref: row.previewRef }]
+        : [],
     );
   }
   async ownerOf(tabId: TabId): Promise<UserId | null> {

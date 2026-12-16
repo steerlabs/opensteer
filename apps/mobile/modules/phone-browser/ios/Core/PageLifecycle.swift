@@ -161,8 +161,20 @@ public struct TabInteractionOrigin: Equatable, Sendable {
   }
 }
 
-/// Validates exact tab generation and document identity for lightweight tab preview snapshots.
+/// Save enough of the viewport for the tab transition. The grid clips the picture itself.
+/// Match the Host's pixel limits before WebKit allocates the snapshot.
 public enum PreviewCapturePolicy {
+  static func layout(bounds: CGRect, screenScale: Double, maxWidth: Double) -> (rect: CGRect, width: Double)? {
+    let size = bounds.size
+    guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1,
+      screenScale.isFinite, screenScale >= 1 else { return nil }
+    let requested = maxWidth.isFinite ? max(64, min(512, maxWidth.rounded())) : 512
+    var rect = bounds
+    rect.size.height = min(size.height, size.width * 2.5)
+    let width = min(requested, size.width * screenScale, 640 * size.width / rect.size.height).rounded(.down)
+    return (rect, width)
+  }
+
   public static func matches(
     actualGeneration: Int,
     actualDocumentId: String,

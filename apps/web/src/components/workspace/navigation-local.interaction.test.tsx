@@ -816,9 +816,18 @@ it.each([
   }
 });
 
-it("keeps place and agent consumers asleep during address-bar updates", async () => {
+it("keeps place and agent consumers asleep during address and pointer updates", async () => {
   await mount("/");
   const { key: id } = pageTab(client);
+  const [initial] = client.placeActivity(id);
+  const { placeKey: _placeKey, ...activity } = initial!;
+  const script = await act(async () => client.scriptPlaces());
+  const move = (seq: number) =>
+    script.apply({
+      type: "host.place-activity",
+      activity: { ...activity, seq, order: seq, pointer: { x: seq / 4, y: 0.5 } },
+    });
+  await act(async () => move(1));
   const root = createRoot(document.createElement("div"));
   const placeRender = vi.fn();
   const agentRender = vi.fn();
@@ -851,8 +860,20 @@ it("keeps place and agent consumers asleep during address-bar updates", async ()
         navigationError: { kind: "dns", code: "net::ERR_NAME_NOT_RESOLVED", failedUrl: url },
       });
     });
+    await act(async () => move(2));
+    expect(client.placeActivity(id)[0]?.seq).toBe(2);
     expect(placeRender).not.toHaveBeenCalled();
     expect(agentRender).not.toHaveBeenCalled();
+    await act(async () =>
+      script.apply({
+        type: "host.place-activity-cleared",
+        tabId: activity.tabId,
+        runId: activity.runId,
+        generation: activity.generation,
+        seq: 3,
+      }),
+    );
+    expect(agentRender).toHaveBeenCalledTimes(1);
     await act(async () => client.patchLocalTab(id, { title: "New display title" }));
     expect(placeRender).toHaveBeenLastCalledWith("New display title");
   } finally {

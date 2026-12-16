@@ -1,20 +1,25 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
-import type { BrowserTabPicture } from "../host/browser-tab-picture.js";
+import type { Tab } from "@opensteer/core";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
+import { withholdTabPreview, type TabPreviewSource } from "../host/tab-preview.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 
 interface Still {
   readonly tabId: string;
-  picture: BrowserTabPicture | null;
+  picture: TabPreviewSource | null;
+  /** Which document the picture and any reads belong to, independent of refresh stamps. */
+  document: string | null;
   revision: string | null;
   /** What the tab looked like to its reader when this was last asked for. */
   stamp: string | null;
   /** A newer stamp arrived while a read was under way: ask once more when it lands. */
   stale: boolean;
-  reading: boolean;
+  reading: "active" | "interrupted" | null;
   queued: boolean;
   /** Moves when the held picture is forgotten, so a read begun before then lands nowhere. */
   generation: number;
+  /** Covered cards still observe invalidations but do not request pictures. */
+  readers: number;
   readonly listeners: Set<() => void>;
 }
 
@@ -44,11 +49,13 @@ function entry(cache: ClientStillCache, tabId: string): Still {
   let still = cache.stills.get(tabId);
   if (!still) {
     still = {
+      document: null,
       generation: 0,
       listeners: new Set(),
       picture: null,
       queued: false,
-      reading: false,
+      readers: 0,
+      reading: null,
       revision: null,
       stale: false,
       stamp: null,
@@ -58,7 +65,8 @@ function entry(cache: ClientStillCache, tabId: string): Still {
     if (cache.stills.size > kept)
       for (const [old, value] of cache.stills) {
         if (cache.stills.size <= kept) break;
-        if (!value.listeners.size && !value.reading && !value.queued) cache.stills.delete(old);
+        if (value !== still && !value.listeners.size && !value.reading && !value.queued)
+          cache.stills.delete(old);
       }
   }
   return still;
@@ -68,9 +76,12 @@ function drain(hostClient: HostClient, cache: ClientStillCache): void {
   while (cache.inFlight < maxConcurrentReads && cache.queue.length > 0) {
     const still = cache.queue.shift()!;
     still.queued = false;
-    if (!still.listeners.size || still.reading) continue;
-    if (hostClient.getSnapshot().connection !== "connected") continue;
-    still.reading = true;
+    const { connection, deploymentId } = hostClient.getSnapshot();
+    if (!still.readers || connection !== "connected") {
+      still.stamp = null;
+      continue;
+    }
+    still.reading = "active";
     still.stale = false;
     cache.inFlight += 1;
     const generation = still.generation;
@@ -82,14 +93,25 @@ function drain(hostClient: HostClient, cache: ClientStillCache): void {
           const next = result.still;
           still.revision = next?.revision ?? null;
           still.picture =
-            next === null ? null : { height: next.height, uri: next.image, width: next.width };
+            next === null
+              ? null
+              : {
+                  cacheKey: `${deploymentId ?? "local"}:${still.tabId}:still:${next.revision}`,
+                  height: next.height,
+                  uri: next.image,
+                  width: next.width,
+                };
           for (const listener of still.listeners) listener();
         },
-        // A lost connection says nothing about the picture: what is held stays.
-        () => undefined,
+        // Keep the picture but allow this stamp to be tried again on reconnect or remount.
+        () => {
+          if (still.generation !== generation || still.stale) return;
+          if (still.reading === "interrupted") still.stale = true;
+          else still.stamp = null;
+        },
       )
       .then(() => {
-        still.reading = false;
+        still.reading = null;
         cache.inFlight -= 1;
         if (still.stale) enqueue(hostClient, cache, still);
         drain(hostClient, cache);
@@ -102,10 +124,31 @@ function enqueue(hostClient: HostClient, cache: ClientStillCache, still: Still):
     still.stale = true;
     return;
   }
-  if (still.queued || hostClient.getSnapshot().connection !== "connected") return;
+  if (still.queued) return;
   still.queued = true;
   cache.queue.push(still);
   drain(hostClient, cache);
+}
+
+function cancelQueued(cache: ClientStillCache, still: Still): void {
+  if (!still.queued && !still.stale) return;
+  if (still.queued) {
+    const index = cache.queue.indexOf(still);
+    if (index !== -1) cache.queue.splice(index, 1);
+    still.queued = false;
+  }
+  still.stale = false;
+  still.stamp = null;
+}
+
+function reset(cache: ClientStillCache, still: Still): void {
+  cancelQueued(cache, still);
+  still.generation += 1;
+  still.stamp = null;
+  if (still.picture === null) return;
+  still.picture = null;
+  still.revision = null;
+  for (const listener of still.listeners) listener();
 }
 
 /**
@@ -116,60 +159,86 @@ function enqueue(hostClient: HostClient, cache: ClientStillCache, still: Still):
  * screen, including a form mounted later from this cache.
  */
 export function forgetTabStill(hostClient: HostClient, tabId: string): void {
-  const still = caches.get(hostClient)?.stills.get(tabId);
-  if (!still) return;
-  still.generation += 1;
-  still.stale = false;
-  still.stamp = null;
-  if (still.picture === null && still.revision === null) return;
-  still.picture = null;
-  still.revision = null;
-  for (const listener of still.listeners) listener();
+  const cache = caches.get(hostClient);
+  const still = cache?.stills.get(tabId);
+  if (cache && still) reset(cache, still);
+  withholdTabPreview(hostClient, tabId);
 }
 
 /**
- * A small still of a page or window tab, as the Home last carried it (a page's last picture, a
- * window's last poster): read when a card first shows it and
- * again whenever `stamp` changes (whatever the card knows that says the page may look different
- * now), and shared by every card of the tab. Null until one arrives, and for a tab the Home
- * holds no picture of. Asking never streams, wakes the tab or marks it used, and an answer that
- * the held picture is still the newest carries no image.
+ * Cards share one still, read on first display and whenever `stamp` changes. The Home can
+ * fill a missing picture from a loaded page without streaming, waking or marking the tab used.
+ * An unchanged answer carries no image.
  */
 export function useTabStill(
   hostClient: HostClient,
   tabId: string | null,
   stamp: string,
-): BrowserTabPicture | null {
+  options: { readonly enabled?: boolean; readonly tab?: Tab | null } = {},
+): TabPreviewSource | null {
   const connection = useHostSelector(hostClient, selectConnection);
+  const snapshot = hostClient.getSnapshot();
+  const deploymentId = snapshot.deploymentId;
+  const tab = options.tab ?? (tabId === null ? undefined : snapshot.tabs?.get(tabId));
+  const available = tabId !== null && tab?.state !== "unavailable";
+  const guest = tab?.kind === "page" && !tab.profile;
+  const document = useMemo(
+    () =>
+      available
+        ? JSON.stringify([
+            deploymentId,
+            tab?.kind,
+            tab?.createdAt,
+            tab?.profile?.profileId,
+            tab?.url,
+            tab?.preview?.ref,
+          ])
+        : null,
+    [available, deploymentId, tab],
+  );
+  const navigating = tab?.kind === "page" && !!(tab.loading || tab.pendingUrl);
+  const enabled = available && !navigating && options.enabled !== false;
   const subscribe = useCallback(
     (listener: () => void) => {
       if (tabId === null) return () => {};
       const cache = clientCache(hostClient);
       const still = entry(cache, tabId);
       still.listeners.add(listener);
+      if (enabled) still.readers += 1;
       return () => {
         still.listeners.delete(listener);
-        if (!still.listeners.size && still.queued) {
-          still.queued = false;
-          const index = cache.queue.indexOf(still);
-          if (index !== -1) cache.queue.splice(index, 1);
-        }
+        if (enabled) still.readers -= 1;
+        if (!still.readers) cancelQueued(cache, still);
+        // A live Guest viewer may use a still while opening. Never keep it for the next mount.
+        if (guest && !still.listeners.size) cache.stills.delete(tabId);
       };
     },
-    [hostClient, tabId],
+    [enabled, guest, hostClient, tabId],
   );
-  const get = useCallback(
-    () => (tabId === null ? null : (caches.get(hostClient)?.stills.get(tabId)?.picture ?? null)),
-    [hostClient, tabId],
-  );
+  const get = useCallback(() => {
+    const still = tabId === null ? null : caches.get(hostClient)?.stills.get(tabId);
+    return still?.document === document ? still.picture : null;
+  }, [document, hostClient, tabId]);
   const picture = useSyncExternalStore(subscribe, get, get);
   useEffect(() => {
-    if (tabId === null || connection !== "connected") return;
+    if (tabId === null) return;
     const cache = clientCache(hostClient);
     const still = entry(cache, tabId);
+    if (still.document !== document) {
+      still.document = document;
+      reset(cache, still);
+    }
+    // The load can settle without changing the stored tab's time, URL or title.
+    if (navigating) still.stamp = null;
+    if (!enabled) return;
+    if (connection !== "connected") {
+      // The old connection's read can reject after the new connection is already up.
+      if (still.reading) still.reading = "interrupted";
+      return;
+    }
     if (still.stamp === stamp) return;
     still.stamp = stamp;
     enqueue(hostClient, cache, still);
-  }, [connection, hostClient, stamp, tabId]);
+  }, [connection, document, enabled, hostClient, navigating, stamp, tabId]);
   return picture;
 }

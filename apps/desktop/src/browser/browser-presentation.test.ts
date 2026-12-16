@@ -1807,6 +1807,24 @@ it("adopts the fallback when the control subscription is confirmed and recognize
   expect(f.surface.follow).toHaveBeenLastCalledWith(expect.any(Function), "local-first");
 });
 
+it("returns to desktop layout when its holder's stage already matches the phone size", async () => {
+  const f = fixture();
+  f.viewerConsumerToken.mockReturnValue("local");
+  f.surface.geometry = () => ({
+    geometry: { person: { width: rect.width, height: rect.height, mobile: true }, agent: null },
+    geometryRevision: 1,
+    sizeHolder: "local",
+  });
+  f.socket("admitted");
+  await f.manager.present(f.sender, f.request);
+  expect(f.surface.follow).toHaveBeenCalledExactlyOnceWith(expect.any(Function), "local");
+  const [follow] = f.surface.follow.mock.calls[0]!;
+  expect(typeof follow === "function" && follow()).toEqual({
+    width: rect.width,
+    height: rect.height,
+  });
+});
+
 it("follows a return to the applied size while a different stage size is still in flight", async () => {
   const f = fixture();
   f.viewerConsumerToken.mockReturnValue("local");

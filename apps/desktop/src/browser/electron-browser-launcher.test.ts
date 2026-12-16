@@ -3961,6 +3961,46 @@ describe("Electron geometry lifecycle", () => {
     },
   );
 
+  it("applies and clears a phone layout without changing native bounds at the same size", async () => {
+    const { browser, page, view } = await launch(false);
+    const size = { width: 390, height: 844 };
+    const ledger = new SurfaceLedger(browser.context, {
+      initialViewport: { devicePixelRatio: 1, ...size },
+    });
+    try {
+      await ledger.start();
+      const id = ledger.snapshot()[0]!.id;
+      const capture = page.capture!.read()!;
+      const commands = view.webContents.debugger.sendCommand;
+      commands.mockClear();
+      view.setBounds.mockClear();
+      await ledger.followViewport(id, "phone", { ...size, mobile: true });
+      expect(commands).toHaveBeenCalledWith("Emulation.setDeviceMetricsOverride", {
+        ...size,
+        screenWidth: size.width,
+        screenHeight: size.height,
+        mobile: true,
+        deviceScaleFactor: 0,
+        dontSetVisibleSize: true,
+      });
+      expect(page.capture!.read()).toEqual({ ...capture, revision: capture.revision + 1 });
+      commands.mockClear();
+      await ledger.followViewport(id, "phone", { ...size, mobile: true });
+      await ledger.followViewport(id, "desktop", size);
+      expect(commands).not.toHaveBeenCalled();
+      ledger.releaseViewportHolder("phone");
+      await ledger.followViewport(id, "desktop", size);
+      expect(commands.mock.calls.map(([method]) => method)).toContain(
+        "Emulation.clearDeviceMetricsOverride",
+      );
+      expect(page.capture!.read()).toEqual({ ...capture, revision: capture.revision + 2 });
+      expect(view.setBounds).not.toHaveBeenCalled();
+    } finally {
+      await ledger.close();
+      await browser.close();
+    }
+  });
+
   it("centers a smaller remote Fit, then parks an overflowing Fit in one capture revision", async () => {
     const { browser, page, native, view, host } = await launch(false);
     const ledger = new SurfaceLedger(browser.context, {

@@ -224,7 +224,6 @@ export function openOnPhone(
   client: HostClient,
   target: TabTarget,
   options: {
-    readonly viewport?: { width: number; height: number };
     readonly openerTabId?: TabId;
   } = {},
 ) {
@@ -249,14 +248,13 @@ export function openOnPhone(
     identity = { kind: "guest", ownerId: snapshot.user.id };
   }
   const tabId = createLocalTabId();
-  const viewport = target.viewport ?? options.viewport;
   starting.add(tabId);
   const opened = manager.openLocalTab({
     tabId,
     identity,
     url: target.url,
     ...options,
-    ...(viewport ? { viewport } : {}),
+    ...(target.viewport ? { viewport: target.viewport } : {}),
   });
   client.upsertLocalTab(
     {

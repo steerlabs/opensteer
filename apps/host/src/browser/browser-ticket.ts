@@ -35,6 +35,7 @@ interface IssueBrowserAttachTicketInput {
   readonly editingVersion?: 1 | 2;
   readonly basicInput?: 1;
   readonly surfaceState?: 1;
+  readonly mobileViewport?: 1;
   readonly clipboard?: boolean;
   readonly tabRestoreVersion?: 1;
   readonly initialSurfaceId?: RuntimeBrowserAttachTicketClaims["initialSurfaceId"];
@@ -108,6 +109,7 @@ export class BrowserAttachTicketSigner {
       ...(input.actor ? { actor: input.actor } : {}),
       ...(input.basicInput === 1 ? { basicInput: 1 } : {}),
       ...(input.surfaceState === 1 ? { surfaceState: 1 } : {}),
+      ...(input.mobileViewport === 1 ? { mobileViewport: 1 } : {}),
       ...(input.personFillVersion ? { personFillVersion: input.personFillVersion } : {}),
       ...(input.passkeys === 1 ? { passkeys: 1 } : {}),
       ...(input.editingVersion

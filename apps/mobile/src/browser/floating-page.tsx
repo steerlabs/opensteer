@@ -47,9 +47,7 @@ import {
 } from "./bar-collapse.js";
 import { barShown, nextBar, type BarScroll } from "./floating-bar.js";
 import { ToolbarShrinkProvider, type ToolbarShrink } from "./toolbar.js";
-
-/** Gaps around a top browser toolbar when standing outside iPhone Duo's top band. */
-export const headBarGap = { above: space[4], below: space[8] } as const;
+import { headBarGap } from "./toolbar-model.js";
 
 const collapseSpring = { dampingRatio: 1, duration: 360 } as const;
 const expandSpring = { dampingRatio: 1, duration: 300 } as const;

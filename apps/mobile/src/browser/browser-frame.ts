@@ -6,6 +6,20 @@ import {
 } from "@opensteer/shared/browserPresentation";
 import type { ViewStyle } from "react-native";
 
+/** Let Yoga fit the page to the available height, capped at the pane's width.
+ * A preview and a live picture can have completely different aspect ratios. */
+export function pagePictureStyle(width: number, aspect: number): ViewStyle {
+  return width > 0 && aspect > 0
+    ? {
+        height: "100%",
+        aspectRatio: aspect,
+        maxWidth: "100%",
+        maxHeight: width / aspect,
+        alignSelf: "center",
+      }
+    : { height: "100%", width: "100%" };
+}
+
 type FrameLayoutHeader = Pick<BrowserFrameView["header"], "rasterWidth" | "rasterHeight"> &
   Partial<Pick<BrowserFrameView["header"], "capture" | "viewportWidth" | "viewportHeight">>;
 
@@ -18,7 +32,11 @@ export function isBrowserPictureCropped(header: FrameLayoutHeader | null | undef
 }
 
 /** Mirrors the native picture layout, including when the raster is downscaled. */
-export function mobileBrowserFrameContentRect(box: BrowserFrameRect, header: FrameLayoutHeader) {
+export function mobileBrowserFrameContentRect(
+  box: BrowserFrameRect,
+  header: FrameLayoutHeader,
+  align: "top" | "center" = "top",
+) {
   const { capture, rasterWidth, rasterHeight, viewportWidth, viewportHeight } = header;
   const cropped = isBrowserPictureCropped(header);
   const viewport =
@@ -35,7 +53,7 @@ export function mobileBrowserFrameContentRect(box: BrowserFrameRect, header: Fra
     rasterWidth,
     rasterHeight,
     cropped ? capture : viewport,
-    "center",
+    cropped || !viewport ? "center" : align,
     !cropped,
   );
 }
@@ -95,9 +113,10 @@ export function browserPictureFence(frame: BrowserFrameView): string {
 export function framePlacement(
   stage: { readonly width: number; readonly height: number },
   header: FrameLayoutHeader,
+  align: "top" | "center" = "top",
 ): ViewStyle | null {
   const box = { ...stage, left: 0, top: 0 };
-  const rect = mobileBrowserFrameContentRect(box, header);
+  const rect = mobileBrowserFrameContentRect(box, header, align);
   if (!rect) return null;
   const [topLeft, topRight, bottomRight, bottomLeft] = browserFrameCornerRadii(box, rect);
   return {

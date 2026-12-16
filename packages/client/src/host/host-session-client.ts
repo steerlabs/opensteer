@@ -576,6 +576,7 @@ export class HttpHostClient {
       this.#webSocketUrl(`/v1/browser-sessions/${encodeURIComponent(sessionId)}/connect`),
     );
     if (mode === "watch") url.searchParams.set("mode", mode);
+    url.searchParams.set("mobileViewport", "1");
     const passkeys = this.browserPasskeys.optIn(this.#capabilities ?? undefined);
     if (mode === "control" && passkeys) url.searchParams.set("passkeys", passkeys);
     if (mode === "control") {

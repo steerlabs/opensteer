@@ -16,7 +16,7 @@ import {
   type PlaceActivity,
   type PlaceOccupant,
 } from "@opensteer/client/host";
-import { AccessibilityInfo, Alert } from "react-native";
+import { AccessibilityInfo, Alert, I18nManager } from "react-native";
 import { motion } from "../../test-support/native-chrome.js";
 import * as Clipboard from "expo-clipboard";
 import { fitOffer, pictureBox, pinched, slideFor } from "../browser/browser-page.js";
@@ -81,7 +81,12 @@ const state = vi.hoisted(() => ({
   },
   swipe: null as null | {
     readonly failOffsetY?: unknown;
-    readonly onDeactivate: (event: { translationX: number }) => void;
+    readonly onUpdate: (event: { translationX: number }) => void;
+    readonly onDeactivate: (event: {
+      translationX: number;
+      velocityX?: number;
+      canceled?: boolean;
+    }) => void;
   },
   safeArea: { bottom: 0, left: 0, right: 0, top: 0 },
   setOptions: vi.fn(),
@@ -287,6 +292,9 @@ vi.mock("../phone-browser/local-tab.js", async () => {
     },
   };
 });
+vi.mock("expo-image", () => ({
+  Image: ({ source }: { source: { uri: string } }) => <img alt="" src={source.uri} />,
+}));
 vi.mock("react-native", () => ({
   PixelRatio: { get: () => 3 },
   AccessibilityInfo: {
@@ -414,6 +422,7 @@ vi.mock("react-native", () => ({
     accessibilityValue,
     importantForAccessibility,
     onLayout,
+    ref,
     style,
     testID,
   }: {
@@ -423,11 +432,20 @@ vi.mock("react-native", () => ({
     accessibilityValue?: { now: number };
     importantForAccessibility?: string;
     onLayout?: (event: { nativeEvent: { layout: { height: number; width: number } } }) => void;
+    ref?: { current: unknown };
     style?: unknown;
     testID?: string;
   }) => (
     <div
       ref={(node) => {
+        if (ref && typeof ref === "object") {
+          ref.current = node && {
+            measureLayout: (
+              _parent: unknown,
+              done: (x: number, y: number, w: number, h: number) => void,
+            ) => done(0, 24, state.window.width, state.window.height - 100),
+          };
+        }
         if (node && onLayout && state.layout) onLayout({ nativeEvent: { layout: state.layout } });
       }}
       aria-hidden={accessibilityElementsHidden === true || undefined}
@@ -561,6 +579,10 @@ vi.mock("react-native-reanimated", async () => {
           {props.children}
         </div>
       ),
+    },
+    withTiming: (value: number, _config: unknown, complete?: (finished: boolean) => void) => {
+      complete?.(true);
+      return value;
     },
     useEvent:
       <E,>(handler: (event: E) => void) =>
@@ -752,6 +774,9 @@ vi.mock("../computers/phone-display-native.js", () => ({
 vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../browser/browser-stream.js")>()),
   BrowserStream: ({
+    onPicture,
+    onPageSize,
+    onScroll,
     onPresentedGeometry,
     onPointerDown,
     session,
@@ -760,6 +785,9 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
     tabId,
     zoomScale,
   }: {
+    onPicture?: (state: "ready" | "protected") => void;
+    onPageSize?: (size: { width: number; height: number }) => void;
+    onScroll?: () => void;
     onPresentedGeometry?: (revision: number | null) => void;
     onPointerDown?: () => void;
     session: BrowserSessionSummary;
@@ -787,6 +815,11 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
             Tap the page
           </button>
           <button onClick={onPointerDown}>Contact the page</button>
+          <button onClick={() => onPicture?.("ready")}>Show picture</button>
+          <button onClick={() => onPageSize?.({ width: 960, height: 600 })}>Desktop frame</button>
+          <button onClick={() => onPageSize?.({ width: 382, height: 575 })}>Phone frame</button>
+          <button onClick={() => onPicture?.("protected")}>Protect picture</button>
+          <button onClick={onScroll}>Scroll page</button>
         </div>
       </PageProbe>
     );
@@ -972,10 +1005,12 @@ type Occupant = Partial<Omit<PlaceOccupant, "threadId">> & {
 
 /** One page of a fixture browser: its tab row, its viewer's surface, and who is in it. */
 interface Page {
+  readonly profile?: NonNullable<Tab["profile"]>;
   readonly id: TabId;
   readonly title: string;
   readonly url: string;
   readonly occupants?: readonly Occupant[];
+  readonly mobileViewport?: boolean;
   readonly sizedByAgent?: boolean;
   readonly sizeOwner?: BrowserViewerSurface["sizeOwner"];
   readonly navigation?: Partial<BrowserViewerSurface>;
@@ -1055,6 +1090,7 @@ function pageTab(page: Page): Tab {
     tabId: page.id,
     title: page.title,
     url: page.url,
+    profile: page.profile ?? null,
     computer: studio,
     updatedAt:
       occupants
@@ -1143,6 +1179,7 @@ function viewerSurface(sessionId: string, tabId: string): BrowserViewerSurface |
     geometryRevision: 1,
     loading: false,
     navigationFailed: false,
+    mobileViewport: page.mobileViewport,
     sizedByAgent: page.sizedByAgent ?? false,
     sizeOwner: page.sizeOwner,
     ...((page as { reopenedAt?: number }).reopenedAt
@@ -1207,6 +1244,16 @@ async function settle(): Promise<void> {
 
 /** Who the fake client tells when the Host's snapshot changes. */
 const clientListeners = new Set<() => void>();
+
+function changeAddress(container: HTMLElement, text: string) {
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="Website address"]');
+  if (!input) throw new Error("Address editor did not open");
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return input;
+}
 
 async function setup(
   params: TestRoute = {},
@@ -1843,7 +1890,267 @@ describe("mobile pages", () => {
     expect(state.hostClient.activateTab).toHaveBeenCalledOnce();
   });
 
-  it("swipes to the next page of its browser in list order, and keeps it drawn while that opens", async () => {
+  it("ignores short drags and cancelled gestures, but accepts a fast deliberate flick", async () => {
+    await setup({ sessionId: "chosen" }, { snapshot: twoPages() });
+    act(() => state.swipe!.onDeactivate({ translationX: -26, velocityX: -100 }));
+    act(() => state.swipe!.onDeactivate({ translationX: -120, velocityX: -1000, canceled: true }));
+    act(() => state.swipe!.onDeactivate({ translationX: -120, velocityX: 900 }));
+    expect(state.setParams).not.toHaveBeenCalled();
+    act(() => state.swipe!.onDeactivate({ translationX: -26, velocityX: -730 }));
+    expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
+      editAddress: false,
+      popup: false,
+      tabId: "page-2",
+    });
+  });
+
+  it("shows a noninteractive preview only in a direction with a neighbour, with no extra activation", async () => {
+    motion.reduced = false;
+    try {
+      const read = vi.fn(async (id: string) => ({
+        unchanged: false,
+        still: { revision: id, image: `data:image/jpeg;base64,${id}`, width: 390, height: 640 },
+      }));
+      state.hostClient.readBrowserTabStill = read;
+      const { container } = await setup({ sessionId: "chosen" }, { snapshot: twoPages() });
+      const preview = () => container.querySelector('[data-testid="tab-swipe-preview"]');
+      act(() => state.swipe!.onUpdate({ translationX: 45 }));
+      expect(preview()).toBeNull();
+      expect(read.mock.calls.some(([id]) => id === "page-2")).toBe(false);
+      act(() => state.swipe!.onUpdate({ translationX: -34 }));
+      await settle();
+      expect(preview()).not.toBeNull();
+      expect(read.mock.calls.filter(([id]) => id === "page-2")).toHaveLength(1);
+      expect(preview()?.querySelector("img")?.src).toBe("data:image/jpeg;base64,page-2");
+      expect(preview()?.getAttribute("aria-hidden")).toBe("true");
+      expect(state.hostClient.activateTab).toHaveBeenCalledTimes(1);
+      expect(container.querySelectorAll("[data-expected-surface]")).toHaveLength(1);
+      act(() => state.swipe!.onUpdate({ translationX: 45 }));
+      expect(preview()).toBeNull();
+      expect(state.setParams).not.toHaveBeenCalled();
+    } finally {
+      motion.reduced = true;
+    }
+  });
+
+  it("previews and opens the next tab on a rightward swipe in RTL", async () => {
+    motion.reduced = false;
+    Object.assign(I18nManager, { isRTL: true });
+    try {
+      const { container } = await setup({ sessionId: "chosen" }, { snapshot: twoPages() });
+      const preview = () => container.querySelector('[data-testid="tab-swipe-preview"]');
+      act(() => state.swipe!.onUpdate({ translationX: -80 }));
+      expect(preview()).toBeNull();
+      act(() => state.swipe!.onUpdate({ translationX: 110 }));
+      expect(preview()).not.toBeNull();
+      act(() => state.swipe!.onDeactivate({ translationX: 110, velocityX: 160 }));
+      expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
+        editAddress: false,
+        popup: false,
+        tabId: "page-2",
+      });
+    } finally {
+      Object.assign(I18nManager, { isRTL: false });
+      motion.reduced = true;
+    }
+  });
+
+  it("switches once a deliberate swipe settles with motion enabled", async () => {
+    motion.reduced = false;
+    try {
+      await setup({ sessionId: "chosen" }, { snapshot: twoPages() });
+      act(() => state.swipe!.onUpdate({ translationX: -104 }));
+      act(() => state.swipe!.onDeactivate({ translationX: -104, velocityX: -157 }));
+      expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
+        editAddress: false,
+        popup: false,
+        tabId: "page-2",
+      });
+      expect(state.hostClient.activateTab).toHaveBeenCalledTimes(1);
+    } finally {
+      motion.reduced = true;
+    }
+  });
+
+  it.each(["Show picture", "Protect picture"])(
+    "keeps the same preview through activation until the new page reports %s",
+    async (action) => {
+      motion.reduced = false;
+      try {
+        const { container, render, route } = await setup(
+          { sessionId: "chosen" },
+          { snapshot: twoPages() },
+        );
+        act(() => state.swipe!.onUpdate({ translationX: -104 }));
+        const preview = () => container.querySelector('[data-testid="tab-swipe-preview"]');
+        const held = preview();
+        expect(held).not.toBeNull();
+        act(() => state.swipe!.onDeactivate({ translationX: -104, velocityX: -157 }));
+        const opening = Promise.withResolvers<TabViewer>();
+        state.activate = () => opening.promise;
+        route.params = { ...route.params, tabId: "page-2" };
+        await render();
+        expect(preview()).toBe(held);
+        expect(container.querySelector("[data-expected-surface]")).toBeNull();
+        await act(async () =>
+          opening.resolve({
+            kind: "page",
+            sessionId: "chosen" as never,
+            surfaceId: "page-2" as TabId,
+          }),
+        );
+        expect(preview()).toBe(held);
+        const button = [...container.querySelectorAll("button")].find(
+          (button) => button.textContent === action,
+        );
+        expect(button).toBeDefined();
+        act(() => button?.click());
+        expect(preview()).toBeNull();
+      } finally {
+        motion.reduced = true;
+      }
+    },
+  );
+
+  it("keeps a cold swipe covered until the declared mobile layout and decoded geometry agree", async () => {
+    motion.reduced = false;
+    try {
+      state.layout = { width: 382, height: 575 };
+      let next: BrowserViewerSurface | undefined;
+      state.hostClient.browserViewerSurface = (sessionId: string, id: string) =>
+        id === "page-2" ? next : viewerSurface(sessionId, id);
+      const { container, render, route } = await setup(
+        { sessionId: "chosen" },
+        { snapshot: twoPages() },
+      );
+      act(() => state.swipe!.onUpdate({ translationX: -104 }));
+      const preview = () => container.querySelector('[data-testid="tab-swipe-preview"]');
+      const held = preview();
+      expect(held).not.toBeNull();
+      act(() => state.swipe!.onDeactivate({ translationX: -104, velocityX: -157 }));
+      route.params = { ...route.params, tabId: "page-2" };
+      await render();
+      // The still decoded before control admission. An old desktop frame follows it.
+      press(container, "Show picture");
+      expect(preview()).toBe(held);
+      next = { ...viewerSurface("chosen", "page-2")!, mobileViewport: false, geometryRevision: 6 };
+      await render();
+      press(container, "Desktop frame");
+      press(container, "Show picture");
+      expect(preview()).toBe(held);
+      next = { ...next, mobileViewport: true, sizeOwner: "self" };
+      await render();
+      press(container, "Phone frame");
+      press(container, "Show picture");
+      expect(preview()).toBe(held);
+      next = { ...next, geometryRevision: 7 };
+      await render();
+      press(container, "Show picture");
+      expect(preview()).toBeNull();
+    } finally {
+      motion.reduced = true;
+    }
+  });
+
+  it.each([599, 600])(
+    "keeps toolbar placement and submits the address to the activated page at %i points",
+    async (width) => {
+      state.layout = state.window = { width, height: 900 };
+      const send = vi.fn();
+      state.hostClient = { sendBrowserCommand: send, browserPreferences: {} };
+      const { container, render, route } = await setup(
+        { sessionId: "chosen" },
+        { snapshot: twoPages() },
+      );
+      const opening = Promise.withResolvers<TabViewer>();
+      state.activate = () => opening.promise;
+      route.params = { ...route.params, tabId: "page-2" };
+      await render();
+      const toolbar = () => container.querySelector('[data-testid="page-toolbar"]');
+      const held = toolbar();
+      expect(held).not.toBeNull();
+      expect(!!held?.closest('[data-testid="page-head"]')).toBe(width >= 600);
+      expect(container.querySelector('[aria-label^="Tabs"]')).not.toBeNull();
+      expect(container.querySelector('[aria-label="More"]')).not.toBeNull();
+      press(container, "Address, next.example.com");
+      const input = changeAddress(container, "example.org");
+      act(() => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      expect(send).not.toHaveBeenCalled();
+      await act(async () =>
+        opening.resolve({
+          kind: "page",
+          sessionId: "chosen" as never,
+          surfaceId: "page-2" as TabId,
+        }),
+      );
+      expect(send).toHaveBeenCalledExactlyOnceWith("chosen", {
+        type: "navigation.go",
+        surfaceId: "page-2",
+        typed: true,
+        url: "https://example.org/",
+      });
+      expect(!!toolbar()?.closest('[data-testid="page-head"]')).toBe(width >= 600);
+    },
+  );
+
+  it.each(["edit", "cancel"])(
+    "forgets a submission followed by %s before the page is ready",
+    async (action) => {
+      const send = vi.fn();
+      state.hostClient = { sendBrowserCommand: send };
+      const { container, render, route } = await setup(
+        { sessionId: "chosen" },
+        { snapshot: twoPages() },
+      );
+      const opening = Promise.withResolvers<TabViewer>();
+      state.activate = () => opening.promise;
+      route.params = { ...route.params, tabId: "page-2" };
+      await render();
+      press(container, "Address, next.example.com");
+      const input = changeAddress(container, "example.org");
+      act(() => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      if (action === "edit") changeAddress(container, "example.net");
+      else press(container, "Cancel");
+      await act(async () =>
+        opening.resolve({
+          kind: "page",
+          sessionId: "chosen" as never,
+          surfaceId: "page-2" as TabId,
+        }),
+      );
+      expect(send).not.toHaveBeenCalled();
+      if (action === "edit") expect(input.value).toBe("example.net");
+    },
+  );
+
+  it("can swipe past a slow page and ignores its late activation", async () => {
+    const { container, render, route } = await setup(
+      { sessionId: "chosen" },
+      { snapshot: twoPages() },
+    );
+    const opening = Promise.withResolvers<TabViewer>();
+    state.activate = () => opening.promise;
+    route.params = { ...route.params, tabId: "page-2" };
+    await render();
+    expect(container.querySelector('[data-testid="pending-page"]')).not.toBeNull();
+    act(() => state.swipe!.onDeactivate({ translationX: 200 }));
+    expect(state.setParams).toHaveBeenLastCalledWith(expect.objectContaining({ tabId: "page-1" }));
+    state.activate = null;
+    route.params = { ...route.params, tabId: "page-1" };
+    await render();
+    await act(async () =>
+      opening.resolve({ kind: "page", sessionId: "chosen" as never, surfaceId: "page-2" as TabId }),
+    );
+    expect(
+      container.querySelector("[data-expected-surface]")?.getAttribute("data-expected-surface"),
+    ).toBe("page-1");
+  });
+
+  it("swipes to the next page in browser order and detaches the previous input target during activation", async () => {
     const { container, render, route } = await setup(
       { sessionId: "chosen" },
       { snapshot: twoPages() },
@@ -1862,10 +2169,15 @@ describe("mobile pages", () => {
     route.params = { ...route.params, tabId: "page-2" };
     await render();
     expect(container.textContent).not.toContain("Opening…");
-    expect(container.textContent).toContain("Viewing chosen");
+    expect(container.textContent).not.toContain("Viewing chosen");
+    expect(container.textContent).toContain("example.com");
+    expect(container.querySelector("[data-expected-surface]")).toBeNull();
+    const bar = container.querySelector('[data-testid="page-toolbar"]');
+    expect(bar).not.toBeNull();
     await act(async () =>
       opening.resolve({ kind: "page", sessionId: "chosen" as never, surfaceId: "page-2" as TabId }),
     );
+    expect(container.querySelector('[data-testid="page-toolbar"]')).toBe(bar);
     expect(
       container.querySelector("[data-expected-surface]")?.getAttribute("data-expected-surface"),
     ).toBe("page-2");
@@ -1886,27 +2198,22 @@ describe("mobile pages", () => {
     expect(state.goBack).not.toHaveBeenCalled();
   });
 
-  it("opens New tab in the page's own profile over the page, so Back returns to it", async () => {
+  it("lets a remote Guest start typing over its opener without waiting on a blank tab", async () => {
     const openTab = vi.fn(async () => ({ tabId: "new-page" }));
     state.hostClient = { openTab };
     await setup({ sessionId: "chosen" }, { snapshot: twoPages() });
-    state.dispatch.mockImplementation((action: { type: string; name: string; params: object }) => {
-      if (action.type === "PUSH")
-        state.routes.push({ key: "opening", name: action.name, params: action.params });
-    });
     await pressAsync(menu(), "New tab");
-    expect(openTab).toHaveBeenCalledExactlyOnceWith({
-      computerId: "rnr_00000000-0000-4000-8000-00000000000a",
-      guest: true,
-      kind: "page",
-      url: "about:blank",
-    });
-    expect(state.dispatch).toHaveBeenLastCalledWith({
-      type: "REPLACE",
-      source: "opening",
-      target: "stack",
-      name: "WorkspaceBrowser",
-      params: { deploymentId: "deployment-a", tabId: "new-page", threadId: "thread-parent" },
+    expect(openTab).not.toHaveBeenCalled();
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "PUSH",
+      name: "OpenApp",
+      params: {
+        deploymentId: "deployment-a",
+        fromPage: {
+          browser: { computerId: "rnr_00000000-0000-4000-8000-00000000000a" },
+          threadId: "thread-parent",
+        },
+      },
     });
   });
 
@@ -3620,16 +3927,6 @@ describe("native page layout and controls", () => {
     return { ...opened, chosen, send };
   }
 
-  function changeAddress(container: HTMLElement, text: string) {
-    const input = container.querySelector<HTMLInputElement>('input[aria-label="Website address"]');
-    if (!input) throw new Error("Address editor did not open");
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    return input;
-  }
-
   it.each([
     ["coffee near me", "https://www.google.com/search?q=coffee%20near%20me"],
     ["example.org", "https://example.org/"],
@@ -3646,6 +3943,25 @@ describe("native page layout and controls", () => {
       typed: true,
       url,
     });
+  });
+
+  it("keeps an empty new tab ready for input when Go is pressed", async () => {
+    const send = vi.fn();
+    state.hostClient = { sendBrowserCommand: send };
+    const chosen = session("chosen", "ready", [{ ...firstPage, title: "", url: "about:blank" }]);
+    const { container } = await setup(
+      { sessionId: chosen.id, tabId: chosen.pages[0]!.id, editAddress: true },
+      { snapshot: snapshot([chosen]) },
+    );
+    const field = () =>
+      container.querySelector<HTMLInputElement>('input[aria-label="Website address"]');
+    expect(field()?.value).toBe("");
+    act(() => {
+      field()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(field()?.value).toBe("");
+    expect(container.textContent).not.toContain("Enter a valid website address.");
   });
 
   it("cancels a draft address and switches a suggested tab in the page route", async () => {
@@ -3677,6 +3993,8 @@ describe("native page layout and controls", () => {
   it("offers Fit only for a wide band outside address editing and fits the stage", async () => {
     state.layout = { width: 400, height: 800 };
     const { container, send, chosen, render } = await open();
+    expect(element(container, "Fit to screen")).toBeNull();
+    press(container, "Desktop frame");
     expect(element(container, "Fit to screen")).not.toBeNull();
     press(container, "Fit to screen");
     expect(send).toHaveBeenCalledExactlyOnceWith(chosen.id, {
@@ -3688,7 +4006,7 @@ describe("native page layout and controls", () => {
     press(container, "Address, mail.example.com");
     expect(element(container, "Fit to screen")).toBeNull();
     press(container, "Cancel");
-    state.layout = { width: 400, height: 225 };
+    state.layout = { width: 400, height: 250 };
     await render();
     expect(element(container, "Fit to screen")).toBeNull();
   });
@@ -3696,6 +4014,7 @@ describe("native page layout and controls", () => {
   it("takes Fit away while a pinched page may reach into the room it stands in", async () => {
     state.layout = { width: 400, height: 800 };
     const { container } = await open();
+    press(container, "Desktop frame");
     const zoomScale = () =>
       container.querySelector("[data-zoom-scale]")?.getAttribute("data-zoom-scale");
     expect(element(container, "Fit to screen")).not.toBeNull();
@@ -3714,6 +4033,139 @@ describe("native page layout and controls", () => {
     act(() => state.pinch!.onDeactivate());
     expect(zoomScale()).toBe("1");
     expect(element(container, "Fit to screen")).not.toBeNull();
+  });
+
+  it("keeps a stable viewport through repeated remote scrolls", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      state.layout = { width: 382, height: 575 };
+      const { chosen, container, render, send } = await open();
+      state.snapshot = snapshot([
+        session(chosen.id, "ready", [
+          { ...chosen.pages[0]!, mobileViewport: true, sizeOwner: "self" },
+        ]),
+      ]);
+      await render();
+      act(() => void vi.advanceTimersByTime(150));
+      expect(send).toHaveBeenCalledTimes(1);
+      const toolbar = container.querySelector('[data-testid="page-toolbar"]');
+      const column = container.querySelector('[data-testid="page-column"]');
+      const layout = column?.getAttribute("data-style");
+      expect(toolbar).not.toBeNull();
+      for (let index = 0; index < 3; index++) {
+        press(container, "Scroll page");
+        act(() => void vi.advanceTimersByTime(200));
+        expect(column?.getAttribute("data-style")).toBe(layout);
+        expect(container.querySelector('[data-testid="page-toolbar"]')).toBe(toolbar);
+        expect(container.querySelector('[data-testid="page-expand-pill"]')).toBeNull();
+      }
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("defers a pending phone resize while an agent acts without explicit sizing, keeping Fit available", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      state.layout = { width: 382, height: 575 };
+      const { chosen, container, render, send } = await open();
+      const show = async (acting: boolean) => {
+        state.snapshot = withAgents([
+          session(chosen.id, "ready", [
+            {
+              ...chosen.pages[0]!,
+              mobileViewport: false,
+              sizeOwner: "none",
+              sizedByAgent: false,
+              occupants: acting
+                ? [{ threadId: "thread-agent", acting: true, holding: true, lastActiveAt: agentAt }]
+                : [],
+            },
+          ]),
+        ]);
+        await render();
+      };
+      await show(false);
+      act(() => void vi.advanceTimersByTime(100));
+      await show(true);
+      act(() => void vi.advanceTimersByTime(300));
+      expect(send).not.toHaveBeenCalled();
+      press(container, "Desktop frame");
+      press(container, "Fit to screen");
+      const buttons = vi.mocked(Alert.alert).mock.calls.at(-1)?.[2];
+      expect(buttons?.map(({ text }) => text)).toEqual(["Cancel", "Fit"]);
+      expect(send).not.toHaveBeenCalled();
+      await show(false);
+      act(() => void vi.advanceTimersByTime(150));
+      expect(send).toHaveBeenCalledExactlyOnceWith(chosen.id, {
+        surfaceId: chosen.pages[0]!.id,
+        width: 382,
+        height: 575,
+        mobile: true,
+        type: "viewport.follow",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves streamed page controls accessible to a screen reader", async () => {
+    state.layout = { width: 382, height: 575 };
+    state.screenReader = true;
+    const { chosen, container, render } = await open();
+    state.snapshot = snapshot([
+      session(chosen.id, "ready", [
+        { ...chosen.pages[0]!, mobileViewport: true, sizeOwner: "self" },
+      ]),
+    ]);
+    await render();
+    press(container, "Scroll page");
+    expect(container.querySelector('[data-testid="page-expand-pill"]')).toBeNull();
+    expect(element(container, "Address, mail.example.com")).not.toBeNull();
+  });
+
+  it("fits a capable streamed tab to the phone automatically, honors a desktop request and returns to mobile", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      state.layout = { width: 382, height: 575 };
+      const { chosen, render, send, container } = await open();
+      const surfaceId = chosen.pages[0]!.id;
+      state.snapshot = snapshot([
+        session(chosen.id, "ready", [
+          { ...chosen.pages[0]!, mobileViewport: false, sizeOwner: "none" },
+        ]),
+      ]);
+      await render();
+      expect(element(container, "Fit to screen")).toBeNull();
+      act(() => void vi.advanceTimersByTime(150));
+      expect(send).toHaveBeenCalledExactlyOnceWith(chosen.id, {
+        type: "viewport.follow",
+        surfaceId,
+        width: 382,
+        height: 575,
+        mobile: true,
+      });
+      press(menu(), "Request desktop website");
+      expect(send).toHaveBeenLastCalledWith(chosen.id, {
+        type: "viewport.set",
+        surfaceId,
+        width: 980,
+        height: 1475,
+      });
+      act(() => void vi.advanceTimersByTime(150));
+      expect(send).toHaveBeenCalledTimes(2);
+      press(menu(), "Request mobile website");
+      expect(send).toHaveBeenLastCalledWith(chosen.id, {
+        type: "viewport.set",
+        surfaceId,
+        width: 382,
+        height: 575,
+        mobile: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("follows the settled iPad stage when it owns the size and lets Fit claim another viewer's size", async () => {
@@ -3764,6 +4216,7 @@ describe("native page layout and controls", () => {
       session(chosen.id, "ready", [{ ...chosen.pages[0]!, sizedByAgent: true }]),
     ]);
     await render();
+    press(container, "Desktop frame");
     press(container, "Fit to screen");
     const buttons = vi.mocked(Alert.alert).mock.calls.at(-1)?.[2];
     expect(buttons?.map(({ text }) => text)).toEqual(["Cancel", "Fit"]);
@@ -4413,6 +4866,7 @@ describe("a page this phone draws itself", () => {
         tabId: next,
         threadId: "thread-parent",
         editAddress: true,
+        arrival: "new-tab",
       },
     });
     expect(host.openTab).not.toHaveBeenCalled();
@@ -5241,6 +5695,8 @@ describe("opening a tab while its device is away", () => {
       { snapshot: snapshot([session("chosen")]) },
     );
     await settle();
+    const bar = container.querySelector('[data-testid="page-toolbar"]');
+    expect(bar?.querySelector('[aria-label^="Tabs"]')).toBeTruthy();
     expect(container.textContent).toContain("Reconnecting…");
     expect(container.textContent).not.toContain("Couldn't");
     expect(container.textContent).not.toContain("could not open");
@@ -5252,6 +5708,7 @@ describe("opening a tab while its device is away", () => {
     await act(async () => vi.advanceTimersByTime(1));
     await settle();
     expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-testid="page-toolbar"]')).toBe(bar);
     expect(container.textContent).toContain("Viewing chosen");
   });
 
@@ -5395,10 +5852,10 @@ describe("opening a tab while its device is away", () => {
     route.params = { ...route.params, tabId: "tab-second" };
     await render();
 
-    // Retained viewer must remain paired with tab-first, NEVER (session=first, tabId=tab-second).
-    const surfaceEl = container.querySelector("[data-expected-surface]");
-    expect(surfaceEl?.getAttribute("data-expected-surface")).toBe("tab-first");
-    expect(container.textContent).toContain("Viewing first");
+    // The previous session must be detached before the destination accepts input.
+    expect(container.querySelector("[data-expected-surface]")).toBeNull();
+    expect(container.textContent).not.toContain("Viewing first");
+    expect(container.textContent).toContain("second.example");
 
     // Once tab-second's activation resolves, viewer switches cleanly to (session=second, tabId=tab-second).
     await act(async () => {
@@ -5418,8 +5875,7 @@ describe("opening a tab while its device is away", () => {
 
   it("seeds initial page aspect ratio from a matching portrait still before first frame arrives", async () => {
     state.layout = { height: 760, width: 390 };
-    // Without a still, the default 16:9 aspect leaves generous room below on a 390x760 phone,
-    // so BrowserPage offers Fit to screen.
+    // A first portrait frame must have the full stage available before native reports its size.
     const defaultSession = session("default-aspect", "ready", [
       { id: "tab-default", title: "Default", url: "https://default.example" },
     ]);
@@ -5427,6 +5883,8 @@ describe("opening a tab while its device is away", () => {
       { tabId: "tab-default" },
       { snapshot: snapshot([defaultSession]) },
     );
+    expect(withoutStill.container.querySelector('[aria-label="Fit to screen"]')).toBeNull();
+    press(withoutStill.container, "Desktop frame");
     expect(withoutStill.container.querySelector('[aria-label="Fit to screen"]')).not.toBeNull();
 
     // With a matching portrait still (390x760), initial aspect seeds directly from the still
@@ -5441,7 +5899,12 @@ describe("opening a tab while its device is away", () => {
       },
     }));
     const portraitSession = session("portrait", "ready", [
-      { id: "tab-portrait", title: "Portrait", url: "https://portrait.example" },
+      {
+        id: "tab-portrait",
+        title: "Portrait",
+        url: "https://portrait.example",
+        profile: { profileId: createId("browserProfile"), name: "Personal" },
+      },
     ]);
     const withStill = await setup(
       { tabId: "tab-portrait" },

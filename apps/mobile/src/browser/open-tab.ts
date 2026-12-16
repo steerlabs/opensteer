@@ -7,6 +7,7 @@ import {
   type NavigationState,
   type ParamListBase,
 } from "@react-navigation/native";
+import { withOpeningViewport } from "./browser-viewport.js";
 import { openOnPhone } from "./local-tabs.js";
 import { preconnectRemotePageMedia } from "./preconnect-remote-page-media.js";
 import { tabRoute } from "./surface-route.js";
@@ -36,17 +37,19 @@ export async function openMobileTab(input: {
   failed: (error: unknown) => void;
 }): Promise<void> {
   const { navigation } = input;
-  const local = openOnPhone(input.hostClient, input.target, {
-    ...(input.openerTabId ? { openerTabId: input.openerTabId } : {}),
-    ...(input.viewport ? { viewport: input.viewport } : {}),
+  // A blank page should be ready for typing as soon as it opens on either browser.
+  const destination = (tabId: TabId) => ({
+    ...tabRoute(input.deploymentId, tabId, input.threadId),
+    ...(input.address === "about:blank" ? { editAddress: true, arrival: "new-tab" as const } : {}),
   });
+  const target = withOpeningViewport(input.target, input.viewport);
+  const local = openOnPhone(
+    input.hostClient,
+    target,
+    input.openerTabId ? { openerTabId: input.openerTabId } : undefined,
+  );
   if (local) {
-    navigation.dispatch(
-      StackActions.push("WorkspaceBrowser", {
-        ...tabRoute(input.deploymentId, local.tabId, input.threadId),
-        ...(input.address === "about:blank" ? { editAddress: true } : {}),
-      }),
-    );
+    navigation.dispatch(StackActions.push("WorkspaceBrowser", destination(local.tabId)));
     await local.opened.catch(input.failed);
     return;
   }
@@ -70,12 +73,12 @@ export async function openMobileTab(input: {
   };
   preconnectRemotePageMedia(
     input.hostClient,
-    input.target,
+    target,
     input.localMachineId === undefined ? undefined : { localMachineId: input.localMachineId },
   );
   let tab: Awaited<ReturnType<HostClient["openTab"]>>;
   try {
-    tab = await input.hostClient.openTab(input.target);
+    tab = await input.hostClient.openTab(target);
   } catch (error) {
     const pending = opening();
     if (!pending) return;
@@ -86,10 +89,7 @@ export async function openMobileTab(input: {
   const pending = opening();
   if (pending) {
     navigation.dispatch({
-      ...StackActions.replace(
-        "WorkspaceBrowser",
-        tabRoute(input.deploymentId, tab.tabId, input.threadId),
-      ),
+      ...StackActions.replace("WorkspaceBrowser", destination(tab.tabId)),
       ...pending,
     });
   }

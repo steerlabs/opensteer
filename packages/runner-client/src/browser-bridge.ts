@@ -39,6 +39,8 @@ import { z } from "zod";
 
 const LocalHealthSchema = z.object({
   wireVersion: z.number().int().optional(),
+  mobileViewport: z.literal(1).optional().catch(undefined),
+  tabPreview: z.literal(1).optional().catch(undefined),
   standardCdp: z.literal(1).optional(),
   standardCdpLineage: z.literal(1).optional(),
   connectionCommands: z.literal(1).optional(),
@@ -294,6 +296,8 @@ export class LocalBrowserRuntimeBridge {
     const health = await this.#readHealth(signal);
     return {
       wireVersion: health.wireVersion,
+      ...(health.mobileViewport === 1 ? { mobileViewport: 1 as const } : {}),
+      ...(health.tabPreview === 1 ? { tabPreview: 1 as const } : {}),
       ...(health.standardCdp === 1 ? { standardCdp: 1 as const } : {}),
       ...(health.standardCdpLineage === 1 ? { standardCdpLineage: 1 as const } : {}),
       ...(health.connectionCommands === 1 ? { connectionCommands: 1 as const } : {}),
