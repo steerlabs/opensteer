@@ -204,11 +204,13 @@ export function legibleLongSide(
 }
 
 /**
- * Motion-first resolution ladder that prefers keeping interactive cadence (>= 30 fps)
- * over holding high-DPI pixels at 10 fps:
- * 1. If 30 fps fits at or above `oneXFloor`, use discrete rungs up to `maxLongSide`.
- * 2. Else if 15 fps fits at `oneXFloor`, hold `oneXFloor` (letting cadence sit at 15-20 fps).
- * 3. Else shrink down to `minLongSide` using the 10 fps legibility target.
+ * Motion-first resolution ladder that prefers keeping interactive cadence (>= 30 fps,
+ * and >= 60 fps before supersampling past `twoXCap`) over holding high-DPI pixels at low fps:
+ * 1. When `twoXCap < maxLongSide` (e.g. 3x mobile/foldable displays), only supersample above
+ *    `twoXCap` using discrete rungs that sustain 60 fps.
+ * 2. If 30 fps fits at or above `oneXFloor`, use discrete rungs up to `twoXCap`.
+ * 3. Else if 15 fps fits at `oneXFloor`, hold `oneXFloor` (letting cadence sit at 15-20 fps).
+ * 4. Else shrink down to `minLongSide` using the 10 fps legibility target.
  */
 export function motionFirstLongSide(
   bitrateBps: number | null,
@@ -217,14 +219,22 @@ export function motionFirstLongSide(
   minLongSide: number,
   oneXFloor: number,
   maxLongSide: number,
+  twoXCap = maxLongSide,
 ): number {
   if (bitrateBps === null || aspectWidth <= 0 || aspectHeight <= 0) return maxLongSide;
   const boundedMin = Math.min(minLongSide, maxLongSide);
   const boundedOneX = Math.max(boundedMin, Math.min(maxLongSide, oneXFloor));
+  const boundedTwoX = Math.max(boundedOneX, Math.min(maxLongSide, twoXCap));
+
+  if (boundedTwoX < maxLongSide) {
+    const raw60 = rawLegibleLongSide(bitrateBps, aspectWidth, aspectHeight, 60);
+    if (raw60 >= maxLongSide) return maxLongSide;
+    if (raw60 >= boundedTwoX) return snapToRungDown(raw60, boundedTwoX, maxLongSide);
+  }
 
   const raw30 = rawLegibleLongSide(bitrateBps, aspectWidth, aspectHeight, 30);
-  if (raw30 >= maxLongSide) return maxLongSide;
-  if (raw30 >= boundedOneX) return snapToRungDown(raw30, boundedOneX, maxLongSide);
+  if (raw30 >= boundedTwoX) return boundedTwoX;
+  if (raw30 >= boundedOneX) return snapToRungDown(raw30, boundedOneX, boundedTwoX);
 
   const raw15 = rawLegibleLongSide(bitrateBps, aspectWidth, aspectHeight, 15);
   if (raw15 >= boundedOneX) return boundedOneX;
@@ -248,6 +258,8 @@ const LAN_INITIAL_BITRATE_BPS = MEDIA_UNPROVEN_CEILING_BPS;
 const BANDWIDTH_SAMPLES = 10;
 const BASE_RTT_WINDOW_MS = 30_000;
 const CEILING_RELAX_MS = 4_000;
+/** Minimum bytes delivered during an app-limited interval to treat it as a capacity measurement. */
+const MIN_APP_LIMITED_CUT_BYTES = 32 * 1_024;
 
 interface BandwidthSample {
   readonly number: number;
@@ -302,6 +314,7 @@ export class MediaLinkEstimator {
     readonly bitrateBps: number;
     readonly atMs: number;
     readonly congested: boolean;
+    readonly measured: boolean;
   } | null = null;
   #bottleneckBps = 0;
   #overshootCount = 0;
@@ -412,10 +425,11 @@ export class MediaLinkEstimator {
     }
     this.#deliveredAtMs = nowMs;
     this.#firstSentAtMs = Math.max(this.#firstSentAtMs, frame.atMs);
+    const deliveredDelta = this.#delivered - frame.delivered;
     const interval = Math.max(frame.atMs - frame.firstSentAtMs, nowMs - frame.deliveredAtMs);
     let sample: number | null = null;
-    if (interval > 0 && this.#delivered > frame.delivered) {
-      sample = (this.#delivered - frame.delivered) / interval;
+    if (interval > 0 && deliveredDelta > 0) {
+      sample = deliveredDelta / interval;
       const samples = frame.appLimited ? this.#appLimited : this.#saturated;
       samples.push({ number: ++this.#sampleNumber, bytesPerMs: sample });
       if (samples.length > BANDWIDTH_SAMPLES) samples.shift();
@@ -431,7 +445,11 @@ export class MediaLinkEstimator {
     if (queue > QUEUED_MS) {
       this.#clearSinceMs = null;
       if (this.#confirmQueue(nowMs, frame.atMs, baseRtt, queue)) {
-        this.#cut(nowMs, baseRtt, sample);
+        // An app-limited small burst delayed by jitter does not measure link capacity; take a
+        // gentle proportional cut instead of collapsing the cap to a sparse byte rate.
+        const measuredSample =
+          !frame.appLimited || deliveredDelta >= MIN_APP_LIMITED_CUT_BYTES ? sample : null;
+        this.#cut(nowMs, baseRtt, measuredSample);
       }
     } else {
       this.#queue = null;
@@ -441,18 +459,18 @@ export class MediaLinkEstimator {
           if (!this.#provenCeiling) {
             // Preserve a capacity-dependent ceiling during subsequent app-limited/idle periods
             // while flagging `congested: false` so active startup is not prematurely stalled.
-            this.#provenCeiling = { bitrateBps, atMs: nowMs, congested: false };
+            this.#provenCeiling = { bitrateBps, atMs: nowMs, congested: false, measured: true };
           } else if (this.#provenCeiling.congested) {
             // Only lift a congestion ceiling when delivery clearly exceeds the prior bottleneck,
             // so probing near an unchanged bottleneck cannot bump the ceiling and trigger loops.
             if (this.#bottleneckBps > 0 && bitrateBps > this.#bottleneckBps * 1.15) {
-              this.#provenCeiling = { bitrateBps, atMs: nowMs, congested: false };
+              this.#provenCeiling = { bitrateBps, atMs: nowMs, congested: false, measured: true };
               this.#bottleneckBps = 0;
               this.#overshootCount = 0;
             }
           } else if (bitrateBps > this.#provenCeiling.bitrateBps) {
             // Repeating a cap-limited measurement cannot restart the recovery clock.
-            this.#provenCeiling = { bitrateBps, atMs: nowMs, congested: false };
+            this.#provenCeiling = { bitrateBps, atMs: nowMs, congested: false, measured: true };
           }
         }
         this.#clear(nowMs, baseRtt, frame.appLimited);
@@ -549,7 +567,7 @@ export class MediaLinkEstimator {
     this.#lastCutAtMs = nowMs;
     this.#probedSinceCut = false;
     this.capBps = targetBps;
-    this.#provenCeiling = { bitrateBps: targetBps, atMs: nowMs, congested: true };
+    this.#provenCeiling = { bitrateBps: targetBps, atMs: nowMs, congested: true, measured };
     this.#startupExited = true;
     this.#creditExhaustedCount = 0;
     this.#decidedAtMs = nowMs;
@@ -620,12 +638,20 @@ export class MediaLinkEstimator {
     this.#clearSinceMs ??= nowMs;
     const fast = baseRtt < 20;
     const proven = this.#provenCeiling;
+    // Only use aggressive LAN 2x recovery when the link has not hit a measured bottleneck
+    // or repeated overshoots (e.g. low-RTT Wi-Fi or nearby tunnel edge with a throughput cap).
+    const fastUncongested =
+      fast && !(proven?.congested && (proven.measured || this.#overshootCount >= 2));
     const satPeak = peakBandwidth(this.#saturated);
     // Active (non-app-limited) startup before any congestion ceiling uses BBR-style
     // startup gain so fast WAN/4G links reach full smoothness in ~1 s instead of >5 s,
     // exiting once delivery stops growing with the cap or after any congestion/credit event.
     let startup = !proven?.congested && !fast && !appLimited && !this.#startupExited;
-    const waitMs = fast ? 250 : startup ? Math.max(350, 3 * baseRtt) : Math.max(500, 4 * baseRtt);
+    const waitMs = fastUncongested
+      ? 250
+      : startup
+        ? Math.max(350, 3 * baseRtt)
+        : Math.max(500, 4 * baseRtt);
     if (nowMs - Math.max(this.#clearSinceMs, this.#decidedAtMs) < waitMs) return;
     if (
       startup &&
@@ -640,25 +666,29 @@ export class MediaLinkEstimator {
         return;
       }
     }
-    const gain = fast ? 2 : startup ? (this.capBps < 8_000_000 ? 1.5 : 1.25) : 1.25;
+    const gain = fastUncongested ? 2 : startup ? (this.capBps < 8_000_000 ? 1.5 : 1.25) : 1.25;
     let probe = this.capBps * gain;
     if (startup && satPeak !== null) {
       probe = Math.min(probe, Math.max(this.capBps * 1.25, satPeak * 8_000 * 1.9));
     }
     // Sparse ACKs do not erase measured capacity. After CEILING_RELAX_MS of clear delivery,
     // the ceiling grows gradually so a static page can recover from a transient cut.
-    // Repeated overshoots at the same WAN bottleneck damp headroom and back off relaxation
+    // Repeated overshoots at the same bottleneck damp headroom and back off relaxation
     // so steady playback does not cycle through recurring keyframe stalls.
     const clearForMs = proven ? nowMs - Math.max(proven.atMs, this.#clearSinceMs) : 0;
     const overshootBackoff =
-      !fast && proven?.congested && this.#overshootCount >= 2
+      !fastUncongested && proven?.congested && this.#overshootCount >= 2
         ? Math.min(8, 2 ** (this.#overshootCount - 1))
         : 1;
-    const relaxMs = (fast ? CEILING_RELAX_MS / 2 : CEILING_RELAX_MS) * overshootBackoff;
-    // On an idle WAN a few small ACKs give little evidence that a bottleneck cleared.
-    const doublingMs = !fast && appLimited ? 2 * relaxMs : relaxMs;
+    const relaxMs = (fastUncongested ? CEILING_RELAX_MS / 2 : CEILING_RELAX_MS) * overshootBackoff;
+    // On an idle link a few small ACKs give little evidence that a bottleneck cleared.
+    const doublingMs = !fastUncongested && appLimited ? 2 * relaxMs : relaxMs;
     const relaxation = 2 ** (Math.max(0, clearForMs - relaxMs) / doublingMs);
-    const headroom = fast ? 2 : proven?.congested && this.#overshootCount >= 2 ? 1.1 : 1.25;
+    const headroom = fastUncongested
+      ? 2
+      : proven?.congested && this.#overshootCount >= 2
+        ? 1.1
+        : 1.25;
     let next = Math.round(
       proven && !startup ? Math.min(probe, proven.bitrateBps * headroom * relaxation) : probe,
     );

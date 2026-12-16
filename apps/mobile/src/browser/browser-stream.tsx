@@ -215,7 +215,13 @@ function BrowserStreamView({
       if (state.phase === "protected") {
         forgetTabStill(hostClient as HostClient, tabId);
       }
-      setReported({ identity: mediaIdentity, state });
+      setReported((previous) =>
+        previous &&
+        previous.identity === mediaIdentity &&
+        sameBrowserMediaState(previous.state, state)
+          ? previous
+          : { identity: mediaIdentity, state },
+      );
       setSurfaceMemory((previous) => {
         const base =
           previous.surfaceKey === surfaceKey
@@ -1059,3 +1065,34 @@ const styles = StyleSheet.create({
   },
   retryLabel: { ...textType.secondaryMedium, color: color.text },
 });
+
+function sameBrowserMediaState(
+  previous: NativeMediaStatePayload,
+  next: NativeMediaStatePayload,
+): boolean {
+  if (
+    previous.phase !== next.phase ||
+    previous.reason !== next.reason ||
+    previous.stale !== next.stale ||
+    previous.hasPicture !== next.hasPicture ||
+    previous.geometryRevision !== next.geometryRevision ||
+    previous.viewportWidth !== next.viewportWidth ||
+    previous.viewportHeight !== next.viewportHeight ||
+    previous.captureRevision !== next.captureRevision ||
+    previous.displayWindow !== next.displayWindow ||
+    previous.posterWidth !== next.posterWidth ||
+    previous.posterHeight !== next.posterHeight ||
+    previous.cropWidth !== next.cropWidth ||
+    previous.cropHeight !== next.cropHeight
+  ) {
+    return false;
+  }
+  const usesCaptureSize =
+    previous.displayWindow === true || !previous.viewportWidth || !previous.viewportHeight;
+  if (usesCaptureSize) {
+    return (
+      previous.captureWidth === next.captureWidth && previous.captureHeight === next.captureHeight
+    );
+  }
+  return true;
+}

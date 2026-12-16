@@ -1,5 +1,6 @@
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { canMergeWheelDeltas } from "@opensteer/shared/browserTouch";
 import { browserScriptHousekeepingMethod } from "../browser-use/browser-repl-messages.js";
 import { StandardCdpProfileLeases } from "./standard-cdp-profile-leases.js";
 import {
@@ -15109,8 +15110,9 @@ function mergeViewerInput(queued: ContinuousInput, next: ContinuousInput): boole
     // Match the runtime's boundaries for zoom, direction changes and wire limits.
     if (
       queued.modifiers?.includes("control") ||
-      Math.sign(queued.deltaX) !== Math.sign(next.deltaX) ||
-      Math.sign(queued.deltaY) !== Math.sign(next.deltaY) ||
+      !canMergeWheelDeltas(queued.deltaX, queued.deltaY, next.deltaX, next.deltaY) ||
+      !Number.isFinite(dx) ||
+      !Number.isFinite(dy) ||
       Math.abs(dx) > 100_000 ||
       Math.abs(dy) > 100_000
     )

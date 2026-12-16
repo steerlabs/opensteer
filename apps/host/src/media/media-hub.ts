@@ -1890,6 +1890,10 @@ export class MediaHub {
     const oneXFloor = isDisplay
       ? Math.min(view, Math.max(displayMinMaxLongSide, 1280))
       : Math.min(view, Math.max(1280, Math.min(1600, stream.viewportLongSide)));
+    const twoXCap =
+      !isDisplay && stream.viewportLongSide > 0
+        ? Math.min(view, Math.max(oneXFloor, stream.viewportLongSide * 2))
+        : view;
     const computeTarget = (capBps: number | null): number => {
       if (isDisplay) {
         const raw = motionFirstLongSide(
@@ -1909,6 +1913,7 @@ export class MediaHub {
         minFloor,
         oneXFloor,
         view,
+        twoXCap,
       );
     };
     const target = computeTarget(effectiveCap);

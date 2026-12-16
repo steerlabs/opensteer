@@ -27,6 +27,52 @@ interface TouchOptions<Point> {
   readonly schedule?: (callback: () => void) => () => void;
 }
 
+// Paces 120 Hz ProMotion (8.33 ms) to 60 Hz (16.67 ms) without skipping 90 Hz (11.1 ms) or 60 Hz frames.
+const MIN_WHEEL_INTERVAL_MS = 10;
+const VELOCITY_WINDOW_MS = 80;
+const MAX_VELOCITY_SAMPLES = 6;
+
+interface VelocitySample {
+  readonly time: number;
+  readonly dt: number;
+  readonly dx: number;
+  readonly dy: number;
+}
+
+/**
+ * Allows touch and trackpad scroll runs to coalesce cleanly when the minor axis wobbles
+ * slightly (e.g. a finger drifting +/-1..3 px horizontally during a vertical drag) while
+ * splitting genuine direction reversals and perpendicular gestures.
+ */
+export function canMergeWheelDeltas(bx: number, by: number, nx: number, ny: number): boolean {
+  if ((bx === 0 && by === 0) || (nx === 0 && ny === 0)) return true;
+  // Never merge two perpendicular single-axis gestures (e.g. pure horizontal -> pure vertical).
+  const sharedActiveAxis = (bx !== 0 && nx !== 0) || (by !== 0 && ny !== 0);
+  if (!sharedActiveAxis) return false;
+  const xSame = bx === 0 || nx === 0 || Math.sign(bx) === Math.sign(nx);
+  const ySame = by === 0 || ny === 0 || Math.sign(by) === Math.sign(ny);
+  if (xSame && ySame) return true;
+  if (
+    ySame &&
+    Math.abs(by) >= 4 &&
+    Math.abs(ny) >= 4 &&
+    Math.abs(bx) <= Math.max(3, Math.abs(by) * 0.15) &&
+    Math.abs(nx) <= Math.max(3, Math.abs(ny) * 0.15)
+  ) {
+    return true;
+  }
+  if (
+    xSame &&
+    Math.abs(bx) >= 4 &&
+    Math.abs(nx) >= 4 &&
+    Math.abs(by) <= Math.max(3, Math.abs(bx) * 0.15) &&
+    Math.abs(ny) <= Math.max(3, Math.abs(nx) * 0.15)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Finger-only arbitration. OS wheels and the viewer's two-finger transform have other owners. */
 export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
   let held:
@@ -39,6 +85,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
         mode: "tap" | "scroll" | "menu" | "drag";
         vx: number;
         vy: number;
+        samples: VelocitySample[];
       })
     | null = null;
   let blocked = false;
@@ -48,6 +95,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
   let stopMotionFrame: (() => void) | null = null;
   let pendingDrag = false;
   let pendingWheel: { point: Point; dx: number; dy: number } | null = null;
+  let lastWheelSentAt = -Infinity;
   const schedule =
     options.schedule ??
     ((callback: () => void) => {
@@ -63,6 +111,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
     stopMotionFrame = null;
     pendingWheel = null;
     pendingDrag = false;
+    lastWheelSentAt = -Infinity;
   };
   const flushMotion = (): boolean => {
     const queued = pendingWheel;
@@ -73,6 +122,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
       cancel();
       return false;
     }
+    if (!drag && queued) lastWheelSentAt = performance.now();
     const ok = drag
       ? options.pointer(held.lastPoint, "move", "none")
       : !queued ||
@@ -85,7 +135,12 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
     return ok;
   };
   const sendMotion = () => {
-    if (stopMotionFrame || !flushMotion()) return;
+    if (stopMotionFrame) return;
+    const paceWheel =
+      !pendingDrag &&
+      pendingWheel !== null &&
+      performance.now() - lastWheelSentAt < MIN_WHEEL_INTERVAL_MS;
+    if (!paceWheel && !flushMotion()) return;
     const epoch = generation;
     stopMotionFrame = schedule(() => {
       if (epoch !== generation) return;
@@ -133,6 +188,11 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
       const elapsed = Math.min(1200, now - start);
       // A suspended app must never pay back missed animation frames as wheel input.
       if (!options.usable() || now - previous > 80 || now <= previous) return;
+      // Pace 120 Hz ProMotion flings to ~60 Hz while integrating the exact continuous decay curve.
+      if (elapsed < 1200 && now - previous < MIN_WHEEL_INTERVAL_MS) {
+        stopFrame = schedule(step);
+        return;
+      }
       const distance =
         decayMs * (Math.exp(-(previous - start) / decayMs) - Math.exp(-elapsed / decayMs));
       if (!options.wheel(point, vx * distance, vy * distance)) return;
@@ -168,6 +228,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
         mode: start.drag ? "drag" : "tap",
         vx: 0,
         vy: 0,
+        samples: [],
       };
       options.contact({ x: start.x, y: start.y });
       if (start.drag) {
@@ -218,23 +279,69 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
       // The start sample selects one clock for the entire gesture.
       const now = Number.isFinite(current.timeStamp) ? next.timeStamp : current.received;
       if (now === undefined || !Number.isFinite(now)) {
+        current.samples.length = 0;
         current.vx = 0;
         current.vy = 0;
       } else {
         const dt = now - current.time;
         if (dt !== 0) {
-          current.vx = dt > 0 && dt <= 80 ? dx / dt : 0;
-          current.vy = dt > 0 && dt <= 80 ? dy / dt : 0;
+          if (
+            dt > 0 &&
+            dt <= VELOCITY_WINDOW_MS &&
+            Number.isFinite(dx / dt) &&
+            Number.isFinite(dy / dt)
+          ) {
+            if (dx !== 0 || dy !== 0) {
+              let prevNonZero: VelocitySample | undefined;
+              for (let i = current.samples.length - 1; i >= 0; i--) {
+                const sample = current.samples[i]!;
+                if (sample.dx !== 0 || sample.dy !== 0) {
+                  prevNonZero = sample;
+                  break;
+                }
+              }
+              if (prevNonZero && !canMergeWheelDeltas(prevNonZero.dx, prevNonZero.dy, dx, dy)) {
+                current.samples.length = 0;
+              }
+            }
+            current.samples.push({ time: now, dt, dx, dy });
+            while (
+              current.samples.length > 1 &&
+              (current.samples.length > MAX_VELOCITY_SAMPLES ||
+                now - current.samples[0]!.time > VELOCITY_WINDOW_MS)
+            ) {
+              current.samples.shift();
+            }
+            let sumDt = 0;
+            let sumDx = 0;
+            let sumDy = 0;
+            for (const s of current.samples) {
+              sumDt += s.dt;
+              sumDx += s.dx;
+              sumDy += s.dy;
+            }
+            const vx = sumDt > 0 ? sumDx / sumDt : 0;
+            const vy = sumDt > 0 ? sumDy / sumDt : 0;
+            if (Number.isFinite(vx) && Number.isFinite(vy)) {
+              current.vx = vx;
+              current.vy = vy;
+            } else {
+              current.samples.length = 0;
+              current.vx = 0;
+              current.vy = 0;
+            }
+          } else {
+            current.samples.length = 0;
+            current.vx = 0;
+            current.vy = 0;
+          }
         }
         current.time = now;
       }
       current.lastX = next.x;
       current.lastY = next.y;
-      if (
-        pendingWheel &&
-        ((pendingWheel.dx !== 0 && dx !== 0 && Math.sign(pendingWheel.dx) !== Math.sign(dx)) ||
-          (pendingWheel.dy !== 0 && dy !== 0 && Math.sign(pendingWheel.dy) !== Math.sign(dy)))
-      ) {
+      if (dx === 0 && dy === 0) return;
+      if (pendingWheel && !canMergeWheelDeltas(pendingWheel.dx, pendingWheel.dy, dx, dy)) {
         if (!flushMotion()) return;
       }
       if (pendingWheel) {

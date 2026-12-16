@@ -172,20 +172,21 @@ it("coalesces trackpad vertical wheel bursts across 0/+1/-1 horizontal wobble wh
     lane.enqueue(wheel(1, 0, 18)), // in flight
     lane.enqueue(wheel(2, 0, 18)), // queued start
     lane.enqueue(wheel(3, 1, 18)), // 0 -> +1 wobble: merges!
-    lane.enqueue(wheel(4, -1, 18)), // +1 -> -1 minor-axis wobble: merges!
-    lane.enqueue(wheel(5, 0, 18)), // -1 -> 0: merges!
-    lane.enqueue(wheel(6, 0, -18)), // genuine vertical reversal: splits!
-    lane.enqueue(wheel(7, 18, 0)), // pure horizontal after pure vertical: perpendicular, splits!
-    lane.enqueue(wheel(8, 0, 18, ["control"])), // ctrl-wheel pinch zoom: never merges!
-    lane.enqueue(wheel(9, 0, 18, ["control"])), // second ctrl-wheel: stays separate!
-    lane.enqueue(wheel(10, 0, 20, [], 1, 0.25)), // captureRevision 1
-    lane.enqueue(wheel(11, 1, 20, [], 2, 0.75)), // captureRevision 2: must NOT merge across revisions!
+    lane.enqueue(wheel(4, 3, 25)), // accumulates +4 px horizontal over 61 px vertical (<= 15%): merges!
+    lane.enqueue(wheel(5, -2, 25)), // slight horizontal wobble back while strongly vertical: merges!
+    lane.enqueue(wheel(6, 0, 18)), // -1 -> 0: merges!
+    lane.enqueue(wheel(7, 0, -18)), // genuine vertical reversal: splits!
+    lane.enqueue(wheel(8, 18, 0)), // pure horizontal after pure vertical: perpendicular, splits!
+    lane.enqueue(wheel(9, 0, 18, ["control"])), // ctrl-wheel pinch zoom: never merges!
+    lane.enqueue(wheel(10, 0, 18, ["control"])), // second ctrl-wheel: stays separate!
+    lane.enqueue(wheel(11, 0, 20, [], 1, 0.25)), // captureRevision 1
+    lane.enqueue(wheel(12, 1, 20, [], 2, 0.75)), // captureRevision 2: must NOT merge across revisions!
   ];
   held.resolve();
   await Promise.all(pending);
   await lane.idle();
   expect(execute).toHaveBeenCalledTimes(8);
-  expect(execute.mock.calls[1]![0]).toMatchObject({ deltaX: 0, deltaY: 72 });
+  expect(execute.mock.calls[1]![0]).toMatchObject({ deltaX: 2, deltaY: 104 });
   expect(execute.mock.calls[2]![0]).toMatchObject({ deltaX: 0, deltaY: -18 });
   expect(execute.mock.calls[3]![0]).toMatchObject({ deltaX: 18, deltaY: 0 });
   expect(execute.mock.calls[4]![0]).toMatchObject({

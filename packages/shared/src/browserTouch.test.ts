@@ -324,4 +324,109 @@ describe("streamed finger input", () => {
       ["last", "up", "left"],
     ]);
   });
+
+  it("coalesces minor horizontal finger wobble during vertical scrolling without extra flushes", () => {
+    const { gesture, start, wheel } = setup();
+    start();
+    // Leading move breaks slop and flushes immediately.
+    gesture.move({ point: "page", x: 50, y: 140 });
+    expect(wheel).toHaveBeenCalledTimes(1);
+    // Within one frame, minor +/-1 px horizontal tremor during vertical drag stays coalesced.
+    gesture.move({ point: "page", x: 49.5, y: 130 });
+    gesture.move({ point: "page", x: 50, y: 120 });
+    gesture.move({ point: "page", x: 50.5, y: 110 });
+    expect(wheel).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(16);
+    expect(wheel).toHaveBeenCalledTimes(2);
+    expect(wheel).toHaveBeenLastCalledWith("page", -1, 60);
+    gesture.cancel();
+  });
+
+  it("smooths fling velocity across the trailing touch window when the final lift sample slows", () => {
+    const { gesture, wheel } = setup();
+    gesture.start({ point: "page", x: 50, y: 300, scale: 1, drag: false, timeStamp: 1_000 });
+    gesture.move({ point: "page", x: 50, y: 260, timeStamp: 1_016 }); // dy=40, v=2.5
+    gesture.move({ point: "page", x: 50, y: 220, timeStamp: 1_032 }); // dy=40, v=2.5
+    gesture.move({ point: "page", x: 50, y: 218, timeStamp: 1_048 }); // dy=2 (finger lift slow-down)
+    gesture.release();
+    wheel.mockClear();
+    vi.advanceTimersByTime(16);
+    // Rolling window average velocity is 82 / 48 ~= 1.71 px/ms instead of collapsed 2/16 = 0.125.
+    expect(wheel.mock.calls[0]?.[2]).toBeGreaterThan(20);
+  });
+
+  it("paces 120 Hz ProMotion touch and fling wheel events to ~60 Hz with identical fling distance", () => {
+    const runFling = (frameMs: number) => {
+      const { scroll, wheel } = setup("ios", frameMs);
+      scroll();
+      wheel.mockClear();
+      vi.advanceTimersByTime(1200);
+      return {
+        calls: wheel.mock.calls.length,
+        distance: wheel.mock.calls.reduce((sum, call) => sum + call[2], 0),
+      };
+    };
+    const hz60 = runFling(16);
+    const hz120 = runFling(8);
+    expect(hz120.distance).toBeCloseTo(hz60.distance, 5);
+    expect(hz120.calls).toBeLessThanOrEqual(75);
+
+    // Active drag on a 120 Hz screen also coalesces sub-10ms ticks into ~60 Hz messages.
+    const { gesture, start, wheel } = setup("ios", 8);
+    start();
+    gesture.move({ point: "page", x: 50, y: 140 });
+    expect(wheel).toHaveBeenCalledTimes(1);
+    let y = 140;
+    for (let tick = 1; tick <= 12; tick++) {
+      y -= 5;
+      vi.advanceTimersByTime(8);
+      gesture.move({ point: "page", x: 50, y });
+    }
+    vi.advanceTimersByTime(16);
+    // 12 ticks at 8 ms = 96 ms (~6 frames at 60 Hz) + leading = ~7 calls, never 13.
+    expect(wheel.mock.calls.length).toBeLessThanOrEqual(8);
+    const totalDy = wheel.mock.calls.reduce((sum, call) => sum + call[2], 0);
+    expect(totalDy).toBe((150 - y) * 2);
+    gesture.cancel();
+
+    // 90 Hz screens (11 ms frames) are never dropped to 45 Hz.
+    const hz90 = setup("android", 11);
+    hz90.start();
+    hz90.gesture.move({ point: "page", x: 50, y: 140 });
+    for (let tick = 1; tick <= 4; tick++) {
+      vi.advanceTimersByTime(11);
+      hz90.gesture.move({ point: "page", x: 50, y: 140 - tick * 5 });
+    }
+    vi.advanceTimersByTime(11);
+    expect(hz90.wheel.mock.calls.length).toBe(5);
+    hz90.gesture.cancel();
+  });
+
+  it("ignores zero-delta scroll moves without flushing pending wheel deltas early", () => {
+    const { gesture, start, wheel } = setup();
+    start();
+    gesture.move({ point: "page", x: 50, y: 140 }); // leading flush
+    expect(wheel).toHaveBeenCalledTimes(1);
+    gesture.move({ point: "page", x: 50, y: 130 }); // queued dy = 20
+    gesture.move({ point: "page", x: 50, y: 130 }); // zero-delta: must NOT flush early or send (0,0)
+    gesture.move({ point: "page", x: 50, y: 120 }); // merges into queued dy = 40
+    expect(wheel).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(16);
+    expect(wheel).toHaveBeenCalledTimes(2);
+    expect(wheel).toHaveBeenLastCalledWith("page", 0, 40);
+    gesture.cancel();
+  });
+
+  it("clears old velocity when a zero-delta pause is followed by a direction reversal", () => {
+    const { gesture, wheel } = setup();
+    gesture.start({ point: "page", x: 50, y: 300, scale: 1, drag: false, timeStamp: 1_000 });
+    gesture.move({ point: "page", x: 50, y: 260, timeStamp: 1_016 }); // dy = +40
+    gesture.move({ point: "page", x: 50, y: 260, timeStamp: 1_032 }); // dy = 0 (brief pause)
+    gesture.move({ point: "page", x: 50, y: 270, timeStamp: 1_048 }); // dy = -10 (reversal)
+    gesture.release();
+    wheel.mockClear();
+    vi.advanceTimersByTime(16);
+    // Fling must follow the final reversed direction (negative dy), never the stale +40 direction.
+    expect(wheel.mock.calls[0]?.[2]).toBeLessThan(0);
+  });
 });
