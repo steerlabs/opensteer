@@ -2506,15 +2506,15 @@ export async function createHostRuntime(
         case "harnessCatalogRecorded": {
           const { harnessInstanceId, status, inspectedAt } = reaction;
           // Every accepted capture, including a manual refresh, has already
-          // reconciled its evidence with any provider refusal in the store.
-          if (status === "ready" && store.requests.mayNeedHomeAuth(harnessInstanceId)) {
-            void settleAccountRequests(harnessInstanceId, {
-              inspectedAt: new Date(inspectedAt),
-            }).catch(reportMutationFailure);
-          }
-          void commandRequestsForTools?.actions
-            .observeAccounts(harnessInstanceId)
-            .catch(reportMutationFailure);
+          // reconciled its evidence with any provider refusal in the store. The account's own
+          // warning settles first, so an agent told its sign-in is done reads the account clear.
+          void (async () => {
+            if (status === "ready" && store.requests.mayNeedHomeAuth(harnessInstanceId))
+              await settleAccountRequests(harnessInstanceId, {
+                inspectedAt: new Date(inspectedAt),
+              }).catch(reportMutationFailure);
+            await commandRequestsForTools?.actions.observeAccounts(harnessInstanceId);
+          })().catch(reportMutationFailure);
           break;
         }
         case "deadlinesChanged":
