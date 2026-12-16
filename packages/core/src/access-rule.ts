@@ -141,7 +141,6 @@ export function pluginAccountRule(
   };
 }
 
-export type AccessAnswer = AccessDecision;
 /** Why, in the order it is decided. The first two are the agent's own limits, never the person's. */
 export type AccessReason = "not-given" | "agent-tools" | "rule" | "tools";
 
@@ -156,7 +155,7 @@ export function decideAccess(input: {
   readonly given: ToolScope | null;
   readonly rule: AccessRule;
   readonly tool?: RuledTool;
-}): { readonly answer: AccessAnswer; readonly because: AccessReason } {
+}): { readonly answer: AccessDecision; readonly because: AccessReason } {
   const { given, rule, tool } = input;
   if (given === null) return { answer: "refuse", because: "not-given" };
   if (tool && !coversTool(given, tool)) return { answer: "refuse", because: "agent-tools" };
