@@ -1,9 +1,10 @@
-import { visibleDeviceConnectedNotices } from "@opensteer/client/computers";
+import { computerGlyph, visibleDeviceConnectedNotices } from "@opensteer/client/computers";
 import { dismissDeviceConnectedNotice } from "@opensteer/client/host";
 import type { MachineSummary } from "@opensteer/protocol";
 import { useState } from "react";
 import { act, failureWords } from "../use-action.js";
 import { useHereId } from "../computers/here.js";
+import { computerIcon } from "../computers/device-art.js";
 import { Icon } from "../icon.js";
 import { useShell } from "../app-shell.js";
 import { DeviceRemoveDialog } from "./device-page.js";
@@ -43,9 +44,9 @@ export function DeviceConnectedNoticeBar() {
     }
   };
 
+  const live = snapshot.machines.find((candidate) => candidate.id === notice?.deviceId);
   const openRemove = () => {
     if (!notice) return;
-    const live = snapshot.machines.find((candidate) => candidate.id === notice.deviceId);
     setRemovingMachine(
       live ?? {
         id: notice.deviceId,
@@ -60,7 +61,7 @@ export function DeviceConnectedNoticeBar() {
     <>
       {notice ? (
         <div className="device-finish-bar" role="status">
-          <Icon name="laptop" />
+          <Icon name={live ? computerIcon(computerGlyph(live)) : "laptop"} />
           <span className="device-finish-bar__text">{`${notice.name} connected`}</span>
           <span className="device-finish-bar__actions">
             <button

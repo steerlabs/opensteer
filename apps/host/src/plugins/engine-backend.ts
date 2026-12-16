@@ -216,6 +216,12 @@ export function compositeBackend(
     local?: PluginHostProvider,
   ) => {
     const decision = pluginDecision(permission, app, tool);
+    if (!permission.allowed && permission.accessNext)
+      return {
+        code: "access_denied" as const,
+        message: "The plugin call did not run.",
+        next: permission.accessNext,
+      };
     if (decision.answer === "ask" || (!permission.allowed && permission.reason === "plugin-ask"))
       return {
         code: "access_denied" as const,

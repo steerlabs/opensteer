@@ -640,7 +640,8 @@ export class PluginAuthority {
           callKey: input.execution,
           signal,
         });
-        if (waiting) return { ...decision, allowed: false, reason: "plugin-ask" };
+        if (waiting)
+          return { ...decision, allowed: false, reason: "plugin-ask", accessNext: waiting.next };
         decision = await this.#decide(input, signal);
         if (!decision.allowed) return decision;
       }

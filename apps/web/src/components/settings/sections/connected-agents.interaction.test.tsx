@@ -240,6 +240,15 @@ describe("Connected agents list", () => {
 });
 
 describe("one connected agent", () => {
+  it("separates the name from the date for same-named connections", async () => {
+    const agent = mockConnectedAgents("seeded").connections.find((item) => item.id === grok)!;
+    host = seeded([agent, { ...agent, id: claude as AgentConnection["id"] }]);
+    const page = await mount(host, `${base}/${grok}`);
+    await vi.waitFor(() =>
+      expect(page.querySelector("h1")?.textContent).toContain("Grok · Added "),
+    );
+  });
+
   it("keeps to its access and connection, and opens everything it did as its one view", async () => {
     const client = seeded();
     host = client;

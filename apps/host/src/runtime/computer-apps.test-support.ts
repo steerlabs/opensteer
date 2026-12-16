@@ -561,7 +561,7 @@ export type FakeDesktopAnswer =
  */
 export async function startFakeDesktop(
   answer: (request: ComputerUseBridgeRequest) => FakeDesktopAnswer | undefined = () => undefined,
-  options: { readonly computerUseVersion?: 2 } = {},
+  options: { readonly computerUseVersion?: 2; readonly ownerViewVersion?: 3 } = {},
 ) {
   const token = randomUUID();
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });

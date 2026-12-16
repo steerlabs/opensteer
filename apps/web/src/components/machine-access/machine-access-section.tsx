@@ -1,4 +1,8 @@
-import { machineAccessSharePathMaxBytes, type MachineSummary } from "@opensteer/protocol";
+import {
+  deviceAccess,
+  machineAccessSharePathMaxBytes,
+  type MachineSummary,
+} from "@opensteer/protocol";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import {
   useCallback,
@@ -138,6 +142,7 @@ export function MachineAccessSection({
   // Turning the switch on admits the narrowest audience the Host will accept.
   const admitted = audiences[0]?.reach ?? null;
   const canSave = dirty && issues.length === 0 && !saving;
+  const showForwarding = !activityOnly || deviceAccess(access.policy).commands;
   const reachable = editor.draft.reach !== "nobody";
   // A folder row that fails validation must stay reachable even after reach is
   // set back to "No one": a disabled Save with its cause hidden is a dead end.
@@ -309,7 +314,7 @@ export function MachineAccessSection({
         </p>
       ) : null}
 
-      {!activityOnly || editor.draft.commands ? (
+      {showForwarding ? (
         <form className="machine-access__form" onSubmit={(event) => void save(event)}>
           {/* Disabled as one while a save is in flight: an edit made then would be
             overwritten by the answer, so it is not accepted in the first place. */}
@@ -519,7 +524,7 @@ export function MachineAccessSection({
       ) : (
         <p className="settings-footnote">Port forwarding is off while commands are off.</p>
       )}
-      {activityOnly && error && !editor.draft.commands ? <p role="alert">{error}</p> : null}
+      {!showForwarding && error ? <p role="alert">{error}</p> : null}
 
       <div className="machine-access__activity">
         <p className="eyebrow">Connected now</p>

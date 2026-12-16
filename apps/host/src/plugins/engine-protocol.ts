@@ -669,6 +669,8 @@ export const AuthorizationResultSchema = z.strictObject({
   givenTools: z.record(z.string(), z.array(id)).optional(),
   askAccounts: z.record(z.string(), PluginAccountAccessSchema).optional(),
   allowed: z.boolean(),
+  /** Advice for a call that already asked for access while resolving a tool. */
+  accessNext: z.string().optional(),
   reason: z
     .enum([
       pluginComputerStoppedReason,

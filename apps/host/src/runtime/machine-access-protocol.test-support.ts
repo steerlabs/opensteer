@@ -62,7 +62,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { sql } from "kysely";
 import { execFile, spawn } from "node:child_process";
 import { generateKeyPairSync, randomUUID, type KeyObject } from "node:crypto";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import WebSocket from "ws";
@@ -89,6 +89,7 @@ export type { MachineAccessHost };
 
 const executeFile = promisify(execFile);
 export interface MachineAccessWireHost extends MachineAccessHost {
+  readonly environment: NodeJS.ProcessEnv;
   readonly hostingRunnerEnrollmentToken: string;
   readonly ownerEnvironmentId: EnvironmentId;
 }
@@ -133,6 +134,7 @@ export async function startMachineAccessWireHost(
     readonly remoteAccess?: boolean;
     readonly messagingEnrollmentToken?: string;
     readonly manualRunner?: boolean;
+    readonly webDistribution?: MachineAccessHost["config"]["webDistribution"];
     readonly logger?: import("./runtime.js").HostRuntimeOptions["logger"];
     readonly phoneUpdateRelease?: import("./runtime.js").HostRuntimeOptions["phoneUpdateRelease"];
     readonly deploymentName?: string;
@@ -149,13 +151,27 @@ export async function startMachineAccessWireHost(
     const origin = new URL(`http://127.0.0.1:${port}`);
     const token = randomUUID().replaceAll("-", "").repeat(2);
     const agentHome = { computerId, path: join(dataDirectory, "home") };
-    await (await import("node:fs/promises")).mkdir(agentHome.path);
-    const config = parseHostConfig({
+    await mkdir(agentHome.path);
+    const web = options.webDistribution;
+    const keys = join(dataDirectory, "host", "keys");
+    if (web) await mkdir(keys, { recursive: true, mode: 0o700 });
+    const environment = {
       OPENSTEER_DEPLOYMENT_NAME: options.deploymentName ?? "Fixture Mac",
       ...(options.messagingEnrollmentToken
-        ? { OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN: options.messagingEnrollmentToken }
+        ? {
+            OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN: options.messagingEnrollmentToken,
+          }
         : {}),
-      OPENSTEER_MODE: "development",
+      OPENSTEER_MODE: web ? "production" : "development",
+      ...(web
+        ? {
+            OPENSTEER_HOST_PRIVATE_KEY_PATH: join(keys, "host-private.pem"),
+            OPENSTEER_HOST_PUBLIC_KEY_PATH: join(keys, "host-public.pem"),
+            OPENSTEER_WEB_DISTRIBUTION_DIRECTORY: web.directory,
+            OPENSTEER_WEB_DISTRIBUTION_MANIFEST: web.manifestPath,
+            OPENSTEER_HOST_RELEASE_VERSION: web.expectedHostVersion,
+          }
+        : {}),
       OPENSTEER_DEPLOYMENT_KIND: "personal",
       OPENSTEER_DATABASE_URL: databaseUrl,
       OPENSTEER_AUTH_SECRET: randomUUID().repeat(2),
@@ -167,7 +183,8 @@ export async function startMachineAccessWireHost(
       OPENSTEER_CANONICAL_ORIGIN: origin.origin,
       OPENSTEER_HOSTING_ENVIRONMENT_ID: environmentId,
       OPENSTEER_AGENT_HOME: agentHome.path,
-    });
+    };
+    const config = parseHostConfig(environment);
     let runtime: PersonalHostRuntime | undefined;
     let hosting: CallerMachine | undefined;
     const close = async () => {
@@ -229,6 +246,7 @@ export async function startMachineAccessWireHost(
         },
       });
       const host: MachineAccessWireHost = {
+        environment,
         api,
         config,
         runtime,
@@ -437,6 +455,7 @@ function primaryFence(message: RunnerConnectionFence): RunnerConnectionFence {
 }
 
 export interface TargetMachine {
+  readonly primary: PrimaryConnection;
   reportFullDiskAccess(fullDiskAccess: boolean): void;
   /** A readiness change on the live connection: a runtime fact, never a durable row. */
   reportShellReadiness(readiness: "ready" | "unavailable"): void;
@@ -486,6 +505,7 @@ export async function connectTargetMachine(
     readonly fullDiskAccess?: boolean;
     readonly idleTimeoutMs?: number;
     readonly name: string;
+    readonly integrations?: RunnerDescriptor["modules"]["integrations"];
     /** Advertises the agents module too, for a computer whose grant allows it. */
     readonly runsAgents?: boolean;
     readonly runnerKind?: "local" | "managed";
@@ -510,8 +530,9 @@ export async function connectTargetMachine(
   ) =>
     RunnerDescriptorSchema.parse({
       bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-      capabilities: [],
+      capabilities: input.integrations ? [agentSessionGuardsCapability] : [],
       modules: {
+        ...(input.integrations ? { integrations: input.integrations } : {}),
         ...(runsAgents
           ? {
               agents: {
@@ -570,6 +591,9 @@ export async function connectTargetMachine(
     close: async () => {
       await disconnect();
       await rm(dataDirectory, { force: true, recursive: true });
+    },
+    get primary() {
+      return primary;
     },
     disconnect,
     environmentId,

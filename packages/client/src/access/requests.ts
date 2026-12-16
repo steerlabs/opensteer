@@ -13,6 +13,7 @@ import {
   type AccessTarget,
   type AccessView,
 } from "@opensteer/protocol";
+import { AgentToolRelayResponseSchema } from "@opensteer/protocol/agent-tool-relay";
 import { outsideName, outsideProse } from "@opensteer/protocol/command-review";
 import { accessCopy as words } from "./copy.js";
 import { accessDestination } from "./destinations.js";
@@ -212,8 +213,14 @@ export function toolAccessRefusal(tool: {
   if (tool.state !== "failed" || !tool.output) return null;
   try {
     const envelope: unknown = JSON.parse(tool.output.text);
-    if (!envelope || typeof envelope !== "object" || !("error" in envelope)) return null;
-    const error = ToolErrorViewSchema.safeParse(envelope.error);
+    if (!envelope || typeof envelope !== "object") return null;
+    // The native harness stores the complete MCP reply. Other harnesses
+    // record just the structured result. Never interpret the display text.
+    const result =
+      "error" in envelope
+        ? envelope
+        : AgentToolRelayResponseSchema.safeParse(envelope).data?.structuredContent;
+    const error = ToolErrorViewSchema.safeParse(result?.error);
     return error.success ? (AccessRefusalSchema.safeParse(error.data.access).data ?? null) : null;
   } catch {
     return null;
