@@ -143,7 +143,7 @@ describe("a connected agent in a place", () => {
     ...patch,
   });
 
-  it("is named from the connections list, and as an external agent before that is read", () => {
+  it("is named from the connections list, and as a connected agent before that is read", () => {
     const named = placeAgents(place([held()]), source(), [claude]);
     expect(named.agents).toEqual([
       expect.objectContaining({
@@ -155,7 +155,7 @@ describe("a connected agent in a place", () => {
       }),
     ]);
     expect(placeAgentsWords(named)).toMatchObject({ title: "Claude", detail: "Idle" });
-    expect(placeAgents(place([held()]), source()).agents[0]?.title).toBe("An external agent");
+    expect(placeAgents(place([held()]), source()).agents[0]?.title).toBe("A connected agent");
     // A new name redraws the bar.
     expect(samePlaceAgents(named, placeAgents(place([held()]), source()))).toBe(false);
   });

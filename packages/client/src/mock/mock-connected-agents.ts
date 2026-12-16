@@ -172,6 +172,46 @@ function agent(input: {
   };
 }
 
+export function mockAccessConnections(now: Date, calendarId: string) {
+  const deviceId = mockCoveringDevices.macMini;
+  return [
+    agent({
+      n: 91,
+      label: "Claude Code",
+      origin: "https://claude.example",
+      now,
+      accessMode: "approval-required",
+      grant: {
+        scope: "selected",
+        tasks: false,
+        resources: [
+          { kind: "device-apps", deviceId },
+          { kind: "guest-browser", deviceId },
+          {
+            kind: "plugin",
+            target: { kind: "device-account", integrationConnectionId: calendarId },
+            access: "read-write",
+          },
+          {
+            kind: "plugin",
+            target: { kind: "installed", pluginId: "plg_github" },
+            accounts: [{ accountId: "acc_tim", access: "read" }],
+            access: "read",
+          },
+        ],
+      },
+    }),
+    agent({
+      n: 92,
+      label: "Codex",
+      origin: "https://codex.example",
+      now,
+      accessMode: "full-access",
+      grant: { scope: "everything" },
+    }),
+  ];
+}
+
 /** Who a mock agent is, as a Home records and presents it, for fixtures elsewhere. */
 export const mockAgentIdentity = { verifiedOrigin, selfNamed } as const;
 

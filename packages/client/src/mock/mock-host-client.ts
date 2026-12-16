@@ -1,3 +1,8 @@
+import { MockAccess, mockAccessApps, mockAccessRequest } from "./mock-access.js";
+import { accessProposal } from "../access/requests.js";
+import { accessChangeTarget, type AccessSetCommand } from "@opensteer/protocol";
+import { commandRequestAnswers } from "@opensteer/core";
+import { getAccess, setAccess } from "../access/client.js";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -47,7 +52,7 @@ import {
   deviceAccessCommand,
   type MachineAccessUpdateInput,
 } from "../host/device-commands.js";
-import { deviceDriverKey } from "../host/device-projection.js";
+import { computerTargetId, deviceDriverKey } from "../host/device-projection.js";
 import {
   mockDeviceMachine,
   refreshMockPolicyCapabilities,
@@ -1979,6 +1984,8 @@ export interface MockHostClientOptions {
   /** `none`: no account could run background work; `invalid`: settings.json has an error. */
   automaticModels?: "seeded" | "edited" | "excluded" | "invalid" | "none";
   automaticModelsAvailable?: boolean;
+  /** true opens the permissions scene. Other preview scenes keep their own devices and agents. */
+  accessRulesAvailable?: boolean;
   pluginAccountAccessAvailable?: boolean;
   modelAccessAvailable?: boolean;
   places?: "seeded" | "absent";
@@ -2244,6 +2251,10 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
   let referenceFailurePending = failureId !== undefined;
   const pluginReads = client.enginePlugins.reads();
   const handlers: Partial<HostApiHandlers> = {
+    "access.get": async () =>
+      client.access
+        ? rpcSuccess(client.access.read(client.listConnections()))
+        : unsupportedMockRpc(),
     ...pluginReads,
     // The phone interface's screens open as a page of their own, as on a Home.
     "plugins.page.view": async (input, context) =>
@@ -3208,6 +3219,7 @@ async function executeMockCommand(
   command: HostApiCommand,
 ): Promise<Awaited<ReturnType<HostApiClient["commands.dispatch"]>>> {
   if (
+    command.type === "request.command.approve" ||
     command.type === "request.respond" ||
     command.type === "browser.sign-in.respond" ||
     command.type === "browser.password-sign-in.respond"
@@ -3574,6 +3586,23 @@ async function executeMockCommand(
       return rpcSuccess(client.attachIphoneScreen(command));
     case "iphone.screen.detach":
       return rpcSuccess(client.detachIphoneScreen(command));
+    case "access.set":
+      if (!client.access) return unsupportedMockRpc();
+      return rpcSuccess(client.saveAccess(command));
+    case "request.command.approve": {
+      const request = client.referenceRequest(command.requestId);
+      const goal = request?.command && accessProposal(request.command);
+      if (!client.access || !request || request.status !== "pending" || !goal)
+        return unsupportedMockRpc();
+      const result = client.saveAccess(goal, request.id);
+      return rpcSuccess({
+        type: command.type,
+        outcome:
+          result.outcome === "saved"
+            ? { status: "done" }
+            : { status: "failed", code: "conflict", message: "This setting changed." },
+      });
+    }
     case "machine.revoke":
       await client.revokeMachine(command.machineId);
       return rpcSuccess({ type: command.type });
@@ -4418,6 +4447,9 @@ export class MockHostClient implements HostClient {
     for (const listener of this.#personShowListeners) listener(message);
   }
   readonly automaticModelsAvailable: () => boolean;
+  readonly getAccess = getAccess.bind(this);
+  readonly setAccess = setAccess.bind(this);
+  readonly accessRulesAvailable = () => this.#state.access !== null;
   readonly pluginAccountAccessAvailable: () => boolean;
   readonly modelAccessAvailable: () => boolean;
   readonly browserPasskeys = new BrowserPasskeys();
@@ -7221,6 +7253,35 @@ class MockHostState {
       ),
     }),
   );
+  readonly access: MockAccess | null;
+  saveAccess(input: Pick<AccessSetCommand, "change" | "expectedRevision">, approved?: string) {
+    if (!this.access) throw mockConflict("Access settings aren't available.");
+    const saved = this.access.set(input);
+    if (saved.outcome === "saved") {
+      for (const request of this.#outsideRequests) {
+        const part = request.command;
+        const goal = part && accessProposal(part);
+        if (!goal || !part || this.access.decision(accessChangeTarget(goal.change)) !== "allow")
+          continue;
+        const answered =
+          request.id === approved
+            ? { ...request, command: { ...part, outcome: { status: "done" as const } } }
+            : request;
+        this.#resolveOutsideRequest(answered, {
+          kind: "form",
+          answers: {
+            [commandRequestAnswers.field]: [
+              approved === request.id ? "approve" : commandRequestAnswers.doneByPerson,
+            ],
+          },
+        });
+      }
+      if (input.change.kind === "plugin")
+        this.pluginsChanged({ pluginIds: [input.change.pluginId] });
+      else this.resourceChanged("machine");
+    }
+    return saved;
+  }
   readonly enginePlugins: MockPlugins;
   /** The phone layout `ui.get` reports and `ui.activate` changes. */
   readonly phoneInterface: MockPhoneInterface;
@@ -7865,7 +7926,9 @@ class MockHostState {
     return (
       Object.values(this.snapshot.requests)
         .flat()
-        .find((request) => request.id === requestId) ?? this.referenceRequests.get(requestId)
+        .find((request) => request.id === requestId) ??
+      this.#outsideRequests.find((r) => r.id === requestId) ??
+      this.referenceRequests.get(requestId)
     );
   }
   private referenceRequestReceipt(request: Exclude<Request, { status: "pending" }>) {
@@ -7976,6 +8039,11 @@ class MockHostState {
           : mockDeviceMachine(machine),
       );
 
+      if (this.access)
+        machines = machines.map((machine) => ({
+          ...machine,
+          name: this.access!.deviceName(machine.id) ?? machine.name,
+        }));
       this.#deviceViews.set(published.machines, machines);
     }
     this.#published = { ...published, machines, tabs: this.tabCatalog.store };
@@ -8036,7 +8104,16 @@ class MockHostState {
           message: "Expected double-quoted property name",
         },
       };
-    this.connections = [...(options.connections ?? [])];
+    this.access = options.accessRulesAvailable ? new MockAccess() : null;
+    const seedAccess =
+      !!this.access &&
+      options.world !== "first-run" &&
+      options.connections === undefined &&
+      options.grantsAvailable !== false;
+    this.connections = [
+      ...(options.connections ??
+        (seedAccess ? this.access!.connections(options.now?.() ?? new Date()) : [])),
+    ];
     this.channels = options.channels ?? null;
     // The preview reaches the same stand-in provider the parity script compares, unless a test
     // gives its own: what a person walks in the preview is the code that was compared.
@@ -8231,6 +8308,8 @@ class MockHostState {
         threadTitle: "Build the new architecture",
       });
     const pendingRequests = [...(options.pendingRequests ?? [])];
+    if (seedAccess && options.pendingRequests === undefined)
+      pendingRequests.push(mockAccessRequest(this.connections[0]!, this.now()));
     if (options.devices === "seeded" && !firstRun) {
       pendingRequests.push(...this.seedDevices());
     }
@@ -12062,16 +12141,15 @@ class MockHostState {
     const needle = (input.query ?? "").trim().toLowerCase();
     const sessionApps = machine.computerUse.sessions.flatMap((session) => session.apps);
     // What is open on the Mac is installed on it too.
+    const catalog = this.access ? [...mockInstalledApps, ...mockAccessApps] : mockInstalledApps;
     const installed = [
-      ...mockInstalledApps,
+      ...catalog,
       ...sessionApps.filter(
         (app, index) =>
           sessionApps.findIndex(
             (other) => other.bundleId.toLowerCase() === app.bundleId.toLowerCase(),
           ) === index &&
-          !mockInstalledApps.some(
-            (known) => known.bundleId.toLowerCase() === app.bundleId.toLowerCase(),
-          ),
+          !catalog.some((known) => known.bundleId.toLowerCase() === app.bundleId.toLowerCase()),
       ),
     ];
     const matches = installed.filter(
@@ -12079,6 +12157,13 @@ class MockHostState {
         app.displayName.toLowerCase().includes(needle) ||
         app.bundleId.toLowerCase().includes(needle),
     );
+    if (this.access)
+      matches.sort(
+        (a, b) =>
+          Number(b.displayName.toLowerCase().startsWith(needle)) -
+            Number(a.displayName.toLowerCase().startsWith(needle)) ||
+          a.displayName.localeCompare(b.displayName),
+      );
     const offset = input.offset ?? 0;
     const running = new Set(sessionApps.map((app) => app.bundleId.toLowerCase()));
     return {
@@ -12974,10 +13059,19 @@ class MockHostState {
   }
 
   async loadIntegrations(): Promise<RpcData<"integrations.get">> {
+    const plugins = this.access?.dashboard() ?? [];
     return {
       authorizationSurface: "canonical",
       connections: [
-        ...this.integrations.connections,
+        ...plugins,
+        ...this.integrations.connections.filter(
+          (row) =>
+            !plugins.some(
+              (plugin) =>
+                plugin.definitionId === row.definitionId &&
+                computerTargetId(plugin.computer) === computerTargetId(row.computer),
+            ),
+        ),
         ...this.#screenConnections.values(),
       ] as RpcData<"integrations.get">["connections"],
       isAdministrator: true,
@@ -14839,6 +14933,9 @@ class MockHostState {
         ? request.presentation.options.find(({ id }) => id === response.optionId)
         : undefined;
     const declined =
+      (request.command &&
+        response.kind === "form" &&
+        response.answers[commandRequestAnswers.field]?.[0] === commandRequestAnswers.decline) ||
       (response.kind === "external" && response.value?.["decision"] === "declined") ||
       (option !== undefined && requestOptionDeclines(option));
     return ResolvedRequestSchema.parse({

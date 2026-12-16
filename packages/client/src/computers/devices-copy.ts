@@ -61,7 +61,7 @@ export const devicesCopy = {
   "devices.switch.commands": "Run commands",
   "devices.switch.agents": "Run tasks",
   "devices.switch.footer":
-    "External agents also need you to choose this device’s profile or app for them.",
+    "Connected agents also need you to choose this device’s profile or app for them.",
   "devices.reach.title": "Who can use it",
   "devices.reach.nobody": "Allow no other computers",
   "devices.reach.owner": "Allow my agents",

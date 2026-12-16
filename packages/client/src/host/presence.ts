@@ -5,7 +5,8 @@ import {
   presenceRequiredReason,
   type PresenceProof,
 } from "@opensteer/core";
-import { hostApi } from "@opensteer/protocol";
+import { accessCopy } from "../access/copy.js";
+import { hostApi, AccessChangeSchema } from "@opensteer/protocol";
 import { HostClientRequestError } from "./client.js";
 
 /**
@@ -137,8 +138,13 @@ export function presenceReason(
     // Answering a Request asks only when allowing an agent's ask for an app's data.
     case "request.respond":
       return "let agents use an app";
+    case "access.set": {
+      const change = AccessChangeSchema.safeParse(subject.input.change).data;
+      if (change?.kind === "plugin") return accessCopy.confirmPlugin;
+      return accessCopy.confirmMore(change ? deviceName(change.deviceId) : null);
+    }
     case "plugins.access.set":
-      return "let agents do more with a plugin";
+      return accessCopy.confirmPlugin;
     case archiveDownloadPresenceAction:
       return "download a copy of your Opensteer";
     case "runner.enrollment.createLocal":

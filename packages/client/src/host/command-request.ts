@@ -229,7 +229,7 @@ export const commandRequestWords = {
     "You did it yourself in Opensteer. The agent was told, and its proposal did not run.",
   closed: "This ask closed before it was answered, so nothing changed.",
   continuesTask: "Allowing it continues the task, even after the agent's turn has ended.",
-  agentLooks: "The external agent sees your answer the next time it looks.",
+  agentLooks: "The connected agent sees your answer the next time it looks.",
   firingOwn: "Allowing it does this now; nothing else follows from it.",
   now: "Now",
   needs: "Needs",
@@ -270,7 +270,7 @@ const screenLabels: Readonly<Record<string, string>> = {
   "automation-secrets": "the automation's Secrets",
   "browser-profiles": "Browser profiles",
   chrome: "Chrome",
-  "connected-agent": "External agents",
+  "connected-agent": "Connected agents",
   "device-access": "Devices",
   "device-apps": "Devices",
   "general-settings": "General settings",
@@ -299,7 +299,7 @@ function meaningOf(path: string, value: string | null): string | null {
 }
 
 function who(proposer: CommandRequestPart["proposer"]): string {
-  return proposer.kind === "connection" ? "the external agent" : "the agent";
+  return proposer.kind === "connection" ? "the connected agent" : "the agent";
 }
 
 function askedBy(proposer: CommandRequestPart["proposer"]): string {
@@ -308,7 +308,7 @@ function askedBy(proposer: CommandRequestPart["proposer"]): string {
   const name = `${who(proposer)} “${outsideName(proposer.name)}”`;
   const working =
     proposer.kind !== "connection" && proposer.connectionId
-      ? `, working for the external agent “${outsideName(proposer.connectionName ?? "An external agent")}”`
+      ? `, working for the connected agent “${outsideName(proposer.connectionName ?? "A connected agent")}”`
       : "";
   return proposer.taskTitle
     ? `Asked by ${name}${working}, in its task “${outsideName(proposer.taskTitle)}”`

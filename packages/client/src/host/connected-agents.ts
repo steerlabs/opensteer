@@ -149,7 +149,7 @@ export class ConnectedAgentsClient {
     };
     this.read = createClientRead(client, {
       key: "connected-agents",
-      label: "external agents",
+      label: "connected agents",
       read: (signal) => {
         this.#readAt = activityRevisions(client.getSnapshot());
         return readConnectedAgents(client, signal);

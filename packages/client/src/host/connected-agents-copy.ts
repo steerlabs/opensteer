@@ -7,12 +7,12 @@ import { agentConnectionVerificationChangedMessage } from "@opensteer/protocol";
 import { plainSentence, sentenceWith, type SentencePart } from "./sentence-parts.js";
 
 /**
- * Every word External agents and agent consent show, by stable id. Web, desktop and
+ * Every word Connected agents and agent consent show, by stable id. Web, desktop and
  * mobile all read these, so they say exactly the same thing; this module is the source.
  * `{name}` marks a value filled in by `agentWords`.
  */
 export const connectedAgentsCopy = {
-  "agents.settings.label": "External agents",
+  "agents.settings.label": "Connected agents",
   "agents.settings.description": "ChatGPT, Claude and other agents you let use Opensteer",
   "agents.section.connected": "Connected",
   "agents.section.disconnected": "Disconnected",
@@ -33,7 +33,7 @@ export const connectedAgentsCopy = {
   "agents.row.uncertain": "Check its last action",
   "agents.row.paused": "Paused · its replies are held until it’s back",
   "agents.row.unknown": "Update Opensteer to see where this stands",
-  "agents.unreadable": "Couldn’t load your external agents.",
+  "agents.unreadable": "Couldn’t load your connected agents.",
   "agents.connect.action": "Connect an agent",
   "agents.connect.title": "Connect an agent",
   "agents.connect.hero": "Use Opensteer from the AI you already use.",
@@ -162,13 +162,13 @@ export const connectedAgentsCopy = {
   "consent.name.title": "Name",
   "consent.name.placeholder": "Connection name",
   "consent.finePrint":
-    "{agent} can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → External agents.",
+    "{agent} can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
   "consent.finePrint.everything":
-    "{agent} can’t approve its own requests or open your saved passwords or cards, and it asks you before it changes your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → External agents.",
+    "{agent} can’t approve its own requests or open your saved passwords or cards, and it asks you before it changes your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
   "consent.finePrint.everythingFull":
-    "{agent} can’t approve its own requests or open your saved passwords or cards. With everything at Full access, it and the tasks it starts can change your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → External agents.",
+    "{agent} can’t approve its own requests or open your saved passwords or cards. With everything at Full access, it and the tasks it starts can change your settings. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
   "consent.legacyFinePrint":
-    "It can’t approve requests, open your saved passwords or give anyone access. It stays connected while it keeps working, ends after 90 days unused, and you can remove it any time in Settings → External agents.",
+    "It can’t approve requests, open your saved passwords or give anyone access. It stays connected while it keeps working, ends after 90 days unused, and you can remove it any time in Settings → Connected agents.",
   "consent.allow": "Allow",
   "consent.allowing": "Allowing…",
   "consent.deny": "Deny",
@@ -201,7 +201,7 @@ export const connectedAgentsCopy = {
   "consent.launch.ended.detail":
     "It expired, or too many wrong codes were entered. Start connecting again from the agent.",
   "agents.row.tokenReuse": "Disconnected: its sign-in was used from two places",
-  "consent.allowed.title": "External agent added",
+  "consent.allowed.title": "Connected agent added",
   "consent.allowed.detail": "Go back to the agent to continue.",
   "consent.error.verificationChanged": agentConnectionVerificationChangedMessage,
   "consent.error.approve": "The connection couldn’t be approved. Try again.",
@@ -233,7 +233,7 @@ export const connectedAgentsCopy = {
   "common.close": "Close",
   "common.loading": "Loading…",
   "common.tryAgain": "Try again",
-  "agent.readFailed": "Couldn’t read your external agents.",
+  "agent.readFailed": "Couldn’t read your connected agents.",
   "messaging.chats.loading": "Reading this account’s chats…",
   "messaging.chats.readFailed": "Couldn’t read this account’s chats.",
   "common.cancel": "Cancel",
@@ -297,7 +297,7 @@ export const connectedAgentsCopy = {
   "chat.grant.refused": "This chat can’t use that",
   "messaging.title": "Messaging",
   "messaging.lead":
-    "Message Opensteer from Slack or iMessage. Each chat is an external agent: you choose what it can use, and you can stop or disconnect it like any other.",
+    "Message Opensteer from Slack or iMessage. Each chat is a connected agent: you choose what it can use, and you can stop or disconnect it like any other.",
   "messaging.add": "Add an account",
   "messaging.empty": "No messaging account yet. Add one to message Opensteer.",
   "messaging.loading": "Loading your messaging accounts…",
@@ -368,7 +368,7 @@ export const connectedAgentsCopy = {
   "agent.saved": "Saved. {agent} uses this from its next action.",
   "agent.activity.title": "Recent activity",
   "agent.activity.unavailable":
-    "This Opensteer doesn’t keep a list of what external agents did yet.",
+    "This Opensteer doesn’t keep a list of what connected agents did yet.",
   "agent.activity.empty": "Nothing yet.",
   "agent.about.title": "About",
   "agent.about.name": "Name",
@@ -383,7 +383,7 @@ export const connectedAgentsCopy = {
   "agent.legacy":
     "Update Opensteer on your main computer to choose what this agent can use. Until then it can do everything Opensteer can.",
   "agent.notFound": "This agent isn’t connected anymore.",
-  "agent.back": "External agents",
+  "agent.back": "Connected agents",
   "agent.disconnect": "Disconnect {agent}",
   "agent.disconnecting": "Disconnecting…",
   "agent.disconnect.title": "Disconnect {agent}?",
@@ -429,10 +429,10 @@ export const connectedAgentsCopy = {
   "grant.someDevice": "a device",
   "grant.coveredBy": "Included in {covering}",
   "grant.device.computer":
-    "Its browser profiles, its Guest browser, every app approved there now or later, its device data and local servers. At Full access, the tasks it starts can also run commands and read and change files there.",
+    "Its browser profiles, its Guest browser, every app approved there now or later, its plugins and local servers. At Full access, the tasks it starts can also run commands and read and change files there.",
   "grant.device.home":
-    "Its browser profiles, its Guest browser, every app approved there now or later, its device data and local servers. Opensteer runs on this computer: the tasks it starts work here, in your Agent home, as Tasks allows; this adds no other way to run commands here.",
-  "grant.device.phone": "Its screen and its device data.",
+    "Its browser profiles, its Guest browser, every app approved there now or later, its plugins and local servers. Opensteer runs on this computer: the tasks it starts work here, in your Agent home, as Tasks allows; this adds no other way to run commands here.",
+  "grant.device.phone": "Its screen and its plugins.",
   "grant.deviceApps.detail": "Every app approved there, including apps approved later.",
   "grant.deviceApps.automatic":
     "{device} approves apps without asking you, so an app approved there later is included at once.",
