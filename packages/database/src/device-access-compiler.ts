@@ -314,6 +314,16 @@ export interface ThingEdit {
   access: IntegrationAccess;
   names: string[] | null;
 }
+/** A row's saved rule as an edit. Reset clears every choice it counts, a limit on tools included. */
+export function savedThingEdit(row: ComputerRow, reset = false): ThingEdit {
+  return {
+    definitionId: row.integrationDefinitionId!,
+    app: storedComputerApp(row),
+    access: reset ? "read-write" : (row.computerAccess ?? "read"),
+    rule: reset ? null : row.computerRule,
+    names: reset ? null : row.computerTools,
+  };
+}
 export async function computerRows(tx: Tx, deviceId: DeviceId) {
   return tx
     .selectFrom("integrationConnections")
@@ -385,17 +395,10 @@ export async function compileDeviceAccess(
       )
     )
       continue;
-    const rule = input.reset ? null : row.computerRule;
-    const allowed = thingDecision(ruled, device.platform, definitionId, rule) === "allow";
+    const edit = savedThingEdit(row, input.reset);
+    const allowed = thingDecision(ruled, device.platform, definitionId, edit.rule) === "allow";
     if (!input.reset && (row.status === "connected") === allowed) continue;
-    edits.push({
-      definitionId,
-      app: storedComputerApp(row),
-      // Reset clears every choice it counts, a limit on tools included.
-      access: input.reset ? "read-write" : (row.computerAccess ?? "read"),
-      rule,
-      names: input.reset ? null : row.computerTools,
-    });
+    edits.push(edit);
   }
   for (const def of devicePlugins(device.platform)) {
     if (

@@ -39,10 +39,10 @@ import {
   thingDefinitionId,
   policyView,
   ruledDevice,
+  savedThingEdit,
   type ComputerRow,
   type ThingEdit,
 } from "./device-access-compiler.js";
-import { storedComputerApp } from "./computer-connection-writes.js";
 import { fulfillDeviceAccessRequestsInTransaction } from "./request-store.js";
 import { setPluginRule, type PluginRuleEffect } from "./plugin-rule-store.js";
 
@@ -245,13 +245,7 @@ export async function setAccessRule(
       wider ||=
         policyWidens(before, policy) ||
         rows.some((row) =>
-          thingWidens(before, policy, device.platform, row, {
-            definitionId: row.integrationDefinitionId!,
-            app: storedComputerApp(row),
-            access: reset ? "read-write" : (row.computerAccess ?? "read"),
-            rule: reset ? null : row.computerRule,
-            names: reset ? null : row.computerTools,
-          }),
+          thingWidens(before, policy, device.platform, row, savedThingEdit(row, reset)),
         );
       await identity.face?.(tx, { face: wider ? "approve" : "narrow" });
       if (wider) await writer.widens?.(tx);
@@ -299,17 +293,7 @@ export async function narrowComputerRule(tx: Tx, row: ComputerRow) {
     row.computerRule === "refuse" || inherited === "allow" || rules.preset === "allow"
       ? "refuse"
       : null;
-  await compileDeviceAccess(tx, row.deviceId, {
-    edits: [
-      {
-        definitionId: row.integrationDefinitionId,
-        app: storedComputerApp(row),
-        access: row.computerAccess ?? "read",
-        rule,
-        names: row.computerTools,
-      },
-    ],
-  });
+  await compileDeviceAccess(tx, row.deviceId, { edits: [{ ...savedThingEdit(row), rule }] });
 }
 
 export async function editComputerGrant(tx: Tx, input: CreateIntegrationGrantInput) {
@@ -348,15 +332,7 @@ export async function editComputerGrant(tx: Tx, input: CreateIntegrationGrantInp
   if (input.access !== row.computerAccess) {
     if (input.access === "read-write") await input.widens?.(tx);
     await compileDeviceAccess(tx, named.deviceId, {
-      edits: [
-        {
-          definitionId: row.integrationDefinitionId,
-          app: storedComputerApp(row),
-          rule: row.computerRule,
-          access: input.access,
-          names: row.computerTools,
-        },
-      ],
+      edits: [{ ...savedThingEdit(row), access: input.access }],
     });
   }
   return writeIntegrationGrantInTransaction(tx, input);
