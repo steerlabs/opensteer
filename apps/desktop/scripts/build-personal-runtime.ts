@@ -72,6 +72,12 @@ import { runnerBuildPlugins } from "../../../scripts/runner-build-options.js";
 import { stagePluginEngineRuntime } from "../../../scripts/plugin-engine/stage-runtime.js";
 import { hostProcessEntries } from "../../host/src/process-entries.js";
 import { signWindowsPrograms, windowsSignedPrograms } from "./windows-signing.cjs";
+import {
+  PE_MACHINE_AMD64,
+  PE_MACHINE_ARM64,
+  readPeImports,
+  type PeImports,
+} from "./windows-pe-imports.cjs";
 import { postgresReleaseVersion } from "./postgres-release-version.js";
 import { pnpmInvocation } from "../../../scripts/pnpm-invocation.js";
 
@@ -360,6 +366,7 @@ async function main(): Promise<void> {
     artifacts.push(
       ...(await timePhase("runtime.postgres", () =>
         stagePostgres(postgresSource, staging, targetOs, {
+          architecture: targetArch,
           entrypoints: postgresEntrypoints,
           prefix: layout.postgres,
         }),
@@ -369,6 +376,7 @@ async function main(): Promise<void> {
       artifacts.push(
         ...(await timePhase("runtime.postgres-legacy-17", () =>
           stagePostgres(legacyPostgres17Source, staging, targetOs, {
+            architecture: targetArch,
             entrypoints: legacyPostgresEntrypoints,
             prefix: layout.postgresLegacy17,
           }),
@@ -536,10 +544,11 @@ export async function prepareStagedPrograms(
   }
 
   if (targetOs === "win32" && process.env.OPENSTEER_DESKTOP_RELEASE === "1") {
-    // Every staged program in one call, so Azure Artifact Signing signs them in batches
-    // instead of a sign-in and service request per program.
+    // Every unique staged program in one call, so Azure Artifact Signing signs them in batches
+    // instead of a sign-in and service request per program, and byte-identical copies (such as
+    // the Visual C++ runtime beside PostgreSQL and workerd) are signed once and copied over.
     await timePhase("runtime.sign", () =>
-      signWindowsPrograms(
+      signUniqueWindowsPrograms(
         windowsSignedPrograms({ files: artifacts }).map((program) =>
           path.join(staging, ...program.split("/")),
         ),
@@ -566,6 +575,54 @@ export async function prepareStagedPrograms(
     if (stagedVersion !== postgresVersion)
       throw new Error(`Personal runtime PostgreSQL reports ${stagedVersion} after staging.`);
   }
+}
+
+export interface UniqueWindowsSigningSummary {
+  readonly total: number;
+  readonly unique: number;
+  readonly reused: number;
+}
+
+/**
+ * Sign each byte-distinct Windows PE program once and copy the signed bytes to any byte-identical
+ * siblings (e.g., Visual C++ runtime DLLs staged beside both PostgreSQL and workerd) before the
+ * release manifest hashes every staged file individually.
+ */
+export async function signUniqueWindowsPrograms(
+  files: readonly string[],
+  sign: (targets: readonly string[]) => Promise<void> = signWindowsPrograms,
+): Promise<UniqueWindowsSigningSummary> {
+  const resolved = [...new Set(files.map((file) => path.resolve(file)))];
+  if (resolved.length === 0) return { total: 0, unique: 0, reused: 0 };
+  const groups = new Map<string, { readonly path: string; readonly mode: number }[]>();
+  for (const file of resolved) {
+    const metadata = await lstat(file);
+    if (!metadata.isFile() || metadata.isSymbolicLink())
+      throw new Error(`Windows program ${file} must be a real regular file.`);
+    const digest = createHash("sha256")
+      .update(await readFile(file))
+      .digest("hex");
+    const group = groups.get(digest) ?? [];
+    group.push({ path: file, mode: metadata.mode & 0o777 });
+    groups.set(digest, group);
+  }
+  const uniqueTargets = [...groups.values()].map(([primary]) => primary!.path);
+  const summary: UniqueWindowsSigningSummary = {
+    total: resolved.length,
+    unique: uniqueTargets.length,
+    reused: resolved.length - uniqueTargets.length,
+  };
+  process.stdout.write(
+    `Signing ${summary.unique} unique Windows runtime program(s) (${summary.total} staged, ${summary.reused} byte-identical copy(ies) reused).\n`,
+  );
+  await sign(uniqueTargets);
+  for (const [primary, ...duplicates] of groups.values()) {
+    for (const duplicate of duplicates) {
+      await copyFile(primary!.path, duplicate.path);
+      await setFileMode(duplicate.path, duplicate.mode);
+    }
+  }
+  return summary;
 }
 
 export async function stageNativeFsHelper(
@@ -1100,8 +1157,10 @@ export async function stagePostgres(
   staging: string,
   targetOs: TargetOperatingSystem,
   options: {
+    readonly architecture?: TargetArchitecture;
     readonly entrypoints: readonly string[];
     readonly prefix: string;
+    readonly readPeImports?: (file: string) => Promise<PeImports> | PeImports;
   },
   readDynamic: (file: string) => Promise<ElfDynamic> = readElfDynamic,
 ): Promise<readonly StagedArtifact[]> {
@@ -1117,6 +1176,8 @@ export async function stagePostgres(
   }
 
   const libraryExtension = targetOs === "darwin" ? ".dylib" : targetOs === "win32" ? ".dll" : ".so";
+  let stagedWindowsModules: ReadonlySet<string> | undefined;
+  let readWindowsImports: ((file: string) => Promise<PeImports> | PeImports) | undefined;
   if (targetOs === "darwin") {
     for (const entry of await readdir(path.join(source, "lib"), { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(libraryExtension)) continue;
@@ -1128,19 +1189,18 @@ export async function stagePostgres(
       artifacts.push({ mode: "code", path: relative });
     }
   } else if (targetOs === "win32") {
-    // Windows resolves a program's DLLs from its own directory, so the client and runtime
-    // libraries ship beside the programs in bin/; loadable modules stay in lib/.
-    for (const directory of ["bin", "lib"]) {
-      for (const entry of await readdir(path.join(source, directory), { withFileTypes: true })) {
-        if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".dll")) continue;
-        const relative = `${options.prefix}/${directory}/${entry.name}`;
-        await stageFile(
-          path.join(source, directory, entry.name),
-          path.join(staging, ...relative.split("/")),
-        );
-        artifacts.push({ mode: "code", path: relative });
-      }
-    }
+    const expectedMachine = options.architecture === "arm64" ? PE_MACHINE_ARM64 : PE_MACHINE_AMD64;
+    readWindowsImports =
+      options.readPeImports ?? ((file) => readPeImports(file, { expectedMachine }));
+    const windowsStaged = await stageWindowsPostgresLibraries(
+      source,
+      staging,
+      options.prefix,
+      options.entrypoints,
+      readWindowsImports,
+    );
+    artifacts.push(...windowsStaged.artifacts);
+    stagedWindowsModules = windowsStaged.modules;
   } else {
     for (const [name, file] of await linuxSharedLibraries(path.join(source, "lib"), readDynamic)) {
       const relative = `${options.prefix}/lib/${name}`;
@@ -1154,35 +1214,56 @@ export async function stagePostgres(
   // lib/postgresql/. Each required module must ship from wherever this
   // distribution actually puts it, preserving its relative location so the
   // binaries' own $libdir resolution keeps working in the bundle.
-  for (const module of postgresRuntimeModules) {
-    const moduleName = `${module}${libraryExtension}`;
-    const nestedSource = path.join(source, "lib", "postgresql", moduleName);
-    const nestedPresent = await lstat(nestedSource).then(
-      (stats) => stats.isFile(),
-      () => false,
-    );
-    if (nestedPresent) {
-      const relative = `${options.prefix}/lib/postgresql/${moduleName}`;
-      await stageFile(nestedSource, path.join(staging, ...relative.split("/")));
-      artifacts.push({ mode: "code", path: relative });
-      continue;
-    }
-    if (!artifacts.some((artifact) => artifact.path === `${options.prefix}/lib/${moduleName}`)) {
-      throw new Error(
-        `PostgreSQL runtime module ${moduleName} is missing from the reviewed distribution.`,
+  // Windows already stages the full core module set (a superset of
+  // `postgresRuntimeModules`) in `stageWindowsPostgresLibraries`.
+  if (targetOs !== "win32") {
+    for (const module of postgresRuntimeModules) {
+      const moduleName = `${module}${libraryExtension}`;
+      const nestedSource = path.join(source, "lib", "postgresql", moduleName);
+      const nestedPresent = await lstat(nestedSource).then(
+        (stats) => stats.isFile(),
+        () => false,
       );
+      if (nestedPresent) {
+        const relative = `${options.prefix}/lib/postgresql/${moduleName}`;
+        await stageFile(nestedSource, path.join(staging, ...relative.split("/")));
+        artifacts.push({ mode: "code", path: relative });
+        continue;
+      }
+      if (!artifacts.some((artifact) => artifact.path === `${options.prefix}/lib/${moduleName}`)) {
+        throw new Error(
+          `PostgreSQL runtime module ${moduleName} is missing from the reviewed distribution.`,
+        );
+      }
     }
   }
 
   if (targetOs === "linux") await assertLinuxLibraryClosure(staging, artifacts, readDynamic);
+  if (targetOs === "win32")
+    await assertWindowsLibraryClosure(staging, artifacts, options.prefix, readWindowsImports!);
 
   const shareRoot = path.join(source, "share");
+  let sawWindowsExtensions = false;
   const walk = async (current: string, prefix: string): Promise<void> => {
     for (const entry of await readdir(current, { withFileTypes: true })) {
       if (entry.isSymbolicLink()) continue;
       const relative = `${prefix}/${entry.name}`;
       if (entry.isDirectory()) {
         if (relative === `${options.prefix}/share/doc`) continue;
+        // macOS and Linux build PostgreSQL without NLS and the runtime runs with LANG=C/LC_ALL=C.
+        if (targetOs === "win32" && relative === `${options.prefix}/share/locale`) continue;
+        if (targetOs === "win32" && relative === `${options.prefix}/share/extension`) {
+          sawWindowsExtensions = true;
+          artifacts.push(
+            ...(await stageWindowsPostgresExtensions(
+              path.join(current, entry.name),
+              staging,
+              relative,
+              stagedWindowsModules!,
+            )),
+          );
+          continue;
+        }
         await walk(path.join(current, entry.name), relative);
         continue;
       }
@@ -1192,7 +1273,372 @@ export async function stagePostgres(
     }
   };
   await walk(shareRoot, `${options.prefix}/share`);
+  if (targetOs === "win32") {
+    if (!sawWindowsExtensions && options.entrypoints.some((ep) => ep.toLowerCase() === "initdb"))
+      throw new Error("Windows PostgreSQL distribution is missing share/extension.");
+    await assertWindowsShareModuleReferences(
+      staging,
+      artifacts,
+      options.prefix,
+      stagedWindowsModules!,
+    );
+  }
   return artifacts;
+}
+
+/** Core server modules shipped by macOS and Linux PostgreSQL builds alongside BKI conversions. */
+const windowsPostgresCoreModules = [
+  ...postgresRuntimeModules,
+  "libpqwalreceiver",
+  "pgoutput",
+] as const;
+
+/** Windows 10+ Universal C Runtime API-set forwarders resolved directly by the OS loader. */
+const windowsUcrtDll = /^api-ms-win-crt-[a-z0-9-]+-l1-1-0\.dll$/u;
+
+/**
+ * Exact System32 DLLs imported by the reviewed PostgreSQL 18 runtime and its Visual C++ runtime.
+ * Anything outside this allowlist and UCRT must ship in the bundle's `bin/` directory, failing
+ * closed rather than silently resolving from the build machine or host PATH.
+ */
+const windowsSystemDlls: ReadonlySet<string> = new Set([
+  "advapi32.dll",
+  "bcrypt.dll",
+  "crypt32.dll",
+  "kernel32.dll",
+  "secur32.dll",
+  "shell32.dll",
+  "user32.dll",
+  "wldap32.dll",
+  "ws2_32.dll",
+]);
+
+function isWindowsSystemDll(name: string): boolean {
+  return windowsUcrtDll.test(name) || windowsSystemDlls.has(name);
+}
+
+const postgresLibdirPattern = /\$libdir\/([^\s'",;)]+)/gu;
+const extensionModulePathnamePattern =
+  /^\s*module_pathname\s*=\s*(?:'([^']+)'|"([^"]+)"|([^\s#]+))\s*(?:#.*)?$/mu;
+
+function parseLibdirModuleName(raw: string, sourceLabel: string): string {
+  const normalized = raw.replace(/\.dll$/iu, "").toLowerCase();
+  if (!/^[a-z0-9_][a-z0-9_.-]*$/u.test(normalized) || normalized.includes(".."))
+    throw new Error(`Invalid PostgreSQL $libdir module reference ${raw} in ${sourceLabel}.`);
+  return normalized;
+}
+
+async function windowsPostgresRequiredModules(source: string): Promise<readonly string[]> {
+  const bkiPath = path.join(source, "share", "postgres.bki");
+  const metadata = await lstat(bkiPath).catch(() => null);
+  if (!metadata?.isFile() || metadata.isSymbolicLink())
+    throw new Error("Windows PostgreSQL distribution is missing share/postgres.bki.");
+  const bki = await readFile(bkiPath, "utf8");
+  const modules = new Set<string>(windowsPostgresCoreModules);
+  for (const match of bki.matchAll(postgresLibdirPattern))
+    modules.add(parseLibdirModuleName(match[1]!, "share/postgres.bki"));
+  return [...modules].sort();
+}
+
+async function windowsDllMap(
+  directory: string,
+  label: string,
+  options: { readonly allowMissing?: boolean } = {},
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (options.allowMissing && (error as NodeJS.ErrnoException).code === "ENOENT") return map;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.name.toLowerCase().endsWith(".dll")) continue;
+    if (entry.isSymbolicLink())
+      throw new Error(`Windows PostgreSQL ${label} DLL ${entry.name} must not be a symbolic link.`);
+    if (!entry.isFile()) continue;
+    const key = entry.name.toLowerCase();
+    if (map.has(key))
+      throw new Error(
+        `Windows PostgreSQL ${label} has case-colliding DLL names: ${map.get(key)} and ${entry.name}.`,
+      );
+    map.set(key, entry.name);
+  }
+  return map;
+}
+
+/**
+ * Stage the exact Windows PostgreSQL runtime closure: the core server modules (matching macOS and
+ * Linux: plpgsql, dict_snowball, libpqwalreceiver, pgoutput, plus every `$libdir/*` conversion in
+ * `share/postgres.bki`) and the transitive static + delay-load `bin/*.dll` closure imported by the
+ * staged entrypoints and modules. Unused StackBuilder wxWidgets, ecpg, libcurl, and contrib DLLs
+ * stay out of the signed bundle.
+ */
+async function stageWindowsPostgresLibraries(
+  source: string,
+  staging: string,
+  prefix: string,
+  entrypoints: readonly string[],
+  readImports: (file: string) => Promise<PeImports> | PeImports,
+): Promise<{
+  readonly artifacts: readonly StagedArtifact[];
+  readonly modules: ReadonlySet<string>;
+}> {
+  const binDlls = await windowsDllMap(path.join(source, "bin"), "bin/");
+  for (const [lowerName, actualName] of binDlls) {
+    if (isWindowsSystemDll(lowerName))
+      throw new Error(
+        `Windows PostgreSQL bin/ contains ${actualName}, which collides with a Windows system DLL.`,
+      );
+  }
+  const libDlls = await windowsDllMap(path.join(source, "lib"), "lib/");
+  const nestedLibDlls = await windowsDllMap(
+    path.join(source, "lib", "postgresql"),
+    "lib/postgresql/",
+    { allowMissing: true },
+  );
+
+  const requiredModules = await windowsPostgresRequiredModules(source);
+  const artifacts: StagedArtifact[] = [];
+  const stagedModules = new Set<string>();
+  const queue: {
+    readonly kind: "bin" | "lib";
+    readonly relativePath: string;
+    readonly diskPath: string;
+  }[] = [];
+
+  for (const entrypoint of entrypoints) {
+    const relativePath = `${prefix}/bin/${entrypoint}.exe`;
+    queue.push({
+      kind: "bin",
+      relativePath,
+      diskPath: path.join(staging, ...relativePath.split("/")),
+    });
+  }
+
+  for (const module of requiredModules) {
+    const dllKey = `${module}.dll`;
+    const flatName = libDlls.get(dllKey);
+    const nestedName = nestedLibDlls.get(dllKey);
+    if (flatName && nestedName)
+      throw new Error(
+        `Windows PostgreSQL module ${dllKey} exists in both lib/ and lib/postgresql/.`,
+      );
+    if (!flatName && !nestedName)
+      throw new Error(
+        `PostgreSQL runtime module ${dllKey} is missing from the reviewed distribution.`,
+      );
+    const relativePath = flatName
+      ? `${prefix}/lib/${flatName}`
+      : `${prefix}/lib/postgresql/${nestedName}`;
+    const sourcePath = flatName
+      ? path.join(source, "lib", flatName)
+      : path.join(source, "lib", "postgresql", nestedName!);
+    const diskPath = path.join(staging, ...relativePath.split("/"));
+    await stageFile(sourcePath, diskPath);
+    artifacts.push({ mode: "code", path: relativePath });
+    stagedModules.add(module);
+    queue.push({ kind: "lib", relativePath, diskPath });
+  }
+
+  const hasPostgresExe = entrypoints.some((entrypoint) => entrypoint.toLowerCase() === "postgres");
+  const stagedBinDlls = new Set<string>();
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const parsed = await readImports(current.diskPath);
+    for (const rawImport of [...parsed.imports, ...parsed.delayImports]) {
+      const dependency = rawImport.toLowerCase();
+      if (windowsUcrtDll.test(dependency)) continue;
+      if (dependency === "postgres.exe") {
+        if (current.kind === "lib" && hasPostgresExe) continue;
+        throw new Error(
+          `Personal runtime ${current.relativePath} imports postgres.exe, which is only valid for staged PostgreSQL loadable modules when postgres.exe is staged.`,
+        );
+      }
+      const binName = binDlls.get(dependency);
+      if (binName) {
+        if (!stagedBinDlls.has(dependency)) {
+          stagedBinDlls.add(dependency);
+          const relativePath = `${prefix}/bin/${binName}`;
+          const diskPath = path.join(staging, ...relativePath.split("/"));
+          await stageFile(path.join(source, "bin", binName), diskPath);
+          artifacts.push({ mode: "code", path: relativePath });
+          queue.push({ kind: "bin", relativePath, diskPath });
+        }
+        continue;
+      }
+      if (windowsSystemDlls.has(dependency)) continue;
+      throw new Error(
+        `Personal runtime ${current.relativePath} imports ${dependency}, which is neither in PostgreSQL bin/ nor an allowed Windows system DLL.`,
+      );
+    }
+  }
+
+  return { artifacts, modules: stagedModules };
+}
+
+/**
+ * Re-parse every staged Windows PostgreSQL PE file and prove its static and delay-load imports are
+ * closed over the bundle's `bin/` directory, `postgres.exe` (for `lib/` modules only), UCRT, and
+ * the exact System32 allowlist. Mirrors {@link assertLinuxLibraryClosure}.
+ */
+export async function assertWindowsLibraryClosure(
+  staging: string,
+  artifacts: readonly StagedArtifact[],
+  prefix: string,
+  readImports: (file: string) => Promise<PeImports> | PeImports,
+): Promise<void> {
+  const binPrefix = `${prefix}/bin/`;
+  const libPrefix = `${prefix}/lib/`;
+  const stagedBinDlls = new Set<string>();
+  let hasPostgresExe = false;
+
+  for (const artifact of artifacts) {
+    if (!artifact.path.startsWith(binPrefix)) continue;
+    const name = path.posix.basename(artifact.path).toLowerCase();
+    if (artifact.mode === "executable" && name === "postgres.exe") hasPostgresExe = true;
+    if (artifact.mode !== "code" || !name.endsWith(".dll")) continue;
+    if (stagedBinDlls.has(name))
+      throw new Error(`Personal runtime has case-colliding Windows PostgreSQL DLL ${name}.`);
+    if (isWindowsSystemDll(name))
+      throw new Error(
+        `Personal runtime ${artifact.path} collides with an allowed Windows system DLL.`,
+      );
+    stagedBinDlls.add(name);
+  }
+
+  for (const artifact of artifacts) {
+    if (!artifact.path.startsWith(`${prefix}/`) || artifact.mode === "data") continue;
+    if (!/\.(?:exe|dll)$/iu.test(artifact.path)) continue;
+    const isLibModule = artifact.path.startsWith(libPrefix);
+    const isBinProgram = artifact.path.startsWith(binPrefix);
+    if (!isLibModule && !isBinProgram)
+      throw new Error(`Unexpected Windows PostgreSQL PE location: ${artifact.path}.`);
+    const parsed = await readImports(path.join(staging, ...artifact.path.split("/")));
+    for (const rawImport of [...parsed.imports, ...parsed.delayImports]) {
+      const dependency = rawImport.toLowerCase();
+      if (windowsUcrtDll.test(dependency)) continue;
+      if (dependency === "postgres.exe") {
+        if (isLibModule && hasPostgresExe) continue;
+        throw new Error(
+          `Personal runtime ${artifact.path} imports postgres.exe, which is only valid for staged PostgreSQL loadable modules when postgres.exe is staged.`,
+        );
+      }
+      if (stagedBinDlls.has(dependency)) continue;
+      if (windowsSystemDlls.has(dependency)) continue;
+      throw new Error(
+        `Personal runtime ${artifact.path} imports ${dependency}, which is neither staged in ${prefix}/bin/ nor an allowed Windows system DLL.`,
+      );
+    }
+  }
+}
+
+/**
+ * Keep only Windows `share/extension` entries whose `.control` file's `$libdir/<module>` actually
+ * ships in `lib/` (for PostgreSQL 18, `plpgsql`, matching macOS and Linux so
+ * `pg_available_extensions` never advertises broken contrib extensions).
+ */
+async function stageWindowsPostgresExtensions(
+  sourceDirectory: string,
+  staging: string,
+  relativePrefix: string,
+  stagedModules: ReadonlySet<string>,
+): Promise<readonly StagedArtifact[]> {
+  const entries = (await readdir(sourceDirectory, { withFileTypes: true })).filter(
+    (entry) => !entry.isSymbolicLink() && entry.isFile(),
+  );
+  const keptExtensions = new Set<string>();
+  for (const entry of entries) {
+    const lower = entry.name.toLowerCase();
+    if (!lower.endsWith(".control") || lower.includes("--")) continue;
+    const content = await readFile(path.join(sourceDirectory, entry.name), "utf8");
+    const match = extensionModulePathnamePattern.exec(content);
+    const pathname = match?.[1] ?? match?.[2] ?? match?.[3];
+    if (!pathname?.startsWith("$libdir/")) continue;
+    const moduleName = parseLibdirModuleName(
+      pathname.slice("$libdir/".length),
+      `${relativePrefix}/${entry.name}`,
+    );
+    if (stagedModules.has(moduleName)) keptExtensions.add(lower.slice(0, -".control".length));
+  }
+  if (!keptExtensions.has("plpgsql"))
+    throw new Error("Windows PostgreSQL share/extension is missing a staged plpgsql.control.");
+
+  const artifacts: StagedArtifact[] = [];
+  for (const entry of entries) {
+    const lower = entry.name.toLowerCase();
+    let keep = false;
+    for (const extension of keptExtensions) {
+      if (
+        lower === `${extension}.control` ||
+        (lower.startsWith(`${extension}--`) &&
+          (lower.endsWith(".sql") || lower.endsWith(".control")))
+      ) {
+        keep = true;
+        break;
+      }
+    }
+    if (!keep) continue;
+    const relative = `${relativePrefix}/${entry.name}`;
+    await stageFile(
+      path.join(sourceDirectory, entry.name),
+      path.join(staging, ...relative.split("/")),
+    );
+    artifacts.push({ mode: "data", path: relative });
+  }
+  return artifacts;
+}
+
+/** Verify every `$libdir/*` and `MODULE_PATHNAME` reference in staged Windows `share/` resolves. */
+async function assertWindowsShareModuleReferences(
+  staging: string,
+  artifacts: readonly StagedArtifact[],
+  prefix: string,
+  stagedModules: ReadonlySet<string>,
+): Promise<void> {
+  const sharePrefix = `${prefix}/share/`;
+  const extensionPrefix = `${prefix}/share/extension/`;
+  const timezonePrefix = `${prefix}/share/timezone/`;
+  const extensionModules = new Map<string, string>();
+
+  for (const artifact of artifacts) {
+    if (!artifact.path.startsWith(extensionPrefix)) continue;
+    const lower = path.posix.basename(artifact.path).toLowerCase();
+    if (!lower.endsWith(".control") || lower.includes("--")) continue;
+    const content = await readFile(path.join(staging, ...artifact.path.split("/")), "utf8");
+    const match = extensionModulePathnamePattern.exec(content);
+    const pathname = match?.[1] ?? match?.[2] ?? match?.[3];
+    if (!pathname?.startsWith("$libdir/")) continue;
+    const moduleName = parseLibdirModuleName(pathname.slice("$libdir/".length), artifact.path);
+    extensionModules.set(lower.slice(0, -".control".length), moduleName);
+  }
+
+  for (const artifact of artifacts) {
+    if (!artifact.path.startsWith(sharePrefix) || artifact.path.startsWith(timezonePrefix))
+      continue;
+    const content = await readFile(path.join(staging, ...artifact.path.split("/")), "utf8");
+    for (const match of content.matchAll(postgresLibdirPattern)) {
+      const moduleName = parseLibdirModuleName(match[1]!, artifact.path);
+      if (!stagedModules.has(moduleName))
+        throw new Error(
+          `Windows PostgreSQL share asset ${artifact.path} references $libdir/${moduleName}, which is not staged in ${prefix}/lib/.`,
+        );
+    }
+    if (content.includes("MODULE_PATHNAME")) {
+      if (!artifact.path.startsWith(extensionPrefix))
+        throw new Error(
+          `Windows PostgreSQL share asset ${artifact.path} uses MODULE_PATHNAME outside share/extension/.`,
+        );
+      const extensionName = path.posix.basename(artifact.path).split("--", 1)[0]!.toLowerCase();
+      const moduleName = extensionModules.get(extensionName);
+      if (!moduleName || !stagedModules.has(moduleName))
+        throw new Error(
+          `Windows PostgreSQL extension script ${artifact.path} uses MODULE_PATHNAME without a staged module.`,
+        );
+    }
+  }
 }
 
 /** What the dynamic loader reads from one ELF file. */

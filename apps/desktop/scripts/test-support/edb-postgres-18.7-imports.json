@@ -1,0 +1,1593 @@
+{
+  "version": "18.7-1",
+  "sha256": "ead0bbc27fb678fa24dcf86b738981323042abd073c744103bf7f3aed23f9a33",
+  "vcRuntimeNote": "bin/msvcp140.dll, bin/vcruntime140.dll, and bin/vcruntime140_1.dll are staged into bin/ from the Windows Visual C++ redistributable by scripts/build-desktop-installer.ts rather than extracted from the EDB archive.",
+  "bkiModules": [
+    "cyrillic_and_mic",
+    "euc2004_sjis2004",
+    "euc_cn_and_mic",
+    "euc_jp_and_sjis",
+    "euc_kr_and_mic",
+    "euc_tw_and_big5",
+    "latin2_and_win1250",
+    "latin_and_mic",
+    "utf8_and_big5",
+    "utf8_and_cyrillic",
+    "utf8_and_euc2004",
+    "utf8_and_euc_cn",
+    "utf8_and_euc_jp",
+    "utf8_and_euc_kr",
+    "utf8_and_euc_tw",
+    "utf8_and_gb18030",
+    "utf8_and_gbk",
+    "utf8_and_iso8859",
+    "utf8_and_iso8859_1",
+    "utf8_and_johab",
+    "utf8_and_sjis",
+    "utf8_and_sjis2004",
+    "utf8_and_uhc",
+    "utf8_and_win"
+  ],
+  "files": {
+    "bin/icudt77.dll": {
+      "imports": [],
+      "delayImports": []
+    },
+    "bin/icuin77.dll": {
+      "imports": [
+        "icuuc77.dll",
+        "KERNEL32.dll",
+        "MSVCP140.dll",
+        "VCRUNTIME140_1.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/icuio77.dll": {
+      "imports": [
+        "icuuc77.dll",
+        "icuin77.dll",
+        "MSVCP140.dll",
+        "VCRUNTIME140_1.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll",
+        "api-ms-win-crt-string-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/icutu77.dll": {
+      "imports": [
+        "icuuc77.dll",
+        "icuin77.dll",
+        "KERNEL32.dll",
+        "MSVCP140.dll",
+        "VCRUNTIME140_1.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/icuuc77.dll": {
+      "imports": [
+        "icudt77.dll",
+        "KERNEL32.dll",
+        "ADVAPI32.dll",
+        "MSVCP140.dll",
+        "VCRUNTIME140_1.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/initdb.exe": {
+      "imports": [
+        "libpq.dll",
+        "WS2_32.dll",
+        "libintl-9.dll",
+        "icuuc77.dll",
+        "KERNEL32.dll",
+        "ADVAPI32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libcrypto-3-x64.dll": {
+      "imports": [
+        "WS2_32.dll",
+        "ADVAPI32.dll",
+        "CRYPT32.dll",
+        "USER32.dll",
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libcurl.dll": {
+      "imports": [
+        "WLDAP32.dll",
+        "bcrypt.dll",
+        "ADVAPI32.dll",
+        "CRYPT32.dll",
+        "Secur32.dll",
+        "WS2_32.dll",
+        "IPHLPAPI.DLL",
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-multibyte-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libecpg.dll": {
+      "imports": [
+        "libpgtypes.dll",
+        "libpq.dll",
+        "libintl-9.dll",
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libecpg_compat.dll": {
+      "imports": [
+        "libecpg.dll",
+        "libpgtypes.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libiconv-2.dll": {
+      "imports": [
+        "KERNEL32.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libintl-9.dll": {
+      "imports": [
+        "ADVAPI32.dll",
+        "KERNEL32.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "libiconv-2.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/liblz4.dll": {
+      "imports": [
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libpgtypes.dll": {
+      "imports": [
+        "libintl-9.dll",
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libpq.dll": {
+      "imports": [
+        "WS2_32.dll",
+        "libintl-9.dll",
+        "Secur32.dll",
+        "WLDAP32.dll",
+        "libssl-3-x64.dll",
+        "libcrypto-3-x64.dll",
+        "KERNEL32.dll",
+        "SHELL32.dll",
+        "ADVAPI32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libssl-3-x64.dll": {
+      "imports": [
+        "libcrypto-3-x64.dll",
+        "WS2_32.dll",
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libxml2.dll": {
+      "imports": [
+        "bcrypt.dll",
+        "zlib1.dll",
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libxslt.dll": {
+      "imports": [
+        "libxml2.dll",
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/libzstd.dll": {
+      "imports": ["KERNEL32.dll"],
+      "delayImports": []
+    },
+    "bin/msvcp140.dll": {
+      "imports": [
+        "VCRUNTIME140.dll",
+        "VCRUNTIME140_1.dll",
+        "KERNEL32.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/pg_dump.exe": {
+      "imports": [
+        "libpq.dll",
+        "WS2_32.dll",
+        "libintl-9.dll",
+        "liblz4.dll",
+        "libzstd.dll",
+        "libcrypto-3-x64.dll",
+        "KERNEL32.dll",
+        "ADVAPI32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/pg_isready.exe": {
+      "imports": [
+        "libpq.dll",
+        "libintl-9.dll",
+        "KERNEL32.dll",
+        "ADVAPI32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/pg_restore.exe": {
+      "imports": [
+        "libpq.dll",
+        "WS2_32.dll",
+        "libintl-9.dll",
+        "liblz4.dll",
+        "libzstd.dll",
+        "libcrypto-3-x64.dll",
+        "KERNEL32.dll",
+        "ADVAPI32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/postgres.exe": {
+      "imports": [
+        "WS2_32.dll",
+        "icuuc77.dll",
+        "icuin77.dll",
+        "WLDAP32.dll",
+        "libintl-9.dll",
+        "libxml2.dll",
+        "liblz4.dll",
+        "libssl-3-x64.dll",
+        "libcrypto-3-x64.dll",
+        "libzstd.dll",
+        "Secur32.dll",
+        "KERNEL32.dll",
+        "ADVAPI32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-multibyte-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/psql.exe": {
+      "imports": [
+        "libpq.dll",
+        "libintl-9.dll",
+        "KERNEL32.dll",
+        "ADVAPI32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/testplug.dll": {
+      "imports": ["VCRUNTIME140.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "KERNEL32.dll"],
+      "delayImports": []
+    },
+    "bin/vcruntime140.dll": {
+      "imports": [
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/vcruntime140_1.dll": {
+      "imports": [
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "VCRUNTIME140.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/wxbase3212u_net_vc_x64_custom.dll": {
+      "imports": [
+        "wxbase3212u_vc_x64_custom.dll",
+        "KERNEL32.dll",
+        "USER32.dll",
+        "WS2_32.dll",
+        "VCRUNTIME140_1.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/wxbase3212u_vc_x64_custom.dll": {
+      "imports": [
+        "KERNEL32.dll",
+        "USER32.dll",
+        "SHELL32.dll",
+        "SHLWAPI.dll",
+        "ole32.dll",
+        "ADVAPI32.dll",
+        "VERSION.dll",
+        "MSVCP140.dll",
+        "VCRUNTIME140.dll",
+        "VCRUNTIME140_1.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/wxbase3212u_xml_vc_x64_custom.dll": {
+      "imports": [
+        "wxbase3212u_vc_x64_custom.dll",
+        "KERNEL32.dll",
+        "VCRUNTIME140_1.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/wxmsw3212u_adv_vc_x64_custom.dll": {
+      "imports": ["VCRUNTIME140.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "KERNEL32.dll"],
+      "delayImports": []
+    },
+    "bin/wxmsw3212u_aui_vc_x64_custom.dll": {
+      "imports": [
+        "wxmsw3212u_core_vc_x64_custom.dll",
+        "wxbase3212u_vc_x64_custom.dll",
+        "USER32.dll",
+        "GDI32.dll",
+        "UxTheme.dll",
+        "VCRUNTIME140_1.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/wxmsw3212u_core_vc_x64_custom.dll": {
+      "imports": [
+        "wxbase3212u_vc_x64_custom.dll",
+        "KERNEL32.dll",
+        "USER32.dll",
+        "GDI32.dll",
+        "COMDLG32.dll",
+        "WINSPOOL.DRV",
+        "SHELL32.dll",
+        "SHLWAPI.dll",
+        "ole32.dll",
+        "OLEAUT32.dll",
+        "COMCTL32.dll",
+        "RPCRT4.dll",
+        "WINMM.dll",
+        "OLEACC.dll",
+        "UxTheme.dll",
+        "MSVCP140.dll",
+        "MSIMG32.dll",
+        "VCRUNTIME140.dll",
+        "VCRUNTIME140_1.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/wxmsw3212u_html_vc_x64_custom.dll": {
+      "imports": [
+        "wxmsw3212u_core_vc_x64_custom.dll",
+        "wxbase3212u_vc_x64_custom.dll",
+        "MSVCP140.dll",
+        "VCRUNTIME140_1.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/wxmsw3212u_xrc_vc_x64_custom.dll": {
+      "imports": [
+        "wxmsw3212u_html_vc_x64_custom.dll",
+        "wxmsw3212u_core_vc_x64_custom.dll",
+        "wxbase3212u_xml_vc_x64_custom.dll",
+        "wxbase3212u_vc_x64_custom.dll",
+        "MSVCP140.dll",
+        "VCRUNTIME140_1.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "bin/zlib1.dll": {
+      "imports": [
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/_int.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/amcheck.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/auth_delay.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/auto_explain.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/autoinc.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/basebackup_to_shell.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/basic_archive.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/bloom.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/bool_plperl.dll": {
+      "imports": [
+        "perl542.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/btree_gin.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/btree_gist.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/citext.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/cube.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/cyrillic_and_mic.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/dblink.dll": {
+      "imports": [
+        "libpq.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/dict_int.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/dict_snowball.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/dict_xsyn.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/earthdistance.dll": {
+      "imports": [
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/euc2004_sjis2004.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/euc_cn_and_mic.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/euc_jp_and_sjis.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/euc_kr_and_mic.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/euc_tw_and_big5.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/file_fdw.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/fuzzystrmatch.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/hstore.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/hstore_plperl.dll": {
+      "imports": [
+        "perl542.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/hstore_plpython3.dll": {
+      "imports": [
+        "python313.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/insert_username.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/isn.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/jsonb_plperl.dll": {
+      "imports": [
+        "perl542.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/jsonb_plpython3.dll": {
+      "imports": [
+        "python313.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/latin2_and_win1250.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/latin_and_mic.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/libpqwalreceiver.dll": {
+      "imports": [
+        "libpq.dll",
+        "postgres.exe",
+        "libintl-9.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/lo.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/ltree.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/ltree_plpython3.dll": {
+      "imports": [
+        "python313.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/moddatetime.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pageinspect.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/passwordcheck.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pg_buffercache.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pg_freespacemap.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pg_logicalinspect.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pg_overexplain.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pg_prewarm.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pg_stat_statements.dll": {
+      "imports": [
+        "postgres.exe",
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pg_surgery.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pg_trgm.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pg_visibility.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pg_walinspect.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pgcrypto.dll": {
+      "imports": [
+        "libcrypto-3-x64.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pgevent.dll": {
+      "imports": [
+        "KERNEL32.dll",
+        "USER32.dll",
+        "ADVAPI32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pgoutput.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pgrowlocks.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pgstattuple.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pgxml.dll": {
+      "imports": [
+        "libxml2.dll",
+        "libxslt.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/plperl.dll": {
+      "imports": [
+        "perl542.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/plpgsql.dll": {
+      "imports": [
+        "postgres.exe",
+        "libintl-9.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/plpython3.dll": {
+      "imports": [
+        "python313.dll",
+        "postgres.exe",
+        "libintl-9.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/pltcl.dll": {
+      "imports": [
+        "tcl86t.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/plugin_debugger.dll": {
+      "imports": [
+        "postgres.exe",
+        "WS2_32.dll",
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/postgres_fdw.dll": {
+      "imports": [
+        "libpq.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/refint.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/seg.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/sslinfo.dll": {
+      "imports": [
+        "libcrypto-3-x64.dll",
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/system_stats.dll": {
+      "imports": [
+        "postgres.exe",
+        "KERNEL32.dll",
+        "ole32.dll",
+        "OLEAUT32.dll",
+        "pdh.dll",
+        "IPHLPAPI.DLL",
+        "WS2_32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/tablefunc.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/tcn.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/test_decoding.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/tsm_system_rows.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/tsm_system_time.dll": {
+      "imports": [
+        "postgres.exe",
+        "KERNEL32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/unaccent.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_big5.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_cyrillic.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_euc2004.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_euc_cn.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_euc_jp.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_euc_kr.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_euc_tw.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_gb18030.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_gbk.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_iso8859.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_iso8859_1.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_johab.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_sjis.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_sjis2004.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_uhc.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/utf8_and_win.dll": {
+      "imports": [
+        "postgres.exe",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "KERNEL32.dll"
+      ],
+      "delayImports": []
+    },
+    "lib/uuid-ossp.dll": {
+      "imports": [
+        "postgres.exe",
+        "KERNEL32.dll",
+        "ADVAPI32.dll",
+        "VCRUNTIME140.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll"
+      ],
+      "delayImports": []
+    }
+  }
+}
