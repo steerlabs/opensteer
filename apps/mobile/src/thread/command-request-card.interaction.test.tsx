@@ -105,7 +105,8 @@ const part: CommandRequestPart = {
   type: "connection.update",
   family: "connections",
   face: "widen-self",
-  summary: "Change a connected agent's access: “Research” · Asked by the external agent “Research”",
+  summary:
+    "Change a connected agent's access: “Research” · Asked by the connected agent “Research”",
   sentence: "Change a connected agent's access: “Research”",
   gives: null,
   command: {
@@ -248,9 +249,9 @@ describe("a command an agent proposed, on the phone", () => {
         (span) => span.textContent,
       );
     expect(node.textContent).toContain("Change a connected agent's access: “Research”");
-    expect(node.textContent).toContain("Asked by the external agent “Research”");
+    expect(node.textContent).toContain("Asked by the connected agent “Research”");
     expect(node.textContent).toContain(
-      "Proposed by the external agent “Research”, exactly as it would run",
+      "Proposed by the connected agent “Research”, exactly as it would run",
     );
     expect(row("/connectionId")).toEqual(["Connected agent", '"mcn_1"', "“Research”"]);
     expect(row("/expectedRevision")).toEqual(["As of version", "3"]);
@@ -263,7 +264,7 @@ describe("a command an agent proposed, on the phone", () => {
     expect(row("/grant/resources/0/access")).toEqual(["Access", '"use"']);
     expect(node.querySelectorAll('[data-testid^="command-row:"]')).toHaveLength(10);
     expect(node.textContent).toContain(
-      "The external agent says (its own words, not checked by Opensteer)",
+      "The connected agent says (its own words, not checked by Opensteer)",
     );
     expect(node.textContent).toContain(
       "Allow runs it as you, exactly as shown. Not now tells the agent no.",
@@ -427,7 +428,7 @@ describe("a command an agent proposed, on the phone", () => {
     ["automation", "Automations", "Schedules"],
     ["browser-profiles", "Browser profiles", "BrowserProfiles"],
     ["chrome", "Chrome", "Chrome"],
-    ["connected-agent", "External agents", "SettingsExternalAgents"],
+    ["connected-agent", "Connected agents", "SettingsExternalAgents"],
     ["device-access", "Devices", "SettingsDevices"],
     ["device-apps", "Devices", "SettingsDevices"],
     ["general-settings", "General settings", "SettingsGeneral"],

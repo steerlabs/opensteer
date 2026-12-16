@@ -203,7 +203,7 @@ function InstallMenu(): null {
   return null;
 }
 
-const menuHint = "Shows your tasks, Tabs and external agents";
+const menuHint = "Shows your tasks, Tabs and connected agents";
 
 /**
  * A trailing Search in a root's bar, for finding any task. iOS draws UIKit's own bar item;

@@ -103,6 +103,8 @@ export type NativeSettingsRow =
       readonly addressIn?: "label" | "detail";
       /** The row opens a page about this thing rather than acting at once. */
       readonly opens?: boolean;
+      /** Inline disclosure, with its state announced by both platforms. */
+      readonly expanded?: boolean;
       /** The integration or plugin whose mark leads the row. */
       readonly mark?: RowMark;
       /** A system or product icon leading the row. */
@@ -138,6 +140,7 @@ export type NativeSettingsRow =
       readonly kind: "input";
       readonly label: string;
       readonly secure?: boolean;
+      readonly verbatim?: boolean;
       readonly value: string;
       readonly onChange: (value: string) => void;
       /** Return on the keyboard, where the platform reports it. */
