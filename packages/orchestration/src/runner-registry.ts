@@ -67,7 +67,6 @@ import {
   type RunnerModuleName,
   type RunnerModuleReadiness,
   type RunnerModuleReadinessReport,
-  type RunnerOperationalReport,
   type HarnessAuthenticationState,
   type ModelServer,
   type HarnessInstanceCatalog,
@@ -250,12 +249,6 @@ type RunnerHarnessCatalogInvalidated = Extract<
     readonly type: "runner.harness-catalog-invalidated";
   }
 >;
-type RunnerHarnessInstallation = Extract<
-  RunnerOperationalMessage,
-  {
-    readonly type: "runner.harness-installation";
-  }
->;
 export interface RunnerRegistryHooks {
   bindRunFileTransfer?(
     transfer: RunFileTransfer,
@@ -362,14 +355,7 @@ export interface RunnerRegistryHooks {
     identity: RunnerIdentity,
     invalidation: RunnerHarnessCatalogInvalidated,
   ): Promise<void>;
-  onHarnessInstallation?(
-    identity: RunnerIdentity,
-    installation: RunnerHarnessInstallation,
-  ): Promise<void>;
-  onHarnessInstall?(
-    identity: RunnerIdentity,
-    install: Extract<RunnerOperationalReport, { type: "runner.harness-install" }>,
-  ): Promise<void>;
+  onHarnessDriverChanged?(identity: RunnerIdentity): Promise<void>;
   onSessionBound?(identity: RunnerIdentity, binding: RunnerSessionBound): Promise<void>;
   onRunWorking?(identity: RunnerIdentity, working: RunnerRunWorking): Promise<void>;
   onTriggerResult?(
@@ -3840,59 +3826,33 @@ export class RunnerRegistry {
           ).catch(() => undefined);
         }
         break;
-      case "runner.harness-installation": {
-        const agents = connection.identity.modules.agents;
-        if (agents) {
-          connection.identity = {
-            ...connection.identity,
-            modules: {
-              ...connection.identity.modules,
-              agents: {
-                ...agents,
-                harnessDrivers: agents.harnessDrivers.map((driver) =>
-                  driver.driverKind === message.driverKind
-                    ? {
-                        ...driver,
-                        installation: message.installation,
-                      }
-                    : driver,
-                ),
-              },
-            },
-          };
-        }
-        if (this.#hooks.onHarnessInstallation) {
-          void this.#runHook(() =>
-            this.#hooks.onHarnessInstallation?.(connection.identity, message),
-          ).catch(() => undefined);
-        }
-        break;
-      }
+      case "runner.harness-driver":
+      case "runner.harness-installation":
       case "runner.harness-install": {
         const agents = connection.identity.modules.agents;
-        if (agents) {
-          connection.identity = {
-            ...connection.identity,
-            modules: {
-              ...connection.identity.modules,
-              agents: {
-                ...agents,
-                harnessDrivers: agents.harnessDrivers.map((driver) =>
-                  driver.driverKind === message.driverKind
-                    ? {
-                        ...driver,
-                        install: message.install,
-                      }
-                    : driver,
-                ),
-              },
-            },
-          };
-        }
-        if (this.#hooks.onHarnessInstall) {
-          void this.#runHook(() =>
-            this.#hooks.onHarnessInstall?.(connection.identity, message),
-          ).catch(() => undefined);
+        if (!agents) break;
+        const harnessDrivers = agents.harnessDrivers.map((driver) => {
+          if (driver.driverKind !== message.driverKind) return driver;
+          if (message.type === "runner.harness-installation")
+            return { ...driver, installation: message.installation };
+          if (message.type === "runner.harness-install")
+            return { ...driver, install: message.install };
+          // Only a handshake can advertise a newly runnable driver and its access modes.
+          if (driver.readiness === "unavailable") return driver;
+          const { managedRuntime, sources, steering } = message;
+          return { ...driver, managedRuntime, sources, steering };
+        });
+        connection.identity = {
+          ...connection.identity,
+          modules: {
+            ...connection.identity.modules,
+            agents: { ...agents, harnessDrivers },
+          },
+        };
+        if (this.#hooks.onHarnessDriverChanged) {
+          void this.#runHook(() => this.#hooks.onHarnessDriverChanged?.(connection.identity)).catch(
+            () => undefined,
+          );
         }
         break;
       }

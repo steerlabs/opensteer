@@ -33,7 +33,8 @@ the engine shows a failure and a command you can copy when one is available.
 - **Included with Opensteer** identifies the bundled copies of Codex, OpenCode
   and Pi. Update Opensteer to refresh them. If Codex also shows **Installed CLI**,
   the Update button changes the copy used by your terminal and its sign-in.
-- Opensteer downloads Antigravity on first use and checks for updates daily.
+- Opensteer downloads Antigravity when you add the first account on a computer
+  and checks for updates daily.
   It verifies the download and starts the new version to check its ACP connection
   before switching. A failed check leaves the working copy available. Google
   provides builds for macOS, Windows and Linux on x64 and arm64. Once installed,

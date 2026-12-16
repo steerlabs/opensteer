@@ -107,7 +107,6 @@ import {
   type HarnessInstanceDefinition,
   type HarnessObservedConnection,
   type HarnessRegistry,
-  type HarnessSourceDescriptor,
   type ResolvedEngineInstallation,
   type HarnessProcessLaunchWrapper,
   type HarnessSharedEngineLaunch,
@@ -216,11 +215,12 @@ import { RunJournal, RunJournalError } from "./run-journal.js";
 export type RefreshedRunCredentials = { readonly run: string } | null;
 
 /** Which engines a driver advertisement says this computer can run, and through what. */
-export type HarnessDriverAvailability = Pick<RunnerHarnessDriver, "driverKind" | "readiness"> & {
-  readonly managedRuntime?: import("@opensteer/protocol").HarnessManagedRuntime | undefined;
-  readonly sources?: readonly Pick<HarnessSourceDescriptor, "sourceId" | "stateKinds">[];
-  readonly steering?: boolean | undefined;
-};
+export type HarnessDriverAvailability =
+  | Pick<Extract<RunnerHarnessDriver, { readiness: "unavailable" }>, "driverKind" | "readiness">
+  | Pick<
+      Exclude<RunnerHarnessDriver, { readiness: "unavailable" }>,
+      "driverKind" | "readiness" | "managedRuntime" | "sources" | "steering"
+    >;
 
 export type ProxyTokenRenewalTarget = Extract<
   RunnerOperationalReport,
@@ -1185,20 +1185,32 @@ export class RunnerRuntime {
     return { kind: "bundled", version: harnessRuntimeVersion(entry.kind) } as const;
   }
 
-  /**
-   * The part of `harnessDrivers` that a CLI appearing or going changes, read
-   * from PATH lookups alone (no version probe, process or network), so a
-   * connection can compare it with what it advertised when explicitly refreshed.
-   */
+  /** The live fields shared by the initial advertisement and later capability reports. */
+  #driverDetails(kind: HarnessId, capabilities = this.#harnesses.driverCapabilities(kind)) {
+    const managedRuntime = this.#managedRuntime(kind);
+    return {
+      ...(managedRuntime ? { managedRuntime } : {}),
+      steering: capabilities?.steering ?? false,
+      sources: (this.#harnesses.driverSources(kind) ?? []).map((source) => ({
+        ...source,
+        fields: source.fields.map(({ options, ...field }) => ({
+          ...field,
+          ...(options ? { options: options.map((option) => ({ ...option })) } : {}),
+        })),
+        stateKinds: [...source.stateKinds],
+      })),
+    };
+  }
+
+  /** Cheap to recheck without a process, version probe or network request. */
   harnessDriverAvailability(): readonly HarnessDriverAvailability[] {
-    return this.#harnesses.listDrivers().map(({ kind, readiness }) => ({
-      driverKind: kind,
-      readiness: readiness.status,
-      managedRuntime: readiness.status === "unavailable" ? undefined : this.#managedRuntime(kind),
-      steering: this.#harnesses.driverCapabilities(kind)?.steering ?? false,
-      sources:
-        readiness.status === "unavailable" ? [] : (this.#harnesses.driverSources(kind) ?? []),
-    }));
+    return this.#harnesses
+      .listDrivers()
+      .map(({ kind, readiness }) =>
+        readiness.status === "unavailable"
+          ? { driverKind: kind, readiness: readiness.status }
+          : { driverKind: kind, readiness: readiness.status, ...this.#driverDetails(kind) },
+      );
   }
 
   hasActiveAuthenticationAttempts(): boolean {
@@ -1321,14 +1333,13 @@ export class RunnerRuntime {
       this.#driverInstallOperations.delete(kind);
       const capabilities = this.#harnesses.driverCapabilities(kind);
       const nativeImages = capabilities?.messageAttachments?.nativeImages;
-      const managedRuntime = this.#managedRuntime(kind);
       return {
         // A runnable driver always declares at least one access mode; the Host
         // refuses every mode a driver does not advertise, so an empty list
         // would leave the engine unable to run any Thread at all.
         accessModes: [...accessModes[index]!],
         driverKind: kind,
-        ...(managedRuntime ? { managedRuntime } : {}),
+        ...this.#driverDetails(kind, capabilities),
         ...(installation ? { installation } : {}),
         ...(capabilities?.voiceCalls ? { voiceCalls: true } : {}),
         mcpImageContent: capabilities?.mcpImageContent ?? false,
@@ -1347,17 +1358,6 @@ export class RunnerRuntime {
           : {}),
         ...(readiness.note ? { note: readiness.note } : {}),
         readiness: readiness.status,
-        steering: capabilities?.steering ?? false,
-        // The registry marks an engine unavailable when no source can run on
-        // this computer, so runnable advertisements always have a source.
-        sources: (this.#harnesses.driverSources(kind) ?? []).map((source) => ({
-          ...source,
-          fields: source.fields.map(({ options, ...field }) => ({
-            ...field,
-            ...(options ? { options: options.map((option) => ({ ...option })) } : {}),
-          })),
-          stateKinds: [...source.stateKinds],
-        })),
       };
     });
   }
