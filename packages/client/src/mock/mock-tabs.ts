@@ -606,7 +606,7 @@ export class MockTabCatalog {
       const serverState = plugin?.server?.state;
       state =
         plugin?.access === "off"
-          ? unavailable("plugin-off", "This plugin is turned off.")
+          ? unavailable("plugin-off", "Set this plugin to Allow to open its page.")
           : serverState === "stopped"
             ? unavailable("plugin-stopped", "This plugin's server is stopped.")
             : serverState === "failed"

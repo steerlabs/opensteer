@@ -183,7 +183,7 @@ integration("a plugin's tab opens from its canonical page record", () => {
       ).toMatchObject({
         state: "unavailable",
         unavailableCode: "plugin-off",
-        unavailableReason: "This plugin is turned off.",
+        unavailableReason: "Set this plugin to Allow to open its page.",
       });
 
       // Turning it back on and dropping its page projects `plugin-no-page`.

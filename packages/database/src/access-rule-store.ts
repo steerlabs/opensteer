@@ -32,6 +32,7 @@ import { administrationCommand, type CommandIdentity } from "./administration-co
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import {
+  allowsAllApps,
   compileDeviceAccess,
   computerRows,
   deviceRules,
@@ -189,7 +190,7 @@ export async function setAccessRule(
             if (change.runTasks !== undefined) rules.kept.runTasks = change.runTasks;
           } else if (device.kind === "phone" || device.kind === "agent-phone")
             invalid("Choose this phone’s screen.");
-          else if (change.rule === "allow" && device.platform !== "macos")
+          else if (change.rule === "allow" && !allowsAllApps(device.platform))
             invalid("Allow each app separately on this device.");
           if (change.rule === null) delete rules[change.kind];
           else rules[change.kind] = change.rule;

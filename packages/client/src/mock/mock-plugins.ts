@@ -1439,7 +1439,8 @@ export class MockPlugins {
         ? {
             reference: { kind: "plugin", pluginId: plugin.id },
             // As on the Host: only turning the plugin off closes its page.
-            unavailable: plugin.access === "off" ? "Turn this plugin on to open its page." : null,
+            unavailable:
+              plugin.access === "off" ? "Set this plugin to Allow to open its page." : null,
           }
         : null,
       server: plugin.server

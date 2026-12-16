@@ -653,7 +653,7 @@ export function compositeBackend(
     callTool: (input, options) =>
       Effect.gen(function* () {
         const supplied = input.input;
-        const permission = yield* permissionFor("callTool", input.app, input.tool, {
+        let permission = yield* permissionFor("callTool", input.app, input.tool, {
           ...(supplied &&
           typeof supplied === "object" &&
           "accountId" in supplied &&
@@ -762,6 +762,26 @@ export function compositeBackend(
         const selectedVersion =
           engineVersion ??
           (recordTarget ? (yield* engine.apps.get({ app: input.app, owner })).activeVersion : null);
+        const ask = permission.askAccounts?.[input.app];
+        const asking =
+          ask &&
+          (yield* accounts.askingAccount(
+            input.app,
+            selectedVersion ?? engineVersion,
+            { access: permission.accountAccess?.[input.app], ask },
+            write,
+            input.tool,
+          ));
+        if (asking) {
+          permission = yield* permissionFor("callTool", input.app, input.tool, {
+            version: selectedVersion ?? engineVersion,
+            write,
+            requestedAccountId: asking,
+          });
+          const waiting = blocker(permission, input.app, tool);
+          if (waiting) return yield* refused(waiting);
+          if (!permission.allowed) return yield* Effect.fail(forbidden());
+        }
         const selection = yield* selectionFor(
           { app: input.app, version: selectedVersion ?? engineVersion },
           permission,

@@ -621,7 +621,10 @@ export class PluginAuthority {
       this.options.access &&
       (asking ||
         input.plugin.startsWith("app_device_") ||
-        decision.askAccounts?.[input.plugin]?.length ||
+        // An account nobody named is asked about only once the engine finds the tool needs it.
+        decision.askAccounts?.[input.plugin]?.some(
+          (row) => row.accountId === input.requestedAccountId,
+        ) ||
         pluginDecision(decision, input.plugin, tool).answer === "ask")
     ) {
       const access = this.options.access();
@@ -634,14 +637,21 @@ export class PluginAuthority {
             ...(decision.accountAccess?.[plugin] ?? []),
             ...(decision.askAccounts?.[plugin] ?? []),
           ].map((r) => r.accountId);
-      const target = await pluginAccessTarget(
-        access,
-        scope.caller,
-        input.plugin,
-        tool,
-        { accountId: input.requestedAccountId },
-        links,
-      );
+      let target: Awaited<ReturnType<typeof pluginAccessTarget>>;
+      try {
+        target = await pluginAccessTarget(
+          access,
+          scope.caller,
+          input.plugin,
+          tool,
+          { accountId: input.requestedAccountId },
+          links,
+        );
+      } catch (error) {
+        // Several accounts ask and the call named none: the program is told to name one.
+        if (!(error instanceof OpensteerError) || error.code !== "bad_request") throw error;
+        return { ...decision, allowed: false, reason: "plugin-ask", accessNext: error.message };
+      }
       if (target && (await access.decision(scope.caller, target, tool)).answer === "ask") {
         const waiting = await access.ask(scope.caller, target, {
           tool,

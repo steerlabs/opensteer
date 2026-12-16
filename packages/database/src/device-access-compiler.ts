@@ -94,6 +94,10 @@ export function thingDefinitionId(
   if (target.kind === "screen") return platform === "ios" ? "iphone-screen" : "android-phone";
   return "macos-app";
 }
+/** Only a Mac's apps can all be allowed at once. Elsewhere agents use the person's own pointer. */
+export function allowsAllApps(platform: string | null) {
+  return platform === "macos";
+}
 export function thingDecision(
   device: RuledDevice,
   platform: string | null,
@@ -106,7 +110,7 @@ export function thingDecision(
       ? "shared-input"
       : definitionId !== "macos-app"
         ? "plugin"
-        : platform === "macos"
+        : allowsAllApps(platform)
           ? "app"
           : "shared-input",
     own,

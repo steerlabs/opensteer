@@ -233,7 +233,8 @@ export class PluginExecutions {
         result: {
           status: "refused",
           code: "plugin_off",
-          reason: "This plugin is off, so its tool was not called. Turn it on in Plugins.",
+          reason:
+            "This plugin isn’t set to Allow, so its tool was not called. Change it in Plugins.",
         },
       };
     const readmit = async (tx: typeof database): Promise<void> => {

@@ -1634,7 +1634,7 @@ describe("a plugin page's card and its tab", () => {
       const off = await renderCard("off");
       expect(off.textContent).toContain("Budget");
       expect(off.textContent).toContain(
-        "This plugin is turned off. Turn it on in Settings → Plugins.",
+        "Set this plugin to Allow in Settings → Plugins to open its page.",
       );
       expect(off.textContent).not.toContain("Open");
       expect(frame(off)).toBeNull();

@@ -9,6 +9,7 @@ import {
 } from "@opensteer/core";
 import {
   AgentConnectionStore,
+  allowsAllApps,
   devicePlugins,
   deviceRules,
   ruledDevice,
@@ -23,7 +24,7 @@ import {
   type AccessTarget,
   type AccessPluginView,
 } from "@opensteer/protocol";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { pluginAccessView } from "./plugin-access-view.js";
 
 export async function accessView(
@@ -55,6 +56,19 @@ export async function accessView(
         grant?.scope === "selected"
           ? []
           : (await new AgentConnectionStore(tx).list(owner)).slice(0, 200);
+      // A Mac always has apps to control. Another computer has them once its Runner says so.
+      const computerUse = new Set(
+        (
+          await tx
+            .selectFrom("deviceDrivers")
+            .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+            .select("deviceDrivers.deviceId")
+            .where("deviceDrivers.role", "=", "self")
+            .where("deviceDrivers.detachedAt", "is", null)
+            .where(sql<boolean>`runners.module_descriptors ? 'integrations'`)
+            .execute()
+        ).map((row) => row.deviceId),
+      );
       const reaches = (target: AccessTarget) => reachesAccessTarget(grant, target, rows);
       const also = (target: AccessTarget) =>
         agents
@@ -132,11 +146,14 @@ export async function accessView(
         }
         const appsRule = deviceReachRule(ruled, "apps");
         const apps =
-          !phone && (set.length || reaches({ kind: "apps", deviceId }))
+          !phone &&
+          (platform === "macos" || computerUse.has(deviceId) || set.length) &&
+          (set.length || reaches({ kind: "apps", deviceId }))
             ? {
-                rule: appsRule === "allow" && platform !== "macos" ? ("ask" as const) : appsRule,
+                rule:
+                  appsRule === "allow" && !allowsAllApps(platform) ? ("ask" as const) : appsRule,
                 own: rules.apps ?? null,
-                canAllowAll: platform === "macos",
+                canAllowAll: allowsAllApps(platform),
                 set,
               }
             : null;

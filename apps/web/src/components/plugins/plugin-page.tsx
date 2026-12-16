@@ -263,7 +263,7 @@ export function PluginPageView({
   const { view, failed, reason, retry, reopen } = useAppView(hostClient, pluginId, theme);
   const unavailable =
     reason === pluginOffReason
-      ? "This plugin is turned off."
+      ? "Set this plugin to Allow to open its page."
       : reason === pluginNoPageReason
         ? "This plugin has no page now."
         : null;

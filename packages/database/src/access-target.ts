@@ -4,6 +4,7 @@ import type { Kysely } from "kysely";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { connectionGrantsAsHeld } from "./resource-access.js";
 import {
+  allowsAllApps,
   devicePlugins,
   ruledDevice,
   thingDecision,
@@ -148,7 +149,7 @@ export async function accessSubject(
       reach === "selected" ||
       // The main computer's files are no setting of the person's, so nobody is asked about them.
       (target.kind === "files" && device.kind === "home" && reach === "ask") ||
-      (target.kind === "apps" && device.platform !== "macos" && reach === "ask")
+      (target.kind === "apps" && !allowsAllApps(device.platform) && reach === "ask")
         ? ("refuse" as const)
         : reach;
     return {

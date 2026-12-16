@@ -1210,7 +1210,7 @@ export class UiBuildService {
       const reason = result.reason.slice(0, refusalDetailMax);
       throw refuse(
         result.status === "refused" && result.code === "plugin_off"
-          ? `${sidebar.plugin} is off, so its sidebar tool was not called. Turn it on in Plugins, then publish again.`
+          ? `${sidebar.plugin} isn’t set to Allow, so its sidebar tool was not called. Change it in Plugins, then publish again.`
           : result.status === "refused" && result.code === "not_read_only"
             ? `${tool} is not a read tool, and the phone calls it only as a read. Mark it read-only (readOnly, or readOnlyHint for an MCP tool).`
             : result.status === "failed"

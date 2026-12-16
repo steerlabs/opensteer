@@ -473,6 +473,29 @@ export function engineAccounts(options: {
         ),
       };
     });
+  /**
+   * The account to ask the person about before this call: one it has no other account for, that
+   * asks first. An app that takes any number of accounts runs without them when several ask and
+   * the call named none, as it does when none is linked.
+   */
+  const askingAccount = (
+    app: AppId,
+    version: VersionId | undefined,
+    permission: { access: PluginAccountAccess | undefined; ask: PluginAccountAccess },
+    write: boolean,
+    tool: string,
+  ) =>
+    Effect.gen(function* () {
+      const { access, ask } = permission;
+      if (!access || !ask.length) return undefined;
+      const { userLinks } = yield* resolved(yield* get(app), version);
+      const allowed = scopedAccountLinks(userLinks, access, write, tool);
+      const asking = scopedAccountLinks(userLinks, ask, write, tool);
+      for (const [name, slot] of Object.entries(asking))
+        if (!allowed[name]?.accounts.length && slot.accounts.length === 1)
+          return slot.accounts[0]!.id;
+      return undefined;
+    });
   const accounts = (
     app: AppId,
     version?: VersionId,
@@ -1061,6 +1084,7 @@ export function engineAccounts(options: {
     pinConnection,
     reviewedConnection,
     accounts,
+    askingAccount,
     resolved,
     scheduleAccounts: (app: AppId, name: string) =>
       Effect.flatMap(options.scheduleAccess(app, name), (access) =>

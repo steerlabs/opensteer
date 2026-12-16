@@ -489,7 +489,7 @@ export async function pluginScreen(
           reference: { kind: "plugin" as const, pluginId },
           unavailable:
             access === "off"
-              ? "Turn this plugin on to open its page."
+              ? "Set this plugin to Allow to open its page."
               : sources.pages
                 ? null
                 : "Plugin pages are unavailable on this Host.",

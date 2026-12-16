@@ -105,7 +105,7 @@ export type SurfaceTree =
 
 /** The quiet lines the sidebar shows under the standard sidebar when its tree can't be drawn. */
 export const sidebarLines = {
-  off: "This interface’s plugin is off, so the standard sidebar shows. Turn it on in Plugins.",
+  off: "This interface’s plugin isn’t set to Allow, so the standard sidebar shows. Change it in Plugins.",
   gone: "This interface’s plugin is no longer in this Opensteer, so the standard sidebar shows.",
   notRead: "This interface’s sidebar tool is not a read tool, so the standard sidebar shows.",
   failed: "Couldn’t load this interface’s sidebar, so the standard sidebar shows.",

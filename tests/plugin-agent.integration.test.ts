@@ -281,6 +281,8 @@ function createPluginAuthority() {
     // Like the Host, wait for the execution report before checking its authority.
     beforeAuthorize: () => executions.settled(),
     computerStopped: () => hostingMacStopped,
+    // As the Host wires it, a program's own tool call can ask the person.
+    access: () => new AccessAsk(store.database, () => commandRequests),
   });
 }
 
@@ -916,8 +918,6 @@ test("a program's own tool call asks, refuses or runs by the plugin's rule, for 
     (await store.requests.waitingOnUserPage({ userId: personal.userId, limit: 50 })).requests
       .map((row) => row.request.command)
       .filter((part) => part?.type === "access.set");
-  // As the Host wires it, a program's own tool call can ask the person.
-  authority.options.access = () => new AccessAsk(store.database, () => commandRequests);
   try {
     for (const decision of ["allow", "ask", "refuse"] as const)
       for (const [name, caller] of Object.entries(callers)) {
@@ -936,7 +936,6 @@ test("a program's own tool call asks, refuses or runs by the plugin's rule, for 
         expect(await asks(), detail).toEqual([]);
       }
   } finally {
-    delete authority.options.access;
     await ruleFor(plugin, "allow", { kind: "all" });
   }
 }, 120_000);
@@ -3539,9 +3538,7 @@ test("a task told Not now during plugin execution is not told to ask again", asy
     onStopped: () => {},
   });
   authority.options.access = () => new AccessAsk(database, () => commandRequests, hold);
-  onTestFinished(() => {
-    delete authority.options.access;
-  });
+  onTestFinished(() => {});
   onTestFinished(async () => {
     await service.remove({ plugin: id }, ownerContext);
   });
@@ -3570,6 +3567,32 @@ test("a task told Not now during plugin execution is not told to ask again", asy
   expect(await pending).toMatchObject({
     error: { code: "access_denied", next: "The person declined. Continue without this access." },
   });
+});
+
+test("a program runs on the app's own account while several linked accounts ask first", async ({
+  onTestFinished,
+}) => {
+  const { id, slug, work, personalId, shared } = await linkedCalendars("Several");
+  onTestFinished(async () => {
+    await service.remove({ plugin: id }, ownerContext);
+  });
+  for (const account of [work, personalId]) await ruleFor(id, "ask", { kind: "all" }, account);
+  const caller = await run("full-access");
+  const result = await call(
+    caller,
+    "plugin_execute",
+    { code: `return await tools.${slug}.shared({});` },
+    true,
+  );
+  expect(JSON.stringify(result)).toContain(shared);
+  expect(JSON.stringify(result)).not.toContain(work);
+  const { requests } = await store.requests.waitingOnUserPage({
+    userId: personal.userId,
+    limit: 50,
+  });
+  expect(
+    requests.filter((row) => JSON.stringify(row.request.command ?? null).includes(id)),
+  ).toEqual([]);
 });
 
 test("an account can allow what its plugin asks about or limits to reads", async ({

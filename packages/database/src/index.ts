@@ -6,6 +6,7 @@ export {
   devicePlugins,
   deviceRules,
   ruledDevice,
+  allowsAllApps,
   thingDecision,
   thingDefinitionId,
 } from "./device-access-compiler.js";

@@ -90,7 +90,7 @@ export const AppTab = memo(function AppTab({
 function unavailableNext(code: PlaceItem["tab"]["unavailableCode"]): string | null {
   switch (code) {
     case "plugin-off":
-      return "Turn it on in";
+      return "Change it in";
     case "plugin-stopped":
       return "Start the server in";
     case "plugin-failed":
