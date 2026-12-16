@@ -545,4 +545,85 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     expect(expanded.acked / expanded.total).toBeGreaterThanOrEqual(0.97);
     expect(expanded.keyframes).toBeLessThanOrEqual(4);
   });
+
+  it("avoids low-RTT congestion sawtooth on a throughput-capped link (e.g. nearby tunnel or Wi-Fi)", () => {
+    const rttMs = 12; // < 20 ms base RTT (triggers LAN initial cap)
+    const bottleneckBps = 5_500_000;
+    const fps = 60;
+    const stepMs = 1_000 / fps;
+    const link = new MediaLinkEstimator();
+    const pacer = new ViewerStreamPacer(1, link);
+    link.roundTrip(rttMs, 0);
+    expect(link.capBps).toBe(18_000_000);
+
+    const inFlight: Array<{ sequence: number; ackAt: number }> = [];
+    let seq = 0;
+    let wireFreeAt = 0;
+    let acked = 0;
+    let total = 0;
+    let keyframes = 0;
+    let keyframesAfterSettle = 0;
+    let needKey = true;
+
+    const drain = (now: number) => {
+      while (inFlight[0] && inFlight[0].ackAt <= now) {
+        const ack = inFlight.shift()!;
+        pacer.onAck(1, ack.sequence, ack.ackAt);
+        acked += 1;
+      }
+    };
+
+    for (let now = stepMs; now <= 20_000; now += stepMs) {
+      total += 1;
+      drain(now);
+      pacer.sweep(now, false);
+      const cap = link.capBps ?? MEDIA_MAX_BITRATE_BPS;
+      const key = needKey || pacer.readyForKey;
+      const deltaBytes = Math.round((cap * 0.9) / (8 * fps));
+      const bytes = key ? deltaBytes * 4 : deltaBytes;
+      const s = ++seq;
+      if (pacer.admit({ epoch: 1, sequence: s, key, bytes }, now, false)) {
+        if (key) {
+          keyframes += 1;
+          if (now >= 1_000) keyframesAfterSettle += 1;
+        }
+        needKey = false;
+        wireFreeAt = Math.max(now, wireFreeAt) + (bytes * 8_000) / bottleneckBps;
+        inFlight.push({ sequence: s, ackAt: wireFreeAt + rttMs });
+      }
+    }
+    drain(22_000);
+    // After the brief 18 Mbps -> 5.5 Mbps startup settle, low-RTT congestion must back off
+    // cleanly instead of sawtoothing every ~1 s (previously ~18+ keyframes).
+    expect(keyframes).toBeLessThanOrEqual(6);
+    expect(keyframesAfterSettle).toBeLessThanOrEqual(2);
+    expect(acked / total).toBeGreaterThanOrEqual(0.95);
+    expect(link.capBps ?? MEDIA_MAX_BITRATE_BPS).toBeLessThanOrEqual(7_000_000);
+  });
+
+  it("does not crash a high-capacity link on a small app-limited jitter burst", () => {
+    const link = new MediaLinkEstimator();
+    link.roundTrip(15, 0);
+    expect(link.capBps).toBe(18_000_000);
+
+    // Two tiny 5 KB frames on an idle/lightly scrolling page hit a 200 ms jitter spike.
+    link.sent(1, 1, 5_000, 100);
+    link.ack(1, 1, 315); // queue = 200 ms -> observes queue
+    link.sent(1, 2, 5_000, 320);
+    link.ack(1, 2, 740); // queue = 405 ms -> confirms queue with only 5 KB delivered
+    // Must take a gentle proportional 0.7x cut (12.6 Mbps), NOT collapse to ~100 kbps.
+    expect(link.capBps).toBe(12_600_000);
+  });
+
+  it("keeps 3x mobile/foldable viewports at 2x 60 fps until bitrate sustains 60 fps past 2x", () => {
+    // iPhone Duo unfolded pane: 669x845 logical (@3x = 2007x2535, @2x = 1338x1690).
+    // At 8 Mbps: 2x (1690) sustains 60 fps (6.78 Mbps), while 3x (2535) would drop to 30 fps (15.25 Mbps needed for 60).
+    expect(motionFirstLongSide(8_000_000, 669, 845, 640, 1280, 2535, 1690)).toBe(1690);
+    // At 12 Mbps: 2240 sustains 60 fps (11.92 Mbps), while 2535 does not.
+    expect(motionFirstLongSide(12_000_000, 669, 845, 640, 1280, 2535, 1690)).toBe(2240);
+    // At 16 Mbps: full 3x (2535) sustains 60 fps (15.25 Mbps).
+    expect(motionFirstLongSide(16_000_000, 669, 845, 640, 1280, 2535, 1690)).toBe(2535);
+    // At 4 Mbps: 2x (1690) fits at 30 fps (3.39 Mbps), so holds crisp 2x instead of jumping above 2x.
+    expect(motionFirstLongSide(4_000_000, 669, 845, 640, 1280, 2535, 1690)).toBe(1690);
+  });
 });

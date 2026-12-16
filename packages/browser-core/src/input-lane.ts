@@ -1,5 +1,8 @@
 import { utf8Size } from "./bytes.js";
 import type { BrowserClientMessage } from "@opensteer/protocol/browser";
+import { canMergeWheelDeltas } from "@opensteer/shared/browserTouch";
+
+export { canMergeWheelDeltas };
 
 type Message = BrowserClientMessage;
 interface Entry {
@@ -329,26 +332,6 @@ function merge(entry: Entry, next: Message): boolean {
       deltaY,
       inputSequenceStart: before.inputSequenceStart ?? before.inputSequence,
     };
-    return true;
-  }
-  return false;
-}
-
-/**
- * Allows trackpad scroll runs to coalesce cleanly when the minor axis wobbles
- * between 0 and +/-1..3 px while splitting genuine reversals and perpendicular gestures.
- */
-export function canMergeWheelDeltas(bx: number, by: number, nx: number, ny: number): boolean {
-  // Never merge two perpendicular single-axis gestures (e.g. pure horizontal -> pure vertical).
-  const sharedActiveAxis = (bx !== 0 && nx !== 0) || (by !== 0 && ny !== 0);
-  if (!sharedActiveAxis) return bx === 0 && by === 0 && nx === 0 && ny === 0;
-  const xSame = bx === 0 || nx === 0 || Math.sign(bx) === Math.sign(nx);
-  const ySame = by === 0 || ny === 0 || Math.sign(by) === Math.sign(ny);
-  if (xSame && ySame) return true;
-  if (ySame && Math.abs(by) >= 4 && Math.abs(ny) >= 4 && Math.abs(bx) <= 3 && Math.abs(nx) <= 3) {
-    return true;
-  }
-  if (xSame && Math.abs(bx) >= 4 && Math.abs(nx) >= 4 && Math.abs(by) <= 3 && Math.abs(ny) <= 3) {
     return true;
   }
   return false;

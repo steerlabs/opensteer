@@ -142,6 +142,9 @@ const SOFTWARE_MAX_LONG_SIDE = 1_600;
 const SOFTWARE_MAX_FPS = 30;
 const UPLINK_UPSCALE_HOLD_MS = 2_000;
 const UPLINK_UPSCALE_HEADROOM = 1.15;
+const SOURCE_SCALE_SETTLE_MS = 1_500;
+const SOURCE_SCALE_MIN_FRAMES = 2;
+const ASPECT_RATIO_TOLERANCE = 0.02;
 
 export class StreamEncoderWorker {
   readonly captureId: number;
@@ -186,7 +189,16 @@ export class StreamEncoderWorker {
   #retainedFrame: VideoFrame | null = null;
   #stale = false;
   #expectedCaptureSize: { readonly width: number; readonly height: number } | null = null;
+  #rejectedStaleSourceSizes: Array<{ readonly width: number; readonly height: number }> = [];
   #expectedCaptureDeadlineMs = 0;
+  /** Debounced raw live-track capture size so transient Chromium HiDPI AutoScaler flips do not restart the encoder. */
+  #stableSourceSize: { readonly width: number; readonly height: number } | null = null;
+  #pendingSourceSize: {
+    readonly width: number;
+    readonly height: number;
+    readonly sinceMs: number;
+    frames: number;
+  } | null = null;
   /** What this worker last told the TabStream; a session starts owing its first picture. */
   #owed = true;
   #cadenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -271,8 +283,18 @@ export class StreamEncoderWorker {
   updateConfig(configSeq: number, config: PageConfigPayload): void {
     if (this.#closed || configSeq <= this.#hostConfigSeq) return;
     this.#hostConfigSeq = configSeq;
+    this.#pendingSourceSize = null;
     const previousConfig = this.#config;
     const previous = captureSize(previousConfig);
+    const staleSizes: Array<{ readonly width: number; readonly height: number }> = [];
+    if (previous.width > 0 && previous.height > 0) staleSizes.push(previous);
+    if (
+      this.#stableSourceSize &&
+      (this.#stableSourceSize.width !== previous.width ||
+        this.#stableSourceSize.height !== previous.height)
+    ) {
+      staleSizes.push(this.#stableSourceSize);
+    }
     this.#config = config;
     this.#bumpLocalEpoch();
     if (this.#closed) return;
@@ -287,14 +309,30 @@ export class StreamEncoderWorker {
       // Chromium may already have delivered the post-resize frame before captureRevision settled.
       this.#stale =
         retained === null ||
-        Math.abs((retained.displayWidth || retained.codedWidth) - expected.width) > 2 ||
-        Math.abs((retained.displayHeight || retained.codedHeight) - expected.height) > 2;
+        !matchesExpectedCaptureSize(
+          retained.displayWidth || retained.codedWidth,
+          retained.displayHeight || retained.codedHeight,
+          expected,
+          Math.max(2_560, this.#maxLongSide),
+          staleSizes,
+        );
+    }
+    if (sizeChanged) {
+      this.#stableSourceSize =
+        !this.#stale && retained
+          ? {
+              width: retained.displayWidth || retained.codedWidth,
+              height: retained.displayHeight || retained.codedHeight,
+            }
+          : null;
     }
     if (this.#stale && sizeChanged && expected.width > 0 && expected.height > 0) {
       this.#expectedCaptureSize = expected;
+      this.#rejectedStaleSourceSizes = staleSizes;
       this.#expectedCaptureDeadlineMs = performance.now() + RESIZE_EXPECTED_SIZE_TIMEOUT_MS;
     } else if (sizeChanged) {
       this.#expectedCaptureSize = null;
+      this.#rejectedStaleSourceSizes = [];
       this.#expectedCaptureDeadlineMs = 0;
     }
     if (this.#stale) {
@@ -431,25 +469,30 @@ export class StreamEncoderWorker {
   }
 
   #onSourceFrame(frame: VideoFrame, fromStill = false): void {
+    const rawW = frame.displayWidth || frame.codedWidth;
+    const rawH = frame.displayHeight || frame.codedHeight;
     if (this.#expectedCaptureSize !== null) {
-      const rawW = frame.displayWidth || frame.codedWidth;
-      const rawH = frame.displayHeight || frame.codedHeight;
       const expected = this.#expectedCaptureSize;
       const captureBound = Math.max(2_560, this.#maxLongSide);
-      const expectedLong = Math.max(expected.width, expected.height);
-      const clampedScale = expectedLong > captureBound ? captureBound / expectedLong : 1;
-      const clampedW = Math.round(expected.width * clampedScale);
-      const clampedH = Math.round(expected.height * clampedScale);
-      const matchesExpected =
-        (Math.abs(rawW - expected.width) <= 2 && Math.abs(rawH - expected.height) <= 2) ||
-        (clampedScale < 1 && Math.abs(rawW - clampedW) <= 4 && Math.abs(rawH - clampedH) <= 4);
+      const matchesExpected = matchesExpectedCaptureSize(
+        rawW,
+        rawH,
+        expected,
+        captureBound,
+        this.#rejectedStaleSourceSizes,
+      );
       if (matchesExpected || performance.now() >= this.#expectedCaptureDeadlineMs) {
         this.#expectedCaptureSize = null;
+        this.#rejectedStaleSourceSizes = [];
         this.#expectedCaptureDeadlineMs = 0;
       } else if (!fromStill) {
         frame.close();
         return;
       }
+    }
+
+    if (rawW >= 2 && rawH >= 2) {
+      this.#observeSourceSize(rawW, rawH, fromStill);
     }
 
     // Update single retained frame (cloning keeps zero-copy GPU handle reference!).
@@ -749,10 +792,12 @@ export class StreamEncoderWorker {
       limit,
       Math.max(960, Math.min(1_600, viewportLongSide > 0 ? viewportLongSide : 1_280)),
     );
+    const twoXCap =
+      viewportLongSide > 0 ? Math.min(limit, Math.max(oneXFloor, viewportLongSide * 2)) : limit;
     const minFloor = Math.min(limit, 640);
     const desired = Math.min(
       limit,
-      motionFirstLongSide(uplinkBps, rawW, rawH, minFloor, oneXFloor, limit),
+      motionFirstLongSide(uplinkBps, rawW, rawH, minFloor, oneXFloor, limit, twoXCap),
     );
     const current = this.#uplinkLongSide === null ? limit : Math.min(limit, this.#uplinkLongSide);
     if (desired < current) {
@@ -771,6 +816,7 @@ export class StreamEncoderWorker {
           minFloor,
           oneXFloor,
           limit,
+          twoXCap,
         ),
       );
       if (withHeadroom <= current) return current;
@@ -812,9 +858,56 @@ export class StreamEncoderWorker {
     }
   }
 
+  /**
+   * Tracks the settled raw capture raster from live frames. Aspect-ratio changes apply
+   * immediately; same-aspect Chromium HiDPI AutoScaler scale flips must persist before
+   * updating `#stableSourceSize`, letting WebCodecs GPU-scale transient dips in-place.
+   */
+  #observeSourceSize(rawW: number, rawH: number, fromStill: boolean): void {
+    const current = this.#stableSourceSize;
+    if (fromStill) {
+      if (current && !sameAspectRatio(current.width, current.height, rawW, rawH)) {
+        this.#stableSourceSize = { width: rawW, height: rawH };
+        this.#pendingSourceSize = null;
+      }
+      return;
+    }
+    if (!current || !sameAspectRatio(current.width, current.height, rawW, rawH)) {
+      this.#stableSourceSize = { width: rawW, height: rawH };
+      this.#pendingSourceSize = null;
+      return;
+    }
+    if (Math.abs(rawW - current.width) <= 2 && Math.abs(rawH - current.height) <= 2) {
+      this.#pendingSourceSize = null;
+      return;
+    }
+    const now = performance.now();
+    const pending = this.#pendingSourceSize;
+    if (pending && Math.abs(rawW - pending.width) <= 2 && Math.abs(rawH - pending.height) <= 2) {
+      pending.frames += 1;
+      if (
+        pending.frames >= SOURCE_SCALE_MIN_FRAMES &&
+        now - pending.sinceMs >= SOURCE_SCALE_SETTLE_MS
+      ) {
+        this.#stableSourceSize = { width: rawW, height: rawH };
+        this.#pendingSourceSize = null;
+      }
+    } else {
+      this.#pendingSourceSize = { width: rawW, height: rawH, sinceMs: now, frames: 1 };
+    }
+  }
+
   #outputSize(rawW: number, rawH: number): { width: number; height: number } {
-    const scale = Math.min(1, this.#effectiveMaxLongSide(rawW, rawH) / Math.max(rawW, rawH));
-    return { width: evenDimension(rawW * scale), height: evenDimension(rawH * scale) };
+    const source = this.#stableSourceSize ?? { width: rawW, height: rawH };
+    const scale = Math.min(
+      1,
+      this.#effectiveMaxLongSide(source.width, source.height) /
+        Math.max(source.width, source.height),
+    );
+    return {
+      width: evenDimension(source.width * scale),
+      height: evenDimension(source.height * scale),
+    };
   }
 
   #retainedSizeChanged(): boolean {
@@ -1493,6 +1586,7 @@ export class StreamEncoderWorker {
     }
     this.#pendingEncodeMeta.clear();
     this.#needsEncoderReset = true;
+    this.#pendingSourceSize = null;
     this.#encoderHasProduced = false;
     this.#lastLiveConfigureMs = -Infinity;
     this.#needsKey = true;
@@ -1564,12 +1658,56 @@ function codecKey(
   return `${codec}/${acceleration}/${mode ?? "default"}`;
 }
 
+function sameAspectRatio(w1: number, h1: number, w2: number, h2: number): boolean {
+  const aspect1 = w1 / h1;
+  const aspect2 = w2 / h2;
+  return Math.abs(aspect2 - aspect1) <= aspect1 * ASPECT_RATIO_TOLERANCE;
+}
+
 /** The raster a frame of this geometry has. */
 function captureSize(config: PageConfigPayload): { width: number; height: number } {
   return {
     width: Math.round((config.crop?.width ?? config.viewportWidth) * config.deviceScaleFactor),
     height: Math.round((config.crop?.height ?? config.viewportHeight) * config.deviceScaleFactor),
   };
+}
+
+function matchesExpectedCaptureSize(
+  rawW: number,
+  rawH: number,
+  expected: { readonly width: number; readonly height: number },
+  captureBound: number,
+  staleSizes: ReadonlyArray<{ readonly width: number; readonly height: number }>,
+): boolean {
+  if (Math.abs(rawW - expected.width) <= 2 && Math.abs(rawH - expected.height) <= 2) {
+    return true;
+  }
+  const expectedLong = Math.max(expected.width, expected.height);
+  if (expectedLong <= 0) return false;
+  const clampedScale = expectedLong > captureBound ? captureBound / expectedLong : 1;
+  if (clampedScale < 1) {
+    const clampedW = Math.round(expected.width * clampedScale);
+    const clampedH = Math.round(expected.height * clampedScale);
+    if (Math.abs(rawW - clampedW) <= 4 && Math.abs(rawH - clampedH) <= 4) {
+      return true;
+    }
+  }
+  // Never mistake a stale pre-resize frame for a HiDPI-scaled post-resize frame.
+  for (const stale of staleSizes) {
+    if (Math.abs(rawW - stale.width) <= 4 && Math.abs(rawH - stale.height) <= 4) {
+      return false;
+    }
+  }
+  // Chromium's HiDPI WebContentsAutoScaler may upscale captures up to 2x (clamped to captureBound)
+  // while preserving the viewport aspect ratio (e.g. 669x845@2x -> 2007x2535 at 1.5x).
+  const rawLong = Math.max(rawW, rawH);
+  const hiDpiScale = rawLong / expectedLong;
+  if (hiDpiScale > 1 && hiDpiScale <= 2.02 && rawLong <= captureBound + 4) {
+    const scaledW = expected.width * hiDpiScale;
+    const scaledH = expected.height * hiDpiScale;
+    return Math.abs(rawW - scaledW) <= 4 && Math.abs(rawH - scaledH) <= 4;
+  }
+  return false;
 }
 
 function evenDimension(value: number): number {

@@ -928,8 +928,12 @@ final class PhoneMediaSurfaceView: ExpoView {
       payload["geometryRevision"] = cfg.geometryRevision
       payload["viewportWidth"] = cfg.viewportWidth
       payload["viewportHeight"] = cfg.viewportHeight
-      payload["captureWidth"] = cfg.captureWidth
-      payload["captureHeight"] = cfg.captureHeight
+      // Browser page layout and touch mapping use viewport/crop geometry rather than adaptive
+      // raster pixels, so omit captureWidth/Height to avoid redundant JS-bridge events.
+      if cfg.displayWindow == true || cfg.viewportWidth <= 0 || cfg.viewportHeight <= 0 {
+        payload["captureWidth"] = cfg.captureWidth
+        payload["captureHeight"] = cfg.captureHeight
+      }
       if let crop = cfg.crop {
         payload["cropWidth"] = crop.width
         payload["cropHeight"] = crop.height

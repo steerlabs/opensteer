@@ -7407,6 +7407,9 @@ it("coalesces only adjacent compatible viewer input while the runtime socket is 
         code: "KeyA",
         modifiers: [],
       },
+      { ...wheel, deltaX: 0, deltaY: 20 },
+      { ...wheel, deltaX: 1, deltaY: 20 },
+      { ...wheel, deltaX: -1, deltaY: 20 },
       move,
       { type: "input.cancel", surfaceId: "page-1", ended: true },
       move,
@@ -7415,8 +7418,10 @@ it("coalesces only adjacent compatible viewer input while the runtime socket is 
     expect(sent).toHaveLength(1);
     release.resolve();
     await Promise.all(queued);
-    await vi.waitFor(() => expect(sent).toHaveLength(13));
-    expect(sent.map((m) => m.inputSequence)).toEqual([1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15]);
+    await vi.waitFor(() => expect(sent).toHaveLength(14));
+    expect(sent.map((m) => m.inputSequence)).toEqual([
+      1, 3, 4, 5, 6, 8, 9, 10, 11, 14, 15, 16, 17, 18,
+    ]);
     expect(sent[0]).not.toHaveProperty("inputSequenceStart");
     expect(sent[1]).toMatchObject({
       inputSequenceStart: 2,
@@ -7426,10 +7431,11 @@ it("coalesces only adjacent compatible viewer input while the runtime socket is 
       targeted: true,
     });
     expect(sent[5]).toMatchObject({ inputSequenceStart: 7, deltaX: 3.5, deltaY: 5 });
-    expect(sent[10]).toMatchObject({ type: "input.cancel", inputGeneration: 0 });
-    expect(sent[10]).not.toHaveProperty("ended");
-    expect(sent[11]).toMatchObject({ inputGeneration: 1, surfaceId: "page-1" });
-    expect(sent[12]).toMatchObject({ inputGeneration: 1, surfaceId: "page-2" });
+    expect(sent[9]).toMatchObject({ inputSequenceStart: 12, deltaX: 0, deltaY: 60 });
+    expect(sent[11]).toMatchObject({ type: "input.cancel", inputGeneration: 0 });
+    expect(sent[11]).not.toHaveProperty("ended");
+    expect(sent[12]).toMatchObject({ inputGeneration: 1, surfaceId: "page-1" });
+    expect(sent[13]).toMatchObject({ inputGeneration: 1, surfaceId: "page-2" });
   } finally {
     release.resolve();
     spy.mockRestore();

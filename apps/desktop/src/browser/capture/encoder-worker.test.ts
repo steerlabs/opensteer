@@ -2039,4 +2039,182 @@ describe("StreamEncoderWorker", () => {
       vi.useRealTimers();
     }
   });
+
+  it("holds encoder dimensions steady across transient Chromium HiDPI AutoScaler scale oscillations", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 216,
+      stream: 26,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 18_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 669,
+        viewportHeight: 845,
+        deviceScaleFactor: 2,
+        geometryRevision: 1,
+      },
+      cachedCodec: {
+        codec: "avc1.640033",
+        hardwareAcceleration: "prefer-hardware",
+        bitrateMode: "variable",
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      const drainEncoder = () => {
+        const enc = env.encoders.at(-1);
+        if (!enc) return;
+        while (enc.encodeQueueSize > 0) {
+          const submitted = enc.encoded[enc.encoded.length - enc.encodeQueueSize]!;
+          enc.emitChunk({
+            type: submitted.keyFrame ? "key" : "delta",
+            timestamp: submitted.timestamp,
+            byteLength: submitted.keyFrame ? 20_000 : 1_500,
+            copyTo(dest) {
+              dest.set([0, 0, 0, 1, submitted.keyFrame ? 0x65 : 0x41]);
+            },
+          });
+          const frameRec = env.posted.at(-1);
+          if (frameRec?.type === MediaRecordType.FRAME) {
+            env.uplinkPort.onmessage?.({
+              data: encodeAckRecord(
+                frameRec.header.stream,
+                frameRec.header.epoch,
+                frameRec.header.sequence,
+              ),
+            });
+          }
+        }
+      };
+
+      // Exact observed oscillation runs from a real 669x845 iPhone Duo capture session
+      // (2007x2535 <-> 1338x1690 dips plus a 2258x2852 blip).
+      const runs: ReadonlyArray<readonly [number, number, number]> = [
+        [2007, 2535, 30],
+        [1338, 1690, 2],
+        [2007, 2535, 30],
+        [1338, 1690, 4],
+        [2007, 2535, 29],
+        [2258, 2852, 3],
+        [2007, 2535, 40],
+        [1338, 1690, 9],
+        [2007, 2535, 20],
+      ];
+      let nowUs = 20_000;
+      let totalFrames = 0;
+      for (const [w, h, count] of runs) {
+        for (let i = 0; i < count; i++) {
+          totalFrames += 1;
+          await vi.advanceTimersByTimeAsync(20);
+          nowUs += 20_000;
+          env.enqueueFrame(w, h, nowUs);
+          await vi.advanceTimersByTimeAsync(0);
+          drainEncoder();
+        }
+      }
+
+      // Zero encoder restarts, 1 CONFIG, 1 keyframe across the entire oscillation run.
+      expect(env.encoders).toHaveLength(1);
+      expect(env.posted.filter((r) => r.type === MediaRecordType.CONFIG)).toHaveLength(1);
+      const frames = env.posted.filter((r) => r.type === MediaRecordType.FRAME);
+      expect(frames).toHaveLength(totalFrames);
+      expect(frames.filter((r) => (r.header.flags & MediaFrameFlags.KEY) !== 0)).toHaveLength(1);
+
+      // A single dipped retained frame going idle for > 2 s (driving REFINE + KEYREQ re-encodes)
+      // must NEVER falsely trip the sustained source-scale threshold.
+      await vi.advanceTimersByTimeAsync(20);
+      nowUs += 20_000;
+      env.enqueueFrame(1338, 1690, nowUs);
+      await vi.advanceTimersByTimeAsync(0);
+      drainEncoder();
+      for (const delay of [150, 200, 400, 700, 600]) {
+        await vi.advanceTimersByTimeAsync(delay);
+        drainEncoder();
+      }
+      env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(26, (1 << 16) | 1) });
+      await vi.advanceTimersByTimeAsync(0);
+      drainEncoder();
+      expect(env.encoders).toHaveLength(1);
+
+      // Return to 2007x2535 before verifying that a genuinely sustained scale change settles once.
+      await vi.advanceTimersByTimeAsync(20);
+      nowUs += 2_070_000;
+      env.enqueueFrame(2007, 2535, nowUs);
+      await vi.advanceTimersByTimeAsync(0);
+      drainEncoder();
+
+      // A genuinely sustained source scale change (> 1500 ms across >= 2 fresh frames) settles once.
+      for (let i = 0; i < 4; i++) {
+        for (let step = 0; step < 6; step++) {
+          await vi.advanceTimersByTimeAsync(100);
+          drainEncoder();
+        }
+        nowUs += 600_000;
+        env.enqueueFrame(1338, 1690, nowUs);
+        await vi.advanceTimersByTimeAsync(0);
+        drainEncoder();
+      }
+      expect(env.encoders).toHaveLength(2);
+      expect(env.encoders[1]!.configurations[0]).toMatchObject({ width: 1338, height: 1690 });
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("accepts HiDPI AutoScaler post-resize frames immediately without waiting for the 150ms deadline", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 217,
+      stream: 27,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 18_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 2,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      env.enqueueFrame(2560, 1600, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.encoders).toHaveLength(1);
+
+      // Resize to 669x845@2x (expected 1338x1690). Chromium HiDPI AutoScaler delivers 2007x2535 (1.5x).
+      worker.updateConfig(2, {
+        viewportWidth: 669,
+        viewportHeight: 845,
+        deviceScaleFactor: 2,
+        geometryRevision: 2,
+      });
+
+      // Stale pre-resize frame at 2560x1600 must still be dropped before 150ms.
+      await vi.advanceTimersByTimeAsync(16);
+      env.enqueueFrame(2560, 1600, 17_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.encoders).toHaveLength(1);
+
+      // HiDPI-scaled post-resize frame (2007x2535) must be accepted immediately at t=32ms.
+      await vi.advanceTimersByTimeAsync(16);
+      env.enqueueFrame(2007, 2535, 33_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.encoders).toHaveLength(2);
+      expect(env.encoders[1]!.configurations[0]).toMatchObject({ width: 2006, height: 2534 });
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
 });

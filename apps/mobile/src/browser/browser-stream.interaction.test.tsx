@@ -1179,4 +1179,30 @@ describe("visual priority, aspect seeding, recoverable rebinds, and stable gestu
       perfSpy.mockRestore();
     }
   });
+
+  it("ignores adaptive captureWidth/captureHeight-only media state updates on browser pages", () => {
+    const { render, report } = setup();
+    const onPageSize = vi.fn();
+    render("live", true, { onPageSize });
+    report({
+      viewportWidth: 669,
+      viewportHeight: 845,
+      captureWidth: 1338,
+      captureHeight: 1690,
+      geometryRevision: 1,
+    });
+    const callsAfterInitial = onPageSize.mock.calls.length;
+    const surfaceBefore = native.surface;
+    // Adaptive bitrate/scale changes only alter captureWidth/Height; viewport & geometry stay identical.
+    report({
+      viewportWidth: 669,
+      viewportHeight: 845,
+      captureWidth: 2006,
+      captureHeight: 2534,
+      geometryRevision: 1,
+    });
+    expect(onPageSize.mock.calls.length).toBe(callsAfterInitial);
+    // No React re-render was triggered, so native surface props object reference did not change.
+    expect(native.surface).toBe(surfaceBefore);
+  });
 });

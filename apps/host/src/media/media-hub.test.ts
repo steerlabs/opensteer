@@ -1997,6 +1997,81 @@ describe("MediaHub + registerMediaRoutes", () => {
     viewer.close();
   });
 
+  it("holds 3x mobile/foldable browser streams at 2x 60 fps until bitrate supports 60 fps past 2x", async () => {
+    const h = await createHarness();
+    const viewer = controlledViewer(h.hub);
+    h.advance(30);
+    viewer.pong(); // 30 ms WAN tunnel -> starts at 2.5 Mbps
+    viewer.send(
+      encodeControlRecord({
+        type: MediaRecordType.SUBSCRIBE,
+        stream: 0,
+        body: {
+          requestId: "duo",
+          target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_duo" },
+          mode: "control",
+          maxLongSide: 2560,
+          viewLongSide: 2535, // 669x845 @ 3x unfolded iPhone Duo
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(h.starts).toHaveLength(1));
+    const stream = h.starts[0]!.stream;
+    h.ingest(
+      encodeControlRecord({
+        type: MediaRecordType.CONFIG,
+        stream,
+        body: {
+          epoch: 1,
+          codec: MediaCodec.H264_ANNEX_B,
+          viewportWidth: 669,
+          viewportHeight: 845,
+          captureWidth: 1338,
+          captureHeight: 1690,
+          deviceScaleFactor: 2,
+          geometryRevision: 1,
+        },
+      }),
+    );
+    const deliver = (sequence: number, delay: number, bytes = 1_000) => {
+      h.ingest(frame(stream, 1, sequence, { key: sequence === 1, bytes }));
+      h.advance(delay);
+      viewer.send(encodeAckRecord(stream, 1, sequence));
+    };
+    const rate = () => h.sent(MediaRecordType.RATE).at(-1);
+    deliver(1, 30);
+    // Climb through ~7-9 Mbps (where 2x = 1690 runs at 60 fps, whereas 3x = 2535 would drop to 30 fps).
+    let seq = 2;
+    for (let step = 0; step < 5; step += 1) {
+      h.advance(500);
+      deliver(seq++, 30);
+      h.hub.sweep();
+    }
+    const mid = rate();
+    expect(mid?.type).toBe(MediaRecordType.RATE);
+    if (mid?.type === MediaRecordType.RATE) {
+      expect(mid.maxBitrateBps).toBeGreaterThanOrEqual(7_000_000);
+      expect(mid.maxBitrateBps).toBeLessThan(10_000_000);
+      // Stays at or below 2x Retina (1600..1690, sustaining 60 fps) instead of jumping to 3x (2535 @ 30 fps).
+      expect(mid.maxLongSide).toBeGreaterThanOrEqual(1600);
+      expect(mid.maxLongSide).toBeLessThanOrEqual(1690);
+    }
+
+    // Climb past 16 Mbps (60 fps now fits at full 3x = 2535).
+    for (let step = 0; step < 5; step += 1) {
+      h.advance(500);
+      deliver(seq++, 30);
+      h.hub.sweep();
+    }
+    const high = rate();
+    expect(high?.type).toBe(MediaRecordType.RATE);
+    if (high?.type === MediaRecordType.RATE) {
+      expect(high.maxBitrateBps).toBeGreaterThanOrEqual(16_000_000);
+      expect(high.maxLongSide).toBe(2535);
+    }
+    viewer.close();
+  });
+
   it("keeps a sleeping tab asleep, forwards a viewer's KEYREQ once, and restarts cleanly on wake", async () => {
     const h = await createHarness();
     const v1 = await h.viewer();
