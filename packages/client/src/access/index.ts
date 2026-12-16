@@ -1,4 +1,4 @@
-export { accessRead, saveAccess, type AccessSaveResult } from "./client.js";
+export { accessRead, saveAccess, watchAccess, type AccessSaveResult } from "./client.js";
 export * from "./copy.js";
 export * from "./destinations.js";
 export * from "./devices.js";

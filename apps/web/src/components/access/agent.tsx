@@ -3,6 +3,7 @@ import {
   accessCopy as words,
   agentAccessView,
   readAgentAccessOptions,
+  watchAccess,
   type AgentGrantDraft,
 } from "@opensteer/client/access";
 import {
@@ -56,14 +57,7 @@ export function AgentRules({
         key: "agent-access-options",
         label: "profiles and apps",
         read: (signal) => readAgentAccessOptions(client, signal),
-        subscribeInvalidation: (invalidate) => {
-          const release = client.watchPersonalResource("machine", invalidate);
-          const connections = client.subscribeConnectionsChanged(invalidate);
-          return () => {
-            release();
-            connections();
-          };
-        },
+        subscribeInvalidation: (invalidate) => watchAccess(client, invalidate),
       }),
     [client],
   );

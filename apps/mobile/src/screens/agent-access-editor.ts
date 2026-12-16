@@ -2,6 +2,7 @@ import {
   accessCopy as words,
   agentAccessView,
   readAgentAccessOptions,
+  watchAccess,
   type AgentGrantDraft,
 } from "@opensteer/client/access";
 import {
@@ -43,15 +44,7 @@ export function useAgentEditor(host: HostClient | null, enabled: boolean, plugin
     label: "apps and browser profiles",
     read:
       host && enabled && access.available ? (signal) => readAgentAccessOptions(host, signal) : null,
-    subscribeInvalidation: (invalidate) => {
-      if (!host) return () => {};
-      const stop = host.subscribeConnectionsChanged(invalidate);
-      const machines = host.watchPersonalResource("machine", invalidate);
-      return () => {
-        stop();
-        machines();
-      };
-    },
+    subscribeInvalidation: (invalidate) => (host ? watchAccess(host, invalidate) : () => {}),
   });
   if (!host || !enabled || !access.available) return null;
   const footer = settingsFooter(readLine(options, options.refresh));

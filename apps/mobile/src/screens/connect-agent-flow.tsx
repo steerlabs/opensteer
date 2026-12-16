@@ -20,6 +20,7 @@ import {
   tokenConnectAddress,
   type ConnectAgentId,
   type HostClient,
+  connectedAgentsCopy,
 } from "@opensteer/client/host";
 import {
   useAgentSignIns,
@@ -283,7 +284,7 @@ export function useConnectAgentFlow(input: {
               : !tokenConnectAddress(reach)
                 ? {
                     footer: {
-                      text: "Opensteer can’t be reached from other devices. Check Remote access in Account.",
+                      text: `${connectedAgentsCopy["reach.strip.off"]}.`,
                     },
                   }
                 : {}),

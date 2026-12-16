@@ -74,8 +74,7 @@ export function deviceSections(
       rows: [
         {
           key: "needs",
-          kind: "status",
-          tone: "attention",
+          kind: "text",
           label: needs.title,
           ...(needs.detail ? { detail: needs.detail } : {}),
         },

@@ -18,6 +18,15 @@ type AccessHost = Pick<
   | "subscribePluginsChanged"
   | "getAccess"
 >;
+/** Hears everything that can change what agents may use, or what there is to choose from. */
+export function watchAccess(client: AccessHost, invalidate: () => void) {
+  const release = [
+    client.watchPersonalResource("machine", invalidate),
+    client.subscribeConnectionsChanged(invalidate),
+    client.subscribePluginsChanged(invalidate),
+  ];
+  return () => release.forEach((stop) => stop());
+}
 const reads = new WeakMap<AccessHost, ClientRead<AccessView>>();
 export function accessRead(client: AccessHost) {
   const existing = reads.get(client);
@@ -26,14 +35,7 @@ export function accessRead(client: AccessHost) {
     key: "access",
     label: accessCopy.read,
     read: (signal) => client.getAccess(signal),
-    subscribeInvalidation: (invalidate) => {
-      const release = [
-        client.watchPersonalResource("machine", invalidate),
-        client.subscribeConnectionsChanged(invalidate),
-        client.subscribePluginsChanged(invalidate),
-      ];
-      return () => release.forEach((stop) => stop());
-    },
+    subscribeInvalidation: (invalidate) => watchAccess(client, invalidate),
   });
   reads.set(client, read);
   return read;
