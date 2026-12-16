@@ -15,6 +15,7 @@ export interface WebJourney {
 }
 
 export const webJourneys: readonly WebJourney[] = [
+  { name: "access-rules", seconds: 55 },
   { name: "agent-cursors", seconds: 5 },
   { name: "browser-downloads", seconds: 12 },
   { name: "browser-navigation", seconds: 2 },
