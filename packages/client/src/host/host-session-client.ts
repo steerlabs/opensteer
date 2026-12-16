@@ -1428,6 +1428,14 @@ export class HttpHostClient {
   }
 
   #withoutUnsupportedFields(command: HostApiCommandInput): HostApiCommandInput {
+    if (
+      command.type === "thread.sendMessage" &&
+      command.taskModel &&
+      !this.#capabilities?.includes("task-message-model-v1")
+    ) {
+      const { taskModel: _taskModel, ...rest } = command;
+      return rest;
+    }
     if (this.#capabilities?.includes("multi-mac-screen-drivers-v1")) return command;
     if (command.type === "iphone.screen.attach" && command.identityHash !== undefined) {
       const { identityHash: _identityHash, ...rest } = command;

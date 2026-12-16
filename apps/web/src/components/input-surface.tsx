@@ -102,6 +102,7 @@ export function InputSurface({
   requests,
   restoredDraft = null,
   running,
+  sendBlocked,
   stopLabel,
   stopping = false,
   threadId,
@@ -142,6 +143,7 @@ export function InputSurface({
   /** A message handed back to the composer; see `Composer`'s `restore`. */
   restoredDraft?: ComposerRestore | null;
   running: boolean;
+  sendBlocked?: string | null;
   /** See `Composer`'s `stopLabel`. */
   stopLabel?: string | undefined;
   /** See `Composer`'s `stopping`. */
@@ -346,7 +348,9 @@ export function InputSurface({
           running={running}
           stopping={stopping}
           {...(stopLabel === undefined ? {} : { stopLabel })}
-          sendBlocked={outbox ? null : presentClientIssue({ code: "storage-unavailable" }).title}
+          sendBlocked={
+            outbox ? sendBlocked : presentClientIssue({ code: "storage-unavailable" }).title
+          }
           voice={voice ? <VoiceButton /> : undefined}
         />
       </div>

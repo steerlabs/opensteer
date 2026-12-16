@@ -1,11 +1,32 @@
 import type { SelectionModelDescriptor } from "./model-candidates.js";
-import { ModelSelectionSchema, type ModelSelection } from "./models.js";
+import { ModelSelectionSchema, type ModelSelection, type TaskPurpose } from "./models.js";
 
 /** An account and model on a computer, as a person chose it or a new task starts on it. */
 export interface TaskSelection {
   readonly environmentId: string;
   readonly harnessInstanceId: string;
   readonly modelSelection: ModelSelection;
+}
+
+/** An active task can change its next model without moving or replacing its live session. */
+export function canChangeModelDuringRun(
+  thread: { readonly purpose: TaskPurpose; readonly harnessInstanceId: string },
+  harnessInstanceId: string,
+  startsFresh: boolean,
+): boolean {
+  return (
+    thread.purpose === "task" && thread.harnessInstanceId === harnessInstanceId && !startsFresh
+  );
+}
+
+/** A queued choice belongs to its account. A later account switch supplies its own model. */
+export function queuedTaskModel(
+  thread: Pick<TaskSelection, "harnessInstanceId" | "modelSelection">,
+  choice: Pick<TaskSelection, "harnessInstanceId" | "modelSelection"> | null | undefined,
+): ModelSelection {
+  return choice?.harnessInstanceId === thread.harnessInstanceId
+    ? choice.modelSelection
+    : thread.modelSelection;
 }
 
 /**

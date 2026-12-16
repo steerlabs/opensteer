@@ -491,6 +491,39 @@ import { createRoot } from "react-dom/client";
 
 import { emptyExecutionPreferences } from "@opensteer/core";
 import { ExecutionControls } from "./execution-controls.js";
+import { reviewExecutionSwitch, reviewFreshStart } from "./execution-review.js";
+
+it.each(["queued", "starting", "running", "waiting"] as const)(
+  "allows next-message model options but protects the session while %s",
+  (status) => {
+    const thread = {
+      id: "task",
+      purpose: "task" as const,
+      accessMode: "full-access" as const,
+      harnessInstanceId: codexPersonal.harnessInstanceId,
+      continuationIdentity: codexPersonal.continuationIdentity,
+      providerSessionId: "session",
+    };
+    const input = {
+      thread,
+      placements: [codexPersonal, codexWork, claudeMain],
+      runQueue: [{ id: "run", threadId: thread.id, createdAt: "", runOrdinal: 1, status }],
+    };
+    const selection = {
+      environmentId: codexPersonal.environmentId,
+      harnessInstanceId: codexPersonal.harnessInstanceId,
+      modelSelection: { ...codexPersonal.modelSelection, options: { effort: "high" } },
+    };
+    expect(reviewExecutionSwitch({ ...input, selection }).kind).toBe("compatible");
+    expect(reviewFreshStart(input).kind).toBe("busy");
+    for (const target of [codexWork, claudeMain]) {
+      expect(reviewExecutionSwitch({ ...input, selection: target }).kind).toBe("busy");
+    }
+    expect(
+      reviewExecutionSwitch({ ...input, selection, thread: { ...thread, purpose: "voice" } }).kind,
+    ).toBe("busy");
+  },
+);
 
 it("keeps exhausted accounts visible, applies access and routes the chosen account", async () => {
   const exhausted = {

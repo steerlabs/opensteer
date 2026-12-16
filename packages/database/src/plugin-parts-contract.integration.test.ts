@@ -30,6 +30,7 @@ import {
   hostedPreviewMigrationName,
   pluginAccountAccessMigrationName,
   taskArrangementMigrationName,
+  taskMessageModelMigrationName,
   guestTabTombstonesMigrationName,
 } from "./migrations.js";
 import {
@@ -337,6 +338,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     { migrationName: hostedPreviewMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskArrangementMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskMessageModelMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database
@@ -397,6 +399,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: hostedPreviewMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskArrangementMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskMessageModelMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   expect(

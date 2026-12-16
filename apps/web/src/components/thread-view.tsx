@@ -453,7 +453,7 @@ const ThreadView = memo(function ThreadView({
     readonly id: string;
     readonly unloaded: boolean;
   } | null>(null);
-  const [switchingAccount, setSwitchingAccount] = useState(false);
+  const [updatingExecution, setUpdatingExecution] = useState(false);
   const [finding, setFinding] = useState(false);
   // A reply's Activity while it is open: which reply, the control that opened
   // it, where it hangs, and a message a search or a link asked to be shown in
@@ -632,6 +632,7 @@ const ThreadView = memo(function ThreadView({
     selection: ExecutionSelection,
     reviewed?: ReviewedChoice,
   ): Promise<boolean> => {
+    setUpdatingExecution(true);
     try {
       const target = executionPlacements.find(
         (placement) =>
@@ -650,6 +651,8 @@ const ThreadView = memo(function ThreadView({
     } catch (error) {
       reportActionError(error);
       return false;
+    } finally {
+      setUpdatingExecution(false);
     }
   };
 
@@ -1859,10 +1862,10 @@ const ThreadView = memo(function ThreadView({
                     }
                     stopLabel={conversational ? "Stop the reply" : "Stop the task"}
                     running={stoppable}
+                    sendBlocked={updatingExecution ? "Updating task settings…" : null}
                     stopping={activity === "stopping"}
                     threadId={thread.id}
                     footerExtras={
-                      // The model picker can explain a blocked change while a reply runs.
                       <ExecutionControls
                         access={{
                           engine: threadPlacement,
@@ -1876,7 +1879,7 @@ const ThreadView = memo(function ThreadView({
                           },
                           startedByOther: thread.startedByOther,
                         }}
-                        disabled={!canRespond || thread.status === "archived"}
+                        disabled={!canRespond || thread.status === "archived" || updatingExecution}
                         onAuthenticate={openHarnessAuthentication ?? undefined}
                         onRefresh={refreshHarnessCatalog}
                         onApply={applyExecution}
@@ -1900,17 +1903,16 @@ const ThreadView = memo(function ThreadView({
                       usageAlternative ? (
                         <button
                           className="usage-notice__action"
-                          disabled={switchingAccount || !canRespond}
+                          disabled={updatingExecution || !canRespond || threadRunQueue.length > 0}
                           onClick={() => {
-                            setSwitchingAccount(true);
                             void applyExecution(
                               recoverySelection(usageAlternative, thread.modelSelection),
-                            ).finally(() => setSwitchingAccount(false));
+                            );
                           }}
                           title={`Switch to ${placementAccountTitle(usageAlternative)}`}
                           type="button"
                         >
-                          {switchingAccount ? "Switching…" : "Switch account"}
+                          {updatingExecution ? "Switching…" : "Switch account"}
                         </button>
                       ) : null
                     }

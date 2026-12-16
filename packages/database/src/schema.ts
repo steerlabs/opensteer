@@ -16,7 +16,7 @@ import type {
   DeviceForm,
   DeviceDriverRole,
 } from "@opensteer/core";
-import type { TaskPurpose } from "@opensteer/core";
+import type { TaskMessageModel, TaskPurpose } from "@opensteer/core";
 import type { z } from "zod";
 import type { ThreadCallerAuthority } from "./thread-caller.js";
 
@@ -873,6 +873,8 @@ export interface AttachmentTable {
 }
 
 export interface ThreadInputTable {
+  /** Validated task message choice. Older inputs and autonomous work follow the thread. */
+  taskModel: Generated<TaskMessageModel | null>;
   approvalSort: Generated<number>;
   freshContext: Generated<boolean>;
   assignmentId: Generated<AssignmentId | null>;

@@ -2,11 +2,12 @@ import { createMessageOutboxStorage } from "./message-outbox-storage.js";
 import { groupTranscriptEntries } from "./agent-activity-model.js";
 import { splitLocalMessages, waitingMessageRows } from "./message-delivery-view.js";
 import { visibleTranscript } from "./transcript.js";
-import type { TranscriptEntry } from "./client.js";
+import type { HostClient, TranscriptEntry } from "./client.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createId } from "@opensteer/core";
 import {
   createMessageOutbox,
+  initializeMessageOutbox,
   projectMessageOutbox,
   sameTranscript,
   type StoredMessage,
@@ -56,6 +57,45 @@ function storage() {
 }
 afterEach(() => vi.useRealTimers());
 describe("app lifetime message delivery", () => {
+  it("freezes each task model before an offline send waits and never sends a native model id", async () => {
+    const session = controlledClientSession();
+    session.change({ phase: "recovering" });
+    const store = storage();
+    const harnessInstanceId = createId("harnessInstance");
+    const model = { providerId: "openai", modelId: "test" };
+    const thread = {
+      id: threadId,
+      purpose: "task",
+      harnessInstanceId,
+      modelLabel: "Test",
+      modelSelection: { ...model, nativeModelId: "endpoint-specific", options: { effort: "high" } },
+    };
+    const client = {
+      ...session,
+      getThreadTranscript: () => undefined,
+      getSnapshot: () => ({ threads: [thread], runQueue: [] }),
+      subscribe: () => () => {},
+    } as unknown as HostClient;
+    const outbox = initializeMessageOutbox(client, {
+      storage: store.port,
+      drafts: { restore: async () => "restored" },
+    });
+    try {
+      await outbox.enqueue(command("high"));
+      thread.modelSelection.options.effort = "low";
+      await outbox.enqueue(command("low"));
+      const saved = await store.port.load(session.connection.getSnapshot().scope!);
+      expect(saved.map((entry) => entry.command.taskModel)).toEqual(
+        ["high", "low"].map((effort) => ({
+          harnessInstanceId,
+          modelSelection: { ...model, options: { effort } },
+        })),
+      );
+    } finally {
+      outbox.dispose();
+    }
+  });
+
   it("queues FIFO offline and blocks the thread behind a rejected head until Edit succeeds", async () => {
     vi.useFakeTimers();
     const session = controlledClientSession();

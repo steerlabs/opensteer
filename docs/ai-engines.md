@@ -11,6 +11,11 @@ features. See `pnpm engines --help` for versions and model checks.
 [Voice](voice.md) explains which engines can take calls and how the agent
 can use other engines for delegated work.
 
+While a task is running, you can change the model, thinking level, or other
+model options on the same account. The current reply keeps its settings. Each
+message you queue uses the settings you chose when you sent it. To switch
+accounts or start a fresh session, wait for the task to finish or stop it.
+
 ## Keeping engines current
 
 In **Settings → AI**, choose the computer that runs your tasks. Each installed

@@ -296,6 +296,7 @@ export class ThreadService {
             content: command.content,
             idempotencyKey: command.idempotencyKey,
             policy: command.delivery ?? "queue",
+            ...(command.taskModel ? { taskModel: command.taskModel } : {}),
             ...(command.freshContext !== undefined ? { freshContext: command.freshContext } : {}),
             requestedBy: actor.userId,
             source:
