@@ -7,7 +7,6 @@ export * from "./files.js";
 export * from "./plugins.js";
 export * from "./tools.js";
 export * from "./agents.js";
-export type { DevicePluginTarget } from "./agent-plugins.js";
 export * from "./setup.js";
 export * from "./requests.js";
 export {

@@ -41,6 +41,7 @@ export function setupAccessDraft(input: {
       {
         source: { kind: "device", deviceId },
         name,
+        grantTarget: null,
         decision: "allow",
         own: null,
         tools: allTools,
@@ -64,7 +65,7 @@ export function setupAccessDraft(input: {
           : { canAllowAll, rule: canAllowAll ? "allow" : "ask", own: null, set: [] },
         files: phone
           ? null
-          : { alwaysOn: main, rule: "allow", own: null, folders: [], runTasks: main },
+          : { alwaysOn: main, rule: "allow", own: null, folders: [], runTasks: true },
         screen: phone && input.screen ? { decision: "ask", own: null } : null,
         plugins: plugins.map((p) => p.pluginId),
         needs: null,

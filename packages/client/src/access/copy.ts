@@ -6,7 +6,7 @@ export function accessList(items: readonly string[]) {
 }
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const ask = "Asks the first time an agent needs it, then remembers your answer.";
-const refuse = "Don't allow";
+const refuse = "Don’t allow";
 const askFirst = "Ask first";
 const preset = { allow: "Full access", ask: askFirst, none: "No access" };
 const rule = { allow: "Allow", ask: askFirst, refuse };
@@ -14,13 +14,13 @@ const apps = {
   allow: ["Allow all apps", "Includes apps you install later."],
   ask: [askFirst, "Asks the first time an agent needs an app, then remembers your answer."],
   selected: ["Specific apps", "Only the apps you pick. Every other app is off."],
-  refuse: [refuse, "Agents can't see or control apps here."],
+  refuse: [refuse, "Agents can’t see or control apps here."],
 } as const;
 const files = {
   allow: ["All files and commands", "Anything you could do yourself in Terminal."],
   ask: [askFirst, ask],
   selected: ["Specific folders", "Only the folders you pick. Commands are off."],
-  refuse: [refuse, "Agents can't open files or run commands here."],
+  refuse: [refuse, "Agents can’t open files or run commands here."],
 } as const;
 const tools = {
   all: ["All tools", "Includes tools added later."],
@@ -70,14 +70,14 @@ export const accessCopy = {
   reset: (n: number) => `Reset ${n} changed`,
   presetNote: (access: AccessDeviceView["access"], changed: number, kind: string) =>
     access === "none"
-      ? `Agents can't use this ${kind} or ask to. Your choices below are saved.`
+      ? `Agents can’t use this ${kind} or ask to. Your choices below are saved.`
       : changed
         ? "Your changes below still apply."
         : access === "ask"
           ? ask
           : "Includes apps and plugins you add later.",
   disabled: (name: string) => `${name} is set to No access. Your choices are saved.`,
-  browserLine: "Agents can also use Opensteer's browser here. It's separate from your Chrome.",
+  browserLine: "Agents can also use Opensteer’s browser here. It’s separate from your Chrome.",
   whoElse: (names: string[], kind: string) => `${accessList(names)} can also use this ${kind}.`,
   seeAgents: "See connected agents",
   computerUse: "Computer Use",
@@ -92,9 +92,9 @@ export const accessCopy = {
   changedApps: "Apps set differently",
   chooseApps: "Choose apps",
   chooseHint: {
-    allow: "Ask first or don't allow for certain apps",
+    allow: "Ask first or don’t allow for certain apps",
     ask: "Answer now for certain apps",
-    selected: "No apps yet, so agents can't use any",
+    selected: "No apps yet, so agents can’t use any",
   },
   pickApps: (name: string, selected: boolean) =>
     selected ? `Pick the apps agents can use on ${name}.` : `Change any app on ${name}.`,
@@ -110,7 +110,7 @@ export const accessCopy = {
   folders: "Folders",
   addFolder: "Add a folder",
   folderPath: "Folder path",
-  noFolders: "No folders yet, so agents can't open any files",
+  noFolders: "No folders yet, so agents can’t open any files",
   fullPath: "Enter a full folder path, like ~/Documents.",
   absolutePath: "Enter a full folder path.",
   alreadyPicked: (name: string) => `You already picked ${name}.`,
@@ -136,7 +136,7 @@ export const accessCopy = {
   changes: "Makes changes",
   toolCount: (n: number) => count(n, "tool"),
   onlyReads: (name: string) => `${name} only has read-only tools.`,
-  toolsUnavailable: "Tools aren't available yet.",
+  toolsUnavailable: "Tools aren’t available yet.",
   toolLimit: (names: string[]) =>
     `You limit the tools for ${accessList(names)} in Plugins. That limit applies here too.`,
   who: "Who can use it",
@@ -152,7 +152,7 @@ export const accessCopy = {
   scope: [
     {
       value: "everything",
-      label: "Everything I've allowed",
+      label: "Everything I’ve allowed",
       note: "Includes devices, apps and plugins you allow later.",
     },
     { value: "selected", label: "Selected access", note: "Only what you pick below." },
@@ -160,14 +160,14 @@ export const accessCopy = {
   beforeChanges: "Before it makes changes",
   modes: [
     { value: "approval-required", label: "Ask me" },
-    { value: "full-access", label: "Don't ask" },
+    { value: "full-access", label: "Don’t ask" },
   ],
   mode: {
     "approval-required": ["Ask me", "You approve each change it makes.", "Asks before changes"],
     "full-access": [
-      "Don't ask",
+      "Don’t ask",
       "It makes changes without asking you.",
-      "Doesn't ask before changes",
+      "Doesn’t ask before changes",
     ],
     auto: [
       "Auto",
@@ -183,13 +183,13 @@ export const accessCopy = {
   limit: "It can never do more than you allow.",
   deviceLimit: (name: string) =>
     `You set ${name} to No access, so this does nothing until you change it.`,
-  browser: "Opensteer's browser",
+  browser: "Opensteer’s browser",
   profiles: "Browser profiles",
   whole: "Everything on this device",
   allowedApps: (kind: string) => `Apps you allow on this ${kind}`,
   usePlugin: (name: string) => `Use ${name}`,
-  blocked: "You don't allow it",
-  blockedNote: (name: string) => `You set ${name} to Don't allow.`,
+  blocked: "You don’t allow it",
+  blockedNote: (name: string) => `You set ${name} to Don’t allow.`,
   covered: "Included with the device",
   coveredApps: "Included with Computer Use",
   missing: "Not available",
@@ -207,11 +207,11 @@ export const accessCopy = {
   setup: (main: boolean, name: string) => (main ? `Set up ${name}` : `Add ${name}`),
   setupNote: (main: boolean, where: string) =>
     main
-      ? "This is your main computer. It runs your tasks and Opensteer's browser, so tasks can use its files and commands."
+      ? "This is your main computer. It runs your tasks and Opensteer’s browser, so tasks can use its files and commands."
       : `Opensteer runs on ${where}. Choose what agents can use here.`,
   setupFull: (kind: string, files: boolean) =>
     `Agents can use supported ${files ? "apps, plugins, files and commands" : "apps and plugins"} on this ${kind}.`,
-  setupNone: (kind: string) => `You can open your tasks here. Agents can't use this ${kind}.`,
+  setupNone: (kind: string) => `You can open your tasks here. Agents can’t use this ${kind}.`,
   customize: (n: number) => (n ? `Customize (${n} changed)` : "Customize"),
   setupAgents: (names: string[], kind: string) =>
     `${accessList(names)} can use everything you allow, so ${names.length === 1 ? "it" : "they"} can use this ${kind} too.`,
@@ -230,15 +230,15 @@ export const accessCopy = {
   notNow: "Not now",
   declined: "Nothing was saved. It can ask again next time.",
   refused: (what: string, decision: AccessDecision | "none") =>
-    `You set ${what} to ${decision === "none" ? preset.none : rule[decision]}, so you weren't asked.`,
+    `You set ${what} to ${decision === "none" ? preset.none : rule[decision]}, so you weren’t asked.`,
   folderRefused: (names: string[], device: string) =>
-    `You only share ${accessList(names) || "folders you pick"} on ${device}, so you weren't asked.`,
+    `You only share ${accessList(names) || "folders you pick"} on ${device}, so you weren’t asked.`,
   agentRefused: (who: string, what: string) =>
-    `You haven't given ${who} access to ${what}, so you weren't asked.`,
+    `You haven’t given ${who} access to ${what}, so you weren’t asked.`,
   toolRefused: (what: string, tool: string, who?: string) =>
     (who
       ? `You gave ${who} only some of ${what}'s tools, not “${tool}”`
-      : `You limited the tools for ${what} to leave out “${tool}”`) + ", so you weren't asked.",
+      : `You limited the tools for ${what} to leave out “${tool}”`) + ", so you weren’t asked.",
   outsideSelection: (thing: string, device: string) =>
-    `You didn't pick ${thing} on ${device}, so you weren't asked.`,
+    `You didn’t pick ${thing} on ${device}, so you weren’t asked.`,
 } as const;

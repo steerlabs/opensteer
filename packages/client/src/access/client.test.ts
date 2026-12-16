@@ -209,7 +209,7 @@ describe("access in the Home client", () => {
       const card = accessRequestView(request, view)!;
       expect(card).toMatchObject({
         title: "Let Claude Code use Calendar on Studio Mac?",
-        why: "It needs Calendar to look at Thursday's events.",
+        why: "It needs Calendar to look at Thursday’s events.",
         note: "Always allow saves this for next time. It also covers your tasks and Codex.",
         approve: "Always allow",
         decline: "Not now",

@@ -32,7 +32,7 @@ describe("Devices", () => {
       deviceAccessRows(view, phone.deviceId).map((r) => [r.title, r.summary, r.detail]),
     ).toEqual([
       ["Studio Mac", "Full access, 4 changed", "Runs your tasks"],
-      ["Tim's iPhone", "Full access", "This iPhone"],
+      ["Tim’s iPhone", "Full access", "This iPhone"],
       ["MacBook Air", "Full access", null],
     ]);
     const page = deviceAccessView(view, studio);
@@ -53,7 +53,7 @@ describe("Devices", () => {
     expect(page.rows[1]?.destination).toBeNull();
     expect(page.who?.note).toBe("Claude Code and Codex can also use this Mac.");
     expect(page.browser).toBe(
-      "Agents can also use Opensteer's browser here. It's separate from your Chrome.",
+      "Agents can also use Opensteer’s browser here. It’s separate from your Chrome.",
     );
     expect(deviceAccessView(view, air)).toMatchObject({
       needs: { title: "Finish Computer Use setup" },
@@ -65,7 +65,7 @@ describe("Devices", () => {
       who: null,
     });
   });
-  it("keeps a disabled device's saved choices out of the effective summary", () => {
+  it("keeps a disabled device’s saved choices out of the effective summary", () => {
     const changed = { ...air, access: "ask" as const, changed: 2 };
     expect(deviceAccessRows({ devices: [changed], plugins: [] })[0]!.summary).toBe(
       "Ask first, 2 changed",
@@ -80,10 +80,10 @@ describe("Devices", () => {
       who: null,
       preset: {
         reset: null,
-        note: "Agents can't use this Mac or ask to. Your choices below are saved.",
+        note: "Agents can’t use this Mac or ask to. Your choices below are saved.",
       },
     });
-    expect(page.rows.slice(0, 2).map((r) => r.summary)).toEqual(["Don't allow", "Don't allow"]);
+    expect(page.rows.slice(0, 2).map((r) => r.summary)).toEqual(["Don’t allow", "Don’t allow"]);
     expect(computerUseView(off)).toMatchObject({ rows: [], choices: [], choose: null });
     expect(filesView(off, studio.name)).toMatchObject({
       rows: [],
@@ -92,7 +92,7 @@ describe("Devices", () => {
       runTasks: null,
     });
   });
-  it("shows a screen where supported, skips a phone's files and browser, and fixes the cloud computer's files", () => {
+  it("shows a screen where supported, skips a phone’s files and browser, and fixes the cloud computer’s files", () => {
     const mobile = deviceAccessView(view, phone);
     expect(mobile).toMatchObject({
       phone: true,
@@ -114,7 +114,7 @@ describe("Computer Use", () => {
     ["allow", "allow", "All apps"],
     ["ask", "ask", "Ask first"],
     ["selected", "refuse", "0 apps"],
-    ["refuse", "refuse", "Don't allow"],
+    ["refuse", "refuse", "Don’t allow"],
   ] as const)("resolves %s and clears matching exceptions", (rule, usual, summary) => {
     const current = previewAccessChange(view, { kind: "apps", deviceId, rule });
     const device = current.devices[1]!;
@@ -124,7 +124,7 @@ describe("Computer Use", () => {
       "Allow all apps",
       "Ask first",
       "Specific apps",
-      "Don't allow",
+      "Don’t allow",
     ]);
     const row = appRow(device, app);
     expect(row.decision).toBe(usual);
@@ -187,7 +187,7 @@ describe("Files and commands", () => {
       folder: null,
     });
   });
-  it("uses the device's home and the shared Windows path checks", () => {
+  it("uses the device’s home and the shared Windows path checks", () => {
     expect(checkAccessFolder([], "  ~/Work/// ", home).folder).toEqual({
       path: home + "/Work",
       mode: "read",
@@ -212,7 +212,7 @@ describe("Files and commands", () => {
       "All files and commands",
       "Ask first",
       "Specific folders",
-      "Don't allow",
+      "Don’t allow",
     ]);
     expect(page.runTasks?.change(true)).toEqual({
       kind: "files",
@@ -223,7 +223,7 @@ describe("Files and commands", () => {
     const summaries = page.choices.map(
       (c) => filesView(previewAccessChange(view, c.change).devices[1]!, studio.name)!.summary,
     );
-    expect(summaries).toEqual(["All files", "Ask first", "0 folders", "Don't allow"]);
+    expect(summaries).toEqual(["All files", "Ask first", "0 folders", "Don’t allow"]);
     const selected = previewAccessChange(view, page.choices[2]!.change);
     const empty = filesView(selected.devices[1]!, studio.name, home)!;
     expect(empty.runTasks).toBeNull();
@@ -282,6 +282,7 @@ describe("Setup", () => {
     const changes = setupAccessChanges(custom, device, studio.deviceId);
     expect(changes).toMatchObject([
       { kind: "apps", deviceId: studio.deviceId },
+      { kind: "files", rule: null, runTasks: true, deviceId: studio.deviceId },
       { kind: "plugin", source: { deviceId: studio.deviceId } },
       { kind: "device", access: "allow", deviceId: studio.deviceId },
     ]);

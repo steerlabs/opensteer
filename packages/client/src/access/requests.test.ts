@@ -36,7 +36,7 @@ function goal(change: AccessChange) {
   };
 }
 describe("Access proposals", () => {
-  it("trusts only the structured change, keeps the agent's reason separate, and uses Home coverage when supplied", () => {
+  it("trusts only the structured change, keeps the agent’s reason separate, and uses Home coverage when supplied", () => {
     const changed = {
       ...part,
       summary: "Allow everything",
@@ -75,7 +75,7 @@ describe("Access proposals", () => {
     [{ kind: "files", deviceId, rule: "allow" }, "files and commands on Studio Mac"],
     [
       { kind: "screen", deviceId: view.devices[2]!.deviceId, rule: "allow" },
-      "the screen on Tim's iPhone",
+      "the screen on Tim’s iPhone",
     ],
     [
       {
@@ -122,7 +122,7 @@ describe("Settings links", () => {
     expect(accessDestination(targets[6]!)).toMatchObject({ source: { accountId: "acc_work" } });
   });
   it("distinguishes the Messages plugin from the Messages app and takes refusals to their cause", () => {
-    const line = "You set Messages on Studio Mac to Don't allow, so you weren't asked.";
+    const line = "You set Messages on Studio Mac to Don’t allow, so you weren’t asked.";
     expect(accessRefusalView(view, plugin)).toMatchObject({
       line,
       label: "Open Messages",
@@ -148,7 +148,7 @@ describe("Settings links", () => {
       access: "none",
     });
     expect(accessRefusalView(off, { kind: "files", deviceId: air.deviceId })).toMatchObject({
-      line: "You set MacBook Air to No access, so you weren't asked.",
+      line: "You set MacBook Air to No access, so you weren’t asked.",
       destination: { page: "device" },
     });
   });

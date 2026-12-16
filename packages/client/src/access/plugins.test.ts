@@ -54,7 +54,7 @@ describe("Plugin access", () => {
     expect(calendar.who.map((row) => row.title)).toEqual(["Your tasks", "Claude Code", "Codex"]);
     expect(calendar.sources[0]!.note).toContain("Asks the first time");
     expect(pluginAccessView(view, plugin("Messages")).sources[0]).toMatchObject({
-      summary: "Don't allow",
+      summary: "Don’t allow",
       picker: null,
     });
     const off = previewAccessChange(view, {
@@ -131,7 +131,6 @@ describe("Plugin access", () => {
 });
 describe("Connected agents", () => {
   const options: AgentAccessOptions = {
-    targets: [],
     apps: [],
     profiles: [
       {
@@ -147,7 +146,7 @@ describe("Connected agents", () => {
     const rows = editor.devices[0]!.rows;
     expect(rows.map((r) => r.title)).toEqual([
       "Computer Use",
-      "Opensteer's browser",
+      "Opensteer’s browser",
       "Work",
       "Files and commands",
     ]);
@@ -175,10 +174,10 @@ describe("Connected agents", () => {
     );
     expect(whole.devices[0]!.rows.slice(1).every((r) => r.on && r.disabled)).toBe(true);
     expect(whole.devices[0]!.rows[0]!.set(false).files).toEqual([mac.deviceId]);
-    expect(whole.mode.label).toBe("Don't ask");
+    expect(whole.mode.label).toBe("Don’t ask");
     expect(whole.mode.note).toContain("It can never do more than you allow.");
     const all = agentAccessView(view, editor.choices[0]!.draft, "approval-required", options);
-    expect(all).toMatchObject({ summary: "Everything I've allowed", devices: [], plugins: [] });
+    expect(all).toMatchObject({ summary: "Everything I’ve allowed", devices: [], plugins: [] });
     expect(all.choices[1]!.draft).toEqual(empty);
   });
   it("reads paused device plugins by stable id and saves through connection.update", async () => {
@@ -190,7 +189,7 @@ describe("Connected agents", () => {
         facts = await readAgentAccessOptions(client);
       await vi.waitFor(() => expect(roster.getSnapshot().connections).toHaveLength(2));
       const claude = roster.getSnapshot().connections!.find((a) => a.label === "Claude Code")!;
-      const options = { connections: roster.getSnapshot().connections!, targets: facts.targets };
+      const options = { connections: roster.getSnapshot().connections! };
       const who = (name: string) =>
         pluginAccessView(
           fresh,
@@ -211,7 +210,7 @@ describe("Connected agents", () => {
       expect(calendar.sources.map((s) => s.on)).toEqual([true, false, false]);
       const messages = editor.plugins.find((p) => p.title === "Messages")!;
       expect(messages.sources[0]).toMatchObject({
-        summary: "You don't allow it",
+        summary: "You don’t allow it",
         disabled: false,
         link: { destination: { page: "plugin", source: { deviceId: mac.deviceId } } },
       });
@@ -240,10 +239,10 @@ describe("Connected agents", () => {
     });
     const editor = agentAccessView(off, empty, "full-access", options);
     expect(editor.plugins.find((p) => p.title === "Slack")).toMatchObject({
-      summary: "You don't allow it",
+      summary: "You don’t allow it",
       link: { destination: { page: "plugin", pluginId: slack.pluginId } },
     });
-    expect(editor.plugins[0]!.disabled).toBe(true);
+    expect(editor.plugins[0]!.disabled).toBe(false);
     const draft = editor.plugins.find((p) => p.title === "Gmail")!.set(true);
     const picked = agentAccessView(off, draft, "full-access", options).plugins.find(
       (p) => p.title === "Gmail",
@@ -275,11 +274,11 @@ describe("Connected agents", () => {
     const editor = agentAccessView(apps, empty, "approval-required", options);
     const rows = editor.devices.find((d) => d.deviceId === air.deviceId)!.rows;
     expect(rows.find((r) => r.title === "Files and commands")).toMatchObject({
-      detail: "You don't allow it",
+      detail: "You don’t allow it",
       link: { destination: { page: "files", deviceId: air.deviceId } },
     });
     expect(rows.find((r) => r.title === "Computer Use")).toMatchObject({
-      detail: "You don't allow it",
+      detail: "You don’t allow it",
       link: { destination: { page: "apps", deviceId: air.deviceId } },
     });
     const off = previewAccessChange(apps, {

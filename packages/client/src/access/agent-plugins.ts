@@ -20,22 +20,8 @@ import { accessCopy as words, accessList } from "./copy.js";
 import { toolPickerView, toolsSummary } from "./tools.js";
 import { accessDestination } from "./destinations.js";
 
-export interface DevicePluginTarget {
-  deviceId: string;
-  pluginId: string;
-  connectionId: string;
-}
 type PluginGrant = Extract<AgentGrantResource, { kind: "plugin" }>;
 type Terms = Pick<PluginGrant, "tools" | "access">;
-function targetOf(
-  pluginId: string,
-  source: PluginSource,
-  targets: readonly DevicePluginTarget[],
-): AgentGrantPluginTarget | null {
-  if (source.kind !== "device") return { kind: "installed", pluginId };
-  const match = targets.find((t) => t.deviceId === source.deviceId && t.pluginId === pluginId);
-  return match ? { kind: "device-account", integrationConnectionId: match.connectionId } : null;
-}
 function held(draft: AgentGrantDraft, target: AgentGrantPluginTarget) {
   return draft.resources.find(
     (r): r is PluginGrant =>
@@ -91,14 +77,10 @@ function choose(
     : without();
 }
 
-export function agentPluginSelection(
-  plugin: AccessPluginView,
-  draft: AgentGrantDraft,
-  targets: readonly DevicePluginTarget[],
-) {
+export function agentPluginSelection(plugin: AccessPluginView, draft: AgentGrantDraft) {
   const sources = plugin.sources.map((item) => {
     const { source } = item;
-    const target = targetOf(plugin.pluginId, source, targets);
+    const target = item.grantTarget;
     const resource = target && held(draft, target);
     const selected =
       resource && source.kind === "account" ? accountTerms(resource, source.accountId) : resource;
@@ -142,9 +124,8 @@ export function agentPluginView(
   view: AccessView,
   plugin: AccessPluginView,
   draft: AgentGrantDraft,
-  targets: readonly DevicePluginTarget[],
 ) {
-  const selection = agentPluginSelection(plugin, draft, targets);
+  const selection = agentPluginSelection(plugin, draft);
   const { common } = selection;
   const sources = selection.sources.map(({ item, source, target, covered, scope, readOnly }) => {
     const limited = scope && !toolScopeWithin(scope, item.tools);

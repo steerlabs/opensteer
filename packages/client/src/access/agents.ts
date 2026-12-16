@@ -22,7 +22,7 @@ import type { HostClient } from "../host/client.js";
 import { accessCopy as words, accessList } from "./copy.js";
 import { deviceKind } from "./devices.js";
 import { accessDestination } from "./destinations.js";
-import { agentPluginView, type DevicePluginTarget } from "./agent-plugins.js";
+import { agentPluginView } from "./agent-plugins.js";
 
 export interface AgentAccessOptions {
   profiles: readonly {
@@ -34,7 +34,6 @@ export interface AgentAccessOptions {
     title: string;
     resource: Extract<AgentGrantResource, { kind: "computer-app" }>;
   }[];
-  targets: readonly DevicePluginTarget[];
 }
 
 /** A paused row still names the same selection. A revoked one never does. */
@@ -55,17 +54,13 @@ export async function readAgentAccessOptions(
       : null,
   }));
   const apps: AgentAccessOptions["apps"][number][] = [];
-  const targets: DevicePluginTarget[] = [];
   for (const row of connections) {
     const deviceId = computerTargetId(row.computer);
     if (!deviceId || !row.computer || row.status === "revoked" || row.status === "pending")
       continue;
     const { app } = row.computer;
     const screen = snapshot.machines.find((m) => m.id === deviceId)?.phoneDisplay?.definitionId;
-    if (!app && row.definitionId !== screen) {
-      targets.push({ deviceId, pluginId: row.definitionId, connectionId: row.id });
-      continue;
-    }
+    if (!app && row.definitionId !== screen) continue;
     const resource = AgentGrantResourceSchema.safeParse({
       kind: "computer-app",
       deviceId,
@@ -77,7 +72,7 @@ export async function readAgentAccessOptions(
     if (resource.success && resource.data.kind === "computer-app")
       apps.push({ resource: resource.data, title: app?.displayName ?? words.screen });
   }
-  return { profiles, apps, targets };
+  return { profiles, apps };
 }
 
 export function agentAccessView(
@@ -172,9 +167,7 @@ export function agentAccessView(
       };
     })
     .filter((d) => d.rows.length);
-  const plugins = view.plugins.map((plugin) =>
-    agentPluginView(view, plugin, draft, options.targets),
-  );
+  const plugins = view.plugins.map((plugin) => agentPluginView(view, plugin, draft));
   for (const plugin of plugins)
     for (const { target } of plugin.sources) {
       if (target) seen.add(agentGrantResourceKey({ kind: "plugin", target, access: "read" }));

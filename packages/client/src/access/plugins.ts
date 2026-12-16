@@ -1,6 +1,6 @@
 import type { AccessDecision, ToolScope } from "@opensteer/core";
 import { toolPickerView, toolsSummary } from "./tools.js";
-import { agentPluginSelection, type DevicePluginTarget } from "./agent-plugins.js";
+import { agentPluginSelection } from "./agent-plugins.js";
 import { draftFromGrant, connectionGrant } from "../host/connected-agent-view.js";
 import {
   accessTargetKey,
@@ -55,7 +55,6 @@ export function pluginAccessView(
   options: {
     setupDeviceId?: string;
     connections?: readonly AgentConnection[];
-    targets?: readonly DevicePluginTarget[];
   } = {},
 ) {
   const sources = plugin.sources.flatMap((item) => {
@@ -65,6 +64,11 @@ export function pluginAccessView(
     const device = view.devices.find((d) => d.deviceId === id);
     const disabled = device?.access === "none";
     const decision = disabled ? "refuse" : item.decision;
+    // Choosing what the device already answers follows it again, as for an app.
+    const change = (rule: AccessDecision | null): AccessChange => ({
+      ...target,
+      rule: device && rule === device.access ? null : rule,
+    });
     return [
       {
         key: accessTargetKey(target),
@@ -86,9 +90,9 @@ export function pluginAccessView(
           ? []
           : words.decisions.map((choice) => ({
               ...choice,
-              change: { ...target, rule: choice.value } satisfies AccessChange,
+              change: change(choice.value),
             })),
-        change: (rule: AccessDecision | null): AccessChange => ({ ...target, rule }),
+        change,
         picker: decision === "refuse" ? null : toolPickerView(plugin, item.tools),
         changeTools: (tools: ToolScope): AccessChange => ({ ...target, tools }),
         agents: item.agents,
@@ -115,7 +119,7 @@ export function pluginAccessView(
     const connection = roster.get(agent.connectionId);
     if (connection) {
       const draft = draftFromGrant(connectionGrant(connection));
-      const selection = agentPluginSelection(plugin, draft, options.targets ?? []);
+      const selection = agentPluginSelection(plugin, draft);
       if (selection.picked.length === picked.length) return selection.summary;
     }
     return picked.length === sources.length

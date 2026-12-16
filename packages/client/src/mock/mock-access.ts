@@ -95,6 +95,7 @@ function account(
   return {
     name,
     source: { kind: "account", accountId },
+    grantTarget: null,
     tools,
     decision,
     own: decision,
@@ -106,7 +107,7 @@ function seed(): AccessView {
   const devices = [
     device(studio, "Studio Mac"),
     device(air, "MacBook Air"),
-    device(phone, "Tim's iPhone"),
+    device(phone, "Tim’s iPhone"),
   ];
   function plugin(
     pluginId: string,
@@ -116,7 +117,10 @@ function seed(): AccessView {
     accounts?: AccessPluginSourceView[],
   ): AccessPluginView {
     const sources =
-      accounts ??
+      accounts?.map((item) => ({
+        ...item,
+        grantTarget: { kind: "installed" as const, pluginId },
+      })) ??
       devices
         .filter((d) => d.plugins.includes(pluginId))
         .map((d): AccessPluginSourceView => {
@@ -129,6 +133,10 @@ function seed(): AccessView {
           return {
             name: d.name,
             source: { kind: "device", deviceId: d.deviceId },
+            grantTarget: {
+              kind: "device-account",
+              integrationConnectionId: "con_" + crypto.randomUUID(),
+            },
             decision: own ?? "allow",
             own,
             agents: [],
@@ -236,10 +244,10 @@ export class MockAccess {
   constructor() {
     for (const plugin of this.#view.plugins)
       for (const item of plugin.sources)
-        if (item.source.kind === "device")
+        if (item.grantTarget?.kind === "device-account")
           this.#ids.set(
             accessTargetKey(pluginSourceTarget(plugin, item)),
-            "con_" + crypto.randomUUID(),
+            item.grantTarget.integrationConnectionId,
           );
   }
   deviceName(id: string) {
@@ -348,7 +356,7 @@ export class MockAccess {
   }: Pick<AccessSetCommand, "change" | "expectedRevision">): AccessSetResult {
     const target = accessChangeTarget(change);
     const revision = accessRevision(this.#view, target);
-    if (!revision || !this.decision(target)) throw new Error("This setting isn't available.");
+    if (!revision || !this.decision(target)) throw new Error("This setting isn’t available.");
     if (expectedRevision !== undefined && revision !== expectedRevision)
       return { type: "access.set", outcome: "conflict", revision: null, decision: null };
     const deviceId =
@@ -364,7 +372,7 @@ export class MockAccess {
         (device?.files?.alwaysOn || machineAccessShareIssues(change.folders ?? []).length)) ||
       (change.kind === "apps" && change.rule === "allow" && !device?.apps?.canAllowAll)
     )
-      throw new Error("You can't choose that on this device.");
+      throw new Error("You can’t choose that on this device.");
     const updated = previewAccessChange(this.#view, change);
     for (const d of updated.devices)
       if (d.deviceId === deviceId) d.revision = String(Number(d.revision) + 1);
@@ -392,7 +400,7 @@ export function mockAccessRequest(claude: AgentConnection, now: Date) {
     source: { kind: "device", deviceId: studio },
   } as const;
   const title = words.requestTitle(claude.label, words.at("Calendar", "Studio Mac"));
-  const why = "It needs Calendar to look at Thursday's events.";
+  const why = "It needs Calendar to look at Thursday’s events.";
   const note = words.requestNote([words.yourTasks, "Codex"]);
   return RequestSchema.parse({
     callId: "command:calendar",
