@@ -29,6 +29,7 @@ export type SettingsDestination =
         | "Schedules"
         | "SettingsAI"
         | "SettingsAccount"
+        | "SettingsDevices"
         | "SettingsExternalAgents"
         | "SettingsGeneral"
         | "SettingsMessaging"
@@ -102,12 +103,13 @@ export function settingsHubSections(input: {
       key: "agents",
       title: "For your agents",
       rows: [
-        page("ai", "AI", "sparkles", { name: "SettingsAI" }),
+        page("devices", "Devices", "laptopcomputer.and.iphone", { name: "SettingsDevices" }),
         page("plugins", "Plugins", "puzzlepiece.extension", { name: "SettingsPlugins" }),
-        page("sign-ins", "Sign-ins", "key", { name: "SettingsSignIns" }),
         page("connected-agents", connectedAgentsCopy["agents.settings.label"], "agents", {
           name: "SettingsExternalAgents",
         }),
+        page("sign-ins", "Sign-ins", "key", { name: "SettingsSignIns" }),
+        page("ai", "AI", "sparkles", { name: "SettingsAI" }),
         page("messaging", "Messaging", "bubble.left.and.bubble.right", {
           name: "SettingsMessaging",
         }),

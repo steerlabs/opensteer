@@ -372,3 +372,41 @@ it("puts the account's initial above its address at the largest sizes, and besid
   expect(await draw(true)).toBe("VStack");
   stacked.value = false;
 });
+
+it("announces expanded plugin sources as buttons, with the current decision", async () => {
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const press = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        <NativeSettingsPage
+          sections={[
+            {
+              key: "source",
+              title: "Devices",
+              rows: [
+                {
+                  key: "studio",
+                  kind: "button",
+                  label: "Studio Mac",
+                  detail: "Ask first",
+                  expanded: true,
+                  onPress: press,
+                },
+              ],
+            },
+          ]}
+        />,
+      ),
+    );
+    const button = element.querySelector('[data-native="Button"]')!;
+    expect(JSON.parse(button.getAttribute("data-modifiers")!)).toContainEqual({
+      accessibilityLabel: "Studio Mac, Ask first, expanded",
+    });
+    await act(async () => button.querySelector("button")!.click());
+    expect(press).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});

@@ -48,6 +48,7 @@ vi.mock("../ui/mobile-client-context.js", () => ({
 }));
 vi.mock("./use-settings-host.js", () => ({ useSettingsHost: () => null }));
 vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
+vi.mock("./native-settings-page.js", () => ({ NativeSettingsPage: () => null }));
 vi.mock("./external-agent-setup-sheet.js", () => ({ ConnectAgentSheet: () => null }));
 // Marks are their size, ring included: what they draw inside is not what this reads.
 vi.mock("./external-agent-mark.js", async () => {

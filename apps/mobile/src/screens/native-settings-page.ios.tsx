@@ -27,6 +27,8 @@ import {
 } from "@expo/ui/swift-ui";
 import {
   accessibilityAddTraits,
+  autocorrectionDisabled,
+  textInputAutocapitalization,
   accessibilityHidden,
   accessibilityHint,
   accessibilityLabel,
@@ -273,7 +275,15 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
         <Button
           modifiers={[
             disabled(row.disabled ?? false),
-            accessibilityLabel(row.detail ? `${row.label}, ${row.detail}` : row.label),
+            accessibilityLabel(
+              [
+                row.label,
+                row.detail,
+                row.expanded === undefined ? null : row.expanded ? "expanded" : "collapsed",
+              ]
+                .filter(Boolean)
+                .join(", "),
+            ),
           ]}
           onPress={row.onPress}
         >
@@ -286,6 +296,13 @@ function Row({ row }: { readonly row: NativeSettingsRow }) {
               {...(row.tone === "attention" ? { detailColor: color.amber } : {})}
             />
             <Spacer />
+            {row.expanded === undefined ? null : (
+              <Image
+                systemName={row.expanded ? "chevron.up" : "chevron.down"}
+                size={14}
+                color={color.muted}
+              />
+            )}
             {row.opens === true ? <Chevron /> : null}
           </HStack>
         </Button>
@@ -500,7 +517,11 @@ function Input({ row }: { readonly row: Extract<NativeSettingsRow, { kind: "inpu
       text={text}
       placeholder={row.label}
       onTextChange={row.onChange}
-      modifiers={row.onSubmit === undefined ? [] : [onSubmit(row.onSubmit)]}
+      modifiers={[
+        accessibilityLabel(row.label),
+        ...(row.verbatim ? [autocorrectionDisabled(), textInputAutocapitalization("never")] : []),
+        ...(row.onSubmit ? [onSubmit(row.onSubmit)] : []),
+      ]}
     />
   );
 }

@@ -105,8 +105,12 @@ afterEach(() => {
   state.navigated.length = 0;
 });
 
-async function open(machineId: string, run: (host: MockHostClient) => Promise<void>) {
-  const host = new MockHostClient({ latencyMs: 0 });
+async function open(
+  machineId: string,
+  run: (host: MockHostClient) => Promise<void>,
+  accessRulesAvailable = false,
+) {
+  const host = new MockHostClient({ latencyMs: 0, accessRulesAvailable });
   host.connection.start();
   await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"), {
     timeout: 2000,
@@ -137,7 +141,7 @@ it("says under the switches what connected agents also need, and offers Who can 
   await open(laptop, async (host) => {
     const agent = state.page!.sections.find(({ key }) => key === "agent");
     expect(agent?.footer?.text).toContain(
-      "External agents also need you to choose this device’s profile or app for them.",
+      "Connected agents also need you to choose this device’s profile or app for them.",
     );
     const reach = rows().find(({ key }) => key === "reach");
     if (reach?.kind !== "chips") throw new Error("Who can use it was not a chips row");
@@ -224,4 +228,59 @@ it("shows a Cloud Computer Home its status, and never the Cloud Computer offer",
     expect(keys()).not.toContain("cloud-computer");
     expect(keys()).not.toContain("remote-access");
   });
+});
+
+it("resets exceptions on the main computer and keeps its sessions and management", async () => {
+  state.home = { kind: fact("mac"), computer: null };
+  await open(
+    homeMac,
+    async (host) => {
+      await vi.waitFor(() => expect(keys()).toContain("reset"));
+      expect(keys()).toEqual(
+        expect.arrayContaining([
+          "name",
+          "ask",
+          "allow",
+          "remote-access",
+          "cloud-computer",
+          "Computer Use",
+          "Files and commands",
+          "Plugins",
+        ]),
+      );
+      expect(keys()).not.toContain("none");
+      expect(rows().find((r) => r.key === "Files and commands")).toMatchObject({
+        kind: "text",
+        detail: expect.stringContaining("Always on"),
+      });
+      expect(state.page?.sections.find((s) => s.key === "live")?.rows.length).toBeGreaterThan(0);
+      const reset = rows().find((r) => r.key === "reset");
+      if (reset?.kind !== "button") throw new Error("no reset");
+      await act(async () => reset.onPress());
+      await vi.waitFor(() => expect(keys()).not.toContain("reset"));
+      expect((await host.getAccess()).devices[0]?.changed).toBe(0);
+    },
+    true,
+  );
+});
+it("turns a secondary device off and keeps its choices", async () => {
+  state.home = { kind: fact("mac"), computer: null };
+  await open(
+    laptop,
+    async (host) => {
+      await vi.waitFor(() => expect(keys()).toContain("none"));
+      const off = rows().find((r) => r.key === "none");
+      if (off?.kind !== "choice") throw new Error("no preset");
+      await act(async () => off.onPress());
+      await vi.waitFor(async () =>
+        expect((await host.getAccess()).devices[1]?.access).toBe("none"),
+      );
+      expect(state.page?.sections.find((s) => s.key === "preset")?.footer?.text).toContain("saved");
+      const files = rows().find((r) => r.key === "Files and commands");
+      if (files?.kind !== "button") throw new Error("no files page");
+      await act(async () => files.onPress());
+      expect(state.navigated).toContain("SettingsAccess");
+    },
+    true,
+  );
 });

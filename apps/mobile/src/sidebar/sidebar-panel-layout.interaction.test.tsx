@@ -364,7 +364,7 @@ describe("the drawer's layout", () => {
         const lead = (frame: Rect) => (rtl ? frame.x + frame.width : frame.x);
         const trail = (frame: Rect) => (rtl ? frame.x : frame.x + frame.width);
         const newTaskWords = textElement(container, "New task");
-        const places = ["Tabs", "External agents"].map((words) => textElement(container, words));
+        const places = ["Tabs", "Connected agents"].map((words) => textElement(container, words));
         // New task and every place's label stay whole: places may wrap between words, never inside one.
         const headWords = new Set([newTaskWords, ...places].map((node) => node.textContent));
         expect(

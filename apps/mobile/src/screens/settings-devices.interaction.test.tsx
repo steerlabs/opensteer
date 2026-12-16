@@ -77,8 +77,8 @@ afterEach(() => {
   state.settingUp = null;
 });
 
-async function render(home: HomeKindFact, run: () => Promise<void>) {
-  const host = new MockHostClient({ latencyMs: 0 });
+async function render(home: HomeKindFact, run: () => Promise<void>, accessRulesAvailable = false) {
+  const host = new MockHostClient({ latencyMs: 0, accessRulesAvailable });
   host.connection.start();
   await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"), {
     timeout: 2000,
@@ -155,4 +155,26 @@ it("names a Cloud Computer main computer for what it is", async () => {
   await render({ kind: "cloud", from: "account" }, async () => {
     expect(section("main")?.rows.map(label)).toEqual(["Cloud Computer — Always on"]);
   });
+});
+
+it("groups the devices with current presets, keeping status and opening the same device route", async () => {
+  await render(
+    { kind: "mac", from: "exposure" },
+    async () => {
+      await vi.waitFor(() =>
+        expect(label(section("main")!.rows[0]!)).toContain("Full access, 4 changed"),
+      );
+      expect(section("device-data-tools")).toBeUndefined();
+      expect(section("phones")?.title).toBe("Other devices");
+      const air = section("phones")?.rows.find((r) => r.label === "MacBook Air");
+      expect(air).toMatchObject({ detail: "Full access · Online" });
+      if (air?.kind !== "button") throw new Error("missing Mac");
+      await act(async () => air.onPress());
+      expect(state.navigated.at(-1)).toMatchObject({
+        route: "SettingsDeviceDetail",
+        params: { machineId: air.key },
+      });
+    },
+    true,
+  );
 });

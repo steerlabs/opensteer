@@ -1,4 +1,8 @@
+import { draftFromGrant, grantFromDraft, type AgentGrantDraft } from "@opensteer/client/access";
+import { useAgentEditor } from "./agent-access-editor.js";
+import { NativeSettingsPage } from "./native-settings-page.js";
 import {
+  isPresenceCancelled,
   accessTokenIdempotencyKey,
   agentSignInRow,
   agentWords,
@@ -32,11 +36,15 @@ import { useSettingsHost } from "./use-settings-host.js";
 /** Where Connect's Agent tab is: its tiles, the agents behind Other, or one agent's card. */
 export type ConnectPicked = null | "more" | ConnectAgentId;
 /** The token being written in Connect: its name and how freely it may act. */
-export type ConnectTokenForm = { readonly name: string; readonly mode: ThreadAccessMode };
+export type ConnectTokenForm = {
+  readonly name: string;
+  readonly mode: ThreadAccessMode;
+  readonly draft?: AgentGrantDraft;
+};
 const emptyTokenForm: ConnectTokenForm = { name: "", mode: "approval-required" };
 
 /**
- * Connect an agent, wherever it starts from: the list of agents and Settings → External agents
+ * Connect an agent, wherever it starts from: the list of agents and Settings → Connected agents
  * open the same sheet and follow the same flow. It watches for the agent the person chose to
  * arrive, makes an access token and shows it once, and hands a sign-in the person just chose to
  * connect straight to its consent (`onReview`). Sign in, where Opensteer can't be reached, is on
@@ -62,6 +70,8 @@ export function useConnectAgentFlow(input: {
   const [picked, setPicked] = useState<ConnectPicked>(null);
   // The token being written: held here, so a tab switch neither loses it nor reopens it.
   const [tokenForm, setTokenForm] = useState<ConnectTokenForm>(emptyTokenForm);
+  const editor = useAgentEditor(host, connecting && tab === "token");
+  const tokenDraft = tokenForm.draft ?? draftFromGrant({ scope: "everything" });
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [openedAt, setOpenedAt] = useState(() => new Date());
   const [baseline, setBaseline] = useState<ReadonlySet<string> | null>(null);
@@ -184,6 +194,7 @@ export function useConnectAgentFlow(input: {
     const form = tokenForm;
     const url = tokenConnectAddress(reach);
     if (!host || url === null || !form.name.trim()) return;
+    if (editor && !editor.valid(tokenDraft, form.mode)) return;
     const opening = sheet.current;
     creatingTokenRef.current = true;
     setCreatingToken(true);
@@ -193,7 +204,9 @@ export function useConnectAgentFlow(input: {
         idempotencyKey: (tokenKey.current ??= accessTokenIdempotencyKey()),
         label: form.name,
         accessMode: form.mode,
-        grant: { scope: "selected", tasks: false, resources: [] },
+        grant: editor
+          ? grantFromDraft(tokenDraft)
+          : { scope: "selected", tasks: false, resources: [] },
       });
       // The sheet closed while the Home answered: nothing is left to show the token in. Nor
       // does a late answer replace a token already shown.
@@ -202,8 +215,9 @@ export function useConnectAgentFlow(input: {
       madeRef.current = { token: created.token, url };
       setMadeId(created.connection.id);
       setMade(madeRef.current);
-    } catch {
-      if (sheet.current === opening) setTokenError(agentWords("agents.token.failed"));
+    } catch (failure) {
+      if (sheet.current === opening && !isPresenceCancelled(failure))
+        setTokenError(agentWords("agents.token.failed"));
     } finally {
       // A later opening of the sheet starts clean, and its own make holds its own.
       if (sheet.current === opening) {
@@ -217,52 +231,111 @@ export function useConnectAgentFlow(input: {
     madeId !== null ? (connections?.find(({ id }) => id === madeId) ?? null) : null;
   const madeConnected =
     madeConnection !== null && madeConnection.lastUsedAt !== null ? madeConnection.label : null;
-  const connectSheet: ReactNode = (
-    <ConnectAgentSheet
-      address={
-        tab === "token"
-          ? tokenConnectAddress(reach)
-          : tab === "agent" && pickedAgent
-            ? connectAddress(pickedAgent, reach)
-            : genericConnectAddress(reach)
-      }
-      arrived={
-        arrivedUnasked === null
-          ? null
-          : {
-              name: agentSignInRow(arrivedUnasked).nameParts[0]!,
-              onReview: () => openSignIn(arrivedUnasked.requestId),
-            }
-      }
-      connected={arrived}
-      onClose={close}
-      creatingToken={creatingToken}
-      made={made}
-      madeConnected={madeConnected}
-      onCreateToken={createToken}
-      onTokenForm={changeToken}
-      onExpect={(agentId) => {
-        setAsked(true);
-        if (host && agentId && agentId !== "other")
-          void expectAgentConnection(host, agentId).catch(() => undefined);
-      }}
-      onPick={setPicked}
-      onSignIn={openAccount}
-      onTab={setTab}
-      onUseToken={(name) => {
-        if (name !== null && name !== tokenForm.name) changeToken({ ...tokenForm, name });
-        setTab("token");
-      }}
-      open={connecting}
-      picked={picked}
-      quiet={quiet ? { name: attemptAgentName(quiet) } : null}
-      reach={reach}
-      tab={tab}
-      tokenError={tokenError}
-      tokenForm={tokenForm}
-      waiting={asked}
-    />
-  );
+  const connectSheet: ReactNode =
+    editor && !made ? (
+      <NativeSettingsPage
+        sheet={{
+          title: agentWords("agents.token.create"),
+          onClose: () => {
+            if (!creatingTokenRef.current) setTab("agent");
+          },
+        }}
+        sections={[
+          {
+            key: "name",
+            title: "",
+            rows: [
+              {
+                key: "name",
+                kind: "input",
+                label: agentWords("agents.token.name"),
+                value: tokenForm.name,
+                onChange: (name) => changeToken({ ...tokenForm, name: name.slice(0, 120) }),
+              },
+            ],
+          },
+          ...editor.sections({
+            agent: tokenForm.name ? { name: tokenForm.name } : "This agent",
+            draft: tokenDraft,
+            mode: tokenForm.mode,
+            disabled: creatingToken,
+            onChange: (draft) => changeToken({ ...tokenForm, draft }),
+            onMode: (mode) => changeToken({ ...tokenForm, mode }),
+          }),
+          {
+            key: "create",
+            title: "",
+            rows: [
+              {
+                kind: "primary",
+                key: "create",
+                label: agentWords(creatingToken ? "agents.token.creating" : "agents.token.create"),
+                disabled:
+                  creatingToken ||
+                  !editor.valid(tokenDraft, tokenForm.mode) ||
+                  !tokenForm.name.trim() ||
+                  !tokenConnectAddress(reach),
+                onPress: () => void createToken(),
+              },
+            ],
+            ...(tokenError
+              ? { footer: { text: tokenError, tone: "danger" } }
+              : !tokenConnectAddress(reach)
+                ? {
+                    footer: {
+                      text: "Opensteer can’t be reached from other devices. Check Remote access in Account.",
+                    },
+                  }
+                : {}),
+          },
+        ]}
+      />
+    ) : (
+      <ConnectAgentSheet
+        address={
+          tab === "token"
+            ? tokenConnectAddress(reach)
+            : tab === "agent" && pickedAgent
+              ? connectAddress(pickedAgent, reach)
+              : genericConnectAddress(reach)
+        }
+        arrived={
+          arrivedUnasked === null
+            ? null
+            : {
+                name: agentSignInRow(arrivedUnasked).nameParts[0]!,
+                onReview: () => openSignIn(arrivedUnasked.requestId),
+              }
+        }
+        connected={arrived}
+        onClose={close}
+        creatingToken={creatingToken}
+        made={made}
+        madeConnected={madeConnected}
+        onCreateToken={createToken}
+        onTokenForm={changeToken}
+        onExpect={(agentId) => {
+          setAsked(true);
+          if (host && agentId && agentId !== "other")
+            void expectAgentConnection(host, agentId).catch(() => undefined);
+        }}
+        onPick={setPicked}
+        onSignIn={openAccount}
+        onTab={setTab}
+        onUseToken={(name) => {
+          if (name !== null && name !== tokenForm.name) changeToken({ ...tokenForm, name });
+          setTab("token");
+        }}
+        open={connecting}
+        picked={picked}
+        quiet={quiet ? { name: attemptAgentName(quiet) } : null}
+        reach={reach}
+        tab={tab}
+        tokenError={tokenError}
+        tokenForm={tokenForm}
+        waiting={asked}
+      />
+    );
   return {
     agents,
     connections,

@@ -8,7 +8,7 @@ import { taskList } from "@opensteer/client/host";
 
 /*
  * What the sidebar holds besides its tasks. What can go wrong:
- * - the places to go (Tabs, External agents) lose their order, open the wrong
+ * - the places to go (Tabs, Connected agents) lose their order, open the wrong
  *   place, or the one in front is not marked; a Tasks place comes back beside
  *   New task, though Home is a new task and the tasks are this list;
  * - Done or Scheduled go missing from the end of Recent, now that Home has no
@@ -17,7 +17,7 @@ import { taskList } from "@opensteer/client/host";
  *   page (Automations, Apps) come back as rows of their own;
  * - the Tabs row counts what is not open, says agents are working where none
  *   acts, or is not marked while Tabs or a tab alone is in front;
- * - External agents says something while nothing works or asks, or says nothing
+ * - Connected agents says something while nothing works or asks, or says nothing
  *   while one asks or a sign-in waits;
  * - a "Needs you" strip or count comes back;
  * - the person at the foot, Settings or Search open the wrong place, the
@@ -590,15 +590,15 @@ describe("the places to go", () => {
     expect(chosen.onOpenTask).toHaveBeenLastCalledWith("dep_1", voiceThreadId, undefined);
     expect(container.querySelector(`[data-thread="${previous.id}"]`)).toBeNull();
   });
-  it("are Tabs and External agents, in that order, each opening its own place, with no Tasks beside New task", async () => {
+  it("are Tabs and Connected agents, in that order, each opening its own place, with no Tasks beside New task", async () => {
     const { actions: chosen, container } = await panel();
     const places = [...container.querySelectorAll("button")]
-      .map((button) => /^(Tasks|Tabs|External agents)\b/u.exec(labelOf(button))?.[1])
+      .map((button) => /^(Tasks|Tabs|Connected agents)\b/u.exec(labelOf(button))?.[1])
       .filter((label) => label !== undefined);
-    expect(places).toEqual(["Tabs", "External agents"]);
+    expect(places).toEqual(["Tabs", "Connected agents"]);
     act(() => control(container, /^Tabs\b/u).click());
     expect(chosen.onTabs).toHaveBeenCalledOnce();
-    act(() => control(container, /^External agents\b/u).click());
+    act(() => control(container, /^Connected agents\b/u).click());
     expect(chosen.onAgents).toHaveBeenCalledWith("dep_1");
     // Home is a new task: New task is the way back to it.
     act(() => control(container, /^New task$/u).click());
@@ -606,10 +606,10 @@ describe("the places to go", () => {
   });
 
   it("mark only Tabs while it is in front, nothing on Home, and carry no chevrons", async () => {
-    // External agents is a sheet over whichever root it was opened from, never the place in front.
+    // Connected agents is a sheet over whichever root it was opened from, never the place in front.
     for (const current of ["Tabs", null] as const) {
       const { container } = await panel({ destination: current });
-      for (const place of ["Tabs", "External agents"])
+      for (const place of ["Tabs", "Connected agents"])
         expect(
           control(container, new RegExp(`^${place}\\b`, "u")).getAttribute("aria-selected"),
         ).toBe(String(place === current));
@@ -666,35 +666,35 @@ describe("the Tabs row", () => {
   });
 });
 
-describe("the External agents row", () => {
-  it("says nothing more while every external agent is quiet", async () => {
+describe("the Connected agents row", () => {
+  it("says nothing more while every connected agent is quiet", async () => {
     harness.agents = [{ state: "quiet" }, { state: "quiet" }];
     const { container } = await panel();
-    const row = control(container, /^External agents\b/u);
-    expect(row.getAttribute("aria-label")).toBe("External agents");
-    expect(row.dataset["hint"]).toBe("Opens External agents");
+    const row = control(container, /^Connected agents\b/u);
+    expect(row.getAttribute("aria-label")).toBe("Connected agents");
+    expect(row.dataset["hint"]).toBe("Opens Connected agents");
     expect(row.querySelector('[data-symbol="agents"]')).not.toBeNull();
   });
 
   it("says one works while any does", async () => {
     harness.agents = [{ state: "quiet" }, { state: "working" }];
     const { container } = await panel();
-    expect(control(container, /^External agents\b/u).getAttribute("aria-label")).toBe(
-      "External agents, working",
+    expect(control(container, /^Connected agents\b/u).getAttribute("aria-label")).toBe(
+      "Connected agents, working",
     );
   });
 
   it("says one asks while one does or a sign-in waits, even while another works", async () => {
     harness.agents = [{ state: "working" }, { state: "needs-you" }];
     const asked = await panel();
-    expect(control(asked.container, /^External agents\b/u).getAttribute("aria-label")).toBe(
-      "External agents, asking you something",
+    expect(control(asked.container, /^Connected agents\b/u).getAttribute("aria-label")).toBe(
+      "Connected agents, asking you something",
     );
     harness.agents = [];
     harness.signIns = [{ id: "sign_1" }];
     const signIn = await panel();
-    expect(control(signIn.container, /^External agents\b/u).getAttribute("aria-label")).toBe(
-      "External agents, asking you something",
+    expect(control(signIn.container, /^Connected agents\b/u).getAttribute("aria-label")).toBe(
+      "Connected agents, asking you something",
     );
   });
 });
@@ -797,7 +797,7 @@ describe("the drawer's head and recent tasks", () => {
     const order = [
       at(/^New task$/u),
       at(/^Tabs\b/u),
-      at(/^External agents\b/u),
+      at(/^Connected agents\b/u),
       firstTask,
       at(/^Close$/u),
       at(/^Search tasks$/u),
@@ -850,7 +850,7 @@ describe("the foot", () => {
     expect(person.querySelector("[data-status-dot]")).toBeNull();
     // No name, computer, status word or gear beside it.
     for (const words of ["Tim Jang", "Studio Mac", "Connected"])
-      expect(container.textContent).not.toContain(words);
+      expect(container.textContent?.replace("Connected agents", "")).not.toContain(words);
     expect(container.querySelector('[data-symbol="gearshape"]')).toBeNull();
     act(() => person.click());
     expect(chosen.onDeployment).toHaveBeenCalledOnce();
@@ -869,7 +869,7 @@ describe("the foot", () => {
       const { container } = await panel({ status });
       const person = control(container, new RegExp(`^Tim Jang, ${words}$`, "u"));
       expect(person.querySelector("[data-status-dot]")?.getAttribute("data-status-dot")).toBe(tone);
-      expect(container.textContent).not.toContain(words);
+      expect(container.textContent?.replace("Connected agents", "")).not.toContain(words);
     }
   });
 

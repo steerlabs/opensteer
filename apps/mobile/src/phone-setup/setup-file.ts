@@ -1,3 +1,4 @@
+import { AccessChangeSchema } from "@opensteer/protocol";
 import type { PrivateFilesystem } from "@opensteer/client/connections";
 import { z } from "zod";
 
@@ -10,6 +11,7 @@ const LegacyAppSchema = z.enum([
 ]);
 const OutcomeSchema = z.enum(["on", "off", "denied", "waiting", "unavailable"]);
 const ProgressSchema = z.strictObject({
+  rules: z.array(AccessChangeSchema).max(100).optional(),
   draft: z.strictObject({
     name: z.string().max(160),
     browser: z.boolean(),

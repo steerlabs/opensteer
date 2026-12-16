@@ -1,3 +1,8 @@
+import { accessCopy as words, type PluginSource } from "@opensteer/client/access";
+import { useConnectedAgents } from "@opensteer/client/react";
+import { missingAccess, note, useAccessSettings, useOpenAccess } from "./access-settings.js";
+import { pluginSections } from "./plugin-access-sections.js";
+import { usePhonePluginRows } from "../iphone-apps/phone-plugin-rows.js";
 import {
   pluginEmptyToolsText,
   configurePluginSchedule,
@@ -50,7 +55,7 @@ import { presentClientIssue, type ClientIssue } from "@opensteer/client/feedback
 import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
 import { Alert } from "react-native";
 import { AppFrame } from "../thread/app-frame.js";
 import { ConversationLinksProvider } from "../thread/conversation-links.js";
@@ -78,10 +83,12 @@ export function PluginDetailScreen({
   readonly deploymentId: string;
   readonly pluginId: string;
   readonly webhookId?: string;
+  readonly source?: PluginSource;
 }>): ReactNode {
   const host = useAttachedHost(route.params.deploymentId);
   return host ? (
-    <PluginDetail
+    <PluginPage
+      source={route.params.source}
       deploymentId={route.params.deploymentId}
       host={host}
       key={JSON.stringify([route.params.pluginId, route.params.webhookId])}
@@ -93,7 +100,76 @@ export function PluginDetailScreen({
   );
 }
 
+export function PluginPage(props: {
+  deploymentId: string;
+  host: HostClient;
+  pluginId: string;
+  initialWebhook: string | null;
+  source: PluginSource | undefined;
+}) {
+  const { host, pluginId, deploymentId } = props;
+  const { available, editor, status } = useAccessSettings(host, "plugin:" + pluginId);
+  const agents = useConnectedAgents(available ? host : null);
+  const [expanded, expand] = useState<string | null>();
+  const open = useOpenAccess(deploymentId);
+  const localRows = usePhonePluginRows(deploymentId, pluginId);
+  const plugin = editor?.view.plugins.find((p) => p.pluginId === pluginId);
+  const navigation = useNavigation();
+  const name = plugin?.name;
+  useLayoutEffect(() => {
+    if (name) navigation.setOptions({ title: name });
+  }, [navigation, name]);
+  if (available && !editor && status.some((s) => s.key === "access-loading"))
+    return <NativeSettingsPage sections={status} />;
+  const sections = [...status];
+  if (editor && plugin) {
+    sections.push(
+      ...pluginSections(editor, plugin, open, {
+        source: props.source,
+        expanded,
+        expand,
+        connections: agents.connections ?? undefined,
+        localRows,
+      }),
+    );
+    if (agents.readFailed)
+      sections.push({
+        key: "who-error",
+        title: "",
+        rows: [],
+        footer: {
+          text: "Couldn’t refresh connected agents.",
+          tone: "danger",
+          link: { label: "Try again", onPress: () => void agents.refresh?.() },
+        },
+      });
+  } else if (editor) sections.push(missingAccess());
+  if (plugin?.fromDevice)
+    return (
+      <NativeSettingsPage
+        sections={[
+          {
+            key: "about",
+            title: "",
+            rows: [],
+            footer: { text: words.comesWith(plugin.sources.length) },
+          },
+          ...sections,
+        ]}
+      />
+    );
+  return (
+    <PluginDetail
+      {...props}
+      accessSections={available ? sections : null}
+      accessName={plugin?.name}
+    />
+  );
+}
+
 function PluginDetail(props: {
+  accessSections: NativeSettingsSection[] | null;
+  accessName: string | undefined;
   deploymentId: string;
   host: HostClient;
   pluginId: string;
@@ -234,10 +310,14 @@ function PluginDetail(props: {
     return (
       <NativeSettingsPage
         sections={[
+          ...(props.accessName ? [note("about", words.installed)] : []),
+          ...(props.accessSections ?? []),
           ...(notice ? [notice] : []),
           ...(scheduleSection ? [scheduleSection] : []),
           ...(error
-            ? readFailure
+            ? props.accessName && error.reason === "not_found"
+              ? []
+              : readFailure
             : [
                 {
                   key: "loading",
@@ -278,7 +358,9 @@ function PluginDetail(props: {
               ? "This plugin has no working version. Ask your agent to fix it, or use an earlier version below."
               : status.tone === "attention"
                 ? `Connect an account below before agents can use ${plugin.name}.`
-                : status.label,
+                : props.accessSections
+                  ? words.installed
+                  : status.label,
           detail: [
             pluginAuthorText(plugin.author),
             active?.createdAt ? `version from ${when(active.createdAt)}` : null,
@@ -330,60 +412,62 @@ function PluginDetail(props: {
       ],
       ...(action.footer ? { footer: action.footer } : {}),
     },
-    {
-      key: "access",
-      title: "Agent access",
-      rows: [
-        {
-          key: "access",
-          kind: "chips",
-          label: "Agents may use",
-          disabled: action.pending !== null,
-          value: current,
-          choices: pluginAccessChoices,
-          onChange: (value) => {
-            const next = value as PluginAccess;
-            setAccess(next);
-            action.run("access", () => setPluginAccess(host, plugin.id, next));
+    ...(props.accessSections ?? [
+      {
+        key: "access",
+        title: "Agent access",
+        rows: [
+          {
+            key: "access",
+            kind: "chips",
+            label: "Agents may use",
+            disabled: action.pending !== null,
+            value: current,
+            choices: pluginAccessChoices,
+            onChange: (value) => {
+              const next = value as PluginAccess;
+              setAccess(next);
+              action.run("access", () => setPluginAccess(host, plugin.id, next));
+            },
           },
-        },
-        ...(current === "all"
-          ? accountRows.map((row): NativeSettingsRow => ({
-              key: "access-" + row.id,
-              kind: "chips",
-              label: row.label,
-              menu: true,
-              disabled: action.pending !== null,
-              value: row.value,
-              choices: row.choices,
-              onChange: (value) => saveAccounts(row.change(value as AccountChoice)),
-            }))
-          : []),
-        ...(current === "all" && selected
-          ? [
-              {
-                key: "all-accounts",
-                kind: "button" as const,
-                label: "Allow all current and future accounts",
+          ...(current === "all"
+            ? accountRows.map((row): NativeSettingsRow => ({
+                key: "access-" + row.id,
+                kind: "chips",
+                label: row.label,
+                menu: true,
                 disabled: action.pending !== null,
-                onPress: () => saveAccounts(null),
-              },
-            ]
-          : []),
-      ],
-      footer: {
-        text: [
-          pluginAccessChoices.find(({ value }) => value === current)!.detail,
-          current === "all" &&
-            (selected ? selectedAccountsNote : accountRows.length ? allAccountsNote : null),
-          current === "all" &&
-            data.requirements.some((r) => r.scope === "app") &&
-            "Accounts used by the plugin itself are shared with anyone who can run it.",
-        ]
-          .filter(Boolean)
-          .join(" "),
-      },
-    },
+                value: row.value,
+                choices: row.choices,
+                onChange: (value) => saveAccounts(row.change(value as AccountChoice)),
+              }))
+            : []),
+          ...(current === "all" && selected
+            ? [
+                {
+                  key: "all-accounts",
+                  kind: "button" as const,
+                  label: "Allow all current and future accounts",
+                  disabled: action.pending !== null,
+                  onPress: () => saveAccounts(null),
+                },
+              ]
+            : []),
+        ],
+        footer: {
+          text: [
+            pluginAccessChoices.find(({ value }) => value === current)!.detail,
+            current === "all" &&
+              (selected ? selectedAccountsNote : accountRows.length ? allAccountsNote : null),
+            current === "all" &&
+              data.requirements.some((r) => r.scope === "app") &&
+              "Accounts used by the plugin itself are shared with anyone who can run it.",
+          ]
+            .filter(Boolean)
+            .join(" "),
+        },
+      } satisfies NativeSettingsSection,
+    ]),
     ...server.sections,
     ...sharing.sections,
   ];

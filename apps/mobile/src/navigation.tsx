@@ -1,3 +1,5 @@
+import { AccessScreen, ChooseAppsScreen, type AccessPageParams } from "./screens/access-page.js";
+import type { PluginSource } from "@opensteer/client/access";
 import { WorkspaceRoute } from "./voice/workspace-items.js";
 import { screenPresentations } from "./navigation-presentations.js";
 import type { ReactNode } from "react";
@@ -439,7 +441,7 @@ const RootStack = createNativeStackNavigator({
     // bar is the sheet's own navigation bar (`withSheetChrome`), as the model picker's is.
     Agents: {
       screen: withSheetChrome(AgentsScreen),
-      options: sheet("Agents", "External agents"),
+      options: sheet("Agents", "Connected agents"),
     },
     SettingsSetup: { screen: SettingsSetupScreen, options: { title: "Set up Opensteer" } },
     SettingsAiSharing: { screen: SettingsAiSharingScreen, options: { title: "AI sharing" } },
@@ -449,6 +451,11 @@ const RootStack = createNativeStackNavigator({
     SettingsSessionDetail: {
       screen: SettingsSessionDetailScreen,
       options: { title: "Signed-in device" },
+    },
+    SettingsAccess: { screen: AccessScreen, options: { title: "" } },
+    SettingsChooseApps: {
+      screen: ChooseAppsScreen,
+      options: { title: "Choose apps", headerShown: Platform.OS !== "ios" },
     },
     SettingsDevices: { screen: SettingsDevicesScreen, options: { title: "Devices" } },
     SettingsMessaging: { screen: SettingsMessagingScreen, options: { title: "Messaging" } },
@@ -584,10 +591,16 @@ type OpensteerRootParamList = {
   readonly SettingsAccount: { readonly deploymentId: string };
   readonly YourName: YourNameParams;
   readonly SettingsSessionDetail: { readonly deploymentId: string; readonly sessionId: string };
+  readonly SettingsAccess: AccessPageParams;
+  readonly SettingsChooseApps: { readonly deploymentId: string; readonly deviceId: string };
   readonly SettingsDevices: { readonly deploymentId: string };
   readonly SettingsMessaging: { readonly deploymentId: string };
   readonly SettingsExternalAgents: { readonly deploymentId: string };
-  readonly ConnectedAgent: { readonly deploymentId: string; readonly connectionId: string };
+  readonly ConnectedAgent: {
+    readonly deploymentId: string;
+    readonly connectionId: string;
+    readonly pluginId?: string;
+  };
   readonly AgentView: {
     readonly deploymentId: string;
     readonly connectionId: string;
@@ -603,6 +616,7 @@ type OpensteerRootParamList = {
   readonly PluginAccounts: { readonly deploymentId: string };
   readonly PluginCatalog: { readonly deploymentId: string };
   readonly PluginDetail: {
+    readonly source?: PluginSource;
     readonly deploymentId: string;
     readonly pluginId: string;
     readonly webhookId?: string;

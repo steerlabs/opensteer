@@ -1,4 +1,11 @@
 import {
+  accessCopy as words,
+  agentAccessView,
+  connectionGrant,
+  draftFromGrant,
+} from "@opensteer/client/access";
+import { detail, useAccessRead } from "./access-settings.js";
+import {
   agentSignInRow,
   agentWords,
   connectedAgentDistinctions,
@@ -27,7 +34,7 @@ import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings
 export type { ConnectPicked, ConnectTokenForm } from "./connect-agent-flow.js";
 
 /**
- * External agents: sign-ins waiting for an answer, who is connected and what each can use,
+ * Connected agents: sign-ins waiting for an answer, who is connected and what each can use,
  * those whose Disconnect outcome still shows, and Connect an agent. The list is the shared view
  * model web draws, read only while this page is open. Each agent reads as it does in the list of
  * agents (`rosterAgentRow`): its own mark, ringed while it works, its plain name and the word that
@@ -63,6 +70,7 @@ function ExternalAgentsSettings(props: {
   const [repairing, setRepairing] = useState(false);
   const [repairError, setRepairError] = useState<string | null>(null);
   const roster = useConnectedAgentRoster(host);
+  const access = useAccessRead(host);
   const lines = useMemo(
     () => new Map((roster ?? []).map((line) => [line.connectionId, line])),
     [roster],
@@ -85,13 +93,26 @@ function ExternalAgentsSettings(props: {
       const name = phoneSentence(connectedAgentRosterName({ name: row.identity.label }).parts, {
         quoteNames: false,
       });
+      const grant =
+        !row.connection.bridge && access.view && row.phase === "active"
+          ? agentAccessView(
+              access.view,
+              draftFromGrant(connectionGrant(row.connection)),
+              row.connection.accessMode,
+              { apps: [], profiles: [] },
+            )
+          : null;
       return {
         key: row.id,
         kind: "button",
         label: distinction ? `${name} · ${distinction}` : name,
         // What it is doing, asks or why its last step failed, as the list of agents says it;
         // otherwise what it can use.
-        detail: drawn?.line ? drawn.line.text : phoneSentence(row.lineParts),
+        detail: grant
+          ? detail(grant.mode.detail, grant.summary, drawn?.line?.text)
+          : drawn?.line
+            ? drawn.line.text
+            : phoneSentence(row.lineParts),
         ...(drawn?.line?.tone === "amber" ? { tone: "attention" as const } : {}),
         opens: true,
         lead: (
@@ -126,9 +147,14 @@ function ExternalAgentsSettings(props: {
           onPress: flow.openConnect,
         },
       ],
-      ...(empty ? { footer: { text: agentWords("agents.connect.hero") } } : {}),
+      ...(access.available
+        ? { footer: { text: empty ? words.noAgents : words.agentsNote } }
+        : empty
+          ? { footer: { text: agentWords("agents.connect.hero") } }
+          : {}),
     },
   ];
+  if (access.failed) sections.push(...access.status);
   // Busy from the press until the Home's repair settles, not only until it is admitted.
   const repairBusy = repairing || remoteRepairRunning(remote.status);
   const reachRows = reachSection({

@@ -11,6 +11,8 @@ import { useNavigation, type StaticScreenProps } from "@react-navigation/native"
 import { useState, type ReactNode } from "react";
 import { Alert } from "react-native";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { useAccessRead, missingAccess } from "./access-settings.js";
+import { PluginPage } from "./plugin-detail.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import { usePluginAction } from "./plugins.js";
 import { usePluginRead } from "./use-plugin-read.js";
@@ -23,6 +25,36 @@ export function DeviceDataToolsScreen({
   route,
 }: StaticScreenProps<{ readonly deploymentId: string; readonly id: string }>): ReactNode {
   const host = useAttachedHost(route.params.deploymentId);
+  const access = useAccessRead(host);
+  if (host && access.available) {
+    // Previously saved destinations named a device connection. Resolve it
+    // to its plugin source without offering a second set of controls.
+    const connectionId = route.params.id.startsWith(deviceAppPrefix)
+      ? route.params.id.slice(deviceAppPrefix.length)
+      : route.params.id;
+    for (const plugin of access.view?.plugins ?? []) {
+      const source = plugin.sources.find(
+        (s) =>
+          s.grantTarget?.kind === "device-account" &&
+          s.grantTarget.integrationConnectionId === connectionId,
+      );
+      if (source)
+        return (
+          <PluginPage
+            host={host}
+            deploymentId={route.params.deploymentId}
+            pluginId={plugin.pluginId}
+            source={source.source}
+            initialWebhook={null}
+          />
+        );
+    }
+    return (
+      <NativeSettingsPage
+        sections={access.view ? [...access.status, missingAccess()] : access.status}
+      />
+    );
+  }
   return host ? (
     <DataTools deploymentId={route.params.deploymentId} host={host} id={route.params.id} />
   ) : (

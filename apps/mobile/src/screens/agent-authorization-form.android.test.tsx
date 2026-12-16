@@ -127,6 +127,10 @@ it("asks for the code on the digits keyboard, warns about two sign-ins, and allo
     const allow = () =>
       [...element.querySelectorAll("button")].find((button) => button.textContent === "Allow")!;
     expect(allow().disabled).toBe(true);
+    await act(async () =>
+      root.render(<AgentAuthorizationForm {...ready("482913")} selectionInvalid />),
+    );
+    expect(allow().disabled).toBe(true);
     await act(async () => root.render(<AgentAuthorizationForm {...ready("482913")} />));
     expect(allow().disabled).toBe(false);
   } finally {

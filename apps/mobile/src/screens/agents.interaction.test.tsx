@@ -112,6 +112,7 @@ vi.mock("./external-agent-mark.js", () => ({
   ),
   externalAgentMarkRing: 5,
 }));
+vi.mock("./native-settings-page.js", () => ({ NativeSettingsPage: () => null }));
 vi.mock("./external-agent-setup-sheet.js", () => ({
   ConnectAgentSheet: (props: ComponentProps<typeof ConnectAgentSheet>) => {
     state.sheet = props;
@@ -233,7 +234,9 @@ describe("the list of agents on the phone", () => {
     await vi.waitFor(() => expect(rows(page).length).toBe(6));
     // Names plain, never quoted; no section names, no state words of their own.
     expect(page.textContent).not.toMatch(/[“”]/u);
-    expect(page.textContent).not.toMatch(/Needs you|Connected|Disconnected/u);
+    expect(page.textContent?.replace("Connected agents", "")).not.toMatch(
+      /Needs you|Connected|Disconnected/u,
+    );
     // At work: ringed, a green dot, where it works on the first line and the step under it.
     const claude = rowNamed(page, "Claude, working")!;
     expect(claude.querySelector("[data-mark]")?.getAttribute("data-working")).toBe("true");
@@ -366,7 +369,7 @@ describe("the list of agents on the phone", () => {
 
   it("closes from its bar", async () => {
     const page = await open(seeded());
-    expect(page.textContent).toContain("External agents");
+    expect(page.textContent).toContain("Connected agents");
     await act(async () => button(page, "Close")!.click());
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(state.dispatch).not.toHaveBeenCalled();
