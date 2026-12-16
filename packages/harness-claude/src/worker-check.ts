@@ -7,6 +7,9 @@ import {
   answerWithEvents,
   answerWithJson,
   examinedEngineEnvironment,
+  refusedFinding,
+  renewalCheckFinding,
+  standInSecret,
   startEngineProviderStandIn,
   startSignInServiceStandIn,
   type SupervisedProcess,
@@ -42,8 +45,6 @@ export interface ClaudeRelayExamination extends WorkerEngineExamination {
   readonly renewalHoldMs?: number;
 }
 
-const refused = (reason: string): WorkerEngineFinding => ({ outcome: "refused", reason });
-
 /**
  * Whether the installed Claude can serve a Run on a worker: it runs a turn
  * there without the sign-in, and here it renews that sign-in in time.
@@ -67,7 +68,7 @@ export async function examineClaudeRelay(
  */
 async function examineTurn(examination: ClaudeRelayExamination): Promise<WorkerEngineFinding> {
   const { directory, executable, nodeExecutable, notes, sdk, signal } = examination;
-  const accessToken = "opensteer-stand-in-" + randomBytes(16).toString("base64url");
+  const accessToken = standInSecret();
   const answer = randomBytes(8).toString("hex");
   const abortController = new AbortController();
   const seen: { served: boolean; turnedAway?: "credential" | "path" } = { served: false };
@@ -173,19 +174,20 @@ async function examineTurn(examination: ClaudeRelayExamination): Promise<WorkerE
     await engine.exited?.catch(() => undefined);
     await Promise.all([relay.close(), provider.close()]);
   }
-  if (notes.otherHosts.size) return refused("it did not keep to the relay it was given");
+  if (notes.otherHosts.size) return refusedFinding("it did not keep to the relay it was given");
   signal.throwIfAborted();
   if (!result) {
-    if (failure === undefined) return refused("it ended without answering");
+    if (failure === undefined) return refusedFinding("it ended without answering");
     throw failure;
   }
   const text = result.subtype === "success" && !result.is_error ? result.result : undefined;
   if (seen.served && text === answer) return { outcome: "passed" };
   if (seen.turnedAway === "credential")
-    return refused("it did not use the placeholder it was given as its credential");
-  if (seen.turnedAway === "path") return refused("it needs something the relay does not serve");
+    return refusedFinding("it did not use the placeholder it was given as its credential");
+  if (seen.turnedAway === "path")
+    return refusedFinding("it needs something the relay does not serve");
   if (text !== undefined)
-    return refused(
+    return refusedFinding(
       seen.served
         ? "it did not give the answer the relay returned"
         : "it did not send its model request through the relay it was given",
@@ -218,8 +220,11 @@ async function examineRenewal(
   renewal: NonNullable<ClaudeRelayExamination["renewal"]>,
 ): Promise<WorkerEngineFinding> {
   notes.stage = "renewing a sign-in";
-  const madeUp = () => "opensteer-stand-in-" + randomBytes(16).toString("base64url");
-  const [accessToken, refreshToken, renewedToken] = [madeUp(), madeUp(), madeUp()];
+  const [accessToken, refreshToken, renewedToken] = [
+    standInSecret(),
+    standInSecret(),
+    standInSecret(),
+  ];
   const scopes = ["user:inference", "user:profile"];
   const file = join(claudeHome(directory), ".credentials.json");
   let asked = false;
@@ -234,7 +239,7 @@ async function examineRenewal(
           answerWithJson(response, 200, {
             token_type: "Bearer",
             access_token: renewedToken,
-            refresh_token: madeUp(),
+            refresh_token: standInSecret(),
             expires_in: 8 * 60 * 60,
             scope: scopes.join(" "),
           }),
@@ -274,15 +279,13 @@ async function examineRenewal(
       { ...copy, holdMs: renewalHoldMs, finished: ({ error }) => (failure = error) },
       renewalWaitMs,
     );
-    signal.throwIfAborted();
-    if (outcome === "renewed") return { outcome: "passed" };
-    // Its own failure can have a passing cause, such as a full disk.
-    if (failure !== undefined) throw failure;
-    return refused(
-      asked
-        ? "it asked for a renewed sign-in but did not save it"
-        : "it did not renew a sign-in that was about to expire",
-    );
+    return renewalCheckFinding({
+      signal,
+      outcome,
+      failure,
+      asked,
+      notAskedReason: "it did not renew a sign-in that was about to expire",
+    });
   } finally {
     await service.close();
   }

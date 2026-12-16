@@ -140,15 +140,17 @@ private = {plan["homeVariable"]: str(home), "PCC_PRIVATE_DIR": str(base)}
 for key, name in dict(XDG_CACHE_HOME="cache", XDG_STATE_HOME="state", TMPDIR="tmp", **plan.get("directories", {})).items():
     (home / name).mkdir()
     private[key] = str(home / name)
+private["TMP"] = private["TEMP"] = private["TMPDIR"]
 for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
     if key in os.environ: private[key] = os.environ[key]
+defaults = {"UV_LINK_MODE": "copy"}
 try:
     available = int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0])
 except (OSError, ValueError, IndexError):
     available = 0
 print("ready", available, flush=True)
 launch = frame()
-os.execve(exe, [exe, *launch["args"]], {**launch["environment"], **private})
+os.execve(exe, [exe, *launch["args"]], {**defaults, **launch["environment"], **private})
 `;
 
 function send(process: SupervisedProcess, value: unknown) {
@@ -218,6 +220,7 @@ function startLocal(input: WorkerStart, launch: HarnessProcessLaunch, signal?: A
       environment[key] = join(home, name);
       mkdirSync(environment[key], { mode: 0o700 });
     }
+    environment.TMP = environment.TEMP = environment.TMPDIR!;
     const local = spawnSupervised({
       ...input.contain({ ...launch, executable: input.resolvedExecutable, environment }),
       ...(signal ? { signal } : {}),

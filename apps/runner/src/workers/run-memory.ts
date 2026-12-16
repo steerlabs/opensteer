@@ -45,9 +45,11 @@ export class RunMemory {
   readonly #history = new Map<string, number>();
   readonly #local = new Set<Reservation>();
   readonly #total: () => number;
+  readonly #onRelease: (() => void) | undefined;
 
-  constructor(total: () => number = () => 8192 * MiB) {
+  constructor(total: () => number = () => 8192 * MiB, onRelease?: () => void) {
     this.#total = total;
+    this.#onRelease = onRelease;
   }
 
   get idle() {
@@ -81,15 +83,21 @@ export class RunMemory {
     completed = true,
     reservation?: number,
   ) {
+    let released = false;
     for (const start of this.#local) {
       if (start.runId !== runId) continue;
       this.#local.delete(start);
+      released = true;
       reservation = start.bytes;
 
       // An overlapping server sample measures several runs together.
-      if (start.memory?.shared) return;
+      if (start.memory?.shared) {
+        this.#onRelease?.();
+        return;
+      }
     }
     if (reservation) this.observe(engine, peak, { reservation, completed, oom });
+    if (released) this.#onRelease?.();
   }
 
   reserveCheck(bytes: number, available: number | undefined) {
@@ -105,7 +113,7 @@ export class RunMemory {
         check.memory = memory;
       },
       release: () => {
-        this.#local.delete(check);
+        if (this.#local.delete(check)) this.#onRelease?.();
       },
     };
   }

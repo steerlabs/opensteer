@@ -1,6 +1,8 @@
+import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { SignInRenewalOutcome } from "./sign-in-renewal.js";
 import type { HarnessProcessLaunchWrapper } from "./types.js";
 import { examinedEngineVariables, workerRunEnvironment } from "./worker-environment.js";
 
@@ -155,4 +157,30 @@ export function answerWithEvents(
 export function answerWithJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { "content-type": "application/json" });
   response.end(JSON.stringify(body));
+}
+
+export function refusedFinding(reason: string): WorkerEngineFinding {
+  return { outcome: "refused", reason };
+}
+
+/** Random non-real credential value used only against local check stand-ins. */
+export function standInSecret(): string {
+  return "opensteer-stand-in-" + randomBytes(16).toString("base64url");
+}
+
+/** Interprets the outcome of a renewal self-check consistently across engines. */
+export function renewalCheckFinding(options: {
+  readonly signal: AbortSignal;
+  readonly outcome: SignInRenewalOutcome;
+  readonly failure: unknown;
+  readonly asked: boolean;
+  readonly notAskedReason: string;
+}): WorkerEngineFinding {
+  options.signal.throwIfAborted();
+  if (options.outcome === "renewed") return { outcome: "passed" };
+  // Its own failure can have a passing cause, such as a full disk.
+  if (options.failure !== undefined) throw options.failure;
+  return refusedFinding(
+    options.asked ? "it asked for a renewed sign-in but did not save it" : options.notAskedReason,
+  );
 }
