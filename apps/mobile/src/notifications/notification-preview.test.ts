@@ -229,4 +229,56 @@ describe("private preview lifecycle", () => {
     await fresh;
     expect(landed).toEqual(["key-id", "new-key-id", "new-key-id"]);
   });
+
+  it("prepares native storage before key lookup even when attachment reconciles before start()", async () => {
+    const f = fixture();
+    const order: string[] = [];
+    f.native.prepare.mockImplementation(async () => {
+      order.push("prepare");
+    });
+    f.native.key.mockImplementation(async () => {
+      order.push("key");
+      return { keyId: "key-id", key: "key" };
+    });
+    f.dispatch.mockImplementation(async () => {
+      order.push("register");
+    });
+    f.controller.attach({
+      deploymentId: f.deploymentId,
+      capabilities: ["notification-preview-v1"],
+      current: () => true,
+      dispatch: f.dispatch,
+    });
+    await f.controller.reconcile();
+    await f.controller.start();
+    expect(f.native.prepare).toHaveBeenCalledTimes(1);
+    expect(order.slice(0, 3)).toEqual(["prepare", "key", "register"]);
+  });
+
+  it("reconciles attachments that arrived before push registration settled when start() runs", async () => {
+    const f = fixture();
+    let status: "idle" | "registered" = "idle";
+    vi.spyOn(f.push, "getSnapshot").mockImplementation(
+      () =>
+        ({
+          status,
+        }) as ReturnType<PushRegistration["getSnapshot"]>,
+    );
+    f.controller.attach({
+      deploymentId: f.deploymentId,
+      capabilities: ["notification-preview-v1"],
+      current: () => true,
+      dispatch: f.dispatch,
+    });
+    await f.controller.reconcile();
+    expect(f.dispatch).not.toHaveBeenCalled();
+
+    status = "registered";
+    await f.controller.start();
+    expect(f.native.prepare).toHaveBeenCalledTimes(1);
+    expect(f.dispatch).toHaveBeenCalledTimes(1);
+    expect(f.native.prepare.mock.invocationCallOrder[0]).toBeLessThan(
+      f.native.key.mock.invocationCallOrder[0]!,
+    );
+  });
 });

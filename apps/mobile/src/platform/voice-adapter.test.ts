@@ -27,9 +27,13 @@ describe("native voice media", () => {
       mediaDevices: { getUserMedia: capture },
       RTCPeerConnection: pc,
     } as unknown as typeof import("react-native-webrtc");
-    const port = loadVoiceMediaPort(true, () => sdk)!;
+    const load = vi.fn(() => sdk);
+    const port = loadVoiceMediaPort(true, load)!;
+    expect(load).not.toHaveBeenCalled();
     expect(port.unavailableReason()).toBeNull();
+    expect(load).not.toHaveBeenCalled();
     expect(await port.getUserMedia({ audio: true })).toBe(stream);
+    expect(load).toHaveBeenCalledTimes(1);
     expect(capture).toHaveBeenCalledWith({ audio: true, video: false });
     const nativeTrack = { stop: vi.fn() };
     const native = { getTracks: () => [nativeTrack], release: vi.fn() };

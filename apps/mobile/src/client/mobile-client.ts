@@ -337,6 +337,20 @@ export class MobileClient {
   } | null = null;
   #directoryState: MobileDirectoryState = idleDirectoryState();
   #attachedDeploymentId: DeploymentId | null = null;
+  /**
+   * The attachment attempt locally activated during initialize() that has not
+   * yet settled its first `#attachSelectionOnce()` pass. Used so
+   * `#selectLocallyNow()` hands off directly to attachment without discarding
+   * its in-flight saved-view read.
+   */
+  #locallyActivatedAttempt: number | null = null;
+  /** Pending first-attempt promise for the active `#connection`, if still settling. */
+  #initialAttachment: {
+    readonly attempt: number;
+    readonly promise: Promise<AttachmentOutcome>;
+  } | null = null;
+  /** Settles once the initial selection's local saved view has been checked. */
+  #initialSavedViewReady: Promise<void> = Promise.resolve();
   /** The fence generation the open attachment was made against. */
   #attachmentGeneration = -1;
   #credentialRevision = 0;
@@ -820,6 +834,14 @@ export class MobileClient {
       this.#initialization = undefined;
       throw error;
     }));
+  }
+
+  /**
+   * Resolves once the initial remembered selection has finished checking local
+   * saved-view storage (never waiting on the network).
+   */
+  waitForInitialSavedView(): Promise<void> {
+    return this.#initialSavedViewReady;
   }
 
   async #initialize(): Promise<void> {
@@ -1516,14 +1538,21 @@ export class MobileClient {
     let catalog = await this.catalog.load();
     if (!current()) return null;
     this.#requireConnection(id, catalog);
-    if (
-      !force &&
-      this.#attachedDeploymentId === id &&
-      catalog.selectedDeploymentId === id &&
-      this.#attachmentGeneration === this.#fence.generation
-    ) {
-      await this.#republish();
-      return null;
+    if (!force && this.#attachedDeploymentId === id && catalog.selectedDeploymentId === id) {
+      // Reuse an in-flight locally activated or initial attachment attempt
+      // before taking the matching-generation shortcut so an explicit
+      // `select(sameId)` during verification waits for that attachment instead
+      // of resolving early with a null Host client or restarting the disk read.
+      if (
+        this.#locallyActivatedAttempt === this.#attachmentAttempt ||
+        this.#initialAttachment?.attempt === this.#attachmentAttempt
+      ) {
+        return this.#attachmentAttempt;
+      }
+      if (this.#attachmentGeneration === this.#fence.generation) {
+        await this.#republish();
+        return null;
+      }
     }
 
     // Durable local state lands before the old attachment is released. A file
@@ -1552,7 +1581,7 @@ export class MobileClient {
     this.#selectionFileLoaded = true;
     this.#releaseAttachment();
     this.#attachedDeploymentId = id;
-    this.#beginSavedView(
+    void this.#beginSavedView(
       id,
       this.#attachmentAttempt,
       catalog.deployments.find(({ authority }) => authority.document.deploymentId === id)!,
@@ -1568,12 +1597,19 @@ export class MobileClient {
   ): Promise<AttachmentOutcome> {
     if (!this.#isCurrentSelection(id, selectionAttempt)) return { kind: "superseded" };
     if (this.#connection) {
+      if (this.#initialAttachment?.attempt === selectionAttempt) {
+        return this.#initialAttachment.promise;
+      }
       this.#connection.retry();
       return this.#hostClient ? { kind: "attached" } : { kind: "unroutable" };
     }
     const initial = Promise.withResolvers<AttachmentOutcome>();
+    this.#initialAttachment = { attempt: selectionAttempt, promise: initial.promise };
     let unwatch = () => {};
     const first = (outcome: AttachmentOutcome) => {
+      if (this.#initialAttachment?.attempt === selectionAttempt) {
+        this.#initialAttachment = null;
+      }
       unwatch();
       initial.resolve(outcome);
     };
@@ -1702,6 +1738,9 @@ export class MobileClient {
       // Recorded even when nothing is attached. Reconciliation can then tell a
       // settled unavailable or signed-out selection from an invalidated route.
       this.#attachmentGeneration = generation;
+      if (this.#locallyActivatedAttempt === attempt) {
+        this.#locallyActivatedAttempt = null;
+      }
       if (resolution.kind === "unroutable") {
         if (resolution.accountOwned && !recoveredRoute) {
           recoveredRoute = true;
@@ -2061,7 +2100,7 @@ export class MobileClient {
   ): Promise<void> {
     const catalog = await this.catalog.load();
     if (!current()) return;
-    this.#requireConnection(id, catalog);
+    const connection = this.#requireConnection(id, catalog);
     if (catalog.selectedDeploymentId !== id) await this.catalog.select(id);
     if (!current()) return;
     if (persist) await this.#selectionFile.write(id);
@@ -2073,6 +2112,8 @@ export class MobileClient {
     this.#selectionFileLoaded = true;
     this.#releaseAttachment();
     this.#attachedDeploymentId = id;
+    this.#locallyActivatedAttempt = this.#attachmentAttempt;
+    this.#initialSavedViewReady = this.#beginSavedView(id, this.#attachmentAttempt, connection);
   }
 
   async #signOutNow(id: DeploymentId, options = { revoke: true, removed: false }): Promise<void> {
@@ -2321,6 +2362,9 @@ export class MobileClient {
 
   #releaseAttachment(): void {
     this.#attachmentAttempt += 1;
+    this.#locallyActivatedAttempt = null;
+    this.#initialAttachment = null;
+    this.#initialSavedViewReady = Promise.resolve();
     this.#connection?.dispose();
     this.#connection = null;
     this.#disposeHostClient();
@@ -2449,7 +2493,11 @@ export class MobileClient {
     };
   }
 
-  #beginSavedView(id: DeploymentId, attempt: number, connection: DeploymentConnection): void {
+  #beginSavedView(
+    id: DeploymentId,
+    attempt: number,
+    connection: DeploymentConnection,
+  ): Promise<void> {
     const epoch = this.#authorizationEpoch;
     let loginId: string | undefined, accountLoginId: string | undefined;
     const current = () =>
@@ -2463,7 +2511,7 @@ export class MobileClient {
         this.#attachedViewLoginId === loginId) &&
       (accountLoginId === undefined || this.oauth.accountViewLoginId() === accountLoginId);
     this.savedViews.select(id, null, current);
-    void this.#savedScope(connection)
+    return this.#savedScope(connection)
       .then((scope) => {
         if (scope === null) return;
         loginId = scope.loginId;
@@ -2474,7 +2522,7 @@ export class MobileClient {
           this.#savedViewCache.isBlocked(id)
         )
           return;
-        this.savedViews.load(scope);
+        return this.savedViews.load(scope);
       })
       .catch(noop);
   }

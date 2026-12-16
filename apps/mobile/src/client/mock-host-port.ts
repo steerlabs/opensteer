@@ -1,16 +1,33 @@
-import type { DeploymentConnection } from "@opensteer/client/connections";
+import type { CloudComputerAccount, DeploymentConnection } from "@opensteer/client/connections";
 import type { HostClient } from "@opensteer/client/host";
 import {
+  MockCloudComputerAccount,
   mockConnectedAgents,
   type MockConnectedAgentScene,
   MockDesktopUpdates,
   MockHostClient,
+  mockIphoneRunnerId,
   type MockPluginScenario,
   type MockSubagentScene,
 } from "@opensteer/client/mock";
 import { registerMobileMockMedia } from "../browser/media-host-registry.js";
+import type { MobileConfiguration } from "../config.js";
+import type { DeliverLeave } from "../iphone-apps/controller.js";
+import { createFakeIphoneApps } from "../iphone-apps/fake-bridge.js";
+import {
+  createMockNotificationPort,
+  type MobileNotificationPort,
+} from "../notifications/notification-port.js";
+import type { PushPermissions } from "../notifications/push-registration.js";
+import type { IphoneAppsBridge } from "../platform/iphone-apps-types.js";
 import type { MobileHostPort, MobileHostPortFactory } from "./host-port.js";
-import { mockSignedOutDeploymentId } from "./mock-mode.js";
+import type { MobileClientOptions } from "./mobile-client.js";
+import {
+  mockDeploymentConnections,
+  mockDeploymentId,
+  mockIntegrationAuthorizationBrowser,
+  mockSignedOutDeploymentId,
+} from "./mock-mode.js";
 
 /** The mock Home draws pages and windows through the same surface as a real Home. */
 function withMockMedia<Client extends object>(client: Client, host: MockHostClient): Client {
@@ -116,4 +133,79 @@ export function createMockHostPort(
       options.hosts?.get(deploymentId)?.desktopUpdates ?? new MockDesktopUpdates(),
     verifyEpoch: async () => ({ status: "compatible", capabilities: [] }),
   });
+}
+
+export interface MockMobileRuntime {
+  readonly bridge: IphoneAppsBridge;
+  readonly cloudComputers: CloudComputerAccount;
+  readonly deliverLeave: DeliverLeave;
+  readonly hostPort: MobileHostPortFactory;
+  readonly notificationPort: MobileNotificationPort;
+  readonly openIntegrationAuthorization: (url: string, signal?: AbortSignal) => Promise<string>;
+  readonly seed?: MobileClientOptions["seed"];
+}
+
+/**
+ * Everything the mobile app's mock mode swaps in, built behind this single
+ * module so Metro replaces the entire simulation with a stub in builds made
+ * without `EXPO_PUBLIC_OPENSTEER_MOCK=1`.
+ */
+export function createMockMobileRuntime(options: {
+  readonly configuration: MobileConfiguration;
+  readonly permissions: PushPermissions;
+  readonly platform: "android" | "ios";
+}): MockMobileRuntime {
+  const { configuration } = options;
+  const mockHosts = new Map<string, MockHostClient>();
+  const android = options.platform === "android";
+  const fakeIphone = createFakeIphoneApps({
+    browser: configuration.mockPhone !== "no-browser",
+    erasesOnRestart: android,
+    host: (deploymentId) => mockHosts.get(deploymentId) ?? null,
+    ...(android
+      ? { deviceName: "Pixel 9", offers: [], platform: "android" as const }
+      : { runnerId: mockIphoneRunnerId }),
+    scenario:
+      configuration.mockPhone === "away" || configuration.mockPhone === "needs-update"
+        ? configuration.mockPhone
+        : null,
+  });
+  // The mock world's own iPhone, which lends a browser there, is this phone.
+  const scene = configuration.mockPhone;
+  if (!android && (scene === null || scene === "removed")) {
+    fakeIphone.device.enrolledTo({ deploymentId: mockDeploymentId, name: "Alex's iPhone" });
+  }
+  if (!android && scene === "elsewhere") {
+    fakeIphone.device.enrolledTo({
+      deploymentId: mockSignedOutDeploymentId,
+      name: "Alex's iPhone",
+    });
+  }
+  if (scene === "removed") {
+    setTimeout(() => fakeIphone.device.removedByHost(), 4_000);
+  }
+  return {
+    bridge: fakeIphone.bridge,
+    cloudComputers: new MockCloudComputerAccount(configuration.mockCloud ?? "none"),
+    deliverLeave: async (leave) => {
+      const host = mockHosts.get(leave.deploymentId);
+      if (host === undefined) return "unreachable";
+      await host.dispatch({
+        idempotencyKey: `leave:${leave.runnerId}`,
+        machineId: leave.runnerId,
+        type: "machine.revoke",
+      });
+      return "removed";
+    },
+    hostPort: createMockHostPort({
+      hosts: mockHosts,
+      subagents: configuration.mockSubagents,
+      plugins: configuration.mockPlugins,
+      agents: configuration.mockAgents,
+      phoneLayout: configuration.mockPhoneLayout,
+    }),
+    notificationPort: createMockNotificationPort({ permissions: options.permissions }),
+    openIntegrationAuthorization: mockIntegrationAuthorizationBrowser(),
+    ...(configuration.mockPhone !== "first-run" ? { seed: mockDeploymentConnections() } : {}),
+  };
 }

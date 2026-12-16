@@ -8,16 +8,21 @@ export function loadVoiceMediaPort(
   present: boolean,
   load: () => typeof import("react-native-webrtc"),
 ): VoiceMediaPort | null {
-  return present ? createVoiceMediaPort(load()) : null;
+  if (!present) return null;
+  let rtc: typeof import("react-native-webrtc") | null = null;
+  // Defer evaluating react-native-webrtc (and its native event emitters) until a voice call starts.
+  return createVoiceMediaPort(() => (rtc ??= load()));
 }
 
-export function createVoiceMediaPort(rtc: typeof import("react-native-webrtc")): VoiceMediaPort {
-  // The library implements the browser media subset used by the provider, with
-  // native stream/track objects. Keep that type mismatch at the SDK boundary.
-  const media = rtc.mediaDevices as unknown as Pick<MediaDevices, "getUserMedia">;
-  const PeerConnection = rtc.RTCPeerConnection as unknown as typeof RTCPeerConnection;
+export function createVoiceMediaPort(
+  rtc: typeof import("react-native-webrtc") | (() => typeof import("react-native-webrtc")),
+): VoiceMediaPort {
+  const resolveRtc = typeof rtc === "function" ? rtc : () => rtc;
   return {
     async getUserMedia(constraints) {
+      // The library implements the browser media subset used by the provider, with
+      // native stream/track objects. Keep that type mismatch at the SDK boundary.
+      const media = resolveRtc().mediaDevices as unknown as Pick<MediaDevices, "getUserMedia">;
       try {
         return await media.getUserMedia({ ...constraints, video: false });
       } catch (cause) {
@@ -40,7 +45,10 @@ export function createVoiceMediaPort(rtc: typeof import("react-native-webrtc")):
       for (const track of stream.getTracks()) track.stop();
       (stream as unknown as { release(releaseTracks?: boolean): void }).release(true);
     },
-    createPeerConnection: (configuration) => new PeerConnection(configuration),
+    createPeerConnection(configuration) {
+      const PeerConnection = resolveRtc().RTCPeerConnection as unknown as typeof RTCPeerConnection;
+      return new PeerConnection(configuration);
+    },
     playRemote(stream) {
       // WebRTC renders remote audio natively; there is no HTML audio element.
       const tracks = stream.getAudioTracks();

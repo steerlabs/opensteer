@@ -592,6 +592,7 @@ vi.mock("react-native-reanimated", async () => {
 });
 vi.mock("../ui/motion.js", () => ({
   appear: undefined,
+  dim: undefined,
   duration: { enter: 0, exit: 0 },
   enter: undefined,
   exit: undefined,

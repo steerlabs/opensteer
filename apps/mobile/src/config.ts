@@ -7,7 +7,7 @@ import {
   type MockConnectedAgentScene,
   type MockPluginScenario,
   type MockSubagentScene,
-} from "@opensteer/client/mock";
+} from "@opensteer/client/mock-scenes";
 import { bareServiceOrigin } from "@opensteer/core";
 import { z } from "zod";
 

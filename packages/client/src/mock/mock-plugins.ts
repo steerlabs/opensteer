@@ -52,6 +52,7 @@ import { mockIphoneRunnerId } from "./mock-places.js";
 import { MockProgrammableApps } from "./mock-programmable-apps.js";
 import type { PluginOAuthMethods, PluginOAuthStatus } from "../plugins/sign-in.js";
 import { pluginWorkflowRunLive } from "../plugins/runs.js";
+import { mockPluginScenarios, type MockPluginScenario } from "./scenes.js";
 
 export type MockSignInCommand = Extract<
   HostApiCommand,
@@ -72,16 +73,7 @@ export function isMockSignInCommand(command: HostApiCommand): command is MockSig
  * computer's macOS), `error`, `local-only` (no public address for webhooks) or
  * `many` (more installed plugins than one page).
  */
-export type MockPluginScenario =
-  "default" | "empty" | "unavailable" | "unsupported" | "error" | "local-only" | "many";
-export const mockPluginScenarios = [
-  "empty",
-  "unavailable",
-  "unsupported",
-  "error",
-  "local-only",
-  "many",
-] as const satisfies readonly MockPluginScenario[];
+export { mockPluginScenarios, type MockPluginScenario };
 
 const digest = (seed: string) =>
   Array.from({ length: 64 }, (_, index) =>
