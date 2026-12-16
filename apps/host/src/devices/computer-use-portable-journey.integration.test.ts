@@ -185,6 +185,47 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
         expect(world.fakeMac.frames.filter(({ operation }) => operation === "act")).toEqual(
           actsBefore,
         );
+
+        // Review follows the first app's actual identity. The same code cannot spend it on the
+        // other approved app, even when the same task has already operated both of them.
+        await database
+          .updateTable("threads")
+          .set({ accessMode: "approval-required" })
+          .where("id", "=", run.threadId)
+          .execute();
+        const code = `for(const name of ${JSON.stringify([picked.displayName, asked.displayName])}) {
+          const a=await app(name);
+          const w=await a.window((await a.windows())[0].windowId);
+          await w.observe();
+          await w.click(1);
+        }`;
+        const pending = await gateway.call("computer_use", { code });
+        expect(pending, JSON.stringify(pending)).toMatchObject({ status: "pending" });
+        expect(world.fakeMac.frames.filter(({ operation }) => operation === "act")).toEqual(
+          actsBefore,
+        );
+        const { id: requestId } = await database
+          .selectFrom("requests")
+          .select("id")
+          .where("originatingRunId", "=", run.runId)
+          .where("status", "=", "pending")
+          .where("kind", "=", "person.question")
+          .executeTakeFirstOrThrow();
+        await world.store.requests.answerPersonQuestion({
+          requestId,
+          expectedRevision: (await world.store.requests.revision(requestId))!,
+          resolvedBy: world.owner.userId,
+          response: { kind: "form", answers: { decision: ["allow"] } },
+        });
+        const stopped = await gateway.call("computer_use", { code, operationKey: requestId });
+        expect(stopped, JSON.stringify(stopped)).toMatchObject({ isError: true });
+        expect(JSON.stringify(stopped)).toContain("changed");
+        expect(
+          world.fakeMac.frames
+            .filter(({ operation }) => operation === "act")
+            .slice(actsBefore.length)
+            .map((frame) => frame.app),
+        ).toEqual([picked]);
       } finally {
         await world.close();
       }

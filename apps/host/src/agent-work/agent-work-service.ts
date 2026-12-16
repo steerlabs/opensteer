@@ -38,6 +38,7 @@ import {
   connectionEndReason,
   decideAgentOperation,
   type AgentOperationWrittenDecision,
+  type OperationReviewTarget,
   expireAgentOperationRequests,
   findAgentOperation,
   handOffAgentOperation,
@@ -122,7 +123,7 @@ function quoteIsolatedOutsideName(value: string): string {
   return `“\u2068${safe}\u2069”`;
 }
 
-export function directOperationCopy(tool: string, target: AgentOperationTarget, agent: string) {
+export function directOperationCopy(tool: string, target: OperationReviewTarget, agent: string) {
   const phone = target.grant.kind === "computer-app" && target.grant.app.kind === "phone-screen";
   const device = target.device?.name;
   const action =

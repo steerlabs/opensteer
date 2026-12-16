@@ -14,6 +14,7 @@ import {
   type AgentOperationOutcome,
   type AgentOperationState,
   type AgentOperationTarget,
+  type AgentGrantTarget,
   type AgentOperationView,
   type RequestId,
   type RequestPresentation,
@@ -877,9 +878,15 @@ export function findAgentOperation(
   ).executeTakeFirst();
 }
 
+// Task scripts also reach Windows and Linux apps. Keep those private grant identities out
+// of the connected-agent receipt, whose schema is part of the personal wire.
+export type OperationReviewTarget = Omit<AgentOperationTarget, "grant"> & {
+  grant: AgentGrantTarget;
+};
+
 /** The same allow-once form for a task and for a connected agent acting directly. */
 export function operationReviewForm(
-  operation: Pick<AgentOperationRow, "agentReason" | "calls" | "target">,
+  operation: Pick<AgentOperationRow, "agentReason" | "calls"> & { target: OperationReviewTarget },
   { title, summary }: { title: string; summary: string },
 ) {
   const reason = operation.agentReason

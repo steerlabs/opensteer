@@ -5,11 +5,10 @@ import {
   requestHoldLimitMs,
   requestOperationCallsMaxLength,
   shortRequestHoldMs,
-  type AgentOperationTarget,
 } from "@opensteer/core";
 import {
   assertTaskScriptScope,
-  agentOperationGrantTarget,
+  type OperationReviewTarget,
   authorizeTarget,
   operationReviewForm,
   type OpensteerStore,
@@ -55,7 +54,7 @@ export function taskScriptReview(
       "forbidden",
       "The task, its access or the script target changed. The change was not authorized.",
     );
-  const recheck = async (target?: AgentOperationTarget) => {
+  const recheck = async (target?: OperationReviewTarget) => {
     call.signal?.throwIfAborted();
     await call.checkLive?.();
     const current = await ports.store.admitExecution({
@@ -63,10 +62,9 @@ export function taskScriptReview(
       subject: { kind: "binding", bindingId: caller.key },
     });
     assertTaskScriptScope(scope, current);
-    if (target && authorizeTarget(current, agentOperationGrantTarget(target)) !== "read-write")
-      throw changed();
+    if (target && authorizeTarget(current, target.grant) !== "read-write") throw changed();
   };
-  const review = async (target: AgentOperationTarget, digest: string) => {
+  const review = async (target: OperationReviewTarget, digest: string) => {
     if (calls.length > requestOperationCallsMaxLength)
       throw refused(
         "bad_request",
@@ -146,7 +144,7 @@ export function taskScriptReview(
     get observing() {
       return ("readOnly" in call.input && call.input.readOnly === true) || (ask && !approved);
     },
-    async authorize(target: AgentOperationTarget, generation: string, write: boolean) {
+    async authorize(target: OperationReviewTarget, generation: string, write: boolean) {
       if (write && "readOnly" in call.input && call.input.readOnly)
         throw refused("forbidden", "This script is read-only. Use a new script for changes.");
       if (!ask) return recheck(write ? target : undefined);

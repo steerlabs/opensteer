@@ -573,7 +573,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
         for (const allow of [false, true]) {
           const result = await invoke(change, String(allow));
           expect(result, JSON.stringify(result)).toMatchObject({
-            structuredContent: { status: "pending" },
+            status: "pending",
           });
           expect(fake.received("act")).toBe(0);
           const pending = await requests();
@@ -599,7 +599,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
         }
         if (accessMode === "auto-accept-edits") {
           expect(await invoke(change, "before-mode-change")).toMatchObject({
-            structuredContent: { status: "pending" },
+            status: "pending",
           });
           const requestId = (await requests())[0]!.id;
           await world.store.requests.answerPersonQuestion({
@@ -1098,6 +1098,9 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       const intervals = runs.map(
         (result) => JSON.parse(text(result)) as { started: number; finished: number },
       );
+      // MCP calls can finish live authorization in any order. The fifth script admitted to
+      // the REPL must wait for one of the first four to finish.
+      intervals.sort((a, b) => a.started - b.started);
       expect(intervals[4]!.started).toBeGreaterThanOrEqual(
         Math.min(...intervals.slice(0, 4).map((interval) => interval.finished)),
       );
@@ -1271,7 +1274,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       const code = "await readWindow.click(1)";
       const review = await gateway.call("computer_use", { code });
       expect(review, JSON.stringify(review)).toMatchObject({
-        structuredContent: { status: "pending" },
+        status: "pending",
       });
       const requestId = (
         await database

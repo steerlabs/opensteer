@@ -1353,14 +1353,14 @@ export class DeviceService {
     });
     const driver = await this.#agentDeviceDriver(connection);
     await script.authorize(
-      AgentOperationTargetSchema.parse({
+      {
         grant,
         name: app
           ? (macAppIdentityOf(app)?.bundleId ?? computerAppIdentityKey(app))
           : connection.runnerName,
         ...(app ? { untrustedTitle: app.displayName } : {}),
         device: { id: connection.deviceId, name: connection.runnerName },
-      }),
+      },
       computerApprovalGeneration(driver, computer),
       write,
     );
