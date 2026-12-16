@@ -42,7 +42,7 @@ import { DeploymentsScreen, deploymentsOptions } from "./screens/deployments.js"
 import { HomeScreen } from "./screens/home.js";
 import { NotificationsIntroScreen } from "./screens/notifications-intro.js";
 import { SetupAiScreen, type SetupAiParams } from "./screens/setup-ai.js";
-import { OpenAppScreen } from "./screens/open-app.js";
+import { OpenAppScreen, type OpenAppRoute } from "./screens/open-app.js";
 import { ScheduleScreen, type ScheduleDestination } from "./screens/schedule.js";
 import { SchedulesScreen } from "./screens/schedules.js";
 import { YourNameScreen, type YourNameParams } from "./screens/your-name.js";
@@ -354,7 +354,15 @@ const RootStack = createNativeStackNavigator({
     // tab is, drawn over the screen it came from with the same bar a tab has at its foot (Back,
     // then the field where the address is). What is chosen takes its place; Back, or the swipe,
     // leaves it having opened nothing.
-    OpenApp: { screen: OpenAppScreen, options: { headerShown: false, title: "New tab" } },
+    OpenApp: {
+      screen: OpenAppScreen,
+      options: {
+        headerShown: false,
+        title: "New tab",
+        animation: Platform.OS === "ios" ? "slide_from_bottom" : "fade_from_bottom",
+        animationDuration: 280,
+      },
+    },
     // The model picker starts compact and can expand for a long catalog. On iOS
     // its bar is the sheet's own navigation bar (`withSheetChrome`), so on
     // iPhone Duo UIKit stands its Close and Back in the vertical bar beside the
@@ -567,11 +575,7 @@ type OpensteerRootParamList = {
     /** The first-message Send that opened this picker, if any. */
     readonly pickerAttemptId?: string;
   };
-  readonly OpenApp: {
-    readonly deploymentId: string;
-    /** Opened from holding `+` for a Guest tab: it browses as Guest, unremembered until used. */
-    readonly guest?: boolean;
-  };
+  readonly OpenApp: OpenAppRoute;
   readonly Schedule: ScheduleDestination;
   readonly Schedules: {
     readonly deploymentId: string;

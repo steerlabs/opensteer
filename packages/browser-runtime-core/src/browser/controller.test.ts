@@ -3550,7 +3550,8 @@ describe("BrowserController", () => {
 
     beforeEach(() => {
       page.cdpSession.responses.set("Page.createIsolatedWorld", { executionContextId: 7 });
-      page.cdpSession.responses.set("Runtime.evaluate", { result: { value: true } });
+      page.cdpSession.responses.set("Runtime.evaluate", { result: { value: 0 } });
+      page.cdpSession.responses.set("DOM.performSearch", { searchId: "preview", resultCount: 0 });
     });
 
     async function preview(controller: BrowserController, surfaceId: string, documentId: string) {
@@ -3631,7 +3632,7 @@ describe("BrowserController", () => {
         expect(await read()).toEqual({ data: null });
         expect(capture).not.toHaveBeenCalled();
         let eligible = true;
-        cdp.responses.set("Runtime.evaluate", () => ({ result: { value: eligible } }));
+        cdp.responses.set("Runtime.evaluate", () => ({ result: { value: eligible ? 0 : null } }));
         capture.mockImplementationOnce(() => {
           eligible = false;
           return { data: "sensitive" };
@@ -3645,6 +3646,38 @@ describe("BrowserController", () => {
         eligible = true;
         expect(await read()).toEqual({ data: null });
         expect(capture).toHaveBeenCalledOnce();
+      } finally {
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("requires browser coverage before and after capture and releases each search", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const id = activeSurfaceId();
+      const read = () => preview(controller, id, ledger.toRecord(id)!.documentId);
+      const capture = vi.spyOn(page, "captureResult");
+      const cdp = page.cdpSession;
+      try {
+        cdp.responses.set("DOM.performSearch", () => {
+          throw new Error("Inspector unavailable");
+        });
+        expect(await read()).toEqual({ data: null });
+        cdp.responses.set("DOM.performSearch", { searchId: "hidden", resultCount: 1 });
+        expect(await read()).toEqual({ data: null });
+        expect(capture).not.toHaveBeenCalled();
+        cdp.responses.set("DOM.performSearch", { searchId: "before", resultCount: 0 });
+        capture.mockImplementationOnce(() => {
+          cdp.responses.set("DOM.performSearch", { searchId: "after", resultCount: 1 });
+          return { data: "sensitive" };
+        });
+        expect(await read()).toEqual({ data: null });
+        expect(capture).toHaveBeenCalledOnce();
+        expect(commandsNamed("DOM.disable", page)).toHaveLength(4);
+        expect(
+          commandsNamed("DOM.discardSearchResults", page).map((c) => c.parameters?.searchId),
+        ).toEqual(["hidden", "before", "after"]);
       } finally {
         await controller.close();
         await ledger.close();

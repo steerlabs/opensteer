@@ -302,13 +302,30 @@ const personSaveFieldLimit = 256;
 /** A setup offer is not backed by a broker deadline. */
 const personSaveSetupOfferMs = 2 * 60_000;
 
+// The isolated world and Chromium must inspect the same set of fields and frame owners.
+const previewCandidates = [
+  'input[type="password" i]',
+  '[autocomplete~="current-password" i]',
+  '[autocomplete~="new-password" i]',
+  '[autocomplete~="one-time-code" i]',
+  '[autocomplete*="cc-" i]',
+  "iframe",
+  "frame",
+].join(", ");
+
 /**
- * Runs in a private world. Only a boolean leaves the renderer. A background page can
- * have no DOM focus while a password, payment or verification field is still visible.
+ * In the private world, count candidates we can account for. A background page can
+ * lack focus while a sensitive field is visible. No field values leave the renderer.
  */
-function previewAllowed(token: string, before: boolean, timeout: number): boolean {
+function previewCoverage(
+  token: string,
+  before: boolean,
+  timeout: number,
+  selector: string,
+): number | null {
+  let checked = 0;
   const state = globalThis as typeof globalThis & { previewToken?: string | null };
-  if (!before && state.previewToken !== token) return false;
+  if (!before && state.previewToken !== token) return null;
   state.previewToken = before ? token : null;
   const signal = before ? AbortSignal.timeout(timeout) : undefined;
   const roots: (Document | ShadowRoot)[] = [document];
@@ -325,26 +342,37 @@ function previewAllowed(token: string, before: boolean, timeout: number): boolea
       );
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (--remaining < 0) return false;
+      if (--remaining < 0) return null;
       const element = node as Element;
       if (element.shadowRoot) roots.push(element.shadowRoot);
+      if (!element.matches(selector)) continue;
+      checked++;
       if (element.localName === "iframe" || element.localName === "frame") {
         if (!element.checkVisibility()) continue;
         const frame = (element as HTMLIFrameElement).contentDocument;
-        if (!frame) return false;
+        if (!frame) return null;
         roots.push(frame);
-      }
-      if (
-        ((element as HTMLInputElement).type === "password" ||
-          /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[^\s]+)(?:$|\s)/i.test(
-            element.getAttribute("autocomplete") ?? "",
-          )) &&
-        (element === root.activeElement || element.checkVisibility())
-      )
-        return false;
+      } else if (element === root.activeElement || element.checkVisibility()) return null;
     }
   }
-  return true;
+  return checked;
+}
+
+/** Inspector searches also visit closed author shadow roots. Withhold the picture
+ * if any field or frame escaped the walk. Never request node IDs or the DOM tree. */
+async function previewCoverageComplete(cdp: CdpSession, checked: number): Promise<boolean> {
+  await cdp.send("DOM.enable");
+  try {
+    const { searchId, resultCount } = await cdp.send<{ searchId: string; resultCount: number }>(
+      "DOM.performSearch",
+      { query: previewCandidates, includeUserAgentShadowDOM: false },
+    );
+    if (!searchId) return false;
+    await cdp.send("DOM.discardSearchResults", { searchId });
+    return resultCount === checked;
+  } finally {
+    await cdp.send("DOM.disable");
+  }
 }
 
 export class BrowserController {
@@ -4133,11 +4161,20 @@ export class BrowserController {
         exceptionDetails?: unknown;
       }>("Runtime.evaluate", {
         contextId: executionContextId,
-        expression: `(${previewAllowed.toString()})(${JSON.stringify(token)}, ${before}, ${browserTabPreviewLimits.captureMs})`,
+        expression: `(${previewCoverage.toString()})(${JSON.stringify(token)}, ${before}, ${browserTabPreviewLimits.captureMs}, ${JSON.stringify(previewCandidates)})`,
         returnByValue: true,
         silent: true,
       });
-      return !exceptionDetails && result?.value === true && current();
+      const checked = result?.value;
+      if (
+        exceptionDetails ||
+        typeof checked !== "number" ||
+        !Number.isSafeInteger(checked) ||
+        checked < 0 ||
+        !current()
+      )
+        return false;
+      return (await previewCoverageComplete(binding.cdp, checked)) && current();
     };
     if (!(await allowed(true))) return null;
     const { width, height, maxHeightRatio, maxBytes } = browserTabPreviewLimits;

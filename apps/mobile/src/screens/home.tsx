@@ -26,6 +26,7 @@ import { usePhoneSetup } from "../phone-setup/use-phone-setup.js";
 import { createHomePlacesNavigator } from "../shell/home-places.js";
 import { useTabDockScroll } from "../shell/tab-dock-room.js";
 import { enterTopLevel, homePlace, type HomePlace, type StackView } from "../top-level.js";
+import { color } from "../theme.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
 import { ConnectionTitle } from "../ui/connection-title.js";
@@ -65,18 +66,20 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
   const { deploymentId, compose, folder: rawFolder } = props.route.params;
   const navigation = useNavigation();
   const noRow = useVerticalBar();
+  const [tabHeader, setTabHeader] = useState<NativeStackNavigationOptions | null>(null);
   // Read from the stack's own state, as the dock and the sidebar read it: a switch changes only
   // Home's nested state, which redraws no screen by itself.
   const { key } = useRoute();
   const place = useNavigationState((state) => placeOf(state as StackView, key));
   useLayoutEffect(() => {
-    navigation.setOptions(
-      homeBar(place, noRow, () => {
+    navigation.setOptions({
+      ...homeBar(place, noRow, () => {
         // The Search the sidebar opens: a root beside Home, not a page over it.
         enterTopLevel(navigation, { name: "TaskSearch", params: { deploymentId } });
       }),
-    );
-  }, [deploymentId, navigation, noRow, place]);
+      ...(place === "Tabs" && !noRow ? tabHeader : null),
+    });
+  }, [deploymentId, navigation, noRow, place, tabHeader]);
   const folder = rawFolder ? normalizeThreadFolder(rawFolder) : null;
   const composing = compose === true || folder !== null;
   const setHomeParams = useCallback(
@@ -112,7 +115,14 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
           />
         )}
       </Places.Screen>
-      <Places.Screen name="Tabs">{() => <TabsPlace deploymentId={deploymentId} />}</Places.Screen>
+      <Places.Screen name="Tabs">
+        {() => (
+          <TabsPlace
+            deploymentId={deploymentId}
+            onHeaderChange={noRow ? undefined : setTabHeader}
+          />
+        )}
+      </Places.Screen>
     </Places.Navigator>
   );
 }
@@ -135,8 +145,12 @@ function homeBar(
   noRow: boolean,
   onSearch: () => void,
 ): NativeStackNavigationOptions {
+  // headerTransparent alone still paints the stack's background over the first part
+  // of the pane on iOS while the controls are in the vertical bar.
+  const headerStyle = { backgroundColor: noRow ? "transparent" : color.background };
   if (place === "Tabs")
     return {
+      headerStyle,
       headerRight: () => null,
       headerTitle: noRow ? "" : "Tabs",
       headerTransparent: noRow,
@@ -144,6 +158,7 @@ function homeBar(
       unstable_headerRightItems: () => [],
     };
   return {
+    headerStyle,
     // With no row there is nowhere in the bar to say it: the pill does.
     headerTitle: noRow ? "" : connectionTitle,
     headerTransparent: noRow,
