@@ -1,3 +1,4 @@
+import { MachineAccessPolicyViewSchema } from "../packages/protocol/src/index.js";
 import { DeviceIdSchema } from "../packages/core/src/index.js";
 import { newTabTarget } from "../packages/client/src/host/link-places.js";
 import { startBrowserRuntime } from "../apps/host/src/browser/browser-runtime.test-support.js";
@@ -256,17 +257,21 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
         .executeTakeFirstOrThrow();
     expect((await device()).accessPolicy).toMatchObject({
       browser: true,
-      apps: false,
+      apps: true,
+      rules: { preset: "ask" },
       reach: "nobody",
     });
     console.info(
-      "STEP 1: real Runner child enrolled; initial browser=true/apps=false/files=false applied",
+      "STEP 1: real Runner child enrolled; initial browser enabled, apps and files set to Ask first",
     );
     await command({
       type: "machine.access.update",
       runnerId,
       expectedRevision: (await device()).accessPolicyRevision,
-      policy: { ...(await device()).accessPolicy, browser: false },
+      policy: MachineAccessPolicyViewSchema.parse({
+        ...(await device()).accessPolicy,
+        browser: false,
+      }),
       idempotencyKey: "off",
     });
     const beforeLegacy = await device();
@@ -494,7 +499,8 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     expect((await service.status(deploymentId)).runner.runnerId).toBe(runnerId);
     expect((await device()).accessPolicy).toMatchObject({
       browser: false,
-      apps: false,
+      apps: true,
+      rules: { preset: "ask" },
       reach: "owner",
     });
     console.info(
@@ -1047,7 +1053,11 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
       .select(["accessPolicy", "accessPolicyRevision"])
       .where("id", "=", DeviceIdSchema.parse(browser.runnerId))
       .executeTakeFirstOrThrow();
-    const { apps: _apps, browser: _browser, ...shellPolicy } = beforeOff.accessPolicy;
+    const {
+      apps: _apps,
+      browser: _browser,
+      ...shellPolicy
+    } = MachineAccessPolicyViewSchema.parse(beforeOff.accessPolicy);
     const off = await testRpcData(
       home.origin,
       "commands.dispatch",
@@ -1150,7 +1160,7 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
         type: "machine.access.update",
         runnerId: browser.runnerId,
         expectedRevision: row.accessPolicyRevision,
-        policy: { ...row.accessPolicy, browser: true },
+        policy: MachineAccessPolicyViewSchema.parse({ ...row.accessPolicy, browser: true }),
         idempotencyKey: "enable-browser",
       },
       { headers: home.ownerHeaders },

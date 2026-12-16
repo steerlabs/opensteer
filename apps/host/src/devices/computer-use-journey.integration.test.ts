@@ -57,6 +57,7 @@ import { injectRpcRequest } from "../server/test-host-api-request.js";
 import {
   apps,
   createWorld,
+  MacError,
   FakeMac,
   inventorySource,
   json,
@@ -442,23 +443,24 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       const handlers = new DeviceToolHandlers({
         devices: world.platform.devices,
         access: new AccessAsk(database, () => world.commands, hold),
+        store: world.store,
       });
       const thread = (await world.store.getThreadForOwner(run.threadId, world.owner.userId))!;
-      const call = handlers.computer_use({
-        caller: {
-          kind: "run",
-          key: "run:" + run.runId,
-          userId: world.owner.userId,
-          thread,
-          claims: run.claims,
-          accessMode: thread.accessMode,
-        },
-        operationKey: "use-notes",
-        input: computer_use.input.parse({
-          code: 'await (await (await app("Notes")).window()).observe()',
-        }),
-        signal: abort.signal,
-      });
+      const execute = (operationKey: string, code: string) =>
+        handlers.computer_use({
+          caller: {
+            kind: "run",
+            key: "run:" + run.runId,
+            userId: world.owner.userId,
+            thread,
+            claims: run.claims,
+            accessMode: thread.accessMode,
+          },
+          operationKey,
+          input: computer_use.input.parse({ code }),
+          signal: abort.signal,
+        });
+      const call = execute("use-notes", 'await (await (await app("Notes")).window()).observe()');
       const waiting = async () =>
         (await world.store.requests.waitingOnUserPage({ userId: world.owner.userId, limit: 5 }))
           .requests;
@@ -469,6 +471,45 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       expect(result, JSON.stringify(result)).not.toHaveProperty("isError", true);
       expect(world.fakeMac.frames.filter((f) => f.operation === "observe")).toHaveLength(1);
       expect(await waiting()).toEqual([]);
+
+      // An access lookup later in the same script must not repeat an earlier edit.
+      const afterWrite = execute(
+        "use-calendar",
+        'const w = await (await app("Notes")).window();await w.observe();await w.type("milk");await app("Calendar")',
+      );
+      await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10000 });
+      const edits = () => world.fakeMac.frames.filter((f) => f.operation === "act");
+      expect(edits()).toHaveLength(1);
+      const calendar = (await waiting())[0]!.request;
+      expect(calendar.command?.command.change).toMatchObject({ kind: "app", app: apps.calendar });
+      await world.allowRequest(calendar.id);
+      expect(JSON.stringify((await afterWrite).content)).toContain("The script was not repeated");
+      expect(edits()).toHaveLength(1);
+
+      // After access, a separate OS requirement is still the Mac's to answer.
+      world.fakeMac.windowAnswer = async () => {
+        throw new MacError("permission-required", "Allow Accessibility on this Mac.");
+      };
+      const missing = execute(
+        "use-editor",
+        'await (await (await app("TextEdit")).window()).observe()',
+      );
+      await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10000 });
+      const editor = (await waiting())[0]!.request;
+      expect(editor.command?.command.change).toMatchObject({ kind: "app", app: apps.textEdit });
+      await world.allowRequest(editor.id);
+      const resultWithPermission = await missing;
+      expect((await world.requestById(editor.id)).status).toBe("fulfilled");
+      const remaining = await waiting();
+      expect(remaining, JSON.stringify(resultWithPermission)).toHaveLength(1);
+      expect(remaining[0]!.request).toMatchObject({
+        presentation: { subject: { kind: "device.needs" } },
+        settlement: {
+          subjectKind: "device-needs",
+          needs: [{ kind: "os-permission", permission: "accessibility" }],
+        },
+      });
+      expect(edits()).toHaveLength(1);
     } finally {
       abort.abort();
       await world.close();
@@ -1091,6 +1132,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       expect(
         text(await gateway.call("computer_use", { code: "return [typeof p,typeof secretMarker]" })),
       ).toBe('["undefined","undefined"]');
+      const observations = world.fakePhone!.received("observe");
       const again = await gateway.call("computer_use", { code: 'await phone("Pixel 8")' });
       expect(text(again)).toContain("The person was asked");
       const pending = (
@@ -1101,7 +1143,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
         type: "access.set",
         change: { kind: "screen", deviceId: world.phoneId, rule: "allow" },
       });
-      expect(world.fakePhone!.received("observe")).toBe(1);
+      expect(world.fakePhone!.received("observe")).toBe(observations);
       expect(world.fakePhone!.received("act")).toBe(0);
     } finally {
       await world.close();
@@ -2531,7 +2573,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     expect(calendar).toMatchObject({
       computerId: world.macId,
       kind: "person.question",
-      app: apps.calendar,
+      app: { displayName: apps.calendar.displayName, bundleId: apps.calendar.bundleId },
       requestId: null,
       status: "fulfilled",
     });
@@ -2637,7 +2679,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     ).toMatchObject({ computerId: world.macId });
 
     const runD = await world.startRun("More notes");
-    // Several Macs and no runnerId: the refusal names each with its id.
+    // Several Macs and no matching local device require an explicit choice.
     await world.addMac("Studio Mac");
     const d2 = await world.gateway(runD);
     expect(

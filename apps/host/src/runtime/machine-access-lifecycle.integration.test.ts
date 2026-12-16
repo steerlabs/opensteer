@@ -487,7 +487,7 @@ integration("Machine access session lifecycle", () => {
     });
   }, 180_000);
 
-  it("refuses a caller the machine's reach does not admit", async () => {
+  it("asks for files when remote access is turned off and reserves no shell session", async () => {
     scenario = await startShellAccessScenario(databaseUrl, {
       policy: openPolicy,
     });
@@ -509,10 +509,16 @@ integration("Machine access session lifecycle", () => {
     });
     const denied = await runShim(launch, "ssh", [alias, "true"]);
     expect(denied.code).toBe(255);
-    expect(denied.stderr).toContain(
-      `device-access-off: computerId=${target.runnerId}, capability=files.`,
-    );
-    expect(denied.stderr).toContain("Files and commands are off on Example Mac.");
+    expect(denied.stderr).toContain("The person was asked in Opensteer.");
+    const pending = (
+      await host.store.requests.waitingOnUserPage({ userId: host.ownerId, limit: 5 })
+    ).requests;
+    expect(pending).toHaveLength(1);
+    expect(denied.stderr).toContain(pending[0]!.request.id);
+    expect(pending[0]!.request.command?.command).toMatchObject({
+      type: "access.set",
+      change: { kind: "files", deviceId: target.runnerId, rule: "allow" },
+    });
     // A refusal reserves nothing, so no row was ever written for it: the one row is the admitted
     // session's, ended.
     const rows = await shellSessionRows(host);
