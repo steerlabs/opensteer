@@ -1,3 +1,4 @@
+import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
 import { historicalPluginSchema } from "./migration-replay.test-support.js";
 import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
@@ -1472,7 +1473,7 @@ describe("fresh personal/team lineage", () => {
     expect(await policy()).toEqual({ ...original, browser: true, apps: true });
     // Only then, on purpose: the Home's own computer is reachable from the person's own Runs on
     // their other computers, with its Agent home shared (a selected grant still holds no shell).
-    await migrateToLatest(database);
+    await migrateToLatest(database, migrationsBefore(deviceAccessRulesMigrationName));
     expect(await policy()).toEqual({
       ...original,
       // The main computer is always in use (0155).
@@ -3446,7 +3447,7 @@ it("gives every device its use switch, on where anything was on, and keeps what 
     } as never)
     .execute();
 
-  await migrateToLatest(database);
+  await migrateToLatest(database, migrationsBefore(deviceAccessRulesMigrationName));
   expect(
     (
       await database
