@@ -75,6 +75,7 @@ import type { ControlPlaneStore } from "../database/store.js";
 import { toWebHeaders } from "../portal/routes.js";
 import { cloudComputerSetupFailure, logAccountEvent } from "../server/events.js";
 import { HomeHealthReportSchema } from "@opensteer/protocol/problems";
+import { requestSourceAddress } from "../server/request-source-address.js";
 import { ControlPlaneError } from "../server/errors.js";
 import { PoolSlotEgressRateLimitedError } from "./pool-store.js";
 import type { CloudComputerStore } from "./store.js";
@@ -220,7 +221,7 @@ export function registerCloudComputerRoutes(
     app.post(`${provisionerPath}/${action}`, { bodyLimit: 4096 }, async (request, reply) => {
       privateResponse(reply);
       const { id } = params.parse(request.params);
-      if (!bootLimit.allow(id, request.ip)) {
+      if (!bootLimit.allow(id, request)) {
         return reply
           .code(429)
           .header("retry-after", "60")
@@ -249,7 +250,7 @@ export function registerCloudComputerRoutes(
   app.get(`${provisionerPath}/egress`, async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
-    if (!egressLimit.allow(id, request.ip))
+    if (!egressLimit.allow(id, request))
       return reply
         .code(429)
         .header("retry-after", "60")
@@ -266,7 +267,7 @@ export function registerCloudComputerRoutes(
   app.get(`${provisionerPath}/pool-network`, async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
-    if (!poolNetworkLimit.allow(id, request.ip))
+    if (!poolNetworkLimit.allow(id, request))
       return reply
         .code(429)
         .header("retry-after", "60")
@@ -283,7 +284,7 @@ export function registerCloudComputerRoutes(
   app.get(`${provisionerPath}/release-feed`, async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
-    if (!feedLimit.allow(id, request.ip))
+    if (!feedLimit.allow(id, request))
       return reply
         .code(429)
         .header("retry-after", "60")
@@ -300,7 +301,7 @@ export function registerCloudComputerRoutes(
   app.post(`${provisionerPath}/transfer/claim`, { bodyLimit: 1024 }, async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
-    if (!transferClaimLimit.allow(id, request.ip))
+    if (!transferClaimLimit.allow(id, request))
       return reply
         .code(429)
         .header("retry-after", "60")
@@ -335,7 +336,7 @@ export function registerCloudComputerRoutes(
   app.post(`${provisionerPath}/transfer/status`, { bodyLimit: 1024 }, async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
-    if (!transferStatusLimit.allow(id, request.ip))
+    if (!transferStatusLimit.allow(id, request))
       return reply
         .code(429)
         .header("retry-after", "60")
@@ -370,7 +371,7 @@ export function registerCloudComputerRoutes(
     async (request, reply) => {
       privateResponse(reply);
       const { id } = params.parse(request.params);
-      if (!transferNotHoldingLimit.allow(id, request.ip))
+      if (!transferNotHoldingLimit.allow(id, request))
         return reply
           .code(429)
           .header("retry-after", "60")
@@ -386,9 +387,17 @@ export function registerCloudComputerRoutes(
 
   // A Cloud Computer's health report, with the credentials of its backup report: the latest one
   // is kept, and a problem that needs someone is logged for the operator's digest.
+  const healthLimit = new BootRateLimit();
   app.post(`${provisionerPath}/health`, { bodyLimit: 16_384 }, async (request, reply) => {
     privateResponse(reply);
     const { id } = params.parse(request.params);
+    if (!healthLimit.allow(id, request))
+      return reply
+        .code(429)
+        .header("retry-after", "60")
+        .send({
+          error: { code: "rate_limited", message: "Too many Cloud Computer health reports" },
+        });
     const report = HomeHealthReportSchema.safeParse(request.body);
     if (!report.success || report.data.home !== "cloud-computer")
       throw new ControlPlaneError("bad_request", "Invalid Cloud Computer health report");
@@ -456,7 +465,7 @@ export function registerCloudComputerRoutes(
     app.post(`${poolHostPath}/${action}`, { bodyLimit: 4096 }, async (request, reply) => {
       privateResponse(reply);
       const { id } = poolHostParams.parse(request.params);
-      if (!poolHostBootLimit.allow(id, request.ip)) {
+      if (!poolHostBootLimit.allow(id, request)) {
         return reply
           .code(429)
           .header("retry-after", "60")
@@ -481,13 +490,11 @@ export function registerCloudComputerRoutes(
   // Pre-signature: limit per hostId (and per IP) without reading slotId from the unauthenticated body,
   // so an unauthenticated flood of random slotIds cannot fill the map or throttle real wakes.
   // Post-signature: limit per verified (hostId, slotId) at 30/min to permit cold-start bursts while stopping floods.
-  const poolHostEgressPreAuthIpLimit = new BootRateLimit(
-    browserPoolHostSlotEgressPreAuthIpLimitPerMinute,
-  );
   const poolHostEgressPreAuthHostLimit = new BootRateLimit(
     browserPoolHostSlotEgressPreAuthHostLimitPerMinute,
+    browserPoolHostSlotEgressPreAuthIpLimitPerMinute,
   );
-  const poolHostEgressSlotLimit = new BootRateLimit(browserPoolHostSlotEgressRateLimitPerMinute);
+  const poolHostEgressSlotLimit = new MinuteCounters(browserPoolHostSlotEgressRateLimitPerMinute);
   app.post(`${poolHostPath}/slot-egress`, { bodyLimit: 4096 }, async (request, reply) => {
     privateResponse(reply);
     const rawHostId = String((request.params as { id?: unknown })?.id ?? "");
@@ -498,16 +505,13 @@ export function registerCloudComputerRoutes(
         .send({
           error: { code: "rate_limited", message: "Too many pool host egress requests" },
         });
-    if (
-      !poolHostEgressPreAuthIpLimit.allow("ip", request.ip) ||
-      !poolHostEgressPreAuthHostLimit.allow(rawHostId, request.ip)
-    ) {
+    if (!poolHostEgressPreAuthHostLimit.allow(rawHostId, request)) {
       return rateLimited();
     }
     try {
       return CloudComputerEgressResponseSchema.parse(
         await store.egressForPoolHost(rawHostId, request.body, (verifiedHostId, verifiedSlotId) =>
-          poolHostEgressSlotLimit.allow(`${verifiedHostId}:${verifiedSlotId}`, request.ip),
+          poolHostEgressSlotLimit.allow(`${verifiedHostId}:${verifiedSlotId}`),
         ),
       );
     } catch (error) {
@@ -605,7 +609,7 @@ export function registerCloudComputerRoutes(
           if (!input.success)
             throw new ControlPlaneError("bad_request", "Invalid SSH wake request.");
           const limit = input.data.kind === "challenge" ? challenges : checks;
-          if (!limit.allow(id, request.ip))
+          if (!limit.allow(id, request))
             return reply
               .code(429)
               .header("retry-after", "60")
@@ -619,7 +623,7 @@ export function registerCloudComputerRoutes(
       app.post(`${provisionerPath}/workspace/wake`, { bodyLimit: 2048 }, async (request, reply) => {
         privateResponse(reply);
         const { id } = params.parse(request.params);
-        if (!wakeLimit.allow(id, request.ip))
+        if (!wakeLimit.allow(id, request))
           return reply
             .code(429)
             .header("retry-after", "60")
@@ -639,7 +643,7 @@ export function registerCloudComputerRoutes(
         async (request, reply) => {
           privateResponse(reply);
           const { id } = params.parse(request.params);
-          if (!checkLimit.allow(id, request.ip))
+          if (!checkLimit.allow(id, request))
             return reply
               .code(429)
               .header("retry-after", "60")
@@ -739,25 +743,43 @@ export const browserPoolHostSlotEgressPreAuthHostLimitPerMinute = 600;
 export const browserPoolHostSlotEgressPreAuthIpLimitPerMinute = 1200;
 export const browserPoolHostSlotEgressRateLimitPerMinute = 30;
 
-class BootRateLimit {
+// Keep unrelated Homes behind a shared NAT independent, but bound database
+// work from one source even when every request names a different computer.
+export class BootRateLimit {
+  readonly #sources: MinuteCounters;
+  readonly #computers: MinuteCounters;
+
+  constructor(perComputer = 20, perSource = 1200) {
+    this.#sources = new MinuteCounters(perSource);
+    this.#computers = new MinuteCounters(perComputer);
+  }
+
+  allow(id: string, request: Pick<FastifyRequest, "ip" | "headers">): boolean {
+    const source = requestSourceAddress(request) ?? request.ip;
+    return this.#sources.allow(source) && this.#computers.allow(`${id}:${source}`);
+  }
+}
+
+class MinuteCounters {
   readonly #counts = new Map<string, number>();
   #resetAt = 0;
 
   readonly #maxPerMinute: number;
 
-  constructor(maxPerMinute = 20) {
+  constructor(maxPerMinute: number) {
     this.#maxPerMinute = maxPerMinute;
   }
 
-  allow(id: string, ip: string): boolean {
+  allow(key: string): boolean {
     const now = Date.now();
     if (now >= this.#resetAt) {
       this.#counts.clear();
       this.#resetAt = now + 60_000;
     }
-    const key = `${id}:${ip}`;
     const count = this.#counts.get(key) ?? 0;
-    if (count >= this.#maxPerMinute || (count === 0 && this.#counts.size >= 20_000)) return false;
+    if (count >= this.#maxPerMinute) return false;
+    if (!count && this.#counts.size >= 20_000)
+      this.#counts.delete(this.#counts.keys().next().value!);
     this.#counts.set(key, count + 1);
     return true;
   }

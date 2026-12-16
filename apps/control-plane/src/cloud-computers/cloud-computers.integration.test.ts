@@ -794,11 +794,12 @@ integration("Cloud Computer Account service", () => {
         },
       ],
     };
-    const send = (payload: unknown, credentials = oidc) =>
+    const send = (payload: unknown, credentials = oidc, source = "198.51.100.1") =>
       http({
         method: "POST",
         url: cloudComputerHealthPath(id),
         headers: {
+          "x-forwarded-for": source,
           authorization: `Basic ${Buffer.from(`${credentials.clientId}:${credentials.clientSecret}`).toString("base64")}`,
         },
         payload,
@@ -808,9 +809,16 @@ integration("Cloud Computer Account service", () => {
     // Only a booted Home, with its own credentials, and only the fixed schema.
     expect((await send(report)).statusCode).toBe(401);
     expect((await complete(current)).statusCode).toBe(200);
-    expect(
-      (await send(report, { ...oidc, clientSecret: `ocs_${"x".repeat(43)}` })).statusCode,
-    ).toBe(401);
+    const transactions = vi.spyOn(database, "transaction");
+    const wrong = { ...oidc, clientSecret: `ocs_${"x".repeat(43)}` };
+    try {
+      for (let n = 0; n < 20; n++)
+        expect((await send(report, wrong, "198.51.100.2")).statusCode).toBe(401);
+      expect((await send(report, wrong, "198.51.100.2")).statusCode).toBe(429);
+      expect(transactions).not.toHaveBeenCalled();
+    } finally {
+      transactions.mockRestore();
+    }
     for (const bad of [
       { ...report, note: "https://example.com/a-private-page" },
       { ...report, home: "server" },
