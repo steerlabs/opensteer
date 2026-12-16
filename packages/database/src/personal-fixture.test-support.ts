@@ -78,12 +78,13 @@ export async function seedPersonalOwnerResources(
   await sql`insert into execution_environments(id,name,kind,runner_id,capabilities) values(${environmentId},'Hosting computer','main',${runnerId},'[]')`.execute(
     database,
   );
-  const current = (await database.introspection.getTables()).some(
-    (t) =>
-      t.name === "integration_connections" &&
-      t.columns.some((c) => c.name === "computer_rule" || c.name === "computerRule"),
+  // This schema alone: a released Home's fixture stands beside today's.
+  const { rows } = await sql<{ current: boolean }>`select exists (
+    select from information_schema.columns where table_schema = current_schema()
+      and table_name = 'integration_connections' and column_name = 'computer_rule') as current`.execute(
+    database,
   );
-  if (current) await initializePersonalSettings(database, input.userId, agentHome);
+  if (rows[0]?.current) await initializePersonalSettings(database, input.userId, agentHome);
   else await insertPersonalSettings(database, input.userId, agentHome);
   return { runnerId, environmentId, agentHome };
 }

@@ -601,9 +601,10 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
     const calWhileOff = await agent.call("plugin_call", {
       calls: { path: calendarPath, input: {} },
     });
+    // The agent holds it, so it learns that the person turned it off.
     expect(calWhileOff).toMatchObject({
       isError: true,
-      structuredContent: { error: { code: "not_found" } },
+      structuredContent: { error: { code: "access_denied" } },
     });
     expect(phoneInvocations).toHaveLength(1);
 

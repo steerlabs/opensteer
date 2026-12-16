@@ -132,6 +132,7 @@ export function connectionStateAreas(
     | { readonly scope: "everything" }
     | {
         readonly scope: "selected";
+        readonly files?: readonly string[] | undefined;
         readonly resources: readonly { readonly kind: string }[];
       },
 ): readonly StateArea[] {
@@ -142,7 +143,14 @@ export function connectionStateAreas(
       return grant.resources.some((resource) =>
         ["computer-app", "device", "device-apps", "guest-browser"].includes(resource.kind),
       );
-    return ["connections", "access", "requests", "activity"].includes(area);
+    if (area === "access")
+      return (
+        Boolean(grant.files?.length) ||
+        grant.resources.some((resource) =>
+          ["computer-app", "device", "device-apps", "plugin"].includes(resource.kind),
+        )
+      );
+    return area === "connections" || area === "requests" || area === "activity";
   });
 }
 

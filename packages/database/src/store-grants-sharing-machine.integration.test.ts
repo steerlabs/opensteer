@@ -1229,6 +1229,7 @@ describeStore("PostgreSQL store", (it) => {
       ).resolves.toEqual({
         outcome: "updated",
         replayed: false,
+        effects: expect.objectContaining({ narrowed: [] }),
         changed: { shell: true, browser: false, apps: false, agents: false },
         fulfilledRequestIds: [],
         revision: 2,
@@ -1265,6 +1266,7 @@ describeStore("PostgreSQL store", (it) => {
       ).resolves.toEqual({
         outcome: "updated",
         replayed: false,
+        effects: expect.objectContaining({ narrowed: [] }),
         changed: { shell: false, browser: false, apps: false, agents: false },
         fulfilledRequestIds: [],
         revision: 3,
@@ -1294,6 +1296,7 @@ describeStore("PostgreSQL store", (it) => {
       await expect(store.updateMachineAccessPolicy(write)).resolves.toEqual({
         outcome: "updated",
         replayed: false,
+        effects: expect.objectContaining({ narrowed: [] }),
         changed: { shell: true, browser: false, apps: false, agents: false },
         fulfilledRequestIds: [],
         revision: 2,
@@ -1601,15 +1604,14 @@ describeStore("PostgreSQL store", (it) => {
           },
         ],
       });
-      // A stranger reaches the Deployment-wide machines it is not one of.
-      await expect(store.listReachableMachines(strangerId, self)).resolves.toMatchObject([
-        {
-          runnerId: shared,
-        },
-      ]);
+      // What a device allows is its person's agents' alone: an older Deployment-wide reach is saved
+      // as the person's.
+      await expect(store.listReachableMachines(strangerId, self)).resolves.toEqual([]);
       expect(reachable.some((machine) => machine.runnerId === closed)).toBe(false);
       await store.revokeRunner(shared, ownerId);
-      await expect(store.listReachableMachines(strangerId, self)).resolves.toEqual([]);
+      expect((await store.listReachableMachines(ownerId, self)).map((m) => m.runnerId)).toEqual([
+        mine,
+      ]);
     });
     it("lists reachable machines by name so the budget keeps a predictable set", async ({
       storeFixture,

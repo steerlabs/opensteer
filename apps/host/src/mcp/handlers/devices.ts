@@ -497,13 +497,10 @@ export class DeviceToolHandlers {
         if (grant?.scope === "selected" && deviceId)
           throw accessUnavailable({ kind: "screen", deviceId });
         const mac = machines.find((m) => m.deviceId === deviceId);
+        if (deviceId && !mac) throw refused("not_found", unknownPhone(deviceId));
         throw refused(
           "bad_request",
-          mac
-            ? mac.name + " is a Mac. Name one app on this computer."
-            : deviceId
-              ? unknownPhone(deviceId)
-              : noPhone,
+          mac ? mac.name + " is a Mac. Name one app on this computer." : noPhone,
         );
       }
       return { kind: "screen", deviceId: matches[0]!.deviceId } as const;
@@ -532,16 +529,13 @@ export class DeviceToolHandlers {
         ? await this.#devices.store.requireSelfDeviceId(runner)
         : undefined;
     const machine = visible.length === 1 ? visible[0] : visible.find((m) => m.deviceId === local);
+    if (!machine && grant?.scope === "selected")
+      throw refused("not_found", "That item is unavailable.");
+    if (!machine && deviceId) throw refused("not_found", unknownComputerUseMac(deviceId));
     if (!machine)
       throw refused(
         "bad_request",
-        grant?.scope === "selected"
-          ? "That item is unavailable."
-          : visible.length
-            ? "Name one computer for this app."
-            : deviceId
-              ? unknownComputerUseMac(deviceId)
-              : noComputerUseMac,
+        visible.length ? "Name one computer for this app." : noComputerUseMac,
       );
     const apps = { kind: "apps", deviceId: machine.deviceId } as const;
     // Paused rows are not in the callable inventory. Match the identity that was granted,

@@ -44,6 +44,7 @@ import { hostApiVersion, minimumHostApiVersion } from "@opensteer/deployment-aut
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import {
   machineAccessPolicyDefault,
+  type MachineAccessPolicy,
   agentToolPayloadMaxSerializedBytes,
   HarnessInstanceCatalogSchema,
   hostApiVersionHeader,
@@ -503,6 +504,7 @@ describe("Host signing keys", () => {
         bootstrapMethods: ["password"],
         capabilities: [
           "devices-v1",
+          "access-rules-v1",
           "automatic-models-v1",
           "plugin-account-access-v1",
           "model-access-v1",
@@ -654,6 +656,7 @@ describe("Host signing keys", () => {
         currentApiVersion: hostApiVersion,
         capabilities: [
           "devices-v1",
+          "access-rules-v1",
           "automatic-models-v1",
           "plugin-account-access-v1",
           "model-access-v1",
@@ -1387,7 +1390,10 @@ describe("rpc envelope", () => {
     // with the same key commits nothing and replays the recorded answer.
     const recorded = new Map<string, { readonly outcome: "updated"; readonly revision: number }>();
     const updateDeviceAccessPolicy = vi.fn(
-      async (input: { readonly idempotency: { readonly key: string } }) => {
+      async (input: {
+        readonly idempotency: { readonly key: string };
+        readonly policy: MachineAccessPolicy;
+      }) => {
         const replay = recorded.get(input.idempotency.key);
         if (replay)
           return {
@@ -1401,6 +1407,7 @@ describe("rpc envelope", () => {
         return {
           ...result,
           changed: { shell: true, browser: false, apps: false },
+          effects: { before: machineAccessPolicyDefault, after: input.policy, narrowed: [] },
           requestEvents: [],
           replayed: false,
         };

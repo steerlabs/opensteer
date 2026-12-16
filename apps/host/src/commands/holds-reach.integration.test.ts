@@ -507,6 +507,15 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
 
     // The same command in the caller's own profile, where the sample names a Guest page.
     const inProfile: Partial<Record<CommandType, Record<string, unknown>>> = {
+      "access.set": {
+        type: "access.set",
+        change: {
+          kind: "plugin",
+          pluginId: reservation.appId,
+          source: { kind: "plugin" },
+          rule: "refuse",
+        },
+      },
       "plugins.server.start": { type: "plugins.server.start", pluginId: reservation.appId },
       "plugins.server.stop": { type: "plugins.server.stop", pluginId: reservation.appId },
       "plugins.server.place": {

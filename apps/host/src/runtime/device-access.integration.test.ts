@@ -17,6 +17,8 @@ import {
   waitForExecute,
 } from "./machine-access-protocol.test-support.js";
 
+const filesAskFirst = { use: true, browser: true, apps: true, files: false };
+
 it("holds device access through MCP and resumes with rebuilt routes after the policy commit", async () => {
   const database = await createMachineAccessDatabase(process.env.OPENSTEER_TEST_DATABASE_URL!);
   const closers: (() => Promise<unknown>)[] = [() => database.drop()];
@@ -37,6 +39,7 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
         allowedModules: ["shell"],
         idempotencyKey: "disabled-workshop",
         name: "Workshop",
+        access: filesAskFirst,
       }),
     });
     closers.unshift(() => target.close());
@@ -219,6 +222,7 @@ it("keeps an Ask first command across a Home restart and answers it through API 
       allowedModules: ["shell"],
       idempotencyKey: "add-workshop",
       name: "Workshop",
+      access: filesAskFirst,
     }),
   });
   const run = await dispatchCallerRun(host, caller, { key: "restart", title: "Read project" });

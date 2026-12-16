@@ -143,7 +143,9 @@ export function effectiveConnectionGrant(
  * holds it is that device's own, never where a session of it runs; never the AI engine sign-in
  * profile); every local server it runs; on any device, each standing data account and phone
  * screen approval there. An app approved on it later, a profile made there later, is covered from
- * the next read on; a removed device covers nothing, and a device id is never reused.
+ * the next read on; a removed device covers nothing, and a device id is never reused. And
+ * `approvals`, the apps, phone screens and device accounts it names one by one that still are what
+ * it named: the same app by the same signer on the same device of the person's, set to anything.
  *
  * The only definition of coverage the Home reads: a connection's standing
  * (`readConnectionStanding`), a change's narrowing (`connectionGrantsAsHeld`) and the Disconnect
@@ -194,6 +196,20 @@ export function grantCoverage(
       group by plugin.id, transport_id
     )
     select jsonb_build_object(
+      'approvals', coalesce((select jsonb_agg(lower(approvals.id))
+        from named join integration_connections approvals
+          on lower(approvals.id) = coalesce(entry->>'approvalId', entry->'target'->>'integrationConnectionId')
+        join devices on devices.id = coalesce(approvals.device_id, approvals.runner_id)
+        where approvals.owner_user_id = ${ownerUserId}
+          and approvals.connection_kind = 'computer' and approvals.status <> 'revoked'
+          and devices.removed_at is null
+          and (devices.owner_user_id = ${ownerUserId} or devices.owner_kind = 'deployment')
+          and case when entry->>'kind' = 'computer-app'
+            then devices.id = entry->>'deviceId' and case entry->'app'->>'kind'
+              when 'phone-screen' then approvals.integration_definition_id = entry->'app'->>'definitionId'
+              else lower(approvals.computer_app->>'bundleId') = entry->'app'->>'bundleId'
+                and approvals.computer_app->>'teamId' is not distinct from entry->'app'->>'teamId' end
+            else approvals.computer_app is null end), '[]'::jsonb),
       'serverParts', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
         'pluginId', id, 'transportId', transport_id, 'access', access, 'tools', tools))) from server_parts), '[]'::jsonb),
       'devices', coalesce((select jsonb_agg(distinct id) from live), '[]'::jsonb),
@@ -227,6 +243,7 @@ export function grantCoverage(
 }
 
 const GrantCoverageSchema = z.object({
+  approvals: z.array(z.string()).default([]),
   devices: z.array(z.string()),
   homes: z.array(z.string()),
   resources: z.array(z.unknown()),
@@ -242,8 +259,31 @@ const GrantCoverageSchema = z.object({
     .default([]),
 });
 const serverParts = Symbol("serverParts");
+const standingApprovals = Symbol("standingApprovals");
 type ServerPart = z.infer<typeof GrantCoverageSchema>["serverParts"][number];
-type HeldGrant = AgentGrant & { readonly [serverParts]?: readonly ServerPart[] };
+type HeldGrant = AgentGrant & {
+  readonly [serverParts]?: readonly ServerPart[];
+  readonly [standingApprovals]?: readonly string[];
+};
+
+/**
+ * Whether a selected grant holds anything whose access can be read or asked about. An app or a
+ * device account it names that is gone counts for nothing, so no listing hints at it.
+ */
+function holdsAccessTargets(grant: Extract<HeldGrant, { scope: "selected" }>): boolean {
+  const standing = new Set(grant[standingApprovals]);
+  return (
+    Boolean(grant.files?.length) ||
+    grant.resources.some((entry) =>
+      entry.kind === "computer-app"
+        ? standing.has(entry.approvalId)
+        : entry.kind === "plugin"
+          ? entry.target.kind !== "device-account" ||
+            standing.has(entry.target.integrationConnectionId)
+          : entry.kind === "device" || entry.kind === "device-apps",
+    )
+  );
+}
 
 export function coveredPluginServers(grant: HeldGrant): readonly ServerPart[] {
   return grant[serverParts] ?? [];
@@ -308,6 +348,9 @@ export function grantAsHeld(grant: AgentGrant, coverage: unknown): HeldGrant {
     ...(covered.success && covered.data.serverParts.length
       ? { [serverParts]: covered.data.serverParts }
       : {}),
+    ...(covered.success && covered.data.approvals.length
+      ? { [standingApprovals]: covered.data.approvals }
+      : {}),
     resources: [...byKey.entries()]
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([, resource]) => resource),
@@ -362,10 +405,12 @@ export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): Held
     const tools = intersectToolNames(server.tools, parentServer?.tools);
     return access ? [{ ...server, access, ...(tools ? { tools } : {}) }] : [];
   });
+  const approvals = [...(ceiling[standingApprovals] ?? []), ...(parent[standingApprovals] ?? [])];
   return {
     scope: "selected",
     tasks: ceiling.tasks && parent.tasks,
     ...(heldServers.length ? { [serverParts]: heldServers } : {}),
+    ...(approvals.length ? { [standingApprovals]: approvals } : {}),
     resources: [...resources.values()],
     ...grantedFilesOf(
       [...(ceiling.files ?? []), ...(parent.files ?? [])].filter(
@@ -2790,10 +2835,10 @@ function selectedHoldsKind(
     case "assignment":
     case "automation":
       return agentGrantAllowsTasks(grant);
+    case "access":
+      return holdsAccessTargets(grant);
     case "request":
     case "connection":
-    // Admission finds the thing itself or answers not_found; the listing never hints at either.
-    case "access":
       return true;
     default:
       return false;
