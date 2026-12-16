@@ -723,7 +723,16 @@ function compatibleSteeringTarget(
   return isDeepStrictEqual(target, input.replyTarget);
 }
 
-/** A queued task message must never be injected into a turn on different settings. */
+/** Only a saved choice constrains which Run can take a message. Child results and
+ * answers belong to the live Run regardless of the task's next model. */
+function runAcceptsTaskModel(
+  run: RunRow,
+  thread: ThreadRow,
+  choice: Selectable<ThreadInputTable>["taskModel"],
+): boolean {
+  return !choice || sameModelSelection(run.modelSelection, queuedTaskModel(thread, choice));
+}
+
 function canSteerInput(
   run: RunRow,
   thread: ThreadRow,
@@ -731,8 +740,7 @@ function canSteerInput(
 ): boolean {
   return (
     compatibleSteeringTarget(run.replyTarget, input) &&
-    (!input.taskModel ||
-      sameModelSelection(run.modelSelection, queuedTaskModel(thread, input.taskModel)))
+    runAcceptsTaskModel(run, thread, input.taskModel)
   );
 }
 
@@ -969,8 +977,8 @@ async function claimFollowUps(
       await refreshChangedInput(transaction, thread, cancelled);
       continue;
     }
-    // Both initial dispatch and later hand-offs must respect the choice at Send.
-    if (!sameModelSelection(run.modelSelection, queuedTaskModel(thread, row.taskModel))) break;
+    // Leave messages for another model queued without blocking this Run's own results.
+    if (!runAcceptsTaskModel(run, thread, row.taskModel)) continue;
     if (input.holds?.(ContentPartSchema.array().parse(contentById.get(messageId)))) break;
     const steerCommandId = input.handOff ? await input.handOff(row) : null;
     const taken = await transaction
@@ -1045,8 +1053,7 @@ export async function deliverConversationInputsInTransaction(
     thread.inputQueuePaused ||
     thread.status === "archived" ||
     run.environmentId !== thread.environmentId ||
-    run.harnessInstanceId !== thread.harnessInstanceId ||
-    !isDeepStrictEqual(run.modelSelection, thread.modelSelection)
+    run.harnessInstanceId !== thread.harnessInstanceId
   )
     return none;
   const assignment =
@@ -3219,7 +3226,7 @@ export async function enqueueThreadInputInTransaction(
     policy === "queue" &&
     activeRun?.phase === "background" &&
     activeRun.harnessInstanceId === thread.harnessInstanceId &&
-    sameModelSelection(activeRun.modelSelection, messageModel) &&
+    runAcceptsTaskModel(activeRun, thread, taskModel) &&
     !(await inputLeaseBarrier(transaction, thread.id, thread.nextMessageSequence));
   const steerTarget =
     (policy === "steer" || joinsBackground) &&
