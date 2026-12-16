@@ -1,5 +1,5 @@
 import { deviceTasksChanged } from "./device-tasks-changed.js";
-import { accessSubject } from "./access-target.js";
+import { accessDeviceId, accessSubject } from "./access-target.js";
 import {
   writeIntegrationGrantInTransaction,
   type CreateIntegrationGrantInput,
@@ -36,6 +36,7 @@ import {
   deviceRules,
   devicePlugins,
   thingDecision,
+  thingDefinitionId,
   policyView,
   ruledDevice,
   type ComputerRow,
@@ -113,13 +114,6 @@ function thingWidens(
       return true;
   }
   return false;
-}
-export function accessDeviceId(change: AccessChange) {
-  return change.kind === "plugin"
-    ? change.source.kind === "device"
-      ? change.source.deviceId
-      : null
-    : change.deviceId;
 }
 function invalid(message: string): never {
   throw new OpensteerError({ code: "bad_request", message });
@@ -217,14 +211,7 @@ export async function setAccessRule(
           const app = change.kind === "app" ? change.app : null;
           if (app && ("platform" in app ? app.platform : "macos") !== device.platform)
             invalid("This app belongs to another platform.");
-          const definitionId =
-            change.kind === "plugin"
-              ? change.pluginId
-              : change.kind === "screen"
-                ? device.platform === "ios"
-                  ? "iphone-screen"
-                  : "android-phone"
-                : "macos-app";
+          const definitionId = thingDefinitionId(change, device.platform);
           const current = rows.find(
             (r) =>
               r.integrationDefinitionId === definitionId &&

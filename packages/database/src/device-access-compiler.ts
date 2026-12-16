@@ -86,6 +86,15 @@ export function initialDevicePolicy(policy: MachineAccessPolicy, main = false) {
 export function ruledDevice(policy: StoredDevicePolicy) {
   return { off: policy.use === false, rules: deviceRules(policy) };
 }
+/** The connection definition a rule about an app, a phone's screen or a device's plugin is saved on. */
+export function thingDefinitionId(
+  target: { kind: "app" } | { kind: "screen" } | { kind: "plugin"; pluginId: string },
+  platform: string | null,
+) {
+  if (target.kind === "plugin") return target.pluginId;
+  if (target.kind === "screen") return platform === "ios" ? "iphone-screen" : "android-phone";
+  return "macos-app";
+}
 export function thingDecision(
   device: RuledDevice,
   platform: string | null,

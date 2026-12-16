@@ -979,7 +979,7 @@ export async function settleAccessAsks(
       .where(sql<boolean>`command->>'type' = 'access.set' and command->'alsoCovers' is not null`)
       .where(
         "deviceId" in changed
-          ? sql<boolean>`coalesce(command#>>'{command,change,deviceId}',command#>>'{command,change,source,deviceId}') = ${changed.deviceId}`
+          ? accessAskAbout([changed.deviceId])
           : sql<boolean>`command#>>'{command,change,pluginId}' = ${changed.pluginId} and command#>>'{command,change,source,kind}' <> 'device'`,
       );
   const threads = await select().select("originatingThreadId").distinct().execute();

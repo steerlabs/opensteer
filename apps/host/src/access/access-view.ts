@@ -13,6 +13,7 @@ import {
   deviceRules,
   ruledDevice,
   thingDecision,
+  thingDefinitionId,
   reachesAccessTarget,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -79,7 +80,7 @@ export async function accessView(
             ? [{ app: r.computerApp, rule: r.computerRule }]
             : [],
         );
-        const screenId = platform === "ios" ? "iphone-screen" : "android-phone";
+        const screenId = thingDefinitionId({ kind: "screen" }, platform);
         const screenRule =
           local.find((r) => r.integrationDefinitionId === screenId)?.computerRule ?? null;
         const screen =
