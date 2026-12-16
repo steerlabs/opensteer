@@ -195,7 +195,7 @@ describe("Connected agents on the phone", () => {
     expect(section("connected")?.rows.every((row) => row.kind === "placeholder")).toBe(true);
     await act(async () => fail!(new Error("offline")));
     await vi.waitFor(() =>
-      expect(section("connected")?.footer?.text).toBe("Couldn’t load your external agents."),
+      expect(section("connected")?.footer?.text).toBe("Couldn’t load your connected agents."),
     );
     await act(async () => section("connected")!.footer!.link!.onPress());
     await vi.waitFor(() => expect(section("connected")).toBeUndefined());
@@ -266,7 +266,7 @@ describe("Connected agents on the phone", () => {
     });
     await vi.waitFor(() =>
       expect(section("read-failed")?.rows.map((row) => row.label)).toEqual([
-        "Couldn’t read your external agents.",
+        "Couldn’t read your connected agents.",
         "Try again",
       ]),
     );
@@ -761,3 +761,39 @@ function connectRow() {
   if (found?.kind !== "button") throw new Error("No Connect an agent row");
   return found;
 }
+
+it("lists grants and creates a token with the same selected access form", async () => {
+  const client = new MockHostClient({ latencyMs: 0, accessRulesAvailable: true });
+  const dispatch = vi.spyOn(client, "dispatch");
+  await open(client);
+  await vi.waitFor(() =>
+    expect(lines("connected")).toEqual(
+      expect.arrayContaining([["Codex", expect.stringContaining("Everything I’ve allowed")]]),
+    ),
+  );
+  await act(async () => connectRow().onPress());
+  await act(async () => state.sheet!.onTab("token"));
+  const get = (key: string) =>
+    state.page?.sections.flatMap((s) => s.rows).find((r) => r.key === key);
+  await vi.waitFor(() =>
+    expect(get("everything")).toMatchObject({ selected: true, disabled: false }),
+  );
+  const name = get("name"),
+    selected = get("selected");
+  if (name?.kind !== "input" || selected?.kind !== "choice") throw new Error("no form");
+  await act(async () => selected.onPress());
+  const field = get("name");
+  if (field?.kind !== "input") throw new Error("no field");
+  await act(async () => field.onChange("CI script"));
+  const create = get("create");
+  if (create?.kind !== "primary" || create.disabled) throw new Error("cannot create");
+  await act(async () => create.onPress());
+  await vi.waitFor(() => expect(state.sheet?.made).toBeTruthy());
+  expect(
+    dispatch.mock.calls.find(([cmd]) => cmd.type === "connection.token.create")?.[0],
+  ).toMatchObject({
+    label: "CI script",
+    grant: { scope: "selected", resources: [] },
+    accessMode: "approval-required",
+  });
+});

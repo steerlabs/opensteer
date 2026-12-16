@@ -193,7 +193,14 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
         )}
         <ErrorText detail={props.error} />
         <Button
-          modifiers={[disabled(busy || !props.label.trim() || props.code.value.length !== 6)]}
+          modifiers={[
+            disabled(
+              busy ||
+                props.selectionInvalid === true ||
+                !props.label.trim() ||
+                props.code.value.length !== 6,
+            ),
+          ]}
           onPress={props.onAllow}
         >
           <HStack modifiers={[contentShape(shapes.rectangle())]}>

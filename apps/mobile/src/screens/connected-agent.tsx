@@ -1,3 +1,5 @@
+import { useAgentEditor } from "./agent-access-editor.js";
+import { useOpenAccess } from "./access-settings.js";
 import { whoLines } from "../thread/agent-who.js";
 import { failureWords } from "../ui/client-feedback.js";
 import {
@@ -60,12 +62,17 @@ import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 import { addressDetail } from "../ui/sentence-parts.js";
 
-type Props = StaticScreenProps<{ readonly deploymentId: string; readonly connectionId: string }>;
+type Props = StaticScreenProps<{
+  readonly deploymentId: string;
+  readonly connectionId: string;
+  readonly pluginId?: string;
+}>;
 
 export function ConnectedAgentScreen({ route }: Props): ReactNode {
   const host = useAttachedHost(route.params.deploymentId);
   return host ? (
     <ConnectedAgentController
+      pluginId={route.params.pluginId}
       connectionId={route.params.connectionId}
       deploymentId={route.params.deploymentId}
       host={host}
@@ -80,6 +87,7 @@ export function ConnectedAgentScreen({ route }: Props): ReactNode {
  * made on; a list opened as a sheet saves when the sheet closes.
  */
 export function ConnectedAgentController(props: {
+  readonly pluginId?: string | undefined;
   readonly connectionId: string;
   readonly deploymentId: string;
   readonly host: HostClient;
@@ -141,7 +149,14 @@ export function ConnectedAgentController(props: {
     if (agents.readFailed) setSheet(null);
   }, [agents.readFailed]);
   // Choosing things lists each device's apps and data and the accounts: read once it is chosen.
-  const choosing = detail?.grant.scope === "selected";
+  const editor = useAgentEditor(host, direct && !!detail?.editable, props.pluginId);
+  const openAccess = useOpenAccess(deploymentId);
+  const [preview, setPreview] = useState<{
+    draft: AgentGrantDraft;
+    mode: ThreadAccessMode;
+    revision: number;
+  } | null>(null);
+  const choosing = !editor && detail?.grant.scope === "selected";
   const apps = useAgentAppOptions(host, choosing);
   const plugins = useAgentPluginOptions(host, choosing);
 
@@ -183,7 +198,7 @@ export function ConnectedAgentController(props: {
 
   const agentPart = agentNamePart({ name: agent, who: detail.row.identity.who });
   const pending = agents.pending === connection.id ? agents.pendingAction : null;
-  const busy = pending !== null || creating;
+  const busy = pending !== null || creating || preview !== null;
   const browser = agentBrowserOptions(snapshot);
   // What a chat's grant may hold, as the Home says; the editor offers only that.
   const chatShape = connection.bridge?.grantShape as ChatGrantShape | undefined;
@@ -202,8 +217,12 @@ export function ConnectedAgentController(props: {
     readonly draft?: AgentGrantDraft;
     readonly mode?: ThreadAccessMode;
   }) => {
-    if (!agents.update) return;
+    if (!agents.update || busy) return;
     let draft = next.draft ?? current;
+    if (editor && !editor.valid(draft, next.mode ?? detail.accessMode)) {
+      Alert.alert("Couldn’t save access", "This selection is too large. Choose fewer items.");
+      return;
+    }
     let created: string | undefined;
     setNote(null);
     // Nothing is created for a grant the Home would refuse: asked of the Home's own rule first.
@@ -235,10 +254,14 @@ export function ConnectedAgentController(props: {
         : { accessMode: next.mode }),
     };
     if (Object.keys(changes).length === 0) return;
-    const result = await agents.update(connection.id, {
-      expectedRevision: detail.revision,
-      ...changes,
-    });
+    if (editor)
+      setPreview({ draft, mode: next.mode ?? detail.accessMode, revision: detail.revision });
+    const result = await agents
+      .update(connection.id, {
+        expectedRevision: detail.revision,
+        ...changes,
+      })
+      .finally(() => setPreview(null));
     if (result.kind === "saved") setNote("saved");
   };
   const changeScope = (scope: AgentGrantDraft["scope"]) => {
@@ -293,6 +316,20 @@ export function ConnectedAgentController(props: {
             busy,
             conflict: agents.conflict === connection.id,
             context,
+            ...(editor
+              ? {
+                  editor: editor.sections({
+                    agent: agentPart,
+                    disabled: busy,
+                    open: openAccess,
+                    createProfile: true,
+                    draft: preview?.revision === detail.revision ? preview.draft : current,
+                    mode: preview?.revision === detail.revision ? preview.mode : detail.accessMode,
+                    onChange: (draft) => void save({ draft }),
+                    onMode: (mode) => void save({ mode }),
+                  }),
+                }
+              : {}),
             current,
             detail,
             ...(direct
@@ -395,6 +432,7 @@ export function ConnectedAgentController(props: {
 
 /** The agent's page as Settings sections: pure, so each state is checked without a screen. */
 export function connectedAgentSections(props: {
+  readonly editor?: readonly NativeSettingsSection[];
   readonly busy: boolean;
   readonly conflict: boolean;
   readonly context: AgentGrantContext;
@@ -627,24 +665,27 @@ export function connectedAgentSections(props: {
       footer: { text: agentWords("agent.legacy") },
     });
   if (detail.editable) {
-    const grant = agentGrantSections({
-      ...props.context,
-      draft: props.current,
-      mode: detail.accessMode,
-      onScope: props.onScope,
-      onOpen: props.onOpen,
-      onChange: props.onChange,
-    });
-    sections.push(
-      ...grant,
-      agentModeSection({
+    if (props.editor) sections.push(...props.editor);
+    else {
+      const grant = agentGrantSections({
+        ...props.context,
+        draft: props.current,
         mode: detail.accessMode,
-        descriptions: detail.modeDescriptions,
-        options: detail.modeOptions,
-        disabled: props.busy,
-        onMode: props.onMode,
-      }),
-    );
+        onScope: props.onScope,
+        onOpen: props.onOpen,
+        onChange: props.onChange,
+      });
+      sections.push(
+        ...grant,
+        agentModeSection({
+          mode: detail.accessMode,
+          descriptions: detail.modeDescriptions,
+          options: detail.modeOptions,
+          disabled: props.busy,
+          onMode: props.onMode,
+        }),
+      );
+    }
     if (props.note !== null)
       sections.push({
         key: "note",
