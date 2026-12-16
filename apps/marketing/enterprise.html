@@ -635,12 +635,54 @@
             </p>
           </header>
           <div class="models__body">
+            <div class="captabs" role="tablist" aria-label="Ways to connect models">
+              <button
+                type="button"
+                role="tab"
+                id="m-tab-licenses"
+                aria-controls="arch"
+                aria-selected="true"
+              >
+                <b>Copilot in your apps</b>
+                <span
+                  >Your Copilot license, now working in your ERP, desktop apps and browser.</span
+                >
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="m-tab-hybrid"
+                aria-controls="arch"
+                aria-selected="false"
+                tabindex="-1"
+              >
+                <b>Chain local and cloud</b>
+                <span
+                  >Open models read sensitive records in your network. Claude only sees a
+                  summary.</span
+                >
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="m-tab-switch"
+                aria-controls="arch"
+                aria-selected="false"
+                tabindex="-1"
+              >
+                <b>Switch any time</b>
+                <span
+                  >Move from Gemini to Claude or Qwen and keep every playbook and permission.</span
+                >
+              </button>
+            </div>
             <div
               class="arch"
               id="arch"
               data-pattern="licenses"
               role="tabpanel"
               aria-labelledby="m-tab-licenses"
+              tabindex="0"
             >
               <svg class="arch__wires" aria-hidden="true">
                 <defs>
@@ -720,47 +762,6 @@
                 </ul>
               </div>
               <div class="arch__network" aria-hidden="true"><span>Your network</span></div>
-            </div>
-            <div class="captabs" role="tablist" aria-label="Ways to connect models">
-              <button
-                type="button"
-                role="tab"
-                id="m-tab-licenses"
-                aria-controls="arch"
-                aria-selected="true"
-              >
-                <b>Copilot in your apps</b>
-                <span
-                  >Your Copilot license, now working in your ERP, desktop apps and browser.</span
-                >
-              </button>
-              <button
-                type="button"
-                role="tab"
-                id="m-tab-hybrid"
-                aria-controls="arch"
-                aria-selected="false"
-                tabindex="-1"
-              >
-                <b>Chain local and cloud</b>
-                <span
-                  >Open models read sensitive records in your network. Claude only sees a
-                  summary.</span
-                >
-              </button>
-              <button
-                type="button"
-                role="tab"
-                id="m-tab-switch"
-                aria-controls="arch"
-                aria-selected="false"
-                tabindex="-1"
-              >
-                <b>Switch any time</b>
-                <span
-                  >Move from Gemini to Claude or Qwen and keep every playbook and permission.</span
-                >
-              </button>
             </div>
           </div>
         </div>
