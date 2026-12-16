@@ -1,5 +1,8 @@
 import { OpensteerError } from "@opensteer/core";
+import type { AccessWriter } from "@opensteer/database";
 import {
+  type AccessSetCommand,
+  type AccessSetResult,
   type HostApiCommand,
   type HostApiCommandOutput,
   type HostApiServerContext,
@@ -87,6 +90,12 @@ export type CoreCommand = Exclude<
   | UiCommand
 >;
 
+/** `access.set`, the one write to what agents may use, as the Host wires it. */
+export type AccessCommand = (
+  command: AccessSetCommand,
+  writer: AccessWriter,
+) => Promise<AccessSetResult>;
+
 /** The families the person's commands reach, as the Host wires them. */
 export interface CommandFamilies {
   /** The person's approval of a command an agent proposed: it runs that command through the door. */
@@ -99,7 +108,7 @@ export interface CommandFamilies {
   readonly devices: DeviceRpcOptions;
   readonly channels: ChannelService;
   readonly browserSources: BrowserSourceRpcOptions;
-  readonly access?: import("../access/access-command.js").AccessCommand | undefined;
+  readonly access?: AccessCommand | undefined;
   readonly handleCoreCommand: (
     command: CoreCommand,
     context: HostApiServerContext,

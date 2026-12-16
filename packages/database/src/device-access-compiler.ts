@@ -85,6 +85,15 @@ export function initialDevicePolicy(policy: MachineAccessPolicy, main = false) {
 export function ruledDevice(policy: StoredDevicePolicy) {
   return { off: policy.use === false, rules: deviceRules(policy) };
 }
+/** The connection definition a rule about an app, a phone's screen or a device's plugin is saved on. */
+export function thingDefinitionId(
+  target: { kind: "app" } | { kind: "screen" } | { kind: "plugin"; pluginId: string },
+  platform: string | null,
+) {
+  if (target.kind === "plugin") return target.pluginId;
+  if (target.kind === "screen") return platform === "ios" ? "iphone-screen" : "android-phone";
+  return "macos-app";
+}
 export function thingDecision(
   device: RuledDevice,
   platform: string | null,
@@ -303,6 +312,16 @@ export interface ThingEdit {
   access: IntegrationAccess;
   names: string[] | null;
 }
+/** A row's saved rule as an edit. Reset clears every choice it counts, a limit on tools included. */
+export function savedThingEdit(row: ComputerRow, reset = false): ThingEdit {
+  return {
+    definitionId: row.integrationDefinitionId!,
+    app: storedComputerApp(row),
+    access: reset ? "read-write" : (row.computerAccess ?? "read"),
+    rule: reset ? null : row.computerRule,
+    names: reset ? null : row.computerTools,
+  };
+}
 /** A device's approvals, read under `lockDeviceAccess`. */
 export async function computerRows(tx: Tx, deviceId: DeviceId) {
   return tx
@@ -374,17 +393,10 @@ export async function compileDeviceAccess(
       )
     )
       continue;
-    const rule = input.reset ? null : row.computerRule;
-    const allowed = thingDecision(ruled, device.platform, definitionId, rule) === "allow";
+    const edit = savedThingEdit(row, input.reset);
+    const allowed = thingDecision(ruled, device.platform, definitionId, edit.rule) === "allow";
     if (!input.reset && (row.status === "connected") === allowed) continue;
-    edits.push({
-      definitionId,
-      app: storedComputerApp(row),
-      // Reset clears every choice it counts, a limit on tools included.
-      access: input.reset ? "read-write" : (row.computerAccess ?? "read"),
-      rule,
-      names: input.reset ? null : row.computerTools,
-    });
+    edits.push(edit);
   }
   for (const def of devicePlugins(device.platform)) {
     if (

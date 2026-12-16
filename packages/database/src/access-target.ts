@@ -3,12 +3,26 @@ import { AccessChangeSchema, accessChangeTarget } from "@opensteer/protocol";
 import type { Kysely } from "kysely";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { connectionGrantsAsHeld } from "./resource-access.js";
-import { devicePlugins, ruledDevice, thingDecision } from "./device-access-compiler.js";
+import {
+  devicePlugins,
+  ruledDevice,
+  thingDecision,
+  thingDefinitionId,
+} from "./device-access-compiler.js";
 import { defaultPluginRules, effectivePluginRule } from "./plugin-rule-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import { desktopAppSigner, desktopAppStorageKey, type AgentGrant } from "@opensteer/core";
-import type { AccessTarget } from "@opensteer/protocol";
+import type { AccessChange, AccessTarget } from "@opensteer/protocol";
 import type { ComputerRow } from "./device-access-compiler.js";
+
+/** The device a rule or a change is about; null for an installed plugin and its accounts. */
+export function accessDeviceId(target: AccessTarget | AccessChange) {
+  return target.kind === "plugin"
+    ? target.source.kind === "device"
+      ? target.source.deviceId
+      : null
+    : target.deviceId;
+}
 
 /** A named grant still reaches the saved rule while the approval is paused. It lends no tools. */
 export function reachesAccessTarget(
@@ -28,12 +42,7 @@ export function reachesAccessTarget(
           (source.kind === "account" && r.accounts.some((a) => a.accountId === source.accountId))),
     );
   }
-  const deviceId =
-    target.kind === "plugin"
-      ? target.source.kind === "device"
-        ? target.source.deviceId
-        : null
-      : target.deviceId;
+  const deviceId = accessDeviceId(target);
   if (grant.resources.some((r) => r.kind === "device" && r.deviceId === deviceId)) return true;
   switch (target.kind) {
     case "device":
@@ -98,12 +107,7 @@ export async function accessSubject(
   owner: UserId,
   target: AccessTarget,
 ) {
-  const deviceId =
-    target.kind === "plugin"
-      ? target.source.kind === "device"
-        ? target.source.deviceId
-        : null
-      : target.deviceId;
+  const deviceId = accessDeviceId(target);
   if (!deviceId) {
     if (target.kind !== "plugin") return null;
     const plugin = await db
@@ -155,14 +159,7 @@ export async function accessSubject(
       row: undefined,
     };
   }
-  const definition =
-    target.kind === "plugin"
-      ? target.pluginId
-      : target.kind === "screen"
-        ? device.platform === "ios"
-          ? "iphone-screen"
-          : "android-phone"
-        : "macos-app";
+  const definition = thingDefinitionId(target, device.platform);
   if (target.kind === "screen" && !["ios", "android"].includes(device.platform ?? "")) return null;
   if (target.kind === "plugin" && !devicePlugins(device.platform).some((d) => d.id === definition))
     return null;

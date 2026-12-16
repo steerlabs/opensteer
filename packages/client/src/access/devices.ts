@@ -82,11 +82,7 @@ export function deviceAccessView(
     const { title, detail, summary } = computerUseView(device);
     rows.push({ title, detail, summary, destination: { page: "apps", deviceId, focus: null } });
   }
-  const files = filesView(
-    device,
-    view.devices.find((item) => item.main)?.name ?? words.main,
-    options.home,
-  );
+  const files = filesView(device, view.devices.find((item) => item.main)?.name, options.home);
   if (files)
     rows.push({
       title: files.title,

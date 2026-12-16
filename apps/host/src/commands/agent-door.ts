@@ -27,6 +27,7 @@ import type { UiBuildService } from "../ui/ui-build-service.js";
 import {
   pluginCommandHandler,
   uiCommandHandler,
+  type AccessCommand,
   type ActorCommandHandler,
   type CommandRegistry,
 } from "./registry.js";
@@ -52,7 +53,7 @@ export interface AgentAutomationExecutor {
 
 /** What the agents' door runs for an admitted agent, as the Host wires it. */
 export interface AgentCommandFamilies {
-  readonly access?: () => import("../access/access-command.js").AccessCommand | undefined;
+  readonly access?: () => AccessCommand | undefined;
   readonly administration: AdministrationService;
   readonly automations?: AgentAutomationExecutor | undefined;
   readonly ui?: Pick<UiBuildService, "command"> | undefined;

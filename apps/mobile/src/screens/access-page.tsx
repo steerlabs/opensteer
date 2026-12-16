@@ -85,7 +85,7 @@ function AccessPage({ host, destination, deploymentId }: AccessPageParams & { ho
         },
       ],
     });
-  const add = path === null ? null : filesView(device, "")?.add;
+  const add = path === null ? null : filesView(device, undefined)?.add;
   const submit = () => {
     if (!add || path === null || editor.disabled) return;
     const checked = add.check(path);

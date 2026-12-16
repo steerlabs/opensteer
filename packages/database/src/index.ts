@@ -7,6 +7,7 @@ export {
   deviceRules,
   ruledDevice,
   thingDecision,
+  thingDefinitionId,
 } from "./device-access-compiler.js";
 export * from "./thread-output-images.js";
 export * from "./run-tool-admission.js";
