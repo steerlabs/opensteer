@@ -246,6 +246,8 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "harness.update":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "harness.automaticUpdates.set":
+    "only opensteer_command sends it: no tool changes a computer's automatic engine updates",
   "integration.computer.app.block":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "integration.computer.policy.set":

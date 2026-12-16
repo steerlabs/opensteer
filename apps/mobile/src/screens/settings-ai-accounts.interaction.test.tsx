@@ -4,7 +4,7 @@ import { MockHostClient } from "@opensteer/client/mock";
 import * as Clipboard from "expo-clipboard";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Alert } from "react-native";
+import { Alert, Linking } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAiAccounts } from "./settings-ai-accounts.js";
 import type { AiAccountsForm } from "./settings-form.types.js";
@@ -275,41 +275,108 @@ describe("an engine's version and updates on a phone", () => {
     await act(async () => root!.render(<Page host={host} key="patched" />));
   }
   const codex = () => form.groups.find((group) => group.driverKind === "codex")!;
+  const mainEnvironment = () =>
+    client.getSnapshot().environments.find((environment) => environment.kind === "main")!;
+  const coveredEngines = (environmentId: string) =>
+    client
+      .getSnapshot()
+      .environments.find((environment) => environment.id === environmentId)!
+      .harnessDrivers.flatMap((driver) =>
+        driver.installation?.automaticUpdates === undefined
+          ? []
+          : [[driver.driverKind, driver.installation.automaticUpdates] as const],
+      );
 
-  it("labels a bundled engine without offering a CLI change", () => {
-    expect(form.groups.find((group) => group.driverKind === "pi")?.installation).toMatchObject({
+  it("labels a bundled engine without offering a step", () => {
+    expect(form.groups.find((group) => group.driverKind === "pi")?.status).toMatchObject({
       action: null,
-      automatic: null,
       detail: "Included with Opensteer",
+      manual: null,
       title: expect.stringMatching(/^Version \d+\.\d+\.\d+$/),
+      tone: "ok",
     });
   });
 
-  it("shows the version with its accounts and updates without naming the switch", async () => {
-    expect(codex().installation).toMatchObject({
-      action: { kind: "update", label: "Update" },
-      automatic: null,
+  it("shows the version with its accounts and updates it when asked", async () => {
+    expect(codex().status).toMatchObject({
+      action: { accessibilityLabel: "Update Codex to 0.166.0", kind: "update", label: "Update" },
+      busy: false,
       detail: "0.166.0 available",
       title: "Version 0.163.0",
+      tone: "accent",
     });
     const dispatch = vi.spyOn(client, "dispatch");
     await act(async () => form.onEngineAction("codex", "update"));
     await act(async () => vi.advanceTimersByTimeAsync(0));
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ driverKind: "codex", type: "harness.update" }),
-    );
-    expect(dispatch.mock.calls[0]![0]).not.toHaveProperty("automaticUpdates");
-    expect(codex().installation).toMatchObject({ action: null, detail: "Updated" });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      driverKind: "codex",
+      environmentId: mainEnvironment().id,
+      idempotencyKey: expect.any(String),
+      type: "harness.update",
+    });
+    expect(codex().status).toMatchObject({ action: null, busy: false, tone: "ok" });
+    expect(codex().status.title).toBe("Version 0.166.0");
+  });
+
+  it("refuses a step the engine doesn't offer", async () => {
+    const dispatch = vi.spyOn(client, "dispatch");
+    await act(async () => form.onEngineAction("codex", "install"));
+    await act(async () => form.onEngineAction("claude", "update"));
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("lists engines this computer could install apart from the installed ones", () => {
+    expect(form.groups.map((group) => group.driverKind)).not.toContain("kiro");
+    const kiro = form.installable.find((engine) => engine.driverKind === "kiro");
+    expect(kiro?.status).toMatchObject({ title: "Kiro", tone: "quiet" });
+    expect(kiro?.status.detail ?? "").not.toContain("Not installed");
+  });
+
+  it("opens an engine's install guide", async () => {
+    await act(async () => form.onOpenGuide("https://kiro.dev/docs/cli"));
+    expect(Linking.openURL).toHaveBeenCalledExactlyOnceWith("https://kiro.dev/docs/cli");
+  });
+
+  it("turns automatic updates on and off for the whole computer with one switch", async () => {
+    const environmentId = mainEnvironment().id;
+    expect(form.automaticUpdates).toEqual({
+      changeable: true,
+      description: expect.stringContaining("Opensteer waits a day, then updates it"),
+      enabled: false,
+      title: "Update engines automatically",
+    });
+    // No engine carries a switch of its own.
+    expect(form.groups.every((group) => !("automatic" in group.status))).toBe(true);
+    const dispatch = vi.spyOn(client, "dispatch");
+    await act(async () => form.onAutomaticUpdates(true));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      enabled: true,
+      environmentId,
+      idempotencyKey: expect.any(String),
+      type: "harness.automaticUpdates.set",
+    });
+    expect(form.automaticUpdates?.enabled).toBe(true);
+    // Every engine the computer keeps current says so.
+    expect(coveredEngines(environmentId).length).toBeGreaterThan(1);
+    expect(coveredEngines(environmentId).every(([, enabled]) => enabled)).toBe(true);
+    await act(async () => form.onAutomaticUpdates(false));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(dispatch.mock.calls[1]![0]).toMatchObject({
+      enabled: false,
+      type: "harness.automaticUpdates.set",
+    });
+    expect(form.automaticUpdates?.enabled).toBe(false);
+    expect(coveredEngines(environmentId).every(([, enabled]) => !enabled)).toBe(true);
   });
 
   it("keeps a pending switch on the computer that requested it", async () => {
     const [first, second] = client.getSnapshot().environments;
-    second!.harnessDrivers = first!.harnessDrivers.map((driver) =>
-      driver.driverKind === "codex" && "installation" in driver && driver.installation
-        ? { ...driver, installation: { ...driver.installation, automaticUpdates: false } }
-        : driver,
-    );
-    await setCodexInstallation((installation) => ({ ...installation, automaticUpdates: false }));
+    Object.assign(second!, {
+      can: { ...second!.can, automaticEngineUpdates: true },
+      connected: true,
+      harnessDrivers: first!.harnessDrivers,
+    });
     const gate = Promise.withResolvers<void>();
     const dispatch = client.dispatch.bind(client);
     vi.spyOn(client, "dispatch").mockImplementationOnce(async (command) => {
@@ -317,69 +384,60 @@ describe("an engine's version and updates on a phone", () => {
       return dispatch(command);
     });
     try {
-      await act(async () => form.onAutomaticUpdates("codex", true));
-      expect(codex().installation?.automatic?.enabled).toBe(true);
-      await act(async () => form.onChooseLocation(second!.id));
-      expect(codex().installation?.automatic?.enabled).toBe(false);
       await act(async () => form.onChooseLocation(first!.id));
-      expect(codex().installation?.automatic?.enabled).toBe(true);
+      await act(async () => form.onAutomaticUpdates(true));
+      expect(form.automaticUpdates?.enabled).toBe(true);
+      expect(form.busyId).toBe("automatic-updates");
+      await act(async () => form.onChooseLocation(second!.id));
+      expect(form.automaticUpdates?.enabled).toBe(false);
+      await act(async () => form.onChooseLocation(first!.id));
+      expect(form.automaticUpdates?.enabled).toBe(true);
     } finally {
       await act(async () => gate.resolve());
     }
   });
 
-  it("turns automatic updates on and off where the installation offers them", async () => {
-    await setCodexInstallation((installation) => ({ automaticUpdates: false, ...installation }));
-    expect(codex().installation?.automatic).toEqual({
-      changeable: true,
-      description:
-        "Waits 24 hours, then updates this computer’s shared Codex CLI when Opensteer is idle.",
-      enabled: false,
-    });
-    const dispatch = vi.spyOn(client, "dispatch");
-    await act(async () => form.onAutomaticUpdates("codex", true));
-    await act(async () => vi.advanceTimersByTimeAsync(0));
-    expect(dispatch.mock.calls[0]![0]).toMatchObject({
-      automaticUpdates: true,
-      driverKind: "codex",
-      type: "harness.update",
-    });
-    expect(codex().installation?.automatic?.enabled).toBe(true);
-    await act(async () => form.onAutomaticUpdates("codex", false));
-    await act(async () => vi.advanceTimersByTimeAsync(0));
-    expect(dispatch.mock.calls[1]![0]).toMatchObject({ automaticUpdates: false });
-    expect(codex().installation?.automatic?.enabled).toBe(false);
+  it("shows no switch where the computer or its Home predates the one preference", async () => {
+    const [, second] = client.getSnapshot().environments;
+    expect(second!.can.automaticEngineUpdates).toBeUndefined();
+    await act(async () => form.onChooseLocation(second!.id));
+    expect(form.automaticUpdates).toBeNull();
   });
 
-  it("sends nothing for a switch the installation doesn't offer or updates aren't allowed", async () => {
+  it("sends nothing where updates aren't allowed", async () => {
     const dispatch = vi.spyOn(client, "dispatch");
-    await act(async () => form.onAutomaticUpdates("codex", true));
-    await setCodexInstallation((installation) => ({ automaticUpdates: false, ...installation }), {
-      harnessUpdateAvailable: false,
-    });
-    expect(codex().installation).toMatchObject({
-      action: null,
-      automatic: { changeable: false, enabled: false },
-    });
-    await act(async () => form.onAutomaticUpdates("codex", true));
+    await setCodexInstallation((installation) => installation, { harnessUpdateAvailable: false });
+    expect(codex().status.action).toBeNull();
     await act(async () => form.onEngineAction("codex", "update"));
+    await act(async () => client.setEnvironmentConnected(mainEnvironment().id, false));
+    expect(form.automaticUpdates).toMatchObject({ changeable: false });
+    await act(async () => form.onAutomaticUpdates(true));
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it("keeps a failed update's detail and the command to run by hand", async () => {
+  it("keeps a failed update's detail, Try again, and the command to run by hand", async () => {
     await setCodexInstallation((installation) => ({
       ...installation,
       detail: "The CLI still reports 0.163.0.",
       manualCommand: "npm i -g @openai/codex@latest",
       update: "failed",
     }));
-    expect(codex().installation).toMatchObject({
-      action: { kind: "update", label: "Retry update" },
-      detail: "Update failed\nThe CLI still reports 0.163.0.",
-      manualCommand: {
-        command: "npm i -g @openai/codex@latest",
-        lead: "To update it yourself, run",
+    expect(codex().status).toEqual({
+      action: {
+        accessibilityLabel: "Try updating Codex again",
+        kind: "update",
+        label: "Try again",
       },
+      busy: false,
+      detail: "Update failed\nThe CLI still reports 0.163.0.",
+      manual: {
+        command: "npm i -g @openai/codex@latest",
+        lead: "Run this in Terminal",
+        title: "How to update",
+        url: null,
+      },
+      modelHint: null,
+      title: "Version 0.163.0",
       tone: "bad",
     });
   });
@@ -401,7 +459,7 @@ describe("an engine's version and updates on a phone", () => {
     ]) {
       await act(async () => form.onCopyCommand(manualCommand));
       expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith(manualCommand);
-      expect(codex().installation?.manualCommand).toEqual({ command: manualCommand, lead });
+      expect(codex().status.manual).toMatchObject({ command: manualCommand, lead });
       expect(form.confirmation).toBeNull();
     }
   });

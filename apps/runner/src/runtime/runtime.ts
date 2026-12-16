@@ -1317,8 +1317,9 @@ export class RunnerRuntime {
       this.#refreshDriverInstallation(kind);
     }
     return drivers.map(({ kind, readiness }, index) => {
-      const installation =
+      const stored =
         this.#driverInstallationOperations.get(kind) ?? this.#driverInstallationFacts.get(kind);
+      const installation = stored && withAutomaticUpdates(stored, this.#automaticUpdates.current);
       if (readiness.status === "unavailable") {
         const install =
           this.#driverInstallOperations.get(kind) ??
@@ -1523,7 +1524,11 @@ export class RunnerRuntime {
     this.#pendingDriverInstallationAdvertisements.set(driverKind, pendingEntry);
     const connection = this.#connection ?? fallback;
     if (!connection) return;
-    await connection.send({ driverKind, installation, type: "runner.harness-installation" });
+    await connection.send({
+      driverKind,
+      installation: withAutomaticUpdates(installation, this.#automaticUpdates.current),
+      type: "runner.harness-installation",
+    });
     if (this.#pendingDriverInstallationAdvertisements.get(driverKind) === pendingEntry) {
       this.#pendingDriverInstallationAdvertisements.delete(driverKind);
     }
@@ -2609,9 +2614,12 @@ export class RunnerRuntime {
         case "run.steer":
           return this.#steer(command);
         case "harness.update":
+          // A Home from before the one preference sends one engine's switch here.
           return command.automaticUpdates === undefined
             ? this.#startHarnessUpdate(command.driverKind, sink)
-            : this.#setAutomaticUpdates(command.driverKind, command.automaticUpdates, sink);
+            : this.#setAutomaticUpdates(command.automaticUpdates, sink);
+        case "harness.automatic-updates.set":
+          return this.#setAutomaticUpdates(command.enabled, sink);
         case "harness.install":
           return this.#startHarnessInstall(command.driverKind, sink);
       }
@@ -2691,26 +2699,32 @@ export class RunnerRuntime {
     return { status: "accepted", stopState: "never-seen" };
   }
 
-  async #setAutomaticUpdates(
-    driverKind: HarnessId,
-    enabled: boolean,
-    sink: RunnerMessageSink,
-  ): Promise<CommandDecision> {
-    if (this.#driverMaintenance.has(driverKind))
-      return reject("conflict", "This AI engine is updating", true);
-    const resolved = await this.#harnesses.driverInstallation(
-      driverKind,
-      this.#installationLifetime.signal,
+  /**
+   * Changes the computer's preference, then reports it on every engine it
+   * covers before accepting, so the Host's answer already reads the new value.
+   * An engine that is updating keeps its progress; only the preference changes.
+   */
+  async #setAutomaticUpdates(enabled: boolean, sink: RunnerMessageSink): Promise<CommandDecision> {
+    await this.#automaticUpdates.setEnabled(enabled);
+    const signal = this.#installationLifetime.signal;
+    await Promise.all(
+      this.#harnesses.listDrivers().map(async ({ kind }) => {
+        if (this.#driverMaintenance.has(kind)) {
+          // Its last report, which an update that hasn't started yet still stands by.
+          const last =
+            this.#driverInstallationOperations.get(kind) ?? this.#driverInstallationFacts.get(kind);
+          if (last?.automaticUpdates !== undefined)
+            await this.#publishDriverInstallation(kind, last, sink);
+          return;
+        }
+        const resolved = await this.#harnesses.driverInstallation(kind, signal).catch(() => null);
+        if (!resolved?.plan?.installationKey || this.#driverMaintenance.has(kind)) return;
+        const { descriptor } = await this.#installationSnapshot(kind, resolved);
+        const generation = this.#advanceDriverInstallationGeneration(kind);
+        this.#observeInstallation(kind, descriptor);
+        await this.#publishDriverInstallation(kind, descriptor, sink, generation);
+      }),
     );
-    if (!resolved?.plan?.installationKey)
-      return reject("conflict", "This installation cannot update automatically.", false);
-    if (this.#driverMaintenance.has(driverKind))
-      return reject("conflict", "This AI engine is updating", true);
-    await this.#automaticUpdates.set(resolved, enabled);
-    const { descriptor } = await this.#installationSnapshot(driverKind, resolved);
-    const generation = this.#advanceDriverInstallationGeneration(driverKind);
-    this.#observeInstallation(driverKind, descriptor);
-    await this.#publishDriverInstallation(driverKind, descriptor, sink, generation);
     return { status: "accepted" };
   }
 
@@ -6583,6 +6597,22 @@ export function errorCatalog(
     setupMethods: [],
     status: "error",
   });
+}
+
+/**
+ * An installation the computer's one preference covers, reporting it as it is
+ * now: a report can be built before the preference changes and sent after,
+ * as an update's progress and outcome are.
+ */
+function withAutomaticUpdates(
+  installation: HarnessInstallation,
+  enabled: boolean | undefined,
+): HarnessInstallation {
+  return installation.automaticUpdates === undefined ||
+    enabled === undefined ||
+    installation.automaticUpdates === enabled
+    ? installation
+    : { ...installation, automaticUpdates: enabled };
 }
 
 function reject(

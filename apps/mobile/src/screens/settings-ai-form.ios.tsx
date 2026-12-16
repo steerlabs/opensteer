@@ -37,12 +37,17 @@ import {
 } from "@opensteer/client/host";
 import type { ReactNode } from "react";
 import { color, touchTarget } from "../theme.js";
-import { ErrorText, LineFooter, Lines, PlaceholderRow } from "./settings-form-primitives.ios.js";
+import {
+  ErrorText,
+  Footer,
+  LineFooter,
+  Lines,
+  PlaceholderRow,
+} from "./settings-form-primitives.ios.js";
 import type {
   AiAccountRow,
   AiAccountsForm,
-  AiEngineAccounts,
-  AiEngineInstallation,
+  AiEngineStatus,
   BackgroundModelsForm,
   SettingsFormProps,
 } from "./settings-form.types.js";
@@ -136,9 +141,7 @@ function Accounts({
       )}
       {form.groups.map((group) => (
         <Section key={group.driverKind} title={group.name}>
-          {group.installation ? (
-            <InstallationView form={form} group={group} installation={group.installation} />
-          ) : null}
+          <EngineStatusView driverKind={group.driverKind} form={form} status={group.status} />
           {group.rows.map((row) => (
             <AccountRowView
               form={form}
@@ -153,78 +156,85 @@ function Accounts({
           {group.addable ? (
             <Button
               label="Add account"
-              modifiers={[disabled(form.busyId !== null || group.installation?.busy === true)]}
+              modifiers={[
+                accessibilityLabel(`Add account for ${group.name}`),
+                disabled(form.busyId !== null || group.status.busy),
+              ]}
               onPress={() => form.onAdd(group.driverKind)}
             />
           ) : null}
-          {group.installation?.automatic ? (
-            <VStack alignment="leading" spacing={2}>
-              <Toggle
-                isOn={group.installation.automatic.enabled}
-                label="Update automatically"
-                modifiers={[
-                  accessibilityLabel(`Update ${group.name} automatically`),
-                  accessibilityHint(group.installation.automatic.description),
-                  disabled(!group.installation.automatic.changeable || form.busyId !== null),
-                ]}
-                onIsOnChange={(enabled) => form.onAutomaticUpdates(group.driverKind, enabled)}
-              />
-              <Text modifiers={[secondary, footnote]}>
-                {group.installation.automatic.description}
-              </Text>
-            </VStack>
-          ) : null}
         </Section>
       ))}
+      {form.installable.length === 0 ? null : (
+        <Section title="Engines you can install">
+          {form.installable.map((engine) => (
+            <EngineStatusView
+              driverKind={engine.driverKind}
+              form={form}
+              key={engine.driverKind}
+              status={engine.status}
+            />
+          ))}
+        </Section>
+      )}
+      {form.automaticUpdates ? (
+        <Section footer={<Footer text={form.automaticUpdates.description} />}>
+          <Toggle
+            isOn={form.automaticUpdates.enabled}
+            label={form.automaticUpdates.title}
+            modifiers={[
+              accessibilityHint(form.automaticUpdates.description),
+              disabled(!form.automaticUpdates.changeable || form.busyId !== null),
+            ]}
+            onIsOnChange={form.onAutomaticUpdates}
+          />
+        </Section>
+      ) : null}
     </>
   );
 }
 
-const toneColor: Record<AiEngineInstallation["tone"], string> = {
+const toneColor: Record<AiEngineStatus["tone"], string> = {
+  accent: color.ember,
   bad: color.red,
   ok: color.green,
   quiet: color.muted,
-  warn: color.ember,
 };
 
 /**
- * The engine's version and its state with the one action that moves it on,
- * then why updating matters for its models and the command to run by hand.
+ * An engine's version over its state, with the one step that moves it on;
+ * then why updating matters for its models and how to do it by hand.
  */
-function InstallationView(props: {
+function EngineStatusView(props: {
+  readonly driverKind: string;
   readonly form: AiAccountsForm;
-  readonly group: AiEngineAccounts;
-  readonly installation: AiEngineInstallation;
+  readonly status: AiEngineStatus;
 }): ReactNode {
-  const { form, group, installation } = props;
-  const { action, manualCommand } = installation;
+  const { driverKind, form, status } = props;
+  const { action, manual } = status;
   return (
     <VStack alignment="leading" spacing={8}>
       <HStack alignment="center" spacing={12}>
-        <Lines
-          detail={installation.detail || null}
-          detailColor={toneColor[installation.tone]}
-          title={installation.title}
-        />
+        <Lines detail={status.detail} detailColor={toneColor[status.tone]} title={status.title} />
         <Spacer />
         {action ? (
           <Button
             label={action.label}
             modifiers={[
               buttonStyle("borderless"),
-              accessibilityLabel(`${action.label} ${group.name}`),
+              accessibilityLabel(action.accessibilityLabel),
               disabled(form.busyId !== null),
             ]}
-            onPress={() => form.onEngineAction(group.driverKind, action.kind)}
+            onPress={() => form.onEngineAction(driverKind, action.kind)}
           />
         ) : null}
       </HStack>
-      {installation.modelHint === null ? null : (
-        <Text modifiers={[secondary, footnote]}>{installation.modelHint}</Text>
+      {status.modelHint === null ? null : (
+        <Text modifiers={[secondary, footnote]}>{status.modelHint}</Text>
       )}
-      {manualCommand === null ? null : (
+      {manual?.command ? (
         <VStack alignment="leading" spacing={4}>
-          <Text modifiers={[secondary, footnote]}>{manualCommand.lead}</Text>
+          <Text modifiers={[secondary, footnote]}>{manual.lead}</Text>
           <HStack alignment="center" spacing={8}>
             <Text
               modifiers={[
@@ -233,7 +243,7 @@ function InstallationView(props: {
                 textSelection(true),
               ]}
             >
-              {manualCommand.command}
+              {manual.command}
             </Text>
             <Spacer />
             <Button
@@ -244,12 +254,22 @@ function InstallationView(props: {
                 frame({ minHeight: touchTarget, minWidth: touchTarget }),
                 accessibilityLabel("Copy command"),
               ]}
-              onPress={() => form.onCopyCommand(manualCommand.command)}
+              onPress={() => manual.command && form.onCopyCommand(manual.command)}
               systemImage="doc.on.doc"
             />
           </HStack>
         </VStack>
-      )}
+      ) : manual?.url ? (
+        <Button
+          label={manual.title}
+          modifiers={[buttonStyle("borderless"), accessibilityHint(manual.lead)]}
+          onPress={() => manual.url && form.onOpenGuide(manual.url)}
+          systemImage="arrow.up.right.square"
+        />
+      ) : manual ? (
+        // Only the tool that installed it can update it, and this says which.
+        <Text modifiers={[secondary, footnote]}>{manual.lead}</Text>
+      ) : null}
     </VStack>
   );
 }

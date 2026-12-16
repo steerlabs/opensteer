@@ -237,6 +237,11 @@ export const HostCapabilitySchema = z.enum([
   "quiet-tasks-v1",
   /** A Runner can inspect and update a person's installed engine CLI. */
   "harness-update-v1",
+  /**
+   * `harness.automaticUpdates.set` changes a computer's one automatic-updates
+   * preference, where its environment offers `can.automaticEngineUpdates`.
+   */
+  "automatic-engine-updates-v1",
   /** `asset.urls` and `/media` serve image files on the hosting computer. */
   "agent-images-v1",
   /** A person can rename and delete their browser profiles. */

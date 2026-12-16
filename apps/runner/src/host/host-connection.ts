@@ -31,6 +31,7 @@ import {
   agentHomeHandoverPath,
   agentHomeTransferCapability,
   agentHomeTreeContentType,
+  automaticEngineUpdatesCapability,
   homeFilesOutputImageMaxBytes,
   hostInternalRoutePaths,
   pluginServersCapability,
@@ -3781,7 +3782,11 @@ function runnerCommandEffectScope(command: RunnerCommand): string | undefined {
     case "watch.reconcile":
       return `watch-environment:${command.environmentId}`;
     case "harness.update":
-      return `harness-update:${command.environmentId}:${command.driverKind}`;
+      return command.automaticUpdates === undefined
+        ? `harness-update:${command.environmentId}:${command.driverKind}`
+        : `harness-automatic-updates:${command.environmentId}`;
+    case "harness.automatic-updates.set":
+      return `harness-automatic-updates:${command.environmentId}`;
     case "harness.install":
       return `harness-install:${command.environmentId}:${command.driverKind}`;
   }
@@ -3868,6 +3873,7 @@ export function runnerCapabilities(
     agentSessionGuardsCapability,
     runnerDeviceFactsCapability,
     threadFoldersCapability,
+    automaticEngineUpdatesCapability,
   ];
 }
 

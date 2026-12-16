@@ -1088,156 +1088,196 @@ label.machine-access__grant-head {
   gap: 8px;
 }
 
-/* One accounts list, with installation and account actions scoped to their provider. */
-.settings-engine + .settings-engine {
-  border-top: 1px solid var(--rim-selected);
+/* ---- AI engines ----
+   Each engine is its own card: its name over one status line, and Add
+   account always in the same place. Its accounts line up under the name. The
+   engines this computer could install fold into one quiet line at the end. */
+.settings-engines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
 }
 
-.settings-provider .settings-engine__head {
-  border: 0;
-  padding-block: var(--space-12);
+.settings-layout .settings-group--plain:has(> .settings-preferences > .settings-engines) {
+  gap: var(--space-8);
 }
 
-.settings-layout .settings-provider .settings-account {
-  padding-block: var(--space-6);
-  padding-inline-start: calc(var(--space-16) + 28px);
-  min-height: var(--touch-target);
-}
-
-.settings-provider .settings-account .card__row-body {
-  flex-direction: row;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: var(--space-4) var(--space-12);
-}
-
-.settings-provider .settings-account .card__row-title {
-  font-size: var(--text-lg);
-  overflow-wrap: anywhere;
-}
-
-.settings-provider .settings-account .card__row-detail {
-  min-width: 0;
-  margin-left: auto;
-}
-
-.settings-provider .settings-account:has(.usage-meter) .card__row-detail {
-  flex-basis: 100%;
+/* Every card here (an engine, the model servers, the engines to install)
+   shares one geometry: a mark, then everything else lined up with the name. */
+.settings-engine,
+.settings-engines__more {
+  --engine-mark: 32px;
+  --engine-indent: calc(var(--space-16) + var(--engine-mark) + var(--space-12));
 }
 
 .settings-engine__head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-10);
-  padding: var(--space-12) var(--space-16);
-  border-bottom: 1px solid var(--line);
+  gap: var(--space-10) var(--space-12);
+  padding: var(--space-14) var(--space-16);
 }
 
 .settings-engine__mark {
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
-  color: var(--text-soft);
+  width: var(--engine-mark);
+  height: var(--engine-mark);
   flex: none;
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-sm);
+  background: var(--fill-quiet);
+  color: var(--text-soft);
 }
 
 .settings-engine__mark svg {
-  width: 18px;
-  height: 18px;
-}
-
-.settings-engine__title {
-  margin: 0;
-  font-size: var(--text-2xl);
-  font-weight: var(--weight-medium);
-  color: var(--text);
+  width: 16px;
+  height: 16px;
 }
 
 .settings-engine__heading {
   display: flex;
-  flex: 1 1 12rem;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2) var(--space-10);
+  flex: 1 1 14rem;
+  flex-direction: column;
+  gap: var(--space-2);
   min-width: 0;
 }
 
-/* The version and its state read as one quiet line beside the name; only a
-   state worth acting on takes a colour. */
-.settings-engine__meta {
+.settings-engine__title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-bold);
+}
+
+/* Where focus waits while a step runs: nothing to press, so no ring. */
+.settings-engine__title:focus,
+.settings-engines__installable .card__row-title:focus {
+  outline: none;
+}
+
+/* The state, the one version in use and at most one step, read as one line. */
+.settings-engine__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-8);
+  min-height: var(--control-height-sm);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+}
+
+.settings-engine__dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: var(--muted);
+}
+
+.settings-engine__dot--ok {
+  background: var(--green);
+}
+
+.settings-engine__dot--accent {
+  background: var(--ember);
+}
+
+.settings-engine__dot--bad {
+  background: var(--red);
+}
+
+.settings-engine__state {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-2) var(--space-8);
   min-width: 0;
-  color: var(--muted-dim);
-  font-size: var(--text-sm);
+}
+
+.settings-engine__label--bad {
+  color: var(--red-text);
 }
 
 .settings-engine__version {
-  font-family: var(--font-mono);
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
-.settings-engine__version + .settings-engine__state::before {
-  content: "·";
-  margin-inline-end: var(--space-8);
-  color: var(--muted-dim);
-}
-
-.settings-engine__state {
+/* A status line's step: small and round, warm only when something new is
+   waiting or a step failed, so it never competes with Add account. */
+.settings-engine__chip {
   display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-6);
+  align-items: center;
+  min-height: 24px;
+  padding: 0 var(--space-10);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-full);
+  color: var(--text-soft);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
 }
 
-.settings-engine__state .spinner {
-  align-self: center;
+.settings-engine__chip:hover:not(:disabled),
+.settings-engine__chip[aria-expanded="true"] {
+  border-color: var(--line-hover);
+  background-color: var(--fill-quiet);
+  color: var(--text);
 }
 
-.settings-engine__state--warn {
-  color: var(--ember);
+.settings-engine__chip--accent {
+  border-color: var(--ember-line);
+  background-color: var(--ember-wash);
+  color: var(--ember-bright);
 }
 
-.settings-engine__state--bad {
-  color: var(--red);
+.settings-engine__chip--accent:hover:not(:disabled) {
+  border-color: var(--rim-attention);
+  background-color: color-mix(in srgb, var(--ember) 18%, transparent);
+  color: var(--ember-bright);
 }
 
-.settings-engine__state--ok {
-  color: var(--green);
+.settings-engine__chip:disabled {
+  cursor: default;
+  opacity: 0.45;
 }
 
-.settings-engine__actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--space-8);
+.settings-engine__add {
+  flex: none;
   margin-left: auto;
 }
 
-/* What went wrong and how to do it by hand: aligned under the name, and only
-   there when there is something to say. */
+/* What went wrong and how to do it by hand: under the name, and only there
+   when there is something to say. */
 .settings-engine__notes {
   display: grid;
   gap: var(--space-10);
-  padding: 0 var(--space-16) var(--space-12) calc(var(--space-16) + 28px);
+  padding: 0 var(--space-16) var(--space-14) var(--engine-indent);
+}
+
+.settings-engine__notes > [hidden] {
+  display: none;
 }
 
 .settings-engine__detail,
 .settings-engine__hint {
   margin: 0;
   color: var(--muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   overflow-wrap: anywhere;
 }
 
 .settings-engine__detail {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: var(--space-6);
+  gap: var(--space-4) var(--space-6);
 }
 
 .settings-engine__detail > svg {
@@ -1248,12 +1288,12 @@ label.machine-access__grant-head {
 }
 
 .settings-engine__detail--bad {
-  color: var(--red);
+  color: var(--red-text);
 }
 
 .settings-engine__command {
   color: var(--muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
 }
 
 .settings-engine__command > div {
@@ -1272,58 +1312,129 @@ label.machine-access__grant-head {
 
 .settings-engine__empty {
   margin: 0;
-  padding: 0 var(--space-16) var(--space-14) calc(var(--space-16) + 28px);
+  padding: var(--space-12) var(--space-16) var(--space-14) var(--engine-indent);
+  border-top: 1px solid var(--line);
   color: var(--muted-dim);
   font-size: var(--text-md);
   overflow-wrap: anywhere;
 }
 
-.settings-layout .settings-provider .settings-engine__automatic {
-  padding-inline-start: calc(var(--space-16) + 28px);
+/* Accounts sit under the engine's name, one hairline apart. */
+.settings-layout .settings-engine > .card__row {
+  min-height: var(--touch-target);
+  padding-block: var(--space-8);
+  padding-inline-start: var(--engine-indent);
+  border-top: 1px solid var(--line);
 }
 
-/* A quiet setting under the accounts: it reads softer than an account's name. */
-.settings-provider .settings-engine__automatic .card__row-title {
-  color: var(--text-soft);
-  font-size: var(--text-md);
+.settings-engine .settings-account .card__row-body {
+  flex-direction: row;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-12);
 }
 
-.settings-provider .settings-engine__automatic .card__row-detail {
-  font-size: var(--text-sm);
+.settings-engine .settings-account .card__row-title {
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
 }
 
-.settings-engine__add {
+.settings-engine .settings-account .card__row-detail {
+  min-width: 0;
   margin-left: auto;
 }
 
-.settings-engine__actions .settings-engine__add {
-  margin-left: 0;
+.settings-engine .settings-account:has(.usage-meter) .card__row-detail {
+  flex-basis: 100%;
+}
+
+.settings-engine > .card__form {
+  padding-inline-start: var(--engine-indent);
+  border-top: 1px solid var(--line);
+}
+
+/* Engines this computer could install: one quiet line, opened on request. */
+.settings-engines__more {
+  border-style: dashed;
+  background: transparent;
+  box-shadow: none;
+}
+
+.settings-engines__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  width: 100%;
+  min-height: var(--touch-target);
+  padding: var(--space-12) var(--space-16);
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.settings-engines__toggle:hover {
+  background-color: var(--fill-quiet);
+}
+
+.settings-engines__toggle:focus-visible {
+  outline-offset: -2px;
+}
+
+.settings-engines__toggle-text {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-8);
+  min-width: 0;
+}
+
+.settings-engines__toggle-names {
+  color: var(--muted);
+}
+
+.settings-engines__toggle > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--muted);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.settings-engines__toggle[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+
+.settings-engines__installable {
+  border-top: 1px solid var(--line);
+}
+
+.settings-engines__installable .settings-engine__mark {
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+}
+
+.settings-engines__installable .card__row-detail {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  white-space: normal;
+}
+
+.settings-engines__installable .card__row-actions .btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.settings-engines__command {
+  padding: 0 var(--space-16) var(--space-14) var(--engine-indent);
 }
 
 @media (max-width: 600px) {
-  .settings-engine__heading {
-    flex-basis: 8rem;
-  }
-  .settings-engine__mark {
-    align-self: flex-start;
-    margin-top: var(--space-2);
-  }
-  .settings-engine__version + .settings-engine__state::before {
-    display: none;
-  }
-  /* Leave room for both versions when the terminal has its own CLI. */
-  .settings-engine__head:has(.settings-engine__meta + .settings-engine__meta)
-    .settings-engine__actions,
-  .settings-engine__actions:has(> :nth-child(2)) {
-    flex-basis: 100%;
-    justify-content: flex-start;
-    margin-left: calc(18px + var(--space-10));
-  }
-  .settings-engine__notes,
-  .settings-engine__empty,
-  .settings-layout .settings-provider .settings-engine__automatic,
-  .settings-layout .settings-provider .settings-account {
-    padding-inline: var(--space-16);
+  .settings-engine,
+  .settings-engines__more {
+    --engine-indent: var(--space-16);
   }
 }
 
@@ -2016,12 +2127,12 @@ label.machine-access__grant-head {
      instead of wrapping to a mostly-empty second line. Confirm states carry
      real buttons and stack like every other row. */
   .settings-ai-engine-row:not(.is-confirming),
-  .settings-engine__automatic {
+  .settings-engine-updates {
     flex-wrap: nowrap;
   }
 
   .settings-ai-engine-row:not(.is-confirming) .card__row-actions,
-  .settings-engine__automatic .card__row-actions {
+  .settings-engine-updates .card__row-actions {
     width: auto;
   }
 }

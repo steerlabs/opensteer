@@ -25,6 +25,7 @@ import {
 import type { PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
 import { authorizedSyncState, withPersonalSyncRead } from "@opensteer/database/personal-sync-store";
 import {
+  automaticEngineUpdatesCapability,
   maxHarnessModelsPerCatalog,
   rpcSuccess,
   type MachineListSummary,
@@ -547,6 +548,9 @@ export class PersonalResources {
           // connected, and with its Agents switch on.
           executeTasks: !!runner && !toolFailure && agentsOn,
           ...(canWake ? { wakeWorkspace: true as const } : {}),
+          ...(runner?.capabilities.includes(automaticEngineUpdatesCapability)
+            ? { automaticEngineUpdates: true as const }
+            : {}),
         },
         ...(() => {
           const runnerId = runner?.runnerId ?? environment.runnerId;

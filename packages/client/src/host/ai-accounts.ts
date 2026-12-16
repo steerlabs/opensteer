@@ -225,7 +225,9 @@ export function engineGroups(
               managedRuntime: {
                 version: managed.version,
                 label:
-                  managed.kind === "bundled" ? "Included with Opensteer" : "Updated by Opensteer",
+                  managed.kind === "bundled"
+                    ? "Included with Opensteer"
+                    : "Kept up to date by Opensteer",
               },
             }
           : {}),
@@ -252,236 +254,363 @@ export function engineUpdatesAllowed(
   return hostTakesUpdates && environment.connected && environment.harnessAuthenticationAllowed;
 }
 
-export const automaticUpdatesLabel = "Update automatically";
-
-/** What the automatic-updates switch does, said once beside it. */
-export function automaticUpdatesDescription(engineName: string): string {
-  return `Waits 24 hours, then updates this computer’s shared ${engineName} CLI when Opensteer is idle.`;
+/**
+ * A version as a person reads it: a build hash or build metadata after the
+ * release number says nothing they can act on. A pre-release tag stays.
+ */
+export function shortEngineVersion(version: string): string {
+  return version.replace(/\+.*$/u, "").replace(/-(?=[0-9a-f]*\d)[0-9a-f]{6,}$/iu, "");
 }
 
-export type EngineStateTone = "bad" | "ok" | "quiet" | "warn";
+/**
+ * Green when nothing needs doing, the accent when there is something new or in
+ * progress, red when a step failed, and quiet when Opensteer cannot say.
+ */
+export type EngineTone = "accent" | "bad" | "ok" | "quiet";
 
-/** An installed engine's version and what can be done about it. */
-export interface EngineVersionView {
-  /**
-   * Present only where the Runner can keep this install current by itself;
-   * `changeable` is false where the switch is shown but cannot be flipped.
-   */
-  readonly automatic: { readonly changeable: boolean; readonly enabled: boolean } | null;
-  /** The Runner's own sentence, when it adds something the state does not. */
+/** A step Opensteer takes when the person asks. */
+export interface EngineAction {
+  readonly kind: "install" | "update";
+  readonly label: string;
+  /** The label with the engine and version it acts on, for assistive technology. */
+  readonly accessibleLabel: string;
+  /** Something new is waiting or a step failed; otherwise it is an offer. */
+  readonly prominent: boolean;
+}
+
+/** How to do it by hand, where Opensteer can't or didn't. */
+export interface EngineManualStep {
+  /** What reveals it: "How to update" or "How to install". */
+  readonly label: string;
+  /** What to do, before the command when there is one. */
+  readonly lead: string;
+  readonly command: string | null;
+  /** Where the engine's makers explain it, when there is no command to run. */
+  readonly url: string | null;
+  /** Shown without asking, as beside a step that failed. */
+  readonly open: boolean;
+}
+
+/**
+ * An engine's one status line: its state in a few words, the one version in
+ * use, and at most one step. A copy the person installed is the one they can
+ * act on, so it is the one shown when Opensteer also keeps its own.
+ */
+export interface EngineStatus {
+  /** "Up to date", "Update available", "Updating to 2.1.350…". Null when the version says all. */
+  readonly label: string | null;
+  readonly tone: EngineTone;
+  /** Shortened, and "2.1.348 → 2.1.350" while an update is offered. */
+  readonly version: { readonly current: string; readonly next: string | null } | null;
+  /** The version exactly as reported, when shortening it dropped something. */
+  readonly fullVersion: string | null;
+  /** Installing or updating, here or on the computer. */
+  readonly working: boolean;
+  readonly action: EngineAction | null;
+  readonly manual: EngineManualStep | null;
+  /** The Runner's sentence when it says more than the label, or why a step failed. */
   readonly detail: string | null;
-  /** The command that updates it by hand, where Opensteer cannot or did not. */
-  readonly manualCommand: string | null;
   /** Why updating matters for its models, said once. */
   readonly modelHint: string | null;
-  /** One short phrase beside the version. */
-  readonly state: string;
-  readonly tone: EngineStateTone;
-  /** The update this person can start here, or null. */
-  readonly update: { readonly label: string } | null;
-  readonly updating: boolean;
-  readonly version: string;
 }
+
+/** Whether the engine is installed here, or only something this computer could install. */
+export function engineInstalled(engine: EngineGroup): boolean {
+  return (
+    engine.profiles.length > 0 ||
+    engine.unavailableReason === null ||
+    engine.installation !== null ||
+    engine.managedRuntime !== undefined
+  );
+}
+
+function installUrl(driverKind: string): string | null {
+  const entry = harnessCatalogEntry(driverKind);
+  if (!entry) return null;
+  if (entry.runtime.shape === "installed") return entry.runtime.installUrl;
+  return entry.installed?.installUrl ?? null;
+}
+
+const runInTerminal = "Run this in Terminal";
 
 /**
- * How an installed engine's version reads: one short state, the Runner's
- * detail when it says more, and the one action that moves it forward. A failed
- * update keeps its detail and the command that does it by hand beside Retry.
+ * What one engine's status line says and offers. `pending` is a step this
+ * screen sent that the snapshot has not caught up with.
  */
-export function engineVersionView({
-  allowed,
-  installation,
-  pending = false,
+export function engineStatus({
+  engine,
+  environment,
+  hostTakesUpdates,
+  pending = null,
 }: {
-  /** From {@link engineUpdatesAllowed}. */
-  readonly allowed: boolean;
-  readonly installation: HarnessInstallation;
-  /** This screen has sent an update the snapshot has not caught up with. */
-  readonly pending?: boolean;
-}): EngineVersionView {
-  const { latestVersion, update, version } = installation;
-  const detail = installation.detail ?? null;
-  const newer =
-    latestVersion !== null && compareEngineRevisions(latestVersion, version) > 0
-      ? latestVersion
-      : null;
-  const base = {
-    // The Host refuses the switch for an install only its own tool can update.
-    automatic:
-      installation.automaticUpdates === undefined || update === "manual"
-        ? null
-        : {
-            changeable: allowed && !pending && update !== "updating",
-            enabled: installation.automaticUpdates,
-          },
-    detail: null,
-    manualCommand: null,
-    modelHint: installation.modelUpdateHint ?? null,
-    update: null,
-    updating: false,
-    version,
-  } as const;
-  if (pending || update === "updating") {
-    return {
-      ...base,
-      state: newer ? `Updating to ${newer}…` : "Updating…",
-      tone: "warn",
-      updating: true,
-    };
-  }
-  switch (update) {
-    case "available":
-      return {
-        ...base,
-        detail,
-        state: newer ? `${newer} available` : "Update available",
-        tone: "warn",
-        update: allowed ? { label: "Update" } : null,
-      };
-    case "current":
-      return { ...base, detail, state: "Up to date", tone: "quiet" };
-    case "succeeded":
-      return { ...base, state: "Updated", tone: "ok" };
-    case "unknown":
-      return {
-        ...base,
-        detail,
-        state: "Couldn’t check for updates",
-        tone: "quiet",
-        update: allowed ? { label: "Update" } : null,
-      };
-    case "failed":
-      return {
-        ...base,
-        detail: detail ?? "The update didn’t finish.",
-        manualCommand: installation.manualCommand ?? null,
-        state: "Update failed",
-        tone: "bad",
-        update: allowed ? { label: "Retry update" } : null,
-      };
-    case "manual":
-      // A copy another tool installed: the command is guidance only while it
-      // might be behind, and clutter once it is known to be current.
-      return {
-        ...base,
-        detail: detail ?? (newer ? "Update it with the tool that installed it." : null),
-        manualCommand: latestVersion && !newer ? null : (installation.manualCommand ?? null),
-        state: newer
-          ? `${newer} available`
-          : latestVersion
-            ? "Up to date"
-            : "Managed outside Opensteer",
-        tone: newer ? "warn" : "quiet",
-      };
-  }
-}
-
-/** An engine that is not installed here, and how it gets installed. */
-export interface EngineInstallView {
-  readonly detail: string | null;
-  readonly install: { readonly label: string } | null;
-  readonly installing: boolean;
-  readonly manualCommand: string | null;
-  readonly state: string;
-  readonly tone: EngineStateTone;
-}
-
-/**
- * How an engine that is not installed here reads. Where Opensteer installs it
- * in place, its Install button replaces the Runner's how-to-install sentence;
- * where it cannot, that sentence and the command are the guidance.
- */
-export function engineInstallView({
-  allowed,
-  install,
-  pending = false,
-  unavailableReason,
-}: {
-  /** The computer is online and this person manages its engines. */
-  readonly allowed: boolean;
-  readonly install: HarnessInstallState;
-  readonly pending?: boolean;
-  readonly unavailableReason: string | null;
-}): EngineInstallView {
-  if (pending || install.status === "installing") {
-    return {
+  readonly engine: EngineGroup;
+  readonly environment: Pick<EnvironmentSummary, "connected" | "harnessAuthenticationAllowed">;
+  readonly hostTakesUpdates: boolean;
+  readonly pending?: "install" | "update" | null;
+}): EngineStatus {
+  const name = engine.engineName;
+  const installation = engine.installation;
+  const managed = engine.managedRuntime;
+  if (installation) {
+    const { latestVersion, update, version } = installation;
+    const allowed = engineUpdatesAllowed(environment, hostTakesUpdates);
+    const current = shortEngineVersion(version);
+    const newer =
+      latestVersion !== null && compareEngineRevisions(latestVersion, version) > 0
+        ? shortEngineVersion(latestVersion)
+        : null;
+    const base = {
+      action: null,
       detail: null,
-      install: null,
-      installing: true,
-      manualCommand: null,
-      state: "Installing…",
-      tone: "warn",
+      fullVersion: current === version ? null : version,
+      manual: null,
+      modelHint: installation.modelUpdateHint ?? null,
+      version: { current, next: null },
+      working: false,
+    } as const;
+    const offered = { ...base, version: { current, next: newer } };
+    const command = installation.manualCommand ?? null;
+    if (pending === "update" || update === "updating") {
+      return {
+        ...base,
+        label: newer ? `Updating to ${newer}…` : "Updating…",
+        tone: "accent",
+        working: true,
+      };
+    }
+    switch (update) {
+      case "available":
+        return {
+          ...offered,
+          action: allowed
+            ? {
+                accessibleLabel: newer ? `Update ${name} to ${newer}` : `Update ${name}`,
+                kind: "update",
+                label: "Update",
+                prominent: true,
+              }
+            : null,
+          detail: installation.detail ?? null,
+          label: "Update available",
+          tone: "accent",
+        };
+      case "current":
+        return { ...base, detail: installation.detail ?? null, label: "Up to date", tone: "ok" };
+      case "succeeded":
+        return { ...base, label: "Updated", tone: "ok" };
+      case "unknown":
+        // No release to compare with: the engine's own updater is the only check.
+        return {
+          ...base,
+          action: allowed
+            ? {
+                accessibleLabel: `Check for ${name} updates`,
+                kind: "update",
+                label: "Check for updates",
+                prominent: false,
+              }
+            : null,
+          detail: installation.detail ?? null,
+          label: null,
+          tone: "quiet",
+        };
+      case "failed":
+        return {
+          ...base,
+          action: allowed
+            ? {
+                accessibleLabel: `Try updating ${name} again`,
+                kind: "update",
+                label: "Try again",
+                prominent: true,
+              }
+            : null,
+          detail: installation.detail ?? "The update didn’t finish.",
+          label: "Update failed",
+          manual: command
+            ? { command, label: "How to update", lead: runInTerminal, open: true, url: null }
+            : null,
+          tone: "bad",
+        };
+      case "manual": {
+        // Another tool installed it. How to update it is guidance only while
+        // it might be behind, and clutter once it is known to be current.
+        const known = latestVersion !== null && newer === null;
+        const lead = installation.detail ?? (command ? runInTerminal : null);
+        return {
+          ...offered,
+          label: newer ? "Update available" : known ? "Up to date" : "Updated outside Opensteer",
+          manual:
+            !known && lead
+              ? { command, label: "How to update", lead, open: false, url: null }
+              : null,
+          tone: newer ? "accent" : known ? "ok" : "quiet",
+        };
+      }
+    }
+  }
+  if (managed) {
+    const current = shortEngineVersion(managed.version);
+    return {
+      action: null,
+      detail: null,
+      fullVersion: current === managed.version ? null : managed.version,
+      label: managed.label,
+      manual: null,
+      modelHint: null,
+      tone: "ok",
+      version: { current, next: null },
+      working: false,
     };
   }
-  switch (install.status) {
+  const allowed = environment.connected && environment.harnessAuthenticationAllowed;
+  const install = engine.install;
+  const base = {
+    action: null,
+    detail: null,
+    fullVersion: null,
+    manual: null,
+    modelHint: null,
+    version: null,
+    working: false,
+  } as const;
+  if (engine.unavailableReason === null) return { ...base, label: null, tone: "quiet" };
+  const url = installUrl(engine.driverKind);
+  const byHand = (command: string | null, open = false): EngineManualStep | null =>
+    command || url
+      ? {
+          command,
+          label: "How to install",
+          lead: command ? runInTerminal : `Install ${name} from its website.`,
+          open,
+          url: command ? null : url,
+        }
+      : null;
+  if (pending === "install" || install?.status === "installing") {
+    return { ...base, label: "Installing…", tone: "accent", working: true };
+  }
+  switch (install?.status) {
     case "succeeded":
-      return {
-        detail: null,
-        install: null,
-        installing: false,
-        manualCommand: null,
-        state: "Installed",
-        tone: "ok",
-      };
+      return { ...base, label: "Installed", tone: "ok" };
     case "failed":
       return {
+        ...base,
+        action: allowed
+          ? {
+              accessibleLabel: `Try installing ${name} again`,
+              kind: "install",
+              label: "Try again",
+              prominent: true,
+            }
+          : null,
         detail: install.detail ?? "The install didn’t finish.",
-        install: allowed ? { label: "Retry install" } : null,
-        installing: false,
-        manualCommand: install.manualCommand ?? null,
-        state: "Install failed",
+        label: "Install failed",
+        manual: byHand(install.manualCommand ?? null, true),
         tone: "bad",
       };
     case "available":
-      return allowed
-        ? {
-            detail: null,
-            install: { label: "Install" },
-            installing: false,
-            manualCommand: null,
-            state: "Not installed",
-            tone: "quiet",
-          }
-        : {
-            detail: install.detail ?? unavailableReason,
-            install: null,
-            installing: false,
-            manualCommand: install.manualCommand ?? null,
-            state: "Not installed",
-            tone: "quiet",
-          };
-    case "manual":
-      return {
-        detail: install.detail ?? unavailableReason,
-        install: null,
-        installing: false,
-        manualCommand: install.manualCommand ?? null,
-        state: "Not installed",
-        tone: "quiet",
-      };
+      if (allowed)
+        return {
+          ...base,
+          action: {
+            accessibleLabel: `Install ${name}`,
+            kind: "install",
+            label: "Install",
+            prominent: false,
+          },
+          detail: "Opensteer can install it on this computer.",
+          label: "Not installed",
+          tone: "quiet",
+        };
+      break;
   }
+  const manual = byHand(install?.manualCommand ?? null);
+  return {
+    ...base,
+    // The Runner's own sentence says how only when there is no step to show.
+    detail: manual
+      ? "Install it yourself. Opensteer finds it within a minute."
+      : (install?.detail ?? engine.unavailableReason),
+    label: "Not installed",
+    manual,
+    tone: "quiet",
+  };
+}
+
+export const automaticUpdatesTitle = "Update engines automatically";
+
+/** The computer's one automatic-updates switch, and the engines it covers. */
+export interface AutomaticUpdatesView {
+  /** The computer is online and this person manages its engines. */
+  readonly changeable: boolean;
+  /** Names the engines it covers and what it does. */
+  readonly description: string;
+  readonly enabled: boolean;
+  readonly title: string;
+}
+
+function eitherOf(names: readonly string[]): string {
+  return names.length <= 2
+    ? names.join(" or ")
+    : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
 }
 
 /**
- * The command that updates an engine, or with `automaticUpdates` turns its
- * automatic updates on or off. The switch is sent only where the installation
- * advertises it; a plain update never names it.
+ * The switch exists only where the computer keeps the one preference and some
+ * engine on it can update by itself; one Opensteer can't update is never
+ * implied to be covered. `pending` is the value this screen sent until the
+ * snapshot catches up.
  */
+export function automaticUpdatesView({
+  engines,
+  environment,
+  pending = null,
+}: {
+  readonly engines: readonly EngineGroup[];
+  readonly environment: Pick<
+    EnvironmentSummary,
+    "can" | "connected" | "harnessAuthenticationAllowed"
+  >;
+  readonly pending?: boolean | null;
+}): AutomaticUpdatesView | null {
+  if (!environment.can.automaticEngineUpdates) return null;
+  const covered = engines.filter((engine) => engine.installation?.automaticUpdates !== undefined);
+  if (covered.length === 0) return null;
+  return {
+    changeable: environment.connected && environment.harnessAuthenticationAllowed,
+    description: `When a new version of ${eitherOf(covered.map((engine) => engine.engineName))} comes out, Opensteer waits a day, then updates it while no agent is working.`,
+    enabled: pending ?? covered.some((engine) => engine.installation?.automaticUpdates === true),
+    title: automaticUpdatesTitle,
+  };
+}
+
+/** The command that updates an engine on its work location now. */
 export function engineUpdateRequest(input: {
-  readonly automaticUpdates?: boolean;
   readonly driverKind: string;
   readonly environmentId: string;
 }): Extract<HostApiCommandInput, { type: "harness.update" }> {
   return {
-    ...(input.automaticUpdates === undefined ? {} : { automaticUpdates: input.automaticUpdates }),
     driverKind: input.driverKind,
     environmentId: input.environmentId,
     idempotencyKey: mutationIdempotencyKey(
-      input.automaticUpdates === undefined
-        ? `harness-update:${input.environmentId}:${input.driverKind}`
-        : `harness-automatic-updates:${input.environmentId}:${input.driverKind}:${input.automaticUpdates}`,
+      `harness-update:${input.environmentId}:${input.driverKind}`,
     ),
     type: "harness.update",
+  };
+}
+
+/** The command that turns a work location's automatic engine updates on or off. */
+export function automaticUpdatesRequest(input: {
+  readonly enabled: boolean;
+  readonly environmentId: string;
+}): Extract<HostApiCommandInput, { type: "harness.automaticUpdates.set" }> {
+  return {
+    enabled: input.enabled,
+    environmentId: input.environmentId,
+    idempotencyKey: mutationIdempotencyKey(
+      `harness-automatic-updates:${input.environmentId}:${input.enabled}`,
+    ),
+    type: "harness.automaticUpdates.set",
   };
 }
 

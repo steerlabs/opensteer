@@ -951,11 +951,25 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("harness.delete"),
   }),
   z.strictObject({
+    /**
+     * From an app before `automatic-engine-updates-v1`, for one engine's switch:
+     * it changes the computer's automatic updates and updates nothing.
+     */
     automaticUpdates: z.boolean().optional(),
     driverKind: HarnessIdSchema,
     environmentId: EnvironmentIdSchema,
     idempotencyKey: idempotencyKeySchema,
     type: z.literal("harness.update"),
+  }),
+  /**
+   * One preference per computer, for every engine Opensteer can keep current by
+   * itself. Only where the environment offers `can.automaticEngineUpdates`.
+   */
+  z.strictObject({
+    enabled: z.boolean(),
+    environmentId: EnvironmentIdSchema,
+    idempotencyKey: idempotencyKeySchema,
+    type: z.literal("harness.automaticUpdates.set"),
   }),
   z.strictObject({
     driverKind: HarnessIdSchema,
@@ -1632,6 +1646,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   }),
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.create") }),
   z.object({ installation: HarnessInstallationSchema, type: z.literal("harness.update") }),
+  z.object({ enabled: z.boolean(), type: z.literal("harness.automaticUpdates.set") }),
   z.object({ install: HarnessInstallStateSchema, type: z.literal("harness.install") }),
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.rename") }),
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.model.configure") }),
@@ -2691,6 +2706,7 @@ export const hostFeatureCapabilities: Readonly<
   "command thread.place": "task-arrangement-v1",
   "rpc access.get": "access-rules-v1",
   "command access.set": "access-rules-v1",
+  "command harness.automaticUpdates.set": "automatic-engine-updates-v1",
 };
 
 export interface HostApiServerContext {
