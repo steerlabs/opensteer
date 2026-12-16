@@ -145,6 +145,8 @@ export async function accessSubject(
     const reach = deviceReachRule(ruled, target.kind);
     const decision =
       reach === "selected" ||
+      // The main computer's files are no setting of the person's, so nobody is asked about them.
+      (target.kind === "files" && device.kind === "home" && reach === "ask") ||
       (target.kind === "apps" && device.platform !== "macos" && reach === "ask")
         ? ("refuse" as const)
         : reach;

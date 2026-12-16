@@ -17,7 +17,7 @@ import { IntegrationPlatformStore } from "./integration-platform-store.js";
 import { compileDeviceAccess } from "./device-access-compiler.js";
 import { listIntegrationConnections } from "./integration-connections.js";
 import { grantedDeviceApprovals } from "./resource-access.js";
-import { reachesAccessTarget } from "./access-target.js";
+import { accessSubject, reachesAccessTarget } from "./access-target.js";
 import { OpensteerStore } from "./store.js";
 
 let clone: TestDatabase;
@@ -264,6 +264,10 @@ it("preserves the old form's invisible choices and never opens a main computer's
     commands: false,
   });
   expect(d?.accessPolicy).not.toHaveProperty("rules");
+  // Asking for it could only end in a card nobody can save.
+  expect(
+    (await accessSubject(db, fixture.userId, { kind: "files", deviceId: home }))?.rule.decision,
+  ).toBe("refuse");
   await expect(save({ kind: "device", deviceId: home, access: "none" })).rejects.toMatchObject({
     code: "bad_request",
   });
