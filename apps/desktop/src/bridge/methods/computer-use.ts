@@ -1,4 +1,6 @@
 import {
+  ComputerUseInstalledAppsParamsSchema,
+  ComputerUseInstalledAppsResultSchema,
   DesktopUseComputerViewInputSchema,
   DesktopUseComputerViewResultSchema,
   DesktopComputerUsePermissionsResultSchema,
@@ -14,6 +16,18 @@ import {
 } from "../context.js";
 import { AdHocSignedHelperError } from "../../signed-helpers/signed-helper.js";
 
+export const handleListSetupApps =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    if (caller.kind !== "stock" || !context.options.computerUse.setupApps)
+      throw new Error("Open Settings on this Mac to choose apps.");
+    return ComputerUseInstalledAppsResultSchema.parse(
+      await context.options.computerUse.setupApps(
+        ComputerUseInstalledAppsParamsSchema.parse(envelope.input),
+      ),
+    );
+  };
 export const handleGetComputerUsePermissions =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {

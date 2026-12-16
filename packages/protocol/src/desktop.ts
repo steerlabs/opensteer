@@ -4,6 +4,11 @@ export {
   AgentConnectionAuthorizationTargetSchema,
   type AgentConnectionAuthorizationTarget,
 } from "./agent-connections.js";
+export {
+  type ComputerUseInstalledAppsParams,
+  ComputerUseInstalledAppsParamsSchema,
+  ComputerUseInstalledAppsResultSchema,
+} from "./computer-use.js";
 import { BrowserOpenIdentitySchema } from "./browser.js";
 import { BrowserPlacementSelectorSchema } from "./browser-tabs.js";
 import { type RealtimeFrameDiagnostic, type RendererFailureDiagnostic } from "./common.js";
@@ -62,6 +67,8 @@ import {
   IntegrationAccessSchema,
 } from "@opensteer/integration-core";
 import {
+  type ComputerUseInstalledAppsParams,
+  type ComputerUseInstalledAppsResultSchema,
   ComputerUsePermissionsViewSchema,
   ComputerUsePermissionPaneSchema,
   ComputerUsePermissionsRequestParamsSchema,
@@ -2584,6 +2591,10 @@ export interface OpensteerDesktopBridge {
    * Deployment somebody is being asked about.
    */
 
+  /** Locally listed while choosing apps before a Mac has a Home device ID. */
+  computerUseSetupApps?(
+    params: ComputerUseInstalledAppsParams,
+  ): Promise<z.infer<typeof ComputerUseInstalledAppsResultSchema>>;
   /** Reads the two grants without prompting, which is what polling needs. */
   computerUsePermissionsGet(): Promise<DesktopComputerUsePermissionsResult>;
   /** Older desktop shells may load a newer Home UI without either Locked Use method. */

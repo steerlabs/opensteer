@@ -1,4 +1,7 @@
 import {
+  type ComputerUseInstalledAppsParams,
+  ComputerUseInstalledAppsParamsSchema,
+  ComputerUseInstalledAppsResultSchema,
   DesktopIphoneSetupBeginSchema,
   DesktopIphoneDetachInputSchema,
   DesktopIphoneDetachCompleteSchema,
@@ -956,6 +959,13 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
     invoke<void>(
       desktopBridgeChannels.openComputerUseSystemSettings,
       DesktopOpenComputerUseSettingsInputSchema.parse(input),
+    ),
+  computerUseSetupApps: async (input: ComputerUseInstalledAppsParams) =>
+    ComputerUseInstalledAppsResultSchema.parse(
+      await invoke<unknown>(
+        desktopBridgeChannels.listSetupApps,
+        ComputerUseInstalledAppsParamsSchema.parse(input),
+      ),
     ),
   computerUsePermissionsGet: async () =>
     DesktopComputerUsePermissionsResultSchema.parse(

@@ -196,6 +196,7 @@ export interface DesktopBridgeOptions {
     /** Throws `AdHocSignedHelperError` when this build would refuse its own helper. */
     readonly verifyBundledHelper: () => Promise<void>;
     readonly openSystemSettings: (pane: DesktopComputerUseSettingsPane) => Promise<void>;
+    readonly setupApps?: import("@opensteer/protocol/desktop").OpensteerDesktopBridge["computerUseSetupApps"];
     readonly permissions: () => Promise<ComputerUsePermissions>;
     readonly lockedUseStatus?: () => Promise<
       import("@opensteer/protocol/desktop").DesktopLockedUseStatus

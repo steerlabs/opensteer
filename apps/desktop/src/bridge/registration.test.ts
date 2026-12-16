@@ -471,6 +471,23 @@ describe("desktop bridge", () => {
     unregister();
   });
 
+  it("lists installed apps locally during Mac setup with the requested page and icons", async () => {
+    const setupApps = vi.fn(async () => ({ apps: [], total: 0 }));
+    const handlers = registerWith(passwordsPort(), { setupApps });
+    const input = { query: "Figma", offset: 50, limit: 50, icons: true };
+    try {
+      await expect(
+        handlers.invoke(
+          desktopBridgeChannels.listSetupApps,
+          ipcEvent("app://opensteer/get-started"),
+          { bridgeToken: "b".repeat(43), input },
+        ),
+      ).resolves.toEqual({ apps: [], total: 0 });
+      expect(setupApps).toHaveBeenCalledExactlyOnceWith(input);
+    } finally {
+      handlers.unregister();
+    }
+  });
   it("answers the permissions panel with why a build cannot use computer use", async () => {
     const event = ipcEvent("app://opensteer/settings/computers");
     const envelope = { bridgeToken: "b".repeat(43) };
