@@ -23,6 +23,8 @@ import {
   computerUseDefinitionId,
   computerUseHolderKey,
 } from "../computer-use/computer-use-service.js";
+import { readTogether } from "./device-reads.js";
+
 /**
  * The key a listed app is matched and held by: a Mac bundle id lowercased, exactly the stored key,
  * and a Windows or Linux app's stored key as it is (a Linux key keeps its case).
@@ -59,12 +61,12 @@ export async function gatherComputerAccess(
     input.connectionId !== undefined ||
     (input.agentBindingId !== undefined && isAgentWorkBinding(input.agentBindingId));
   const [ownerInventory, tools, ownerSetupRequests, ownerAccessRequests, enabled] =
-    await Promise.all([
+    await readTogether([
       platform.computerAppApprovals.computerUseInventory(input.ownerUserId),
       callableTools ?? platform.listCallableTools(input),
       platform.store.listDeviceComputerAppSetupRequests(input.ownerUserId),
       platform.store.integrationRequests.listPendingIntegrationAccessRequests(input.ownerUserId),
-      run ? platform.computerToolEnabled(run) : hasRun,
+      run ? Promise.resolve().then(() => platform.computerToolEnabled(run)) : hasRun,
     ]);
   // Under a connection's grant, an approval on the person's devices is shown only as the one rule
   // lends it now (`grantedDeviceApprovals`): one blocked, on a removed device, made again as a new
@@ -92,7 +94,7 @@ export async function gatherComputerAccess(
     ? {
         ...ownerInventory,
         machines,
-        phones: await Promise.all(
+        phones: await readTogether(
           ownerInventory.phones
             .filter((phone) => {
               const approvalId = phone.connectionId ?? phone.connection?.connectionId;
@@ -146,29 +148,26 @@ export async function gatherComputerAccess(
         ]
       : [];
   });
-  const [holderEntries, versionEntries] = await Promise.all([
-    Promise.all(
-      [...inventory.machines, ...inventory.phones].map(
-        async (machine) =>
-          [
-            machine.deviceId,
-            await platform.computerAppApprovals.computerAppHolders(machine.deviceId),
-          ] as const,
-      ),
-    ),
-    Promise.all(
-      inventory.machines.map(
-        async (machine) =>
-          [machine.deviceId, await platform.computerUseVersion(machine.deviceId)] as const,
-      ),
-    ),
+  // Keep these reads in one group. A nested Promise.all could reject
+  // while its other devices still have reads in flight.
+  const facts = await readTogether([
+    ...[...inventory.machines, ...inventory.phones].map(async ({ deviceId }) => ({
+      holders: [
+        deviceId,
+        await platform.computerAppApprovals.computerAppHolders(deviceId),
+      ] as const,
+    })),
+    ...inventory.machines.map(async ({ deviceId }) => ({
+      version: [deviceId, await platform.computerUseVersion(deviceId)] as const,
+    })),
   ]);
-  const holders = new Map(holderEntries);
+  const holders = new Map(facts.flatMap((row) => ("holders" in row ? [row.holders] : [])));
+  const versions = new Map(facts.flatMap((row) => ("version" in row ? [row.version] : [])));
   // What the device itself refuses now (its Apps switch, offline, asleep, agents stopped), from
   // the function a call to one of its apps refuses with, in the same words, and from the switch
   // the inventory already read: no read of its own.
   const refusals = new Map(
-    await Promise.all(
+    await readTogether(
       inventory.machines.map(
         async (machine) =>
           [
@@ -190,7 +189,6 @@ export async function gatherComputerAccess(
     const holder = holders.get(deviceId)?.get(key);
     return !!holder && holder.runId !== (run?.runId ?? input.runId);
   };
-  const versions = new Map(versionEntries);
   const machineFacts = (machine: (typeof inventory.machines)[number]) => ({
     ...machine,
     computerToolEnabled: enabled,

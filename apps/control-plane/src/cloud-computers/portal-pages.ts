@@ -1,5 +1,8 @@
 import {
   cloudComputerPriceLine,
+  linuxIdleBlockerDetail,
+  personalLinuxStatus,
+  personalComputerPower,
   cloudComputerReasonNext,
   cloudComputerReasonSentence,
   cloudComputerStepLabel,
@@ -10,6 +13,7 @@ import {
   type CloudComputerListResponse,
   type CloudComputerReasonCode,
   type CloudComputerView,
+  type LinuxWorkspace,
 } from "@opensteer/control-plane-protocol";
 import {
   escapeHtml,
@@ -27,6 +31,8 @@ import {
 export const cloudComputerPortalPath = "/cloud-computer";
 export const cloudComputerCheckoutPortalPath = "/cloud-computer/checkout";
 export const cloudComputerBillingPortalPath = "/cloud-computer/billing";
+export const cloudComputerWorkspacePortalPath = "/cloud-computer/workspace";
+export const cloudComputerWorkspaceAnchor = `${cloudComputerPortalPath}#linux-workspace`;
 export const cloudComputerActionPortalPath = (action: "suspend" | "resume" | "delete") =>
   `/cloud-computer/${action}`;
 
@@ -40,10 +46,10 @@ export interface CloudComputerRefusal {
 }
 
 export type CloudComputerLanding =
-  | { readonly kind: "signed-out"; readonly plan: Plan; readonly signInHref: string }
+  | { readonly kind: "signed-out"; readonly plan: Plan | null; readonly signInHref: string }
   | {
       readonly kind: "offer";
-      readonly plan: Plan;
+      readonly plan: Plan | null;
       readonly deleted: boolean;
       readonly deletion?: CloudComputerDeletion;
     }
@@ -92,20 +98,28 @@ function row(input: {
   return `<li class="place place--still"><span class="device">${icon(input.icon)}${dot}</span><span class="place__body"><span class="place__name">${escapeHtml(input.title)}</span>${detail}</span></li>`;
 }
 
-function whatItIs(): string {
-  return `<ul class="places">${points
+function whatItIs(personalLinux = false): string {
+  const linux = personalLinux
+    ? row({
+        icon: "server",
+        title: cloudWords("cloud.personal.install"),
+        detail: cloudWords("cloud.personal.installDetail"),
+      })
+    : "";
+  return `<ul class="places">${linux}${points
     .map(([mark, title, detail]) =>
       row({ icon: mark, title: cloudWords(title), detail: cloudWords(detail) }),
     )
     .join("")}</ul>`;
 }
 
-function price(plan: Plan): string {
+function price(plan: Plan | null): string {
+  if (!plan) return note(cloudWords("cloud.notForSaleDetail"));
   return `<p class="lead cloud-computer__price"><strong>${escapeHtml(cloudComputerPriceLine(plan, "en-US").line)}</strong><br>${escapeHtml(cloudWords("cloud.priceDetail"))}</p>`;
 }
 
-function changes(): string {
-  return `<h2 class="section-title">${escapeHtml(cloudWords("cloud.changes.title"))}</h2><p class="lead">${escapeHtml(cloudWords("cloud.changes.detail"))}</p>`;
+function changes(personalLinux = false): string {
+  return `<h2 class="section-title">${escapeHtml(cloudWords("cloud.changes.title"))}</h2><p class="lead">${escapeHtml(cloudWords(personalLinux ? "cloud.personal.changes" : "cloud.changes.detail"))}</p>`;
 }
 
 function alert(refusal: CloudComputerRefusal | null): string {
@@ -125,15 +139,18 @@ export function cloudComputerLandingBody(input: {
   readonly notice: string | null;
 }): string {
   const { state } = input;
+  const personal =
+    state.kind === "computer" ? state.computer.personalLinux : state.plan?.personalLinux;
+  const lead = personal ? cloudWords("cloud.personal.lead") : undefined;
   if (state.kind === "signed-out")
     return card(
-      head(),
-      `${whatItIs()}${price(state.plan)}${changes()}<a class="btn btn--primary btn--block" href="${escapeHtml(state.signInHref)}">${escapeHtml(cloudWords("cloud.web.signIn"))}</a>`,
+      head(lead),
+      `${whatItIs(personal)}${price(state.plan)}${changes(personal)}<a class="btn btn--primary btn--block" href="${escapeHtml(state.signInHref)}">${escapeHtml(cloudWords("cloud.web.signIn"))}</a>`,
     );
   if (state.kind === "offer")
     return card(
-      head(),
-      `${alert(input.refusal)}${note(input.notice)}${state.deleted ? note(cloudWords("cloud.web.deleted.detail")) : ""}${deletionNotes(state.deletion)}${whatItIs()}${price(state.plan)}${changes()}<a class="btn btn--primary btn--block" href="${cloudComputerCheckoutPortalPath}">${escapeHtml(cloudWords("cloud.checkout"))}</a>`,
+      head(lead),
+      `${alert(input.refusal)}${note(input.notice)}${state.deleted ? note(cloudWords("cloud.web.deleted.detail")) : ""}${deletionNotes(state.deletion)}${whatItIs(personal)}${price(state.plan)}${changes(personal)}${state.plan ? `<a class="btn btn--primary btn--block" href="${cloudComputerCheckoutPortalPath}">${escapeHtml(cloudWords("cloud.checkout"))}</a>` : ""}`,
     );
   const { computer } = state;
   if (computer.status === "preparing")
@@ -141,19 +158,35 @@ export function cloudComputerLandingBody(input: {
       head(cloudWords("cloud.preparing.title")),
       `${alert(input.refusal)}${preparingSteps(computer)}
       <p class="lead">${escapeHtml(cloudWords("cloud.step.machineDetail"))} ${escapeHtml(cloudWords("cloud.preparing.footer"))}</p>
-      <p class="fine">${escapeHtml(cloudWords("cloud.web.preparing.refresh"))}</p>${changes()}`,
+      <p class="fine">${escapeHtml(cloudWords("cloud.web.preparing.refresh"))}</p>${changes(personal)}`,
     );
   const deleting =
     computer.status === "needs_attention" &&
     computer.reasonCode === "cloud-computer-deletion-pending";
+  const linux =
+    personal && computer.status === "ready" ? personalLinuxStatus(computer.workspace) : null;
   const status =
     computer.status === "ready"
-      ? row({ icon: "server", title: cloudWords("cloud.status.running"), tone: "ok" })
+      ? linux
+        ? row({
+            icon: "server",
+            title: linux.label,
+            detail: linux.reason,
+            tone:
+              linux.tone === "good"
+                ? "ok"
+                : linux.tone === "attention"
+                  ? "warn"
+                  : linux.pending
+                    ? "busy"
+                    : "muted",
+          })
+        : row({ icon: "server", title: cloudWords("cloud.status.running"), tone: "ok" })
       : computer.status === "waiting-for-opensteer"
         ? row({
             icon: "server",
             title: "Waiting for Opensteer",
-            detail: "Move Opensteer to your Cloud Computer from the Mac running it.",
+            detail: cloudWords("cloud.move.waiting"),
             tone: "busy",
           })
         : computer.status === "suspended"
@@ -200,34 +233,113 @@ export function cloudComputerLandingBody(input: {
             tone: "warn",
           });
   const ready =
-    computer.status === "ready"
+    computer.status === "ready" && !personal
       ? `<p class="lead cloud-computer__ready">${icon("check")} ${escapeHtml(cloudWords("cloud.ready.title"))}. ${escapeHtml(cloudWords("cloud.web.useIt"))}</p>`
       : "";
   const hidden = `<input type="hidden" name="id" value="${escapeHtml(computer.id)}">`;
   const power = deleting
     ? ""
     : `${
-        computer.status === "suspended"
-          ? `<form method="post" action="${cloudComputerActionPortalPath("resume")}">${hidden}<button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.resume"))}</button></form>`
-          : `<details class="cloud-computer__confirm"><summary class="btn btn--block">${escapeHtml(cloudWords("cloud.suspend"))}</summary>
-        <p class="lead"><strong>${escapeHtml(cloudWords("cloud.suspend.title"))}</strong> ${escapeHtml(cloudWords("cloud.suspend.body"))}</p>
+        computer.canResubscribe
+          ? `<a class="btn btn--primary btn--block" href="${cloudComputerCheckoutPortalPath}">${escapeHtml(cloudWords("cloud.plan.restart"))}</a>`
+          : computer.status === "suspended"
+            ? `<form method="post" action="${cloudComputerActionPortalPath("resume")}">${hidden}<button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.resume"))}</button></form>`
+            : `<details class="cloud-computer__confirm"><summary class="btn btn--block">${escapeHtml(cloudWords("cloud.suspend"))}</summary>
+        <p class="lead"><strong>${escapeHtml(cloudWords("cloud.suspend.title"))}</strong> ${escapeHtml(cloudWords(personal ? "cloud.personal.suspendConfirm" : "cloud.suspend.body"))}</p>
         <form method="post" action="${cloudComputerActionPortalPath("suspend")}">${hidden}<button class="btn btn--block" type="submit">${escapeHtml(cloudWords("cloud.suspend"))}</button></form></details>`
       }
       <details class="cloud-computer__confirm"${input.refusal?.sentence === cloudWords("cloud.web.typeWord") ? " open" : ""}><summary class="btn btn--block cloud-computer__danger">${escapeHtml(cloudWords("cloud.delete"))}</summary>
-        <p class="lead"><strong>${escapeHtml(cloudWords("cloud.delete.title"))}</strong> ${escapeHtml(cloudWords("cloud.delete.body"))}</p>
+        <p class="lead"><strong>${escapeHtml(cloudWords("cloud.delete.title"))}</strong> ${escapeHtml(personal ? `${cloudWords("cloud.personal.delete")} ${cloudWords("cloud.delete.details")}` : cloudWords("cloud.delete.body"))}</p>
         <form class="form" method="post" action="${cloudComputerActionPortalPath("delete")}">${hidden}
           <label class="field"><input name="confirm" autocomplete="off" aria-label="${escapeHtml(cloudWords("cloud.delete.typeToConfirm"))}" placeholder="${escapeHtml(cloudWords("cloud.delete.typeToConfirm"))}" required></label>
           <button class="btn btn--danger btn--block" type="submit">${escapeHtml(cloudWords("cloud.delete.confirm"))}</button>
         </form></details>`;
   return card(
-    head(),
+    head(lead),
     `${alert(input.refusal)}${note(input.notice)}${ready}${state.openAction ? `<form method="post" action="${escapeHtml(state.openAction)}"><button class="btn btn--primary btn--block" type="submit">${escapeHtml(cloudWords("cloud.ready.open"))}</button></form>` : ""}<ul class="places">${status}${address}${egress}${details(computer)}</ul>
     ${deletionNotes(computer.deletion)}
+    ${computer.status === "ready" && computer.workspace ? linuxWorkspace(computer.id, computer.workspace, personal) : linux ? `<a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>` : ""}
     <h2 class="section-title">${escapeHtml(cloudWords("cloud.plan.title"))}</h2>
     <p class="lead">${escapeHtml(cloudComputerPriceLine(state.plan, "en-US").line)}${computer.renewsAt ? `<br>${escapeHtml(cloudWords("cloud.renews", { date: day(computer.renewsAt) }))}` : ""}</p>
     <a class="btn btn--block" href="${cloudComputerBillingPortalPath}">${escapeHtml(cloudWords("cloud.web.manageBilling"))}</a>
     <div class="cloud-computer__power">${power}</div>`,
   );
+}
+
+const linuxTitles = {
+  available: "Set up Linux",
+  starting: "Starting Linux…",
+  running: "Linux is running",
+  stopping: "Stopping Linux…",
+  stopped: "Linux is stopped",
+  failed: "Linux needs attention",
+} as const;
+
+/** Power only. Connection approvals and keys stay in the app. */
+function linuxWorkspace(id: string, workspace: LinuxWorkspace, personal = false): string {
+  const { state, revision, activeWorkers, alwaysOn } = workspace;
+  const power = personal ? personalComputerPower(workspace) : null;
+  const sleeping = state === "stopped" && workspace.autoWake;
+  const failed = state === "failed";
+  const setup = state === "available";
+  const pending = state === "starting" || state === "stopping";
+  const title = sleeping ? "Linux is sleeping" : linuxTitles[state];
+  const detail = setup
+    ? "Install apps, keep projects and run agents on a personal Linux machine."
+    : failed
+      ? "We couldn’t confirm the state of Linux. It may still be running."
+      : sleeping
+        ? "Tasks and automations can wake Linux and incur charges. Keep it stopped to prevent automatic wakeups until you start it again."
+        : pending
+          ? "Check the status again in a moment."
+          : (linuxIdleBlockerDetail(workspace) ?? "Opensteer stays online when Linux stops.");
+  const status = row({
+    icon: "server",
+    title,
+    detail,
+    tone: failed ? "warn" : pending ? "busy" : state === "running" ? "ok" : "muted",
+  });
+  const form = (action: "start" | "stop", label: string) =>
+    `<form method="post" action="${cloudComputerWorkspacePortalPath}">
+      <input type="hidden" name="id" value="${escapeHtml(id)}">
+      <input type="hidden" name="revision" value="${revision}">
+      <button class="btn btn--block" type="submit" name="action" value="${action}">${escapeHtml(label)}</button>
+    </form>`;
+  const start =
+    state === "stopped" || failed
+      ? `<p class="lead">${alwaysOn ? (power ? "Once started, your computer stays on until you shut it down. " : "Once started, Linux stays on until you stop it. ") : ""}Running time can incur charges.</p>${form("start", power?.start ?? "Start Linux")}`
+      : "";
+  let stop = "";
+  if (state === "running" || failed || sleeping) {
+    const warning = activeWorkers ? note(cloudWords("cloud.linux.stopWorkers")) : "";
+    if (power) {
+      stop = `<details class="cloud-computer__confirm"><summary class="btn btn--block">${escapeHtml(power.stop)}</summary>
+        <p class="lead"><strong>${escapeHtml(power.question)}</strong> ${escapeHtml(power.warning)}</p>
+        ${warning}${form("stop", "Confirm shutdown")}</details>`;
+    } else if (sleeping)
+      stop = `<p class="lead">This turns Linux fully off. Any work held only in memory is lost.</p>${warning}${form("stop", "Keep Linux stopped")}`;
+    else
+      stop = `<details class="cloud-computer__confirm"><summary class="btn btn--block">Stop Linux</summary>
+        <p class="lead"><strong>Save your work first.</strong> This closes programs and SSH sessions. You can lose unsaved work. Saved files and installed apps stay on disk. Linux tasks wait until you start it again.</p>
+        ${warning}${form("stop", "Confirm stop")}</details>`;
+  }
+  const appSetup = setup && workspace.device === "available" && !workspace.connectionPendingUpdate;
+  const guide = personal
+    ? ""
+    : appSetup
+      ? "Choose Set up and connect."
+      : setup && workspace.connectionPendingUpdate
+        ? "Wait for your Cloud Computer to confirm Linux support, or set up SSH in the desktop app."
+        : setup
+          ? "Use the desktop app to set up SSH access."
+          : "";
+  return `<section class="cloud-computer__power" aria-labelledby="linux-workspace">
+    <h2 class="section-title" id="linux-workspace">${personal ? escapeHtml(cloudWords("cloud.personal.power")) : "Linux workspace"}</h2>
+    ${personal ? note(linuxIdleBlockerDetail(workspace, true) ?? null) : `<ul class="places">${status}</ul>`}
+    ${start}${stop}
+    <a class="btn btn--block" href="${cloudComputerPortalPath}">Check status</a>
+    <p class="fine">For ${personal ? "more settings" : "Linux settings"}, sign in with this account in the Opensteer desktop or mobile app. Open Settings → Account → Opensteer Cloud Computer. ${escapeHtml(guide)}</p>
+  </section>`;
 }
 
 const dayFormat = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" });
@@ -297,12 +409,36 @@ export function preparingSteps(
 export function cloudComputerCheckoutBody(input: {
   readonly plan: Plan;
   readonly requestId: string;
+  readonly renew?: string;
+  readonly nonce?: string;
   readonly refusal: CloudComputerRefusal | null;
 }): string {
+  const personal = input.plan.personalLinux;
+  const clock =
+    personal && !input.renew && input.nonce
+      ? `<p class="fine">${escapeHtml(cloudWords("cloud.personal.clock", { zone: "UTC" })).replace("UTC", '<span id="schedule-zone">UTC</span>')}</p>
+        <input type="hidden" name="timeZone" id="checkout-zone" value="UTC">
+        <script nonce="${escapeHtml(input.nonce)}">
+          try {
+            const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+            if (zone && zone.includes("/")) {
+              document.getElementById("checkout-zone").value = zone;
+              document.getElementById("schedule-zone").textContent = zone;
+            }
+          } catch {}
+        </script>`
+      : "";
+  const approval = input.renew
+    ? `<input type="hidden" name="renew" value="${escapeHtml(input.renew)}">${personal ? '<input type="hidden" name="personalLinux" value="1">' : ""}`
+    : personal
+      ? `<label class="cloud-computer__consent lead"><input type="checkbox" name="personalLinux" value="1" required aria-describedby="personal-linux-access"><span>${escapeHtml(cloudWords("cloud.personal.consent"))}</span></label>
+        <p id="personal-linux-access" class="fine">${escapeHtml(cloudWords("cloud.personal.access"))}</p>`
+      : "";
   return card(
-    `<span class="device device--large">${icon("server")}</span><h1 class="title">${escapeHtml(cloudWords("cloud.web.checkout.title"))}</h1><p class="lead">${escapeHtml(cloudWords("cloud.web.checkout.detail"))}</p>`,
-    `${alert(input.refusal)}${price(input.plan)}${changes()}
+    `<span class="device device--large">${icon("server")}</span><h1 class="title">${escapeHtml(cloudWords(input.renew ? "cloud.plan.restart" : "cloud.web.checkout.title"))}</h1><p class="lead">${escapeHtml(cloudWords("cloud.web.checkout.detail"))}</p>`,
+    `${alert(input.refusal)}${price(input.plan)}${input.renew ? note(cloudWords("cloud.plan.restartDetail")) : changes(personal)}
     <form method="post" action="${cloudComputerCheckoutPortalPath}"><input type="hidden" name="requestId" value="${escapeHtml(input.requestId)}">
+      ${approval}${clock}
       <div class="actions"><a class="btn" href="${cloudComputerPortalPath}">${escapeHtml(cloudWords("cloud.web.checkout.back"))}</a><button class="btn btn--primary" type="submit">${escapeHtml(cloudWords("cloud.checkout"))}</button></div>
     </form>`,
   );

@@ -2,6 +2,7 @@ import {
   assertDraftReplyLogin,
   changedTaskDraft,
   messageStorageFingerprint,
+  WorkspaceDraftTargetSchema,
 } from "@opensteer/client/host";
 import { withPlace } from "@opensteer/client/composer-shelf";
 import {
@@ -61,6 +62,7 @@ const DraftSchema = z.object({
   editReserved: z.literal(true).optional(),
   revision: z.string().optional(),
   replyScope: z.string().optional(),
+  workspaceTarget: WorkspaceDraftTargetSchema.optional(),
   /** Absent while an untouched draft still follows the place in front. */
   places: z.array(PlaceContentPartSchema).optional().catch(undefined),
   quote: QuoteSchema.nullable().catch(null),
@@ -276,6 +278,7 @@ export function createComposerDraftStore(
         value.places ?? [],
         value.files,
         value.recoveredSendKeys ?? [],
+        value.workspaceTarget,
       ]);
     const revision = preserveRevision
       ? draft.revision
@@ -580,6 +583,7 @@ export function createComposerDraftStore(
             files: [],
             places: [],
             quote: null,
+            workspaceTarget: undefined,
             updatedAt: now(),
           });
         } else {

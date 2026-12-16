@@ -1,5 +1,5 @@
 import type { HostClient } from "@opensteer/client/host";
-import { useTranscriptMessage, useTranscriptText } from "@opensteer/client/react";
+import { useRunLabel, useTranscriptMessage, useTranscriptText } from "@opensteer/client/react";
 import {
   compactionDisclosure,
   compactionLabel,
@@ -23,6 +23,7 @@ import {
   runInterruptedTitle,
   runOutcomeMessage,
   runOutcomeTitle,
+  runRestartLabel,
   silentRunLabel,
   incomingMessagePreview,
   messageAuthorName,
@@ -307,7 +308,8 @@ function TurnView(props: {
         live={props.live ?? true}
       />
       <TaskCards entries={turn.assignments} live={props.live ?? true} />
-      {turn.run !== null && (hasRunOutcome(turn.run) || restarted(turn.run)) ? (
+      {turn.run !== null &&
+      (hasRunOutcome(turn.run) || runRestartLabel(turn.run) === "Restarted") ? (
         <RunOutcome run={turn.run} />
       ) : null}
     </View>
@@ -335,9 +337,16 @@ function WorkStatus(props: {
   readonly open?: boolean;
 }): ReactNode {
   const { summary, turn } = props;
+  const scope = useContext(TaskScopeContext);
+  const label = useRunLabel(
+    scope?.hostClient,
+    scope?.threadId,
+    props.live === false ? undefined : turn.run?.runId,
+    summary.label,
+  );
   const line = useComputerLine(turn, props.live !== false);
   const working = props.live !== false && summary.working === true;
-  const restart = summary.state === "live" && restarting(turn.run);
+  const restart = summary.state === "live" ? runRestartLabel(turn.run) : null;
   const toggle =
     props.onToggle === undefined ? null : { onToggle: props.onToggle, open: props.open === true };
   if (line?.kind === "now")
@@ -346,7 +355,7 @@ function WorkStatus(props: {
     return <KeptComputerStopLine key={line.stop.sessionId} stop={line.stop} toggle={toggle} />;
   const words = (
     <StatusWords
-      label={restart ? restartingLabel : summary.label}
+      label={restart === "Restarting" ? restart : label}
       live={working}
       // A clock that cannot tick says nothing true: out of the Host's reach the line is just "Working".
       since={working && !restart ? summary.since : undefined}
@@ -480,7 +489,7 @@ function ConversationTurn(props: {
     turn.run !== null &&
     (view.unprompted
       ? turn.run.status === "failed"
-      : hasRunOutcome(turn.run) || restarted(turn.run)) ? (
+      : hasRunOutcome(turn.run) || runRestartLabel(turn.run) === "Restarted") ? (
       turn.run.status === "completed" && turn.run.replyMessageId === null ? (
         <Pressable accessibilityRole="button" onPress={onActivity}>
           <AppText role="caption" tone="muted" style={{ fontSize: 12.5 }}>
@@ -521,11 +530,10 @@ function ConversationTurn(props: {
       ) : view.startHold !== null ? (
         <WorkingIndicator indicator={{ kind: "status", label: view.startHold }} live={props.live} />
       ) : null}
-      {/* Typing alone would not say the reader's steered message is why it began again. */}
-      {composing && restarting(turn.run) ? (
+      {composing && runRestartLabel(turn.run) === "Restarting" ? (
         <Animated.View accessibilityLiveRegion="polite" entering={appear}>
           <AppText role="caption" tone="muted">
-            {restartingLabel}
+            {runRestartLabel(turn.run)}
           </AppText>
         </Animated.View>
       ) : null}
@@ -2062,25 +2070,6 @@ function Attribution(props: {
 
 /* ---- Run outcomes ---- */
 
-const restartingLabel = "Restarting with your message";
-
-/**
- * A Run a steered message restarted, until the attempt that takes the message
- * starts. It keeps its identity; only its execution began again.
- */
-function restarting(run: RunEntry | null): boolean {
-  return (
-    run !== null &&
-    (run.attempt ?? 1) >= 2 &&
-    (run.status === "queued" || run.status === "starting")
-  );
-}
-
-/** A Run whose first attempt a restart replaced, once the attempt that took the message began. */
-function restarted(run: RunEntry): boolean {
-  return (run.attempt ?? 1) >= 2 && !restarting(run);
-}
-
 function RunOutcome(props: {
   /** A conversation says what happened to the reply, not to a run. */
   readonly conversation?: boolean;
@@ -2091,11 +2080,13 @@ function RunOutcome(props: {
   const scope = useContext(TaskScopeContext);
   const [rechecking, setRechecking] = useState(false);
   const [recheckNote, setRecheckNote] = useState<string | null>(null);
-  const footer = restarted(run) ? (
-    <AppText role="caption" tone="muted">
-      Restarted to include your message
-    </AppText>
-  ) : null;
+  const restart = runRestartLabel(run);
+  const footer =
+    restart === "Restarted" ? (
+      <AppText role="caption" tone="muted">
+        {restart}
+      </AppText>
+    ) : null;
   if (run.status === "failed") {
     const message = runOutcomeMessage(run);
     const unproven = isRunTerminationUnproven(run);

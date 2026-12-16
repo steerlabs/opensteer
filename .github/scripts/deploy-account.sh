@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rolls the hosted Account service to one image built from a main commit.
-# Usage: deploy-account.sh <registry/control-plane@sha256:digest> <source-sha>
+# Usage: deploy-account.sh <registry/control-plane@sha256:digest|--release> <source-sha>
 #
 # By default, renders deploy/account and substitutes every @PLACEHOLDER@ from
 # environment variables (plus @ACCOUNT_IMAGE@ and @SOURCE_REVISION@ from args).
@@ -10,18 +10,25 @@ for arg in "$@"; do
   case "$arg" in
     -h|--help)
       printf '%s\n' \
-        "Usage: bash .github/scripts/deploy-account.sh REGISTRY/CONTROL-PLANE@sha256:DIGEST SOURCE_SHA" \
+        "Usage: bash .github/scripts/deploy-account.sh REGISTRY/CONTROL-PLANE@sha256:DIGEST|--release SOURCE_SHA" \
         "Renders and deploys the hosted Account Kubernetes workload and waits for rollout." \
+        "--release selects the configured Account image using the release environment." \
         "Set ACCOUNT_DEPLOY_DIR to use a private Kustomize overlay."
       exit 0 ;;
   esac
 done
 set -euo pipefail
+umask 077
+descriptor=${ACCOUNT_EXTENSION_CONFIG:-}
+unset ACCOUNT_EXTENSION_CONFIG
 
 image=$1
 source=$2
 namespace=opensteer-system
-[[ $image =~ @sha256:[0-9a-f]{64}$ ]] || { echo "Image must be pinned by digest: $image" >&2; exit 1; }
+pinned() {
+  [[ $1 =~ ^[a-zA-Z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]] || { echo "Image must be pinned by digest" >&2; exit 1; }
+}
+[[ $image == --release ]] || pinned "$image"
 [[ $source =~ ^[0-9a-f]{40}$ ]] || { echo "Source must be a full commit SHA: $source" >&2; exit 1; }
 if [[ -n ${ACCOUNT_CLOUD_SQL_PRIVATE_IP:-} ]]; then
   node -e 'if (!require("node:net").isIPv4(process.env.ACCOUNT_CLOUD_SQL_PRIVATE_IP)) {
@@ -30,10 +37,24 @@ if [[ -n ${ACCOUNT_CLOUD_SQL_PRIVATE_IP:-} ]]; then
   }'
 fi
 
-live=$(kubectl -n "$namespace" get deployment account --ignore-not-found \
-  -o jsonpath='{.metadata.annotations.opensteer\.dev/source-revision}')
+root=$(git rev-parse --show-toplevel)
+deploy_dir=${ACCOUNT_DEPLOY_DIR:-"$root/deploy/account"}
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+# Check the live deployment before building and again before the first write.
+snapshot() {
+  if ! kubectl -n "$namespace" get deployment account --ignore-not-found -o json > "$1" 2>/dev/null; then
+    echo "Cannot read the live Account deployment" >&2
+    return 1
+  fi
+}
+snapshot "$work/live.json"
+extension=$(ACCOUNT_EXTENSION_CONFIG=$descriptor node "$(dirname "${BASH_SOURCE[0]}")/account-extension.mjs" "$work" "$image" "$source" "$deploy_dir")
+unset descriptor
+live=$(jq -r '.metadata.annotations["opensteer.dev/source-revision"] // ""' "$work/live.json")
 if [[ -n $live ]]; then
   # A rerun of an older workflow must not roll the Account back.
+  [[ $live =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid live Account source" >&2; exit 1; }
   status=0
   git merge-base --is-ancestor "$live" "$source" || status=$?
   if ((status == 1)); then
@@ -43,21 +64,22 @@ if [[ -n $live ]]; then
   ((status == 0)) || { echo "Cannot compare $source with live $live" >&2; exit 1; }
 fi
 
-if [[ -n $live ]]; then
-  # A rollback restores the old pod spec without kubectl's record of it. Record what is live, or
-  # this apply cannot remove fields a rollback brought back (such as retired secret files).
-  kubectl -n "$namespace" get deployment account -o json |
-    jq '{apiVersion, kind, metadata: {name: .metadata.name, namespace: .metadata.namespace,
-      labels: .metadata.labels, annotations: (.metadata.annotations // {} | del(
-        ."kubectl.kubernetes.io/last-applied-configuration", ."deployment.kubernetes.io/revision"))},
-      spec}' |
-    kubectl apply set-last-applied --create-annotation=true -f -
+# The optional provider is a separate image. Always release the normal Account.
+if [[ $image == --release ]]; then
+  registry_host="${ACCOUNT_ARTIFACT_IMAGE%%/*}"
+  gcloud auth configure-docker "$registry_host" --quiet
+  # Tags are immutable. A rerun reuses the image built for this commit.
+  if ! gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$source" >/dev/null 2>&1; then
+    docker build --file deploy/container/Containerfile --target control-plane \
+      --platform linux/amd64 --build-arg OPENSTEER_RELEASE_VERSION="$VERSION" \
+      --build-arg OPENSTEER_SOURCE_REVISION="$source" --tag "$ACCOUNT_ARTIFACT_IMAGE:$source" .
+    docker push "$ACCOUNT_ARTIFACT_IMAGE:$source"
+  fi
+  digest=$(gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$source" --format='value(image_summary.digest)')
+  image="$ACCOUNT_ARTIFACT_IMAGE@$digest"
 fi
+pinned "$image"
 
-root=$(git rev-parse --show-toplevel)
-deploy_dir=${ACCOUNT_DEPLOY_DIR:-"$root/deploy/account"}
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
 kustomize_dir=$deploy_dir
 # Substitute placeholders BEFORE kustomize runs when rendering a self-contained directory
 # (including the default deploy/account) so configMapGenerator hashes the real rendered values.
@@ -108,7 +130,7 @@ if ACCOUNT_IMAGE=$image SOURCE_REVISION=$source DEPLOY_DIR=$deploy_dir STAGED_DI
   };
   substituteDir(stageDir);
   if (missing.size > 0) {
-    console.error(`Missing Account deploy template values: ${[...missing].sort().join(", ")}`);
+    console.error("Missing Account deploy template values: " + [...missing].sort().join(", "));
     process.exit(1);
   }
 '; then
@@ -117,8 +139,25 @@ else
   stage_status=$?
   ((stage_status == 2)) || exit "$stage_status"
 fi
+if [[ -n $extension ]]; then
+  [[ $kustomize_dir == "$work/stage" ]] || exit 1
+  kustomize_dir=$work
+fi
+
+kube() {
+  if [[ -z $extension ]]; then
+    kubectl "$@"
+  elif [[ $1 == kustomize ]]; then
+    kubectl "$@" 2>/dev/null || { echo "Managed Account render failed" >&2; return 1; }
+  elif ! kubectl "$@" >/dev/null 2>&1; then
+    # A Kubernetes error or a patch diagnostic can contain the entire descriptor.
+    echo "Managed Account release failed" >&2
+    return 1
+  fi
+}
+
 rendered="$work/rendered.yaml"
-kubectl kustomize "$kustomize_dir" | ACCOUNT_IMAGE=$image SOURCE_REVISION=$source node -e '
+kube kustomize "$kustomize_dir" | ACCOUNT_IMAGE=$image SOURCE_REVISION=$source node -e '
   const fs = require("node:fs");
   const input = fs.readFileSync(0, "utf8");
   const missing = new Set();
@@ -129,15 +168,79 @@ kubectl kustomize "$kustomize_dir" | ACCOUNT_IMAGE=$image SOURCE_REVISION=$sourc
     return match;
   });
   if (missing.size > 0) {
-    console.error(`Missing Account deploy template values: ${[...missing].sort().join(", ")}`);
+    console.error("Missing Account deploy template values: " + [...missing].sort().join(", "));
     process.exit(1);
   }
   process.stdout.write(output);
 ' > "$rendered"
-kubectl apply -f - < "$rendered"
+snapshot "$work/checked.json"
+# Docker builds can outlast another deployment. Ignore status-only changes,
+# but never apply a plan for a different release or a replaced deployment.
+if ! jq -en --slurpfile before "$work/live.json" --slurpfile after "$work/checked.json" '
+  def release: map({uid: .metadata.uid, generation: .metadata.generation,
+    source: .metadata.annotations["opensteer.dev/source-revision"],
+    extension: .metadata.annotations["opensteer.dev/account-extension"],
+    key: .metadata.annotations["opensteer.dev/account-extension-key"], template: .spec.template});
+  ($before | release) == ($after | release)' >/dev/null 2>&1; then
+  echo "Live Account changed during release preparation. Retry the release." >&2
+  exit 1
+fi
+# A rollout may commit public migrations before the new pods become ready.
+# Establish a healthy public rollback target before first mounting a provider.
+# Deployment annotations alone survive a rollout undo. Inspect the pod too.
+previous=$(jq -nr --slurpfile checked "$work/checked.json" '
+  $checked[] | select(.metadata.uid and .metadata.generation and
+    (.status.observedGeneration >= .metadata.generation) and
+    (.spec.replicas > 0) and (.spec.replicas == .status.replicas) and
+    (.spec.replicas == .status.updatedReplicas) and
+    (.spec.replicas == .status.availableReplicas)) |
+  .metadata.annotations["deployment.kubernetes.io/revision"] // empty')
+if [[ -n $extension ]] && ! jq -en --slurpfile checked "$work/checked.json" \
+    --arg image "$image" --arg previous "$previous" '
+  ($checked | length == 1) and ($checked[0].spec.template.spec |
+    any(.volumes[]?; .name == "account-extension-key") or
+    (($previous | test("^[1-9][0-9]*$")) and
+      any(.containers[]?; .name == "account" and .image == $image)))' >/dev/null; then
+  echo "Roll out this public Account image and verify readiness before enabling the extension." >&2
+  exit 1
+fi
+if [[ -n $live ]]; then
+  # A rollback restores the old pod spec without kubectl's record of it. Record what is live, or
+  # this apply cannot remove fields a rollback brought back (such as retired secret files).
+  jq '{apiVersion, kind, metadata: {name: .metadata.name, namespace: .metadata.namespace,
+      labels: .metadata.labels, annotations: (.metadata.annotations // {} | del(
+        ."kubectl.kubernetes.io/last-applied-configuration", ."deployment.kubernetes.io/revision"))},
+      spec}' "$work/live.json" |
+    kube apply set-last-applied --create-annotation=true -f -
+fi
 
-if ! kubectl -n "$namespace" rollout status deployment/account --timeout=10m; then
-  # The previous release is still serving; put its pods back and report the failure.
-  kubectl -n "$namespace" rollout undo deployment/account
+kube apply -f - < "$rendered"
+
+if ! kube -n "$namespace" rollout status deployment/account --timeout=10m; then
+  # Older migrators reject unknown migration names, even for additive DDL.
+  # Keep the remaining ready replicas when the prior image cannot safely restart.
+  if [[ -z $live || ! $previous =~ ^[1-9][0-9]*$ ]] ||
+     ! git --no-replace-objects diff --quiet "$live" "$source" -- ':(glob)apps/control-plane/src/**/*migration*.ts'; then
+    echo "Account rollout failed. No verified rollback across this schema or deployment change. Repair forward." >&2
+    exit 1
+  fi
+  # Never undo a replacement deployment, a no-op apply or a concurrent release.
+  if ! snapshot "$work/failed.json" || ! jq -en \
+      --slurpfile before "$work/checked.json" --slurpfile failed "$work/failed.json" \
+      --arg source "$source" --arg image "$image" --arg previous "$previous" '
+    $failed[0] | .metadata.uid == $before[0].metadata.uid and
+    .metadata.annotations["opensteer.dev/source-revision"] == $source and
+    (.metadata.annotations["deployment.kubernetes.io/revision"] | tonumber) == (($previous | tonumber) + 1) and
+    any(.spec.template.spec.containers[]?; .name == "account" and .image == $image)' >/dev/null 2>&1; then
+    echo "Account rollout failed. Cannot confirm the failed revision. Refusing an automatic undo." >&2
+    exit 1
+  fi
+  echo "Account rollout failed. Restoring the previous pod template." >&2
+  if ! kube -n "$namespace" rollout undo deployment/account --to-revision="$previous" ||
+     ! kube -n "$namespace" rollout status deployment/account --timeout=10m; then
+    echo "Account recovery did not confirm a healthy rollout. Inspect the deployment and repair forward." >&2
+    exit 1
+  fi
+  echo "The previous Account template is ready. The attempted release failed." >&2
   exit 1
 fi

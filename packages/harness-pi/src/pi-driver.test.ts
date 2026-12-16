@@ -208,6 +208,28 @@ describe("Pi model catalog", () => {
 });
 
 describe("Pi inspection", () => {
+  it.each(["oauth", "api_key"])(
+    "checks the actual %s credential on a mixed source",
+    async (authType) => {
+      const directory = await temporaryDirectory();
+      const state = testProviderState(directory, "isolated");
+      await mkdir(state.providerHomeDirectory!, { recursive: true });
+      await writeFile(
+        join(state.providerHomeDirectory!, "auth.json"),
+        JSON.stringify({ xai: { type: authType } }),
+        { mode: 0o600 },
+      );
+      const input = authenticationContext(directory, state, "xai");
+      const result = await testDriver().inspect({
+        ...input,
+        environment: { ...input.environment, FAKE_PI_SCENARIO: "mixed-source" },
+      });
+      expect(result).toMatchObject({
+        status: "ready",
+        workerEligibility: { allowed: authType === "api_key" },
+      });
+    },
+  );
   it("reports an unsupported Pi version as unavailable", async () => {
     const result = await inspectSource("openai", { environment: { FAKE_PI_VERSION: "0.84.0" } });
     expect(result).toEqual({
@@ -284,6 +306,7 @@ describe("Pi inspection", () => {
     });
     const ready = await driver.inspect(context);
     if (ready.status !== "ready") throw new Error(`Expected ready, got ${ready.status}`);
+    expect(ready).toMatchObject({ workerEligibility: { allowed: true } });
     expect(ready.connections?.[0]).toMatchObject({ authKind: "api-key", logoutSupported: true });
     // Two spellings of one model collapse to one canonical row.
     expect(ready.models).toEqual([

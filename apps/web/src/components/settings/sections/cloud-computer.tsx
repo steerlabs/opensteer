@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link } from "react-router";
 import {
   accountOpensteerElsewhere,
   cloudComputerDeployments,
@@ -14,8 +14,21 @@ import {
   type CloudComputerTone,
 } from "@opensteer/client/computers";
 import type { CloudComputerAccount } from "@opensteer/client/connections";
-import { useCloudComputer } from "@opensteer/client/react";
-import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
+import {
+  listedCloudHome,
+  useCloudHome,
+  type CloudHomeDestination,
+} from "../../../desktop/cloud-home-selection.js";
+import {
+  useCloudComputer,
+  useCloudComputerDirectory,
+  useCloudComputerSettings,
+} from "@opensteer/client/react";
+import { LinuxWorkspaceSettings } from "./linux-workspace.js";
+import type {
+  DesktopCloudComputerActInput,
+  OpensteerDesktopBridge,
+} from "@opensteer/protocol/desktop";
 import { useShell } from "../../app-shell.js";
 import { CopyBlock } from "../../copy-block.js";
 import { Dialog } from "../../dialog.js";
@@ -86,10 +99,13 @@ export function CloudComputerEntryRow() {
 export function CloudComputerPage() {
   const shell = useShell();
   const account = useCloudComputerAccount();
-  const cloud = useCloudComputer(account);
+  const cloud = useCloudComputerSettings(account, () => document.visibilityState === "visible", {
+    showSsh: true,
+  });
   const portalOrigin = shell.snapshot.identityConfig?.portalOrigin ?? null;
   const openWebsite = useOpenWebsite();
   const refresh = cloud.refresh;
+  const [workspaceAction, setWorkspaceAction] = useState(false);
   // The status read is the truth: coming back from checkout, by any route, reads it again.
   useEffect(() => {
     if (!refresh) return;
@@ -138,6 +154,10 @@ export function CloudComputerPage() {
       </>
     );
   const { screen } = cloud;
+  const personalLinux =
+    screen.kind === "offer"
+      ? Boolean(screen.plan?.personalLinux)
+      : "computer" in screen && Boolean(screen.computer.personalLinux);
   // One Account has one Opensteer: one listed elsewhere means checkout would be refused.
   const elsewhere = accountOpensteerElsewhere(
     shell.deploymentAccess?.deployments ?? [],
@@ -146,15 +166,17 @@ export function CloudComputerPage() {
   // Checkout counts as opened only once the browser took the address.
   const checkout = () => {
     if (!portalOrigin) return;
-    void openWebsite(cloudComputerWebsite(portalOrigin, "checkout")).then(
-      () => cloud.checkoutOpened?.(),
-      () => undefined,
-    );
+    void cloud
+      .openCheckout?.(() => openWebsite(cloudComputerWebsite(portalOrigin, "checkout")))
+      .catch(() => undefined);
   };
   return (
     <>
       {back}
-      <SectionHeader title={cloudWords("cloud.title")} lead={cloudWords("cloud.lead")} />
+      <SectionHeader
+        title={cloudWords("cloud.title")}
+        lead={cloudWords(personalLinux ? "cloud.personal.lead" : "cloud.lead")}
+      />
       {screen.kind === "loading" ? <p role="status">{cloudWords("cloud.loading")}</p> : null}
       {screen.kind === "failed" ? (
         <AccountFailure
@@ -181,7 +203,7 @@ export function CloudComputerPage() {
               </div>
             </div>
           ) : null}
-          <WhatItIs />
+          <WhatItIs personalLinux={personalLinux} />
           <SettingsGroup heading={null} headingId="cloud-computer-price">
             <SettingsRow
               className="cloud-computer__price"
@@ -195,7 +217,9 @@ export function CloudComputerPage() {
             heading={cloudWords("cloud.changes.title")}
             headingId="cloud-computer-changes"
           >
-            <SettingsRow title={cloudWords("cloud.changes.detail")} />
+            <SettingsRow
+              title={cloudWords(personalLinux ? "cloud.personal.changes" : "cloud.changes.detail")}
+            />
           </SettingsGroup>
           {elsewhere ? (
             <p className="notice" role="status">
@@ -204,7 +228,7 @@ export function CloudComputerPage() {
             </p>
           ) : null}
           <div className="form-actions">
-            <Link className="btn" to="/settings/account">
+            <Link className="btn" to="/settings/account" onClick={cloud.stopFollowingCheckout}>
               {cloudWords("cloud.notNow")}
             </Link>
             {screen.plan && !elsewhere ? (
@@ -251,21 +275,35 @@ export function CloudComputerPage() {
             heading={cloudWords("cloud.changes.title")}
             headingId="cloud-computer-changes"
           >
-            <SettingsRow title={cloudWords("cloud.changes.detail")} />
+            <SettingsRow
+              title={cloudWords(personalLinux ? "cloud.personal.changes" : "cloud.changes.detail")}
+            />
           </SettingsGroup>
         </>
       ) : null}
       {screen.kind === "computer" ? (
         <ComputerStatus
+          key={screen.computer.id}
           actionFailure={cloud.actionFailure}
           computer={screen.computer}
-          onAct={(input) => void cloud.act?.(input)}
+          onAct={(input) => {
+            setWorkspaceAction(input.action === "workspace");
+            void cloud.act?.(input);
+          }}
+          onRefresh={() => {
+            cloud.dismissFailure?.();
+            void refresh?.();
+          }}
+          workspaceAction={workspaceAction}
           onBilling={
             portalOrigin
               ? () =>
-                  void openWebsite(cloudComputerWebsite(portalOrigin, "billing")).catch(
-                    () => undefined,
-                  )
+                  void openWebsite(
+                    cloudComputerWebsite(
+                      portalOrigin,
+                      screen.computer.canResubscribe ? "checkout" : "billing",
+                    ),
+                  ).catch(() => undefined)
               : null
           }
           pending={cloud.pending}
@@ -276,9 +314,12 @@ export function CloudComputerPage() {
   );
 }
 
-function WhatItIs() {
+function WhatItIs({ personalLinux = false }: { readonly personalLinux?: boolean }) {
   const points = [
     ["moon", "cloud.point.awake.title", "cloud.point.awake.detail"],
+    ...(personalLinux
+      ? ([["terminal", "cloud.personal.install", "cloud.personal.installDetail"]] as const)
+      : []),
     ["globe", "cloud.point.ip.title", "cloud.point.ip.detail"],
     ["shield", "cloud.point.backup.title", "cloud.point.backup.detail"],
     ["laptop", "cloud.point.mac.title", "cloud.point.mac.detail"],
@@ -335,31 +376,36 @@ function ComputerStatus({
   computer,
   onAct,
   onBilling,
+  onRefresh,
   pending,
   planLine,
+  workspaceAction,
 }: {
   readonly actionFailure: string | null;
   readonly computer: CloudComputerDetail;
-  readonly onAct: (
-    input:
-      | NonNullable<ReturnType<typeof cloudComputerDeleteInput>>
-      | {
-          readonly action: "suspend" | "resume";
-          readonly id: CloudComputerDetail["id"];
-        },
-  ) => void;
+  readonly onAct: (input: DesktopCloudComputerActInput) => void;
   readonly onBilling: (() => void) | null;
-  readonly pending: "suspend" | "resume" | "delete" | null;
+  readonly onRefresh: () => void;
+  readonly pending: DesktopCloudComputerActInput["action"] | null;
   readonly planLine: string;
+  readonly workspaceAction: boolean;
 }) {
   const [confirming, setConfirming] = useState<"suspend" | "delete" | null>(null);
   const [typed, setTyped] = useState("");
+  const { snapshot } = useShell();
   const busy = pending !== null;
   const remove = cloudComputerDeleteInput(computer.id, typed);
+  const workspaceFailure = computer.workspace && workspaceAction && actionFailure;
   return (
     <>
       {computer.address ? (
-        <ReadyActions address={computer.address} deploymentId={computer.deploymentId} />
+        <ReadyActions
+          address={computer.address}
+          deploymentId={computer.deploymentId}
+          onRefresh={onRefresh}
+          personalLinux={Boolean(computer.personalLinux)}
+          ready={computer.status.tone === "good"}
+        />
       ) : null}
       <SettingsGroup heading={cloudWords("cloud.status.title")} headingId="cloud-computer-status">
         <div className="card__row">
@@ -371,6 +417,19 @@ function ComputerStatus({
             ) : null}
             {computer.lapse ? <span className="card__row-detail">{computer.lapse}</span> : null}
           </span>
+          {computer.transferFrom ||
+          (computer.personalLinux && computer.address && computer.status.tone !== "good") ? (
+            <span className="card__row-actions">
+              {computer.transferFrom === snapshot.deploymentId ? (
+                <Link className="btn btn--small" to={devicesRoute}>
+                  Open Devices
+                </Link>
+              ) : null}
+              <button className="btn btn--small" disabled={busy} onClick={onRefresh} type="button">
+                Check status
+              </button>
+            </span>
+          ) : null}
         </div>
         {computer.address ? (
           <div className="card__form">
@@ -396,14 +455,37 @@ function ComputerStatus({
           <SettingsRow title={cloudWords("cloud.region")} detail={computer.region} />
         ) : null}
       </SettingsGroup>
+      {computer.workspace &&
+      !(computer.personalLinux && computer.workspace.state === "available") ? (
+        <LinuxWorkspaceSettings
+          key={`${computer.id}:${computer.workspace.revision}`}
+          computerId={computer.id}
+          workspace={computer.workspace}
+          personalLinux={Boolean(computer.personalLinux)}
+          pending={busy}
+          submit={(request) => onAct({ action: "workspace", id: computer.id, request })}
+        />
+      ) : null}
+      {workspaceFailure ? (
+        <div className="settings-unreadable">
+          <SettingsError message={workspaceFailure} />
+          <button className="btn btn--secondary" type="button" onClick={onRefresh}>
+            Refresh
+          </button>
+        </div>
+      ) : null}
       <SettingsGroup heading={cloudWords("cloud.plan.title")} headingId="cloud-computer-plan">
         <SettingsRow
-          detail={computer.renews ?? undefined}
+          detail={
+            computer.canResubscribe
+              ? cloudWords("cloud.plan.restartDetail")
+              : (computer.renews ?? undefined)
+          }
           title={planLine}
           action={
             onBilling ? (
               <button className="btn btn--small" onClick={onBilling} type="button">
-                {cloudWords("cloud.plan.manage")}
+                {cloudWords(computer.canResubscribe ? "cloud.plan.restart" : "cloud.plan.manage")}
               </button>
             ) : undefined
           }
@@ -413,7 +495,9 @@ function ComputerStatus({
         {computer.canSuspend ? (
           <SettingsRow
             title={cloudWords("cloud.suspend")}
-            detail={cloudWords("cloud.suspend.detail")}
+            detail={cloudWords(
+              computer.personalLinux ? "cloud.personal.suspend" : "cloud.suspend.detail",
+            )}
             action={
               <button
                 className="btn btn--small"
@@ -444,7 +528,7 @@ function ComputerStatus({
           />
         ) : null}
       </SettingsGroup>
-      <SettingsError message={actionFailure} />
+      <SettingsError message={workspaceFailure ? null : actionFailure} />
       {computer.canDelete ? (
         <div className="connected-agent__end">
           <button
@@ -482,7 +566,11 @@ function ComputerStatus({
             </>
           }
         >
-          <p>{cloudWords("cloud.suspend.body")}</p>
+          <p>
+            {cloudWords(
+              computer.personalLinux ? "cloud.personal.suspendConfirm" : "cloud.suspend.body",
+            )}
+          </p>
         </Dialog>
       ) : null}
       {confirming === "delete" ? (
@@ -509,7 +597,11 @@ function ComputerStatus({
             </>
           }
         >
-          <p>{cloudWords("cloud.delete.body")}</p>
+          <p>
+            {computer.personalLinux
+              ? `${cloudWords("cloud.personal.delete")} ${cloudWords("cloud.delete.details")}`
+              : cloudWords("cloud.delete.body")}
+          </p>
           <label className="field">
             <span className="field__label">{cloudWords("cloud.delete.typeToConfirm")}</span>
             <input
@@ -533,75 +625,107 @@ function ComputerStatus({
 function ReadyActions({
   address,
   deploymentId,
+  onRefresh,
+  personalLinux,
+  ready,
 }: {
   readonly address: string;
   readonly deploymentId: string | null;
+  readonly onRefresh: () => void;
+  readonly personalLinux: boolean;
+  readonly ready: boolean;
 }) {
   const { deploymentAccess, desktopBridge } = useShell();
-  const navigate = useNavigate();
-  // The Account names the Home it pinned; until it has, the Home isn't listed yet.
-  const listed =
-    deploymentId === null
-      ? null
-      : (deploymentAccess?.deployments.find((deployment) => deployment.id === deploymentId) ??
-        null);
-  const open = (path: string | null) => {
-    if (!desktopBridge) {
-      window.open(address, "_blank", "noopener,noreferrer");
-      return;
-    }
-    if (!listed) return;
-    if (path) void navigate(path);
-    void desktopBridge.select({ deploymentId: listed.id });
+  const selection = useCloudHome();
+  const listed = listedCloudHome(deploymentAccess, deploymentId);
+  const unlisted = desktopBridge !== null && !listed;
+  const account = deploymentAccess?.account;
+  const owner = account?.status === "signed-in" ? account : null;
+  const disabled =
+    desktopBridge !== null &&
+    (!listed || !selection || selection.id !== listed.id || selection.pending);
+  const open = (path: CloudHomeDestination | null) => {
+    if (!desktopBridge) window.open(address, "_blank", "noopener,noreferrer");
+    else if (!disabled) void selection?.open(path);
   };
-  const unlisted = desktopBridge !== null && listed === null;
+  const directory = useCloudComputerDirectory(
+    desktopBridge,
+    owner,
+    unlisted ? deploymentId : null,
+    Boolean(deploymentAccess?.directoryFailure),
+  );
   return (
     <SettingsGroup heading={null} headingId="cloud-computer-ready">
       <SettingsRow
         title={
           <>
-            <Icon name="check-circle" />
-            {cloudWords("cloud.ready.title")}
+            {ready ? <Icon name="check-circle" /> : null}
+            {cloudWords(ready ? "cloud.ready.title" : "cloud.shortTitle")}
           </>
         }
-        detail={unlisted ? cloudWords("cloud.ready.notListed") : new URL(address).host}
-        action={
-          <button
-            className="btn btn--small btn--primary"
-            disabled={unlisted}
-            onClick={() => open(null)}
-            type="button"
-          >
-            {cloudWords("cloud.ready.open")}
-          </button>
+        detail={
+          unlisted
+            ? (directory?.detail ?? cloudWords("cloud.ready.notListed"))
+            : new URL(address).host
         }
-      />
-      {desktopBridge ? (
-        <>
-          <SettingsRow
-            title={cloudWords("cloud.ready.reconnect")}
-            action={
+        action={
+          <>
+            {directory ? (
               <button
                 className="btn btn--small"
-                disabled={unlisted}
-                onClick={() => open("/settings/external-agents")}
+                disabled={directory.pending}
+                onClick={directory.retry}
                 type="button"
               >
-                {cloudWords("cloud.ready.start")}
+                {directory.label}
               </button>
-            }
-          />
+            ) : unlisted && !deploymentId ? (
+              <button className="btn btn--small" onClick={onRefresh} type="button">
+                Check status
+              </button>
+            ) : null}
+            <button
+              className="btn btn--small btn--primary"
+              disabled={disabled}
+              onClick={() => open(null)}
+              type="button"
+            >
+              {cloudWords(personalLinux ? "cloud.personal.open" : "cloud.ready.open")}
+            </button>
+          </>
+        }
+      />
+      {selection?.error ? <SettingsError message={selection.error} /> : null}
+      {desktopBridge ? (
+        <>
+          {!personalLinux || ready ? (
+            <SettingsRow
+              title={cloudWords(personalLinux ? "cloud.personal.ai" : "cloud.ready.reconnect")}
+              action={
+                <button
+                  className="btn btn--small"
+                  disabled={disabled}
+                  onClick={() => open(personalLinux ? "/settings/ai" : "/settings/external-agents")}
+                  type="button"
+                >
+                  {personalLinux ? "Open AI settings" : cloudWords("cloud.ready.start")}
+                </button>
+              }
+            />
+          ) : null}
           <SettingsRow
-            title={cloudWords("cloud.ready.thisMac")}
-            detail={cloudWords("cloud.ready.thisMacDetail")}
+            title={cloudWords(personalLinux ? "cloud.personal.devices" : "cloud.ready.thisMac")}
+            detail={cloudWords(
+              personalLinux ? "cloud.personal.devicesDetail" : "cloud.ready.thisMacDetail",
+            )}
             action={
               <button
                 className="btn btn--small"
-                disabled={unlisted}
+                disabled={disabled}
                 onClick={() => open(devicesRoute)}
                 type="button"
               >
-                {cloudWords("cloud.ready.start")}
+                {personalLinux ? "Open Devices" : cloudWords("cloud.ready.start")}
               </button>
             }
           />

@@ -1,5 +1,12 @@
 import {
   accountCloudComputerBillingPortalPath,
+  LinuxWorkspaceChangeRequestSchema,
+  LinuxSshWakeRequestSchema,
+  LinuxSshWakeResponseSchema,
+  WorkspacePermitCheckSchema,
+  WorkspacePermitReceiptSchema,
+  WorkspaceWakeSchema,
+  managedWorkspaceHeader,
   accountCloudComputerCheckoutPath,
   accountCloudComputersPath,
   BrowserPoolHostBootCompleteRequestSchema,
@@ -32,6 +39,7 @@ import {
   cloudComputerLeasePath,
   cloudComputerLeaseHeader,
   CloudComputerBootResponseSchema,
+  CloudComputerSnapshotBootSchema,
   CloudComputerCheckoutRequestSchema,
   CloudComputerDeleteRequestSchema,
   cloudComputerDeleteConfirmation,
@@ -144,7 +152,9 @@ export function registerCloudComputerRoutes(
   app.post(cloudComputerLeasePath, async (request, reply) => {
     privateResponse(reply);
     await options.verifyProvisioner(request.headers.authorization);
-    const { holder, poolNetwork, poolAdminPort } = CloudComputerLeaseSchema.parse(request.body);
+    const { holder, poolNetwork, poolAdminPort, sharedReady } = CloudComputerLeaseSchema.parse(
+      request.body,
+    );
     const { agentPort, relayPort } = store.poolPorts;
     // A configuration error, not a held lease: the provisioner stops rather than waits.
     if (poolAdminPort === agentPort || poolAdminPort === relayPort)
@@ -152,7 +162,7 @@ export function registerCloudComputerRoutes(
         "bad_request",
         `The provisioner's admin port ${poolAdminPort} is the browser pool's agent or relay port`,
       );
-    if (!(await store.lease(holder, true, poolNetwork))) {
+    if (!(await store.lease(holder, true, poolNetwork, sharedReady))) {
       throw new ControlPlaneError("conflict", "Another Cloud Computer provisioner holds the lease");
     }
     return { acquired: true };
@@ -226,7 +236,13 @@ export function registerCloudComputerRoutes(
       const body = CloudComputerBootRequestSchema.safeParse(request.body);
       if (!body.success)
         throw new ControlPlaneError("bad_request", "Invalid Cloud Computer boot request");
-      return CloudComputerBootResponseSchema.parse(await store.boot(id, body.data));
+      const acceptsSnapshots = request.headers["opensteer-home-storage"] === "disk-snapshots";
+      const answer = await store.boot(id, body.data, acceptsSnapshots);
+      return (
+        acceptsSnapshots && "storage" in answer
+          ? CloudComputerSnapshotBootSchema
+          : CloudComputerBootResponseSchema
+      ).parse(answer);
     });
 
   const egressLimit = new BootRateLimit();
@@ -376,7 +392,12 @@ export function registerCloudComputerRoutes(
     const report = HomeHealthReportSchema.safeParse(request.body);
     if (!report.success || report.data.home !== "cloud-computer")
       throw new ControlPlaneError("bad_request", "Invalid Cloud Computer health report");
-    const codes = await store.reportHealthForHome(id, request.headers.authorization, report.data);
+    const codes = await store.reportHealthForHome(
+      id,
+      request.headers.authorization,
+      report.data,
+      request.headers[managedWorkspaceHeader] === "1",
+    );
     const unhealthy = Object.values(report.data.services ?? {}).some(
       (health) => health === "unhealthy" || health === "stopped",
     );
@@ -569,6 +590,79 @@ export function registerCloudComputerRoutes(
       offer: store.offer,
     });
   });
+  if (store.workspaces) {
+    store.workspaces.register?.(app);
+    if (store.workspaces.sshWake && store.workspaces.wake && store.workspaces.verifyPermit) {
+      const challenges = new BootRateLimit();
+      const checks = new BootRateLimit(120);
+      app.post(
+        `${provisionerPath}/workspace/ssh-wake`,
+        { bodyLimit: 1536 },
+        async (request, reply) => {
+          privateResponse(reply);
+          const { id } = params.parse(request.params);
+          const input = LinuxSshWakeRequestSchema.safeParse(request.body);
+          if (!input.success)
+            throw new ControlPlaneError("bad_request", "Invalid SSH wake request.");
+          const limit = input.data.kind === "challenge" ? challenges : checks;
+          if (!limit.allow(id, request.ip))
+            return reply
+              .code(429)
+              .header("retry-after", "60")
+              .send({ error: { code: "rate_limited", message: "Too many SSH wake requests" } });
+          return LinuxSshWakeResponseSchema.parse(await store.sshWake(id, input.data));
+        },
+      );
+    }
+    if (store.workspaces.wake) {
+      const wakeLimit = new BootRateLimit();
+      app.post(`${provisionerPath}/workspace/wake`, { bodyLimit: 2048 }, async (request, reply) => {
+        privateResponse(reply);
+        const { id } = params.parse(request.params);
+        if (!wakeLimit.allow(id, request.ip))
+          return reply
+            .code(429)
+            .header("retry-after", "60")
+            .send({ error: { code: "rate_limited", message: "Too many workspace requests" } });
+        const input = WorkspaceWakeSchema.safeParse(request.body);
+        if (!input.success)
+          throw new ControlPlaneError("bad_request", "Invalid workspace wake request.");
+        await store.wakeWorkspace(id, request.headers.authorization, input.data);
+        return reply.code(204).send();
+      });
+    }
+    if (store.workspaces.verifyPermit) {
+      const checkLimit = new BootRateLimit();
+      app.post(
+        `${provisionerPath}/workspace/check`,
+        { bodyLimit: 2048 },
+        async (request, reply) => {
+          privateResponse(reply);
+          const { id } = params.parse(request.params);
+          if (!checkLimit.allow(id, request.ip))
+            return reply
+              .code(429)
+              .header("retry-after", "60")
+              .send({ error: { code: "rate_limited", message: "Too many workspace requests" } });
+          const input = WorkspacePermitCheckSchema.safeParse(request.body);
+          if (!input.success)
+            throw new ControlPlaneError("bad_request", "Invalid workspace connection.");
+          return WorkspacePermitReceiptSchema.parse(
+            await store.verifyWorkspacePermit(id, request.headers.authorization, input.data),
+          );
+        },
+      );
+    }
+    app.post(`${ownerPath}/workspace`, { bodyLimit: 2048 }, async (request, reply) => {
+      privateResponse(reply);
+      const { accountId } = await write(request);
+      const { id } = params.parse(request.params);
+      const input = LinuxWorkspaceChangeRequestSchema.safeParse(request.body);
+      if (!input.success)
+        throw new ControlPlaneError("bad_request", "Invalid Linux workspace request.");
+      return CloudComputerViewSchema.parse(await store.changeWorkspace(id, accountId, input.data));
+    });
+  }
   app.get(ownerPath, async (request, reply) => {
     privateResponse(reply);
     const { accountId } = await read(request);
@@ -579,8 +673,12 @@ export function registerCloudComputerRoutes(
   app.post(accountCloudComputerCheckoutPath, async (request, reply) => {
     privateResponse(reply);
     const accountId = await browser(request);
-    const { requestId } = CloudComputerCheckoutRequestSchema.parse(request.body);
-    return CloudComputerBillingUrlResponseSchema.parse(await store.checkout(accountId, requestId));
+    const { requestId, personalLinux, timeZone } = CloudComputerCheckoutRequestSchema.parse(
+      request.body,
+    );
+    return CloudComputerBillingUrlResponseSchema.parse(
+      await store.checkout(accountId, requestId, personalLinux, timeZone),
+    );
   });
   app.post(accountCloudComputerBillingPortalPath, async (request, reply) => {
     privateResponse(reply);

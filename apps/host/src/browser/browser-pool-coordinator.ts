@@ -313,6 +313,7 @@ export class BrowserPoolCoordinator {
   readonly #recovering = Promise.withResolvers<void>();
   readonly #releasedForGood = Promise.withResolvers<void>();
   #changed = new AbortController();
+  #channelLoss = new AbortController();
   /** Aborted when this coordinator closes: what outlives a turn (an announcement) ends with it. */
   readonly #closing = new AbortController();
   #running: Promise<void> | undefined;
@@ -902,9 +903,11 @@ export class BrowserPoolCoordinator {
       ...(known ? { documents: known } : {}),
     });
     this.#publish(this.#slot);
-    // The reconnect step reads every loss again after its backoff: a channel lost while it runs
-    // does not end that backoff, or a channel that keeps dropping would be dialled in a loop.
-    if (this.#step?.name !== "reconnect") this.#kick();
+    // A loss can arrive while the scan that selects reconnect is still reading. Wake the
+    // loop separately so that notification cannot cancel the selected reconnect's backoff.
+    const previousLoss = this.#channelLoss;
+    this.#channelLoss = new AbortController();
+    previousLoss.abort();
   }
 
   /**
@@ -981,7 +984,8 @@ export class BrowserPoolCoordinator {
     let failingSince: number | undefined;
     let suspectedAt: number | undefined;
     while (!this.#closed && !this.#ended) {
-      const changed = this.#changed.signal;
+      const control = this.#changed.signal;
+      let changed = AbortSignal.any([control, this.#channelLoss.signal]);
       let step: Step | undefined;
       let priorRefused:
         | { readonly reason: string; readonly since: Date; readonly savedStateKept: boolean }
@@ -999,6 +1003,9 @@ export class BrowserPoolCoordinator {
         } finally {
           this.#selecting = undefined;
         }
+        // A reconnect retries all lost sessions together. Only other changes (including
+        // Stop, restart and removal) should bring the next attempt forward.
+        if (step?.name === "reconnect") changed = control;
         // A slot read can finish just as the Home closes, before there is a step to
         // preempt. Only the next Home may recover and install the guest now.
         if (this.#closed) return;

@@ -30,6 +30,22 @@ afterEach(async () => {
 });
 
 describe("harness provider state", () => {
+  it.each(["ambient", "isolated"] as const)(
+    "removes the private %s profile with its additional sign-in",
+    async (kind) => {
+      const root = await temporaryRoot();
+      const profile = definition(kind);
+      const options = profileOptions(root);
+      const { providerState } = await prepareHarnessProviderState(profile, options);
+      const directory = join(root, "harness-profiles", profile.id);
+      expect(providerState.profileDirectory).toBe(directory);
+      if (process.platform !== "win32") expect((await stat(directory)).mode & 0o777).toBe(0o700);
+      const file = join(directory, "additional-sign-in");
+      await writeFile(file, "fake", { mode: 0o600 });
+      await removeHarnessProviderState(profile, options);
+      await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
   it("gives isolated profiles independent homes and one shared store identity", async () => {
     const root = await temporaryRoot();
     const ambientHome = join(root, "ambient-home");

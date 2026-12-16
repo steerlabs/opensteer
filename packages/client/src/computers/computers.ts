@@ -1,3 +1,4 @@
+import type { EnvironmentSummary } from "../host/client.js";
 import { machineSelfRunnerId, deviceReasonLabel } from "../host/device-projection.js";
 import type { IntegrationDefinitionSummaryView } from "@opensteer/integration-core";
 import type {
@@ -175,6 +176,34 @@ export function deviceRemovalProfiles(
   return machine.status === "online"
     ? deleted
     : `${deleted} ${machine.name} erases ${held.length === 1 ? "it" : "them"} the next time it connects.`;
+}
+
+/** The managed computer can keep running after its device connection is removed. */
+export function deviceRemovalImpact(
+  machine: Parameters<typeof deviceRemovalProfiles>[0],
+  profiles: Parameters<typeof deviceRemovalProfiles>[1],
+  environments: readonly Pick<
+    EnvironmentSummary,
+    "kind" | "runnerId" | "managedWorkspace" | "connected" | "can"
+  >[] = [],
+): string {
+  const profileLoss = deviceRemovalProfiles(machine, profiles);
+  const runnerId = machineSelfRunnerId(machine);
+  // Use only the current Home's proof. A name, platform or another computer's
+  // wake permission is never enough to identify this device.
+  const managed =
+    runnerId &&
+    environments.some(
+      (env) =>
+        env.kind === "local" &&
+        env.runnerId === runnerId &&
+        (env.managedWorkspace || (!env.connected && env.can.wakeWorkspace)),
+    );
+  if (!managed) return profileLoss ?? "Browser profiles kept on it are deleted.";
+  const warning =
+    "Removing this device doesn’t stop Linux. It can keep running and incur charges. " +
+    "To stop Linux, go to Settings → Account → Opensteer Cloud Computer.";
+  return profileLoss ? `${profileLoss} ${warning}` : warning;
 }
 
 export const deviceConnectedNoticeLifetimeMs = 7 * 24 * 60 * 60 * 1_000;

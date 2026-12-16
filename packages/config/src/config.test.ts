@@ -421,6 +421,35 @@ describe("configuration", () => {
     ).toThrow(/requires a loopback OPENSTEER_HOST_URL/u);
   });
 
+  it("accepts a remote main only on an explicitly managed Personal computer", () => {
+    const managed = {
+      OPENSTEER_DEPLOYMENT_KIND: "personal",
+      OPENSTEER_HOST_URL: "https://computer.example.com",
+      OPENSTEER_MODE: "production",
+      OPENSTEER_RUNNER_MANAGED_MAIN: "true",
+      OPENSTEER_RUNNER_KIND: "main",
+      OPENSTEER_RUNNER_MODULES: "agents,shell",
+      OPENSTEER_ENVIRONMENT_ID: createId("environment"),
+    };
+    expect(parseRunnerConfig(managed)).toMatchObject({
+      managedMain: true,
+      environmentId: managed.OPENSTEER_ENVIRONMENT_ID,
+      runnerKind: "main",
+    });
+    for (const patch of [
+      { OPENSTEER_RUNNER_MANAGED_MAIN: undefined },
+      { OPENSTEER_DEPLOYMENT_KIND: "server" },
+      { OPENSTEER_DEPLOYMENT_KIND: "team" },
+      { OPENSTEER_HOST_URL: "http://computer.example.com" },
+      { OPENSTEER_HOST_URL: "https://127.0.0.1" },
+      { OPENSTEER_RUNNER_KIND: "local" },
+      { OPENSTEER_ENVIRONMENT_ID: undefined },
+      { OPENSTEER_MODE: "development" },
+    ]) {
+      expect(() => parseRunnerConfig({ ...managed, ...patch })).toThrow();
+    }
+  });
+
   it("runs every module by default and narrows to the declared list", () => {
     const agentsEnvironment = {
       OPENSTEER_BROWSER_BRIDGE_TOKEN: "b".repeat(32),
@@ -1097,6 +1126,24 @@ describe("networked Personal Home", () => {
     });
     // Pooled only from its boot answer's flag; a Cloud Computer without it is an ordinary Home.
     expect(config.managedHome?.browserPool).toBeUndefined();
+    const primary = {
+      ...managed,
+      OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: "true",
+      OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true",
+    };
+    expect(parseHostConfig(primary).managedHome?.personalLinux).toBe(true);
+    expect(() =>
+      parseHostConfig({ ...primary, OPENSTEER_MANAGED_HOME_BROWSER_POOL: undefined }),
+    ).toThrow();
+    expect(() =>
+      parseHostConfig({
+        ...primary,
+        OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN: "m".repeat(43),
+      }),
+    ).toThrow();
+    expect(() =>
+      parseHostConfig({ ...home, OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: "true" }),
+    ).toThrow();
     expect(config.mainComputer).toBe("cloud-computer");
     expect(
       parseHostConfig({ ...managed, OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true" }).managedHome

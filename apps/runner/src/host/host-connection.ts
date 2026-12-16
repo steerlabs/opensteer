@@ -15,7 +15,9 @@ import {
   createHttpHomeFilesTransferClient,
   type HomeFilesTransferClient,
 } from "../folders/home-files.js";
+import { applyAgentHomeHandover } from "../folders/agent-home-handover.js";
 import type {
+  AgentHomeHandoverOffer,
   HostHomeFileRequest,
   HostOutputImageUpload,
   HostRunFileRequest,
@@ -25,6 +27,9 @@ import {
   CorrelationIdSchema,
   HomeFileOutputImageExtensionSchema,
   agentHomeFilesCapability,
+  agentHomeHandoverPath,
+  agentHomeTransferCapability,
+  agentHomeTreeContentType,
   homeFilesOutputImageMaxBytes,
   hostInternalRoutePaths,
   pluginServersCapability,
@@ -80,6 +85,7 @@ import {
   runEventsVersion,
   runRetryCapability,
   runWorkingCapability,
+  runPlacementCapability,
   type RunnerChallenge,
   type RunnerCommand,
   type RunnerConnectionFence,
@@ -475,11 +481,12 @@ export class ReconnectingHostConnection {
   #updateModules: readonly RunnerModuleHandler[] = [];
   /** The socket the Home accepted agent-stop notices on, and how to stop telling it. */
   /** The last agent-stop notice sent, settled whether or not it reached the Home. */
-  /** The engines the current socket's hello advertised; see `recheckEngines`. */
-  #advertisedEngines:
+  /** What the current socket advertised at handshake. */
+  #advertisedCapabilities:
     | {
         readonly signature: string;
         readonly socket: WebSocket;
+        readonly withheldContainment: boolean;
         readonly supportsHarnessCatalogReconciled: boolean;
       }
     | undefined;
@@ -489,12 +496,12 @@ export class ReconnectingHostConnection {
   /** The work this socket is serving, so a recheck can see whether any is still queued. */
   #work: { readonly socket: WebSocket; readonly work: RunnerWorkSession } | undefined;
   /** This Runner hung up itself to say hello again, which is not a failure. */
-  #reconnectForEngines = false;
+  #reconnectForCapabilities = false;
   /** A wake calls for an immediate reconnect if this connection attempt ends. */
   #wakeReconnect = false;
   #reconnectSleep: AbortController | undefined;
   #wakeActiveConnection: (() => void) | undefined;
-  #engineRecheckTimer: ReturnType<typeof setTimeout> | undefined;
+  #capabilityRecheckTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: ReconnectingHostConnectionOptions) {
     this.#fence = new RunnerConnectionFenceLedger(
@@ -631,7 +638,7 @@ export class ReconnectingHostConnection {
               error: safeErrorMessage(cause),
             }),
           );
-        if (!this.#reconnectForEngines && !this.#wakeReconnect) {
+        if (!this.#reconnectForCapabilities && !this.#wakeReconnect) {
           // A connection that authenticated and then served for a whole
           // reconnect ceiling ended the outage before it, so the disconnect
           // that ends it is the first failure of a new one. One the Host drops
@@ -666,8 +673,8 @@ export class ReconnectingHostConnection {
         }
       }
       if (signal.aborted) break;
-      if (this.#reconnectForEngines || this.#wakeReconnect) {
-        this.#reconnectForEngines = false;
+      if (this.#reconnectForCapabilities || this.#wakeReconnect) {
+        this.#reconnectForCapabilities = false;
         this.#wakeReconnect = false;
         failures = 0;
         continue;
@@ -810,22 +817,23 @@ export class ReconnectingHostConnection {
     this.#reconnectSleep?.abort();
   }
 
-  /**
-   * The Host learns this computer's engines only from a hello, so when a CLI
-   * has appeared or gone since this socket's, the Runner reconnects to say
-   * hello again. Runs survive that; trigger programs do not, so it waits while
-   * one is running or a command the Host sent is still queued. This check
-   * runs when a caller explicitly refreshes this computer's engines.
-   */
-  #clearEngineRecheckTimer(): void {
-    if (this.#engineRecheckTimer === undefined) return;
-    clearTimeout(this.#engineRecheckTimer);
-    this.#engineRecheckTimer = undefined;
+  #clearCapabilityRecheckTimer(): void {
+    if (this.#capabilityRecheckTimer === undefined) return;
+    clearTimeout(this.#capabilityRecheckTimer);
+    this.#capabilityRecheckTimer = undefined;
   }
 
+  #scheduleCapabilityRecheck(): void {
+    this.#clearCapabilityRecheckTimer();
+    this.#capabilityRecheckTimer = setTimeout(() => this.recheckEngines(), 2_000);
+    this.#capabilityRecheckTimer.unref?.();
+  }
+
+  // Engines and earlier-boot containment are advertised only at handshake.
+  // Runs survive a reconnect, but trigger programs and sign-ins may not.
   recheckEngines(): void {
-    this.#clearEngineRecheckTimer();
-    const advertised = this.#advertisedEngines;
+    this.#clearCapabilityRecheckTimer();
+    const advertised = this.#advertisedCapabilities;
     const runtime = this.#agents?.runtime;
     if (!advertised || !runtime || advertised.socket !== this.#socket) return;
     if (advertised.socket.readyState !== WebSocket.OPEN) return;
@@ -833,25 +841,24 @@ export class ReconnectingHostConnection {
       runtime.harnessDriverAvailability(),
       advertised.supportsHarnessCatalogReconciled,
     );
-    if (engineSignature(drivers) === advertised.signature) return;
+    const containmentReady = advertised.withheldContainment && !runtime.pendingEarlierStops.length;
+    if (!containmentReady && engineSignature(drivers) === advertised.signature) {
+      if (advertised.withheldContainment) this.#scheduleCapabilityRecheck();
+      return;
+    }
     const serving = this.#work;
     if (
       runtime.activeTriggerOccurrenceIds().length > 0 ||
       runtime.hasActiveAuthenticationAttempts() ||
       (serving?.socket === advertised.socket && !serving.work.settled())
     ) {
-      // Wait for in-flight trigger programs, active sign-ins, or unsettled Host
-      // commands to finish, then recheck so a post-install discovery is never lost.
-      this.#engineRecheckTimer = setTimeout(() => {
-        this.#engineRecheckTimer = undefined;
-        this.recheckEngines();
-      }, 2_000);
-      this.#engineRecheckTimer.unref?.();
+      this.#scheduleCapabilityRecheck();
       return;
     }
-    this.#reconnectForEngines = true;
-    this.#logger.info("This computer's AI engines changed; reconnecting to tell the Host");
-    advertised.socket.close(1000, "Runner engines changed");
+    this.#reconnectForCapabilities = true;
+    const reason = containmentReady ? "Earlier Runner stops confirmed" : "Runner engines changed";
+    this.#logger.info(reason + ", reconnecting to tell the Host");
+    advertised.socket.close(1000, reason);
   }
 
   #clearIntegrationsRecheckTimer(): void {
@@ -888,7 +895,7 @@ export class ReconnectingHostConnection {
       this.#integrationsRecheckTimer.unref?.();
       return;
     }
-    this.#reconnectForEngines = true;
+    this.#reconnectForCapabilities = true;
     this.#logger.info("This computer's integrations changed; reconnecting to tell the Host");
     advertised.socket.close(1000, "Runner integrations changed");
   }
@@ -1049,9 +1056,9 @@ export class ReconnectingHostConnection {
       if (this.#activeSink?.socket === socket) this.#activeSink = undefined;
       if (this.#authenticatedSocket === socket) this.#authenticatedSocket = undefined;
       if (this.#socket === socket) this.#socket = undefined;
-      if (this.#advertisedEngines?.socket === socket) {
-        this.#advertisedEngines = undefined;
-        this.#clearEngineRecheckTimer();
+      if (this.#advertisedCapabilities?.socket === socket) {
+        this.#advertisedCapabilities = undefined;
+        this.#clearCapabilityRecheckTimer();
       }
       if (this.#advertisedIntegrations?.socket === socket) {
         this.#advertisedIntegrations = undefined;
@@ -1157,9 +1164,21 @@ export class ReconnectingHostConnection {
     this.#enrollmentCredential = undefined;
     this.#reenroll = false;
     const advertisedDrivers = descriptor.modules.agents?.harnessDrivers;
-    this.#advertisedEngines = advertisedDrivers
-      ? { signature: engineSignature(advertisedDrivers), socket, supportsHarnessCatalogReconciled }
+    // Compare the actual hello, since the last proof can arrive during attach.
+    const withheldContainment = !!(
+      (this.#machineBootId && !descriptor.machineBootId) ||
+      (this.#agents?.earlierBootsContained &&
+        !descriptor.capabilities.includes("earlier-boots-contained-v1"))
+    );
+    this.#advertisedCapabilities = advertisedDrivers
+      ? {
+          signature: engineSignature(advertisedDrivers),
+          socket,
+          supportsHarnessCatalogReconciled,
+          withheldContainment,
+        }
       : undefined;
+    if (this.#advertisedCapabilities?.withheldContainment) this.#scheduleCapabilityRecheck();
     const advertisedIntegrations = descriptor.modules.integrations;
     this.#advertisedIntegrations = advertisedIntegrations
       ? { signature: descriptorSignature(advertisedIntegrations), socket }
@@ -1200,11 +1219,13 @@ export class ReconnectingHostConnection {
         agents ? agents.runtime.harnessDrivers() : [],
         bridge ? new LocalBrowserRuntimeBridge(bridge).capabilities() : {},
         this.#collectDeviceFacts({ startup: true }).catch(() => undefined),
+        agents?.runtime.workerRecovery,
       ]),
       Math.min(handshakeTimeoutMs, expiresAt - Date.now()),
       { signal, timeoutError: () => new Error("Runner capability probes timed out") },
     );
     const harnessDrivers = driversForHost(allDrivers, supportsHarnessCatalogReconciled);
+    const pendingStops = !!agents?.runtime.pendingEarlierStops?.length;
     const deviceFacts = facts?.deviceFacts;
     if (this.#shellModule?.descriptor.platform === "darwin") this.#fullDiskAccess = facts?.fda;
     this.#deviceFactsAppliedGeneration = ++this.#deviceFactsGeneration;
@@ -1214,11 +1235,11 @@ export class ReconnectingHostConnection {
         ? {}
         : { agentsStoppedSince: this.#agentsStoppedSince }),
       bootId: this.#bootId,
-      ...(this.#machineBootId ? { machineBootId: this.#machineBootId } : {}),
+      ...(!pendingStops && this.#machineBootId ? { machineBootId: this.#machineBootId } : {}),
       capabilities: [
         ...runnerCapabilities(harnessDrivers),
         ...(agents?.runFileOptions || agents?.runtime.homeFileOptions?.()
-          ? [agentHomeFilesCapability]
+          ? [agentHomeFilesCapability, agentHomeTransferCapability]
           : []),
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
         runnerPlannedStopCapability,
@@ -1233,7 +1254,9 @@ export class ReconnectingHostConnection {
         ...(harnessDrivers.some((driver) => driver.readiness !== "unavailable" && driver.voiceCalls)
           ? ["voice-run-v1" as const, "voice-view-v1" as const]
           : []),
-        ...(agents?.earlierBootsContained ? ["earlier-boots-contained-v1" as const] : []),
+        ...(!pendingStops && agents?.earlierBootsContained
+          ? ["earlier-boots-contained-v1" as const]
+          : []),
       ],
       ...(this.#device ? { device: this.#device } : {}),
       ...(deviceFacts ? { deviceFacts } : {}),
@@ -1832,6 +1855,7 @@ export class ReconnectingHostConnection {
           agents,
           agentHome: welcome.agentHome,
           agentHomeIsProvisional: welcome.agentHomeIsProvisional === true,
+          ...(welcome.agentHomeHandover ? { agentHomeHandover: welcome.agentHomeHandover } : {}),
           ...(welcome.acceptsHomeFiles
             ? {
                 signFileTransfer: (payload: string) =>
@@ -1840,6 +1864,7 @@ export class ReconnectingHostConnection {
             : {}),
           runRetryEvents: welcome.runRetryEvents === true,
           acceptsRunWorking: welcome.acceptsRunWorking === true,
+          acceptsRunPlacement: welcome.acceptsRunPlacement === true,
           hostTransport: this.#hostTransport,
           environmentId: () => requiredEnvironmentId(this.#identity),
           fail: (reason) => socket.close(1011, reason),
@@ -2105,6 +2130,7 @@ export const stoppedWorkAllowed = {
   "host.home-files.download": true,
   "host.home-files.instructions": true,
   "host.home-files.list": true,
+  "host.home-files.pack": true,
   "host.home-files.read": true,
   "host.home-files.resolve": true,
   "host.home-files.write": false,
@@ -2169,10 +2195,13 @@ interface AgentsWorkSessionOptions {
   /** The Agent home this computer hosts, as the Host's welcome named it. */
   readonly agentHome?: ComputerFolder | undefined;
   readonly agentHomeIsProvisional?: boolean;
+  /** Opensteer moved here: the Host's copy of Agent home, placed once before it is reported. */
+  readonly agentHomeHandover?: AgentHomeHandoverOffer;
   readonly signFileTransfer?: (payload: string) => string;
   /** Whether the connected Host confirmed support for `run.retry` events on welcome. */
   readonly runRetryEvents?: boolean | undefined;
   /** Whether the connected Host confirmed support for `runner.run-working` on welcome. */
+  readonly acceptsRunPlacement?: boolean | undefined;
   readonly acceptsRunWorking?: boolean | undefined;
   readonly environmentId: () => EnvironmentId;
   readonly fail: (reason: string) => void;
@@ -2239,6 +2268,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
     this.#options = options;
     options.agents.runtime.setHostRunRetryEvents(options.runRetryEvents === true);
     options.agents.runtime.setHostRunWorking(options.acceptsRunWorking === true);
+    options.agents.runtime.setHostRunPlacement(options.acceptsRunPlacement === true);
     this.#signal = AbortSignal.any([options.signal, this.#lifetime.signal]);
     this.#outputImageTransfers = createHttpHomeFilesTransferClient(
       options.hostTransport,
@@ -2422,6 +2452,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.home-files.download":
       case "host.home-files.write":
       case "host.home-files.instructions":
+      case "host.home-files.pack":
       case "host.home-files.cancel":
         if (!this.#options.signFileTransfer) return;
         void this.#answerHomeFileRequest(message).catch(() =>
@@ -2457,6 +2488,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
     this.#lifetime.abort(new Error("Host connection stopped"));
     for (const controller of this.#homeFileRequests.values()) controller.abort();
     this.#homeFileRequests.clear();
+    void this.#homeFiles?.close().catch(() => undefined);
     this.#outputImagePublishes.clear();
     await withTimeout(
       Promise.allSettled([
@@ -2748,6 +2780,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
   async #initializeAgentHome(
     agentHome: ComputerFolder | undefined,
     retrying = false,
+    attempt = 0,
   ): Promise<void> {
     let resolvedHome = agentHome;
     if (agentHome && typeof this.#options.agents.runtime.ensureAgentHome === "function") {
@@ -2758,6 +2791,8 @@ export class AgentsWorkSession implements RunnerWorkSession {
           !this.#options.agentHomeIsProvisional,
         );
         resolvedHome = { ...agentHome, path: canonicalPath };
+        const handover = this.#options.agentHomeHandover;
+        if (handover) await this.#placeAgentHomeHandover(canonicalPath, handover);
         if (this.#homeFiles && !this.#signal.aborted) {
           const rootIdentity = await this.#homeFiles.initializeAgentHome(
             canonicalPath,
@@ -2767,6 +2802,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
             environmentId: this.#options.environmentId(),
             path: canonicalPath,
             rootIdentity,
+            ...(handover ? { seedId: handover.seedId } : {}),
             type: "runner.agent-home.report",
           });
         }
@@ -2781,6 +2817,17 @@ export class AgentsWorkSession implements RunnerWorkSession {
                   ? error.name
                   : "unknown",
           });
+        }
+        if (this.#options.agentHomeHandover) {
+          // The Host keeps its copy until this computer reports it placed: ask again while
+          // connected, more slowly each time, without overwriting anything meanwhile.
+          void waitForAgentHome(Math.min(60_000, 2_000 * 2 ** attempt), undefined, {
+            signal: this.#signal,
+            ref: false,
+          })
+            .then(() => this.#initializeAgentHome(agentHome, true, attempt + 1))
+            .catch(() => undefined);
+          return;
         }
         if (!this.#options.agentHomeIsProvisional) {
           // An established Home may still have a previous instructions snapshot.
@@ -2804,6 +2851,40 @@ export class AgentsWorkSession implements RunnerWorkSession {
       ),
       resolvedHome && this.#observeAgentInstructions(resolvedHome.path),
     ]);
+  }
+
+  /**
+   * Fetches the Host's copy of Agent home and places it here once, before Agent home is reported:
+   * nothing reads or writes Agent home for the Host until then. A failure leaves Agent home
+   * unreported, so the Home waits for a later connection to try again.
+   */
+  async #placeAgentHomeHandover(agentHome: string, offer: AgentHomeHandoverOffer): Promise<void> {
+    const files =
+      this.#options.agents.runFileOptions ?? this.#options.agents.runtime.homeFileOptions?.();
+    if (!files) throw new Error("This Runner cannot receive Agent home");
+    const placed = await applyAgentHomeHandover({
+      agentHome,
+      dataDirectory: files.dataDirectory,
+      seedId: offer.seedId,
+      signal: this.#signal,
+      fetch: async (signal) => {
+        const response = await this.#options.hostTransport.request(
+          agentHomeHandoverPath(offer.seedId),
+          { headers: { authorization: `Bearer ${offer.token}` }, signal },
+        );
+        if (
+          response.statusCode !== 200 ||
+          response.headers["content-type"]?.split(";")[0]?.trim() !== agentHomeTreeContentType
+        ) {
+          response.destroy();
+          throw new Error(
+            `The Home did not hand over Agent home (${response.statusCode ?? "no status"})`,
+          );
+        }
+        return response;
+      },
+    });
+    this.#options.logger?.info("Agent home handed over to this computer", { outcome: placed });
   }
 
   #instructionsSequence = 0;
@@ -3255,6 +3336,7 @@ function reachOnlyWorkSession(
         case "host.home-files.download":
         case "host.home-files.write":
         case "host.home-files.instructions":
+        case "host.home-files.pack":
         case "host.home-files.cancel":
           await sink.send({
             type: "runner.home-files.result",
@@ -3715,6 +3797,7 @@ export function runnerCapabilities(
     "agent-home-settings-v1",
     runRetryCapability,
     runWorkingCapability,
+    runPlacementCapability,
     "settings-plugin-policy-v1",
     "assignments-v1",
     "attempts-v1",

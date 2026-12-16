@@ -3,6 +3,7 @@ import {
   DeploymentIdSchema,
   HostInstanceIdSchema,
   HostKeyFingerprintSchema,
+  TimeZoneSchema,
 } from "@opensteer/core";
 import { z } from "zod";
 import { ControlPlaneAccountIdSchema, prefixedIdSchema } from "./account-id.js";
@@ -51,15 +52,17 @@ export type CloudComputerIdentity = z.infer<typeof CloudComputerIdentitySchema>;
 export const CloudComputerSnapshotSchema = z.string().regex(/^[0-9a-f]{8,64}$/u);
 export const CloudComputerDesiredRevisionSchema = z.number().int().positive();
 
-export const GoogleComputeServerRefSchema = z
+const googleResourceRef = z
   .string()
   .regex(/^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?\/[1-9][0-9]{0,19}$/u)
   .pipe(
     z
       .string()
       .refine((ref) => BigInt(ref.slice(ref.indexOf("/") + 1)) <= 18_446_744_073_709_551_615n),
-  )
-  .brand<"GoogleComputeServerRef">();
+  );
+export const GoogleComputeServerRefSchema = googleResourceRef.brand<"GoogleComputeServerRef">();
+export const GoogleComputeDiskRefSchema = googleResourceRef.brand<"GoogleComputeDiskRef">();
+export type GoogleComputeDiskRef = z.infer<typeof GoogleComputeDiskRefSchema>;
 export type GoogleComputeServerRef = z.infer<typeof GoogleComputeServerRefSchema>;
 
 export const CloudComputerProviderWriteSchema = z
@@ -75,6 +78,35 @@ export const CloudComputerProviderWriteSchema = z
   .refine(({ serverId, serverRef }) => serverId === undefined || serverRef === undefined);
 export type CloudComputerProviderWrite = z.infer<typeof CloudComputerProviderWriteSchema>;
 
+const pinnedImage = z
+  .string()
+  .max(512)
+  .regex(/^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\s\S])/u);
+
+export const CloudComputerBootReleaseSchema = z.strictObject({
+  version: z
+    .string()
+    .max(79)
+    .regex(/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?![\s\S])/u)
+    .refine((value) => value !== "0.0.0"),
+  images: z.strictObject({
+    host: pinnedImage,
+    runner: pinnedImage,
+    "browser-runtime": pinnedImage,
+    "browser-egress": pinnedImage,
+    "channel-runtime": pinnedImage,
+    gateway: pinnedImage,
+  }),
+});
+
+// A stable, named zone for new personal schedules. Fixed offsets accepted by
+// some Intl versions are not portable TZ values and lose daylight saving time.
+const portableTimeZone = z
+  .string()
+  .max(64)
+  .regex(/^(?:UTC|[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+)(?![\s\S])/u);
+export const CloudComputerTimeZoneSchema = portableTimeZone.pipe(TimeZoneSchema);
+
 export const CloudComputerDesiredSchema = z
   .object({
     id: CloudComputerIdSchema,
@@ -87,11 +119,27 @@ export const CloudComputerDesiredSchema = z
     region: CloudComputerLocationSchema.nullable(),
     serverType: CloudComputerLocationSchema.nullable(),
     release: CloudComputerReleaseSchema,
+    // Account checks Intl support at purchase. An older controller's ICU
+    // must not invalidate the whole inventory for one newly named zone.
+    // This top-level addition also stays readable by older controllers.
+    timeZone: portableTimeZone.optional(),
+    // Shared Hosts have one immutable storage identity and no personal Host VM.
+    // Explicit negotiation prevents an older reconciler from treating one as a VM.
+    shared: z
+      .strictObject({
+        volumeId: z.uuid().nullable(),
+        release: CloudComputerBootReleaseSchema,
+        adoptsDeploymentId: DeploymentIdSchema.optional(),
+      })
+      .optional(),
     bootstrapToken: CloudComputerBootstrapTokenSchema.optional(),
     providerServerId: z.number().int().positive().optional(),
     previousProviderServerId: z.number().int().positive().optional(),
     providerServerRef: GoogleComputeServerRefSchema.optional(),
     previousProviderServerRef: GoogleComputeServerRefSchema.optional(),
+    // Null requests a verified boot disk before first readiness. Missing retains
+    // the legacy contract. A pinned disk is the only one eligible for recovery.
+    bootDiskRef: GoogleComputeDiskRefSchema.nullable().optional(),
     ipv6Enabled: z.boolean().optional(),
     restoreSnapshot: CloudComputerSnapshotSchema.optional(),
     bootCompleted: z.boolean().optional(),
@@ -115,7 +163,7 @@ export type CloudComputerDesired = z.infer<typeof CloudComputerDesiredSchema>;
 export const CloudComputerDesiredPageSchema = z.object({
   after: CloudComputerIdSchema.optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
-  provider: z.literal("google").optional(),
+  provider: z.union([z.literal("google"), z.literal("shared-v1")]).optional(),
 });
 export const CloudComputerDesiredResponseSchema = z.object({
   next: CloudComputerIdSchema.optional(),
@@ -170,6 +218,8 @@ export const CloudComputerReportSchema = z
     phase: CloudComputerPhaseSchema,
     providerServerId: z.number().int().positive().nullable(),
     providerServerRef: GoogleComputeServerRefSchema.optional(),
+    bootDiskRef: GoogleComputeDiskRefSchema.optional(),
+    shared: z.strictObject({ volumeId: z.uuid().nullable() }).optional(),
     ipv4: z.ipv4().nullable(),
     ipv6: z.ipv6().nullable(),
     observedIdentity: CloudComputerIdentitySchema.nullable(),
@@ -182,7 +232,17 @@ export const CloudComputerReportSchema = z
     judgedReadinessStartedAt: z.iso.datetime({ offset: true }).optional(),
   })
   .superRefine((report, context) => {
-    const hasServer = report.providerServerId !== null || report.providerServerRef !== undefined;
+    if (
+      report.bootDiskRef !== undefined &&
+      (!report.providerServerRef || report.phase !== "ready")
+    ) {
+      context.addIssue({ code: "custom", message: "Only a ready Google Home can pin its disk" });
+    }
+    const hasVm = report.providerServerId !== null || report.providerServerRef !== undefined;
+    if (report.shared && (hasVm || report.bootDiskRef !== undefined)) {
+      context.addIssue({ code: "custom", message: "A shared Home cannot name a VM or boot disk" });
+    }
+    const hasServer = hasVm || Boolean(report.shared?.volumeId);
     if (report.providerServerId !== null && report.providerServerRef !== undefined) {
       context.addIssue({
         code: "custom",
@@ -271,7 +331,17 @@ export const CloudComputerBrowserPoolNetworkSchema = z
   .refine((network) => network.agentPort !== network.relayPort, "Expected two different ports");
 export type CloudComputerBrowserPoolNetwork = z.infer<typeof CloudComputerBrowserPoolNetworkSchema>;
 
+// Only a shared controller that completed a placement pass may advertise
+// readiness. Renewing the ordinary lease alone cannot admit new computers.
+export const CloudComputerSharedReadinessSchema = z.strictObject({
+  domain: CloudComputerHostnameSchema,
+  appsDomain: CloudComputerHostnameSchema.nullable(),
+  release: CloudComputerBootReleaseSchema,
+});
+export type CloudComputerSharedReadiness = z.infer<typeof CloudComputerSharedReadinessSchema>;
+
 export const CloudComputerLeaseSchema = z.strictObject({
+  sharedReady: CloudComputerSharedReadinessSchema.optional(),
   holder: z.uuid(),
   /** The provisioner's Home subnet, where its pool hosts live too. */
   poolNetwork: BrowserPoolNetworkCidrSchema,
@@ -280,6 +350,12 @@ export const CloudComputerLeaseSchema = z.strictObject({
 });
 export const CloudComputerCheckSchema = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("orphan") }),
+  z.strictObject({
+    operation: z.literal("shared"),
+    revision: CloudComputerDesiredRevisionSchema,
+    generation: CloudComputerGenerationSchema,
+    volumeId: z.uuid().nullable(),
+  }),
   z.strictObject({
     operation: z.literal("begin-provider-write"),
     revision: CloudComputerDesiredRevisionSchema,
@@ -319,26 +395,6 @@ const secret = z
   .min(1)
   .max(8192)
   .refine((value) => !/\p{Cc}/u.test(value));
-const pinnedImage = z
-  .string()
-  .max(512)
-  .regex(/^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}(?![\s\S])/u);
-
-export const CloudComputerBootReleaseSchema = z.strictObject({
-  version: z
-    .string()
-    .max(79)
-    .regex(/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?![\s\S])/u)
-    .refine((value) => value !== "0.0.0"),
-  images: z.strictObject({
-    host: pinnedImage,
-    runner: pinnedImage,
-    "browser-runtime": pinnedImage,
-    "browser-egress": pinnedImage,
-    "channel-runtime": pinnedImage,
-    gateway: pinnedImage,
-  }),
-});
 export const CloudComputerEgressSchema = z.strictObject({
   url: z
     .string()
@@ -464,10 +520,25 @@ export const CloudComputerBootResponseSchema = z.strictObject({
     password: secret,
   }),
 });
+// A managed snapshot Home never receives a repository password. Its installer must
+// understand this variant before the operator opens capacity. Keep the legacy wire intact.
+export const CloudComputerSnapshotBootSchema = CloudComputerBootResponseSchema.omit({
+  backup: true,
+  restoreSnapshot: true,
+  egress: true,
+}).extend({
+  storage: z.literal("disk-snapshots"),
+  managedHome: CloudComputerManagedHomeSchema,
+  browserPool: z.literal(true),
+  browserPoolNetwork: CloudComputerBrowserPoolNetworkSchema,
+});
 export type CloudComputerBootResponse = z.infer<typeof CloudComputerBootResponseSchema>;
+export type CloudComputerNegotiatedBoot =
+  CloudComputerBootResponse | z.infer<typeof CloudComputerSnapshotBootSchema>;
 export const cloudComputerBootPath = (id: CloudComputerId) => `/v1/cloud-computers/${id}/boot`;
 
 export const CloudComputerPlanSchema = z.object({
+  personalLinux: z.literal(true).optional(),
   name: z.string().trim().min(1).max(120),
   currency: z.string().regex(/^[a-z]{3}$/u),
   amountMinor: z.number().int().positive(),
@@ -519,7 +590,144 @@ export const CloudComputerPreparationStepSchema = z.object({
 });
 export type CloudComputerPreparationStep = z.infer<typeof CloudComputerPreparationStepSchema>;
 
+// Only public keys cross the Account API. Comments and authorized_keys
+// options are deliberately absent from the wire.
+export const LinuxPublicKeySchema = z
+  .string()
+  .regex(/^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}$/u);
+const fingerprint = z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/u);
+const bareHttpsOrigin = httpsUrl.refine((value) => new URL(value).origin === value);
+const sshChallenge = z
+  .string()
+  .min(64)
+  .max(256)
+  .regex(/^[A-Za-z0-9_.-]+$/u);
+// No Account session or private SSH material enters the proxy. A grant
+// identifies an owner's approval. Only a signature can exercise it.
+export const LinuxSshWakeRequestSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("challenge"), grantId: z.uuid() }),
+  z.strictObject({
+    kind: z.literal("connect"),
+    grantId: z.uuid(),
+    challenge: sshChallenge,
+    signature: z
+      .string()
+      .min(128)
+      .max(512)
+      .regex(/^[A-Za-z0-9+/]+={0,2}$/u),
+  }),
+]);
+export type LinuxSshWakeRequest = z.infer<typeof LinuxSshWakeRequestSchema>;
+export const LinuxSshWakeResponseSchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("challenge"), challenge: sshChallenge }),
+  z.strictObject({ state: z.enum(["starting", "ready"]) }),
+]);
+export type LinuxSshWakeResponse = z.infer<typeof LinuxSshWakeResponseSchema>;
+export const LinuxWorkspaceChangeRequestSchema = z.strictObject({
+  revision: z.number().int().nonnegative(),
+  change: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("authorize"), publicKey: LinuxPublicKeySchema }),
+    z.strictObject({ kind: z.literal("revoke"), fingerprint }),
+    z.strictObject({
+      kind: z.literal("ssh-wake"),
+      fingerprint,
+      enabled: z.boolean(),
+      accessRevision: z.number().int().nonnegative(),
+    }),
+    z.strictObject({ kind: z.literal("start") }),
+    z.strictObject({ kind: z.literal("stop") }),
+    z.strictObject({ kind: z.literal("availability"), alwaysOn: z.boolean() }),
+    z.strictObject({
+      kind: z.literal("allow-workers"),
+      accessRevision: z.number().int().nonnegative(),
+      limit: z.number().int().min(1).max(64),
+      durationHours: z.union([z.literal(1), z.literal(8), z.literal(24), z.null()]),
+    }),
+    z.strictObject({
+      kind: z.literal("stop-worker"),
+      accessRevision: z.number().int().nonnegative(),
+      workerId: z.uuid(),
+    }),
+    z.strictObject({
+      kind: z.literal("stop-workers"),
+      accessRevision: z.number().int().nonnegative(),
+    }),
+    z.strictObject({ kind: z.literal("connect") }),
+  ]),
+});
+export type LinuxWorkspaceChangeRequest = z.infer<typeof LinuxWorkspaceChangeRequestSchema>;
+
+// Only a broad observation may leave Linux. No command, process name,
+// terminal address, project, container identifier or task information.
+export const LinuxIdleBlockerSchema = z.enum([
+  "ssh",
+  "program",
+  "container",
+  "keep-running",
+  "opensteer",
+  "unconfirmed",
+]);
+
+export const LinuxWorkspaceSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  state: z.enum(["available", "starting", "running", "stopping", "stopped", "failed"]),
+  alwaysOn: z.boolean(),
+  autoWake: z.literal(true).optional(),
+  sshDelayed: z.literal(true).optional(),
+  connectionPendingUpdate: z.literal(true).optional(),
+  keys: z.array(fingerprint).max(32),
+  sshWake: z
+    .object({
+      origin: bareHttpsOrigin,
+      revision: z.number().int().nonnegative(),
+      grants: z.array(z.object({ fingerprint, id: z.uuid() })).max(32),
+    })
+    .optional(),
+  device: z.enum(["available", "connecting", "online", "offline", "expired"]).optional(),
+  idleMinutes: z.number().int().positive().optional(),
+  // Earliest idle check while a recent guest report still applies. A new
+  // task or missing heartbeat can keep Linux awake past this time.
+  idleCheckAt: z.iso.datetime().optional(),
+  // A recent observation can explain why the idle timer hasn't started.
+  // Optional for existing Accounts and guests. Never authorizes a power change.
+  idleBlocker: LinuxIdleBlockerSchema.optional(),
+  activeWorkers: z.number().int().nonnegative(),
+  workerLimit: z.number().int().nonnegative(),
+  // Only opaque IDs and status cross the wire.
+  workers: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        startedAt: z.iso.datetime(),
+        state: z.enum(["starting", "running", "unavailable"]),
+      }),
+    )
+    .max(64)
+    .refine((workers) => workers.length === new Set(workers.map((worker) => worker.id)).size)
+    .optional(),
+  // Owners can still revoke access when the provider ceiling drops to zero.
+  workerAccess: z
+    .object({
+      revision: z.number().int().nonnegative(),
+      limit: z.number().int().min(0).max(64),
+      expiresAt: z.iso.datetime().optional(),
+    })
+    .optional(),
+  ssh: z
+    .object({
+      address: z.ipv4(),
+      port: z.number().int().min(1).max(65535),
+      user: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u),
+      hostKey: LinuxPublicKeySchema,
+      fingerprint,
+    })
+    .optional(),
+});
+export type LinuxWorkspace = z.infer<typeof LinuxWorkspaceSchema>;
+
 const cloudComputerViewFields = {
+  canResubscribe: z.literal(true).optional(),
+  personalLinux: z.literal(true).optional(),
   id: CloudComputerIdSchema,
   egress: z.enum(["pending", "assigned", "unavailable"]),
   deploymentId: DeploymentIdSchema.optional(),
@@ -548,7 +756,12 @@ export const CloudComputerViewSchema = z.discriminatedUnion("status", [
     status: z.literal("waiting-for-opensteer"),
     adoptsDeploymentId: DeploymentIdSchema,
   }),
-  z.object({ ...cloudComputerViewFields, status: z.literal("ready"), address: httpsUrl }),
+  z.object({
+    ...cloudComputerViewFields,
+    status: z.literal("ready"),
+    address: httpsUrl,
+    workspace: LinuxWorkspaceSchema.optional(),
+  }),
   z.object({
     ...cloudComputerViewFields,
     ...cloudComputerReasonFields,
@@ -576,7 +789,11 @@ export const CloudComputerListResponseSchema = z.object({
 });
 export type CloudComputerListResponse = z.infer<typeof CloudComputerListResponseSchema>;
 
-export const CloudComputerCheckoutRequestSchema = z.strictObject({ requestId: z.uuid() });
+export const CloudComputerCheckoutRequestSchema = z.strictObject({
+  requestId: z.uuid(),
+  timeZone: CloudComputerTimeZoneSchema.optional(),
+  personalLinux: z.literal(true).optional(),
+});
 export type CloudComputerCheckoutRequest = z.infer<typeof CloudComputerCheckoutRequestSchema>;
 export const CloudComputerBillingUrlResponseSchema = z.object({ url: httpsUrl });
 export type CloudComputerBillingUrlResponse = z.infer<typeof CloudComputerBillingUrlResponseSchema>;
@@ -593,6 +810,10 @@ export const accountCloudComputerPath = (id: CloudComputerId) =>
   `${accountCloudComputersPath}/${id}`;
 export const cloudComputerStripeWebhookPath = "/v1/cloud-computers/stripe-webhook";
 
+export const accountCloudComputerWorkspacePath = (id: CloudComputerId) =>
+  `${accountCloudComputerPath(id)}/workspace`;
+export const linuxSshWakePath = (id: CloudComputerId) =>
+  `/v1/cloud-computers/${id}/workspace/ssh-wake`;
 export const accountCloudComputerSuspendPath = (id: CloudComputerId) =>
   `${accountCloudComputerPath(id)}/suspend`;
 export const accountCloudComputerResumePath = (id: CloudComputerId) =>
@@ -602,7 +823,6 @@ export const accountCloudComputerResumePath = (id: CloudComputerId) =>
 export const managedHomeClaimPath = "/v1/managed-home/claim";
 
 const base64Url43 = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
-const bareHttpsOrigin = httpsUrl.refine((value) => new URL(value).origin === value);
 
 /** The exact Home a claim is for: what the Account pinned when the Home reported ready. */
 export const ManagedHomeClaimAuthoritySchema = z.strictObject({
@@ -611,6 +831,39 @@ export const ManagedHomeClaimAuthoritySchema = z.strictObject({
   hostKeyFingerprint: HostKeyFingerprintSchema,
 });
 export type ManagedHomeClaimAuthority = z.infer<typeof ManagedHomeClaimAuthoritySchema>;
+
+// The Account issues a temporary permit after the owner explicitly asks to
+// link Linux. The Home exchanges it for its usual one-use Runner enrollment.
+// Neither proof nor enrollment token belongs in any Account view.
+// A Home advertises support on its authenticated health report. Old Accounts
+// ignore this optional header and old Homes keep the SSH-only experience.
+export const managedWorkspaceHeader = "x-opensteer-workspace-version";
+export const managedWorkspaceEnrollmentPath = "/v1/managed-home/workspace";
+export const managedWorkspaceCheckPath = (id: CloudComputerId) =>
+  `/v1/cloud-computers/${id}/workspace/check`;
+export const managedWorkspaceWakePath = (id: CloudComputerId) =>
+  `/v1/cloud-computers/${id}/workspace/wake`;
+export const WorkspaceWakeSchema = z.strictObject({
+  authority: z.strictObject(ManagedHomeClaimAuthoritySchema.shape),
+  generation: CloudComputerGenerationSchema,
+  // The ID of the original owner-approved enrollment, never an arbitrary VM address.
+  requestId: z.uuid(),
+});
+export type WorkspaceWake = z.infer<typeof WorkspaceWakeSchema>;
+export const WorkspacePermitSchema = z.strictObject({ requestId: z.uuid(), proof: base64Url43 });
+export type WorkspacePermit = z.infer<typeof WorkspacePermitSchema>;
+export const WorkspacePermitCheckSchema = z.strictObject({
+  // Preserve the standalone claim authority as an independent wire document.
+  authority: z.strictObject(ManagedHomeClaimAuthoritySchema.shape),
+  generation: CloudComputerGenerationSchema,
+  permit: WorkspacePermitSchema,
+});
+export type WorkspacePermitCheck = z.infer<typeof WorkspacePermitCheckSchema>;
+export const WorkspacePermitReceiptSchema = z.strictObject({
+  personalLinux: z.literal(true).optional(),
+  requestId: z.uuid(),
+  subject: ControlPlaneAccountIdSchema,
+});
 
 const ManagedHomeClaimTargetSchema = z.strictObject({
   cloudComputerId: CloudComputerIdSchema,

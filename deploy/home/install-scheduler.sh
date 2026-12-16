@@ -46,7 +46,7 @@ UNIT
 timers=()
 # Every Home has an update timer from install: a managed Home asks its account for its feed at each
 # check, so it follows one given or moved later; a Home with no feed at all checks nothing.
-# Managed Cloud Computers run always-on backups inside the Host itself, so only self-hosted Homes
+# Managed Cloud Computers use provider snapshots, so only self-hosted Homes
 # install the host-level restic backup timer.
 tasks=(update maintain)
 if [[ ! -f "$home_dir/managed" ]]; then tasks=(update backup maintain); fi
@@ -125,7 +125,7 @@ if $changed; then
   sync "$unit_dir"
   systemctl daemon-reload
 fi
-# Managed Homes retired the host-level restic backup timer in favour of Host always-on backups:
+# Managed Homes retired the host-level restic backup timer in favour of provider snapshots:
 # disable and remove any leftover backup units installed by an earlier release.
 if [[ -f "$home_dir/managed" ]]; then
   removed_backup=false

@@ -138,7 +138,12 @@ export function forkRunnerChild(
     readonly gracefulCloseMs?: number;
     readonly termGraceMs?: number;
     readonly environment?: NodeJS.ProcessEnv;
-    readonly afterStop?: () => Promise<void>;
+    readonly afterStop?: (result: {
+      readonly elapsedMs: number;
+      readonly timedOut: boolean;
+      readonly exitCode: number | null;
+      readonly signal: NodeJS.Signals | null;
+    }) => Promise<void>;
     readonly beforeClose?: () => Promise<void>;
     readonly closeMessage?: string;
   },
@@ -163,11 +168,15 @@ export function forkRunnerChild(
       } catch (error) {
         failures.push(error);
       }
+      const started = performance.now();
+      let timedOut = false;
       try {
         if (child.connected) child.send(options.closeMessage ?? "close", () => undefined);
         await withTimeout(exited, options.gracefulCloseMs ?? 1_000, {
           timeoutError: () => new Error("Runner ignored graceful close"),
-        }).catch(() => undefined);
+        }).catch(() => {
+          timedOut = true;
+        });
         // Always inspect the group: the leader may have exited while descendants live.
         if (child.pid !== undefined)
           await stopRunnerProcessGroup(child.pid, options.termGraceMs ?? 1_000);
@@ -180,7 +189,12 @@ export function forkRunnerChild(
       // Engine preparation may own another process group. Its execution marker
       // remains discoverable after the Runner and its group have disappeared.
       try {
-        await options.afterStop?.();
+        await options.afterStop?.({
+          elapsedMs: Math.round(performance.now() - started),
+          timedOut,
+          exitCode: child.exitCode,
+          signal: child.signalCode,
+        });
       } catch (error) {
         failures.push(error);
       }

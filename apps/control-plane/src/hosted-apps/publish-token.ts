@@ -29,11 +29,11 @@ export interface HostedAppsPublishingBridgeConfig {
 }
 
 /**
- * Thin Account-side bridge to the standalone `apps/hosted-apps` service on Fly.io:
+ * Thin Account-side bridge to the standalone hosted-apps service on Fly.io:
  * 1. Mints short-lived Ed25519 JWTs for linked Hosts (`POST /v1/host/publish-token`).
  * 2. Serves the public key those tokens verify against (`GET /.well-known/opensteer-hosted-apps-keys`),
  *    so the publishing service needs only this Account's origin and the two share no secret.
- * 3. Tells `apps/hosted-apps`, with a token of its own, when an Opensteer Account is deleted so all
+ * 3. Tells hosted-apps, with a token of its own, when an Opensteer Account is deleted so all
  *    published static & server apps for that account are revoked and torn down.
  */
 export class HostedAppsPublishingBridge {

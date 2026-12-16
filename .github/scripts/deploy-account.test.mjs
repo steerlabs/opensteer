@@ -9,7 +9,7 @@ const script = new URL("./deploy-account.sh", import.meta.url).pathname;
 const image = `registry.example/control-plane@sha256:${"a".repeat(64)}`;
 
 // A real git history and a fake kubectl that records what the deploy did.
-function fixture({ rollout = 0, kustomizeOutput } = {}) {
+function fixture({ rollout = 0, recovery = 0, migration = false, kustomizeOutput } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "deploy-account-"));
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
@@ -24,6 +24,10 @@ function fixture({ rollout = 0, kustomizeOutput } = {}) {
     return git("rev-parse", "HEAD");
   };
   const older = commit("older");
+  if (migration) {
+    mkdirSync(path.join(root, "apps/control-plane/src/database"), { recursive: true });
+    writeFileSync(path.join(root, "apps/control-plane/src/database/migrations.ts"), "additive");
+  }
   const newer = commit("newer");
   const bin = path.join(root, "bin");
   mkdirSync(bin);
@@ -38,7 +42,6 @@ function fixture({ rollout = 0, kustomizeOutput } = {}) {
 set -eu
 echo "$*" >> "$FAKE_DIR/calls"
 case "$*" in
-  *"get deployment account -o json"*) echo '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"account","namespace":"opensteer-system","labels":{},"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"stale","deployment.kubernetes.io/revision":"7","kept":"yes"},"uid":"u"},"spec":{"replicas":2},"status":{}}' ;;
   *"set-last-applied"*) cat > "$FAKE_DIR/recorded" ;;
   *"get deployment account"*) cat "$FAKE_DIR/live" 2>/dev/null || true ;;
   kustomize*)
@@ -53,18 +56,58 @@ case "$*" in
       cat "$FAKE_DIR/kustomize-out"
     fi
     ;;
-  "apply -f -") cat > "$FAKE_DIR/applied" ;;
-  *"rollout status"*) exit ${rollout} ;;
+  "apply -f -") cat > "$FAKE_DIR/applied"
+    if [[ -f "$FAKE_DIR/live" ]]; then
+      jq --arg source "$FAKE_SOURCE" --arg image "$FAKE_IMAGE" '
+        .metadata.annotations["opensteer.dev/source-revision"] = $source |
+        .metadata.annotations["deployment.kubernetes.io/revision"] = (env.NEXT_REVISION // "8") |
+        .spec.template.spec.containers = [{name:"account",image:$image}]' "$FAKE_DIR/live" > "$FAKE_DIR/new"
+      mv "$FAKE_DIR/new" "$FAKE_DIR/live"
+    fi ;;
+  *"rollout undo"*) touch "$FAKE_DIR/undo" ;;
+  *"rollout status"*)
+    if [[ -f "$FAKE_DIR/undo" ]]; then exit ${recovery}; fi
+    exit ${rollout} ;;
 esac
 `,
     { mode: 0o755 },
   );
   const run = (source, { live, ref = image, env = {} } = {}) => {
-    if (live) writeFileSync(path.join(root, "live"), live);
+    if (live)
+      writeFileSync(
+        path.join(root, "live"),
+        JSON.stringify({
+          apiVersion: "apps/v1",
+          kind: "Deployment",
+          metadata: {
+            name: "account",
+            namespace: "opensteer-system",
+            labels: {},
+            uid: "u",
+            generation: 3,
+            annotations: {
+              "kubectl.kubernetes.io/last-applied-configuration": "stale",
+              "deployment.kubernetes.io/revision": "7",
+              "opensteer.dev/source-revision": live,
+              kept: "yes",
+            },
+          },
+          spec: { replicas: 2 },
+          status: { observedGeneration: 3, replicas: 2, updatedReplicas: 2, availableReplicas: 2 },
+        }),
+      );
     const result = spawnSync("bash", [script, ref, source], {
       cwd: root,
       encoding: "utf8",
-      env: { ...process.env, ...env, FAKE_DIR: root, PATH: `${bin}:${process.env.PATH}` },
+      env: {
+        ...process.env,
+        ACCOUNT_EXTENSION_CONFIG: "",
+        ...env,
+        FAKE_DIR: root,
+        FAKE_SOURCE: source,
+        FAKE_IMAGE: ref,
+        PATH: `${bin}:${process.env.PATH}`,
+      },
     });
     const file = (name) =>
       existsSync(path.join(root, name)) ? readFileSync(path.join(root, name), "utf8") : "";
@@ -94,7 +137,7 @@ test("rolls a descendant of the live source out with the pinned image and its re
         name: "account",
         namespace: "opensteer-system",
         labels: {},
-        annotations: { kept: "yes" },
+        annotations: { "opensteer.dev/source-revision": f.older, kept: "yes" },
       },
       spec: { replicas: 2 },
     });
@@ -122,7 +165,39 @@ test("a failed rollout restores the serving release and fails the job", () => {
   try {
     const result = f.run(f.newer, { live: f.older });
     assert.equal(result.status, 1);
-    assert.match(result.calls, /rollout undo deployment\/account/);
+    assert.match(result.calls, /rollout undo deployment\/account --to-revision=7/);
+    assert.equal(result.calls.match(/rollout status/g)?.length, 2);
+    assert.match(result.stderr, /previous Account template is ready/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("leaves healthy pods in place when public migrations, another rollout or a fresh install prevent undo", () => {
+  for (const reason of ["migration", "changed", "fresh"]) {
+    const f = fixture({ rollout: 1, migration: reason === "migration" });
+    try {
+      const result = f.run(f.newer, {
+        live: reason === "fresh" ? undefined : f.older,
+        env: reason === "changed" ? { NEXT_REVISION: "9" } : {},
+      });
+      assert.equal(result.status, 1, reason);
+      assert.match(result.calls, /rollout status/);
+      assert.doesNotMatch(result.calls, /rollout undo/);
+      assert.match(result.stderr, /Repair forward|Refusing an automatic undo/);
+    } finally {
+      f.cleanup();
+    }
+  }
+});
+
+test("reports a failed attempt to recover the previous template", () => {
+  const f = fixture({ rollout: 1, recovery: 1 });
+  try {
+    const result = f.run(f.newer, { live: f.older });
+    assert.equal(result.status, 1);
+    assert.match(result.calls, /rollout undo deployment\/account --to-revision=7/);
+    assert.match(result.stderr, /did not confirm a healthy rollout/);
   } finally {
     f.cleanup();
   }

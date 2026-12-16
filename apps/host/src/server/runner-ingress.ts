@@ -40,7 +40,8 @@ function isRunnerIngressPath(pathname: string): boolean {
     pathname.startsWith("/internal/v1/") ||
     pathname === "/v1/runner/attachments" ||
     pathname.startsWith("/v1/runner/attachments/") ||
-    pathname.startsWith("/v1/runner/file-transfers/")
+    pathname.startsWith("/v1/runner/file-transfers/") ||
+    pathname.startsWith("/v1/runner/agent-home-handover/")
   );
 }
 

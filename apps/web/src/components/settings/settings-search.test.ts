@@ -50,4 +50,30 @@ describe("Settings search", () => {
       expect(searchSettings(search, limited)).toEqual([]);
     }
   });
+
+  it("keeps Linux out of local search and points available tools at their own disclosures", () => {
+    expect(searchSettings("cloud computer", available)).toMatchObject([
+      { section: "account", suffix: "#settings-account-cloud" },
+    ]);
+    for (const query of ["Linux", "SSH keys", "T3", "pcc"]) {
+      expect(searchSettings(query, available)).toEqual([]);
+    }
+    const linux = { ...available, linux: true };
+    expect(searchSettings("Ubuntu", { ...available, personalLinux: true })).toMatchObject([
+      { section: "account", label: "Power and access", suffix: "/cloud-computer#linux-workspace" },
+    ]);
+    expect(searchSettings("Linux workspace", linux)).toMatchObject([
+      { section: "account", suffix: "/cloud-computer#linux-workspace" },
+    ]);
+    expect(searchSettings("T3", linux)).toEqual([]);
+    expect(searchSettings("T3", { ...linux, linuxSsh: true })).toMatchObject([
+      { section: "account", suffix: "/cloud-computer#linux-t3-connection" },
+    ]);
+    expect(searchSettings("workers", linux)).toEqual([]);
+    for (const query of ["Workers", "pcc", "allow worker", "stop workers"]) {
+      expect(searchSettings(query, { ...linux, linuxWorkers: true })).toMatchObject([
+        { section: "account", suffix: "/cloud-computer#linux-workers" },
+      ]);
+    }
+  });
 });

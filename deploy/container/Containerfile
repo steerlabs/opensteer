@@ -103,10 +103,8 @@ COPY apps/browser-runtime/package.json ./apps/browser-runtime/package.json
 COPY apps/channel-runtime/package.json ./apps/channel-runtime/package.json
 COPY apps/control-plane/package.json ./apps/control-plane/package.json
 COPY apps/desktop/package.json ./apps/desktop/package.json
-COPY apps/home-provisioner/package.json ./apps/home-provisioner/package.json
 COPY apps/pool-agent/package.json ./apps/pool-agent/package.json
 COPY apps/host/package.json ./apps/host/package.json
-COPY apps/hosted-apps/package.json ./apps/hosted-apps/package.json
 COPY apps/marketing/package.json ./apps/marketing/package.json
 COPY apps/mobile/package.json ./apps/mobile/package.json
 COPY apps/runner/package.json ./apps/runner/package.json
@@ -199,19 +197,6 @@ RUN pnpm --filter @opensteer/control-plane build && \
     node scripts/verify-deployed-package.cjs apps/control-plane/package.json /output/control-plane/package.json
 
 
-FROM sources AS hosted-apps-build
-COPY apps/hosted-apps ./apps/hosted-apps
-RUN pnpm --filter @opensteer/hosted-apps build && \
-    pnpm --filter @opensteer/hosted-apps deploy --legacy --prod /output/hosted-apps && \
-    node scripts/verify-deployed-package.cjs apps/hosted-apps/package.json /output/hosted-apps/package.json
-
-FROM sources AS home-provisioner-build
-COPY apps/home-provisioner ./apps/home-provisioner
-RUN pnpm --filter @opensteer/home-provisioner build && \
-    pnpm --filter @opensteer/home-provisioner deploy --legacy --prod /output/home-provisioner && \
-    node scripts/verify-deployed-package.cjs apps/home-provisioner/package.json /output/home-provisioner/package.json
-
-
 FROM sources AS runner-build
 COPY apps/runner ./apps/runner
 RUN pnpm --filter @opensteer/runner build && \
@@ -241,22 +226,18 @@ WORKDIR /source
 COPY scripts/stamp-release-package.cjs ./scripts/stamp-release-package.cjs
 COPY apps/host/package.json /output/host/package.json
 COPY apps/control-plane/package.json /output/control-plane/package.json
-COPY apps/hosted-apps/package.json /output/hosted-apps/package.json
 COPY apps/runner/package.json /output/runner/package.json
 COPY apps/browser-runtime/package.json /output/browser-runtime/package.json
 COPY apps/channel-runtime/package.json /output/channel-runtime/package.json
-COPY apps/home-provisioner/package.json /output/home-provisioner/package.json
 ARG OPENSTEER_RELEASE_VERSION
 ARG OPENSTEER_SOURCE_REVISION
 ENV OPENSTEER_RELEASE_VERSION=${OPENSTEER_RELEASE_VERSION} \
     OPENSTEER_SOURCE_REVISION=${OPENSTEER_SOURCE_REVISION}
 RUN node scripts/stamp-release-package.cjs /output/host/package.json && \
     node scripts/stamp-release-package.cjs /output/control-plane/package.json && \
-    node scripts/stamp-release-package.cjs /output/hosted-apps/package.json && \
     node scripts/stamp-release-package.cjs /output/runner/package.json && \
     node scripts/stamp-release-package.cjs /output/browser-runtime/package.json && \
-    node scripts/stamp-release-package.cjs /output/channel-runtime/package.json && \
-    node scripts/stamp-release-package.cjs /output/home-provisioner/package.json
+    node scripts/stamp-release-package.cjs /output/channel-runtime/package.json
 
 # Web assets contain no native dependencies; compile with the builder's Node.
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web-assets
@@ -272,10 +253,8 @@ COPY apps/browser-runtime/package.json ./apps/browser-runtime/package.json
 COPY apps/channel-runtime/package.json ./apps/channel-runtime/package.json
 COPY apps/control-plane/package.json ./apps/control-plane/package.json
 COPY apps/desktop/package.json ./apps/desktop/package.json
-COPY apps/home-provisioner/package.json ./apps/home-provisioner/package.json
 COPY apps/pool-agent/package.json ./apps/pool-agent/package.json
 COPY apps/host/package.json ./apps/host/package.json
-COPY apps/hosted-apps/package.json ./apps/hosted-apps/package.json
 COPY apps/marketing/package.json ./apps/marketing/package.json
 COPY apps/mobile/package.json ./apps/mobile/package.json
 COPY apps/runner/package.json ./apps/runner/package.json
@@ -444,8 +423,14 @@ ENV OPENSTEER_WEB_DISTRIBUTION_DIRECTORY=/usr/local/share/opensteer/web \
 # The code tree is root's and readable by any uid: it does not depend on who runs it, and the
 # user it runs as (10001) cannot change it.
 COPY --from=host-build /output/host ./
-COPY --from=package-stamps /output/host/package.json ./package.json
+# This overwrites the sanitized deployed manifest. A checkout with umask 0002
+# otherwise carries group write permission into the final Host layer.
+COPY --from=package-stamps --chmod=0444 /output/host/package.json ./package.json
 COPY --from=runner-native-fs-build --chmod=0555 /output/opensteer-native-fs ./native-fs-helper/opensteer-native-fs
+# The on-demand plugin host starts workerd under the same supervisor as the Runner.
+ENV OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor
+COPY --from=process-supervisor-build --chmod=0555 /output/opensteer-process-supervisor ./process-supervisor/opensteer-process-supervisor
+RUN "$OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE"; test $? -eq 64
 COPY --from=cloudflared --chmod=0555 /cloudflared /usr/local/bin/cloudflared
 COPY --from=web-build /source/apps/web/dist /usr/local/share/opensteer/web
 # host-build makes the staged runtime packages (sharp's staging makes 0700 directories) and
@@ -463,53 +448,6 @@ USER 10001:10001
 EXPOSE 4310
 CMD ["node", "dist/main.js"]
 
-FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS hosted-app-build-tools
-ARG TARGETARCH
-ARG RAILPACK_VERSION=0.45.0
-ARG BUILDKIT_VERSION=0.35.1
-RUN apt-get update && apt-get install --no-install-recommends --yes ca-certificates curl && \
-    rm -rf /var/lib/apt/lists/*
-WORKDIR /output
-RUN case "$TARGETARCH" in \
-      amd64) \
-        railpack_target=x86_64-unknown-linux-musl; \
-        railpack_sha256=532518acd96b20b2589c91f64e55864a2db1920731b92baa78db3f23e5055fa2; \
-        buildkit_sha256=b248c2b91698aafef11818fe8b681dc5e341581f7d5676709ff45ca1f29b0408 ;; \
-      arm64) \
-        railpack_target=arm64-unknown-linux-musl; \
-        railpack_sha256=83648f113ad80d698c2074adbd3bc1766e5482f1a0ce95bb9b0ea5a54d56aa4d; \
-        buildkit_sha256=46c7d1799250bd8b31266ed718715ab9d3464bad0455d5bfbe48e2eeb92ca965 ;; \
-      *) exit 1 ;; \
-    esac && \
-    curl --fail --show-error --silent --location --connect-timeout 10 --max-time 300 \
-      "https://github.com/railwayapp/railpack/releases/download/v${RAILPACK_VERSION}/railpack-v${RAILPACK_VERSION}-${railpack_target}.tar.gz" \
-      -o railpack.tar.gz && \
-    echo "${railpack_sha256}  railpack.tar.gz" | sha256sum --check --strict && \
-    tar --extract --gzip --file railpack.tar.gz railpack && \
-    rm railpack.tar.gz && \
-    curl --fail --show-error --silent --location --connect-timeout 10 --max-time 300 \
-      "https://github.com/moby/buildkit/releases/download/v${BUILDKIT_VERSION}/buildkit-v${BUILDKIT_VERSION}.linux-${TARGETARCH}.tar.gz" \
-      -o buildkit.tar.gz && \
-    echo "${buildkit_sha256}  buildkit.tar.gz" | sha256sum --check --strict && \
-    tar --extract --gzip --file buildkit.tar.gz --strip-components=1 bin/buildctl && \
-    rm buildkit.tar.gz && \
-    chmod 0555 railpack buildctl
-
-# Preinstall the exact mise release expected by Railpack. First publish must
-# not depend on downloading an executable into the running publisher.
-ARG MISE_VERSION=2026.11.12
-RUN case "$TARGETARCH" in \
-      amd64) mise_arch=x64; mise_sha256=4c15d9027d11e85c03c10341cc56d70d8ef31f03db6f82737d7117aec30edb05 ;; \
-      arm64) mise_arch=arm64; mise_sha256=bd5adc3eaaaa886eac1be7a9f68c722c691ed05177b0169fe1ac944d0b47d177 ;; \
-      *) exit 1 ;; \
-    esac && \
-    curl --fail --show-error --silent --location --connect-timeout 10 --max-time 300 \
-      "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${mise_arch}-musl.tar.gz" \
-      -o mise.tar.gz && \
-    echo "${mise_sha256}  mise.tar.gz" | sha256sum --check --strict && \
-    tar --extract --gzip --file mise.tar.gz mise/bin/mise && \
-    install -D -m 0555 mise/bin/mise "/output/railpack-cache/mise-${MISE_VERSION}"
-
 FROM node-runtime AS control-plane
 WORKDIR /app
 COPY --from=control-plane-build --chown=10001:10001 /output/control-plane ./
@@ -521,53 +459,6 @@ ENV OPENSTEER_RELEASE_VERSION=${OPENSTEER_RELEASE_VERSION} \
 COPY --from=opensteer-release-record --chmod=0444 /release/release.json /usr/local/share/opensteer/release.json
 USER 10001:10001
 EXPOSE 4142
-CMD ["node", "dist/main.js"]
-
-FROM node-runtime AS hosted-apps-runtime
-WORKDIR /app
-COPY --from=hosted-apps-build --chown=10001:10001 /output/hosted-apps ./
-COPY --from=package-stamps --chown=10001:10001 /output/hosted-apps/package.json ./package.json
-
-FROM hosted-apps-runtime AS hosted-apps
-ARG OPENSTEER_RELEASE_VERSION
-ARG OPENSTEER_SOURCE_REVISION
-ENV OPENSTEER_RELEASE_VERSION=${OPENSTEER_RELEASE_VERSION} \
-    OPENSTEER_SOURCE_REVISION=${OPENSTEER_SOURCE_REVISION}
-COPY --from=opensteer-release-record --chmod=0444 /release/release.json /usr/local/share/opensteer/release.json
-USER 10001:10001
-EXPOSE 8080
-CMD ["node", "dist/main.js"]
-
-# Fly app builds target linux/amd64 even when developing on an ARM publisher.
-FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS hosted-app-proxy
-WORKDIR /src
-COPY apps/hosted-apps/proxy/go.mod apps/hosted-apps/proxy/main.go ./
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /opensteer-app-proxy .
-
-FROM hosted-apps-runtime AS hosted-apps-worker
-COPY --from=hosted-app-build-tools --chown=10001:10001 /output/railpack-cache/ /tmp/railpack/mise/
-COPY --from=hosted-app-proxy --chmod=0555 /opensteer-app-proxy /usr/local/lib/opensteer-app-proxy
-COPY --from=hosted-app-build-tools --chmod=0555 /output/railpack /usr/local/bin/railpack
-COPY --from=hosted-app-build-tools --chmod=0555 /output/buildctl /usr/local/bin/buildctl
-ARG OPENSTEER_RELEASE_VERSION
-ARG OPENSTEER_SOURCE_REVISION
-ENV OPENSTEER_RELEASE_VERSION=${OPENSTEER_RELEASE_VERSION} \
-    OPENSTEER_SOURCE_REVISION=${OPENSTEER_SOURCE_REVISION}
-COPY --from=opensteer-release-record --chmod=0444 /release/release.json /usr/local/share/opensteer/release.json
-USER 10001:10001
-EXPOSE 8080
-CMD ["node", "dist/main.js"]
-
-FROM node-runtime AS home-provisioner
-WORKDIR /app
-COPY --from=home-provisioner-build --chown=10001:10001 /output/home-provisioner ./
-COPY --from=package-stamps --chown=10001:10001 /output/home-provisioner/package.json ./package.json
-ARG OPENSTEER_RELEASE_VERSION
-ARG OPENSTEER_SOURCE_REVISION
-ENV OPENSTEER_RELEASE_VERSION=${OPENSTEER_RELEASE_VERSION} \
-    OPENSTEER_SOURCE_REVISION=${OPENSTEER_SOURCE_REVISION}
-COPY --from=opensteer-release-record --chmod=0444 /release/release.json /usr/local/share/opensteer/release.json
-USER 10001:10001
 CMD ["node", "dist/main.js"]
 
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS claude-code

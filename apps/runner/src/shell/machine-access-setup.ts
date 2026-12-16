@@ -64,7 +64,7 @@ export interface MachineAccessSetup {
  * way instead of guessing at settings that are already right.
  */
 export type MachineAccessUnavailableReason =
-  "none-reachable" | "platform" | "driver-access-mode" | "no-ssh" | "probe-failed";
+  "worker" | "none-reachable" | "platform" | "driver-access-mode" | "no-ssh" | "probe-failed";
 
 export interface MachineAccessUnavailable {
   readonly reason: MachineAccessUnavailableReason;
@@ -600,6 +600,8 @@ export function fitMachineAccessNotice(context: MachineAccessRunContext): Machin
  */
 export function machineAccessUnavailableSentence(reason: MachineAccessUnavailableReason): string {
   switch (reason) {
+    case "worker":
+      return "Machine access is unavailable on a temporary worker.";
     case "none-reachable":
       return "No other computers are reachable from this Run. Nothing in the opensteer:computers skill applies.";
     case "platform":
@@ -618,10 +620,13 @@ export function renderMachineAccessNotice(
   unavailable?: MachineAccessUnavailableReason,
 ): string {
   if (context.machines.length === 0 && context.omittedMachines === 0) {
-    return noReachableComputersNotice(context.callerMachineName, {
+    const notice = noReachableComputersNotice(context.callerMachineName, {
       ...(context.callerIsHome !== undefined ? { callerIsHome: context.callerIsHome } : {}),
       ...(context.live !== undefined ? { live: context.live } : {}),
     });
+    return unavailable === "worker"
+      ? `${notice} ${machineAccessUnavailableSentence(unavailable)}`
+      : notice;
   }
   const away = renderAwayAgentHomeSentence(context);
   const lines = [

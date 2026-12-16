@@ -80,6 +80,7 @@ import { AppText, DisplayTitle, type HeroSize } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
 import { Symbol } from "../ui/symbol.js";
 import { ComposerPills } from "./composer-pills.js";
+import { accountRecovery } from "./settings/settings-controller.js";
 import { UsageNotice } from "./usage-notice.js";
 import { ComposerBar, ComposerGlyph } from "./composer-bar.js";
 import {
@@ -174,7 +175,8 @@ export interface FirstMessageBlocker {
   readonly choose: boolean;
   /** A background account check needs no action in the toolbar. */
   readonly checking?: true;
-  readonly reason: string;
+  /** Null when the draft already shows the reason with its action. */
+  readonly reason: string | null;
 }
 
 const filesWaitReason = presentClientIssue({ code: "preparation-required" }).detail ?? "";
@@ -222,7 +224,17 @@ export function firstMessageBlocker(input: {
       return wait(`${blockedPlacement.accountName}: ${blockedPlacement.detail}`);
     if (blocked !== null)
       return wait("The chosen AI account is no longer here. Choose another AI to start.");
-    // Accounts are connected on a computer or the web, never here.
+    const signIn =
+      computers.selected?.managedWorkspace &&
+      placements.find(
+        (placement) =>
+          placement.environmentId === input.execution.environmentId &&
+          accountRecovery(placement) === "sign-in",
+      );
+    if (signIn)
+      return wait(
+        `Tap the message field, then Choose AI to sign in on ${signIn.whereLabel}. What you write here is kept.`,
+      );
     return wait(
       "Connect an AI account in Opensteer on your computer or the web to start. What you write here is kept.",
     );
@@ -467,6 +479,7 @@ export function FirstMessageComposer(props: {
   readonly onChooseAI: (pickerAttemptId?: string, conversation?: boolean) => void;
   /** Offer ways to begin and let Home select the right computer when one is picked. */
   readonly onPickStarter?: ((starter: TaskStarter) => void) | undefined;
+  readonly sendLabel?: string;
   readonly onSend: (selection: ExecutionSelection | null, committedText?: string) => void;
   /** What stands first on the stage, above the invitation: a notice the person must see. */
   readonly pinned?: ReactNode;
@@ -886,7 +899,7 @@ export function FirstMessageComposer(props: {
             })}
             onOpen={chooseManually}
           />
-          {blocker === null ? null : (
+          {blocker?.reason == null ? null : (
             <AppText role="caption" style={styles.reason} tone="muted">
               {blocker.reason}
             </AppText>
@@ -998,7 +1011,7 @@ export function FirstMessageComposer(props: {
                           ? "Sending"
                           : blocker?.choose === true
                             ? "Choose an AI"
-                            : "Send message"
+                            : (props.sendLabel ?? "Send message")
                       }
                       onPress={submit}
                     />

@@ -45,7 +45,12 @@ import {
   providerRetryDetail,
   providerRetryLabel,
 } from "@opensteer/client/host";
-import { useTabRead, useTranscriptMessage, useTranscriptText } from "@opensteer/client/react";
+import {
+  useRunLabel,
+  useTabRead,
+  useTranscriptMessage,
+  useTranscriptText,
+} from "@opensteer/client/react";
 import { copyText } from "@opensteer/shared/clipboard";
 import { voiceCallSeed } from "@opensteer/core";
 import { AppCard } from "./apps/app-card.js";
@@ -91,6 +96,7 @@ import {
   runInterruptedTitle,
   runOutcomeMessage,
   runOutcomeTitle,
+  runRestartLabel,
   silentRunLabel,
   isTerminalRunEntryStatus,
   incomingMessagePreview,
@@ -995,6 +1001,12 @@ function WorkStatus({
 }) {
   const connected = useContext(TranscriptLive);
   const requestShown = useContext(RequestShown);
+  const label = useRunLabel(
+    useContext(TranscriptHostClientContext),
+    useContext(Speakers).threadId,
+    connected ? turn.run?.runId : undefined,
+    summary.label,
+  );
   const now = useComputerUseNow(turn);
   const kept = useKeptComputerStop(turn, now);
   // Only an agent at work shimmers ("Working"): waiting on the person, stopping, queued, starting
@@ -1005,24 +1017,24 @@ function WorkStatus({
   if (now) return <ComputerUseLine key={now.session.sessionId} now={now} toggle={toggle} />;
   if (kept) return <KeptComputerStopLine key={kept.sessionId} stop={kept} toggle={toggle} />;
   if (summary.state === "waiting" && requestShown && !onToggle) return null;
-  const restarting = summary.state === "live" && restartPending(turn.run);
-  const ticking = !restarting && summary.since !== undefined && connected;
+  const restart = summary.state === "live" ? runRestartLabel(turn.run) : null;
+  const ticking = restart !== "Restarting" && summary.since !== undefined && connected;
   // The line sits in the transcript's live region: the ticking words are only seen, and a screen
   // reader hears "Working" once rather than each second.
   const head = (
     <>
       <span aria-hidden={ticking || undefined} className="work__label">
-        {restarting ? (
-          restartingLabel
+        {restart === "Restarting" ? (
+          restart
         ) : ticking ? (
           <>
-            {summary.label} · <Elapsed live since={summary.since!} />
+            {label} · <Elapsed live since={summary.since!} />
           </>
         ) : (
-          summary.label
+          label
         )}
       </span>
-      {ticking ? <span className="visually-hidden">Working</span> : null}
+      {ticking ? <span className="visually-hidden">{label}</span> : null}
     </>
   );
   const className = [
@@ -1303,7 +1315,9 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
       ) : kept ? (
         <KeptComputerStopLine key={kept.sessionId} stop={kept} />
       ) : null}
-      {composing && restartPending(turn.run) ? <RunRestart>{restartingLabel}</RunRestart> : null}
+      {composing && runRestartLabel(turn.run) === "Restarting" ? (
+        <RunRestart>{runRestartLabel(turn.run)}</RunRestart>
+      ) : null}
       {turn.source ? <TurnSource source={turn.source} /> : null}
       {helpers?.length ? (
         <div className="turn__content">
@@ -2902,21 +2916,12 @@ function TranscriptAnsweredQuestion({ entry }: { entry: AnsweredQuestionEntry })
 
 /* ---- Run outcomes ---- */
 
-const restartingLabel = "Restarting with your message";
-
-/** A Run whose first attempt a restart replaced, to take a message steered into it. */
-function restarted(run: RunEntry): boolean {
-  return (run.attempt ?? 1) > 1;
-}
-
-/** A restarted Run back in its queue, before the attempt that takes the message is under way. */
-function restartPending(run: RunEntry | null): boolean {
-  return run !== null && restarted(run) && (run.status === "queued" || run.status === "starting");
-}
-
 /** Whether a finished Run says anything below its turn: an outcome of its own, or that it restarted. */
 function showsRunOutcome(run: RunEntry): boolean {
-  return hasRunOutcome(run) || (isTerminalRunEntryStatus(run.status) && restarted(run));
+  return (
+    hasRunOutcome(run) ||
+    (isTerminalRunEntryStatus(run.status) && runRestartLabel(run) === "Restarted")
+  );
 }
 
 /**
@@ -2969,9 +2974,8 @@ function RunOutcome({
   const { threadId } = useContext(Speakers);
   const [rechecking, setRechecking] = useState(false);
   const [recheckNote, setRecheckNote] = useState<string | null>(null);
-  const restart = restarted(run) ? (
-    <RunRestart>Restarted to include your message</RunRestart>
-  ) : null;
+  const label = runRestartLabel(run);
+  const restart = label === "Restarted" ? <RunRestart>{label}</RunRestart> : null;
   if (run.status === "failed") {
     const message = runOutcomeMessage(run);
     const unproven = isRunTerminationUnproven(run);

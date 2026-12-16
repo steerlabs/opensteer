@@ -9,6 +9,8 @@ import { Popover } from "./popover.js";
 export interface ComputerPickerOptions {
   /** The default folder, only when starting in Agent home on the Home computer. */
   readonly agentHome?: ComputerFolder | null;
+  /** Only a composer that offers a wake action can pick a sleeping workspace. */
+  readonly allowWake?: boolean;
   readonly computers: ComposerComputers;
   readonly onSelect: (environmentId: string) => void;
 }
@@ -25,6 +27,7 @@ interface ComputerPickerProps extends ComputerPickerOptions {
  */
 export function ComputerPicker({
   agentHome,
+  allowWake = false,
   computers,
   disabled = false,
   onSelect,
@@ -78,7 +81,8 @@ export function ComputerPicker({
             <span className="picker__heading">Computer</span>
             {options.map((computer) => {
               const checked = computer.environmentId === selected.environmentId;
-              const disabledRow = !checked && !canStartTaskOnComputer(computer);
+              const wakeable = allowWake && computer.canWakeWorkspace;
+              const disabledRow = !checked && !wakeable && !canStartTaskOnComputer(computer);
               return (
                 <button
                   aria-checked={checked}
@@ -100,7 +104,9 @@ export function ComputerPicker({
                   </span>
                   <span className="picker__label-stack">
                     <span className="picker__label">{computer.name}</span>
-                    <span className="picker__detail">{computer.detail}</span>
+                    <span className="picker__detail">
+                      {wakeable ? "Offline · Wake if asleep" : computer.detail}
+                    </span>
                   </span>
                 </button>
               );

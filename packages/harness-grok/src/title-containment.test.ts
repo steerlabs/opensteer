@@ -22,6 +22,46 @@ afterEach(async () => {
 });
 
 describe("Grok containment", () => {
+  it("allows a key but not a subscription for the same Grok ACP account", async () => {
+    const root = await temporaryDirectory();
+    const executable = join(root, "fake-grok");
+    await writeFile(
+      executable,
+      `#!/usr/bin/env node
+if(process.argv.includes("--version")) console.log("grok 1.0.70");
+else if (process.argv.includes("models")) console.log("You are logged in.\\nDefault model: grok-4.6\\nAvailable models:\\n  * grok-4.6 (default)");
+else require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+  const {id}=JSON.parse(line);
+  if (id !== undefined) console.log(JSON.stringify({jsonrpc:"2.0",id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}}));
+});
+`,
+      { mode: 0o700 },
+    );
+    const context = sessionContext(root, root, { PATH: process.env.PATH ?? "" });
+    const inspection = {
+      ...context,
+      config: {},
+      sourceId: "xai",
+      workingDirectory: root,
+      providerState: {
+        ...context.providerState,
+        kind: "isolated" as const,
+        providerHomeDirectory: join(root, "profile"),
+      },
+    };
+    const driver = new GrokHarnessDriver({ executable });
+    await expect(driver.inspect(inspection)).resolves.toMatchObject({
+      status: "ready",
+      workerEligibility: { allowed: false, reason: expect.any(String) },
+    });
+    const start = await driver.authenticate(inspection, { methodId: "xai-api-key" });
+    if (start.status !== "pending") throw new Error("Expected a key challenge");
+    await start.submit?.("fake-grok-key");
+    await expect(driver.inspect(inspection)).resolves.toMatchObject({
+      status: "ready",
+      workerEligibility: { allowed: true },
+    });
+  });
   it("names a Thread in a tool-free ephemeral process", async () => {
     const root = await temporaryDirectory();
     const home = join(root, "grok-home");

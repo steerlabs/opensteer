@@ -24,8 +24,8 @@ vi.mock("../client/mobile-client.js", () => ({
   operationDetail: (error: unknown, fallback: string) =>
     error instanceof Error && error.message ? error.message : fallback,
 }));
-vi.mock("@opensteer/client/host", () => ({
-  HostClientRequestError: class extends Error {},
+vi.mock("@opensteer/client/host", async (load) => ({
+  ...(await load<typeof import("@opensteer/client/host")>()),
   // Uploads stay in flight: this case is about what reaches the strip.
   stageAttachment: vi.fn(() => new Promise(() => undefined)),
 }));

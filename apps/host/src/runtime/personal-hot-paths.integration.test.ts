@@ -320,7 +320,10 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * derivation salt. A connected agent's direct work is its own, in no task: its operation reads
  * and holds its open work (`agent_work`) and the agent's Stop where a session and its task were,
  * and writes no task. A Stop's hold no longer keeps a task holding nothing from going quiet, so the
- * quiet-task read drops it. Tab membership locks read icon references without fetching favicon bytes.
+ * quiet-task read drops it. Startup skips system memory work bound to the previous main computer
+ * when it looks for due and upcoming tasks. Memory provisioning reads the rebind flag and checks
+ * each existing worker's computer in the same read as its schedule.
+ * Tab membership locks read icon references without fetching favicon bytes.
  * Shared apps follow their active versions, so Home startup reads the shared apps whose links are
  * behind.
  * A person arranges their own tasks: the task windows read each task's `pinned` and `order_key`,

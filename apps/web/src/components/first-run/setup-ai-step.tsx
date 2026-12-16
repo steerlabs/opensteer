@@ -7,6 +7,8 @@ import {
 import { SetupTelemetryControl } from "../settings/sections/desktop-telemetry.js";
 import {
   executionSelectionForPlacement,
+  cloudAiOffline,
+  cloudAiSignIn,
   lastExecutionSelection,
   mutationIdempotencyKey,
   placementForSelection,
@@ -274,7 +276,11 @@ export function SetupAiStep({
 
   return (
     <SetupFrame
-      description="Sign in to the AI you already pay for, and pick one to start with."
+      description={
+        main?.managedWorkspace
+          ? cloudAiSignIn
+          : "Sign in to the AI you already pay for, and pick one to start with."
+      }
       footer={
         <SetupFooter
           action={
@@ -331,7 +337,13 @@ export function SetupAiStep({
           </SetupList>
           {offline ? (
             <p className="setup-frame__note" role="status">
-              <span aria-hidden className="spinner" /> Reconnecting to this computer…
+              {main?.managedWorkspace ? (
+                cloudAiOffline
+              ) : (
+                <>
+                  <span aria-hidden className="spinner" /> Reconnecting to this computer…
+                </>
+              )}
             </p>
           ) : rows.length === 0 ? (
             <p className="setup-frame__note">

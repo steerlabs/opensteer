@@ -699,12 +699,14 @@ describe("rpc envelope", () => {
   function machinesServer(
     overrides: {
       readonly authenticateSession?: () => Promise<AuthenticatedSession>;
+      readonly managedWorkspace?: HostServerTestOverrides["managedWorkspace"];
       readonly listPendingRunnerEnrollments?: OpensteerStore["listPendingRunnerEnrollments"];
       readonly listRunners?: OpensteerStore["listRunners"];
     } = {},
   ) {
     const ownerId = fixtureOwnerId;
     return createHostServer({
+      ...(overrides.managedWorkspace ? { managedWorkspace: overrides.managedWorkspace } : {}),
       authenticator: {
         authenticateSession:
           overrides.authenticateSession ?? (async () => testAuthenticatedSession(ownerId)),
@@ -726,6 +728,49 @@ describe("rpc envelope", () => {
       } as never,
     } satisfies HostServerTestOverrides);
   }
+
+  it("admits only an owner wake with an exact environment and a managed Home", async () => {
+    const environmentId = createId("environment");
+    const local = await machinesServer();
+    try {
+      const response = await injectRpcRequest(local, "machines.wakeWorkspace", { environmentId });
+      expect(response.json()).toMatchObject({ ok: false, error: { code: "not_found" } });
+    } finally {
+      await local.close();
+    }
+    const request = vi.fn(async () => {});
+    const authenticateSession = vi.fn(async () => testAuthenticatedSession(fixtureOwnerId));
+    const app = await machinesServer({
+      authenticateSession,
+      managedWorkspace: { identify: async () => ({ environmentId, canWake: true }), request },
+    });
+    try {
+      const ask = (extra = {}) =>
+        injectRpcRequest(app, "machines.wakeWorkspace", { environmentId, ...extra });
+      expect((await ask({ environmentId: "invalid" })).statusCode).toBe(400);
+      authenticateSession.mockResolvedValueOnce(testAuthenticatedSession(createId("user")));
+      expect((await ask()).statusCode).toBe(403);
+      expect(request).not.toHaveBeenCalled();
+      authenticateSession.mockClear();
+      // A newer caller's extra field does not become part of the wake request.
+      expect((await ask({ requestId: crypto.randomUUID() })).json()).toEqual({
+        ok: true,
+        data: {},
+      });
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        fixtureOwnerId,
+        environmentId,
+        expect.any(AbortSignal),
+      );
+      // The Host also revalidates the session before releasing the response.
+      expect(authenticateSession).toHaveBeenNthCalledWith(1, expect.anything(), { mutation: true });
+      expect(authenticateSession.mock.invocationCallOrder[0]!).toBeLessThan(
+        request.mock.invocationCallOrder[0]!,
+      );
+    } finally {
+      await app.close();
+    }
+  });
 
   it("refuses an unauthenticated call inside the envelope the client parses", async () => {
     const app = await machinesServer({

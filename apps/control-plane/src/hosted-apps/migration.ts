@@ -129,7 +129,7 @@ export const hostedAppOperationsMigration: Migration = {
 };
 
 /**
- * Hosted apps moved out of the GKE Account pod into the standalone `apps/hosted-apps`
+ * Hosted apps moved out of the GKE Account pod into the standalone hosted-apps
  * service (Fly.io + R2 + its own Postgres). Drops the retired Account-side tables cleanly.
  */
 export const dropHostedAppsMigration: Migration = {

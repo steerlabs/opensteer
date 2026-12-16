@@ -37,7 +37,6 @@ export const realBrowserTests = [
   "apps/web/src/components/apps/app-isolation.test.ts",
   "apps/web/src/ui/address-text.chromium.test.tsx",
   "apps/web/src/components/workspace/workspace-tabs-chromium.interaction.test.tsx",
-  "tests/app-share-link.chromium.test.ts",
   "tests/browser-repl.test.ts",
   "tests/editing-far-model.test.ts",
   "tests/home-samesite.chromium.test.ts",
@@ -78,12 +77,17 @@ export const optInIntegrationBenchmarks = [
   "packages/database/src/personal-write-performance.integration.test.ts",
   "tests/browser-pool-guest.real-host.integration.test.ts",
 ];
-// These write and verify a package of the most files one may hold, over 10,000 real files
-// each. They need the integration lane's time, not its database.
+// These need the integration lane's time, not its database: they write and verify a package
+// of the most files one may hold, over 10,000 real files each, run the real pinned engines, or
+// wait for real processes to finish (a sign-in renewal, a worker's cleanup over SSH).
 export const fileBoundIntegrationTests = [
   "apps/host/src/plugins/folder-plugin-package.integration.test.ts",
+  "apps/runner/src/runtime/sign-in-renewal.integration.test.ts",
   "apps/runner/src/skills/plugin-cache.integration.test.ts",
+  "apps/runner/src/workers/worker-commands.integration.test.ts",
   "packages/agent-plugins/src/loader.integration.test.ts",
+  "packages/harness-claude/src/worker-check.integration.test.ts",
+  "packages/harness-codex/src/worker-check.integration.test.ts",
 ];
 // Real Windows behaviour (the supervisor's Job, cmd, junctions, a non-administrator token).
 // Only the native-windows lane runs them, through vitest.windows.config.ts.

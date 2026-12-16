@@ -54,6 +54,23 @@ export function useThreadTranscriptSelector<Selection>(
   return useSnapshotSelector(source, selector, isEqual);
 }
 
+/** Read only the live Run card, leaving holds, stops and waiting turns alone. */
+export function useRunLabel(
+  client: HostClient | null | undefined,
+  threadId: string | null | undefined,
+  runId: string | null | undefined,
+  label: string,
+) {
+  const show = threadId && runId && (label === "Starting" || label === "Working");
+  const state = useItemText(
+    show ? client?.getThreadItemText(threadId) : undefined,
+    show ? "run:" + runId : undefined,
+  )?.text;
+  if (state === "waiting") return "Waiting for capacity";
+  if (state === "checking") return "Connecting to a worker";
+  return state === "worker" ? label + " on a worker" : label;
+}
+
 export function useItemText(store: ItemTextStore | undefined, itemId: string | undefined) {
   const subscribe = useCallback(
     (listener: () => void) => (store && itemId ? store.subscribe(itemId, listener) : () => {}),

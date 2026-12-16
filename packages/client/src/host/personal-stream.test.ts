@@ -2393,6 +2393,7 @@ type DetailAddress = Pick<Subscribe, "scope" | "subscriptionId" | "generation">;
 /** A Host that answers attach and subscribe with a cut, and lets a test push commits. */
 function scriptedHost(
   options: {
+    readonly session?: () => typeof session;
     readonly tasks?: readonly object[];
     readonly items?: TranscriptItem[];
     readonly lists?: Readonly<Record<string, unknown>>;
@@ -2417,7 +2418,7 @@ function scriptedHost(
         deploymentId,
         viewerId,
         epoch,
-        session,
+        session: options.session?.() ?? session,
         tasks,
         visits: [],
         attention: [],
@@ -2554,6 +2555,75 @@ function scriptedClient(host: ReturnType<typeof scriptedHost>, fetch?: typeof gl
         })),
   });
 }
+
+test("a Home opened during setup refreshes task and voice availability once settings arrive", async () => {
+  let opened = false;
+  const host = scriptedHost({
+    session: () => ({
+      ...session,
+      can: { ...session.can, createTasks: opened, useVoice: opened },
+    }),
+  });
+  const seed = new MockHostClient({ latencyMs: 0 }).getSnapshot();
+  const client = scriptedClient(host, async (input) => {
+    if (!new URL(String(input)).pathname.endsWith("/resources.detail.get"))
+      return new Response(null, { status: 404 });
+    return Response.json({
+      ok: true,
+      data: {
+        revision: "1",
+        data: {
+          kind: "settings",
+          settings: seed.personalSettings,
+          quietTaskDays: seed.quietTaskDays,
+          executionPreferences: seed.executionPreferences,
+        },
+        next: null,
+      },
+    });
+  });
+  try {
+    await client.load();
+    await vi.waitFor(() => expect(client.getSnapshot().can?.createTasks).toBe(false));
+    opened = true;
+    await client.refresh({ resources: ["settings"] });
+    expect(client.getSnapshot().personalSettings).not.toBeNull();
+    await vi.waitFor(() => expect(client.getSnapshot().can).toEqual(session.can));
+    await client.refresh({ resources: ["settings"] });
+    expect(host.sent.filter((frame) => frame.type === "client.subscribe")).toHaveLength(1);
+  } finally {
+    client.dispose();
+  }
+});
+
+test("a shell repair with the same capabilities keeps them, and a changed one replaces them", async () => {
+  let can = { ...session.can };
+  const host = scriptedHost({ session: () => ({ ...session, can: { ...can } }) });
+  const client = scriptedClient(host, async () =>
+    Response.json({
+      ok: false,
+      error: { code: "not_found", message: "Unavailable", retryable: false },
+    }),
+  );
+  try {
+    await client.load();
+    await vi.waitFor(() => expect(client.getSnapshot().can).toEqual(can));
+    const seen = new Set([client.getSnapshot().can]);
+    client.subscribe(() => seen.add(client.getSnapshot().can));
+    // The same values in a fresh object: not a change.
+    await client.refresh();
+    await vi.waitFor(() =>
+      expect(host.sent.filter((frame) => frame.type === "client.subscribe")).toHaveLength(1),
+    );
+    can = { ...can, useVoice: !can.useVoice };
+    await client.refresh();
+    await vi.waitFor(() => expect(client.getSnapshot().can?.useVoice).toBe(can.useVoice));
+    // Cuts apply in order, so the first repair had been applied before the second.
+    expect(seen.size).toBe(2);
+  } finally {
+    client.dispose();
+  }
+});
 
 test("a shell repair on an open socket keeps the connection, its reconnect work and live text", async () => {
   const host = scriptedHost();

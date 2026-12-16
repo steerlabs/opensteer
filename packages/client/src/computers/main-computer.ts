@@ -1,4 +1,4 @@
-import type { CloudComputerView } from "@opensteer/control-plane-protocol";
+import { cloudWords, type CloudComputerView } from "@opensteer/control-plane-protocol";
 import type { MachineSummary } from "@opensteer/protocol";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { isServiceMachine } from "./computers.js";
@@ -38,7 +38,7 @@ export const mainComputerCopy = {
     "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
   "change.oldDevice":
     "{old} becomes one of your devices and keeps its own saved passwords and cards.",
-  "change.oldCloud": "Your Cloud Computer is deleted and its subscription ends.",
+  "change.oldCloud": `Your Cloud Computer is deleted and its subscription ends. ${cloudWords("cloud.delete.linux")}`,
   "change.signIns":
     "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on {new}.",
   "change.history": "Tasks from before the move stay as history.",

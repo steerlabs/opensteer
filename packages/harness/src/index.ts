@@ -1,4 +1,9 @@
 export * from "./cli-logout.js";
+export * from "./worker-sign-in.js";
+export * from "./worker-engine-check.js";
+export { workerRunEnvironment } from "./worker-environment.js";
+export * from "./sign-in-renewal.js";
+export * from "./sign-in-service-stand-in.js";
 export * from "./compatible-endpoint.js";
 export * from "./deferred.js";
 export * from "./directory-links.js";

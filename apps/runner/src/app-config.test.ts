@@ -51,6 +51,16 @@ describe("Runner application configuration", () => {
     }
   });
 
+  it("enables workspace behavior only on a deliberately configured Runner", () => {
+    expect(parseRunnerApplicationConfig({})).not.toHaveProperty("workspaceMode");
+    const env = { OPENSTEER_RUNNER_WORKSPACE_MODE: "pcc" };
+    expect(consumeRunnerApplicationConfig(env).workspaceMode).toBe("pcc");
+    expect(env).toEqual({});
+    expect(() =>
+      parseRunnerApplicationConfig({ OPENSTEER_RUNNER_WORKSPACE_MODE: "unknown" }),
+    ).toThrow();
+  });
+
   it("scrubs legacy provider variables before any child can inherit them", () => {
     const environment: NodeJS.ProcessEnv = {
       OPENSTEER_NATIVE_MODEL: "provider-model",

@@ -6,11 +6,11 @@ import {
 } from "@opensteer/core";
 import type { HarnessInstanceCatalog } from "@opensteer/protocol";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import { stat } from "node:fs/promises";
 import {
   compareRevisionVersions,
   compareVersions,
   EngineInstallationResolver,
+  engineFileIdentity,
   type ResolvedEngineInstall,
   type ResolvedEngineInstallation,
 } from "./engine-installation.js";
@@ -172,10 +172,7 @@ export class HarnessRegistry {
     const paths = installed.copies();
     const key = (
       await Promise.all(
-        paths.map(async (path) => {
-          const file = await stat(path).catch(() => undefined);
-          return file ? `${path}:${file.ino}:${file.size}:${file.mtimeMs}` : path;
-        }),
+        paths.map(async (path) => (await engineFileIdentity(path).catch(() => undefined)) ?? path),
       )
     ).join("\n");
     if (registered.choice?.key === key) return;
@@ -190,6 +187,7 @@ export class HarnessRegistry {
         })),
       )
     ).flatMap(({ path, version }) => (version ? [{ path, version }] : []));
+    signal?.throwIfAborted();
     const compare = facts.comparison === "revision" ? compareRevisionVersions : compareVersions;
     const newest = (copies: typeof read) =>
       copies.reduce<(typeof read)[number] | undefined>(

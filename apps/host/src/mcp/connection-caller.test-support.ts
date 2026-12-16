@@ -45,6 +45,7 @@ import {
 import type { HostApiServerContext } from "@opensteer/protocol";
 import { agentToolHandlers } from "./handlers/index.js";
 import { ProductToolHandlers } from "./handlers/product.js";
+import type { ManagedTaskComputer } from "./managed-task.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
 
 const servers: Server[] = [];
@@ -69,6 +70,7 @@ export async function serveMcp(
   fixture: Awaited<ReturnType<typeof createStoreFixture>>,
   options: {
     readonly connected?: (environmentId: string) => boolean;
+    readonly managedTaskComputer?: ManagedTaskComputer;
     readonly runScope?: import("../agents/run-tool-tokens.js").RunToolScope;
     readonly runScopes?: Readonly<
       Record<string, import("../agents/run-tool-tokens.js").RunToolScope>
@@ -150,7 +152,7 @@ export async function serveMcp(
     commands,
     runners: {
       canRunHarness: () => true,
-      isAvailable: () => true,
+      isAvailable: options.connected ?? (() => true),
       harnessAccessModes: () => undefined,
       identityForEnvironment: () => undefined,
       attachmentInputFailure: () => null,
@@ -159,6 +161,7 @@ export async function serveMcp(
     browser: unavailable as never,
   });
   const product = new ProductToolHandlers({
+    ...(options.managedTaskComputer ? { managedTaskComputer: options.managedTaskComputer } : {}),
     execution: personalTestExecution(store, {
       userId: settings.ownerId,
       environmentId: environment.id,
@@ -251,6 +254,7 @@ export async function serveMcp(
   });
   const connections = new ConnectionAuthenticator(new AgentConnectionStore(store.database));
   service = lastService = new OpensteerMcpService({
+    wakesManagedMain: !!options.managedTaskComputer,
     ...(options.onToolError ? { onToolError: options.onToolError } : {}),
     realtime,
     callers: new AgentCallerResolver({

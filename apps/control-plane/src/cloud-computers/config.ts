@@ -185,6 +185,16 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
       ? { regionLabel: read("REGION_LABEL", CloudComputerRegionSchema.shape.label) }
       : {}),
     serverType: read("SERVER_TYPE", CloudComputerLocationSchema),
+    // This is an Account product contract. The deployment provider, cluster,
+    // image allowlist and network policies stay outside the client tree.
+    ...(has("PERSONAL_LINUX") && read("PERSONAL_LINUX", z.enum(["true", "false"])) === "true"
+      ? { personalLinux: true as const }
+      : {}),
+    // Setting zero drains new purchases. Omitting the setting keeps legacy operators on
+    // their reserved repository pool. A paid checkout always keeps its recorded mode.
+    ...(has("SNAPSHOT_CAPACITY")
+      ? { snapshotCapacity: read("SNAPSHOT_CAPACITY", integer(0, 1_000_000)) }
+      : {}),
     release,
     releaseManifestUrl: read("RELEASE_MANIFEST_URL", CloudComputerReleaseManifestUrlSchema),
     ...(env[`${prefix}BACKUP_KEY_PROJECT`] !== undefined ||

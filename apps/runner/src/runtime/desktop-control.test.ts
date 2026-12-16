@@ -19,3 +19,32 @@ it("atomically grants an idle hold and releases it if an update is abandoned", a
     control.close();
   }
 });
+
+it("observes idle only on opt-in workspaces and rechecks before a hold", async () => {
+  let idle = true;
+  for (const enabled of [false, true]) {
+    const control = await startDesktopRunnerControl(() => idle, true, enabled);
+    const post = async () => {
+      const response = await fetch("http://127.0.0.1:" + control.ready.port + "/idle", {
+        method: "POST",
+        headers: { authorization: "Bearer " + control.ready.token },
+      });
+      return response.status;
+    };
+    try {
+      expect(await post()).toBe(enabled ? 204 : 409);
+      expect(control.held()).toBe(false);
+      idle = false;
+      expect(await post()).toBe(409);
+      expect(await holdDesktopRunnerIdle(control.ready)).toBeNull();
+      idle = true;
+      const hold = await holdDesktopRunnerIdle(control.ready);
+      expect(hold).not.toBeNull();
+      expect(await post()).toBe(409);
+      await hold?.release();
+      expect(control.held()).toBe(false);
+    } finally {
+      control.close();
+    }
+  }
+});

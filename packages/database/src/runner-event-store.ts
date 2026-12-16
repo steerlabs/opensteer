@@ -38,7 +38,7 @@ import {
   recoverPreStartBrokenSessionTransaction,
 } from "./run-recovery.js";
 import { moveTranscriptMessageToTail } from "./message-visibility.js";
-import { clearThreadStartHold } from "./execution-recovery.js";
+import { clearThreadStartHold, confirmThreadUnconfirmedStop } from "./execution-recovery.js";
 import { sqlPayloadFlag, wakeParkedSteersIfAny } from "./steer-delivery.js";
 import {
   contentSaysSomething,
@@ -1118,6 +1118,36 @@ export async function commitRunnerEvent(
   if (input.integration && event.type !== "tool.started")
     throw new Error("Only tool.started reports can have an integration subject");
   const integration = input.integration && IntegrationCallSubjectSchema.parse(input.integration);
+  // A later boot has no journal ordinal for an earlier boot's stop.
+  // Accept only proof for the exact outstanding attempt, never a new
+  // journal entry or an event against a live or replacement binding.
+  if (input.verifiedContainment && event.type === "run.interrupted" && event.ordinal === 0) {
+    const pending = await database
+      .selectFrom("runAttempts as attempt")
+      .innerJoin("runs", "runs.id", "attempt.runId")
+      .innerJoin("threads", "threads.id", "runs.threadId")
+      .select("runs.failure")
+      .where("runs.id", "=", event.runId)
+      .where("runs.environmentId", "=", input.environmentId)
+      .where("runs.threadId", "=", event.threadId)
+      .where("threads.unconfirmedStopRunId", "=", event.runId)
+      .where("runs.status", "=", "failed")
+      .where("runs.bindingGeneration", "=", event.bindingGeneration)
+      .where("attempt.bindingGeneration", "=", event.bindingGeneration)
+      .where("attempt.runnerId", "=", input.runnerId)
+      .where("attempt.runnerBootId", "!=", input.runnerBootId)
+      .where("attempt.status", "=", "current")
+      .executeTakeFirst();
+    if (pending?.failure?.code === runTerminationUnprovenCode) {
+      await confirmThreadUnconfirmedStop(database, event.threadId, event.runId);
+      return {
+        throughOrdinal: event.ordinal,
+        replayed: false,
+        duplicateRunUsage: false,
+        revokedGrants: [],
+      };
+    }
+  }
   const terminalReceipt =
     event.type === "run.completed" ||
     (event.type === "run.failed" && event.data.code !== runTerminationUnprovenCode) ||

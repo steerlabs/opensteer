@@ -228,13 +228,15 @@ describe("Opensteer held while moving onto this Mac", () => {
 });
 
 describe("what happens to the computer Opensteer leaves", () => {
-  it("says a Cloud Computer is deleted and its subscription ends", () => {
+  it("warns to copy Linux projects and results before leaving a Cloud Computer", () => {
     expect(
       mainComputerChangeConsequences({
         from: "Cloud Computer",
         fromCloudComputer: true,
         to: "Studio Mac",
       })[1],
-    ).toBe("Your Cloud Computer is deleted and its subscription ends.");
+    ).toBe(
+      "Your Cloud Computer is deleted and its subscription ends. If you have a Linux workspace, its files, installed software and workers are deleted too. Save any work you need to another computer first.",
+    );
   });
 });

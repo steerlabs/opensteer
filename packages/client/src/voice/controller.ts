@@ -119,6 +119,12 @@ export function voiceRecovery(snapshot: HostSnapshot) {
   };
 }
 
+function historyComputer(snapshot: VoiceHistory) {
+  return snapshot.personalSettings?.voiceHistories?.find(
+    ({ id, removed }) => !removed && id === snapshot.voiceThreadId,
+  )?.environmentId;
+}
+
 export function voiceAccount(snapshot: HostSnapshot): VoiceAccount | null {
   if (removedConversation(snapshot)) return null;
   const selection = snapshot.threads.find((thread) => thread.id === snapshot.voiceThreadId);
@@ -127,7 +133,12 @@ export function voiceAccount(snapshot: HostSnapshot): VoiceAccount | null {
     selection?.accessMode ??
       (snapshot.voiceThreadId ? undefined : snapshot.executionPreferences.accessMode),
   );
-  if (!selection) return preferredAccount(snapshot, eligible);
+  if (!selection) {
+    const computer = historyComputer(snapshot);
+    return computer
+      ? (eligible.find(({ environmentId }) => environmentId === computer) ?? null)
+      : preferredAccount(snapshot, eligible);
+  }
   return (
     eligible.find(
       (account) =>
@@ -137,6 +148,29 @@ export function voiceAccount(snapshot: HostSnapshot): VoiceAccount | null {
     eligible.find((account) => account.environmentId === selection.environmentId) ??
     null
   );
+}
+
+function workspaceIssue(snapshot: HostSnapshot): VoiceNotice | null {
+  if (!snapshot.voiceThreadId || removedConversation(snapshot)) return null;
+  const thread = snapshot.threads.find(({ id }) => id === snapshot.voiceThreadId);
+  const computer = thread?.environmentId ?? historyComputer(snapshot);
+  const offline = snapshot.environments.find(
+    (env) =>
+      (!computer || env.id === computer) &&
+      !env.connected &&
+      (env.managedWorkspace || env.can.wakeWorkspace),
+  );
+  if (!offline) return null;
+  // On another device the hidden Voice Thread may not have been opened yet.
+  // Only name a computer when this conversation is known to belong to it.
+  if (!computer) return notice("check-history");
+  const unavailable = notice("workspace-offline");
+  if (offline.kind !== "main") return unavailable;
+  return {
+    ...unavailable,
+    message:
+      "Your Cloud Computer is offline. Open Settings → Account → Opensteer Cloud Computer and choose Wake computer or Start computer, then try Voice again.",
+  };
 }
 
 /** The inventories an account is looked up in, each read complete for this viewer. */
@@ -155,6 +189,9 @@ const noticeCopy: Record<VoiceNoticeKind, string> = {
   "insecure-context":
     "Voice needs a secure connection. Open Opensteer over https or on this computer.",
   "no-account": "Voice needs an audio-capable AI account. For Codex, sign in with ChatGPT.",
+  "workspace-offline":
+    "Linux is offline. Check agent access in Devices. If Linux is stopped, choose Settings → Account → Opensteer Cloud Computer → Start Linux, then try Voice again.",
+  "check-history": "Open Voice history to check the computer and AI account for this conversation.",
   "computer-removed": "The computer used for Voice was removed. Open Voice history to start fresh.",
   unconfirmed: "Request unconfirmed",
   "update-computer": "Update Opensteer on that computer to use voice.",
@@ -235,7 +272,10 @@ export class VoiceController {
   constructor(input: VoiceControllerInput) {
     this.#input = input;
     this.#timers = voiceTimers(input);
-    this.#snapshot = { ...idleVoiceSnapshot, available: this.#available() };
+    this.#snapshot = {
+      ...idleVoiceSnapshot,
+      ...this.#availability(input.hostClient.getSnapshot()),
+    };
     this.#unsubscribe = input.hostClient.subscribe(() => this.#hostChanged());
   }
 
@@ -573,7 +613,7 @@ export class VoiceController {
     );
   }
 
-  #availability:
+  #availabilityCache:
     | {
         inventory: VoiceInventory;
         threads: HostSnapshot["threads"];
@@ -581,20 +621,19 @@ export class VoiceController {
         selection: HostSnapshot["threads"][number] | undefined;
         histories: NonNullable<HostSnapshot["personalSettings"]>["voiceHistories"];
         accessMode: HostSnapshot["executionPreferences"]["accessMode"];
-        available: boolean;
+        result: { available: boolean; workspaceHint: string | null };
       }
     | undefined;
 
-  #available(): boolean {
-    const snapshot = this.#input.hostClient.getSnapshot();
+  #availability(snapshot: HostSnapshot) {
     if (!snapshot.voiceAvailable || !this.#input.media) {
-      this.#availability = undefined;
-      return false;
+      this.#availabilityCache = undefined;
+      return { available: false, workspaceHint: null };
     }
     const { threads, voiceThreadId: threadId, environments, harnesses } = snapshot;
     const histories = snapshot.personalSettings?.voiceHistories;
     const accessMode = snapshot.executionPreferences.accessMode;
-    const previous = this.#availability;
+    const previous = this.#availabilityCache;
     const selection =
       previous && previous.threads === threads && previous.threadId === threadId
         ? previous.selection
@@ -614,19 +653,24 @@ export class VoiceController {
     ) {
       previous.threads = threads;
       previous.selection = selection;
-      return previous.available;
+      return previous.result;
     }
     const available = voiceAccount(snapshot) !== null;
-    this.#availability = {
+    const issue = available ? null : workspaceIssue(snapshot);
+    const result = {
+      available,
+      workspaceHint: issue?.kind === "workspace-offline" ? issue.message : null,
+    };
+    this.#availabilityCache = {
       inventory: { environments, harnesses },
       threads,
       threadId,
       selection,
       histories,
       accessMode,
-      available,
+      result,
     };
-    return available;
+    return result;
   }
   #publish(patch: Partial<VoiceSnapshot>): void {
     if (
@@ -639,10 +683,15 @@ export class VoiceController {
     for (const listener of this.#listeners) listener();
   }
   #hostChanged(): void {
-    this.#publish({ available: this.#available() });
+    const snapshot = this.#input.hostClient.getSnapshot();
+    const availability = this.#availability(snapshot);
+    const kind = this.#snapshot.notice?.kind;
+    const stale =
+      (kind === "workspace-offline" && !availability.workspaceHint) ||
+      (kind === "check-history" && workspaceIssue(snapshot)?.kind !== kind);
+    this.#publish({ ...availability, ...(stale ? { notice: null } : {}) });
     const session = this.#session;
     if (!session) return;
-    const snapshot = this.#input.hostClient.getSnapshot();
     // Only what is known ends a call. While the client reads its viewer again (a new history,
     // a reconnect) the viewer and its accounts are unknown, not gone.
     const viewerKnown = snapshot.user !== null;
@@ -850,8 +899,10 @@ export class VoiceController {
     }
   }
 
-  #end(session: VoiceSession, kind?: VoiceNoticeKind): Promise<void> {
+  #end(session: VoiceSession, reason?: VoiceNoticeKind): Promise<void> {
     if (this.#session !== session) return Promise.resolve();
+    const issue =
+      reason === "no-account" ? workspaceIssue(this.#input.hostClient.getSnapshot()) : null;
     this.#session = null;
     session.abort.abort();
     session.releaseThread?.();
@@ -873,7 +924,7 @@ export class VoiceController {
       activity: null,
       tasks: 0,
       ask: null,
-      notice: kind ? notice(kind) : null,
+      notice: issue ?? (reason ? notice(reason) : null),
     });
     for (const listener of this.#levels) listener({ input: 0, output: 0 });
     return session.call?.close().catch(() => {}) ?? Promise.resolve();

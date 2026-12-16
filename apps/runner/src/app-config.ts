@@ -29,6 +29,7 @@ export const runnerAgentsRunningSentinel = "running";
  * Runner is never asked to resolve a harness it will not run.
  */
 const RunnerApplicationEnvironmentSchema = z.object({
+  OPENSTEER_RUNNER_WORKSPACE_MODE: z.literal("pcc").optional(),
   OPENSTEER_NATIVE_FS_HELPER: z
     .string()
     .trim()
@@ -51,6 +52,7 @@ export interface RunnerApplicationConfig {
   readonly nativeFsHelperBinary: string;
   readonly opensslBinary: string;
   readonly readinessPath?: string;
+  readonly workspaceMode?: "pcc";
   readonly agentsStoppedSince?: string | null;
 }
 
@@ -61,6 +63,9 @@ export function parseRunnerApplicationConfig(
   return {
     nativeFsHelperBinary: parsed.OPENSTEER_NATIVE_FS_HELPER,
     opensslBinary: parsed.OPENSTEER_OPENSSL_BINARY,
+    ...(parsed.OPENSTEER_RUNNER_WORKSPACE_MODE
+      ? { workspaceMode: parsed.OPENSTEER_RUNNER_WORKSPACE_MODE }
+      : {}),
     ...(parsed.OPENSTEER_RUNNER_READINESS_PATH
       ? { readinessPath: parsed.OPENSTEER_RUNNER_READINESS_PATH }
       : {}),
@@ -86,6 +91,7 @@ export function consumeRunnerApplicationConfig(
   try {
     return parseRunnerApplicationConfig(environment);
   } finally {
+    delete environment.OPENSTEER_RUNNER_WORKSPACE_MODE;
     delete environment.OPENSTEER_NATIVE_MODEL;
     delete environment.OPENSTEER_NATIVE_MODEL_BASE_URL;
     delete environment.OPENSTEER_NATIVE_MODEL_API_KEY;

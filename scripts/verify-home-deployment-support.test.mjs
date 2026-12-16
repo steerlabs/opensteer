@@ -1095,11 +1095,24 @@ await test("the managed scheduler enables the update timer from install, with or
     const output = run();
     assert.match(
       output,
-      /enable opensteer-home-proof\.service opensteer-home-proof-update\.timer opensteer-home-proof-backup\.timer opensteer-home-proof-maintain\.timer/u,
+      /enable opensteer-home-proof\.service opensteer-home-proof-update\.timer opensteer-home-proof-maintain\.timer/u,
     );
     assert.doesNotMatch(output, /disable/u);
+    assert.doesNotMatch(output, /backup/u);
     assert.match(readFileSync(updateTimer, "utf8"), /OnCalendar=hourly/u);
   }
+  // A self-hosted install retains its backup scheduler. Switching to managed
+  // snapshots must retire the old units even on an already enabled install.
+  rmSync(resolve(temp, "managed"));
+  assert.match(run(), /enable .*opensteer-home-proof-backup\.timer/u);
+  const backupUnits = ["service", "timer"].map((kind) =>
+    resolve(units, `opensteer-home-proof-backup.${kind}`),
+  );
+  for (const unit of backupUnits) assert.ok(existsSync(unit));
+  writeFileSync(resolve(temp, "managed"), "");
+  assert.match(run(), /disable --now opensteer-home-proof-backup\.timer/u);
+  for (const unit of backupUnits) assert.ok(!existsSync(unit));
+  assert.doesNotMatch(run(), /backup/u);
 });
 
 await test("managed update feed refuses nonpublic addresses, including mixed DNS answers, before curl", () => {

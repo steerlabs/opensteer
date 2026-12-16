@@ -1,4 +1,4 @@
-import { toolOutputWithImages } from "@opensteer/harness";
+import { workerEligibility, toolOutputWithImages } from "@opensteer/harness";
 import { backgroundLightModels, imageGenerationToolName } from "@opensteer/core";
 import { resolveLightModel } from "@opensteer/harness";
 import { engineDiagnosticSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
@@ -317,6 +317,7 @@ export class CursorHarnessDriver implements HarnessDriver {
       detail: `Cursor ${version} is signed in and ready`,
       models,
       lightModel: resolveLightModel(models, cursorLightModels),
+      workerEligibility: workerEligibility("subscription"),
       status: "ready",
     };
     return result;

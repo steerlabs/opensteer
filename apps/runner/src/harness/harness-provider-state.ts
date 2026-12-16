@@ -98,6 +98,7 @@ export async function prepareHarnessProviderState(
       continuationKey: storeContinuationKey(definition.driverKind, metadata.id),
       kind: definition.stateKind,
       privateStateRoot: resolve(options.privateStateRoot),
+      profileDirectory: directory,
       providerHomeDirectory,
       store: Object.freeze({ directory: layout.directory, id: metadata.id }),
     }),
@@ -135,6 +136,7 @@ export async function existingIsolatedHarnessProviderState(
   return Object.freeze({
     continuationKey: storeContinuationKey(definition.driverKind, storeId),
     kind: "isolated",
+    profileDirectory: directory,
     privateStateRoot: resolve(options.privateStateRoot),
     providerHomeDirectory,
     store: Object.freeze({ directory: layout.directory, id: storeId }),
@@ -146,8 +148,8 @@ export async function existingIsolatedHarnessProviderState(
  *
  * A profile's provider home links into a store other profiles still use. The
  * recursive delete removes those links as entries and never follows them, so
- * the store behind them is untouched. Ambient profiles keep no provider files
- * here, so removing one only drops Opensteer's own record and never touches
+ * the store behind them is untouched. Ambient profiles keep only Runner-managed
+ * files here, so removing one drops those files and never touches
  * the machine's normal CLI configuration.
  */
 export async function removeHarnessProviderState(

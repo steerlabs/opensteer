@@ -81,6 +81,8 @@ const selectTasks = ({ tasks }: VoiceSnapshot) => tasks;
 const selectNotice = ({ notice }: VoiceSnapshot) => notice;
 const selectSince = ({ since }: VoiceSnapshot) => since;
 const selectAvailable = ({ available }: VoiceSnapshot) => available;
+const selectWorkspaceHint = ({ workspaceHint, notice }: VoiceSnapshot) =>
+  notice ? null : (workspaceHint ?? null);
 const selectShowing = ({ notice, phase }: VoiceSnapshot) => phase !== "idle" || notice !== null;
 const selectStatus = (snapshot: VoiceSnapshot) => voiceBar(snapshot).status;
 const selectSpeaker = (snapshot: VoiceSnapshot) => voiceBar(snapshot).speaker;
@@ -238,10 +240,16 @@ export function VoiceStart({
   const controller = useContext(VoiceContext);
   const idle = useVoiceValue(selectPhase) === "idle";
   const available = useVoiceValue(selectAvailable);
+  const workspaceHint = useVoiceValue(selectWorkspaceHint);
   return (
     <div className="input-surface voice-slot">
       <VoiceDock hidden={dockHidden} />
       {history ? <VoiceHistoryPicker {...history} /> : null}
+      {idle && history?.mode === "current" && workspaceHint ? (
+        <div className="voice-history" role="status">
+          {workspaceHint}
+        </div>
+      ) : null}
       {!idle || history?.mode === "previous" ? null : history?.mode === "removed" ? (
         <VoiceRecovery hostClient={history.hostClient} />
       ) : (
@@ -431,7 +439,7 @@ function Notice({
           Open Settings
         </button>
       ) : null}
-      {notice.kind === "computer-removed" && workspace ? (
+      {(notice.kind === "computer-removed" || notice.kind === "check-history") && workspace ? (
         <button
           className="btn btn--small"
           onClick={() => {

@@ -1,0 +1,286 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { opensteerAccountNativeOAuthClients } from "@opensteer/core";
+import Fastify, { type FastifyInstance } from "fastify";
+import { MemoryConnectProvider } from "../account/memory-connect-provider.test-support.js";
+import type {
+  WorkspaceExtensionV1,
+  WorkspaceProvider,
+} from "../cloud-computers/workspace-provider.js";
+import type { ControlPlaneConfig } from "../config.js";
+import type { createControlPlaneDatabase } from "../database/database.js";
+import { ControlPlaneError } from "./errors.js";
+import { startControlPlane } from "./runtime.js";
+import { workspaceDependencies, WorkspaceExtensionError } from "./workspace-extension.js";
+
+// Stop once the real startup sequence hands the provider to the store. No
+// server, database connection or background services are started in this test.
+const startup = vi.hoisted(() => ({
+  database: { destroy: vi.fn(async () => {}) },
+  migrate: vi.fn(async () => {}),
+  auth: vi.fn(),
+  store: vi.fn<(database: unknown, options: { workspaces?: WorkspaceProvider }) => void>(),
+  reachedStore: new Error("Reached the Cloud Computer store"),
+}));
+vi.mock("../database/database.js", () => ({ createControlPlaneDatabase: () => startup.database }));
+vi.mock("../database/migrations.js", () => ({ migrateControlPlaneToLatest: startup.migrate }));
+vi.mock("../auth/auth.js", () => ({ createControlPlaneAuth: startup.auth }));
+vi.mock("../cloud-computers/store.js", () => ({
+  CloudComputerStore: class {
+    constructor(database: unknown, options: { workspaces?: WorkspaceProvider }) {
+      startup.store(database, options);
+      throw startup.reachedStore;
+    }
+  },
+}));
+
+const database = startup.database as unknown as ReturnType<typeof createControlPlaneDatabase>;
+const config = {
+  publicOrigin: new URL("https://account.example.test:8443/"),
+  portalOrigin: new URL("https://portal.example.test"),
+  connectDomain: "connect.example.test",
+  nativeOAuthClients: opensteerAccountNativeOAuthClients,
+  adoptionOperationKey: "A".repeat(43),
+  cloudComputers: { stripeKey: "sk_test_example" },
+} as ControlPlaneConfig;
+
+const provider: WorkspaceProvider = {
+  views: async () => new Map(),
+  change: async () => {},
+};
+
+function start(load: () => Promise<unknown>) {
+  return startControlPlane(config, {
+    connectProvider: new MemoryConnectProvider(),
+    ...workspaceDependencies(config, "1", load),
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("Account workspace extension", () => {
+  it("leaves an unconfigured Account alone, with or without Cloud Computers", async () => {
+    const load = vi.fn(async () => {
+      throw new Error("No extension is installed");
+    });
+    expect(workspaceDependencies({ publicOrigin: config.publicOrigin }, undefined, load)).toEqual(
+      {},
+    );
+    const dependencies = workspaceDependencies(config, undefined, load);
+    await expect(
+      startControlPlane(config, {
+        connectProvider: new MemoryConnectProvider(),
+        ...dependencies,
+      }),
+    ).rejects.toBe(startup.reachedStore);
+    expect(startup.store.mock.calls[0]?.[1]).not.toHaveProperty("workspaces");
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "0", "01", "1 ", " 1", "2", "true", "file:///tmp/other.mjs"])(
+    "rejects API setting %j before resolving any module",
+    (version) => {
+      const load = vi.fn();
+      expect(() => workspaceDependencies(config, version, load)).toThrow(
+        /^Unsupported OPENSTEER_ACCOUNT_WORKSPACE_API\.$/u,
+      );
+      expect(load).not.toHaveBeenCalled();
+    },
+  );
+
+  it("never silently ignores an enabled extension when Cloud Computers are disabled", () => {
+    const load = vi.fn();
+    expect(() => workspaceDependencies({ publicOrigin: config.publicOrigin }, "1", load)).toThrow(
+      "require Cloud Computers",
+    );
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("requires named exports with a numeric API version and an async factory", async () => {
+    const open = vi.fn(async () => provider);
+    for (const module of [
+      null,
+      {},
+      { default: { apiVersion: 1, open } },
+      { apiVersion: "1", open },
+      { apiVersion: 2, open },
+      { apiVersion: 1, open: true },
+      { open },
+    ]) {
+      const dependencies = workspaceDependencies(config, "1", async () => module);
+      await expect(dependencies.workspaces!(database)).rejects.toThrow("does not implement API 1");
+    }
+    expect(open).not.toHaveBeenCalled();
+    const sync = workspaceDependencies(config, "1", async () => ({
+      apiVersion: 1,
+      open: () => provider,
+    }));
+    await expect(sync.workspaces!(database)).rejects.toThrow("invalid provider");
+  });
+
+  it("checks required methods and any optional capabilities that are advertised", async () => {
+    for (const result of [
+      undefined,
+      null,
+      {},
+      { views: provider.views },
+      { change: provider.change },
+      { ...provider, views: false },
+      { ...provider, change: [] },
+      { ...provider, setupPersonalLinux: true },
+      { ...provider, checkPersonalLinuxCapacity: 1 },
+      { ...provider, sshWake: 1 },
+      { ...provider, wake: 1 },
+      { ...provider, register: "yes" },
+      { ...provider, verifyPermit: null },
+    ]) {
+      const deps = workspaceDependencies(config, "1", async () => ({
+        apiVersion: 1,
+        open: async () => result,
+      }));
+      await expect(deps.workspaces!(database)).rejects.toThrow("invalid provider");
+    }
+  });
+
+  it("imports only the pinned entrypoint after public migration and waits for the extension", async () => {
+    const migration = Promise.withResolvers<void>();
+    const opening = Promise.withResolvers<WorkspaceProvider>();
+    const entered = Promise.withResolvers<void>();
+    startup.migrate.mockImplementationOnce(() => migration.promise);
+    const open = vi.fn<WorkspaceExtensionV1["open"]>(async () => {
+      entered.resolve();
+      return opening.promise;
+    });
+    const load = vi.fn(async () => ({ apiVersion: 1, open }));
+    const result = start(load);
+    expect(startup.migrate).toHaveBeenCalledExactlyOnceWith(database);
+    expect(load).not.toHaveBeenCalled();
+    migration.resolve();
+    await entered.promise;
+    expect(load).toHaveBeenCalledExactlyOnceWith(
+      "file:///var/run/opensteer-account-extension/workspace-v1.mjs",
+    );
+    expect(open).toHaveBeenCalledExactlyOnceWith({
+      database,
+      origin: "https://account.example.test:8443",
+      ControlPlaneError,
+    });
+    const context = open.mock.calls[0]![0];
+    expect(context.database).toBe(database);
+    expect(new context.ControlPlaneError("conflict", "Busy")).toBeInstanceOf(ControlPlaneError);
+    expect(startup.auth).not.toHaveBeenCalled();
+    expect(startup.store).not.toHaveBeenCalled();
+    class Extension implements WorkspaceProvider {
+      #ready = false;
+      async views() {
+        return new Map();
+      }
+      async change() {}
+      async wake() {}
+      async sshWake() {
+        return { state: "ready" as const };
+      }
+      async setupPersonalLinux() {
+        return this.#ready;
+      }
+      async checkPersonalLinuxCapacity() {
+        return this.#ready;
+      }
+      async verifyPermit() {
+        return this.#ready;
+      }
+      register(app: FastifyInstance) {
+        this.#ready = true;
+        app.get("/workspace-test", async () => ({ ready: this.#ready }));
+      }
+    }
+    const full = new Extension();
+    opening.resolve(full);
+    await expect(result).rejects.toBe(startup.reachedStore);
+    const workspace = startup.store.mock.calls[0]![1].workspaces!;
+    expect(workspace.sshWake).toBeTypeOf("function");
+    expect(workspace.setupPersonalLinux).toBeTypeOf("function");
+    expect(await workspace.checkPersonalLinuxCapacity!(1)).toBe(false);
+    expect(workspace.wake).toBeTypeOf("function");
+    expect(workspace.verifyPermit).toBeTypeOf("function");
+    const app = Fastify();
+    try {
+      workspace.register!(app);
+      expect(await workspace.checkPersonalLinuxCapacity!(1)).toBe(true);
+      expect((await app.inject("/workspace-test")).json()).toEqual({ ready: true });
+      expect(await full.verifyPermit()).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("refuses asynchronous or failed route registration without exposing the cause", async () => {
+    const app = Fastify();
+    try {
+      const fail = () => {
+        throw new Error("Sensitive detail");
+      };
+      for (const register of [fail, async () => fail(), async () => {}]) {
+        const dependencies = workspaceDependencies(config, "1", async () => ({
+          apiVersion: 1,
+          open: async () => ({ ...provider, register }),
+        }));
+        const workspace = await dependencies.workspaces!(database);
+        expect(() => workspace.register!(app)).toThrow(WorkspaceExtensionError);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("preserves the two-method v1 provider and legacy synchronous injection", async () => {
+    await expect(start(async () => ({ apiVersion: 1, open: async () => provider }))).rejects.toBe(
+      startup.reachedStore,
+    );
+    expect(startup.store.mock.calls[0]?.[1].workspaces).toBe(provider);
+    await expect(
+      startControlPlane(config, {
+        connectProvider: new MemoryConnectProvider(),
+        workspaces: () => provider,
+      }),
+    ).rejects.toBe(startup.reachedStore);
+    expect(startup.store.mock.calls[1]?.[1].workspaces).toBe(provider);
+  });
+
+  it("does not load an extension after a failed public migration", async () => {
+    const failure = new Error("Public migration failed");
+    startup.migrate.mockRejectedValueOnce(failure);
+    const load = vi.fn();
+    await expect(start(load)).rejects.toBe(failure);
+    expect(load).not.toHaveBeenCalled();
+    expect(startup.database.destroy).toHaveBeenCalledOnce();
+  });
+
+  it.each(["load", "open", "validate"])("fails closed and redacts %s failures", async (stage) => {
+    const fail = () => {
+      throw new Error("Sensitive internal detail", { cause: "Sensitive field" });
+    };
+    const result = start(async () => {
+      if (stage === "load") fail();
+      return {
+        apiVersion: 1,
+        open: async () => {
+          if (stage === "open") fail();
+          return {
+            ...provider,
+            get register() {
+              return fail();
+            },
+          };
+        },
+      };
+    });
+    await expect(result).rejects.toBeInstanceOf(WorkspaceExtensionError);
+    await expect(result).rejects.not.toHaveProperty("cause");
+    await expect(result).rejects.not.toThrow("Sensitive");
+    expect(startup.auth).not.toHaveBeenCalled();
+    expect(startup.store).not.toHaveBeenCalled();
+    expect(startup.database.destroy).toHaveBeenCalledOnce();
+  });
+});

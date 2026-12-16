@@ -287,8 +287,7 @@ else
     if valid_managed_egress "$result"; then
       save_managed_egress "$result"
     fi
-    # Managed Cloud Computers run always-on backups inside the Host; write restic credentials only
-    # when restoring a legacy restic snapshot onto a replacement VM.
+    # Provider snapshots cover the whole computer. Only a legacy restore needs restic credentials.
     if jq -e '.restoreSnapshot != null' "$result" >/dev/null; then
       for item in repository password accessKeyId secretAccessKey; do
         jq -er ".backup.$item" "$result" > "$home_dir/secrets/backup_$item"

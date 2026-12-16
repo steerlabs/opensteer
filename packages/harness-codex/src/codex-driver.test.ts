@@ -4,6 +4,7 @@ import { threadWaitMaxMs } from "@opensteer/agent-tools/tools";
 import { agentTools, requestToolNames } from "@opensteer/agent-tools";
 import { collisionSkills } from "@opensteer/shared/test-support/agentSkills";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -15,6 +16,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +37,10 @@ import {
 } from "@opensteer/core";
 import {
   Deferred,
+  resetSignInRenewalsForTest,
+  runningSupervisedProcesses,
+  signInRenewalAbandonMs,
+  signInRenewalsUnderWay,
   threadTitlePrompt,
   type HarnessAdapter,
   type HarnessEvent,
@@ -56,7 +62,9 @@ import {
   codexOthersHomeDirectory,
 } from "./index.js";
 import { CodexHarnessConfigSchema, MINIMUM_CODEX_CLI_VERSION } from "./config.js";
-import { CodexStdioClient } from "./process.js";
+import { renewCodexSignIn } from "./codex-driver.js";
+import { CodexStdioClient, codexTransportDefaults } from "./process.js";
+import { codexHostSignInFailures } from "./worker-sign-in.js";
 
 // A Run outside any task with nothing earlier to state, for a person whose
 // time zone is unknown: its thread context is one fixed line, so these turns
@@ -84,6 +92,29 @@ afterEach(async () => {
 });
 
 describe("Codex app-server harness", () => {
+  it.each(["apiKey", "chatgpt", "amazonBedrock", "unknown"])(
+    "classifies %s sign-ins",
+    async (type) => {
+      const fixture = await setup("happy");
+      const driver = new CodexHarnessDriver({ launch: fakeLaunch("account-" + type) });
+      const { environment, providerState, signal, workspacePath } = fixture.context;
+      const result = await driver.inspect({
+        environment,
+        providerState,
+        signal,
+        workingDirectory: workspacePath,
+        config: {},
+        sourceId: "openai",
+      });
+      expect(result).toMatchObject({
+        status: "ready",
+        workerEligibility:
+          type === "unknown" ? { allowed: false, reason: expect.any(String) } : { allowed: true },
+      });
+      await fixture.adapter.close();
+    },
+  );
+
   it.each([
     "text",
     "only",
@@ -4861,6 +4892,7 @@ describe("Codex sources", () => {
       { authorization: "Bearer endpoint-key", url: "https://openrouter.ai/api/v1/models" },
     ]);
     if (inspected.status !== "ready") throw new Error("Expected a ready endpoint inspection");
+    expect(inspected.workerEligibility).toEqual({ allowed: true });
     // A foreign endpoint's model list states no modalities, so no descriptor
     // claims one and the Host sends no picture to any of them.
     expect(inspected.models.every((model) => model.acceptsImages === undefined)).toBe(true);
@@ -6103,6 +6135,366 @@ describe("Codex provider retry visibility and budget", () => {
       await fixture.adapter.close();
     }
   });
+});
+
+it("signs a dedicated worker app-server in over stdio only after choosing the ephemeral store", async () => {
+  const launches: HarnessProcessLaunch[] = [];
+  const fixture = await setup("happy", {
+    sharedEngine: false,
+    personalContext: true,
+    environmentOverrides: { CODEX_API_KEY: "sk-test-worker" },
+    wrapProcessLaunch: (launch) => {
+      launches.push(launch);
+      return launch;
+    },
+  });
+  try {
+    const session = await fixture.adapter.startSession({
+      ...fixture.context,
+      worker: { executable: process.execPath },
+    });
+    try {
+      expect(launches).toHaveLength(1);
+      expect(launches[0]!.args).toContain('cli_auth_credentials_store="ephemeral"');
+      expect(launches[0]!.args.join(" ")).not.toContain("sk-test-worker");
+      expect(launches[0]!.environment.CODEX_API_KEY).toBeUndefined();
+      const calls = await fixture.capture();
+      const login = calls.findIndex((call) => call.method === "account/login/start");
+      expect(login).toBeGreaterThan(calls.findIndex((call) => call.method === "config/read"));
+      expect(login).toBeLessThan(calls.findIndex((call) => call.method === "thread/start"));
+      expect(calls[login]?.params).toEqual({ type: "apiKey", apiKey: "sk-test-worker" });
+    } finally {
+      await session.stop();
+    }
+  } finally {
+    await fixture.adapter.close();
+  }
+});
+
+function hostChatgptAuth(accessToken: string) {
+  const claims = Buffer.from(
+    JSON.stringify({ "https://api.openai.com/auth": { chatgpt_plan_type: "pro" } }),
+  ).toString("base64url");
+  return JSON.stringify({
+    auth_mode: "chatgpt",
+    OPENAI_API_KEY: null,
+    tokens: {
+      access_token: accessToken,
+      id_token: `header.${claims}.signature`,
+      refresh_token: "refresh-secret",
+      account_id: "acct-1",
+    },
+  });
+}
+
+it.each([
+  [
+    "answers a worker's refresh request once with the token the computer's Codex renewed",
+    "host-token-refresh",
+  ],
+  [
+    "refuses a worker's refresh request when the computer's Codex renews nothing",
+    "host-token-refresh-stuck",
+  ],
+  [
+    "refuses a worker's refresh request for another account than the Run started with",
+    "host-token-refresh-other-account",
+  ],
+])("%s", async (_, scenario) => {
+  const launches: HarnessProcessLaunch[] = [];
+  const fixture = await setup(scenario, {
+    sharedEngine: false,
+    personalContext: true,
+    wrapProcessLaunch: (launch) => {
+      launches.push(launch);
+      return launch;
+    },
+  });
+  const authFile = join(fixture.context.providerState.store.directory, "auth.json");
+  await mkdir(fixture.context.providerState.store.directory, { recursive: true });
+  await writeFile(authFile, hostChatgptAuth("access-current"), { mode: 0o600 });
+  const { CODEX_API_KEY: _key, ...inherited } = fixture.context.environment;
+  const environment = { ...inherited, FAKE_CODEX_RENEWED_AUTH: authFile };
+  const steps: string[] = [];
+  const signInRefused = vi.fn();
+  try {
+    const session = await fixture.adapter.startSession({
+      onStartupStep: (name) => steps.push(name),
+      ...fixture.context,
+      environment,
+      worker: { executable: process.execPath, signInRefused },
+    });
+    try {
+      const calls = await vi.waitUntil(
+        async () => {
+          const captured = await fixture.capture();
+          return captured.some((call) => call.id === "token-refresh-1") && captured;
+        },
+        { timeout: 5_000 },
+      );
+      expect(steps).toEqual([
+        "initializeDone",
+        "featuresDone",
+        "configRead1Done",
+        "loginDone",
+        "configRead2Done",
+        "skillsDone",
+        "threadStartDone",
+        "mcpStatusDone",
+      ]);
+      // Only the worker's own app-server was launched through the worker seam.
+      expect(launches).toHaveLength(1);
+      expect(launches[0]!.args).toContain('cli_auth_credentials_store="ephemeral"');
+      const launched = JSON.stringify(launches[0]);
+      for (const secret of ["access-current", "refresh-secret", "access-renewed"])
+        expect(launched).not.toContain(secret);
+      const login = calls.find((call) => call.method === "account/login/start");
+      expect(login?.params).toEqual({
+        type: "chatgptAuthTokens",
+        accessToken: "access-current",
+        chatgptAccountId: "acct-1",
+        chatgptPlanType: "pro",
+      });
+      const renewals = calls.filter(
+        (call) =>
+          call.method === "account/read" &&
+          (call.params as { refreshToken?: boolean } | undefined)?.refreshToken === true,
+      );
+      // Another account is refused without asking the computer to renew anything.
+      expect(renewals).toHaveLength(scenario === "host-token-refresh-other-account" ? 0 : 1);
+      const answer = calls.find((call) => call.id === "token-refresh-1");
+      if (scenario === "host-token-refresh") {
+        expect(answer?.result).toEqual({
+          accessToken: "access-renewed",
+          chatgptAccountId: "acct-1",
+          chatgptPlanType: "pro",
+        });
+      } else {
+        const failure =
+          scenario === "host-token-refresh-stuck"
+            ? codexHostSignInFailures.notRenewed
+            : codexHostSignInFailures.otherAccount;
+        expect(answer?.error).toMatchObject({ message: failure.message });
+        expect(JSON.stringify(answer)).not.toContain("access-current");
+        // The turn that then fails says so in Opensteer's words, not Codex's advice to log out.
+        const events = observe(session.events);
+        await session.execute({ ...fixture.turn("Hello"), environment });
+        const failed = await events.waitFor("run.failed");
+        expect(failed.data).toMatchObject({ message: failure.message, retryable: true });
+        expect(JSON.stringify(failed)).not.toMatch(/log out|sign out|access-current/iu);
+      }
+      // The message sends the person back to the computer, so the next Run is kept there.
+      expect(signInRefused).toHaveBeenCalledTimes(scenario === "host-token-refresh-stuck" ? 1 : 0);
+      // The Runner never wrote the sign-in itself; the computer's Codex did, or nothing did.
+      const auth = JSON.parse(await readFile(authFile, "utf8"));
+      expect(auth.tokens.refresh_token).toBe(
+        scenario === "host-token-refresh" ? "refresh-renewed" : "refresh-secret",
+      );
+    } finally {
+      await session.stop();
+    }
+  } finally {
+    await fixture.adapter.close();
+  }
+});
+
+it("reports an engine whose sign-in on a worker was refused, at the login or in a turn", async () => {
+  for (const scenario of [
+    "host-token-login-refused",
+    "host-token-unauthorized",
+    "host-token-login-retry",
+    "host-token-login-internal",
+  ]) {
+    const fixture = await setup(scenario, { sharedEngine: false, personalContext: true });
+    const { directory } = fixture.context.providerState.store;
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "auth.json"), hostChatgptAuth("access-current"), {
+      mode: 0o600,
+    });
+    const { CODEX_API_KEY: _key, ...environment } = fixture.context.environment;
+    const signInRefused = vi.fn();
+    const start = fixture.adapter.startSession({
+      ...fixture.context,
+      environment,
+      worker: { executable: process.execPath, signInRefused },
+    });
+    try {
+      if (scenario === "host-token-login-retry" || scenario === "host-token-login-internal") {
+        await expect(start).rejects.toThrow("temporary failure");
+        expect(signInRefused).not.toHaveBeenCalled();
+        continue;
+      }
+      if (scenario === "host-token-login-refused") {
+        await expect(start).rejects.toThrow("unknown variant");
+      } else {
+        const session = await start;
+        const events = observe(session.events);
+        await session.execute({ ...fixture.turn("Hello"), environment });
+        await events.waitFor("run.failed");
+        await session.stop();
+      }
+      expect(signInRefused).toHaveBeenCalledOnce();
+      expect(JSON.stringify(signInRefused.mock.calls)).not.toContain("access-current");
+    } finally {
+      await fixture.adapter.close();
+    }
+  }
+});
+
+it("leaves the computer's Codex to finish a renewal however long it takes, never timing it out", async () => {
+  const fixture = await setup("host-token-refresh", { personalContext: true });
+  const authFile = join(fixture.context.providerState.store.directory, "auth.json");
+  await mkdir(fixture.context.providerState.store.directory, { recursive: true });
+  await writeFile(authFile, hostChatgptAuth("access-current"), { mode: 0o600 });
+  const held = await heldRequests("account/read");
+  try {
+    const renewal = renewCodexSignIn({
+      environment: {
+        ...fixture.context.environment,
+        FAKE_CODEX_RENEWED_AUTH: authFile,
+        FAKE_CODEX_HOLD: held.environment,
+      },
+      providerState: fixture.context.providerState,
+      source: { sourceId: "openai", baseUrl: undefined },
+      launch: { executable: process.execPath, arguments: [fakeServer] },
+      // Far shorter than reading the capture below takes: any deadline would have passed.
+      transport: { ...codexTransportDefaults, requestTimeoutMs: 1 },
+      workingDirectory: fixture.context.workspacePath,
+    });
+    let settled = false;
+    void renewal.finally(() => (settled = true)).catch(() => undefined);
+    await vi.waitUntil(
+      async () =>
+        (await fixture.capture()).some(
+          (call) =>
+            call.method === "account/read" &&
+            (call.params as { refreshToken?: boolean } | undefined)?.refreshToken === true,
+        ),
+      { timeout: 5_000 },
+    );
+    expect(settled).toBe(false);
+    await held.release("account/read");
+    await renewal;
+    // The process was still there to write what the provider issued.
+    expect(JSON.parse(await readFile(authFile, "utf8")).tokens.refresh_token).toBe(
+      "refresh-renewed",
+    );
+  } finally {
+    await fixture.adapter.close();
+  }
+});
+
+/** Every process under `root`, itself included, as a look at the whole computer finds them. */
+function processTree(root: number): number[] {
+  const rows = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .map((row) => row.trim().split(/\s+/u).map(Number) as [number, number]);
+  const found = new Set(rows.some(([pid]) => pid === root) ? [root] : []);
+  for (let size = -1; size !== found.size;) {
+    size = found.size;
+    for (const [pid, parent] of rows) if (found.has(parent)) found.add(pid);
+  }
+  return [...found];
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+it.skipIf(process.platform === "win32")(
+  "ends every process of a renewal it gives up on, so that nothing keeps the computer awake",
+  async () => {
+    resetSignInRenewalsForTest();
+    const directory = await mkdtemp(join(tmpdir(), "codex-hung-"));
+    temporaryDirectories.push(directory);
+    // An installed Codex, which is started with no arguments of its own.
+    const executable = join(directory, "codex");
+    await writeFile(
+      executable,
+      `#!/bin/sh\n[ "$1" = --version ] && echo "codex-cli ${MINIMUM_CODEX_CLI_VERSION}" && exit\nexec "${process.execPath}" "${fakeServer}" "$@"\n`,
+    );
+    await chmod(executable, 0o755);
+    const held = await heldRequests("account/read");
+    // It ignores a polite end, and has a process of its own.
+    const fixture = await setup("ignore-termination", {
+      executable,
+      environmentOverrides: { FAKE_CODEX_HOLD: held.environment },
+    });
+    const { environment, providerState } = fixture.context;
+    const { directory: home } = providerState.store;
+    await mkdir(home, { recursive: true });
+    const claims = Buffer.from(JSON.stringify({ exp: 1 })).toString("base64url");
+    await writeFile(join(home, "auth.json"), hostChatgptAuth(`header.${claims}.signature`), {
+      mode: 0o600,
+    });
+    const engines = () =>
+      runningSupervisedProcesses().filter(
+        (running) =>
+          running.environment.FAKE_CODEX_CAPTURE_PATH === environment.FAKE_CODEX_CAPTURE_PATH,
+      );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const launch = fixture.adapter.workerLaunch!({
+        environment,
+        providerState,
+        personalContext: true,
+        engineVerdicts: { placeable: async () => true, distrust: () => undefined },
+      });
+      await vi.waitFor(
+        async () =>
+          expect((await fixture.capture()).map(({ method }) => method)).toContain("account/read"),
+        { timeout: 4_000 },
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      // The Run stays on the computer, and the renewal goes on by itself.
+      expect(await launch).toBeUndefined();
+      expect(engines()).toHaveLength(1);
+      const processes = processTree(engines()[0]!.pid);
+      // At least the supervisor, Codex and Codex's own.
+      expect(processes.length).toBeGreaterThanOrEqual(3);
+      expect(signInRenewalsUnderWay()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(signInRenewalAbandonMs - 60_000);
+      expect(processes.filter(alive)).toEqual(processes);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(processes.filter(alive)).toEqual([]);
+      }, 4_000);
+      await vi.waitFor(() => expect(engines()).toEqual([]));
+      await vi.waitFor(() => expect(signInRenewalsUnderWay()).toEqual([]));
+    } finally {
+      vi.useRealTimers();
+      for (const engine of engines()) engine.control("force");
+      await fixture.adapter.close();
+    }
+  },
+);
+
+it("redacts a worker key echoed by a failed protocol login", async () => {
+  const fixture = await setup("echo-worker-key", {
+    sharedEngine: false,
+    personalContext: true,
+    environmentOverrides: { CODEX_API_KEY: "worker-secret-example" },
+  });
+  try {
+    await expect(
+      fixture.adapter.startSession({
+        ...fixture.context,
+        worker: { executable: process.execPath },
+      }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("Rejected [REDACTED]"),
+      details: expect.not.objectContaining({ rpcData: "worker-secret-example" }),
+    });
+  } finally {
+    await fixture.adapter.close();
+  }
 });
 
 describe("CodexHarnessDriver.tryPrepareFast marker verification", () => {

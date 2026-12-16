@@ -8,7 +8,11 @@ import {
   PhoneDisplayNavigationButtonsSchema,
 } from "./devices.js";
 import { hostApi } from "./host-api.js";
-import { DeviceMachineSummarySchema, MachineSummarySchema } from "./machines.js";
+import {
+  DeviceMachineSummarySchema,
+  MachineSummarySchema,
+  RemovedDeviceSummarySchema,
+} from "./machines.js";
 
 const ready = { state: "ready", reason: null };
 const phone = {
@@ -70,7 +74,7 @@ describe("Device projection and commands", () => {
       revocable: true,
       status: "offline",
     };
-    expect(MachineSummarySchema.parse(legacy)).toEqual(legacy);
+    expect(MachineSummarySchema.parse(legacy)).toStrictEqual(legacy);
     const device = {
       ...legacy,
       id: createId("device"),
@@ -94,6 +98,17 @@ describe("Device projection and commands", () => {
       false,
     );
   });
+  it("leaves removed device history unchanged", () => {
+    const device = {
+      id: createId("device"),
+      name: "Cloud Computer",
+      runnerId: createId("runner"),
+      environmentIds: [createId("environment")],
+      removedAt: "2026-12-01T00:00:00.000Z",
+    };
+    expect(RemovedDeviceSummarySchema.parse(device)).toStrictEqual(device);
+  });
+
   it("declares attach/detach CAS commands without hardware identity", () => {
     const dispatch = hostApi["commands.dispatch"];
     const command = {

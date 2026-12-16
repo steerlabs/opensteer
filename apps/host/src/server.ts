@@ -57,6 +57,11 @@ import type { DeviceAccessService } from "./administration/device-access-service
 import type { DeviceDriverManagementPort } from "./administration/device-driver-service.js";
 import { consumeAnonymousRateLimit } from "./identity/anonymous-rate-limit.js";
 import { installClientAddress, installTrustedProxy } from "./identity/anonymous-client-address.js";
+import {
+  registerManagedWorkspaceRoute,
+  type managedWorkspaceComputer,
+  type managedWorkspaceEnrollment,
+} from "./identity/managed-workspace.js";
 import { registerManagedHomeClaimRoute } from "./identity/managed-home-claim.js";
 import { deviceAccess, deviceAllowed, type MachineAccessPolicy } from "@opensteer/protocol";
 import {
@@ -240,6 +245,9 @@ import {
   runFileNameHeader,
   runFileProofHeader,
   runFileTransferContentType,
+  AgentHomeSeedIdSchema,
+  agentHomeHandoverRoute,
+  agentHomeTreeContentType,
 } from "@opensteer/protocol";
 import { type HostToBrowserRelayMessage } from "@opensteer/protocol/browser-relay";
 import { BoundedAsyncInbox, BoundedInboxOverflowError } from "@opensteer/shared/boundedAsyncInbox";
@@ -433,6 +441,13 @@ export interface HostServerDependencies {
   readonly superseded?: () => boolean;
   /** Writes this Opensteer's plain archive, live (`exportDeployment`), for the owner's download. */
   readonly exportArchive?: (output: import("node:stream").Writable) => Promise<unknown>;
+  /**
+   * A moved-in Agent home waiting for the main computer on its own machine (`AgentHomeHandover`):
+   * the tree for the holder of the welcome's offer.
+   */
+  readonly agentHomeHandover?: {
+    readonly open: (seedId: string, token: string) => Promise<AsyncIterable<Buffer>>;
+  };
   /** The sealed archive of the move this Home is sealed for, once written. */
   readonly transferArchive?: (
     transferId: string,
@@ -591,6 +606,11 @@ export interface HostServerDependencies {
   /** Present when reachability is routed personal. */
   readonly personalRemoteAccess?: { readonly service: PersonalRemoteAccessService } | undefined;
   /** A Cloud Computer's Home: where its Account claims it, once. */
+  readonly enrollManagedWorkspace?: ReturnType<typeof managedWorkspaceEnrollment>;
+  readonly managedWorkspace?: Pick<
+    ReturnType<typeof managedWorkspaceComputer>,
+    "identify" | "request"
+  >;
   readonly managedHomeClaim?: Pick<
     import("./identity/managed-home-claim.js").ManagedHomeClaimService,
     "claim"
@@ -965,6 +985,15 @@ export async function createHostServer(
       }
     : undefined;
   if (connectionRoutes) registerConnectionRoutes(app, connectionRoutes);
+  if (dependencies.enrollManagedWorkspace)
+    registerManagedWorkspaceRoute(app, dependencies.enrollManagedWorkspace, (address) =>
+      consumeAnonymousRateLimit(
+        dependencies.store.database,
+        `managed-workspace:${address}`,
+        30,
+        new Date(),
+      ),
+    );
   if (dependencies.managedHomeClaim)
     registerManagedHomeClaimRoute(app, dependencies.managedHomeClaim, (address) =>
       consumeAnonymousRateLimit(
@@ -1113,7 +1142,12 @@ export async function createHostServer(
   registerDesktopUpdateMaintenance(
     app,
     dependencies.authenticator,
-    dependencies.personalRemoteAccess?.service.desktopUpdates ?? null,
+    // A desktop app reports to this Home only through the local supervisor's routes below. A
+    // Home without one (a Cloud Computer's) has no app to update, and says so rather than
+    // telling the person to open Opensteer on a computer that has no such app.
+    dependencies.localBootstrap
+      ? (dependencies.personalRemoteAccess?.service.desktopUpdates ?? null)
+      : null,
     dependencies.store.database,
   );
   if (dependencies.exportArchive)
@@ -1926,6 +1960,17 @@ export async function createHostServer(
         });
       return rpcSuccess(hostApi["problems.get"].success.parse(await dependencies.problems.view()));
     },
+    "machines.wakeWorkspace": async ({ environmentId }, context) => {
+      const ownerId = requireRpcSession(context).user.id;
+      await requirePersonalOwner(dependencies.store.database, ownerId);
+      if (!dependencies.managedWorkspace)
+        throw new OpensteerError({
+          code: "not_found",
+          message: "This Home has no Linux workspace.",
+        });
+      await dependencies.managedWorkspace.request(ownerId, environmentId, context.signal);
+      return rpcSuccess({});
+    },
     "machines.list": async (_input, context) => {
       const session = requireRpcSession(context);
       const summaries = await machineSummaries(session);
@@ -2114,6 +2159,7 @@ export async function createHostServer(
     | "voice.stop"
     | "machine.access.history"
     | "machines.list"
+    | "machines.wakeWorkspace"
     | "problems.get"
     | "requests.list"
     | "requests.read"
@@ -3543,6 +3589,18 @@ export async function createHostServer(
       return reply.code(204).send();
     },
   );
+
+  // Every Home answers here; only a Home whose Agent home lives on its personal Linux computer
+  // ever offers a handover, and any other refuses it as it refuses a wrong token.
+  const handover = dependencies.agentHomeHandover;
+  app.get(agentHomeHandoverRoute, { config: unversionedRoute }, async (request, reply) => {
+    const token = requireBearerToken(request);
+    const { seedId } = z.strictObject({ seedId: AgentHomeSeedIdSchema }).parse(request.params);
+    if (!handover)
+      throw new OpensteerError({ code: "forbidden", message: "This handover is not available." });
+    const tree = Readable.from(await handover.open(seedId, token), { objectMode: false });
+    return reply.header("cache-control", "no-store").type(agentHomeTreeContentType).send(tree);
+  });
 
   app.get("/v1/runner/file-transfers/:id", { config: unversionedRoute }, async (request, reply) => {
     const token = requireBearerToken(request);

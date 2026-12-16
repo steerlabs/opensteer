@@ -370,6 +370,34 @@ describe("useAiSetup", () => {
     return <span>{due ? "due" : "not-due"}</span>;
   }
 
+  it("explains where to check startup on a sleeping Cloud Computer, without requesting a sign-in", async () => {
+    const main = mainEnvironment([runnableDriver("codex", "openai")]);
+    const client = makeHostClient({
+      environments: [{ ...main, managedWorkspace: true, connected: false, status: "disconnected" }],
+      harnesses: [],
+    });
+    state.hostClient = client;
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const route = {
+      key: "setup-ai",
+      name: "SetupAi",
+      params: { deploymentId: "dep_mobile_1" },
+    } as never;
+    await act(async () =>
+      root?.render(
+        <>
+          <Probe client={client} />
+          <SetupAiScreen route={route} />
+        </>,
+      ),
+    );
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Sign in once on your Cloud Computer");
+    expect(container.textContent).toContain("Settings → Account → Cloud Computer");
+  });
+
   it("navigates to SetupAi when a Home has zero ready AI and actionable plans", async () => {
     const client = makeHostClient({
       environments: [mainEnvironment([runnableDriver("codex", "openai")])],

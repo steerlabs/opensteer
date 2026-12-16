@@ -5,7 +5,11 @@ import {
   cloudComputerFailure,
 } from "../connections/account-cloud-computers.js";
 import { AccountRequestError } from "../connections/account-deployment-directory.js";
-import { MockCloudComputerAccount, mockCloudComputerId } from "../mock/mock-cloud-computers.js";
+import {
+  MockCloudComputerAccount,
+  mockCloudComputerDeploymentId,
+  mockCloudComputerId,
+} from "../mock/mock-cloud-computers.js";
 import {
   accountOpensteerElsewhere,
   CloudComputerClient,
@@ -168,6 +172,145 @@ describe("Cloud Computer screen", () => {
     stop();
   });
 
+  it("follows a move started elsewhere from waiting to preparing to ready", async () => {
+    const account = new MockCloudComputerAccount("waiting");
+    const { store, stop, schedule } = await started(account);
+    expect(store.getSnapshot().screen).toMatchObject({
+      kind: "computer",
+      computer: {
+        transferFrom: mockCloudComputerDeploymentId,
+        deploymentId: null,
+        status: { reason: expect.stringContaining("Change… next to Main computer") },
+      },
+    });
+    expect(schedule.pending).toMatchObject([{ ms: 30_000 }]);
+    vi.spyOn(account, "read")
+      .mockResolvedValueOnce(await new MockCloudComputerAccount("preparing").read())
+      .mockResolvedValueOnce(await new MockCloudComputerAccount("ready").read());
+    await schedule.fire();
+    await vi.waitFor(() => expect(store.getSnapshot().screen.kind).toBe("preparing"));
+    expect(schedule.pending).toMatchObject([{ ms: 5_000 }]);
+    await schedule.fire();
+    await vi.waitFor(() =>
+      expect(store.getSnapshot().screen).toMatchObject({
+        kind: "computer",
+        computer: { deploymentId: mockCloudComputerDeploymentId, status: { label: "Running" } },
+      }),
+    );
+    expect(store.getSnapshot().screen).not.toHaveProperty("computer.transferFrom");
+    expect(schedule.pending).toHaveLength(0);
+    stop();
+  });
+
+  it("bounds waiting for an owner to start a move and still accepts a manual check", async () => {
+    let now = 0;
+    const account = new MockCloudComputerAccount("waiting");
+    const schedule = manualSchedule();
+    const store = new CloudComputerClient({
+      account,
+      schedule: schedule.schedule,
+      now: () => now,
+    });
+    const stop = store.start();
+    await vi.waitFor(() => expect(schedule.pending).toHaveLength(1));
+    now += 5 * 60_000;
+    await schedule.fire();
+    expect(schedule.pending).toHaveLength(0);
+    await store.refresh();
+    expect(schedule.pending).toHaveLength(0);
+    vi.spyOn(account, "read").mockResolvedValue(
+      await new MockCloudComputerAccount("preparing").read(),
+    );
+    await store.refresh();
+    expect(schedule.pending).toHaveLength(1);
+    stop();
+    expect(schedule.pending).toHaveLength(0);
+  });
+
+  it("does not poll Linux from the desktop root or a cached search observer", async () => {
+    const account = new MockCloudComputerAccount("ready");
+    const answer = await account.read();
+    if (!answer.ok) throw new Error("Missing account fixture");
+    const current = answer.data.computers[0];
+    if (current?.status !== "ready") throw new Error("Missing running computer");
+    vi.spyOn(account, "read").mockResolvedValue({
+      ok: true,
+      data: {
+        ...answer.data,
+        computers: [
+          {
+            ...current,
+            workspace: {
+              state: "running",
+              revision: 3,
+              keys: [],
+              alwaysOn: true,
+              activeWorkers: 2,
+              workerLimit: 4,
+            },
+          },
+        ],
+      },
+    });
+    const { schedule, stop } = await started(account);
+    try {
+      expect(schedule.pending).toHaveLength(0);
+    } finally {
+      stop();
+    }
+  });
+
+  it("refreshes stale root state on opening settings, once per read", async () => {
+    let now = 100;
+    const account = new MockCloudComputerAccount("suspended");
+    const read = vi.spyOn(account, "read");
+    const store = new CloudComputerClient({ account, now: () => now });
+    const stop = store.start();
+    try {
+      store.checkSettings();
+      await vi.waitFor(() => expect(store.getSnapshot().screen.kind).toBe("computer"));
+      store.checkSettings();
+      expect(read).toHaveBeenCalledOnce();
+      now += 10_000;
+      read.mockResolvedValueOnce(await new MockCloudComputerAccount("ready").read());
+      store.checkSettings();
+      store.checkSettings();
+      await vi.waitFor(() =>
+        expect(store.getSnapshot().screen).toMatchObject({
+          computer: { deploymentId: mockCloudComputerDeploymentId },
+        }),
+      );
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
+  });
+
+  it("releases the settings check and action when a native transport rejects", async () => {
+    let now = 0;
+    const account = new MockCloudComputerAccount("suspended");
+    vi.spyOn(account, "read").mockRejectedValueOnce(new Error("IPC closed"));
+    const action = vi.spyOn(account, "act").mockRejectedValueOnce(new Error("IPC closed"));
+    const store = new CloudComputerClient({ account, now: () => now });
+    await store.refresh();
+    expect(store.getSnapshot().screen).toMatchObject({
+      kind: "failed",
+      failure: { kind: "unreachable" },
+    });
+    now += 10_000;
+    store.checkSettings();
+    await vi.waitFor(() => expect(store.getSnapshot().screen.kind).toBe("computer"));
+    const input = { action: "resume", id: mockCloudComputerId } as const;
+    expect(await store.act(input)).toBe(false);
+    expect(store.getSnapshot()).toMatchObject({
+      pending: null,
+      actionFailure: expect.stringContaining("couldn’t reach"),
+    });
+    expect(action).toHaveBeenCalledOnce();
+    expect(await store.act(input)).toBe(true);
+    expect(store.getSnapshot().actionFailure).toBeNull();
+  });
+
   it("reads again on return without depending on a redirect", async () => {
     const account = new MockCloudComputerAccount("none");
     const read = vi.spyOn(account, "read");
@@ -225,6 +368,52 @@ describe("Cloud Computer screen", () => {
 });
 
 describe("Cloud Computer actions", () => {
+  it("ignores stale reads, actions and checkout callbacks after changing accounts", async () => {
+    const account = new MockCloudComputerAccount("ready");
+    let active = true;
+    const finished = Promise.withResolvers<void>();
+    const read = vi.spyOn(account, "read");
+    const act = vi.spyOn(account, "act");
+    const original = new CloudComputerClient({ account, current: () => active });
+    await original.refresh();
+    const result = await account.read();
+    read.mockImplementationOnce(async () => {
+      await finished.promise;
+      return result;
+    });
+    act.mockImplementationOnce(async () => {
+      await finished.promise;
+      return { ok: false, failure: { kind: "refused", message: "previous user" } };
+    });
+    const input = { action: "suspend", id: mockCloudComputerId } as const;
+    const pendingRead = original.refresh();
+    const pendingAction = original.act(input);
+    const before = original.getSnapshot();
+    active = false;
+    finished.resolve();
+    await pendingRead;
+    expect(await pendingAction).toBe(false);
+    expect(original.getSnapshot()).toBe(before);
+    read.mockClear();
+    act.mockClear();
+    const next = new CloudComputerClient({ account });
+    original.checkoutOpened();
+    await original.refresh();
+    expect(await original.act(input)).toBe(false);
+    expect(original.getSnapshot()).toBe(before);
+    expect(next.getSnapshot()).toMatchObject({
+      actionFailure: null,
+      checkoutFollowed: false,
+      pending: null,
+      views: null,
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(act).not.toHaveBeenCalled();
+    await next.refresh();
+    expect(read).toHaveBeenCalledOnce();
+    expect(await next.act(input)).toBe(true);
+  });
+
   it("suspends, resumes and deletes with the typed confirmation", async () => {
     const { store, stop } = await started(new MockCloudComputerAccount("ready"));
     expect(await store.act({ action: "suspend", id: mockCloudComputerId })).toBe(true);
@@ -282,6 +471,40 @@ describe("Cloud Computer Account client", () => {
         { method: "DELETE", body: JSON.stringify({ confirmation: `DELETE:${id}` }) },
       ],
     ]);
+  });
+
+  it("sends worker settings to the owner route and reads the updated allowance", async () => {
+    const workspace = {
+      state: "running",
+      revision: 3,
+      alwaysOn: false,
+      keys: [],
+      activeWorkers: 0,
+      workerLimit: 4,
+      workerAccess: { revision: 2, limit: 2 },
+      workers: [],
+    };
+    const accountRequest = vi.fn(async () => ({
+      id,
+      egress: "assigned",
+      status: "ready",
+      address: "https://home.example.com",
+      workspace,
+    }));
+    const client = new AccountCloudComputerClient({ transport: { accountRequest } });
+    const request = {
+      revision: 3,
+      change: { kind: "allow-workers", accessRevision: 1, limit: 2, durationHours: 8 },
+    } as const;
+    const result = await client.act({ action: "workspace", id, request });
+    expect(result).toMatchObject({ ok: true, data: { workspace } });
+    expect(accountRequest).toHaveBeenCalledExactlyOnceWith(
+      `/v1/account/cloud-computers/${id}/workspace`,
+      {
+        method: "POST",
+        body: JSON.stringify(request),
+      },
+    );
   });
 
   it("passes the one-Opensteer refusal on in its own plain sentence", () => {
@@ -442,7 +665,7 @@ describe("what the Account reports about a Cloud Computer", () => {
       cloudComputerDetail({ ...suspended, lapseDeletesAt: "2027-01-08T12:00:00.000Z" }, "en-US")
         .lapse,
     ).toBe(
-      "Unless the payment is fixed, it’s deleted on Jan 8, 2027 with its disk and snapshots, and nothing on it can be brought back.",
+      "Unless the payment is fixed, it’s deleted on Jan 8, 2027 with its disk and snapshots, and nothing on it can be brought back. If you have a Linux workspace, its files, installed software and workers are deleted too.",
     );
   });
 
@@ -529,7 +752,7 @@ describe("what the Account reports about a Cloud Computer", () => {
         }),
       ).message,
     ).toBe(
-      "Your subscription ended. Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and snapshots, and nothing on it can be brought back.",
+      "Your subscription ended. Fix the payment in Manage billing. After 30 days unpaid, it’s deleted with its disk and snapshots, and nothing on it can be brought back. If you have a Linux workspace, its files, installed software and workers are deleted too.",
     );
   });
 });

@@ -101,14 +101,21 @@ async function stagingUnder(
   return { databaseDumpPath: join(directory, "database.dump"), trees };
 }
 
+// The sender's umask can remove group and world bits at creation. Set the
+// source permissions explicitly so each round trip exercises the archived mode.
+async function fixtureFile(path: string, content: string, mode: number) {
+  await writeFile(path, content, { mode: 0o600 });
+  await chmod(path, mode);
+}
+
 async function sourceArchive(): Promise<Buffer> {
   const plugins = join(root, "source", "plugins");
   const home = join(root, "source", "home");
   await mkdir(join(plugins, "data", "packages"), { recursive: true });
   await writeFile(join(plugins, "data", "packages", "a.json"), "{}");
   await mkdir(join(home, "deep", "x".repeat(120)), { recursive: true });
-  await writeFile(join(home, "deep", "x".repeat(120), "notes.md"), "hello", { mode: 0o640 });
-  await writeFile(join(home, "run.sh"), "#!/bin/sh\n", { mode: 0o755 });
+  await fixtureFile(join(home, "deep", "x".repeat(120), "notes.md"), "hello", 0o640);
+  await fixtureFile(join(home, "run.sh"), "#!/bin/sh\n", 0o755);
   await writeFile(join(home, "big.bin"), Buffer.alloc(5 * 1024 * 1024, 7));
   await symlink("/etc/passwd", join(home, "link"));
   await mkdir(join(root, "source", "empty"));
@@ -205,7 +212,7 @@ describe("the plaintext container", () => {
   it("fails, without crashing, when an entry cannot be read, naming the path", async () => {
     const home = join(root, "unreadable");
     await mkdir(home);
-    await writeFile(join(home, "secret"), "x", { mode: 0o000 });
+    await fixtureFile(join(home, "secret"), "x", 0o000);
     await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
     await mkdir(join(root, "spool"));
     const output = new Writable({ write: (_chunk, _encoding, callback) => callback() });
@@ -227,7 +234,7 @@ describe("the plaintext container", () => {
   it("archives hard-linked regular files inside a tree under each name", async () => {
     const home = join(root, "hardlinks");
     await mkdir(join(home, "nested"), { recursive: true });
-    await writeFile(join(home, "original.txt"), "shared-bytes", { mode: 0o640 });
+    await fixtureFile(join(home, "original.txt"), "shared-bytes", 0o640);
     await link(join(home, "original.txt"), join(home, "nested", "alias.txt"));
     await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
     await mkdir(join(root, "spool"));
@@ -262,8 +269,8 @@ describe("the plaintext container", () => {
     const readonlyDir = join(home, "readonly");
     const nestedDir = join(readonlyDir, "nested");
     await mkdir(nestedDir, { recursive: true });
-    await writeFile(join(readonlyDir, "top.txt"), "top", { mode: 0o444 });
-    await writeFile(join(nestedDir, "deep.txt"), "deep", { mode: 0o444 });
+    await fixtureFile(join(readonlyDir, "top.txt"), "top", 0o444);
+    await fixtureFile(join(nestedDir, "deep.txt"), "deep", 0o444);
     await chmod(nestedDir, 0o555);
     await chmod(readonlyDir, 0o555);
     const out = join(root, "ro-out");
@@ -307,8 +314,8 @@ describe("the plaintext container", () => {
     const home = join(root, "ro-root-source");
     const nestedDir = join(home, "nested");
     await mkdir(nestedDir, { recursive: true });
-    await writeFile(join(home, "root.txt"), "root", { mode: 0o444 });
-    await writeFile(join(nestedDir, "child.txt"), "child", { mode: 0o444 });
+    await fixtureFile(join(home, "root.txt"), "root", 0o444);
+    await fixtureFile(join(nestedDir, "child.txt"), "child", 0o444);
     await chmod(nestedDir, 0o555);
     await chmod(home, 0o555);
     const out = join(root, "ro-root-deferred");

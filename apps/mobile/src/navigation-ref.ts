@@ -34,6 +34,46 @@ export function resetRoot(state: InitialState): void {
   if (navigationRef.isReady()) navigationRef.resetRoot(state);
 }
 
+// Opening a Home publishes the local selection before the Account exchange
+// finishes. Only the Cloud Computer screen requesting another settings page may
+// finish that handoff. A different route, selection or account moves on normally.
+let cloudSettingsRequest: { key: string; deploymentId: string } | null = null;
+
+export function holdForCloudSettings(deploymentId: string): () => void {
+  const route = navigationRef.getCurrentRoute();
+  if (route?.name !== "CloudComputer") return () => {};
+  const request = { key: route.key, deploymentId };
+  cloudSettingsRequest = request;
+  return () => {
+    if (cloudSettingsRequest === request) cloudSettingsRequest = null;
+  };
+}
+
+export function openCloudSettings(
+  deploymentId: string,
+  page: "SettingsExternalAgents" | "SettingsAI",
+): void {
+  const base = navigationRef.getRootState()?.routes[0];
+  if (
+    base?.name === "Home" &&
+    base.params &&
+    "deploymentId" in base.params &&
+    base.params.deploymentId === deploymentId
+  ) {
+    if (page === "SettingsAI") navigationRef.navigate("SettingsAI", { deploymentId });
+    else navigationRef.navigate("SettingsExternalAgents", { deploymentId });
+    return;
+  }
+  // Nothing from the previous Home may remain behind the new screen.
+  resetRoot({
+    index: 1,
+    routes: [
+      { name: "Home", params: { deploymentId } },
+      { name: page, params: { deploymentId } },
+    ],
+  });
+}
+
 /** Moves the root stack when the client's published selection changes, outside deferred modals. */
 export function reconcileRootSelection(input: {
   readonly destinations: Pick<PendingDestination, "reconciled" | "selectionToReconcile">;
@@ -48,6 +88,12 @@ export function reconcileRootSelection(input: {
     return;
   const state = navigationRef.getRootState();
   if (state === undefined) return;
+  if (
+    cloudSettingsRequest &&
+    cloudSettingsRequest.key === state.routes[state.index]?.key &&
+    cloudSettingsRequest.deploymentId === selection.deploymentId
+  )
+    return;
   const base = state.routes[0];
   const baseId = base?.params && "deploymentId" in base.params ? base.params.deploymentId : null;
   const transition = selectionRootTransition({

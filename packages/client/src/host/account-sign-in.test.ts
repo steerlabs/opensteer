@@ -50,6 +50,7 @@ function fixture(
     localRunnerId?: string | null;
     refuseBrowse?: string;
     authentication?: HarnessAuthenticationEnvelope["authentication"];
+    selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
   } = {},
 ) {
   const harness = {
@@ -181,6 +182,7 @@ function fixture(
     target,
     errorMessage: (cause) => (cause instanceof Error ? cause.message : "Failed"),
     ...(options.localRunnerId === undefined ? {} : { localRunnerId: options.localRunnerId }),
+    ...(options.selectMethod ? { selectMethod: options.selectMethod } : {}),
   });
   return {
     flow,
@@ -480,6 +482,27 @@ describe("account completion", () => {
     });
     expect([...test.attempts]).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ["a method this account does not offer", () => "workers-only"],
+    ["no method at all", () => undefined],
+  ])("fails at once, starting nothing, when the caller picks %s", async (_, selectMethod) => {
+    const test = fixture({ existing: true, selectMethod });
+    await flush();
+    expect(test.flow.getState()).toMatchObject({
+      kind: "failed",
+      message: "Sign in to this account",
+    });
+    expect([...test.attempts]).toEqual([]);
+    expect(test.slots).toEqual([]);
+  });
+
+  it("begins the offered method the caller picks", async () => {
+    const test = fixture({ existing: true, selectMethod: () => "other" });
+    await flush();
+    expect([...test.attempts]).toEqual(["other"]);
+    await test.flow.cancel();
   });
 
   it("waits on preparing catalogs and automatically imports a local credential", async () => {

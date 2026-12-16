@@ -26,6 +26,7 @@ import {
   testDiscoveryEnvelope,
   testHostAuthorityKeys,
 } from "@opensteer/client/test-support";
+import { IssueAccountHostSessionGrantResponseSchema } from "@opensteer/control-plane-protocol";
 import { HostApiErrorSchema } from "@opensteer/protocol";
 import { readBoundedText } from "@opensteer/shared/boundedJson";
 import { registerDesktopAppScheme } from "../src/app/app-protocol.js";
@@ -342,11 +343,12 @@ async function run(): Promise<void> {
       application: "desktop",
       account: {
         issuePersonalHostSessionGrant: async () => ({
-          response: {
+          // The loopback server stalls the response. An obsolete Account
+          // fixture must fail here, before we assert on the transport timeout.
+          response: IssueAccountHostSessionGrantResponseSchema.parse({
             expiresAt: now,
-            grant: `osg_${"g".repeat(43)}`,
-            schemaVersion: 1,
-          },
+            grant: `fixture.body.${"x".repeat(64)}`,
+          }),
           signal: new AbortController().signal,
         }),
       },

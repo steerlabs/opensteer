@@ -1190,3 +1190,39 @@ describe("executionComputers", () => {
     ).toBe("env-asleep");
   });
 });
+
+it("offers wake only for an offline, eligible, linked device and grants no execution rights", () => {
+  const asleep = makeEnvironment("env-linux", "local", "Linux", {
+    can: { executeTasks: false, wakeWorkspace: true },
+    connected: false,
+    status: "disconnected",
+  });
+  const check = (change: Partial<EnvironmentSummary>) =>
+    executionComputers({
+      environments: [{ ...asleep, ...change }],
+      machines: [],
+      selectedEnvironmentId: asleep.id,
+    })[0]!;
+  expect(check({})).toMatchObject({
+    canWakeWorkspace: true,
+    canExecuteTasks: false,
+    online: false,
+  });
+  expect(check({ kind: "main" }).canWakeWorkspace).toBeUndefined();
+  expect(check({ kind: "main", managedWorkspace: true })).toMatchObject({
+    home: true,
+    canWakeWorkspace: true,
+    canExecuteTasks: false,
+  });
+  expect(
+    check({ kind: "main", managedWorkspace: true, can: { executeTasks: false } }).canWakeWorkspace,
+  ).toBeUndefined();
+  expect(
+    check({ kind: "main", managedWorkspace: true, connected: true, can: { executeTasks: true } })
+      .detail,
+  ).toBe("Online");
+  expect(check({ connected: true }).canWakeWorkspace).toBeUndefined();
+  expect(check({ runnerId: null }).canWakeWorkspace).toBeUndefined();
+  expect(check({ agentsStoppedSince: "2026-02-04T01:00:00Z" }).canWakeWorkspace).toBeUndefined();
+  expect(check({ can: { executeTasks: false } }).canWakeWorkspace).toBeUndefined();
+});

@@ -146,7 +146,6 @@ jobs:
             apps/desktop/chrome-native-host/go.mod
             apps/desktop/native/passkeys-win/go.mod
             apps/desktop/native/passkeys-win/go.sum
-            apps/hosted-apps/proxy/go.mod
             apps/desktop/iphone-bridge/third_party/go-ios/go.sum
             apps/desktop/personal-runtime-launcher/go.mod
       - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1
@@ -402,20 +401,12 @@ jobs:
           location: ${{ vars.ACCOUNT_GKE_LOCATION }}
           project_id: ${{ vars.ACCOUNT_GCP_PROJECT }}
           use_dns_based_endpoint: true
-      - name: Build the Account image
-        run: |
-          registry_host="${ACCOUNT_ARTIFACT_IMAGE%%/*}"
-          gcloud auth configure-docker "$registry_host" --quiet
-          # Tags are immutable, so a rerun reuses the image already built for this commit.
-          if ! gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$SHA" >/dev/null 2>&1; then
-            docker build --file deploy/container/Containerfile --target control-plane \
-              --platform linux/amd64 --build-arg OPENSTEER_RELEASE_VERSION="$VERSION" \
-              --build-arg OPENSTEER_SOURCE_REVISION="$SHA" --tag "$ACCOUNT_ARTIFACT_IMAGE:$SHA" .
-            docker push "$ACCOUNT_ARTIFACT_IMAGE:$SHA"
-          fi
-          digest=$(gcloud artifacts docker images describe "$ACCOUNT_ARTIFACT_IMAGE:$SHA" --format='value(image_summary.digest)')
-          echo "IMAGE_REF=$ACCOUNT_ARTIFACT_IMAGE@$digest" >> "$GITHUB_ENV"
-      - run: bash .github/scripts/deploy-account.sh "$IMAGE_REF" "$SHA"
+      # Scope the optional deployment descriptor to this step. It carries
+      # versioned references only and stays out of public workflow logs.
+      - name: Release the Account image
+        env:
+          ACCOUNT_EXTENSION_CONFIG: ${{ secrets.ACCOUNT_EXTENSION_CONFIG }}
+        run: bash .github/scripts/deploy-account.sh --release "$SHA"
   draft:
     needs: [preflight, build]
     if: ${{ !cancelled() && needs.build.result == 'success' }}

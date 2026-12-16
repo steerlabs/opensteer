@@ -82,6 +82,47 @@ const defaultAuxiliaryTicketLifetimeMs = 60_000;
 const shellDataTicketType = "opensteer-shell-data+jwt";
 const shellDataTicketLifetimeMs = 30_000;
 
+/** The same issuance fingerprint also identifies owner-approved workspace enrollments. */
+export function runnerEnrollmentIssuance(input: {
+  readonly allowedModules: readonly RunnerModuleName[];
+  readonly createdBy: UserId | null;
+  readonly idempotencyKey: string;
+  readonly lifetimeSeconds: number;
+  readonly name: string;
+  readonly purpose: "initial-main" | "iphone" | "phone" | "standard";
+  readonly runnerKind: "main" | "local" | "managed";
+  readonly ephemeral?: boolean;
+}) {
+  const issuanceTranscript = Buffer.from(
+    JSON.stringify([
+      "opensteer-runner-enrollment-issuance-v2",
+      "allowedModules",
+      [...input.allowedModules].sort(),
+      "createdBy",
+      input.createdBy,
+      "idempotencyKey",
+      input.idempotencyKey,
+      "purpose",
+      input.purpose,
+      "runnerKind",
+      input.runnerKind,
+      "lifetimeSeconds",
+      input.lifetimeSeconds,
+      "name",
+      input.name,
+      // Named only for a temporary computer, so every permanent enrollment's transcript (and
+      // the fingerprint its replays are checked against) is what it always was, and a replay
+      // asking for the other lifecycle is a different request.
+      ...(input.ephemeral ? ["ephemeral", true] : []),
+    ]),
+    "utf8",
+  );
+  const requestFingerprint = `sha256:${createHash("sha256")
+    .update(issuanceTranscript)
+    .digest("base64url")}`;
+  return { issuanceTranscript, requestFingerprint };
+}
+
 export class RunnerAuthenticator {
   readonly #challengeLifetimeMs: number;
   readonly #issuancePrivateKey: KeyObject;
@@ -341,33 +382,7 @@ export class RunnerAuthenticator {
         message: "Runner enrollment idempotency key is invalid",
       });
     }
-    const issuanceTranscript = Buffer.from(
-      JSON.stringify([
-        "opensteer-runner-enrollment-issuance-v2",
-        "allowedModules",
-        [...input.allowedModules].sort(),
-        "createdBy",
-        input.createdBy,
-        "idempotencyKey",
-        input.idempotencyKey,
-        "purpose",
-        input.purpose,
-        "runnerKind",
-        input.runnerKind,
-        "lifetimeSeconds",
-        input.lifetimeSeconds,
-        "name",
-        input.name,
-        // Named only for a temporary computer, so every permanent enrollment's transcript (and
-        // the fingerprint its replays are checked against) is what it always was, and a replay
-        // asking for the other lifecycle is a different request.
-        ...(input.ephemeral ? ["ephemeral", true] : []),
-      ]),
-      "utf8",
-    );
-    const requestFingerprint = `sha256:${createHash("sha256")
-      .update(issuanceTranscript)
-      .digest("base64url")}`;
+    const { issuanceTranscript, requestFingerprint } = runnerEnrollmentIssuance(input);
     const token = sign(null, issuanceTranscript, this.#issuancePrivateKey).toString("base64url");
     const expiresAt = new Date(this.#now() + input.lifetimeSeconds * 1_000);
     const enrollment = await this.#store.createRunnerEnrollment({

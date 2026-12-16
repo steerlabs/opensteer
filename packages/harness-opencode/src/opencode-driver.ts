@@ -1,3 +1,4 @@
+import { workerEligibility } from "@opensteer/harness";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   attachmentMaxBytes,
@@ -291,6 +292,7 @@ export class OpencodeHarnessDriver implements HarnessDriver {
           detail: `${opencodeConnectionLabel(source.label, config.baseUrl)} is ready`,
           models,
           setupMethods: opencodeSetupMethods(context.sourceId),
+          workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key"),
           status: "ready",
         };
       } catch (error) {
@@ -417,6 +419,7 @@ export class OpencodeHarnessDriver implements HarnessDriver {
         models,
         lightModel: opencodeLightModel(enabled, providerId, context.sourceId),
         setupMethods: opencodeSetupMethods(context.sourceId),
+        workerEligibility: workerEligibility(apiKey === undefined ? "none" : "api-key"),
         status: "ready",
       };
     } catch (error) {

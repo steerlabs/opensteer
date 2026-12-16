@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { MockHostClient } from "@opensteer/client/mock";
 import { VoiceContext } from "@opensteer/client/react";
 import {
   idleVoiceSnapshot,
@@ -114,6 +115,34 @@ function fakeCall(start: Partial<VoiceSnapshot>) {
     },
   };
 }
+
+it("explains a disabled Talk button in Voice history until Linux reconnects", async () => {
+  const { VoiceStartBar } = await import("./start-bar.js");
+  const host = new MockHostClient({ latencyMs: 0 });
+  onTestFinished(() => host.dispose());
+  const workspaceHint = "Start Linux before retrying Voice.";
+  const call = fakeCall({ workspaceHint });
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () =>
+    root!.render(
+      <VoiceContext value={call.controls}>
+        <VoiceStartBar
+          hostClient={host}
+          modelHold={null}
+          modelLabel="Codex"
+          onChooseModel={() => {}}
+        />
+      </VoiceContext>,
+    ),
+  );
+  expect(container.textContent).toContain(workspaceHint);
+  expect(container.textContent).not.toContain("signed in");
+  await act(async () => call.publish({ workspaceHint: null, available: true }));
+  expect(container.textContent).not.toContain(workspaceHint);
+  expect(container.textContent).toContain("Talk to Opensteer");
+});
 
 it("redraws only the words for a caption's tokens and nothing for its levels", async () => {
   const { VoiceOverlay } = await import("./controls.js");

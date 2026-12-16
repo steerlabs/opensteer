@@ -3,26 +3,56 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { exportJWK, SignJWT } from "jose";
-import { expect, it } from "vitest";
+import { sql } from "kysely";
+import { expect, it, vi } from "vitest";
 import { parseHostConfig, type HostConfig } from "@opensteer/config";
 import {
+  CloudComputerIdSchema,
   ConnectProjectionRequestSchema,
+  ManagedHomeClaimAuthoritySchema,
   ManagedHomeClaimReceiptSchema,
   managedHomeClaimPath,
+  managedWorkspaceCheckPath,
+  managedWorkspaceEnrollmentPath,
+  managedWorkspaceWakePath,
+  WorkspacePermitCheckSchema,
+  WorkspaceWakeSchema,
   personalHostAccessRouteEnvelopeSha256,
   type PersonalHostAccessRouteEnvelope,
   managedHomeClaimReceiptSigningBytes,
   type ManagedHomeClaimClaims,
 } from "@opensteer/control-plane-protocol";
-import { createId } from "@opensteer/core";
+import {
+  hostLeasePath,
+  HostLeaseRequestSchema,
+} from "@opensteer/control-plane-protocol/main-computer";
+import { createId, HarnessIdSchema } from "@opensteer/core";
+import { personalSettings, TriggerStore } from "@opensteer/database";
 import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
 } from "@opensteer/database/test-support/database";
+import {
+  testModelSelection,
+  testReadyHarnessCatalog,
+} from "@opensteer/database/test-support/store";
 import { apiVersionHeaders, hostKeyFingerprint } from "@opensteer/deployment-authority";
-import { sessionExchangePath } from "@opensteer/protocol";
+import {
+  runEventsCapability,
+  runExecuteRequiredCapabilities,
+  RunnerDescriptorSchema,
+  sessionExchangePath,
+} from "@opensteer/protocol";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { refuseManagedAccountUnlink } from "../access/personal-remote-administration.js";
+import { managedWorkspaceComputer } from "../identity/managed-workspace.js";
+import { PersonalResources } from "../server/personal-resources.js";
+import { ResourceRevisions } from "./personal-resource-revisions.js";
+import {
+  closed,
+  connectPrimary,
+  type PrimaryConnection,
+} from "./private-machine-host.test-support.js";
 import { createHostRuntime, type PersonalHostRuntime } from "./runtime.js";
 
 const home = "https://cc-home.example.test";
@@ -42,7 +72,13 @@ const accountFetch: typeof globalThis.fetch = async (input) => {
   });
 };
 
-function managedConfig(databaseUrl: string, directory: string, port: number): HostConfig {
+function managedConfig(
+  databaseUrl: string,
+  directory: string,
+  port: number,
+  mainToken?: string,
+  primary = false,
+): HostConfig {
   return parseHostConfig({
     OPENSTEER_MODE: "development",
     OPENSTEER_DEPLOYMENT_KIND: "personal",
@@ -56,7 +92,14 @@ function managedConfig(databaseUrl: string, directory: string, port: number): Ho
     OPENSTEER_AGENT_HOME: join(directory, "agent-home"),
     OPENSTEER_NATIVE_FS_HELPER: resolve("apps/runner/native-fs-helper/opensteer-native-fs"),
     OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN: setupCode,
+    ...(mainToken ? { OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN: mainToken } : {}),
     OPENSTEER_LOCAL_PASSWORD_ENABLED: "false",
+    ...(primary
+      ? {
+          OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: "true",
+          OPENSTEER_MANAGED_HOME_BROWSER_POOL: "true",
+        }
+      : {}),
     OPENSTEER_SIGNUP_POLICY: "closed",
     OPENSTEER_MANAGED_HOME_ID: cloudComputerId,
     OPENSTEER_MANAGED_HOME_GENERATION: String(generation),
@@ -64,6 +107,26 @@ function managedConfig(databaseUrl: string, directory: string, port: number): Ho
     OPENSTEER_MANAGED_HOME_OIDC_CLIENT_ID: "occ_0192f4a1-1111-4000-8000-000000000001",
     OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET: `ocs_${randomBytes(32).toString("base64url")}`,
   });
+}
+
+async function discoverHome(host: PersonalHostRuntime) {
+  const descriptor = await host.app.inject({ method: "GET", url: "/.well-known/opensteer" });
+  const { authority, bootstrapMethods } = descriptor.json<{
+    authority: {
+      document: { deploymentId: string; hostInstanceId: string };
+      publicKey: { spki: string };
+    };
+    bootstrapMethods: string[];
+  }>();
+  return {
+    bootstrapMethods,
+    authority,
+    identity: {
+      deploymentId: authority.document.deploymentId,
+      hostInstanceId: authority.document.hostInstanceId,
+      hostKeyFingerprint: hostKeyFingerprint(authority.publicKey.spki),
+    },
+  };
 }
 
 async function assertion(
@@ -121,29 +184,43 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
   const database = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-home-"));
   const config = managedConfig(database.url, directory, await freePort());
+  const permit = {
+    requestId: "00000000-1111-4111-8111-111111111111",
+    proof: randomBytes(32).toString("base64url"),
+  };
+  let linkSubject: string | undefined;
   try {
     const { host } = await ownTestDatabaseProducer(database.url, async () => {
-      const runtime = await createHostRuntime(config, { personalAccountGrantFetch: accountFetch });
+      const runtime = await createHostRuntime(config, {
+        personalAccountGrantFetch: accountFetch,
+        accountControlFetch: async (url, init) => {
+          if (
+            String(url) !==
+            accountOrigin + "/v1/cloud-computers/" + cloudComputerId + "/workspace/check"
+          )
+            return new Response(null, { status: 404 });
+          const oidc = config.managedHome!.oidc;
+          expect(new Headers(init?.headers).get("authorization")).toBe(
+            "Basic " + Buffer.from(oidc.clientId + ":" + oidc.clientSecret).toString("base64"),
+          );
+          expect(init?.redirect).toBe("manual");
+          const check = WorkspacePermitCheckSchema.parse(JSON.parse(String(init?.body)));
+          expect(check.authority.canonicalOrigin).toBe(home);
+          expect(check.generation).toBe(generation);
+          if (check.permit.proof !== permit.proof || !linkSubject)
+            return new Response(null, { status: 403 });
+          return Response.json({ subject: linkSubject, requestId: check.permit.requestId });
+        },
+      });
       if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
       return { host: runtime, close: () => runtime.close() };
     });
 
-    const descriptor = await host.app.inject({ method: "GET", url: "/.well-known/opensteer" });
-    const discovery = descriptor.json<{
-      authority: {
-        document: { deploymentId: string; hostInstanceId: string };
-        publicKey: { spki: string };
-      };
-      bootstrapMethods: string[];
-    }>();
+    const discovery = await discoverHome(host);
     // Its owner signs in with the Opensteer Account (at its Connect address, as on a Mac, or
     // here); there is no password to set.
     expect(discovery.bootstrapMethods).toEqual(["connect-grant", "oidc"]);
-    const identity = {
-      deploymentId: discovery.authority.document.deploymentId,
-      hostInstanceId: discovery.authority.document.hostInstanceId,
-      hostKeyFingerprint: hostKeyFingerprint(discovery.authority.publicKey.spki),
-    };
+    const { identity } = discovery;
     const exchange = await host.app.inject({
       method: "POST",
       url: "/v1/rpc/auth.setup.exchange",
@@ -191,6 +268,27 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
     expect(raced.map((response) => response.statusCode).sort()).toEqual([200, 409]);
     const winner = raced.findIndex((response) => response.statusCode === 200);
     const receipt = ManagedHomeClaimReceiptSchema.parse(raced[winner]!.json());
+    const enroll = async (proof = permit.proof) =>
+      host.app.inject({
+        method: "POST",
+        url: managedWorkspaceEnrollmentPath,
+        headers: { host: "cc-home.example.test", "x-forwarded-proto": "https" },
+        payload: { ...permit, proof },
+      });
+    expect((await enroll()).statusCode).toBe(403);
+    linkSubject = subjects[1 - winner];
+    expect((await enroll()).statusCode).toBe(403);
+    linkSubject = subjects[winner];
+    expect((await enroll("x".repeat(43))).statusCode).toBe(403);
+    const originGrant = await enroll();
+    expect(originGrant.statusCode, originGrant.statusCode === 200 ? "" : originGrant.body).toBe(
+      200,
+    );
+    expect(originGrant.headers["cache-control"]).toContain("no-store");
+    expect(originGrant.json().token.length).toBeGreaterThanOrEqual(32);
+    expect(originGrant.body).not.toContain(permit.proof);
+    expect(originGrant.body).not.toContain(config.managedHome!.oidc.clientSecret);
+    expect((await enroll()).json().token).toBe(originGrant.json().token);
     expect(receipt.document).toMatchObject({
       account: { issuer: accountOrigin, subject: subjects[winner] },
       authority: { canonicalOrigin: home, ...identity },
@@ -273,6 +371,373 @@ it("is claimed once by its Account's signed assertion, and by nothing else", asy
   }
 });
 
+it.each([true, false])(
+  "wakes the offline Linux computer for the owner, a resumed watch and queued work (primary %s)",
+  async (primary) => {
+    const database = await cloneTestDatabase("host");
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-managed-wake-"));
+    const port = await freePort();
+    const mainToken = randomBytes(32).toString("base64url");
+    const config = managedConfig(
+      database.url,
+      directory,
+      port,
+      primary ? undefined : mainToken,
+      primary,
+    );
+    const id = CloudComputerIdSchema.parse(cloudComputerId);
+    const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
+    const permit = { requestId: crypto.randomUUID(), proof: randomBytes(32).toString("base64url") };
+    let personalReceipt = !primary;
+    const wakes: RequestInit[] = [];
+    const sockets: PrimaryConnection["socket"][] = [];
+    const account: typeof globalThis.fetch = async (url, init) => {
+      if (String(url) === accountOrigin + hostLeasePath && init?.method === "POST") {
+        const lease = HostLeaseRequestSchema.parse(JSON.parse(String(init.body)));
+        return Response.json({
+          status: "current",
+          epoch: lease.epoch,
+          leaseGeneration: lease.leaseGeneration ?? 1,
+          leaseSeconds: 3600,
+          transfer: null,
+        });
+      }
+      if (String(url) === accountOrigin + managedWorkspaceCheckPath(id)) {
+        const check = WorkspacePermitCheckSchema.parse(JSON.parse(String(init?.body)));
+        if (check.permit.requestId !== permit.requestId || check.permit.proof !== permit.proof)
+          return new Response(null, { status: 403 });
+        return Response.json({
+          subject,
+          requestId: permit.requestId,
+          ...(personalReceipt ? { personalLinux: true } : {}),
+        });
+      }
+      if (String(url) === accountOrigin + managedWorkspaceWakePath(id)) {
+        wakes.push(init ?? {});
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 404 });
+    };
+    try {
+      const { host } = await ownTestDatabaseProducer(database.url, async () => {
+        const runtime = await createHostRuntime(config, {
+          personalAccountGrantFetch: accountFetch,
+          accountControlFetch: account,
+          accountDirectoryFetch: account,
+        });
+        if (runtime.kind !== "personal") throw new Error("Expected a Personal Home");
+        return { host: runtime, close: () => runtime.close() };
+      });
+      await host.listen();
+      const { identity } = await discoverHome(host);
+      expect((await claim(host, await assertion(identity, { subject }))).statusCode).toBe(200);
+      // The durable queue holds all new work until the linked Home has an Account lease.
+      await expect
+        .poll(
+          async () =>
+            Boolean(
+              (
+                await host.store.database
+                  .selectFrom("mainComputer")
+                  .select("leaseUntil")
+                  .executeTakeFirst()
+              )?.leaseUntil,
+            ),
+          { timeout: 10_000 },
+        )
+        .toBe(true);
+      if (!primary) {
+        const main = await connectPrimary(
+          port,
+          RunnerDescriptorSchema.parse({
+            bootId: `rbt_${crypto.randomUUID()}`,
+            capabilities: [runEventsCapability],
+            modules: {
+              agents: { environmentIds: [config.personal!.environmentId], harnessDrivers: [] },
+            },
+            name: "Hosting computer",
+            runnerId: createId("runner"),
+            runnerKind: "main",
+            runtimeVersion: "integration",
+          }),
+          { token: mainToken },
+        );
+        sockets.push(main.socket);
+      }
+      // Exchange the owner-approved permit and consume the enrollment in a signed Runner handshake.
+      const join = () =>
+        host.app.inject({
+          method: "POST",
+          url: managedWorkspaceEnrollmentPath,
+          headers: { host: "cc-home.example.test", "x-forwarded-proto": "https" },
+          payload: permit,
+        });
+      // Either side can independently refuse a different role. The very
+      // first managed main must be issued after claim and before settings.
+      expect((await join()).statusCode).toBe(403);
+      personalReceipt = primary;
+      const enrollment = await join();
+      expect(enrollment.statusCode).toBe(200);
+      expect(enrollment.json().mainEnvironment).toBe(
+        primary ? config.personal!.environmentId : undefined,
+      );
+      const environmentId = primary ? config.personal!.environmentId : createId("environment");
+      const linux = await connectPrimary(
+        port,
+        RunnerDescriptorSchema.parse({
+          bootId: `rbt_${crypto.randomUUID()}`,
+          capabilities: [...new Set([...runExecuteRequiredCapabilities, runEventsCapability])],
+          modules: { agents: { environmentIds: [environmentId], harnessDrivers: [] } },
+          name: "Linux workspace",
+          runnerId: createId("runner"),
+          runnerKind: primary ? "main" : "local",
+          runtimeVersion: "integration",
+        }),
+        { token: enrollment.json<{ token: string }>().token },
+      );
+      sockets.push(linux.socket);
+      const { ownerId } = await vi.waitFor(() => personalSettings(host.store.database), {
+        timeout: 10_000,
+      });
+      if (primary) {
+        expect((await personalSettings(host.store.database)).agentHome.computerId).toBe(
+          linux.fence.runnerId,
+        );
+        expect(
+          await host.store.database
+            .selectFrom("runners")
+            .select("id")
+            .where("kind", "=", "main")
+            .execute(),
+        ).toEqual([{ id: linux.fence.runnerId }]);
+      }
+      linux.socket.close();
+      await closed(linux.socket);
+
+      // A new task needs a live Runner before it can choose a model. The owner's explicit
+      // request reaches Account without admitting a task or modifying the dispatch queue.
+      const db = host.store.database;
+      const connected = vi.fn(() => false);
+      const stopped = vi.fn((): Date | null => null);
+      const computerFetch = vi.fn<typeof globalThis.fetch>(account);
+      const computer = managedWorkspaceComputer({
+        ...config.managedHome!,
+        ...(primary ? { mainEnvironment: environmentId } : {}),
+        database: db,
+        authority: ManagedHomeClaimAuthoritySchema.parse({
+          canonicalOrigin: home,
+          deploymentId: identity.deploymentId,
+          hostKeyFingerprint: identity.hostKeyFingerprint,
+        }),
+        fetch: computerFetch,
+        reread: vi.fn(),
+        runners: {
+          agentsStoppedSince: stopped,
+          isRunnerConnected: connected,
+          isAttached: connected,
+          areAgentsStopped: () => stopped() !== null,
+        },
+      });
+      const wake = () => computer.request(ownerId, environmentId, AbortSignal.timeout(5_000));
+      const hint = () => computer.identify(db, ownerId);
+      expect(await hint()).toEqual({ environmentId, canWake: true });
+      // Read the actual paginated Personal resource, including a page containing
+      // only main. A new Cloud Computer can have no secondary devices at all.
+      const resources = new PersonalResources(
+        {
+          store: host.store,
+          resourceRevisions: new ResourceRevisions(() => undefined),
+          managedWorkspace: computer,
+          runners: {
+            agentsStoppedSince: stopped,
+            identityForEnvironment: () => undefined,
+            isRunnerConnected: connected,
+          },
+        } as never,
+        async () => [],
+      );
+      const detail = async (id?: string) => {
+        const { data } = await resources.detail({ user: { id: ownerId } } as never, {
+          kind: "environment",
+          id,
+        });
+        if (data.kind !== "environment") throw new Error("Expected environment detail");
+        return data.environments.filter((env) => env.managedWorkspace);
+      };
+      const offline = {
+        id: environmentId,
+        kind: primary ? "main" : "local",
+        connected: false,
+        can: { executeTasks: false, wakeWorkspace: true },
+      };
+      expect(await detail()).toMatchObject([offline]);
+      expect(await detail(environmentId)).toMatchObject([offline]);
+      if (!primary) expect(await detail(config.personal!.environmentId)).toEqual([]);
+      expect(await computer.identify(db, createId("user"))).toBeUndefined();
+      await expect(
+        computer.request(
+          ownerId,
+          primary ? createId("environment") : config.personal!.environmentId,
+          AbortSignal.timeout(5_000),
+        ),
+      ).rejects.toMatchObject({ code: "conflict" });
+      connected.mockReturnValue(true);
+      // An online pick can be saved with an unsent draft but cannot issue a wake.
+      expect(await hint()).toEqual({ environmentId, canWake: false });
+      await expect(wake()).rejects.toMatchObject({ code: "conflict" });
+      connected.mockReturnValue(false);
+      stopped.mockReturnValue(new Date());
+      const [paused] = await detail(environmentId);
+      expect(paused?.can).toEqual({ executeTasks: false });
+      expect(await hint()).toEqual({ environmentId, canWake: false });
+      await expect(wake()).rejects.toMatchObject({ code: "conflict" });
+      stopped.mockReturnValue(null);
+      expect(computerFetch).not.toHaveBeenCalled();
+
+      await wake();
+      expect(wakes).toHaveLength(1);
+      const requested = wakes.shift()!;
+      expect(WorkspaceWakeSchema.parse(JSON.parse(String(requested.body))).requestId).toBe(
+        permit.requestId,
+      );
+      expect(await host.store.listPendingCommands()).not.toContainEqual(
+        expect.objectContaining({ environmentId }),
+      );
+
+      // Stand in for the last engine catalog reported by Linux. The command, enrollment and
+      // destination are all read from PostgreSQL by the running Host's dispatch coordinator.
+      const harness = await host.store.createHarnessInstance({
+        config: {},
+        driverKind: HarnessIdSchema.parse("native"),
+        environmentId,
+        name: "Offline fixture",
+        stateKind: "isolated",
+      });
+      await host.store.recordHarnessCatalogs({
+        environmentId,
+        catalogs: [testReadyHarnessCatalog(harness.id)],
+        expectedRevisions: new Map([[harness.id, harness.runtimeRevision]]),
+      });
+      const { thread } = await host.store.createThread({
+        createdBy: ownerId,
+        environmentId,
+        harnessInstanceId: harness.id,
+        idempotencyKey: "managed-workspace-thread",
+        modelSelection: testModelSelection,
+        title: "Work on Linux",
+      });
+      expect(wakes).toHaveLength(0);
+      // A paused watch has no queued dispatch. Resuming still needs the
+      // enrolled computer, and a wake must never mint an execution lease.
+      const watches = new TriggerStore(db);
+      const watch = await watches.create({
+        actorThreadId: null,
+        anchorThreadId: thread.id,
+        createdBy: ownerId,
+        idempotencyKey: "managed-workspace-watch",
+        name: "Continuous work on Linux",
+        script: { interpreter: null, text: "setInterval(() => {}, 1000);" },
+        source: { kind: "watch" },
+      });
+      const setStatus = (status: "paused" | "active") =>
+        watches.setStatus({ actorThreadId: null, ownerId, status, triggerId: watch.trigger.id });
+      const wakeWatch = () =>
+        computer.wakeWatch(environmentId, AbortSignal.timeout(5_000), (target) =>
+          watches.watchOwnerForWake(target),
+        );
+      await setStatus("paused");
+      await wakeWatch();
+      expect(wakes).toHaveLength(0);
+      await setStatus("active");
+      await wakeWatch();
+      expect(wakes).toHaveLength(1);
+      expect(WorkspaceWakeSchema.parse(JSON.parse(String(wakes.shift()?.body))).requestId).toBe(
+        permit.requestId,
+      );
+      expect(
+        await db
+          .selectFrom("triggerWatchActivations")
+          .select(["runnerId", "leaseExpiresAt"])
+          .where("triggerId", "=", watch.trigger.id)
+          .where("desired", "=", "active")
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ runnerId: null, leaseExpiresAt: null });
+      await setStatus("paused");
+      const turn = await host.store.enqueueThreadInput({
+        threadId: thread.id,
+        requestedBy: ownerId,
+        idempotencyKey: "managed-workspace-turn",
+        content: [{ type: "text", text: "Continue on Linux" }],
+        policy: "queue",
+        source: { kind: "human" },
+      });
+      if (!turn.command || !turn.run) throw new Error("Expected a queued Run on Linux");
+      const pending = expect.objectContaining({
+        id: turn.command.id,
+        environmentId,
+        runId: turn.run.id,
+        status: "pending",
+        type: "run.execute",
+      });
+      expect(await host.store.listPendingCommands()).toContainEqual(pending);
+      await expect.poll(() => wakes.length, { timeout: 10_000 }).toBe(1);
+      const queuedWake = wakes[0]!;
+      expect(queuedWake.method).toBe("POST");
+      expect(queuedWake.redirect).toBe("manual");
+      const oidc = config.managedHome!.oidc;
+      const authorization =
+        "Basic " + Buffer.from(oidc.clientId + ":" + oidc.clientSecret).toString("base64");
+      expect(new Headers(queuedWake.headers).get("authorization") === authorization).toBe(true);
+      expect(WorkspaceWakeSchema.parse(JSON.parse(String(queuedWake.body)))).toEqual({
+        requestId: permit.requestId,
+        generation,
+        authority: {
+          canonicalOrigin: home,
+          deploymentId: identity.deploymentId,
+          hostKeyFingerprint: identity.hostKeyFingerprint,
+        },
+      });
+      // Waking is advisory. Only the returning workspace can receive the command.
+      expect(await host.store.listPendingCommands()).toContainEqual(pending);
+
+      // A picker can outlive both permission changes and the entire enrollment.
+      if (primary) {
+        // A deployment-owned main is retired by a move, never by device removal.
+        expect(computerFetch).toHaveBeenCalledTimes(2);
+        return;
+      }
+      const runnerId = linux.fence.runnerId;
+      const deviceId = await host.store.requireSelfDeviceId(runnerId);
+      const agents = (allowed: boolean) =>
+        db
+          .updateTable("devices")
+          .set({
+            accessPolicy: sql`jsonb_set(access_policy, '{agents}', to_jsonb(${allowed}::boolean))`,
+          })
+          .where("id", "=", deviceId)
+          .execute();
+      await agents(false);
+      expect(await hint()).toEqual({ environmentId, canWake: false });
+      await expect(wake()).rejects.toMatchObject({ code: "conflict" });
+      await agents(true);
+      expect(await hint()).toEqual({ environmentId, canWake: true });
+      await host.store.revokeRunner(runnerId, ownerId);
+      expect(await hint()).toBeUndefined();
+      await expect(wake()).rejects.toMatchObject({ code: "conflict" });
+      // Owner and resumed watch used this client. The queued turn used the
+      // Host's live dispatcher, and the rejected attempts sent nothing.
+      expect(computerFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      for (const socket of sockets) {
+        socket.close();
+        await closed(socket);
+      }
+      await database.drop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
 /**
  * A stand-in for `cloudflared`: it answers its metrics `/ready` as a connected tunnel does, so the
  * Host can tell the Account its connector is up.
@@ -344,19 +809,7 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     ).host;
   try {
     let host = await start();
-    const discovery = (
-      await host.app.inject({ method: "GET", url: "/.well-known/opensteer" })
-    ).json<{
-      authority: {
-        document: { deploymentId: string; hostInstanceId: string };
-        publicKey: { spki: string };
-      };
-    }>();
-    identity = {
-      deploymentId: discovery.authority.document.deploymentId,
-      hostInstanceId: discovery.authority.document.hostInstanceId,
-      hostKeyFingerprint: hostKeyFingerprint(discovery.authority.publicKey.spki),
-    };
+    identity = (await discoverHome(host)).identity;
     stable = `https://connect-${identity.deploymentId.slice("dep_".length)}.connect.example.test`;
     const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
     expect((await claim(host, await assertion(identity, { subject }))).statusCode).toBe(200);
@@ -436,6 +889,15 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     expect((await signedIn()).json()).toMatchObject({
       session: { user: { email: "pat@example.test" } },
     });
+
+    // No desktop app runs beside a Cloud Computer's Home, so it never offers to update one.
+    const desktopUpdate = await host.app.inject({
+      method: "GET",
+      url: "/maintenance/v1/desktop-update",
+      headers: { ...atRoute, cookie, "sec-fetch-site": "same-origin", ...apiVersionHeaders() },
+    });
+    expect(desktopUpdate.statusCode, desktopUpdate.body).toBe(200);
+    expect(desktopUpdate.json()).toMatchObject({ supported: false, state: null });
 
     // A Host that finds the route already on (a restart, or a Home that arrived from a Mac with
     // it): the Account answers the same address, so the generation, and every session, stay.

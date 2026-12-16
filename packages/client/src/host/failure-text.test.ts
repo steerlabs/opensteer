@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { HostClientRequestError } from "./client.js";
-import { homeFailureText } from "./failure-text.js";
+import { homeFailureText, hostRequestFailureFields } from "./failure-text.js";
 
 const refusal = (code: string, message: string, extra: { reason?: string; status?: number } = {}) =>
   new HostClientRequestError({
@@ -12,6 +12,20 @@ const refusal = (code: string, message: string, extra: { reason?: string; status
   });
 
 describe("the words a person reads for a failed call to a Home", () => {
+  it("keeps the request classification without exposing its text when the app supplies words", () => {
+    const fields = {
+      code: "resource_exhausted",
+      provenance: "host" as const,
+      reason: "device-limit",
+      retryable: true,
+      status: 429,
+    };
+    expect(
+      hostRequestFailureFields(new HostClientRequestError({ ...fields, message: "raw" })),
+    ).toEqual(fields);
+    expect(hostRequestFailureFields(new Error("local failure"))).toBeNull();
+  });
+
   it("passes the Home's own refusal sentence through as it is", () => {
     expect(
       homeFailureText(

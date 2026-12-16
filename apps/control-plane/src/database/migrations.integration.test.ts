@@ -839,21 +839,9 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
     maintenance = new Pool({ connectionString: urlForDatabase("postgres") });
     await maintenance.query(`create database ${databaseName}`);
     database = createControlPlaneDatabase({ connectionString: urlForDatabase(databaseName) });
-    await migrateControlPlaneToLatest(database);
-    // The schema before this migration: a Cloud Computer could say its browser ran in its VM.
-    await sql`
-      alter table public.cloud_computers
-        drop constraint cloud_computers_browser_mode_check,
-        add constraint cloud_computers_browser_mode_check check (browser_mode in ('local', 'pool')),
-        alter column browser_mode set default 'local';
-      alter table public.cloud_computer_provisioner_lease drop column pool_network,
-        add column pool_configured boolean;
-      drop index public.browser_pool_slots_one_live_per_computer;
-      alter table public.browser_pool_slots
-        add constraint browser_pool_slots_computer_id_key unique (computer_id);
-      -- This migration and any after it, which the migrator then runs again in name order.
-      delete from public.kysely_migration where name >= '0040_browser_always_pooled';
-    `.execute(database);
+    // Before 0040 a Cloud Computer could run its browser in the VM. Start at the
+    // released schema so each later migration creates its own columns exactly once.
+    await migrateControlPlaneTo(database, "0039_problem_reports");
   });
   afterAll(async () => {
     await database?.destroy();
@@ -862,7 +850,7 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
   });
 
   it("moves each local Cloud Computer into the pool, keeps every row, and admits no local one again", async () => {
-    for (const n of [1, 2, 3, 4, 5])
+    for (const n of [1, 2, 3, 4, 5, 6])
       await sql`
         insert into public.users (id, display_name, email, email_verified)
         values (${owner(n)}, 'Ada', ${`ada-${n}@example.test`}, true)
@@ -893,8 +881,29 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
         (slot_id, computer_id, state, phase, guest_vcpus, guest_memory_mib, profile_mib)
       values ('bps_00000000-0000-4000-8000-0000000000f5', ${id(5)}, 'active', 'preparing', 4, 4096, 1024)
     `.execute(database);
+    // An outstanding purchase and a health report both predate disk snapshots
+    // and workspace support. Neither can opt an existing customer into either.
+    const request = randomUUID();
+    await sql`
+      insert into public.cloud_computer_checkouts
+        (account_id, request_id, expires_at, stripe_session_id, stripe_price_id, currency, status)
+      values (${owner(6)}, ${request}, now() + interval '1 hour', 'cs_f6', 'price_1', 'usd', 'open')
+    `.execute(database);
+    await sql`
+      insert into public.cloud_computer_health (computer_id, received_at, report)
+      values (${id(1)}, now(), '{}'::jsonb)
+    `.execute(database);
 
-    await migrateControlPlaneToLatest(database);
+    await migrateControlPlaneTo(database, "0065_mobile_renewal_cleanup");
+    const upgrade = await migrateControlPlaneToLatest(database);
+    expect(upgrade.results?.map(({ migrationName }) => migrationName)).toEqual([
+      "0066_cloud_computer_disk_snapshots",
+      "0067_cloud_computer_workspaces",
+      "0068_cloud_computer_workspace_capability",
+      "0069_cloud_computer_personal_linux",
+      "0070_shared_home_availability",
+      "0071_cloud_computer_clock",
+    ]);
 
     const computers = await sql<{ id: string; browserMode: string; slotErased: boolean }>`
       select id, browser_mode, browser_slot_erased_at is not null as slot_erased
@@ -907,6 +916,30 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
       { id: id(3), browserMode: "pool", slotErased: true },
       { id: id(4), browserMode: "pool", slotErased: true },
       { id: id(5), browserMode: "pool", slotErased: false },
+    ]);
+    const checkout = await sql<{ status: string; diskSnapshots: boolean }>`
+      select status, disk_snapshots from public.cloud_computer_checkouts
+        where account_id = ${owner(6)} and request_id = ${request}
+    `.execute(database);
+    expect(checkout.rows).toEqual([{ status: "open", diskSnapshots: false }]);
+    const legacy = await sql<{
+      diskSnapshots: boolean;
+      bootDiskRef: string | null;
+      workspaceAllocated: boolean;
+      workspaceGeneration: number | null;
+    }>`
+      select c.disk_snapshots, c.boot_disk_ref, c.workspace_allocated, h.workspace_generation
+      from public.cloud_computers c
+      join public.cloud_computer_health h on h.computer_id = c.id
+      where c.id = ${id(1)}
+    `.execute(database);
+    expect(legacy.rows).toEqual([
+      {
+        diskSnapshots: false,
+        bootDiskRef: null,
+        workspaceAllocated: false,
+        workspaceGeneration: null,
+      },
     ]);
     const slots = await sql<Record<string, unknown>>`
       select computer_id, term, state, phase, host_id, guest_vcpus, guest_memory_mib, profile_mib
@@ -978,15 +1011,14 @@ integration("organizations removed (0037_remove_organizations)", () => {
     maintenance = new Pool({ connectionString: urlForDatabase("postgres") });
     await maintenance.query(`create database ${databaseName}`);
     database = createControlPlaneDatabase({ connectionString: urlForDatabase(databaseName) });
-    await migrateControlPlaneToLatest(database);
-    // The release before this one: an organization's tables, its seat reservations on backup
-    // targets, and the contracting migration not run yet.
+    await migrateControlPlaneTo(database, "0036_browser_pool");
+    // The old organization migration is a no-op on a fresh database. Restore
+    // its original tables and seat reservations before running 0037.
     await organizationsMigrationBeforeRemoval.up(database);
     await sql`
       alter table public.cloud_computer_backup_targets
         add column reserved_organization_id text,
         add column organization_reservation_request_id uuid;
-      delete from public.kysely_migration where name >= '0037_remove_organizations';
     `.execute(database);
   });
   afterAll(async () => {
@@ -1163,16 +1195,22 @@ integration("organizations removed (0037_remove_organizations)", () => {
     }
     await sql`delete from public.organizations where id = ${organization}`.execute(database);
 
-    // Then the migration runs, and keeps both computers.
-    await migrateControlPlaneToLatest(database);
+    // Check the contraction before later migrations add or backfill fields.
+    await migrateControlPlaneTo(database, "0037_remove_organizations");
     expect(await left()).toEqual([]);
-    // Every column it had is kept, but the one the migration drops; 0039, run again after it, gives
-    // this computer that is ready the last time it was seen so (it never reported: its last change).
     const { workAssignmentId, ...kept } = { ...before };
     expect(workAssignmentId).toBeNull();
-    expect(kept.readyAt).toBeNull();
-    expect(await computer(personal)).toEqual({ ...kept, readyAt: kept.updatedAt });
+    expect(await computer(personal)).toEqual(kept);
     expect(await computer(work)).toMatchObject({ accountId: assignee, state: "active" });
+    // 0039 uses the last change of a ready computer that never reported.
+    await migrateControlPlaneToLatest(database);
+    expect(await computer(personal)).toMatchObject({
+      ...kept,
+      readyAt: kept.updatedAt,
+      browserMode: "pool",
+      diskSnapshots: false,
+      workspaceAllocated: false,
+    });
     // The seat it reserved is a free backup target.
     const target = await sql<{ id: string }>`
       select id from public.cloud_computer_backup_targets where id = ${reservedTarget}

@@ -327,6 +327,8 @@ function dispatch(message) {
 }
 
 function availableModels() {
+  if (scenario === "mixed-source")
+    return [{ id: "grok-4.6", name: "Grok", provider: "xai", reasoning: false }];
   if (scenario === "large-catalog" || scenario === "oversized-catalog") {
     const count = scenario === "large-catalog" ? 300 : 8_193;
     return Array.from({ length: count }, (_, index) => ({

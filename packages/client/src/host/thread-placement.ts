@@ -406,7 +406,8 @@ function workLocationLabel(
   environment: EnvironmentSummary,
   localRunner: LocalRunnerIdentity | null,
 ): string {
-  if (environment.kind === "main") return "Main";
+  if (environment.kind === "main")
+    return environment.managedWorkspace ? environment.name || "Cloud Computer" : "Main";
   // Only the Runner the Desktop supervises earns the first-person name; every
   // other work location keeps the durable name its Runner enrolled with.
   if (localRunner && environment.runnerId === localRunner.runnerId) return localRunner.label;

@@ -39,6 +39,8 @@ interface ArchiveWrite {
 async function harness(
   input: {
     readonly managed?: boolean;
+    readonly hasWork?: () => boolean;
+    readonly busyOnSeal?: boolean;
     readonly seal?: (transferId: string, signal?: AbortSignal) => Promise<void>;
     readonly write?: (signal?: AbortSignal) => Promise<void>;
     readonly state?: MemoryMainComputerState;
@@ -63,10 +65,12 @@ async function harness(
     deploymentId,
     hostInstanceId,
     seal: {
-      seal: async (transferId, signal) => {
+      hasWork: async () => input.hasWork?.() ?? false,
+      seal: async (transferId, signal, mode) => {
         steps.push(`seal:${transferId}`);
         await state.seal({ transferId, at: new Date(now) });
-        await input.seal?.(transferId, signal);
+        if (mode === "idle-only" && input.busyOnSeal) return "busy";
+        return await input.seal?.(transferId, signal);
       },
       unseal: async (transferId) => {
         steps.push(`unseal:${transferId}`);
@@ -443,6 +447,58 @@ describe("MainComputerChange", () => {
     expect(account.transfer?.state).toBe("cancelled");
     expect(state.row!.sealedTransferId).toBeNull();
     expect(state.row!.change).toBeNull();
+  });
+
+  it("waits for work on the current computer before starting an automatic cloud move", async () => {
+    let busy = true;
+    const target = { computerId: "cc_bought", name: "Cloud Computer" };
+    const { change, state, account, audits, steps } = await harness({ hasWork: () => busy });
+    for (let i = 0; i < 3; i++)
+      expect(await change.startAutomaticCloudComputerMove(target)).toBe(false);
+    expect(audits).toEqual([]);
+    expect(steps).toEqual([]);
+    expect(account.transfers).toEqual([]);
+    expect(state.row?.change).toBeNull();
+    expect(state.row?.declinedCloudComputerIds).toEqual([]);
+    busy = false;
+    expect(await change.startAutomaticCloudComputerMove(target)).toBe(true);
+    await change.idle();
+    expect(audits).toEqual([target]);
+    expect(steps).toEqual(["seal:trf_1", "write"]);
+  });
+
+  it("does not treat an unavailable idle check as a declined Cloud Computer", async () => {
+    const target = { computerId: "cc_bought", name: "Cloud Computer" };
+    const { change, state, account } = await harness({
+      hasWork: () => {
+        throw new Error("temporary failure");
+      },
+    });
+    await expect(change.startAutomaticCloudComputerMove(target)).rejects.toThrow(
+      "temporary failure",
+    );
+    expect(account.transfers).toEqual([]);
+    expect(state.row?.declinedCloudComputerIds).toEqual([]);
+  });
+
+  it("cancels an automatic handoff if work starts during setup and can retry on the next lease", async () => {
+    const target = { computerId: "cc_bought", name: "Cloud Computer" };
+    const { change, state, account, steps, renewals } = await harness({ busyOnSeal: true });
+    expect(await change.startAutomaticCloudComputerMove(target)).toBe(true);
+    await change.idle();
+    expect(steps).toEqual(["seal:trf_1", "unseal:trf_1"]);
+    expect(account.transfer?.state).toBe("cancelled");
+    expect(state.row?.sealedTransferId).toBeNull();
+    expect(state.row?.change).toBeNull();
+    expect(state.row?.declinedCloudComputerIds).toEqual([]);
+    expect(renewals()).toBe(1);
+  });
+
+  it("still lets the owner explicitly move a busy computer", async () => {
+    const { change, steps } = await harness({ hasWork: () => true, busyOnSeal: true });
+    await change.start({ kind: "cloud-computer", computerId: "cc_bought" });
+    await change.idle();
+    expect(steps).toEqual(["seal:trf_1", "write"]);
   });
 
   it("auto-starts a move to a waiting Cloud Computer once, records audit, and does not loop after cancel or failure", async () => {

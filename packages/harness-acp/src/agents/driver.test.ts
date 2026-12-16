@@ -348,6 +348,8 @@ console.log(JSON.stringify({modes:process.env.FX_HOME && ${full}?[{id:"full-acce
         instanceId: run.harnessInstanceId,
       });
       try {
+        expect(adapter).not.toHaveProperty("workerLaunch");
+        expect(adapter).not.toHaveProperty("workerEngine");
         const session = await adapter.startSession(sessionContext);
         const events: HarnessEvent[] = [];
         const observe = (async () => {
@@ -460,8 +462,12 @@ describe("registered ACP agents", () => {
         expect(requests).toEqual([]);
         expect(await inspect()).toMatchObject({ status: "preparing" });
         await prepared.promise;
-        expect(await inspect()).toMatchObject({ status: "ready" });
+        const ready = await inspect();
+        expect(ready).toMatchObject({ status: "ready" });
+        expect(ready).not.toHaveProperty("workerEligibility");
         const adapter = await registry.adapter(definition.id);
+        expect(adapter).not.toHaveProperty("workerLaunch");
+        expect(adapter).not.toHaveProperty("workerEngine");
         const session = await adapter.startSession(run);
         const events: HarnessEvent[] = [];
         const observe = (async () => {
@@ -530,6 +536,7 @@ describe("registered ACP agents", () => {
       const result = await driver.inspect(inspection);
       expect(result.status).toBe("ready");
       if (result.status !== "ready") return;
+      expect(result).not.toHaveProperty("workerEligibility");
       expect(result.models.map((m) => HarnessModelDescriptorSchema.parse(m).modelId)).toEqual([
         "first",
         "other",
@@ -542,6 +549,8 @@ describe("registered ACP agents", () => {
         instanceId: run.harnessInstanceId,
       });
       try {
+        expect(adapter).not.toHaveProperty("workerLaunch");
+        expect(adapter).not.toHaveProperty("workerEngine");
         await expect(
           adapter.startSession({ ...run, personalContext: false }),
         ).rejects.toMatchObject({ code: "forbidden" });

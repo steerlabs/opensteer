@@ -35,6 +35,7 @@ const state = vi.hoisted(() => ({
     computer: import("@opensteer/control-plane-protocol").CloudComputerView | null;
   } | null,
   enrollment: null as { state: "enrolled"; runnerId: string; deploymentId: string } | null,
+  alert: vi.fn(),
   goBack: vi.fn(),
   dispatch: vi.fn(),
   focused: true,
@@ -42,7 +43,7 @@ const state = vi.hoisted(() => ({
   openOwner: vi.fn(),
 }));
 vi.mock("react-native", () => ({
-  Alert: { alert: () => undefined },
+  Alert: { alert: state.alert },
   Linking: {},
   Platform: { OS: "android" },
   StyleSheet: { create: <T,>(styles: T) => styles },
@@ -123,6 +124,7 @@ vi.mock("./native-settings-page.js", () => ({
 const { DevicePageScreen } = await import("./device-page.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(() => {
+  state.alert.mockClear();
   state.goBack.mockClear();
   state.dispatch.mockClear();
   state.openThread.mockClear();
@@ -238,6 +240,25 @@ describe("one page for every kind of device", () => {
       expect(blocks()).toEqual(["setup-approvals", "computer-use", "capabilities"]);
       expect(row("details"), "the old way to a second page").toBeUndefined();
       expectOnce();
+    });
+  });
+
+  it("warns before removing managed Linux, without changing ordinary device removal", async () => {
+    await open(macBook, async (host) => {
+      const remove = row("remove");
+      if (remove?.kind !== "button") throw new Error("Device removal was not offered");
+      await act(async () => remove.onPress());
+      expect(state.alert).toHaveBeenCalledOnce();
+      expect(state.alert.mock.calls[0]![1]).not.toContain("incur charges");
+
+      const location = host.getSnapshot().environments.find((entry) => entry.runnerId === macBook)!;
+      location.managedWorkspace = true;
+      await act(async () => remove.onPress());
+      expect(state.alert).toHaveBeenCalledTimes(2);
+      const message = state.alert.mock.calls[1]![1];
+      expect(message).toContain("doesn’t stop Linux");
+      expect(message).toContain("incur charges");
+      expect(message).toContain("Settings → Account → Opensteer Cloud Computer");
     });
   });
 

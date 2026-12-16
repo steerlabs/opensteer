@@ -290,6 +290,7 @@ const HostEnvironmentSchema = z.object({
     (value) => (value === "" ? undefined : value),
     z.literal("true").optional(),
   ),
+  OPENSTEER_MANAGED_HOME_PERSONAL_LINUX: z.literal("true").optional(),
   OPENSTEER_MANAGED_HOME_ACCOUNT_ORIGIN: optionalUrl,
   OPENSTEER_MANAGED_HOME_OIDC_CLIENT_ID: z.preprocess(
     (value) => (value === "" ? undefined : value),
@@ -438,6 +439,8 @@ export interface HostConfig {
      * from a missing egress or anything a page or a connected agent can reach.
      */
     readonly browserPool?: true;
+    /** One personal Linux system hosts the main Runner over authenticated HTTPS. */
+    readonly personalLinux?: true;
   };
   readonly privateKeyPath: string | undefined;
   readonly publicKeyPath: string | undefined;
@@ -523,6 +526,13 @@ export function assertHostConfigInvariants(config: HostConfig): void {
     if (!networkedPersonal) throw new Error("A managed Home is a networked Personal Host");
     if (config.identity.localPasswordEnabled || config.identity.oidcConfigPath !== undefined)
       throw new Error("A managed Home signs its owner in with the Opensteer Account only");
+    if (
+      config.managedHome.personalLinux &&
+      (config.initialMainRunnerEnrollmentToken !== undefined || !config.managedHome.browserPool)
+    )
+      throw new Error(
+        "A separate personal Linux main requires the browser pool and an Account enrollment",
+      );
     assertPublicHttpsOrigin(config.managedHome.accountOrigin, "Managed Home Account origin");
     if (config.personalAccountIssuer?.origin !== config.managedHome.accountOrigin.origin)
       throw new Error("A managed Home links to the Opensteer Account it was booted by");
@@ -819,6 +829,7 @@ export function parseHostConfig(environment: NodeJS.ProcessEnv): HostConfig {
 
 function parseManagedHome(parsed: {
   readonly OPENSTEER_MANAGED_HOME_BROWSER_POOL?: "true" | undefined;
+  readonly OPENSTEER_MANAGED_HOME_PERSONAL_LINUX?: "true" | undefined;
   readonly OPENSTEER_MANAGED_HOME_ID?: string | undefined;
   readonly OPENSTEER_MANAGED_HOME_GENERATION?: number | undefined;
   readonly OPENSTEER_MANAGED_HOME_ACCOUNT_ORIGIN?: string | undefined;
@@ -834,6 +845,8 @@ function parseManagedHome(parsed: {
   ];
   const configured = values.filter((value) => value !== undefined).length;
   if (configured === 0) {
+    if (parsed.OPENSTEER_MANAGED_HOME_PERSONAL_LINUX)
+      throw new Error("Only a managed Home can use personal Linux enrollment");
     if (parsed.OPENSTEER_MANAGED_HOME_BROWSER_POOL)
       throw new Error("OPENSTEER_MANAGED_HOME_BROWSER_POOL is only for a Cloud Computer's Home");
     return undefined;
@@ -854,6 +867,7 @@ function parseManagedHome(parsed: {
       clientSecret: parsed.OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET!,
     },
     ...(parsed.OPENSTEER_MANAGED_HOME_BROWSER_POOL ? { browserPool: true as const } : {}),
+    ...(parsed.OPENSTEER_MANAGED_HOME_PERSONAL_LINUX ? { personalLinux: true as const } : {}),
   };
 }
 
@@ -1000,6 +1014,7 @@ const RunnerEnvironmentSchema = z.object({
   ),
   OPENSTEER_RUNNER_ID: RunnerIdSchema.optional(),
   OPENSTEER_RUNNER_KIND: z.enum(["main", "local", "managed"]).default("main"),
+  OPENSTEER_RUNNER_MANAGED_MAIN: z.literal("true").optional(),
   // Preparation drops a requested module the platform cannot actually serve.
   OPENSTEER_RUNNER_MODULES: z.string().trim().min(1).default("agents,browser,integrations,shell"),
   OPENSTEER_RUNNER_NAME: z.string().trim().min(1).max(120).default("Hosting computer"),
@@ -1060,6 +1075,7 @@ export interface RunnerConfig {
   readonly nodeExecutable: string;
   readonly runnerId: RunnerId | undefined;
   readonly runnerKind: "main" | "local" | "managed";
+  readonly managedMain?: true;
 }
 
 /**
@@ -1079,12 +1095,13 @@ function assertRunnerConfigInvariants(config: RunnerConfig): void {
   ) {
     throw new Error("OPENSTEER_HOST_URL must be an uncredentialed HTTP(S) origin");
   }
-  // The hosting Runner is the one that shares a computer with its Personal Host,
-  // so only it must reach that Host over loopback, on a networked Home too.
-  // Every other computer on a Personal Deployment is reachable-only and
-  // connects over HTTPS: the signed access route of a loopback Host, or a
-  // networked Home's canonical origin.
-  if (config.runnerKind === "main" && !isLoopbackHostname(hostUrl.hostname)) {
+  // Keep the colocated main on loopback. A remote main is explicit, has
+  // a fixed work location and still needs its deployment-bound enrollment.
+  if (config.managedMain) {
+    if (config.runnerKind !== "main" || !config.environmentId || config.mode !== "production")
+      throw new Error("A managed main requires a production Personal Runner and an environment");
+    assertPublicHttpsOrigin(hostUrl, "Managed main Host origin");
+  } else if (config.runnerKind === "main" && !isLoopbackHostname(hostUrl.hostname)) {
     throw new Error("A Personal Runner requires a loopback OPENSTEER_HOST_URL");
   }
   if (hostUrl.protocol !== "https:" && !allowsPlaintextRunnerTransport(config.mode, hostUrl)) {
@@ -1147,6 +1164,7 @@ export function parseRunnerConfig(
     nodeExecutable: resolveRunnerNodeExecutable(parsed.OPENSTEER_NODE_EXECUTABLE),
     runnerId: parsed.OPENSTEER_RUNNER_ID,
     runnerKind: parsed.OPENSTEER_RUNNER_KIND,
+    ...(parsed.OPENSTEER_RUNNER_MANAGED_MAIN ? { managedMain: true as const } : {}),
   };
   assertRunnerConfigInvariants(config);
   return config;

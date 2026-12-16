@@ -93,7 +93,13 @@ export class LiveStreamLedger {
         const current = run.streams.get(id);
         // A replacement never takes a stream back: a reread that answers after
         // newer appends were drawn is older than what the client holds.
-        if (current && item.stream !== "node" && item.length < current.length) continue;
+        if (
+          current &&
+          item.stream !== "node" &&
+          item.stream !== "placement" &&
+          item.length < current.length
+        )
+          continue;
         run.streams.set(id, {
           key,
           ...(item.stream === "tool" && item.nodeId ? { nodeId: item.nodeId } : {}),

@@ -1,5 +1,7 @@
 import {
   executionSelectionForPlacement,
+  cloudAiOffline,
+  cloudAiSignIn,
   lastExecutionSelection,
   mutationIdempotencyKey,
   nextAccountName,
@@ -328,7 +330,9 @@ function SetupAiBody(props: {
         <View style={styles.header}>
           <DisplayTitle size="small">Your AI</DisplayTitle>
           <AppText role="secondary" tone="soft">
-            Sign in to the AI you already pay for, and pick one to start with.
+            {main?.managedWorkspace
+              ? cloudAiSignIn
+              : "Sign in to the AI you already pay for, and pick one to start with."}
           </AppText>
         </View>
         {notice !== null ? <Notice detail={notice} title="Signed in" /> : null}
@@ -346,9 +350,11 @@ function SetupAiBody(props: {
               <RowGroup>{rows.map(renderRow)}</RowGroup>
             ) : offline ? (
               <View style={styles.status}>
-                <ActivityIndicator color={color.muted} />
+                {!main?.managedWorkspace ? <ActivityIndicator color={color.muted} /> : null}
                 <AppText role="secondary" tone="soft">
-                  Reconnecting to {main?.name ?? "this computer"}…
+                  {main?.managedWorkspace
+                    ? cloudAiOffline
+                    : `Reconnecting to ${main?.name ?? "this computer"}…`}
                 </AppText>
               </View>
             ) : (

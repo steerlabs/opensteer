@@ -18,11 +18,11 @@ import { promisify } from "node:util";
 import { registerCloudComputerRoutes } from "../apps/control-plane/src/cloud-computers/routes.ts";
 import { ControlPlaneError } from "../apps/control-plane/src/server/errors.ts";
 import {
-  CloudComputerBackupReportSchema,
   CloudComputerBootCompleteRequestSchema,
   CloudComputerBootRequestSchema,
   CloudComputerBootReleaseSchema,
   CloudComputerBootResponseSchema,
+  CloudComputerSnapshotBootSchema,
   CloudComputerEgressResponseSchema,
   CloudComputerEgressSchema,
 } from "../packages/control-plane-protocol/src/cloud-computers.ts";
@@ -79,7 +79,6 @@ await test("managed exchange uses the real Account routes, validates HTTPS, and 
   let completed;
   let assignedEgress;
   let egressRequests = 0;
-  const backupReports = [];
   const oidc = { clientId: `occ_${id.slice(3)}`, clientSecret: `ocs_${"a".repeat(43)}` };
   let exchanges = 0;
   let acknowledgements = 0;
@@ -93,14 +92,6 @@ await test("managed exchange uses the real Account routes, validates HTTPS, and 
         );
         egressRequests++;
         return assignedEgress ? { egress: assignedEgress } : {};
-      },
-      async reportBackupForHome(computerId, authorization, report) {
-        assert.equal(computerId, id);
-        assert.ok(
-          authorization ===
-            `Basic ${Buffer.from(`${oidc.clientId}:${oidc.clientSecret}`).toString("base64")}`,
-        );
-        backupReports.push(CloudComputerBackupReportSchema.parse(report));
       },
       async boot(computerId, input) {
         assert.equal(computerId, id);
@@ -232,6 +223,37 @@ printf '0:%s\\n' "$mode"
     exec("bash", ["-c", `source deploy/home/common.sh; ${source}`, "proof", ...args], {
       cwd: root,
     });
+  // Current Homes boot without an object-storage account. A saved boot answer must
+  // still include the browser network on restart, never a mixture of storage modes.
+  const { backup, restoreSnapshot, egress, ...base } = accepted;
+  const pooled = CloudComputerSnapshotBootSchema.parse({
+    ...base,
+    storage: "disk-snapshots",
+    browserPool: true,
+    browserPoolNetwork: { cidr: "10.40.0.0/20", agentPort: 7310, relayPort: 7312 },
+  });
+  payload = pooled;
+  await run("boot", output);
+  assert.deepEqual(JSON.parse(readFileSync(output)), pooled);
+  await parseLocal('usable_boot_answer "$1"', output);
+  for (const bad of [
+    { ...pooled, backup },
+    { ...pooled, egress },
+    { ...pooled, restoreSnapshot },
+    { ...pooled, browserPool: false },
+    { ...pooled, storage: "unknown" },
+    { ...pooled, browserPoolNetwork: null },
+    { ...pooled, browserPoolNetwork: { ...pooled.browserPoolNetwork, agentPort: 0 } },
+  ]) {
+    assert.equal(CloudComputerSnapshotBootSchema.safeParse(bad).success, false);
+    rawResponse = bad;
+    await assert.rejects(run("boot", output), /invalid Home boot configuration/u);
+    assert.deepEqual(JSON.parse(readFileSync(output)), pooled);
+  }
+  rawResponse = undefined;
+  payload = accepted;
+  await run("boot", output);
+  await parseLocal('usable_boot_answer "$1"', output);
   // The install writes the account's portal into config.env from the boot answer it accepted.
   assert.equal(
     (await parseLocal('account_portal "$1"', output)).stdout,
@@ -294,7 +316,7 @@ maintain_managed_egress`,
       { cwd: root, env: { ...env, OPENSTEER_HOME_DIR: temp, CALLS: calls, ...overrides } },
     );
   mkdirSync(secrets, { mode: 0o700 });
-  write(secretPath, oidc.clientSecret);
+
   write(
     resolve(temp, "config.env"),
     `OPENSTEER_HOME_ACCOUNT_ORIGIN='${accountOrigin}'
@@ -329,13 +351,17 @@ backup_home`,
     );
   const result = await runBackup("scheduled-backup");
   assert.match(result.stdout, new RegExp(`snapshot ${snapshotId} saved`, "u"));
-  assert.equal(backupReports.length, 1);
-  assert.equal(backupReports[0].snapshotId, snapshotId);
+  // A self-hosted backup does not depend on a managed Account route.
   assert.doesNotMatch(result.stdout + result.stderr, /ocs_/u);
   await runBackup("backup");
-  assert.equal(backupReports.length, 1);
+  write(secretPath, oidc.clientSecret);
   rmSync(resolve(secrets, "auth_secret"));
   rmSync(resolve(secrets, "environment_id"));
+  const poolMarker = resolve(temp, "browser-pool");
+  write(poolMarker, "");
+  await maintain();
+  assert.equal(egressRequests, 0);
+  rmSync(poolMarker);
   await maintain();
   assert.equal(egressRequests, 1);
   assert.deepEqual(readdirSync(secrets), ["oidc_client_secret"]);

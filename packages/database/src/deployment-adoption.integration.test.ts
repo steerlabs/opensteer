@@ -577,61 +577,95 @@ describeStore("adopting a Deployment", (test) => {
     expect(promoted.accessPolicyRevision).toBe(before.accessPolicyRevision + 1);
   });
 
-  test("the new computer issues its own messaging service: the old one and its enrollment retire", async ({
-    storeFixture: f,
-  }) => {
-    await f.createRunFixture("adopt-messaging");
-    const enroll = async (token: string, runnerId: typeof testMessagingRunnerId) => {
-      await f.store.createRunnerEnrollment({
-        allowedModules: ["integrations", "messaging"],
-        configuredInitial: true,
-        createdBy: null,
-        expiresAt: new Date(Date.now() + 600_000),
-        id: `ren_${randomUUID()}`,
-        idempotencyKey: "deployment-managed-messaging-runner",
-        name: "Messaging service",
-        requestFingerprint: `sha256:configured-${token}`,
-        runnerKind: "managed",
-        tokenHash: `sha256:${token}`,
-      });
-      return f.store.enrollRunnerConnection({
-        descriptor: {
-          bootId: `rbt_${randomUUID()}` as never,
-          capabilities: [],
-          modules: { messaging: { capabilities: [] } },
+  for (const beforeMain of [false, true]) {
+    test(`the new computer issues its own messaging service and retires old grants (before main ${beforeMain})`, async ({
+      storeFixture: f,
+    }) => {
+      if (beforeMain) {
+        const id = createId("deployment");
+        const owner = createId("user");
+        await sql`insert into deployments(id,singleton_key,active_host_instance_id,canonical_origin,lifecycle,deployment_shape) values(${id},'primary',${createId("hostInstance")},'https://previous.example.com','active','{"kind":"personal"}')`.execute(
+          f.database,
+        );
+        await sql`insert into users(id,display_name,email,email_verified) values(${owner},'Alex','alex@example.invalid',true)`.execute(
+          f.database,
+        );
+        await f.database
+          .insertInto("clientSyncState")
+          .values({ deploymentId: id, ready: true })
+          .execute();
+        await f.store.createRunnerEnrollment({
+          allowedModules: ["agents", "shell"],
+          createdBy: owner,
+          expiresAt: new Date(Date.now() + 600_000),
+          id: `ren_${randomUUID()}`,
+          idempotencyKey: "approved-first-main",
+          name: "Main computer",
+          requestFingerprint: "sha256:unconsumed",
+          runnerKind: "main",
+          mainEnrollmentPurpose: "initial",
+          tokenHash: "sha256:unconsumed",
+        });
+      } else await f.createRunFixture("adopt-messaging");
+      const enroll = async (token: string, runnerId: typeof testMessagingRunnerId) => {
+        await f.store.createRunnerEnrollment({
+          allowedModules: ["integrations", "messaging"],
+          configuredInitial: true,
+          createdBy: null,
+          expiresAt: new Date(Date.now() + 600_000),
+          id: `ren_${randomUUID()}`,
+          idempotencyKey: "deployment-managed-messaging-runner",
           name: "Messaging service",
-          runnerId,
+          requestFingerprint: `sha256:configured-${token}`,
           runnerKind: "managed",
-          runtimeVersion: "test",
-        },
-        enrollmentTokenHash: `sha256:${token}`,
-        publicKeyFingerprint: `sha256:messaging-key-${runnerId}`,
-        publicKeyPem: `-----BEGIN PUBLIC KEY-----\n${runnerId}\n-----END PUBLIC KEY-----\n`,
-      });
-    };
-    await enroll("source-messaging", testMessagingRunnerId);
+          tokenHash: `sha256:${token}`,
+        });
+        return f.store.enrollRunnerConnection({
+          descriptor: {
+            bootId: `rbt_${randomUUID()}` as never,
+            capabilities: [],
+            modules: { messaging: { capabilities: [] } },
+            name: "Messaging service",
+            runnerId,
+            runnerKind: "managed",
+            runtimeVersion: "test",
+          },
+          enrollmentTokenHash: `sha256:${token}`,
+          publicKeyFingerprint: `sha256:messaging-key-${runnerId}`,
+          publicKeyPem: `-----BEGIN PUBLIC KEY-----\n${runnerId}\n-----END PUBLIC KEY-----\n`,
+        });
+      };
+      await enroll("source-messaging", testMessagingRunnerId);
 
-    await adopt(f);
+      await adopt(f);
 
-    expect(
-      await f.database
-        .selectFrom("runners")
-        .select("revokedAt")
-        .where("id", "=", testMessagingRunnerId)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ revokedAt: expect.any(Date) });
-    // The target's Host starts with its own token under the same configured key.
-    const fresh = createId("runner");
-    await expect(enroll("target-messaging", fresh)).resolves.toBeDefined();
-    expect(
-      await f.database
-        .selectFrom("runners")
-        .select("id")
-        .where("kind", "=", "managed")
-        .where("revokedAt", "is", null)
-        .execute(),
-    ).toEqual([{ id: fresh }]);
-  });
+      expect(
+        await f.database
+          .selectFrom("runners")
+          .select("revokedAt")
+          .where("id", "=", testMessagingRunnerId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ revokedAt: expect.any(Date) });
+      // The target's Host starts with its own token under the same configured key.
+      const fresh = createId("runner");
+      await expect(enroll("target-messaging", fresh)).resolves.toBeDefined();
+      expect(
+        await f.database
+          .selectFrom("runners")
+          .select("id")
+          .where("kind", "=", "managed")
+          .where("revokedAt", "is", null)
+          .execute(),
+      ).toEqual([{ id: fresh }]);
+      expect(
+        await f.database
+          .selectFrom("runnerEnrollments")
+          .select("id")
+          .where("idempotencyKey", "=", "approved-first-main")
+          .execute(),
+      ).toHaveLength(0);
+    });
+  }
 
   test("a change carries the token derivation salt an earlier restore set", async ({
     storeFixture: f,

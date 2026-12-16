@@ -35,6 +35,14 @@ const liveStreamKeys = {
   },
 } as const;
 
+// Whole, transient progress for the Run card. An engine never writes it.
+const placementShape = {
+  length: LiveStreamLengthSchema,
+  op: z.literal("replace"),
+  stream: z.literal("placement"),
+  text: z.string().max(16),
+} as const;
+
 const liveNodeProgressShape = {
   length: LiveStreamLengthSchema,
   nodeId: ExecutionNodeIdSchema,
@@ -89,6 +97,7 @@ export const LiveItemSchema = z
     z.strictObject(liveItemShape.tool.append),
     z.strictObject(liveItemShape.tool.replace),
     z.strictObject(liveNodeProgressShape),
+    z.strictObject(placementShape),
   ])
   .superRefine(replaceFitsLength);
 export type LiveItem = z.infer<typeof LiveItemSchema>;
@@ -103,10 +112,12 @@ export const LiveItemViewSchema = z
     z.object(liveItemShape.tool.append),
     z.object(liveItemShape.tool.replace),
     z.object(liveNodeProgressShape),
+    z.object(placementShape),
   ])
   .superRefine(replaceFitsLength);
 
 export type LiveStreamKey =
+  | { readonly stream: "placement" }
   | { readonly stream: "assistant" }
   | { readonly blockId: string; readonly stream: "reasoning" }
   | { readonly callId: string; readonly stream: "tool" }
@@ -131,8 +142,9 @@ export const LiveRunProgressViewSchema = z.object({
 /** A stable string for one stream of one Run, for maps keyed by stream. */
 export function liveStreamKeyId(key: LiveStreamKey): string {
   switch (key.stream) {
+    case "placement":
     case "assistant":
-      return "assistant";
+      return key.stream;
     case "reasoning":
       return `reasoning:${key.blockId}`;
     case "tool":
@@ -144,8 +156,9 @@ export function liveStreamKeyId(key: LiveStreamKey): string {
 
 export function liveStreamKeyOf(item: LiveItem): LiveStreamKey {
   switch (item.stream) {
+    case "placement":
     case "assistant":
-      return { stream: "assistant" };
+      return { stream: item.stream };
     case "reasoning":
       return { blockId: item.blockId, stream: "reasoning" };
     case "tool":

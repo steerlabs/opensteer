@@ -123,6 +123,19 @@ describe("container build context", () => {
     expect(bake).toContain('attest     = ["type=provenance,disabled=true"]');
   });
 
+  it("ships the process supervisor in the Host image for plugin workerd", async () => {
+    const containerfile = await readFile(resolve("deploy/container/Containerfile"), "utf8");
+    const host = containerfile
+      .split(/^FROM /mu)
+      .find((stage) => stage.startsWith("node-runtime AS host\n"));
+    expect(host).toContain(
+      "OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor",
+    );
+    expect(host).toContain(
+      "COPY --from=process-supervisor-build --chmod=0555 /output/opensteer-process-supervisor ./process-supervisor/opensteer-process-supervisor",
+    );
+  });
+
   it("packages the verified Web distribution into the Host image", async () => {
     const containerfile = await readFile(resolve("deploy/container/Containerfile"), "utf8");
     expect(containerfile).toContain("node scripts/write-web-distribution-manifest.mjs");
@@ -318,8 +331,6 @@ describe("container build context", () => {
     const targetNames = [
       "host",
       "control-plane",
-      "hosted-apps",
-      "hosted-apps-worker",
       "runner",
       "browser-egress",
       "browser-profile-gateway",

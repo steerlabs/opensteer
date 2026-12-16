@@ -695,11 +695,14 @@ check_release_stamps() {
 }
 
 install_sandbox_policies() {
-  local destination=${1:-$release_dir} service policy image tmp
+  local destination=${1:-$release_dir} service policy image tmp enabled
+  # Read the complete list once. Under pipefail, grep -q can close the
+  # pipe after a match and turn the producer’s SIGPIPE into a false miss.
+  enabled=$(running_services) || return
   for service in browser-runtime runner; do
     # No Browser Runtime runs on a Cloud Computer: Compose needs no policy for a service it
     # never creates, and its image is never pulled there.
-    if ! running_services | grep -qx -- "$service"; then continue; fi
+    if ! grep -Fqx -- "$service" <<< "$enabled"; then continue; fi
     case "$service" in
       browser-runtime) policy=chromium-oci.json ;;
       runner) policy=runner-oci.json ;;
@@ -841,7 +844,13 @@ usable_boot_answer() {
   local pooled
   pooled=$(jq -r 'def text: type == "string" and length > 0;
     select(type == "object" and (.release | type) == "object" and (.setupCodeDigest | text) and
-      all(.backup.repository, .backup.password, .backup.accessKeyId, .backup.secretAccessKey; text) and
+      (if .storage == "disk-snapshots" then
+        (.managedHome != null and .browserPool == true and
+          (has("backup") or has("restoreSnapshot") or has("egress") | not))
+       else
+        (has("storage") | not) and
+        all(.backup.repository, .backup.password, .backup.accessKeyId, .backup.secretAccessKey; text)
+       end) and
       (.managedHome == null or ((.accountOrigin | text) and (.managedHome.cloudComputerId | text) and
         (.managedHome.generation | type) == "number" and
         (.managedHome.oidc.clientId | text) and (.managedHome.oidc.clientSecret | text)))) |

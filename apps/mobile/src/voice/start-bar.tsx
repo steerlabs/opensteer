@@ -16,6 +16,11 @@ import { voiceBarHeight } from "./controls.js";
 import { useVoiceValue } from "./use-voice-value.js";
 
 const selectAvailable = ({ available }: VoiceSnapshot) => available;
+const selectReason = ({ workspaceHint, notice }: VoiceSnapshot) =>
+  notice?.kind === "workspace-offline"
+    ? null
+    : (workspaceHint ??
+      "Voice isn’t available right now. Check that you’re signed in to an account that supports calls.");
 
 /**
  * Where a composer would stand on the Voice Thread: the one thing to do here,
@@ -31,6 +36,7 @@ export function VoiceStartBar(props: {
 }): ReactNode {
   const controller = useContext(VoiceContext);
   const available = useVoiceValue(selectAvailable);
+  const reason = useVoiceValue(selectReason);
   const recovery = useHostSelector(props.hostClient, voiceRecovery);
   const replacement = recovery?.account;
   const ready = recovery
@@ -47,10 +53,9 @@ export function VoiceStartBar(props: {
             ? `This computer was removed. Start a new Voice conversation with ${replacement.label}. Approval will be required. Earlier calls stay here.`
             : "This computer was removed. Connect a computer with an account that supports Voice to start fresh. Earlier calls stay here."}
         </AppText>
-      ) : ready ? null : (
+      ) : ready || !reason ? null : (
         <AppText role="caption" style={styles.reason} tone="muted">
-          Voice isn’t available right now. Check that you’re signed in to an account that supports
-          calls.
+          {reason}
         </AppText>
       )}
       <View style={styles.bar}>

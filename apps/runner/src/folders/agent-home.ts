@@ -124,13 +124,13 @@ export class AgentHomeManager implements AgentHomeAccess {
   readonly #awayDirectory: string;
   #awayCanonical: string | undefined;
   /**
-   * `runnerDataDirectory`: this Runner's data directory. Work away from the Home happens in its
-   * `workspace` folder, created owner-only on first use and never removed, so its path is the
-   * same across restarts and reboots.
+   * Work away from the Home uses a private `workspace` folder created on first use.
+   * Its parent is the Runner data directory unless the computer provides a stable
+   * projects directory independent of device enrollment.
    */
-  constructor(computerId: RunnerId, runnerDataDirectory: string) {
+  constructor(computerId: RunnerId, workspaceParent: string) {
     this.computerId = computerId;
-    this.#awayDirectory = join(runnerDataDirectory, "workspace");
+    this.#awayDirectory = join(workspaceParent, "workspace");
   }
 
   async ensure(

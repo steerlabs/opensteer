@@ -2,6 +2,8 @@ import {
   accountSource,
   aiEngineAccountRow,
   aiEngineActions,
+  aiSettingsEnvironment,
+  cloudAiOffline,
   engineGroups,
   mutationIdempotencyKey,
   unwrapRpcResult,
@@ -119,8 +121,7 @@ export function useAiAccounts(
   const line = signInFailure
     ? { text: signInFailure, tone: "danger" as const }
     : (settingsFooter(actionLine) ?? null);
-  const environment =
-    environments.find(({ id }) => id === requestedEnvironment) ?? environments[0] ?? null;
+  const environment = aiSettingsEnvironment(environments, requestedEnvironment);
   const groups = environment
     ? engineGroups(
         environment,
@@ -235,7 +236,10 @@ export function useAiAccounts(
             tone: "danger",
             link: { label: "Try again", onPress: accountsRead.retry },
           }
-        : line,
+        : (line ??
+          (environment?.kind === "main" && environment.managedWorkspace && !environment.connected
+            ? { text: cloudAiOffline }
+            : null)),
       // Held accounts stay with their controls, so whatever is too large can be removed.
       groups: (accountsRead.unreadable && !accountsRead.held ? [] : groups).map(
         ({ accounts, engine }) => ({

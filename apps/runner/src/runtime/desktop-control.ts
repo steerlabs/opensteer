@@ -13,13 +13,23 @@ export type DesktopRunnerReady = z.infer<typeof DesktopRunnerReadySchema>;
 // Covers the desktop’s final activity read and its 30-second shutdown deadline.
 const holdMs = 40_000;
 
-export async function startDesktopRunnerControl(idle: () => boolean, earlierBootsContained = true) {
+export async function startDesktopRunnerControl(
+  idle: () => boolean,
+  earlierBootsContained = true,
+  allowIdleCheck = false,
+) {
   const token = randomUUID();
   let until = 0;
   const held = () => performance.now() < until;
   const server = createServer((request, response) => {
     if (request.headers.authorization !== `Bearer ${token}` || request.method !== "POST") {
       response.writeHead(403).end();
+      return;
+    }
+    // An idle observation must never block work. A workspace must still
+    // acquire a fresh hold before committing to a power transition.
+    if (allowIdleCheck && request.url === "/idle") {
+      response.writeHead(!held() && idle() ? 204 : 409).end();
       return;
     }
     if (request.url === "/release") {

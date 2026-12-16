@@ -29,6 +29,7 @@ import type {
 } from "@opensteer/protocol";
 import type { z } from "zod";
 import type { InstalledEngineUpdateFacts, ResolvedEngineInstall } from "./engine-installation.js";
+import type { WorkerEngine, WorkerEngineVerdicts } from "./worker-engine-check.js";
 
 export interface HarnessCapabilities {
   /**
@@ -136,6 +137,8 @@ export interface HarnessProviderState {
   /** Identifies the native session store, never the profile or its credential. */
   readonly continuationKey: string;
   readonly kind: HarnessInstanceStateKind;
+  /** Private to this account, even when the CLI uses the person's ambient home. */
+  readonly profileDirectory?: string;
   /** Present only for isolated profiles. Ambient profiles use provider defaults. */
   readonly providerHomeDirectory: string | undefined;
   /**
@@ -152,6 +155,8 @@ export interface HarnessProviderState {
  * driver would spawn, before the Runner decides where it runs.
  */
 export interface HarnessProcessLaunch {
+  /** A transport already connected and supervised before the Run committed to a worker. */
+  readonly start?: (signal?: AbortSignal) => import("./process-supervisor.js").SupervisedProcess;
   readonly executable: string;
   readonly args: readonly string[];
   readonly cwd: string;
@@ -269,6 +274,10 @@ export type HarnessAgentTools = RunAgentToolsPlan & {
 };
 
 export interface HarnessSessionContext {
+  /** Optional Runner timing of engine startup. Step names only, never request data. */
+  readonly onStartupStep?: (step: string) => void;
+  /** The Runner has prepared a private engine home and selected the worker credential. */
+  readonly worker?: HarnessWorkerCommand;
   readonly imageStore?: import("./output-images.js").ToolImageStore;
   readonly voiceCall?: HarnessVoiceCall;
   /** Model-visible, verified per-Thread attachment directory, outside private state. */
@@ -560,7 +569,90 @@ export type HarnessGenerateTextResult =
         "refused" | "signed-out" | "usage-limit" | "timeout" | "unavailable" | "failed";
     };
 
+/** The driver reuses the exact command and generated paths checked over SSH. */
+export interface HarnessWorkerCommand {
+  readonly executable: string;
+  /**
+   * The computer's sign-in could not serve this Run just now, in Opensteer's
+   * own words; read in-process when the Run fails, never sent to the worker.
+   */
+  readonly signInFailure?: () => HarnessWorkerSignInFailure | undefined;
+  /**
+   * Told when the provider refused this Run's subscription though the computer
+   * could supply it: the engine, used this way, is what it refused. With
+   * `pauseMs`, only that long keeps the account's Runs on the computer.
+   */
+  readonly signInRefused?: (pauseMs?: number) => void;
+  readonly script?: string;
+  readonly mcpConfig?: string;
+  readonly skillPlugin?: {
+    readonly paths: readonly string[];
+    readonly skills: readonly string[];
+    readonly projectRoot: string;
+  };
+}
+
+/** Why the computer's sign-in could not serve a Run on a worker. Never holds a credential. */
+export interface HarnessWorkerSignInFailure {
+  readonly message: string;
+  /** The computer is signed out, as opposed to a renewal that could not be done just now. */
+  readonly signedOut: boolean;
+  /** Nothing this computer can supply just now serves a worker: the next Run stays here. */
+  readonly refused?: true;
+  /** For how long, when that may pass by itself. */
+  readonly pauseMs?: number;
+}
+
+/**
+ * A loopback relay on the computer for one Run on a worker. The Runner
+ * forwards its port to the worker; the engine Opensteer starts there is given
+ * only the per-Run placeholder in `environment`, never the computer's sign-in,
+ * and the relay substitutes the computer's current sign-in for each request.
+ * The sign-in files themselves stay in the shared home, which the worker
+ * mounts like every other part of it.
+ */
+export interface HarnessWorkerRelay {
+  readonly url: string;
+  readonly environment: Readonly<Record<string, string>>;
+  /** The latest request's sign-in failure, until a request succeeds again. */
+  failure(): HarnessWorkerSignInFailure | undefined;
+  close(): Promise<void>;
+}
+
+/** Only the named transcript directories link back to the account's store. */
+export interface HarnessWorkerLaunch extends HarnessWorkerCommand {
+  /** Shared paths the adapter needs to be readable before launch. */
+  readonly requiredFiles?: readonly string[];
+  readonly requiredDirectories?: readonly string[];
+  readonly credentials: Readonly<Record<string, string>>;
+  /** Started once a worker is reserved, and closed when the Run ends. */
+  readonly relay?: () => Promise<HarnessWorkerRelay>;
+  readonly homeVariable: string;
+  readonly directories?: Readonly<Record<string, string>>;
+  readonly store: string;
+  readonly links: readonly string[];
+  readonly files?: Readonly<Record<string, string>>;
+}
+
+export type HarnessWorkerContext = Pick<
+  HarnessSessionContext,
+  "environment" | "providerState" | "personalContext"
+> &
+  Partial<Pick<HarnessSessionContext, "threadStateDirectory" | "skills">> & {
+    readonly engineVerdicts?: WorkerEngineVerdicts | undefined;
+  };
+
 export interface HarnessAdapter {
+  /** Missing or undefined keeps this Run on its computer. */
+  workerLaunch?(context: HarnessWorkerContext): Promise<HarnessWorkerLaunch | undefined>;
+  /**
+   * The engine this account's subscription Runs would start on a worker, for
+   * the Runner to examine ahead of the first one. Undefined when nothing of
+   * this account needs it: no subscription, or an engine never placed.
+   */
+  workerEngine?(
+    context: Pick<HarnessWorkerContext, "environment" | "providerState">,
+  ): Promise<WorkerEngine | undefined>;
   generateText?(input: HarnessGenerateTextInput): Promise<HarnessGenerateTextResult>;
   readonly capabilities: HarnessCapabilities;
   readonly instanceId: HarnessInstanceId;
@@ -756,6 +848,9 @@ export interface HarnessObservedUsage {
   readonly windows: readonly HarnessObservedUsageWindow[];
 }
 
+export type HarnessWorkerEligibility =
+  { readonly allowed: true } | { readonly allowed: false; readonly reason: string };
+
 /** Display-safe connection state. Credentials and provider identifiers never cross the Runner. */
 export interface HarnessObservedConnection {
   readonly accountLabel?: string;
@@ -787,6 +882,7 @@ export type HarnessInspectionResult =
   | {
       readonly detail?: string;
       readonly connections?: readonly HarnessObservedConnection[];
+      readonly workerEligibility?: HarnessWorkerEligibility;
       readonly models: readonly HarnessModelDescriptor[];
       readonly lightModel?: DelegationModelChoice | undefined;
       readonly setupMethods?: readonly HarnessSetupMethod[];

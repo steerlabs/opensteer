@@ -3374,6 +3374,14 @@ export function runInterruptedMessage(
   return null;
 }
 
+/** A later attempt may follow either recovery or a new message. Its number cannot tell us why. */
+export function runRestartLabel(
+  run: Pick<RunEntry, "attempt" | "status"> | null,
+): "Restarting" | "Restarted" | null {
+  if (!run || (run.attempt ?? 1) < 2) return null;
+  return run.status === "queued" || run.status === "starting" ? "Restarting" : "Restarted";
+}
+
 export function runOutcomeTitle(
   run: Pick<RunEntry, "error" | "status">,
   options?: { readonly conversation?: boolean | undefined; readonly mobile?: boolean | undefined },

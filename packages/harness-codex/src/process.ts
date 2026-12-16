@@ -14,6 +14,7 @@ import { OpensteerError } from "@opensteer/core";
 import {
   spawnSupervised,
   type SupervisedProcess,
+  type HarnessProcessLaunch,
   type HarnessProcessLaunchWrapper,
 } from "@opensteer/harness";
 import type { CodexLaunch } from "./codex-driver.js";
@@ -49,6 +50,7 @@ export const codexTransportDefaults = {
 export type CodexTransport = typeof codexTransportDefaults;
 
 export interface CodexStdioClientOptions {
+  readonly onStartupStep?: ((step: string) => void) | undefined;
   readonly appServerArgs?: readonly string[];
   readonly transport?: Partial<CodexTransport> | undefined;
   readonly cwd: string;
@@ -85,6 +87,8 @@ export class CodexStdioClient {
   readonly #exit: Promise<ProcessExit>;
   readonly #onFailure: CodexStdioClientOptions["onFailure"];
   readonly #onMethodMessage: CodexStdioClientOptions["onMethodMessage"];
+  #onStartupStep: CodexStdioClientOptions["onStartupStep"];
+  #readConfig = false;
   readonly #onRequestTimeout: CodexStdioClientOptions["onRequestTimeout"];
   readonly #redactions: CodexStdioClientOptions["redactions"];
   readonly #pending = new Map<string, PendingRequest>();
@@ -92,7 +96,7 @@ export class CodexStdioClient {
   readonly #spawned: Promise<void>;
   readonly #stderr: ByteTail;
   readonly #stderrSecrets: readonly string[];
-  readonly #networkSecrets: readonly string[];
+  readonly #diagnosticSecrets: string[];
   readonly #stdoutTask: Promise<void>;
   readonly #stderrTask: Promise<void>;
   #closing = false;
@@ -109,10 +113,11 @@ export class CodexStdioClient {
     this.#onFailure = options.onFailure;
     this.#onMethodMessage = options.onMethodMessage;
     this.#onRequestTimeout = options.onRequestTimeout;
+    this.#onStartupStep = options.onStartupStep;
     this.#redactions = options.redactions;
     this.#stderr = new ByteTail(this.#transport.maxStderrBytes);
     this.#stderrSecrets = engineDiagnosticSecrets(options.environment, 4);
-    const launch = {
+    const launch: HarnessProcessLaunch = {
       args: [
         ...options.launch.arguments,
         ...(options.appServerArgs ?? []),
@@ -127,19 +132,18 @@ export class CodexStdioClient {
     // command: every provider flag, the working directory, and the environment
     // are already in place.
     const wrapped = options.wrapProcessLaunch ? options.wrapProcessLaunch(launch) : launch;
-    this.#networkSecrets = networkCredentialSecrets(wrapped.environment);
-    this.#process = spawnSupervised({
-      executable: wrapped.executable,
-      args: wrapped.args,
-      cwd: wrapped.cwd,
-      environment: wrapped.environment,
-    });
+    this.#diagnosticSecrets = [...networkCredentialSecrets(wrapped.environment)];
+    this.#process = wrapped.start?.() ?? spawnSupervised(wrapped);
     this.#child = this.#process.child;
 
-    this.#spawned = new Promise<void>((resolve, reject) => {
-      this.#child.once("spawn", resolve);
-      this.#child.once("error", reject);
-    });
+    // A worker's supervised SSH connection has already emitted spawn and
+    // completed its handshake by the time we send the app-server launch.
+    this.#spawned = wrapped.start
+      ? Promise.resolve()
+      : new Promise<void>((resolve, reject) => {
+          this.#child.once("spawn", resolve);
+          this.#child.once("error", reject);
+        });
     this.#exit = new Promise<ProcessExit>((resolve) => {
       this.#child.once("close", (status: number | null, signal: NodeJS.Signals | null) => {
         const code = supervisedExitCode(status, process.platform);
@@ -211,8 +215,12 @@ export class CodexStdioClient {
     return this.redactDiagnostic(this.#stderr.toBuffer().toString("utf8")).trim();
   }
 
+  registerDiagnosticSecret(value: string): void {
+    this.#diagnosticSecrets.push(value);
+  }
+
   redactDiagnostic(message: string): string {
-    return redactNetworkCredentials(message, this.#networkSecrets);
+    return redactNetworkCredentials(message, this.#diagnosticSecrets);
   }
 
   async request(
@@ -278,7 +286,23 @@ export class CodexStdioClient {
         }
       },
     );
-    return response;
+    if (!this.#onStartupStep) return response;
+    const result = await response;
+    const steps: Record<string, string> = {
+      initialize: "initializeDone",
+      "experimentalFeature/list": "featuresDone",
+      "config/read": this.#readConfig ? "configRead2Done" : "configRead1Done",
+      "account/login/start": "loginDone",
+      "skills/list": "skillsDone",
+      "thread/start": "threadStartDone",
+      "thread/resume": "threadStartDone",
+      "mcpServerStatus/list": "mcpStatusDone",
+    };
+    const step = steps[method];
+    if (step) this.#onStartupStep?.(step);
+    if (method === "config/read") this.#readConfig = true;
+    if (method === "mcpServerStatus/list") this.#onStartupStep = undefined;
+    return result;
   }
 
   async notify(method: string, params: unknown): Promise<void> {
@@ -365,7 +389,7 @@ export class CodexStdioClient {
     this.#pending.delete(key);
     if (pending.timeout) clearTimeout(pending.timeout);
     if ("error" in message && message.error !== undefined) {
-      pending.reject(rpcError(pending.method, message.error, this.#networkSecrets));
+      pending.reject(rpcError(pending.method, message.error, this.#diagnosticSecrets));
       return;
     }
     pending.resolve(message.result);
@@ -442,7 +466,7 @@ export class CodexStdioClient {
     if (!stderr) return "";
     const secrets = [
       ...this.#stderrSecrets,
-      ...this.#networkSecrets,
+      ...this.#diagnosticSecrets,
       ...(this.#redactions?.() ?? []),
     ]
       .filter((secret) => secret.length >= 4)
@@ -570,7 +594,11 @@ function rpcError(method: string, value: unknown, secrets: readonly string[]): O
   const code = typeof object.code === "number" ? object.code : undefined;
   return new OpensteerError({
     code: code === -32001 ? "timeout" : "harness_error",
-    details: { method, rpcCode: code, rpcData: object.data },
+    details: {
+      method,
+      rpcCode: code,
+      rpcData: method === "account/login/start" ? undefined : object.data,
+    },
     message: `Codex app-server ${method} failed: ${redactNetworkCredentials(message, secrets)}`,
     retryable: code === -32001,
   });

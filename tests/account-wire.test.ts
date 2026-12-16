@@ -148,6 +148,38 @@ describe("what a served release cannot live with", () => {
     ).toEqual([]);
   });
 
+  it("checks optional literals without changing which branch they belong to", () => {
+    const email = z.object({ kind: z.literal("email"), id: z.string() });
+    const sms = z.object({ kind: z.literal("sms") });
+    const response = (entry: z.ZodType) => wire({ ReadThingResponseSchema: z.union([entry, sms]) });
+    const old = response(email);
+    const added = response(email.extend({ verified: z.literal(true).optional() }));
+    expect(accountWireBreaks(old, added)).toEqual([]);
+    const changed = response(email.extend({ verified: z.literal(false).optional() }));
+    expect(accountWireBreaks(added, changed)).toEqual([
+      "ReadThingResponseSchema/anyOf[kind=email]/properties/verified/const changed",
+    ]);
+    expect(accountWireBreaks(response(email.strict()), added)).not.toEqual([]);
+    expect(accountWireBreaks(old, response(email.omit({ id: true })))).not.toEqual([]);
+  });
+
+  it("treats only provisioner requests as service inputs", () => {
+    for (const name of [
+      "CloudComputerCheckSchema",
+      "CloudComputerLeaseSchema",
+      "CloudComputerDesiredPageSchema",
+    ]) {
+      expect(readers(name)).toBe("service");
+      const older = wire({ [name]: z.strictObject({ holder: z.uuid() }) });
+      const next = wire({
+        [name]: z.strictObject({ holder: z.uuid(), shared: z.literal(true).optional() }),
+      });
+      expect(accountWireBreaks(older, next)).toEqual([]);
+      expect(accountWireBreaks(next, older)).not.toEqual([]);
+    }
+    expect(readers("CloudComputerDesiredResponseSchema")).toBe("peers");
+  });
+
   it("refuses removing a schema a served release uses", () => {
     expect(accountWireBreaks(wire({ GoneResponseSchema: z.object({}) }), {})).toEqual([
       "GoneResponseSchema was removed",

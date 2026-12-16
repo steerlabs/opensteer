@@ -1,0 +1,606 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { parse, parseAllDocuments } from "yaml";
+
+const root = path.resolve(import.meta.dirname, "../..");
+const script = path.join(root, ".github/scripts/deploy-account.sh");
+const source = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+const version = "1.2.3";
+const registry = "region-docker.pkg.dev/example-builds/release";
+const image = registry + "/example-account@sha256:" + "a".repeat(64);
+const config = {
+  api: "workspace-v1",
+  name: "example",
+  revision: source,
+  version,
+  image,
+  project: "example-account",
+  sqlInstance: "example-account:region:cluster",
+  runtimeSecretVersion: "2",
+  secretProviderClass: "account-secrets-test",
+  keyVersion: "27",
+  settings: {
+    OPENSTEER_EXAMPLE_KEY_PATH: "/var/run/opensteer-example/guest-key",
+    OPENSTEER_EXAMPLE_ORIGIN: "https://accounts.opensteer.com",
+    OPENSTEER_EXAMPLE_CAPACITY: "20",
+    OPENSTEER_EXAMPLE_IDLE_MINUTES: "30",
+  },
+};
+const activeKey = {
+  name: "account-extension-key",
+  csi: { volumeAttributes: { secretProviderClass: "account-example-key-v27" } },
+};
+const plain = registry + "/account@sha256:" + "b".repeat(64);
+const readyAccount = {
+  metadata: {
+    uid: "public-account",
+    generation: 9,
+    annotations: {
+      "opensteer.dev/source-revision": source,
+      "deployment.kubernetes.io/revision": "5",
+    },
+  },
+  spec: { replicas: 2, template: { spec: { containers: [{ name: "account", image: plain }] } } },
+  status: { observedGeneration: 9, replicas: 2, updatedReplicas: 2, availableReplicas: 2 },
+};
+const identity = {
+  Os: "linux",
+  Architecture: "amd64",
+  RepoDigests: [image],
+  Config: {
+    Labels: {
+      "io.opensteer.upstream": source,
+      "io.opensteer.account-extension": "workspace-v1",
+      "org.opencontainers.image.version": version,
+      "io.opensteer.development": "false",
+    },
+    Env: ["OPENSTEER_SOURCE_REVISION=" + source, "OPENSTEER_RELEASE_VERSION=" + version],
+    Entrypoint: ["tini", "--", "node", "/usr/local/bin/opensteer-entrypoint.mjs"],
+    Cmd: ["node", "dist-example/example-account.js"],
+  },
+};
+
+// Exercise the real release script and public templates. No client can reach
+// a registry, cluster or credential store. Capture the Kustomize inputs too.
+function release({
+  configText = JSON.stringify(config),
+  record = identity,
+  bindings = {},
+  live = configText ? readyAccount : undefined,
+  ref = "--release",
+  env = {},
+} = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), "account-release-"));
+  try {
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin);
+    const stub = (command, body) =>
+      writeFileSync(
+        path.join(bin, command),
+        `#!/usr/bin/env bash
+set -eu
+[[ -z "\${ACCOUNT_EXTENSION_CONFIG:-}" ]] || exit 99
+echo "${command} $*" >> "$FAKE_DIR/calls"
+${body}
+`,
+        { mode: 0o755 },
+      );
+    writeFileSync(path.join(dir, "live"), live ? JSON.stringify(live) : "");
+    for (const [name, body] of Object.entries(bindings))
+      writeFileSync(path.join(dir, name), JSON.stringify(body));
+    writeFileSync(path.join(dir, "record"), JSON.stringify([record]));
+    stub(
+      "gcloud",
+      `
+case "$*" in
+  "auth configure-docker "*) ;;
+  "artifacts docker images describe "*--format=*) echo "sha256:${"b".repeat(64)}" ;;
+  "artifacts docker images describe "*) [[ "$HAS_IMAGE" == 1 ]] ;;
+  *) exit 98 ;;
+esac`,
+    );
+    stub(
+      "docker",
+      `
+case "$*" in
+  "pull --platform linux/amd64 "*)
+    echo "private-registry-diagnostic: $*" >&2
+    [[ "$FAIL" != pull ]] ;;
+  "image inspect "*) cat "$FAKE_DIR/record" ;;
+  "build "*|"push "*) ;;
+  *) exit 97 ;;
+esac`,
+    );
+    stub(
+      "kubectl",
+      `
+case "$*" in
+  *"get deployment account"*)
+    if [[ "$FAIL" == snapshot ]]; then echo private-snapshot-diagnostic >&2; exit 96; fi
+    cat "$FAKE_DIR/live" ;;
+  *"get secretproviderclass "*)
+    if [[ "$FAIL" == class ]]; then echo private-csi-diagnostic >&2; exit 96;fi
+    if [[ -f "$FAKE_DIR/$5" ]]; then cat "$FAKE_DIR/$5"; fi ;;
+  kustomize*)
+    base=$2
+    if [[ -f "$2/key.json" ]]; then
+      cp "$2/key.json" "$FAKE_DIR/key"
+      cp "$2/kustomization.yaml" "$FAKE_DIR/overlay"
+      base=$2/stage
+    fi
+    if [[ "$FAIL" == changed ]]; then
+      echo '{"metadata":{"annotations":{"opensteer.dev/account-extension":"example"}},"spec":{}}' > "$FAKE_DIR/live"
+    fi
+    if [[ "$FAIL" == render ]]; then
+      echo private-render-diagnostic >&2
+      exit 96
+    fi
+    if command -v kustomize >/dev/null; then
+      touch "$FAKE_DIR/rendered"
+      kustomize build "$2"
+    else
+      cat "$base/account.yaml"
+    fi ;;
+  *"set-last-applied"*) cat > "$FAKE_DIR/recorded" ;;
+  "apply -f -") cat > "$FAKE_DIR/applied"
+    if [[ "$FAIL" == apply ]]; then
+      echo private-apply-diagnostic >&2
+      cat "$FAKE_DIR/applied"
+      exit 95
+    fi
+    if [[ "$FAIL" == rollout ]]; then
+      jq '.metadata.annotations["deployment.kubernetes.io/revision"] = "6"' "$FAKE_DIR/live" > "$FAKE_DIR/failed"
+      mv "$FAKE_DIR/failed" "$FAKE_DIR/live"
+    fi ;;
+  *"rollout status"*) [[ "$FAIL" != rollout || -f "$FAKE_DIR/undo" ]] ;;
+  *"rollout undo"*) touch "$FAKE_DIR/undo" ;;
+  *) exit 94 ;;
+esac`,
+    );
+    const result = spawnSync("bash", [script, ref, source], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        PATH: bin + ":" + process.env.PATH,
+        TMPDIR: dir,
+        FAKE_DIR: dir,
+        FAIL: "",
+        HAS_IMAGE: "0",
+        VERSION: version,
+        ACCOUNT_ARTIFACT_IMAGE: registry + "/account",
+        ACCOUNT_EXTENSION_CONFIG: configText,
+        ACCOUNT_GCP_PROJECT: "example-account",
+        ACCOUNT_GCP_SERVICE_ACCOUNT: "service@account.example.test",
+        ACCOUNT_CLOUD_SQL_INSTANCE: config.sqlInstance,
+        ACCOUNT_CLOUD_SQL_PRIVATE_IP: "10.1.2.3",
+        ACCOUNT_SECRET_PROVIDER_CLASS: "account-secrets-test",
+        ACCOUNT_AUTH_SECRET_VERSION: "1",
+        ACCOUNT_RUNTIME_SECRET_VERSION: "2",
+        ACCOUNT_APP_REVIEW_SECRET_VERSION: "3",
+        ACCOUNT_DATABASE_URL: "postgresql://test@127.0.0.1:5432/test",
+        ACCOUNT_APNS_KEY_ID: "id",
+        ACCOUNT_APNS_TEAM_ID: "team",
+        ACCOUNT_APPLE_SIGN_IN_KEY_ID: "apple",
+        ACCOUNT_APPLE_SIGN_IN_TEAM_ID: "team",
+        ACCOUNT_APP_REVIEW_EMAIL: "example@example.test",
+        ...env,
+      },
+    });
+    const output = result.stdout + result.stderr;
+    assert.doesNotMatch(
+      output,
+      /private-\w+-diagnostic|OPENSTEER_EXAMPLE|example-account@|private-value/,
+    );
+    const file = (name) =>
+      existsSync(path.join(dir, name)) ? readFileSync(path.join(dir, name), "utf8") : "";
+    return {
+      status: result.status,
+      output,
+      calls: file("calls"),
+      applied: file("applied"),
+      key: file("key"),
+      overlay: file("overlay"),
+      rendered: existsSync(path.join(dir, "rendered")),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function refused(inputs) {
+  const result = release(inputs);
+  assert.notEqual(result.status, 0, "unexpected acceptance");
+  assert.doesNotMatch(result.calls, /docker (?:build|push)|\bapply\b|rollout/);
+  assert.equal(result.applied, "");
+  return result;
+}
+
+test("release keeps the public Account and stages only the read-only, pinned provider", () => {
+  const result = release();
+  assert.equal(result.status, 0, result.output);
+  assert.ok(result.calls.includes("docker pull --platform linux/amd64 " + image));
+  assert.ok(result.calls.includes("docker image inspect " + image));
+  assert.match(result.calls, /docker build .*--target control-plane/);
+  assert.ok(result.calls.includes("docker push " + registry + "/account:" + source));
+  const key = JSON.parse(result.key);
+  assert.equal(key.kind, "SecretProviderClass");
+  assert.equal(key.metadata.namespace, "opensteer-system");
+  assert.deepEqual(parse(key.spec.parameters.secrets), [
+    {
+      resourceName: "projects/example-account/secrets/opensteer-example-guest-key/versions/27",
+      path: "guest-key",
+    },
+  ]);
+  const overlay = JSON.parse(result.overlay);
+  assert.deepEqual(overlay.resources, ["stage", "key.json"]);
+  const patch = JSON.parse(overlay.patches[0].patch);
+  const added = (suffix) =>
+    patch.filter((op) => op.op === "add" && op.path.endsWith(suffix)).map((op) => op.value);
+  const [installer] = added("/initContainers/-");
+  assert.equal(installer.image, image);
+  assert.deepEqual(installer.command, ["node", "--input-type=module", "--eval"]);
+  assert.match(installer.args[0], /\/app\/dist-example\/workspace-v1\.mjs/);
+  const installPath = "/var/run/opensteer-account-extension";
+  assert.deepEqual(installer.volumeMounts, [
+    { name: "account-extension-code", mountPath: installPath },
+  ]);
+  assert.equal(installer.env, undefined);
+  assert.equal(installer.envFrom, undefined);
+  const appEnv = Object.fromEntries(added("/env/-").map(({ name, value }) => [name, value]));
+  assert.deepEqual(appEnv, {
+    OPENSTEER_ACCOUNT_WORKSPACE_API: "1",
+    OPENSTEER_ACCOUNT_WORKSPACE_SETTINGS: JSON.stringify(config.settings),
+  });
+  const [codeVolume, secret] = added("/volumes/-");
+  assert.deepEqual(codeVolume.emptyDir, { medium: "Memory", sizeLimit: "16Mi" });
+  assert.deepEqual(secret, {
+    ...activeKey,
+    csi: { ...activeKey.csi, readOnly: true, driver: "secrets-store-gke.csi.k8s.io" },
+  });
+  assert.deepEqual(added("/volumeMounts/-"), [
+    { name: codeVolume.name, mountPath: installPath, readOnly: true },
+    { name: secret.name, mountPath: "/var/run/opensteer-example", readOnly: true },
+  ]);
+  const deployment = parseAllDocuments(result.applied)
+    .map((d) => d.toJS())
+    .find((d) => d.kind === "Deployment");
+  const pod = deployment.spec.template.spec;
+  assert.equal(pod.containers[0].image, plain);
+  assert.equal(pod.initContainers[1].image, plain);
+  assert.equal(deployment.metadata.annotations["opensteer.dev/source-revision"], source);
+  if (result.rendered) {
+    assert.equal(deployment.metadata.annotations["opensteer.dev/account-extension"], "example");
+    assert.deepEqual(
+      pod.initContainers.map((c) => c.name),
+      ["cloud-sql-proxy", "expand-runtime-secrets", "install-account-extension"],
+    );
+    assert.equal(pod.initContainers[2].image, image);
+    assert.equal(
+      pod.containers[0].env.find((e) => e.name === "OPENSTEER_ACCOUNT_WORKSPACE_SETTINGS").value,
+      JSON.stringify(config.settings),
+    );
+  }
+});
+
+test("unconfigured releases build or reuse only the ordinary source tag, then apply its digest", () => {
+  for (const cached of ["0", "1"]) {
+    const result = release({ configText: "", env: { HAS_IMAGE: cached } });
+    assert.equal(result.status, 0, result.output);
+    assert.equal(result.overlay, "");
+    assert.equal(result.key, "");
+    assert.doesNotMatch(result.calls, /docker pull|docker image inspect/);
+    assert.ok(
+      result.calls.includes(
+        "gcloud artifacts docker images describe " + registry + "/account:" + source,
+      ),
+    );
+    if (cached === "0") {
+      assert.ok(
+        result.calls.includes(
+          "docker build --file deploy/container/Containerfile --target control-plane",
+        ),
+      );
+      assert.ok(result.calls.includes("--build-arg OPENSTEER_RELEASE_VERSION=" + version));
+      assert.ok(result.calls.includes("--build-arg OPENSTEER_SOURCE_REVISION=" + source));
+      assert.ok(result.calls.includes("docker push " + registry + "/account:" + source));
+    } else assert.doesNotMatch(result.calls, /docker (?:build|push)/);
+    assert.ok(result.applied.includes(registry + "/account@sha256:" + "b".repeat(64)));
+    assert.doesNotMatch(result.applied, /account-extension|OPENSTEER_EXAMPLE/);
+  }
+});
+
+test("a missing descriptor cannot replace an existing extension, including after a rollout undo", () => {
+  const key = {
+    name: "OPENSTEER_EXAMPLE_KEY_PATH",
+    value: config.settings.OPENSTEER_EXAMPLE_KEY_PATH,
+  };
+  for (const [annotations, pod] of [
+    [{ "opensteer.dev/account-extension": "example" }, {}],
+    [{}, { initContainers: [{ name: "account-extension-migrate" }] }],
+    [{}, { initContainers: [{ name: "install-account-extension" }] }],
+    [{}, { volumes: [{ name: "account-extension-code" }] }],
+    [{}, { volumes: [{ name: "account-extension-key" }] }],
+    [{}, { containers: [{ name: "account", image }] }],
+    [{}, { containers: [{ name: "account", image: "previous-registry.example/app", env: [key] }] }],
+  ]) {
+    const result = refused({
+      configText: "",
+      live: { metadata: { annotations }, spec: { template: { spec: pod } } },
+    });
+    assert.match(result.output, /requires its managed extension/);
+    assert.doesNotMatch(result.calls, /docker|gcloud/);
+  }
+});
+
+test("a later public release keeps the reviewed provider and cannot silently rotate the guest key", () => {
+  const ancestor = execFileSync("git", ["rev-parse", "HEAD^"], {
+    cwd: root,
+    encoding: "utf8",
+  }).trim();
+  const live = {
+    metadata: {
+      annotations: {
+        "opensteer.dev/account-extension": "example",
+        "opensteer.dev/source-revision": ancestor,
+      },
+    },
+    spec: {
+      template: { spec: { containers: [{ name: "account", image: plain }], volumes: [activeKey] } },
+    },
+  };
+  const prior = { ...config, revision: ancestor, version: "1.2.2" };
+  const record = structuredClone(identity);
+  record.Config.Labels["io.opensteer.upstream"] = ancestor;
+  record.Config.Labels["org.opencontainers.image.version"] = prior.version;
+  record.Config.Env = [
+    "OPENSTEER_SOURCE_REVISION=" + ancestor,
+    "OPENSTEER_RELEASE_VERSION=" + prior.version,
+  ];
+  const result = release({ live, configText: JSON.stringify(prior), record });
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.calls, /set-last-applied/);
+  assert.ok(result.calls.includes("docker push " + registry + "/account:" + source));
+  assert.ok(result.applied.includes(plain));
+  assert.equal(JSON.parse(result.key).metadata.name, "account-example-key-v27");
+  assert.equal(release({ live, ref: plain }).status, 0);
+  refused({ live, configText: JSON.stringify({ ...config, keyVersion: "28" }) });
+  live.metadata.annotations["opensteer.dev/account-extension"] = "other";
+  refused({ live });
+  live.metadata.annotations = {};
+  live.spec.template.spec.containers[0].image = image.replace(
+    "example-account@",
+    "another-account@",
+  );
+  refused({ live });
+});
+
+test("first use requires a healthy unextended Account at the target digest", () => {
+  const stale = structuredClone(readyAccount);
+  stale.spec.template.spec.containers[0].image = registry + "/account@sha256:" + "d".repeat(64);
+  for (const live of [
+    null,
+    stale,
+    ...[
+      { availableReplicas: 1 },
+      { updatedReplicas: 1 },
+      { observedGeneration: 8 },
+      { replicas: 3 },
+    ].map((patch) => ({
+      ...readyAccount,
+      status: { ...readyAccount.status, ...patch },
+    })),
+  ]) {
+    const result = refused({ live, env: { HAS_IMAGE: "1" } });
+    assert.match(result.output, /verify readiness before enabling/);
+  }
+});
+
+test("a failed first rollout can restore a plain pod and retry only with the reviewed key", () => {
+  const live = {
+    ...readyAccount,
+    metadata: {
+      ...readyAccount.metadata,
+      annotations: {
+        ...readyAccount.metadata.annotations,
+        "opensteer.dev/account-extension": "example",
+        "opensteer.dev/account-extension-key": "account-example-key-v27",
+      },
+    },
+  };
+  assert.equal(release({ live, ref: plain }).status, 0);
+  refused({ live, configText: "" });
+  refused({ live, configText: JSON.stringify({ ...config, keyVersion: "28" }) });
+});
+
+test("mounted secret references are immutable through retries and rollbacks", () => {
+  const stale = { spec: { provider: "gke", parameters: { secrets: "stale" } } };
+  for (const name of [config.secretProviderClass, "account-example-key-v27"]) {
+    const result = refused({ bindings: { [name]: stale } });
+    assert.match(result.output, /new SecretProviderClass/);
+  }
+  const key = JSON.parse(release().key);
+  const existing = release({ bindings: { "account-example-key-v27": key } });
+  assert.equal(existing.status, 0, existing.output);
+  refused({ env: { FAIL: "class" } });
+});
+
+test("rechecks Account after image preparation and refuses unreadable or changed deployments", () => {
+  const ordinary = {
+    metadata: { annotations: { "opensteer.dev/source-revision": source } },
+    spec: {
+      template: {
+        spec: { containers: [{ name: "account", image: registry + "/public-account:tag" }] },
+      },
+    },
+  };
+  const ok = release({
+    configText: "",
+    live: ordinary,
+    env: { ACCOUNT_ARTIFACT_IMAGE: registry + "/public-account" },
+  });
+  assert.equal(ok.status, 0, ok.output);
+  for (const configText of ["", JSON.stringify(config)]) {
+    const failure = refused({ configText, env: { FAIL: "snapshot" } });
+    assert.match(failure.output, /Cannot read/);
+    const changed = refused({ configText, env: { FAIL: "changed", HAS_IMAGE: "1" } });
+    assert.match(changed.output, /changed during release/);
+  }
+});
+
+test("rejects incomplete or unsafe settings and source drift before a registry operation", () => {
+  for (const patch of [
+    { api: "workspace-v2" },
+    { api: undefined },
+    { provider: "unexpected" },
+    { name: "bad/id" },
+    { keyVersion: undefined },
+    { keyVersion: "latest" },
+    { keyVersion: 17 },
+    { keyVersion: "0" },
+    { revision: "a".repeat(40) },
+    { revision: "HEAD" },
+    { version: "0.0.0" },
+    { project: "example-prod" },
+    { sqlInstance: "another" },
+    { runtimeSecretVersion: "22" },
+    { secretProviderClass: "old-class" },
+    { image: image.split("@")[0] + ":latest" },
+    { image: image.replace("/release/", "/other/") },
+    { image: image.replace("example-account@", "example-worker@") },
+    ...[
+      { OPENSTEER_EXAMPLE_KEY_PATH: "/var/run/another-key" },
+      { OPENSTEER_EXAMPLE_KEY_FILE: "private-value" },
+      { NODE_OPTIONS: "1" },
+      { OPENSTEER_EXAMPLE_CAPACITY: "-1" },
+      { OPENSTEER_EXAMPLE_IDLE_MINUTES: "30\nnext: value" },
+      { OPENSTEER_EXAMPLE_ORIGIN: "https://another.example.test" },
+    ].map((extra) => ({ settings: { ...config.settings, ...extra } })),
+  ]) {
+    const result = refused({ configText: JSON.stringify({ ...config, ...patch }) });
+    assert.doesNotMatch(result.calls, /docker|gcloud/);
+  }
+  refused({ configText: '{"invalid":"private-value"' });
+  refused({ configText: '{"keyVersion":"123",' + JSON.stringify(config).slice(1) });
+  refused({
+    configText: JSON.stringify(config).replace(
+      '"settings":{',
+      '"settings":{"OPENSTEER_EXAMPLE_CAPACITY":"30",',
+    ),
+  });
+  refused({ ref: image });
+  refused({ env: { VERSION: "" } });
+  refused({ env: { ACCOUNT_DEPLOY_DIR: path.join(root, "deploy/account") } });
+});
+
+test("refuses mismatched registry data, development images, and a different service from the same build", () => {
+  const labels = identity.Config.Labels;
+  for (const record of [
+    { ...identity, RepoDigests: [registry + "/example-account@sha256:" + "c".repeat(64)] },
+    { ...identity, RepoDigests: image },
+    { ...identity, Architecture: "arm64" },
+    { ...identity, Config: { ...identity.Config, Cmd: ["node", "dist/main.js"] } },
+    { ...identity, Config: { ...identity.Config, Entrypoint: ["node"] } },
+    {
+      ...identity,
+      Config: {
+        ...identity.Config,
+        Env: [...identity.Config.Env, "OPENSTEER_RELEASE_VERSION=0.0.1"],
+      },
+    },
+    { ...identity, Config: { ...identity.Config, Env: [] } },
+    ...[
+      { "io.opensteer.account-extension": "workspace-v2" },
+      { "io.opensteer.upstream": "b".repeat(40) },
+      { "org.opencontainers.image.version": "1.2.2" },
+      { "io.opensteer.development": "true" },
+    ].map((patch) => ({
+      ...identity,
+      Config: { ...identity.Config, Labels: { ...labels, ...patch } },
+    })),
+  ])
+    refused({ record });
+  refused({ env: { FAIL: "pull" } });
+  refused({ env: { FAIL: "render", HAS_IMAGE: "1" } });
+});
+
+test("redacts failed apply diagnostics and restores the previous pod on a failed rollout", () => {
+  const result = release({ env: { FAIL: "apply" } });
+  assert.notEqual(result.status, 0);
+  assert.match(result.output, /Managed Account release failed/);
+  assert.doesNotMatch(result.calls, /rollout/);
+  const failed = release({ env: { FAIL: "rollout" } });
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.calls, /rollout undo deployment\/account/);
+});
+
+test("allows a complete artifact identity and refuses partial pins, routes and free-form settings", () => {
+  const settings = {
+    ...config.settings,
+    OPENSTEER_EXAMPLE_ARTIFACT_PROJECT: "example-archives",
+    OPENSTEER_EXAMPLE_ARTIFACT_SHA256: "f".repeat(64),
+    OPENSTEER_EXAMPLE_ARTIFACT_REVISION: source,
+    OPENSTEER_EXAMPLE_ARTIFACT_VERSION: version,
+  };
+  const withPins = (patch) => ({
+    configText: JSON.stringify({ ...config, settings: { ...settings, ...patch } }),
+  });
+  const ok = release(withPins({}));
+  assert.equal(ok.status, 0, ok.output);
+  for (const patch of [
+    { OPENSTEER_EXAMPLE_ARTIFACT_PROJECT: undefined },
+    { OPENSTEER_EXAMPLE_ARTIFACT_PROJECT: "https://example.com" },
+    { OPENSTEER_EXAMPLE_ARTIFACT_SHA256: "0".repeat(64) },
+    { OPENSTEER_EXAMPLE_ARTIFACT_REVISION: "latest" },
+    { OPENSTEER_EXAMPLE_ARTIFACT_VERSION: "1" },
+    { OPENSTEER_EXAMPLE_ARTIFACT_EXTRA: "1" },
+    { OPENSTEER_EXAMPLE_URL: "https://example.com" },
+  ])
+    refused(withPins(patch));
+});
+
+test("only PCC accepts a named Compute Engine image in the pinned build project", () => {
+  const path = "projects/example-builds/global/images/worker-20261214";
+  const inputs = (value, key = "OPENSTEER_PCC_IMAGE") => ({
+    configText: JSON.stringify({
+      ...config,
+      name: "pcc",
+      image: image.replace("example-account@", "pcc-account@"),
+      settings: {
+        OPENSTEER_PCC_KEY_PATH: "/var/run/opensteer-pcc/guest-key",
+        OPENSTEER_PCC_ORIGIN: config.settings.OPENSTEER_EXAMPLE_ORIGIN,
+        [key]: value,
+      },
+    }),
+    record: JSON.parse(
+      JSON.stringify(identity)
+        .replaceAll("example-account", "pcc-account")
+        .replace("dist-example", "dist-pcc"),
+    ),
+  });
+  const result = release(inputs(path));
+  assert.equal(result.status, 0, result.output);
+  assert.ok(result.overlay.includes(path));
+  refused(inputs(path, "OPENSTEER_PCC_OTHER"));
+  const invalidProject = inputs(path);
+  refused({
+    configText: invalidProject.configText.replaceAll("example-builds", "ab"),
+    env: { ACCOUNT_ARTIFACT_IMAGE: registry.replace("example-builds", "ab") + "/account" },
+  });
+  for (const invalid of [
+    "42",
+    "https://example.org/" + path,
+    path + "/child",
+    path + "-",
+    path + "\n",
+    path.replace("example-builds", ".."),
+    path.replace("example-builds", "other-builds"),
+    path.replace("example-builds", config.project),
+    path.replace("images/", "images/family/"),
+    path + "x".repeat(64),
+  ])
+    refused(inputs(invalid));
+});

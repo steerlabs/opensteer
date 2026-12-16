@@ -3,7 +3,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  watch,
   appendFileSync,
   existsSync,
   readFileSync,
@@ -259,16 +258,10 @@ const holds = JSON.parse(process.env.FAKE_CODEX_HOLD ?? "{}");
 
 /** Runs `answer` once `release` exists. */
 function whenReleased(release, answer) {
-  let answered = false;
-  const once = () => {
-    if (answered || !existsSync(release)) return;
-    answered = true;
-    watcher.close();
-    answer();
-  };
-  const watcher = watch(dirname(release), once);
-  // Created before the watch began.
-  once();
+  // A release is durable. A file watch can miss its only notification,
+  // including one that arrives after the watch was installed.
+  if (existsSync(release)) answer();
+  else setTimeout(whenReleased, 20, release, answer).unref();
 }
 
 lines.on("line", (line) => {
@@ -382,6 +375,9 @@ function handleClientMethod(message) {
               scenario === "voice-log-elsewhere"
                 ? "/outside"
                 : JSON.parse(overrideValue("log_dir") ?? "null"),
+            cli_auth_credentials_store: JSON.parse(
+              overrideValue("cli_auth_credentials_store") ?? "null",
+            ),
             sqlite_home: JSON.parse(overrideValue("sqlite_home") ?? "null"),
             // A local policy that keeps the login shell despite the session flag.
             allow_login_shell: scenario === "managed-login-shell" ? true : allowLoginShell,
@@ -506,6 +502,17 @@ function handleClientMethod(message) {
       break;
     case "account/read": {
       requireInitialized(message);
+      // The computer's own Codex renews its file sign-in in place.
+      if (
+        message.params?.refreshToken &&
+        scenario === "host-token-refresh" &&
+        process.env.FAKE_CODEX_RENEWED_AUTH
+      ) {
+        const auth = JSON.parse(readFileSync(process.env.FAKE_CODEX_RENEWED_AUTH, "utf8"));
+        auth.tokens.access_token = "access-renewed";
+        auth.tokens.refresh_token = "refresh-renewed";
+        writeFileSync(process.env.FAKE_CODEX_RENEWED_AUTH, JSON.stringify(auth), { mode: 0o600 });
+      }
       const signedOut =
         scenario.startsWith("device-auth") ||
         scenario === "signed-out-without-auth-flag" ||
@@ -515,7 +522,13 @@ function handleClientMethod(message) {
         result: {
           account: signedOut
             ? null
-            : { email: "integration@example.test", planType: "pro", type: "chatgpt" },
+            : {
+                email: "integration@example.test",
+                planType: "pro",
+                type: scenario.startsWith("account-")
+                  ? scenario.slice("account-".length)
+                  : "chatgpt",
+              },
           requiresOpenaiAuth: scenario !== "signed-out-without-auth-flag",
         },
       });
@@ -562,6 +575,49 @@ function handleClientMethod(message) {
     }
     case "account/login/start":
       requireInitialized(message);
+      if (scenario === "host-token-login-retry" || scenario === "host-token-login-internal") {
+        send({
+          id: message.id,
+          error: {
+            code: scenario === "host-token-login-retry" ? -32001 : -32603,
+            message: "temporary failure",
+          },
+        });
+        break;
+      }
+      if (scenario === "host-token-login-refused") {
+        send({
+          id: message.id,
+          error: { code: -32600, message: "unknown variant `chatgptAuthTokens`" },
+        });
+        break;
+      }
+      if (scenario === "echo-worker-key") {
+        const key = message.params.apiKey;
+        send({ id: message.id, error: { code: -1, message: "Rejected " + key, data: key } });
+        break;
+      }
+      if (message.params?.type === "apiKey") {
+        send({ id: message.id, result: { type: "apiKey" } });
+        break;
+      }
+      if (message.params?.type === "chatgptAuthTokens") {
+        send({ id: message.id, result: { type: "chatgptAuthTokens" } });
+        // A backend answered 401: the host is asked for a newer token, once.
+        if (scenario.startsWith("host-token-refresh"))
+          send({
+            id: "token-refresh-1",
+            method: "account/chatgptAuthTokens/refresh",
+            params: {
+              reason: "unauthorized",
+              previousAccountId:
+                scenario === "host-token-refresh-other-account"
+                  ? "acct-other"
+                  : message.params.chatgptAccountId,
+            },
+          });
+        break;
+      }
       if (message.params?.type === "chatgpt") {
         let serverPort = 1455;
         const callbackServer = createHttpServer((req, res) => {
@@ -1167,10 +1223,7 @@ function handleClientMethod(message) {
           method: "test/contextRestoreBarrier",
           params: { threadId },
         });
-        const release = process.env.FAKE_CODEX_RESTORE_RELEASE;
-        const watcher = watch(dirname(release), () => {
-          if (!existsSync(release)) return;
-          watcher.close();
+        whenReleased(process.env.FAKE_CODEX_RESTORE_RELEASE, () => {
           send({ id: message.id, result: {} });
         });
         break;
@@ -2031,6 +2084,27 @@ function handleTurnStart(message) {
         },
       });
     }, 20);
+    return;
+  }
+  // The backend rejected the token the host could not renew; Codex gives its own advice.
+  if (
+    scenario === "host-token-refresh-stuck" ||
+    scenario === "host-token-refresh-other-account" ||
+    scenario === "host-token-unauthorized"
+  ) {
+    send({
+      method: "error",
+      params: {
+        threadId,
+        turnId,
+        willRetry: false,
+        error: {
+          message: "Your access token could not be refreshed. Please log out and sign in again.",
+          codexErrorInfo: "unauthorized",
+        },
+      },
+    });
+    sendTurnCompleted("failed", { message: "Turn failed" });
     return;
   }
   if (scenario === "error-nonretryable-detail") {
@@ -3233,6 +3307,7 @@ function replayNext() {
 }
 
 function handleServerResponse(message) {
+  if (message.id === "token-refresh-1") return;
   const { id: threadId, turnId } = current();
   if (scenario.startsWith("recorded-")) {
     replayNext();

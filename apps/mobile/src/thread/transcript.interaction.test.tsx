@@ -803,7 +803,7 @@ describe("native transcript prose", () => {
 
     // The answer leads and the folded steps are unmounted.
     const answered = [
-      { ...run, replyMessageId: answer.id, status: "completed" } satisfies RunEntry,
+      { ...run, attempt: 2, replyMessageId: answer.id, status: "completed" } satisfies RunEntry,
       command,
       note,
       { ...answer, streaming: false },
@@ -811,6 +811,7 @@ describe("native transcript prose", () => {
     render(answered);
     const activity = statusLine(container);
     expect(activity.textContent).toBe("View activity · 2s");
+    expect(container.textContent).toContain("Restarted");
     expect(activity.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelectorAll("p")).toHaveLength(1);
     expect(container.querySelector("p")).toBe(message);
@@ -899,7 +900,7 @@ describe("a turn's subagents", () => {
   };
 
   /** A pane's row over a Host whose transcript is the entries drawn. */
-  async function pane() {
+  async function pane(placement?: { text: string }) {
     const loaded = new MockHostClient({ latencyMs: 0, subagents: "absent" });
     await loaded.load();
     let current: TranscriptFixtureSnapshot = { ...loaded.getSnapshot(), connection: "connected" };
@@ -913,7 +914,13 @@ describe("a turn's subagents", () => {
     const hostClient = {
       ...scopedTranscriptFixture(() => current, subscribe),
       getSnapshot: () => current,
-      getThreadItemText: () => undefined,
+      getThreadItemText: () =>
+        placement
+          ? {
+              get: (id: string) => (id === run.id ? placement : undefined),
+              subscribe: () => () => {},
+            }
+          : undefined,
       subscribe,
     } as unknown as HostClient;
     const onOpenSubagent = vi.fn();
@@ -956,6 +963,21 @@ describe("a turn's subagents", () => {
       },
     };
   }
+
+  it("shows worker placement on the live status and leaves stops intact", async () => {
+    const placement = { text: "checking" };
+    const { container, draw } = await pane(placement);
+    draw([{ ...run, status: "starting" }]);
+    expect(container.textContent).toContain("Connecting to a worker");
+    placement.text = "waiting";
+    draw([{ ...run, status: "starting" }]);
+    expect(container.textContent).toContain("Waiting for capacity");
+    placement.text = "worker";
+    draw([run]);
+    expect(container.textContent).toContain("Working on a worker ·");
+    draw([{ ...run, stopping: true }]);
+    expect(container.textContent).toContain("Stopping");
+  });
 
   it("attributes another agent's replies and keeps local and platform replies unbranded", async () => {
     const { container, draw } = await pane();

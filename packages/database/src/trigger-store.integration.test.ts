@@ -2253,7 +2253,9 @@ integration.sequential("Trigger failure auto-pause", () => {
   }) => {
     const { createFixture, createWatchTrigger, detail, triggers, database } = storeFixture;
     const fixture = await createFixture("watch-transitions");
+    expect(await triggers.watchOwnerForWake(fixture.environmentId)).toBeUndefined();
     const created = await createWatchTrigger(fixture, "watch-transitions");
+    expect(await triggers.watchOwnerForWake(fixture.environmentId)).toBe(fixture.userId);
     const firstActivation = (await detail(created.trigger.id, fixture.userId)).activation!;
     const revised = await triggers.update({
       actorThreadId: null,
@@ -2285,6 +2287,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       triggerId: created.trigger.id,
     });
     expect((await detail(created.trigger.id, fixture.userId)).activation?.desired).toBe("stopped");
+    expect(await triggers.watchOwnerForWake(fixture.environmentId)).toBeUndefined();
     await triggers.setStatus({
       actorThreadId: null,
       ownerId: fixture.userId,
@@ -2293,6 +2296,7 @@ integration.sequential("Trigger failure auto-pause", () => {
     });
     const resumed = (await detail(created.trigger.id, fixture.userId)).activation!;
     expect(resumed.id).not.toBe(secondActivation.id);
+    expect(await triggers.watchOwnerForWake(fixture.environmentId)).toBe(fixture.userId);
     expect(resumed.desired).toBe("active");
     await triggers.setStatus({
       actorThreadId: null,
@@ -2301,6 +2305,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       triggerId: created.trigger.id,
     });
     expect((await detail(created.trigger.id, fixture.userId)).activation?.desired).toBe("stopped");
+    expect(await triggers.watchOwnerForWake(fixture.environmentId)).toBeUndefined();
   });
   it("records an incompatible renewal without moving an already sent Watch's witness", async ({
     storeFixture,
@@ -3293,6 +3298,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       .where("triggerId", "=", created.trigger.id)
       .executeTakeFirst();
     expect(notice?.reason).toBe("watch-halted");
+    expect(await triggers.watchOwnerForWake(fixture.environmentId)).toBeUndefined();
 
     // Reconnecting again (even with earlierBootsContained: true) must NOT auto-restart a halted watch.
     const thirdBoot = await triggers.reconcileWatchesForRunner({
@@ -3563,6 +3569,7 @@ integration.sequential("Trigger failure auto-pause", () => {
     expect(await store.claimCommand(second.commandId, "a2-lift")).toBeNull();
 
     // Watch activation is omitted while held, yet desired stays "active" in the database.
+    expect(await triggers.watchOwnerForWake(fixture.environmentId)).toBeUndefined();
     const heldWatches = await triggers.reconcileWatchesForRunner({
       earlierBootsContained: true,
       environmentId: fixture.environmentId,
@@ -3647,6 +3654,7 @@ integration.sequential("Trigger failure auto-pause", () => {
     expect(startedSecond.executionGeneration).toBe(1);
 
     // Watch is now admitted and activated.
+    expect(await triggers.watchOwnerForWake(fixture.environmentId)).toBe(fixture.userId);
     const liftedWatches = await triggers.reconcileWatchesForRunner({
       earlierBootsContained: true,
       environmentId: fixture.environmentId,

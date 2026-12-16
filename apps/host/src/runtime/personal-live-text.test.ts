@@ -165,6 +165,19 @@ it("moves a provisional reply past a tool step that committed before it", async 
   expect(fixture.frames().at(-1)).toMatchObject({ item: { position: "8" } });
 });
 
+it("replaces worker placement on the existing run card without creating transcript rows", async () => {
+  for (const text of ["checking", "worker", "local"]) {
+    fixture.accept({ stream: "placement", op: "replace", text, length: text.length });
+    await vi.advanceTimersByTimeAsync(100);
+    const frame = fixture.frames().at(-1);
+    expect(frame).toMatchObject({
+      itemId: "run:" + fixture.runId,
+      update: { operation: "replace", text },
+    });
+    expect(frame?.item).toBeUndefined();
+  }
+});
+
 async function liveFixture(options: { readonly tail?: string | null } = {}) {
   const runId = createId("run");
   const threadId = createId("thread");
@@ -261,6 +274,7 @@ async function liveFixture(options: { readonly tail?: string | null } = {}) {
   let at = 0;
   return {
     live,
+    runId,
     socket,
     scope,
     threadId,

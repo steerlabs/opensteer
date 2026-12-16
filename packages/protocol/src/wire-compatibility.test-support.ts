@@ -26,8 +26,12 @@ export const same = (left: unknown, right: unknown) =>
  * a removed member, or anything else by its JSON type.
  */
 function memberKey(member: JsonSchema): string {
+  // An optional literal can be missing on both sides. It cannot identify a
+  // branch. Compare it like any other field, including its const and whether
+  // the reader accepts unknown fields.
+  const required = new Set((member.required as string[] | undefined) ?? []);
   const literals = Object.entries(record(member.properties))
-    .filter(([, value]) => "const" in record(value))
+    .filter(([name, value]) => required.has(name) && "const" in record(value))
     .map(([name, value]) => `${name}=${String(record(value).const)}`);
   if (literals.length) return literals.join(",");
   const union = member.oneOf ?? member.anyOf;

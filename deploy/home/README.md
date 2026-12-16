@@ -1,8 +1,8 @@
 # Opensteer Home on Linux
 
 A self-hosted Home runs on Ubuntu 24.04 with systemd. For public HTTPS, point
-the hostname at the server and open TCP ports 80 and 443. Managed Cloud
-Computers have a [separate release and recovery guide](../../docs/cloud-computer-operations.md).
+the hostname at the server and open TCP ports 80 and 443. To use an existing
+Cloud Computer, see [Your Linux workspace](../../docs/linux-workspace.md).
 
 ## Install
 

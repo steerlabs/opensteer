@@ -6,6 +6,7 @@ import { AgentDirectoryStore } from "../agent-directory/store.js";
 import { CloudComputerClaimer, HttpManagedHomeClient } from "../cloud-computers/claim.js";
 import { cloudComputerPortalPath } from "../cloud-computers/portal-pages.js";
 import { CloudComputerStore } from "../cloud-computers/store.js";
+import type { WorkspaceProvider } from "../cloud-computers/workspace-provider.js";
 import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
 import { CloudComputerStripe } from "../cloud-computers/stripe.js";
 import { appleClientSecret } from "../auth/apple-sign-in.js";
@@ -55,12 +56,13 @@ import { ownerTransferView } from "../main-computer/owner-transfer.js";
 const operationResultCleanupIntervalMilliseconds = 5 * 60 * 1_000;
 
 /**
- * What a caller may hand the account service instead of building it from its configuration.
- * Only the tunnel provider: a journey that runs the real account code on a machine with no
- * Cloudflare credential passes a stand-in here. `main.ts` passes nothing, and the configuration
- * has no field that names a provider, so a deployed account service always builds Cloudflare's.
+ * Callers can supply a tunnel provider or a publishing bridge. Account's
+ * entrypoint only supplies a workspace factory when explicitly configured.
  */
 export interface ControlPlaneDependencies {
+  readonly workspaces?: (
+    database: ReturnType<typeof createControlPlaneDatabase>,
+  ) => WorkspaceProvider | Promise<WorkspaceProvider>;
   readonly connectProvider?: ConnectResourceProvider;
   readonly hostedAppsBridge?: HostedAppsPublishingBridge;
 }
@@ -80,6 +82,9 @@ export async function startControlPlane(
   let logger: Parameters<typeof logAccountEvent>[0] | undefined;
   try {
     await migrateControlPlaneToLatest(database);
+    const cloud = config.cloudComputers;
+    const workspaces =
+      cloud && dependencies.workspaces ? await dependencies.workspaces(database) : undefined;
     const appleSignIn = config.appleSignIn;
     const auth = createControlPlaneAuth(database, {
       ...config,
@@ -113,7 +118,6 @@ export async function startControlPlane(
           : {}),
       },
     );
-    const cloud = config.cloudComputers;
     const cloudCipher = cloud
       ? new CloudComputerSecretCipher(config.adoptionOperationKey)
       : undefined;
@@ -123,6 +127,7 @@ export async function startControlPlane(
     const cloudComputers =
       cloud && stripe && cloudCipher
         ? new CloudComputerStore(database, {
+            ...(workspaces ? { workspaces } : {}),
             config: cloud,
             connectDomain: config.connectDomain,
             accountOrigin: config.publicOrigin,

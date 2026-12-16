@@ -16,6 +16,11 @@ interface SearchAvailability {
   readonly point: boolean;
   readonly export: boolean;
   readonly name: boolean;
+  readonly linux?: boolean;
+  readonly personalLinux?: boolean;
+  readonly linuxSsh?: boolean;
+  readonly linuxSshWake?: boolean;
+  readonly linuxWorkers?: boolean;
 }
 
 const aliases: Partial<Record<SettingsSection, string>> = {
@@ -114,6 +119,41 @@ const destinations: readonly SearchTarget[] = [
     requires: "export",
   },
   { section: "account", label: "Cloud Computer", suffix: "#settings-account-cloud" },
+  {
+    section: "account",
+    label: "Power and access",
+    suffix: "/cloud-computer#linux-workspace",
+    keywords: "Linux Ubuntu workspace SSH keys keep running always on sleep stopped automatic wake",
+    requires: "personalLinux",
+  },
+  {
+    section: "account",
+    label: "Linux workspace",
+    suffix: "/cloud-computer#linux-workspace",
+    keywords: "SSH keys keep running always on sleep stopped automatic wake",
+    requires: "linux",
+  },
+  {
+    section: "account",
+    label: "Connect T3 Code",
+    suffix: "/cloud-computer#linux-t3-connection",
+    keywords: "SSH configuration",
+    requires: "linuxSsh",
+  },
+  {
+    section: "account",
+    label: "Wake from SSH or T3 Code",
+    suffix: "/cloud-computer#linux-ssh-wake",
+    keywords: "automatic reconnect shortcut helper proxycommand",
+    requires: "linuxSshWake",
+  },
+  {
+    section: "account",
+    label: "Workers",
+    suffix: "/cloud-computer#linux-workers",
+    keywords: "pcc allow worker stop limits duration parallel temporary computers",
+    requires: "linuxWorkers",
+  },
 ];
 
 function normalize(text: string) {

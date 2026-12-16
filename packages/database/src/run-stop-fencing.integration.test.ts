@@ -1038,6 +1038,74 @@ integration.sequential("Run stop fencing", () => {
     }
   });
 
+  it("fences a lost attempt announced at restart until its own Runner proves its stop", async ({
+    storeFixture,
+  }) => {
+    const { fixture, running, database, store } = storeFixture;
+    const f = await fixture("recovered-stop");
+    const run = await running(f, "earlier-boot");
+    const identity = {
+      runId: run.id,
+      threadId: f.thread.id,
+      environmentId: f.environmentId,
+      bindingGeneration: f.bindingGeneration,
+    };
+    const runnerBootId = `rbt_${randomUUID()}` as RunnerDescriptor["bootId"];
+    await database
+      .updateTable("runners")
+      .set({ capabilities: jsonValue([]) })
+      .where("id", "=", f.runnerId)
+      .execute();
+    await store.attachRunnerExecutions({
+      dispatchingRunIds: [],
+      executions: [{ ...identity, terminal: true, nextOrdinal: 0 }],
+      leaseExpiresAt: new Date(Date.now() + 60000),
+      runnerBootId,
+      runnerId: f.runnerId,
+    });
+    const read = () =>
+      database
+        .selectFrom("runs")
+        .select(["status", "failure", "stopConfirmedAt"])
+        .where("id", "=", run.id)
+        .executeTakeFirstOrThrow();
+    expect(await read()).toMatchObject({
+      status: "failed",
+      failure: { code: "execution_termination_unproven" },
+    });
+    const proof = {
+      environmentId: f.environmentId,
+      verifiedContainment: true,
+      event: pendingEvent({
+        ...identity,
+        ordinal: 0,
+        type: "run.interrupted",
+        data: { status: "interrupted" },
+      }),
+      runnerBootId,
+      runnerId: f.runnerId,
+    };
+    await expect(
+      store.commitRunnerEvent({ ...proof, runnerId: createId("runner") }),
+    ).rejects.toThrow();
+    await expect(
+      store.commitRunnerEvent({ ...proof, verifiedContainment: false }),
+    ).rejects.toThrow();
+    await expect(
+      store.commitRunnerEvent({
+        ...proof,
+        event: { ...proof.event, bindingGeneration: f.bindingGeneration + 1 },
+      }),
+    ).rejects.toThrow();
+    expect((await read()).stopConfirmedAt).toBeNull();
+    await store.commitRunnerEvent(proof);
+    expect(await read()).toMatchObject({
+      status: "interrupted",
+      failure: null,
+      stopConfirmedAt: expect.any(Date),
+    });
+  });
+
   it("S2+S3: keeps held Runs and refuses new follow-up Runs after a Runner restart with unknown earlier-boot reap", async ({
     storeFixture,
   }) => {

@@ -170,6 +170,42 @@ function status(container: HTMLElement): HTMLElement {
 }
 
 describe("AgentTranscript work", () => {
+  it("uses the run card for placement and leaves the live clock and stop state intact", () => {
+    const container = mount([run]);
+    const root = roots.at(-1)!;
+    let state = { text: "checking" };
+    const client = new MockHostClient();
+    const text = {
+      get: (id: string) => (id === run.id ? state : undefined),
+      subscribe: () => () => {},
+    };
+    vi.spyOn(client, "getThreadItemText").mockReturnValue(
+      text as unknown as ReturnType<HostClient["getThreadItemText"]>,
+    );
+    const draw = (entry: RunEntry) =>
+      act(() =>
+        root.render(
+          <MemoryRouter>
+            <AgentTranscript attachmentReader={client} threadId="thread-1" entries={[entry]} />
+          </MemoryRouter>,
+        ),
+      );
+    draw({ ...run, status: "starting" });
+    expect(status(container).textContent).toContain("Connecting to a worker");
+    state = { text: "waiting" };
+    draw({ ...run, status: "starting" });
+    expect(status(container).textContent).toContain("Waiting for capacity");
+    state = { text: "worker" };
+    draw({ ...run, status: "running" });
+    expect(status(container).textContent).toContain("Working on a worker ·");
+    draw({ ...run, status: "running", stopping: true });
+    expect(status(container).textContent).toContain("Stopping");
+    state = { text: "local" };
+    draw({ ...run, status: "starting" });
+    expect(status(container).textContent).toContain("Starting");
+    client.dispose();
+  });
+
   it.each(mcpPresentationScenarios)(
     "presents %s while running and after completion",
     (name, args, active, done) => {
@@ -420,11 +456,12 @@ describe("AgentTranscript work", () => {
     expect(noteNode?.textContent).toContain(note.body);
     expect(stepNode?.textContent).toContain("Ran a command");
     expect(answerNode?.textContent).toBe(answer.body);
-    render(root, [{ ...run, replyMessageId: answer.id }, note, first, answer]);
+    render(root, [{ ...run, attempt: 2, replyMessageId: answer.id }, note, first, answer]);
     const marks = container.querySelector(".msg--assistant__marks")!;
     expect(content()).toEqual([answerNode, marks]);
     expect(head?.isConnected).toBe(false);
     expect(marks.textContent).toBe("View activity · 3s");
+    expect(container.textContent).toContain("Restarted");
     expect(marks.querySelector('[aria-label="Copy reply"]')).not.toBeNull();
     const disclosure = status(container);
     disclosure.focus();

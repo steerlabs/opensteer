@@ -9,6 +9,8 @@ import {
   useClientConnection,
   useHostSelectorWhen,
   useMainComputerAway,
+  useWorkspaceWake,
+  useDraftComputer,
 } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
@@ -29,6 +31,7 @@ import {
   isHostRefusal,
   mutationIdempotencyKey,
   resolveExecutionSelection,
+  sameWorkspaceTarget,
   selectionForExecutionComputer,
   threadPlacementOptions,
   type HostClient,
@@ -41,7 +44,16 @@ import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { MobileClientState } from "../client/mobile-client.js";
 import type { RootParamList } from "../navigation.js";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import * as Haptics from "expo-haptics";
 import {
@@ -144,7 +156,7 @@ export function NewTaskPane(props: NewTaskProps): ReactNode {
       </View>
     );
   }
-  return <NewTask {...props} key={userId} userId={userId} />;
+  return <NewTask {...props} key={`${props.deploymentId}:${userId}`} userId={userId} />;
 }
 
 interface ComputerPick {
@@ -158,11 +170,12 @@ interface ComputerPick {
 function draftExecution(
   snapshot: Pick<HostSnapshot, "environments" | "executionPreferences" | "harnesses" | "machines">,
   pick: ComputerPick | null,
+  chosenEnvironmentId: string | null,
 ) {
   return firstMessageExecution(
     snapshot,
     pick?.preferences === snapshot.executionPreferences ? pick.selection : null,
-    pick?.environmentId ?? null,
+    pick?.environmentId ?? chosenEnvironmentId,
   );
 }
 
@@ -235,13 +248,27 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   // the words until they are sent or removed.
   const places = useDraftPlaces({ deploymentId, draftKey, drafts, hostClient, userId });
 
-  const [pick, setPick] = useState<ComputerPick | null>(null);
+  const { pick, chosenEnvironmentId, target, choose, releaseWorkspace } =
+    useDraftComputer<ComputerPick>(draft?.workspaceTarget, scopeKey, snapshot.environments);
+  // A pick may precede the first word or attachment. Only a draft with
+  // content keeps it, and a later edit to the text must not undo it.
+  const hasWorkspaceDraft = draft !== null && Boolean(target || draft.workspaceTarget);
+  useLayoutEffect(() => {
+    if (!hasWorkspaceDraft || (target && target.scope !== scopeKey)) return;
+    const saved = drafts.readDraft(deploymentId, userId, draftKey);
+    if (saved && !sameWorkspaceTarget(saved.workspaceTarget, target))
+      void drafts.writeWorkspaceTarget(deploymentId, userId, draftKey, target).catch(noop);
+  }, [deploymentId, draftKey, drafts, hasWorkspaceDraft, scopeKey, target, userId]);
   // Send may already be waiting for the editor's final keystroke when the user picks.
   const latestPick = useRef(pick);
+  useLayoutEffect(() => {
+    latestPick.current = pick;
+  }, [pick]);
   const execution = useMemo(
-    () => draftExecution(snapshot, pick),
+    () => draftExecution(snapshot, pick, chosenEnvironmentId),
     [
       pick,
+      chosenEnvironmentId,
       snapshot.environments,
       snapshot.executionPreferences,
       snapshot.harnesses,
@@ -276,28 +303,55 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
         selection: next,
       };
       latestPick.current = nextPick;
-      setPick(nextPick);
+      choose(nextPick);
       if (next !== null) {
         void hostClient?.rememberExecution({ selection: next }).catch(noop);
       }
     },
-    [hostClient, snapshot.environments, snapshot.executionPreferences, snapshot.harnesses],
+    [choose, hostClient, snapshot.environments, snapshot.executionPreferences, snapshot.harnesses],
   );
   const { placements, selection } = execution;
-  // While the main computer is asleep no task can start: Send says so, in the one shared line.
+  // Losing the Home connection is different from the managed Linux Runner sleeping.
   const away = useMainComputerAway(connection);
   // While Opensteer moves or is paused a new task waits and says so above the field.
   const hold = mainComputerHold(snapshot.mainComputer);
+  const wake = useWorkspaceWake(
+    hostClient,
+    selectedComputer,
+    chosenEnvironmentId,
+    scopeKey,
+    !savedStart
+      ? {
+          target,
+          home: computers.options.find((item) => item.home),
+          select: selectComputer,
+          task:
+            !hold && !away && !needsOutsideConfirm && snapshot.canCreate
+              ? {
+                  key: draftKey,
+                  folder: activeFolder ?? null,
+                  mode: snapshot.executionPreferences.accessMode,
+                  execution,
+                }
+              : undefined,
+        }
+      : undefined,
+  );
+  const attachmentsReady =
+    !places.reading && staged.items.every((item) => draftAttachmentPart(item) !== null);
   const blocker = away
     ? { choose: false, reason: away.title }
     : hostClient === null
       ? null
-      : firstMessageBlocker({
-          attachmentsReady:
-            staged.items.every((item) => draftAttachmentPart(item) !== null) && !places.reading,
-          accountsKnown: snapshot.accountsKnown,
-          execution,
-        });
+      : wake
+        ? wake.send && attachmentsReady
+          ? null
+          : { choose: false, reason: null }
+        : firstMessageBlocker({
+            attachmentsReady,
+            accountsKnown: snapshot.accountsKnown,
+            execution,
+          });
 
   const changeText = (next: string): void => {
     setLine(null);
@@ -320,7 +374,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       requestedSelection: ExecutionSelection | null = null,
       committedText?: string,
     ): Promise<void> => {
-      if (inFlight.current) return;
+      if (inFlight.current || (existing === null && wake && !wake.send)) return;
       if (hostClient === null) {
         const current = connection?.getSnapshot();
         const issue = notSent("started", {
@@ -359,6 +413,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       if (
         existing === null &&
         ((source?.text.trim() ?? "") !== words ||
+          !sameWorkspaceTarget(source?.workspaceTarget, target) ||
           JSON.stringify(source?.places ?? []) !== JSON.stringify(carriedPlaces) ||
           !sameDraftAttachmentKeys(source?.attachments ?? [], staged.items))
       ) {
@@ -380,14 +435,26 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       let created = false;
       try {
         if (claimed === null) {
+          if (wake?.send) {
+            if (!(await wake.send.beforeSend()) || !mounted.current || !isCurrent())
+              throw new NotStarted(
+                "Nothing sent. Check your computer and AI choice before sending.",
+              );
+            requestedSelection = wake.send.selection;
+          }
           const live = hostClient.getSnapshot();
-          const liveExecution = draftExecution(live, latestPick.current);
+          const liveExecution = draftExecution(live, latestPick.current, chosenEnvironmentId);
           const chosen =
             requestedSelection === null
               ? liveExecution.selection
               : resolveExecutionSelection(requestedSelection, liveExecution.runnable);
           if (chosen === null)
             throw new NotStarted("Choose which AI runs this task before sending.");
+          if (
+            target &&
+            (target.scope !== ownerScope || target.environmentId !== chosen.environmentId)
+          )
+            throw new NotStarted("Choose a computer for this draft before sending.");
           const placement = placementForSelection(liveExecution.placements, chosen);
           const accessReason =
             placement === null
@@ -538,6 +605,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
           threadId: startedId,
           userId,
         });
+        releaseWorkspace();
       } catch (error) {
         if (
           claimed !== null &&
@@ -607,10 +675,12 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
     [
       activeFolder,
       aiSharing,
+      chosenEnvironmentId,
       client,
       computerName,
       connection,
       confirmedOutsideFolder,
+      target,
       deploymentId,
       draftKey,
       drafts,
@@ -621,9 +691,11 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       onStarted,
       places,
       reduceMotion,
+      releaseWorkspace,
       staged,
       text,
       userId,
+      wake,
     ],
   );
 
@@ -654,6 +726,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
     void drafts.clearTaskStart(deploymentId, userId, draftKey, record.idempotencyKey).then(
       (cleared) => {
         if (cleared) {
+          releaseWorkspace();
           forgetDraftFiles(files, record.localUris ?? []);
           if (hostClient && scope && record.ownerScope === scopeKey)
             void hostMessageOutbox(hostClient)
@@ -721,6 +794,26 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   // What Send came to and what the draft carries, under that line.
   const notices = (
     <>
+      {wake && !held && !otherStart ? (
+        <View style={styles.folderCard}>
+          <View style={styles.folderConfirmRow} accessibilityLiveRegion="polite">
+            <AppText role="caption" style={styles.folderWarning} tone="muted">
+              {wake.message}
+            </AppText>
+            {wake.action ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={wake.action.run}
+                style={styles.folderConfirmButton}
+              >
+                <AppText role="caption" tone="default">
+                  {wake.action.label}
+                </AppText>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
       {activeFolder ? (
         <View style={styles.folderCard}>
           <View style={styles.folderRow}>
@@ -805,6 +898,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
         }
       }}
       onRemoveQuote={noop}
+      {...(wake?.send ? { sendLabel: "Wake and send" } : {})}
       onSend={(selection, committedText) => void send(null, selection, committedText)}
       reconnecting={phase === "connecting" || phase === "recovering"}
       resourcesLoaded={snapshot.executionResourcesLoaded}
@@ -877,6 +971,7 @@ function DraftUnsaved(): ReactNode {
 
 const savedHost: ReturnType<typeof selectNewTaskHost> = {
   accountsKnown: false,
+  canCreate: false,
   agentHome: null,
   environments: [],
   executionPreferences: emptyExecutionPreferences,
@@ -901,6 +996,7 @@ class NotStarted extends Error {
 function selectNewTaskHost(snapshot: HostSnapshot) {
   return {
     accountsKnown: snapshot.loadedResources.includes("harness"),
+    canCreate: snapshot.can?.createTasks === true,
     agentHome: snapshot.personalSettings?.agentHome.path ?? null,
     environments: snapshot.environments,
     executionPreferences: snapshot.executionPreferences,
@@ -924,6 +1020,7 @@ function sameNewTaskHost(
 ): boolean {
   return (
     left.accountsKnown === right.accountsKnown &&
+    left.canCreate === right.canCreate &&
     left.agentHome === right.agentHome &&
     left.environments === right.environments &&
     left.executionPreferences === right.executionPreferences &&

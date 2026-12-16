@@ -83,6 +83,7 @@ export interface VerticalStack {
   readonly notifications: readonly NotificationView[];
   readonly wire?: RunnerWire;
   readonly runnerDataDirectory: string;
+  readonly harnessStateDirectory: string;
   readonly network: Pick<NetworkPartition, "block" | "drop" | "unblock">;
   readonly agentHomePreparations: readonly Parameters<AgentHomeAccess["prepare"]>[0][];
   settledRunEvent(runId: RunId): import("@opensteer/protocol").PendingAgentEvent | undefined;

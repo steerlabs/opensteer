@@ -1,3 +1,4 @@
+import { quietLightSchedule } from "./memory-wake-window.js";
 import { environmentAgentsOff } from "./device-store.js";
 import { automationProposalThreads, closeAutomationProposals } from "./command-proposal-reach.js";
 import { lockRequestThreads } from "./request-persistence.js";
@@ -593,10 +594,26 @@ async function assertOwnTaskParent(
       .execute();
   await requireAnchorThread(transaction, input.anchorThreadId, input.createdBy);
 }
+
+export const skippedMemoryAfterMove = {
+  code: "home_moved",
+  message: "Skipped this memory pass because Home moved. The next pass will pick up these changes.",
+} as const;
+
 export class TriggerStore {
   readonly #database: Kysely<DatabaseSchema>;
-  constructor(database: Kysely<DatabaseSchema>) {
+  readonly #skipQuietLightSchedules: boolean;
+  readonly #deferQuietMemoryRetries: boolean;
+  constructor(
+    database: Kysely<DatabaseSchema>,
+    options?: {
+      readonly skipQuietLightSchedules?: boolean;
+      readonly deferQuietMemoryRetries?: boolean;
+    },
+  ) {
     this.#database = database;
+    this.#skipQuietLightSchedules = options?.skipQuietLightSchedules === true;
+    this.#deferQuietMemoryRetries = options?.deferQuietMemoryRetries === true;
   }
   async create(input: CreateTriggerInput) {
     return commitPersonalMutation(this.#database, (transaction) =>
@@ -1315,6 +1332,35 @@ export class TriggerStore {
       .distinct()
       .execute();
     return rows.map(({ environmentId }) => environmentId);
+  }
+  /**
+   * A watch has no queued command. Recheck its durable activation and
+   * launch standing before asking a sleeping computer to start. This
+   * grants no lease. Reconciliation still admits the actual execution.
+   */
+  async watchOwnerForWake(environmentId: EnvironmentId): Promise<UserId | undefined> {
+    const candidates = await this.#database
+      .selectFrom("triggerWatchActivations")
+      .innerJoin("triggers", "triggers.id", "triggerWatchActivations.triggerId")
+      .innerJoin("triggerRevisions", "triggerRevisions.id", "triggerWatchActivations.revisionId")
+      .select(["triggers.anchorThreadId", "triggers.createdBy", "triggers.originConnectionId"])
+      .where("triggerWatchActivations.environmentId", "=", environmentId)
+      .where("triggerWatchActivations.desired", "=", "active")
+      .where("triggerWatchActivations.observed", "!=", "halted")
+      .where("triggers.kind", "=", "watch")
+      .where("triggers.status", "=", "active")
+      .whereRef("triggers.currentRevisionId", "=", "triggerWatchActivations.revisionId")
+      .where(executableProgram)
+      .where((eb) => eb.not(homeWorkHeld()))
+      .where((eb) => eb.not(environmentAgentsOff(environmentId)))
+      .distinct()
+      .execute();
+    for (const trigger of candidates) {
+      const admission = await triggerLaunchStanding(this.#database, trigger);
+      if (admission.kind === "admitted" && admission.environmentId === environmentId)
+        return trigger.createdBy;
+    }
+    return undefined;
   }
   async reconcileWatchesForRunner(input: {
     readonly earlierBootsContained?: boolean;
@@ -2261,6 +2307,7 @@ export class TriggerStore {
       if (trigger.systemRole && trigger.status !== "active") {
         throw conflict("Resume this memory pass before running it now.");
       }
+      await requireMemoryPassHome(transaction, trigger);
       // Y11: Manual run_now is refused while a firing is already pending or running.
       const activeOccurrence = await transaction
         .selectFrom("triggerOccurrences")
@@ -2297,6 +2344,7 @@ export class TriggerStore {
       readonly occurrenceId?: TriggerOccurrenceId;
       readonly triggerId: TriggerId;
     },
+    options?: { readonly memoryMovedFrom: EnvironmentId },
   ): Promise<{
     readonly canceledOccurrenceIds: readonly TriggerOccurrenceId[];
   }> {
@@ -2331,7 +2379,26 @@ export class TriggerStore {
           ...input,
           ownerId,
         });
-        if (input.occurrenceId) {
+        if (options) {
+          // A provisioning retry is not an owner cancellation. Recheck both
+          // placement and dispatch under the fence. Never settle running work.
+          const obsolete =
+            input.occurrenceId &&
+            trigger.systemRole &&
+            (await transaction
+              .selectFrom("triggers")
+              .innerJoin("threads", "threads.id", "triggers.anchorThreadId")
+              .innerJoin("triggerOccurrences", "triggerOccurrences.triggerId", "triggers.id")
+              .select("triggerOccurrences.id")
+              .where("triggers.id", "=", trigger.id)
+              .where("threads.environmentId", "=", options.memoryMovedFrom)
+              .where("triggerOccurrences.id", "=", input.occurrenceId)
+              .where("triggerOccurrences.environmentId", "=", options.memoryMovedFrom)
+              .where("triggerOccurrences.status", "=", "pending")
+              .where(memoryPassOffHome())
+              .executeTakeFirst());
+          if (!obsolete) return { canceledOccurrenceIds: [] };
+        } else if (input.occurrenceId) {
           const target = await transaction
             .selectFrom("triggerOccurrences")
             .select("id")
@@ -2367,10 +2434,12 @@ export class TriggerStore {
           );
         }
         const now = new Date();
-        const cancellation = {
-          code: "canceled_by_owner",
-          message: "Automation occurrence was canceled before it reached its computer",
-        };
+        const cancellation = options
+          ? skippedMemoryAfterMove
+          : {
+              code: "canceled_by_owner",
+              message: "Automation occurrence was canceled before it reached its computer",
+            };
         const lostUnknown = {
           code: "outcome_unknown",
           message: "Outcome unknown: ended after contact with its computer was lost.",
@@ -2462,6 +2531,7 @@ export class TriggerStore {
       // As the claim: a paused chat's or Stop-held anchor's schedule is not due, so the loop neither spins nor backs off.
       .where((eb) => eb.not(triggerChatHeld()))
       .where((eb) => eb.not(triggerAnchorStopHeld()))
+      .where((eb) => eb.not(memoryPassOffHome()))
       // Nor is any while this Home may not start work; the loop is woken when it may.
       .where((eb) => eb.not(homeWorkHeld()))
       .executeTakeFirst();
@@ -2505,6 +2575,7 @@ export class TriggerStore {
         // A paused chat's or Stop-held anchor's schedule does not fire: no occurrence, no move, no pause, no error.
         .where((eb) => eb.not(triggerChatHeld()))
         .where((eb) => eb.not(triggerAnchorStopHeld()))
+        .where((eb) => eb.not(memoryPassOffHome()))
         // Nor does any while this Home may not start work (lease, seal, moved).
         .where((eb) => eb.not(homeWorkHeld()));
     const candidate = await dueSchedules(this.#database)
@@ -2620,7 +2691,17 @@ export class TriggerStore {
           .where("status", "=", "running")
           .executeTakeFirst();
         const notifyOverrun = runningOccurrence !== undefined && trigger.overrunNotifiedAt === null;
-        if (!(await pendingScheduleOccurrenceExists(transaction, trigger.id))) {
+        // An idle light pass has no work to send to the computer. Keep
+        // overruns, nightly work and manual runs on their normal paths.
+        if (
+          !(await pendingScheduleOccurrenceExists(transaction, trigger.id)) &&
+          !(
+            this.#skipQuietLightSchedules &&
+            trigger.systemRole === "memory-light" &&
+            !runningOccurrence &&
+            (await quietLightSchedule(transaction, trigger, now, this.#deferQuietMemoryRetries))
+          )
+        ) {
           await seam?.beforeEnqueue?.();
           const enqueued = await enqueueOccurrence(
             transaction,
@@ -2775,6 +2856,8 @@ export class TriggerStore {
       .selectAll()
       .where("id", "=", occurrence.triggerId)
       .executeTakeFirstOrThrow();
+    if (trigger.systemRole)
+      await requireMemoryPassHome(this.#database, trigger, occurrence.environmentId);
     await requireTriggerLaunchAuthority(this.#database, trigger);
     const [revision, anchorThread] = await Promise.all([
       this.#database
@@ -2825,6 +2908,8 @@ export class TriggerStore {
         .selectAll()
         .where("id", "=", occurrence.triggerId)
         .executeTakeFirstOrThrow();
+      if (trigger.systemRole)
+        await requireMemoryPassHome(transaction, trigger, occurrence.environmentId);
       await requireTriggerLaunchAuthority(transaction, trigger, { lockAnchor: true });
       let executionGeneration = occurrence.executionGeneration;
       if (occurrence.status === "pending") {
@@ -4215,6 +4300,39 @@ function triggerAnchorStopHeld() {
       where agent_connections.id = triggers.origin_connection_id
         and ${connectionState()} = 'ended')`;
 }
+/**
+ * A restored deployment can start its schedule loop before the new Home has
+ * registered or the owner has chosen an account there. Check placement itself,
+ * independent of the display reason, so the old computer can safely reconnect.
+ */
+function memoryPassOffHome() {
+  return sql<boolean>`(triggers.system_role is not null and not exists (
+    select 1 from threads anchor
+    join execution_environments env on env.id = anchor.environment_id
+    join personal_settings personal on personal.agent_home_computer_id = env.runner_id
+    where anchor.id = triggers.anchor_thread_id and anchor.purpose = 'background-job'
+      and env.kind = 'main' and not personal.agent_home_rebind
+      and personal.owner_id = triggers.created_by and anchor.created_by = personal.owner_id
+  ))`;
+}
+
+async function requireMemoryPassHome(
+  database: Kysely<DatabaseSchema>,
+  trigger: TriggerRow,
+  environmentId?: EnvironmentId,
+) {
+  if (!trigger.systemRole) return;
+  const placed = await database
+    .selectFrom("triggers")
+    .innerJoin("threads", "threads.id", "triggers.anchorThreadId")
+    .select("threads.environmentId")
+    .where("triggers.id", "=", trigger.id)
+    .where((eb) => eb.not(memoryPassOffHome()))
+    .executeTakeFirst();
+  if (!placed || (environmentId !== undefined && placed.environmentId !== environmentId))
+    throw conflict("Memory is waiting to move to the hosting computer.");
+}
+
 /** The refusal of a program for a lineage without personal context. */
 function noProgramWithoutPersonalContext(): OpensteerError {
   return new OpensteerError({

@@ -542,6 +542,9 @@ it("gates optional RPCs on the current verified descriptor without blocking the 
   const unsupported = { ok: false, error: { reason: "unsupported", retryable: false } };
   await expect(client["automaticModels.get"]({})).resolves.toMatchObject(unsupported);
   await expect(
+    client["machines.wakeWorkspace"]({ environmentId: createId("environment") }),
+  ).resolves.toMatchObject(unsupported);
+  await expect(
     client["commands.dispatch"]({ type: "tab.reopen", idempotencyKey: "newer-app" }),
   ).resolves.toMatchObject(unsupported);
   expect(fetch).not.toHaveBeenCalled();

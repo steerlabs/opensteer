@@ -63,6 +63,8 @@ export const smokeConfig = {
       define: { "import.meta.env": JSON.stringify({ MODE: "test", DEV: false, PROD: false }) },
       format: ["iife"],
       platform: "browser",
+      // Match Vite’s raw import of the downloadable Linux helper in Settings.
+      loader: { ".py": "text" },
       esbuildOptions: (options) => {
         options.jsx = "automatic";
         options.nodePaths = [path.resolve(import.meta.dirname, "../../web/node_modules")];

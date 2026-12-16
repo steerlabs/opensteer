@@ -317,6 +317,8 @@ function replacementItem(stream: LiveStreamState): LiveItem {
         stream: "reasoning",
         text: stream.tail,
       };
+    case "placement":
+      return { length: stream.length, op: "replace", stream: "placement", text: stream.tail };
     case "node":
       return {
         nodeId: key.nodeId,

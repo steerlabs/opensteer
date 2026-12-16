@@ -140,7 +140,14 @@ export type VoicePhase =
   | "speaking";
 
 export type VoiceNoticeKind =
-  VoiceStartFailure | "ended" | "idle" | "connection-lost" | "computer-removed" | "unconfirmed";
+  | VoiceStartFailure
+  | "ended"
+  | "idle"
+  | "connection-lost"
+  | "computer-removed"
+  | "workspace-offline"
+  | "check-history"
+  | "unconfirmed";
 
 export interface VoiceNotice {
   readonly kind: VoiceNoticeKind;
@@ -151,6 +158,8 @@ export interface VoiceNotice {
 export interface VoiceSnapshot {
   /** Show the voice button: the Host serves voice and this person has an account for it. */
   readonly available: boolean;
+  /** Why Talk is disabled when the current conversation needs its Linux computer. */
+  readonly workspaceHint?: string | null;
   readonly phase: VoicePhase;
   readonly muted: boolean;
   /** The person's live or most recent utterance, for captions. */

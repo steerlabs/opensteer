@@ -31,6 +31,9 @@ export class DesktopShutdown {
   readonly #steps: DesktopShutdownStep[] = [];
   readonly #startup = new AbortController();
   #stopping = false;
+  /** Until then nothing is cut short: every limit of the quit counts from here at the earliest. */
+  #heldUntil = 0;
+  #limitsMoved: (() => void)[] = [];
   #installing = false;
   #cancelUnarmedHandoff: (() => void) | undefined;
   #recoverUpdate: (() => void) | undefined;
@@ -115,6 +118,21 @@ export class DesktopShutdown {
     this.#begin(reason, undefined);
   }
 
+  /**
+   * Something being stopped may need this long from now to finish what must not
+   * be cut short. Called before or during a quit; a quit takes no longer than
+   * what is stopped does.
+   */
+  allowLonger(ms: number): void {
+    this.#heldUntil = Math.max(this.#heldUntil, performance.now() + ms);
+    for (const moved of this.#limitsMoved) moved();
+  }
+
+  /** What is left now of a limit that began at `began`. */
+  #leftOf(limitMs: number, began: number): number {
+    return Math.max(began, this.#heldUntil) + limitMs - performance.now();
+  }
+
   /** The system is ending this session: quit, and hand nothing off to an updater or relaunch. */
   terminate(reason: string): void {
     this.#systemTerminating = true;
@@ -132,7 +150,6 @@ export class DesktopShutdown {
     }
     this.#stopping = true;
     const started = performance.now();
-    const deadline = started + desktopShutdownTimeoutMs;
     let armed = false;
     let exited = false;
     this.#log("desktop.shutdown.started", { reason, timeoutMs: desktopShutdownTimeoutMs });
@@ -163,22 +180,49 @@ export class DesktopShutdown {
       if (this.#updateRejected) recoverUpdate();
       else exit(1);
     };
-    const watchdog = setTimeout(() => {
-      this.#log("desktop.shutdown.deadline", { elapsedMs: performance.now() - started });
-      exitFailed();
-    }, desktopShutdownTimeoutMs);
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    const watch = () => {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(
+        () => {
+          this.#log("desktop.shutdown.deadline", { elapsedMs: performance.now() - started });
+          exitFailed();
+        },
+        this.#leftOf(desktopShutdownTimeoutMs, started),
+      );
+    };
+    watch();
     this.#startup.abort(new Error("The desktop is quitting."));
     void (async () => {
       let failed = false;
       for (const step of this.#steps.toSorted((a, b) => a.order - b.order)) {
         // Reserve time to dispatch every owner's cancellation and finish exit.
-        const timeoutMs = Math.max(1, Math.min(step.timeoutMs, deadline - performance.now() - 500));
+        const began = performance.now();
+        const left = () =>
+          Math.max(
+            1,
+            Math.min(
+              this.#leftOf(step.timeoutMs, began),
+              this.#leftOf(desktopShutdownTimeoutMs, started) - 500,
+            ),
+          );
         try {
-          await runShutdownStep(this.#log, step.component, step.step, timeoutMs, step.stop);
+          await runShutdownStep(
+            this.#log,
+            step.component,
+            step.step,
+            left(),
+            step.stop,
+            (extend) => {
+              this.#limitsMoved = [watch, () => extend(left())];
+              return () => (this.#limitsMoved = [watch]);
+            },
+          );
         } catch {
           failed = true;
         }
       }
+      this.#limitsMoved = [];
       this.#log("desktop.shutdown.finished", { failed, elapsedMs: performance.now() - started });
       if (exited) return;
       this.#settled = !failed;
@@ -255,6 +299,7 @@ export async function runShutdownStep<T>(
   step: string,
   timeoutMs: number,
   stop: (signal: AbortSignal) => Promise<T> | T,
+  refreshOn?: (refresh: (remainingMs?: number) => void) => () => void,
 ): Promise<T> {
   const started = performance.now();
   const controller = new AbortController();
@@ -264,6 +309,7 @@ export async function runShutdownStep<T>(
       Promise.resolve().then(() => stop(controller.signal)),
       timeoutMs,
       {
+        ...(refreshOn ? { refreshOn } : {}),
         timeoutError: () => {
           const error = new Error(`${component}: ${step} exceeded ${Math.round(timeoutMs)}ms.`);
           controller.abort(error);

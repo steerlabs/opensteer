@@ -6,6 +6,8 @@ import {
   draftReplySendKey,
   messageDraftParts,
   messageStorageFingerprint,
+  sameWorkspaceTarget,
+  WorkspaceDraftTargetSchema,
   type StoredMessage,
 } from "@opensteer/client/host";
 import {
@@ -111,6 +113,7 @@ function carriedPlaces<Value extends object>(
 // fields it does not know, loses the file only once a draft uses one.
 const DraftUserSchema = z.string().min(1).max(200);
 const DraftSchema = LegacyDraftSchema.extend({
+  workspaceTarget: WorkspaceDraftTargetSchema.optional(),
   revision: z.string().optional(),
   replyScope: z.string().min(1).max(2048).optional(),
   recoveredSendKeys: z.array(z.string().max(255)).max(40).optional(),
@@ -158,6 +161,8 @@ const TaskStartParametersSchema = z.strictObject({
   title: z.string().min(1).max(200),
 });
 const TaskStartRecordSchema = LegacyTaskStartRecordSchema.extend({
+  /** Kept only to restore the original draft after a definite refusal. */
+  workspaceTarget: WorkspaceDraftTargetSchema.optional(),
   compaction: CompactionSendChoiceSchema.optional(),
   browserPage: LegacyBrowserPageSchema.optional(),
   places: DraftPlacesSchema.optional(),
@@ -424,6 +429,12 @@ export interface ThreadDraftStore {
     threadId: string,
     quote: ThreadDraftQuote | null,
   ): Promise<void>;
+  writeWorkspaceTarget(
+    deploymentId: string,
+    userId: string,
+    threadId: string,
+    target: ThreadDraft["workspaceTarget"],
+  ): Promise<void>;
   /**
    * The places this draft carries, in order, replacing what it held: none takes
    * every one off. Shown at once and kept across a relaunch, like its words.
@@ -473,6 +484,7 @@ export function createThreadDraftStore(options: {
   const summarySources = new Map<string, string>();
   const summaryCounts = new Map<string, number>();
   type Patch = {
+    workspaceTarget?: ThreadDraft["workspaceTarget"];
     text?: string;
     quote?: ThreadDraft["quote"];
     places?: ThreadDraft["places"] | undefined;
@@ -551,6 +563,7 @@ export function createThreadDraftStore(options: {
     if (draftEmpty(fields) && !fields.recoveredSendKeys?.length) return undefined;
     if (
       base &&
+      sameWorkspaceTarget(fields.workspaceTarget, base.workspaceTarget) &&
       fields.text === base.text &&
       fields.quote === base.quote &&
       fields.places === base.places
@@ -558,12 +571,14 @@ export function createThreadDraftStore(options: {
       return base;
     const sameIntent =
       base &&
+      sameWorkspaceTarget(fields.workspaceTarget, base.workspaceTarget) &&
       fields.text === base.text &&
       fields.quote?.messageId === base.quote?.messageId &&
       (fields.places === base.places ||
         JSON.stringify(fields.places ?? []) === JSON.stringify(base.places ?? []));
     return {
       ...(fields.attachments ? { attachments: fields.attachments } : {}),
+      ...(fields.workspaceTarget ? { workspaceTarget: fields.workspaceTarget } : {}),
       text: fields.text,
       updatedAt: latest.updatedAt,
       revision: sameIntent ? threadDraftRevision(base)! : latest.revision,
@@ -672,6 +687,7 @@ export function createThreadDraftStore(options: {
       fields.places ?? [],
       (fields.attachments ?? []).map((item) => item.localUri ?? item.attachmentId),
       fields.recoveredSendKeys ?? [],
+      fields.workspaceTarget,
     ]);
 
   /** Saves a draft's fields, or forgets the draft once nothing is left in it. */
@@ -1159,7 +1175,16 @@ export function createThreadDraftStore(options: {
             (pendingText !== undefined && (draft?.text.trim() ?? "") !== entry.text)
           )
             throw changedTaskDraft();
-          nextPending.set(entryKey, entry);
+          if (
+            draft?.workspaceTarget &&
+            (entry.ownerScope !== draft.workspaceTarget.scope ||
+              entry.start?.environmentId !== draft.workspaceTarget.environmentId)
+          )
+            throw changedTaskDraft();
+          nextPending.set(
+            entryKey,
+            draft?.workspaceTarget ? { ...entry, workspaceTarget: draft.workspaceTarget } : entry,
+          );
           nextDrafts.delete(entryKey);
           claimed = true;
         },
@@ -1235,6 +1260,7 @@ export function createThreadDraftStore(options: {
           return;
         putDraft(nextDrafts, entryKey, scope.viewerId, {
           text: held.text,
+          workspaceTarget: held.workspaceTarget,
           places: held.places,
           quote: held.quotedMessageId
             ? { attribution: "Quoted message", excerpt: "", messageId: held.quotedMessageId }
@@ -1532,6 +1558,12 @@ export function createThreadDraftStore(options: {
       });
     },
 
+    async writeWorkspaceTarget(deploymentId, userId, threadId, target) {
+      await saveEdit("workspaceTarget", key(deploymentId, userId, threadId), userId, {
+        workspaceTarget: target && WorkspaceDraftTargetSchema.parse(target),
+      });
+    },
+
     async writeDraftPlaces(deploymentId, userId, threadId, places): Promise<void> {
       const entryKey = key(deploymentId, userId, threadId);
       await saveEdit("places", entryKey, userId, {
@@ -1544,6 +1576,7 @@ export function createThreadDraftStore(options: {
 
 /** What a draft holds, apart from whose it is and when it last changed. */
 interface DraftFields {
+  readonly workspaceTarget?: ThreadDraft["workspaceTarget"];
   readonly recoveredSendKeys?: readonly string[];
   readonly attachments: ThreadDraft["attachments"] | undefined;
   readonly places?: ThreadDraft["places"] | undefined;
@@ -1553,6 +1586,7 @@ interface DraftFields {
 
 function draftFields(draft: ThreadDraft | undefined): DraftFields {
   return {
+    workspaceTarget: draft?.workspaceTarget,
     ...(draft?.recoveredSendKeys ? { recoveredSendKeys: draft.recoveredSendKeys } : {}),
     attachments: draft?.attachments,
     places: draft?.places,

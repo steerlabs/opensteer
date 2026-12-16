@@ -170,6 +170,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
   readonly #onTriggerChanged: () => void;
   readonly #runners: RunnerRegistry;
   readonly #runnerRegistrationPending: (environmentId: EnvironmentId) => boolean;
+  readonly #onRunBound: ((runId: RunId, bindingGeneration: number) => Promise<void>) | undefined;
   readonly #onRunAdmitted: (threadId: ThreadId) => void;
   readonly #onConnectedRunDispatch:
     | ((runId: RunId, bindingGeneration: number, capabilities: RunToolCapabilities) => void)
@@ -219,6 +220,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     readonly executionClock?: Pick<import("@opensteer/shared/clock").Clock, "now">;
     readonly runners: RunnerRegistry;
     readonly runnerRegistrationPending?: (environmentId: EnvironmentId) => boolean;
+    readonly onRunBound?: (runId: RunId, bindingGeneration: number) => Promise<void>;
     readonly onRunAdmitted?: (threadId: ThreadId) => void;
     readonly onConnectedRunDispatch?: (
       runId: RunId,
@@ -246,6 +248,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     this.#onTriggerChanged = options.onTriggerChanged ?? (() => undefined);
     this.#runners = options.runners;
     this.#runnerRegistrationPending = options.runnerRegistrationPending ?? (() => false);
+    this.#onRunBound = options.onRunBound;
     this.#onRunAdmitted = options.onRunAdmitted ?? (() => undefined);
     this.#onConnectedRunDispatch = options.onConnectedRunDispatch;
     this.#executionLeaseMs = options.executionLeaseMs;
@@ -871,6 +874,9 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
             throw error;
           }
         }
+        // The Runner can report placement before the engine emits run.started.
+        // Subscribe before sending, keeping the grant check last.
+        await this.#onRunBound?.(context.run.id, binding.bindingGeneration);
         await this.#store.assertActiveGrant({
           bindingGeneration: binding.bindingGeneration,
           grantId: binding.grantId,

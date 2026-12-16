@@ -18,7 +18,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { sql } from "kysely";
 import type { HostConfig } from "@opensteer/config";
-import { OpensteerError, type RunnerId } from "@opensteer/core";
+import { OpensteerError, type ComputerFolder, type RunnerId } from "@opensteer/core";
 import {
   archiveTreeRoots,
   dumpDatabase,
@@ -31,6 +31,8 @@ import {
   type ArchiveInput,
   type ArchiveManifest,
   type ArchiveTreeRoot,
+  type ArchiveTreeSource,
+  type ArchiveTreeStream,
   type ArchiveWriteReport,
 } from "@opensteer/deployment-archive";
 import {
@@ -60,6 +62,7 @@ import { z } from "zod";
 import { CredentialService, loadCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
+import { agentHomeHandoverDirectory, agentHomeHandoverPending } from "./agent-home-handover.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { archivedTreeDirectories } from "./archived-trees.js";
 
@@ -127,6 +130,15 @@ export async function exportDeployment(
     readonly quiesced: boolean;
     /** Where this computer's Agent home is, when it differs from the path the Home recorded. */
     readonly agentHome?: string;
+    /**
+     * Agent home as the main computer reads it now, for a Home whose Agent home lives on its own
+     * machine (`managedHome.personalLinux`): such a Home never archives a folder of its own in
+     * its place.
+     */
+    readonly agentHomeTree?: (
+      agentHome: ComputerFolder,
+      signal: AbortSignal,
+    ) => Promise<AsyncIterable<Uint8Array>>;
     readonly hostVersion?: string;
     /** The archive's id, when the caller seals it and so names it first; a new one otherwise. */
     readonly archiveId?: ArchiveId;
@@ -160,6 +172,10 @@ export async function exportDeployment(
   const work = await mkdtemp(join(tmpdir(), "opensteer-export-"));
   const database = openDatabase(config);
   let releaseDeletions: (() => void) | undefined;
+  const reading = new AbortController();
+  const abandoned = () => reading.abort(new Error("The archive destination closed"));
+  output.once("close", abandoned);
+  if (output.destroyed) abandoned();
   try {
     if (await deploymentAdoptionUnfinished(database))
       throw new Error("This Home's database is an unfinished move; it cannot be exported");
@@ -180,6 +196,21 @@ export async function exportDeployment(
     const settings = await findPersonalSettings(database);
     const agentHome = options.agentHome ?? settings?.agentHome.path ?? config.personal?.agentHome;
     if (!agentHome) throw new Error("This Home has no Agent home to export");
+    // Agent home on its own machine is read there. Until that machine has it after a move, the
+    // copy the move left here is the only one.
+    const remoteAgentHome = config.managedHome?.personalLinux === true;
+    if (remoteAgentHome && options.agentHome !== undefined)
+      throw new OpensteerError({
+        code: "folder_unavailable",
+        message: "Copy Agent home through the connected personal computer.",
+      });
+    const handoverPending = remoteAgentHome && (await agentHomeHandoverPending(database));
+    if (remoteAgentHome && !handoverPending && (!settings || !options.agentHomeTree))
+      throw new OpensteerError({
+        code: "folder_unavailable",
+        message:
+          "Agent home is on your Linux computer, so Opensteer copies it from there while it runs",
+      });
     const manifest: ArchiveManifest = {
       format: 1,
       deploymentId: deployment.id,
@@ -205,6 +236,11 @@ export async function exportDeployment(
         latestMigration: latest.rows[0]!.name,
       },
     };
+    const agentHomeTree =
+      remoteAgentHome && !handoverPending
+        ? await options.agentHomeTree!(settings!.agentHome, reading.signal)
+        : undefined;
+    reading.signal.throwIfAborted();
     const dumpPath = join(work, "database.dump");
     // From before the snapshot until the last tree is read, no file a row in it refers to goes.
     releaseDeletions = archivedTreeDeletions.hold();
@@ -215,12 +251,27 @@ export async function exportDeployment(
     });
     const spool = join(work, "spool");
     await mkdir(spool, { mode: 0o700 });
-    const directories = treeDirectories(config, agentHome);
+    // The snapshot must agree on where Agent home was: a handover that finished meanwhile moved it.
+    if (remoteAgentHome && (await agentHomeHandoverPending(database)) !== handoverPending)
+      throw new OpensteerError({
+        code: "conflict",
+        retryable: true,
+        message: "Agent home moved to your Linux computer while it was being copied; copy again",
+      });
+    const directories = {
+      ...treeDirectories(config, agentHome),
+      ...(handoverPending ? { "agent-home": agentHomeHandoverDirectory(dataDirectory) } : {}),
+    };
+    const trees = archiveTreeRoots.map((root): ArchiveTreeSource | ArchiveTreeStream =>
+      root === "agent-home" && agentHomeTree
+        ? { root, tree: agentHomeTree }
+        : { root, directory: directories[root] },
+    );
     const report = await packArchive(
       {
         manifest,
         databaseDumpPath: dumpPath,
-        trees: archiveTreeRoots.map((root) => ({ root, directory: directories[root] })),
+        trees,
         credentialKey,
         spoolDirectory: spool,
       },
@@ -228,6 +279,8 @@ export async function exportDeployment(
     );
     return { manifest, report };
   } finally {
+    output.off("close", abandoned);
+    reading.abort(new Error("The export ended"));
     credentialKey.fill(0);
     releaseDeletions?.();
     await database.destroy();
@@ -319,7 +372,13 @@ export async function adoptDeployment(
 ): Promise<DeploymentAdoptResult> {
   const binDirectory = postgresTools(config);
   const dataDirectory = resolve(config.dataDirectory);
-  const agentHome = options.agentHome ?? config.personal?.agentHome;
+  // A Home whose Agent home is on its own Linux computer keeps the archive's Agent home aside
+  // until that computer takes it over (`AgentHomeHandover`); it never has an Agent home here.
+  if (config.managedHome?.personalLinux && options.agentHome !== undefined)
+    throw new Error("A managed transfer must hand Agent home to the personal computer");
+  const agentHome = config.managedHome?.personalLinux
+    ? agentHomeHandoverDirectory(dataDirectory)
+    : (options.agentHome ?? config.personal?.agentHome);
   if (!agentHome || !config.personal) throw new Error("A Personal Home needs an Agent home");
   const environmentId = config.personal.environmentId;
   const directories = treeDirectories(config, agentHome);
