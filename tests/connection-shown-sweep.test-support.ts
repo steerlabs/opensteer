@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { stateAreas } from "../packages/agent-tools/src/tools/index.js";
 import type { AgentGrant } from "../packages/core/src/index.js";
 import { createHelperAppProvider } from "../apps/runner/src/index.js";
 import { localNamespace } from "../apps/host/src/plugins/provider-names.js";
@@ -59,6 +60,12 @@ export const notAnId = new Set([
   "freshContext",
   "mode",
   "timeoutMs",
+  "waitMs",
+  "onPending",
+  "occurrenceLimit",
+  "systemRole",
+  "action",
+  "resource",
   "view",
   "limit",
   "runLimit",
@@ -87,9 +94,12 @@ export const sweep: Record<string, (ids: readonly Value[]) => Args[]> = {
   ],
   opensteer_commands: () => [{}, { family: "devices" }, { family: "apps" }, { type: "x" }],
   opensteer_command: () => [{}, { command: { type: "x" } }],
-  opensteer_state: () =>
-    ["settings", "connections", "devices", "engines", "requests", "activity", "problems"].map(
-      (area) => ({ area }),
+  opensteer_state: () => stateAreas.map((area) => ({ area })),
+  opensteer_request_read: () => [{ waitMs: 0 }],
+  opensteer_plugin_catalog: () => [{}, { search: "Calendar" }, { search: "Notes" }],
+  plugin_resources: (ids) =>
+    ["schedules", "workflows", "webhooks"].flatMap((resource) =>
+      ids.map((pluginId) => ({ pluginId, resource })),
     ),
   browser_connect: () => [{}],
   browser_use: () => [{ code: "return 1" }],
@@ -119,6 +129,9 @@ export const sweep: Record<string, (ids: readonly Value[]) => Args[]> = {
   plugin_resume: () => [{}],
   opensteer_task_create: () => [{}],
   opensteer_task_read: () => [{}],
+  opensteer_task_queue: () => [{ action: "list" }],
+  opensteer_automation_list: () => [{}],
+  opensteer_automation_read: () => [{}],
   opensteer_task_send: () => [{}],
   opensteer_task_wait: () => [{}],
   opensteer_task_interrupt: () => [{}],

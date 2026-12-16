@@ -1083,7 +1083,15 @@ it(
           { proofFor: { ...createCmd, idempotencyKey: `command-request:${setReqId}` } },
         ),
       ).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
-      expect((await askedSet).structuredContent).toMatchObject({ status: "fulfilled" });
+      // The held command returns its actual outcome, just like a later request read.
+      const receipt = (await askedSet).structuredContent;
+      expect(receipt).toMatchObject({
+        status: "answered",
+        requestId: setReqId,
+        outcome: { status: "done" },
+      });
+      expect(receipt).not.toHaveProperty("waitingFor");
+      expect(receipt).not.toHaveProperty("onPending");
       expect(await home.liveBinding(plainPlugin.id)).toMatchObject({
         grant: everything,
         accessMode: "full-access",
@@ -1162,7 +1170,10 @@ it(
           idempotencyKey: randomUUID(),
         }),
       ).toMatchObject({ ok: true });
-      await askedPub;
+      expect((await askedPub).structuredContent).toMatchObject({
+        status: "declined",
+        requestId: pubReq.id,
+      });
 
       // 5. A widening by the Run that slips past the door through a race (initially narrowed at the
       // door, then concurrently narrowed before the commit lock) is refused under the lock and
@@ -1317,6 +1328,12 @@ it(
       const askedAuto = callTool(firingClient, "opensteer_command", { command: autoSetCmd });
       const autoReq = await pendingRequest("plugins.connection.set");
       const autoReqId = autoReq.id;
+      expect((await askedAuto).structuredContent).toMatchObject({
+        status: "pending",
+        requestId: autoReqId,
+        waitingFor: "approval",
+        onPending: "return",
+      });
       expect((await host.store.requests.get(autoReqId))?.status).toBe("pending");
       expect(await home.liveBinding(plainPlugin.id)).toBeUndefined();
 
@@ -1333,7 +1350,6 @@ it(
           { proofFor: { ...autoSetCmd, idempotencyKey: `command-request:${autoReqId}` } },
         ),
       ).toMatchObject({ ok: true, data: { outcome: { status: "done" } } });
-      await askedAuto;
       expect(await home.liveBinding(plainPlugin.id)).toMatchObject({
         grant: everything,
         accessMode: "full-access",

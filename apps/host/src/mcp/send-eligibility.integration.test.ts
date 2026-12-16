@@ -1,3 +1,4 @@
+import { createId } from "@opensteer/core";
 import { AgentConnectionStore, readAgentRequest } from "@opensteer/database";
 import { describeStore, pendingEvent } from "@opensteer/database/test-support/store";
 import { expect } from "vitest";
@@ -185,12 +186,12 @@ describeStore("one send rule, at send, at dequeue and at the start of a Run", (i
       expectedRevision: 2,
       grant: { scope: "selected", tasks: false, resources: [] },
     });
-    await expect(
-      readAgentRequest(
-        database,
-        { ...authority, accessMode: "approval-required" },
-        created.request.id,
-      ),
-    ).rejects.toMatchObject({ code: "forbidden" });
+    // With the current mode but no Tasks grant, the connection may read
+    // its direct requests. A question from a task must look absent.
+    for (const id of [created.request.id, createId("request")]) {
+      await expect(
+        readAgentRequest(database, { ...authority, accessMode: "approval-required" }, id),
+      ).rejects.toMatchObject({ code: "not_found", message: "Request is unavailable" });
+    }
   });
 });

@@ -16,6 +16,7 @@ import {
 } from "./plugin-parts-contract-migration.js";
 import {
   directMessagesMigrationName,
+  harnessAuthRefusalMigrationName,
   migrateToLatest,
   migrationProvider,
   pluginFinalCutoverMigrationName,
@@ -190,6 +191,7 @@ export function pluginPartsTestMigrationProvider(): MigrationProvider {
 const fixtureSchemaMigrations = new Set<string>([
   directMessagesMigrationName,
   taskArrangementMigrationName,
+  harnessAuthRefusalMigrationName,
 ]);
 
 export async function initializePluginHistory(
