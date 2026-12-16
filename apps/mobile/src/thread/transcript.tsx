@@ -18,12 +18,12 @@ import {
   formatDuration,
   hasRunOutcome,
   isRunEngineRetired,
+  isRunRestarting,
   isRunTerminationUnproven,
   runInterruptedMessage,
   runInterruptedTitle,
   runOutcomeMessage,
   runOutcomeTitle,
-  runRestartLabel,
   silentRunLabel,
   incomingMessagePreview,
   messageAuthorName,
@@ -307,10 +307,7 @@ function TurnView(props: {
         live={props.live ?? true}
       />
       <TaskCards entries={turn.assignments} live={props.live ?? true} />
-      {turn.run !== null &&
-      (hasRunOutcome(turn.run) || runRestartLabel(turn.run) === "Restarted") ? (
-        <RunOutcome run={turn.run} />
-      ) : null}
+      {turn.run !== null && hasRunOutcome(turn.run) ? <RunOutcome run={turn.run} /> : null}
     </View>
   );
 }
@@ -345,7 +342,7 @@ function WorkStatus(props: {
   );
   const line = useComputerLine(turn, props.live !== false);
   const working = props.live !== false && summary.working === true;
-  const restart = summary.state === "live" ? runRestartLabel(turn.run) : null;
+  const restarting = summary.state === "live" && isRunRestarting(turn.run);
   const toggle =
     props.onToggle === undefined ? null : { onToggle: props.onToggle, open: props.open === true };
   if (line?.kind === "now")
@@ -354,10 +351,10 @@ function WorkStatus(props: {
     return <KeptComputerStopLine key={line.stop.sessionId} stop={line.stop} toggle={toggle} />;
   const words = (
     <StatusWords
-      label={restart === "Restarting" ? restart : label}
+      label={restarting ? "Restarting" : label}
       live={working}
       // A clock that cannot tick says nothing true: out of the Host's reach the line is just "Working".
-      since={working && !restart ? summary.since : undefined}
+      since={working && !restarting ? summary.since : undefined}
     />
   );
   if (toggle === null)
@@ -485,9 +482,7 @@ function ConversationTurn(props: {
       : () => onOpenActivity(activityKey);
   const outcome =
     turn.run !== null &&
-    (view.unprompted
-      ? turn.run.status === "failed"
-      : hasRunOutcome(turn.run) || runRestartLabel(turn.run) === "Restarted") ? (
+    (view.unprompted ? turn.run.status === "failed" : hasRunOutcome(turn.run)) ? (
       turn.run.status === "completed" && turn.run.replyMessageId === null ? (
         <Pressable accessibilityRole="button" onPress={onActivity}>
           <AppText role="caption" tone="muted" style={{ fontSize: 12.5 }}>
@@ -528,10 +523,10 @@ function ConversationTurn(props: {
       ) : view.startHold !== null ? (
         <WorkingIndicator indicator={{ kind: "status", label: view.startHold }} live={props.live} />
       ) : null}
-      {composing && runRestartLabel(turn.run) === "Restarting" ? (
+      {composing && isRunRestarting(turn.run) ? (
         <Animated.View accessibilityLiveRegion="polite" entering={appear}>
           <AppText role="caption" tone="muted">
-            {runRestartLabel(turn.run)}
+            Restarting
           </AppText>
         </Animated.View>
       ) : null}
@@ -2059,71 +2054,61 @@ function RunOutcome(props: {
   const scope = useContext(TaskScopeContext);
   const [rechecking, setRechecking] = useState(false);
   const [recheckNote, setRecheckNote] = useState<string | null>(null);
-  const restart = runRestartLabel(run);
-  const footer =
-    restart === "Restarted" ? (
-      <AppText role="caption" tone="muted">
-        {restart}
-      </AppText>
-    ) : null;
   if (run.status === "failed") {
     const message = runOutcomeMessage(run);
     const unproven = isRunTerminationUnproven(run);
     const threadId = scope?.threadId ?? null;
     return (
-      <>
-        <TurnNotice
-          role="alert"
-          title={runOutcomeTitle(run, { conversation: props.conversation === true, mobile: true })}
-          tone="danger"
-        >
-          {message === null ? null : (
-            <AppText role="secondary" selectable tone="soft">
-              {message}
-            </AppText>
-          )}
-          {unproven && client !== null && threadId !== null ? (
-            <View>
-              <Pressable
-                accessibilityRole="button"
-                disabled={rechecking}
-                onPress={() => {
-                  setRechecking(true);
-                  setRecheckNote(null);
-                  void client
-                    .recheckThreadStop(threadId)
-                    .then(({ proven }) => {
-                      setRecheckNote(
-                        proven
-                          ? "Confirmed stopped."
-                          : "Still couldn’t confirm this stopped. Something may still be running on that device.",
-                      );
-                    })
-                    .catch(() => {
-                      setRecheckNote("Couldn’t check right now. Try again in a moment.");
-                    })
-                    .finally(() => setRechecking(false));
-                }}
-              >
-                <AppText role="secondaryMedium" tone="default">
-                  {rechecking ? "Checking…" : "Check again"}
-                </AppText>
-              </Pressable>
-              {recheckNote === null ? null : (
-                <AppText role="caption" tone="muted">
-                  {recheckNote}
-                </AppText>
-              )}
-            </View>
-          ) : null}
-          {run.error?.retryable === true && !unproven ? (
-            <AppText role="caption" tone="muted">
-              This looks temporary. Sending again may work.
-            </AppText>
-          ) : null}
-        </TurnNotice>
-        {footer}
-      </>
+      <TurnNotice
+        role="alert"
+        title={runOutcomeTitle(run, { conversation: props.conversation === true, mobile: true })}
+        tone="danger"
+      >
+        {message === null ? null : (
+          <AppText role="secondary" selectable tone="soft">
+            {message}
+          </AppText>
+        )}
+        {unproven && client !== null && threadId !== null ? (
+          <View>
+            <Pressable
+              accessibilityRole="button"
+              disabled={rechecking}
+              onPress={() => {
+                setRechecking(true);
+                setRecheckNote(null);
+                void client
+                  .recheckThreadStop(threadId)
+                  .then(({ proven }) => {
+                    setRecheckNote(
+                      proven
+                        ? "Confirmed stopped."
+                        : "Still couldn’t confirm this stopped. Something may still be running on that device.",
+                    );
+                  })
+                  .catch(() => {
+                    setRecheckNote("Couldn’t check right now. Try again in a moment.");
+                  })
+                  .finally(() => setRechecking(false));
+              }}
+            >
+              <AppText role="secondaryMedium" tone="default">
+                {rechecking ? "Checking…" : "Check again"}
+              </AppText>
+            </Pressable>
+            {recheckNote === null ? null : (
+              <AppText role="caption" tone="muted">
+                {recheckNote}
+              </AppText>
+            )}
+          </View>
+        ) : null}
+        {run.error?.retryable === true && !unproven ? (
+          <AppText role="caption" tone="muted">
+            This looks temporary. Sending again may work.
+          </AppText>
+        ) : null}
+      </TurnNotice>
     );
   }
   if (run.status === "interrupted") {
@@ -2131,48 +2116,39 @@ function RunOutcome(props: {
     const message = runInterruptedMessage(run);
     if (retired && message !== null) {
       return (
-        <>
-          <TurnNotice
-            role="summary"
-            title={runInterruptedTitle(run, {
-              conversation: props.conversation === true,
-              mobile: true,
-            })}
-            tone="quiet"
-          >
-            <AppText role="secondary" selectable tone="soft">
-              {message}
-            </AppText>
-          </TurnNotice>
-          {footer}
-        </>
+        <TurnNotice
+          role="summary"
+          title={runInterruptedTitle(run, {
+            conversation: props.conversation === true,
+            mobile: true,
+          })}
+          tone="quiet"
+        >
+          <AppText role="secondary" selectable tone="soft">
+            {message}
+          </AppText>
+        </TurnNotice>
       );
     }
     const confirmedLabel = run.stopConfirmedAt
       ? ` Confirmed stopped at ${formatClockTime(run.stopConfirmedAt)}.`
       : "";
     return (
-      <>
-        <TurnNotice
-          title={`${runInterruptedTitle(run, { conversation: props.conversation === true, mobile: true })}${confirmedLabel}`}
-          tone="quiet"
-        />
-        {footer}
-      </>
+      <TurnNotice
+        title={`${runInterruptedTitle(run, { conversation: props.conversation === true, mobile: true })}${confirmedLabel}`}
+        tone="quiet"
+      />
     );
   }
   if (run.status === "completed" && run.replyMessageId === null) {
-    if (props.conversation !== true) return footer;
+    if (props.conversation !== true) return null;
     return (
-      <>
-        <AppText role="secondary" tone="muted">
-          {silentRunLabel(run)}
-        </AppText>
-        {footer}
-      </>
+      <AppText role="secondary" tone="muted">
+        {silentRunLabel(run)}
+      </AppText>
     );
   }
-  return footer;
+  return null;
 }
 
 /**

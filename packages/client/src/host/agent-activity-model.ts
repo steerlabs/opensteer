@@ -847,10 +847,7 @@ function conversationTurnShows(turn: Turn, { atComputer, live }: ConversationRow
   if (turn.run?.retry?.status === "retrying") return true;
   const { composing, reply, startHold, unprompted } = conversationTurn(turn);
   const ended =
-    turn.run !== null &&
-    (unprompted
-      ? turn.run.status === "failed"
-      : hasRunOutcome(turn.run) || (turn.run.attempt ?? 1) > 1);
+    turn.run !== null && (unprompted ? turn.run.status === "failed" : hasRunOutcome(turn.run));
   return (
     reply !== null ||
     turn.assignments.length > 0 ||
@@ -3360,12 +3357,16 @@ export function runInterruptedMessage(
   return null;
 }
 
-/** A later attempt may follow either recovery or a new message. Its number cannot tell us why. */
-export function runRestartLabel(
-  run: Pick<RunEntry, "attempt" | "status"> | null,
-): "Restarting" | "Restarted" | null {
-  if (!run || (run.attempt ?? 1) < 2) return null;
-  return run.status === "queued" || run.status === "starting" ? "Restarting" : "Restarted";
+/**
+ * Whether a Run is between attempts: a restart has ended one, to take a steered
+ * message or to recover from an interruption, and the next has not started yet.
+ * Once it runs, the transcript says why where it happened (the steered message,
+ * or Opensteer's note that it resumed the task), so nothing is said after it ends.
+ */
+export function isRunRestarting(run: Pick<RunEntry, "attempt" | "status"> | null): boolean {
+  return (
+    run !== null && (run.attempt ?? 1) > 1 && (run.status === "queued" || run.status === "starting")
+  );
 }
 
 export function runOutcomeTitle(

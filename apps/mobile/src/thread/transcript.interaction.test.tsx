@@ -792,6 +792,9 @@ describe("native transcript prose", () => {
     const message = container.querySelectorAll("p")[1];
     const phases: readonly [RunEntry, string][] = [
       [run, "Working ·"],
+      // Between attempts it says so; once the next runs, it works and ticks like any other.
+      [{ ...run, status: "starting", attempt: 2 }, "Restarting"],
+      [{ ...run, attempt: 2 }, "Working ·"],
       [{ ...run, status: "waiting" }, "Waiting for you"],
       [{ ...run, stopping: true }, "Stopping"],
     ];
@@ -812,7 +815,8 @@ describe("native transcript prose", () => {
     render(answered);
     expect(statusLine(container)).toBe(status);
     expect(status.textContent).toBe("Worked for 2s");
-    expect(container.textContent).toContain("Restarted");
+    // A restarted Run says nothing after its reply: the steer or resume note said it in place.
+    expect(container.textContent).not.toContain("Restart");
     expect(status.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelectorAll("p")).toHaveLength(1);
     expect(container.querySelector("p")).toBe(message);

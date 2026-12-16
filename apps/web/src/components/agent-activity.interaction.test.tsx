@@ -459,7 +459,9 @@ describe("AgentTranscript work", () => {
     render(root, [{ ...run, attempt: 2, replyMessageId: answer.id }, note, first, answer]);
     expect(content()).toEqual([head, answerNode]);
     expect(head?.textContent).toBe("Worked for 3s");
-    expect(container.textContent).toContain("Restarted");
+    // A restarted Run says nothing after its reply: the steer or resume note said it in place.
+    expect(container.querySelector(".turn-notice")).toBeNull();
+    expect(container.textContent).not.toContain("Restart");
     expect(answerNode?.querySelector('[aria-label="Copy reply"]')).not.toBeNull();
     const disclosure = status(container);
     disclosure.focus();
@@ -608,6 +610,9 @@ describe("AgentTranscript work", () => {
     const message = container.querySelectorAll(".msg--assistant__body")[1];
     const phases: readonly [RunEntry, string][] = [
       [{ ...run, status: "running" }, "Working ·"],
+      // Between attempts it says so; once the next runs, it works and ticks like any other.
+      [{ ...run, status: "starting", attempt: 2 }, "Restarting"],
+      [{ ...run, status: "running", attempt: 2 }, "Working ·"],
       [{ ...run, status: "waiting" }, "Waiting for you"],
       [{ ...run, status: "running", stopping: true }, "Stopping"],
       [{ ...run, replyMessageId: answer.id }, "Worked"],

@@ -27,7 +27,7 @@ import {
   conversationActivityTurn,
   conversationTurn,
   conversationRows,
-  runRestartLabel,
+  isRunRestarting,
   silentRunLabel,
   conversationTurnRevealing,
   activityStepHead,
@@ -3424,12 +3424,29 @@ describe("ACP engine steps", () => {
   });
 });
 
-it("describes a recovered attempt without assuming the person sent another message", () => {
-  expect(runRestartLabel(null)).toBeNull();
-  expect(runRestartLabel({ status: "running" })).toBeNull();
-  expect(runRestartLabel({ status: "completed", attempt: 1 })).toBeNull();
-  expect(runRestartLabel({ status: "queued", attempt: 2 })).toBe("Restarting");
-  expect(runRestartLabel({ status: "starting", attempt: 2 })).toBe("Restarting");
-  expect(runRestartLabel({ status: "running", attempt: 2 })).toBe("Restarted");
-  expect(runRestartLabel({ status: "completed", attempt: 3 })).toBe("Restarted");
+it("says a Run is restarting only between its attempts", () => {
+  expect(isRunRestarting(null)).toBe(false);
+  expect(isRunRestarting({ status: "queued" })).toBe(false);
+  expect(isRunRestarting({ status: "starting", attempt: 1 })).toBe(false);
+  expect(isRunRestarting({ status: "queued", attempt: 2 })).toBe(true);
+  expect(isRunRestarting({ status: "starting", attempt: 3 })).toBe(true);
+  for (const status of ["running", "waiting", "completed", "failed", "interrupted"] as const)
+    expect(isRunRestarting({ status, attempt: 2 })).toBe(false);
+});
+
+it("draws nothing for a restarted Run once it runs: its resume note or steer says why", () => {
+  const options = { live: false, atComputer: () => false };
+  for (const status of ["running", "completed"] as const) {
+    const restarted = run({ status, attempt: 2, replyMessageId: null });
+    const reply = message({ body: "Here it is." });
+    const groups = groupTranscriptEntries([
+      input(),
+      ...(status === "completed"
+        ? [{ ...restarted, replyMessageId: reply.id }, reply]
+        : [restarted]),
+    ]);
+    const turns = conversationRows(groups, options).filter((row) => row.group.kind === "turn");
+    // Only a reply of its own gives the turn a row; its attempt number never does.
+    expect(turns).toHaveLength(status === "completed" ? 1 : 0);
+  }
 });
