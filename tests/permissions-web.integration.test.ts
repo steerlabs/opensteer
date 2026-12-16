@@ -1,0 +1,1033 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm, realpath, mkdir, writeFile, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, type Page } from "playwright-core";
+import { afterAll, beforeAll, expect, it, type TestContext } from "vitest";
+import { ownerSignedInMomentsAgo } from "../apps/host/src/runtime/personal-machine.test-support.js";
+import { createDatabase } from "../packages/database/src/connection.js";
+import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
+import { createId, AgentGrantSchema } from "../packages/core/src/index.js";
+import {
+  RunnerDescriptorSchema,
+  ComputerUseInstalledAppsParamsSchema,
+  ComputerUseSessionOpenParamsSchema,
+} from "../packages/protocol/src/index.js";
+import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
+import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
+import {
+  agentToolHostRoutePath,
+  AgentToolRelayResponseSchema,
+} from "../packages/protocol/src/agent-tool-relay.js";
+import { buildTestWeb } from "../apps/host/src/runtime/web-distribution.test-support.js";
+import {
+  waitForValue,
+  connectPrimary,
+  closed,
+  setUpCallerLaunchDirectory,
+  runShim,
+  connectCallerMachine,
+  connectTargetMachine,
+  enrollmentToken,
+  createMachineAccessDatabase,
+  dispatchCallerRun,
+  startMachineAccessWireHost,
+} from "../apps/host/src/runtime/machine-access-protocol.test-support.js";
+import {
+  attachIntegrations,
+  integrationGateway,
+  pluginCall,
+  scriptedHelper,
+  startFakeDesktop,
+} from "../apps/host/src/runtime/computer-apps.test-support.js";
+import { ComputerUseHandler } from "../apps/runner/src/computer-apps/computer-use-handler.js";
+import { computerAppProviders } from "../apps/runner/src/computer-apps/registry.js";
+import { createHelperAppProvider } from "../apps/runner/src/index.js";
+import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
+import {
+  apps,
+  windowIds,
+  tree,
+} from "../apps/host/src/devices/computer-use-journey.test-support.js";
+
+// The Host serves the production build. Only the Runners and what they interact with
+// are scripted. Set OPENSTEER_ACCESS_ARTIFACT_DIR to keep both views at each stop.
+const artifacts = process.env.OPENSTEER_ACCESS_ARTIFACT_DIR;
+let directory: string;
+let webDistribution: Awaited<ReturnType<typeof buildTestWeb>>;
+beforeAll(async () => {
+  directory = await mkdtemp(join(tmpdir(), "permissions-web-"));
+  webDistribution = await buildTestWeb(join(directory, "web"));
+}, 240000);
+afterAll(async () => {
+  if (directory) await rm(directory, { recursive: true, force: true });
+});
+async function openHome({ onTestFinished }: TestContext) {
+  const db = await createMachineAccessDatabase(process.env.OPENSTEER_TEST_DATABASE_URL!);
+  onTestFinished(() => db.drop());
+  const keep = <T extends { close(): Promise<void> }>(value: T) => {
+    onTestFinished(() => value.close());
+    return value;
+  };
+  const registry = keep(await pluginFixtureRegistry(undefined, pluginFixtureFiles(1)));
+  const host = keep(
+    await startMachineAccessWireHost(db.url, {
+      webDistribution,
+      manualRunner: true,
+      remoteAccess: true,
+      pluginEngine: {
+        npmRegistry: registry.origin,
+        catalogUrl: registry.origin + "/catalog",
+        selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
+      },
+    }),
+  );
+  const caller = keep(
+    await connectCallerMachine(host, {
+      name: "Home Mac",
+      token: host.hostingRunnerEnrollmentToken,
+      computerTool: 1,
+      integrations: { platform: "darwin", protocolVersion: 6 },
+    }),
+  );
+  const desktop = keep(await notesDesktop());
+  const computerUse = new ComputerUseHandler({ bridge: desktop, driverProtocol: false });
+  onTestFinished(async () => computerUse.close());
+  const helper = scriptedHelper();
+  helper.grants.calendars = "granted";
+  helper.grants.reminders = "granted";
+  helper.answer = () => ({ events: [], nextCursor: null });
+  const mac = keep(
+    await connectTargetMachine(host, {
+      name: "Studio Mac",
+      fullDiskAccess: true,
+      token: await enrollmentToken(host, {
+        allowedModules: ["integrations", "shell"],
+        name: "Studio Mac",
+        idempotencyKey: randomUUID(),
+      }),
+      integrations: {
+        platform: "darwin",
+        protocolVersion: 6,
+        computerUseVersion: 2,
+        ownerViewVersion: 3,
+      },
+    }),
+  );
+  keep(
+    await attachIntegrations(
+      host.hostPort,
+      mac.primary,
+      computerAppProviders("darwin", {
+        computerUsePermissions: () => computerUse.permissions(),
+        helperData: helper.port,
+      }),
+      500,
+      { computerUse },
+    ),
+  );
+  const main = scriptedHelper();
+  main.grants.calendars = "granted";
+  main.answer = () => ({ events: [], nextCursor: null });
+  keep(
+    await attachIntegrations(
+      host.hostPort,
+      caller.primary,
+      [createHelperAppProvider("apple-calendar", main.port)],
+      500,
+    ),
+  );
+  const enrolled = await testRpcData(
+    host.origin,
+    "commands.dispatch",
+    {
+      type: "runner.enrollment.createPhone",
+      idempotencyKey: randomUUID(),
+      name: "My iPhone",
+      profile: "iphone",
+      access: { use: true, browser: true, apps: true, files: false },
+    },
+    { headers: host.ownerHeaders },
+  );
+  if (enrolled.type !== "runner.enrollment.createPhone") throw new Error("Phone enrollment failed");
+  const phone = await connectPrimary(
+    host.hostPort,
+    RunnerDescriptorSchema.parse({
+      bootId: "rbt_" + randomUUID(),
+      capabilities: [],
+      device: { form: "phone", platform: "ios" },
+      modules: { integrations: { platform: "ios", protocolVersion: 2 } },
+      name: "My iPhone",
+      runnerId: createId("runner"),
+      runnerKind: "local",
+      runtimeVersion: "scripted-iphone",
+    }),
+    { token: enrolled.token },
+  );
+  onTestFinished(async () => {
+    phone.socket.close();
+    await closed(phone.socket);
+  });
+  const mobile = scriptedHelper();
+  mobile.grants.calendars = "granted";
+  mobile.answer = () => ({ events: [], nextCursor: null });
+  keep(
+    await attachIntegrations(
+      host.hostPort,
+      phone,
+      [createHelperAppProvider("apple-calendar", mobile.port)],
+      500,
+    ),
+  );
+  const browser = keep(await chromium.launch({ headless: true }));
+  const context = await browser.newContext({
+    baseURL: host.origin.href,
+    viewport: { width: 1280, height: 900 },
+    reducedMotion: "reduce",
+  });
+  await context.addCookies(
+    host.ownerHeaders.cookie!.split("; ").map((pair) => ({
+      name: pair.slice(0, pair.indexOf("=")),
+      value: pair.slice(pair.indexOf("=") + 1),
+      url: host.origin.href,
+    })),
+  );
+  const page = await context.newPage();
+  const other = await context.newPage();
+  const pages = [page, other];
+  const both = async (fn: (p: Page) => Promise<unknown>) => {
+    await Promise.all(pages.map(fn));
+  };
+  const errors: string[] = [];
+  onTestFinished(() => {
+    expect(errors).toEqual([]);
+  });
+  for (const p of pages) {
+    p.setDefaultTimeout(25000);
+    p.on("pageerror", (e) => errors.push(e.message));
+  }
+  await other.setViewportSize({ width: 390, height: 844 });
+  const open = (path: string) => both((p) => p.goto(path));
+  const shot = async (name: string) => {
+    if (!artifacts) return;
+    await both(async (p) => {
+      await p.evaluate(() => document.fonts.ready);
+      await p.mouse.move(1, 1);
+      await p.screenshot({
+        path: join(artifacts, name + "-" + p.viewportSize()!.width + ".png"),
+        animations: "disabled",
+      });
+    });
+  };
+  const text = (p: Page, name: string) => p.getByText(name, { exact: true }).first();
+  const radio = (p: Page, name: string) => p.getByRole("radio", { name, exact: true });
+  const enter = (name: string) =>
+    both((p) =>
+      p.locator(".settings-content__inner").getByText(name, { exact: true }).first().click(),
+    );
+  const button = (p: Page, name: string) => p.getByRole("button", { name, exact: true });
+  const saved = async (name: string, check: (p: Page) => Promise<unknown>) => {
+    // The phone sees the live change. The desktop must be able to read it back from scratch.
+    await check(other);
+    await page.reload();
+    await check(page);
+    await shot(name);
+  };
+  const choose = async (name: string, label: string) => {
+    await both((p) => radio(p, label).waitFor());
+    await radio(page, label).click();
+    await saved(name, (p) =>
+      radio(p, label).and(p.locator('[aria-checked="true"],:checked')).waitFor(),
+    );
+  };
+  const waiting = async () =>
+    (await host.store.requests.waitingOnUserPage({ userId: host.ownerId, limit: 10 })).requests;
+  const card = async (name: string, action = "Always allow") => {
+    await both((p) => button(p, action).waitFor());
+    expect(await waiting()).toHaveLength(1);
+    await button(page, action).click({ trial: true });
+    await shot(name);
+    await button(page, action).click();
+    await both((p) => button(p, action).waitFor({ state: "hidden" }));
+  };
+  return {
+    host,
+    caller,
+    mac,
+    helper,
+    main,
+    mobile,
+    desktop,
+    keep,
+    page,
+    other,
+    both,
+    open,
+    shot,
+    text,
+    radio,
+    button,
+    enter,
+    saved,
+    choose,
+    waiting,
+    card,
+  };
+}
+it("enforces device rules, holds the task and records its answer", async (ctx) => {
+  const {
+    host,
+    caller,
+    mac,
+    helper,
+    main,
+    mobile,
+    desktop,
+    keep,
+    page,
+    other,
+    both,
+    open,
+    shot,
+    text,
+    radio,
+    button,
+    enter,
+    saved,
+    choose,
+    waiting,
+    card,
+  } = await openHome(ctx);
+  await open("/settings/devices");
+  await text(page, "Studio Mac").waitFor();
+  await both((p) => text(p, "My iPhone").waitFor());
+  await shot("01-devices");
+  await enter("Studio Mac");
+  await radio(page, "Full access").waitFor();
+
+  let run = await dispatchCallerRun(host, caller, {
+    key: randomUUID(),
+    title: "Check my calendar",
+  });
+
+  let gateway = keep(await integrationGateway(run.integrationTools));
+  const task = "/tasks/" + run.threadId;
+  const device = page.url();
+  const path = (tool: string, device?: string) => deviceTool(gateway, tool, device);
+  // A stale browser session cannot widen access. Renew only this disposable owner’s session.
+  await host.store.database
+    .updateTable("authSessions")
+    .set({ signedInAt: new Date(0) })
+    .where("userId", "=", host.ownerId)
+    .execute();
+  await both((p) => radio(p, "Full access").click());
+  await both((p) => text(p, "Not saved. Sign in again to continue.").waitFor());
+  await shot("01-presence");
+  await ownerSignedInMomentsAgo(host);
+  await both((p) => p.reload());
+  await choose("02-full", "Full access");
+  const list = await path("list_events");
+  const range = { start: "2026-10-01", end: "2026-10-02" };
+  const read = () => pluginCall(gateway, list, range);
+  expect((await read()).value).toEqual({ events: [], nextCursor: null });
+  expect(helper.invocations).toHaveLength(1);
+  await choose("03-none", "No access");
+  const denied = await read();
+  expect(denied.failure).toBeTruthy();
+  expect(await waiting()).toHaveLength(0);
+  await choose("04-ask", "Ask first");
+  await open(task);
+  const ask = read();
+  await card("05-calendar");
+  expect((await ask).value).toEqual({ events: [], nextCursor: null });
+  expect(helper.invocations).toHaveLength(2);
+  const setting = (p: Page) => p.getByRole("link", { name: "See the setting" }).last();
+  await both((p) => setting(p).waitFor());
+  await shot("06-receipt");
+  await both((p) => setting(p).click());
+  await both((p) => radio(p, "Allow").waitFor());
+  await shot("07-setting");
+  const calendar = page.url();
+  expect(calendar).toContain("apple-calendar?device=" + mac.runnerId);
+  await open(task);
+  const notes = () => useNotes(gateway);
+  const use = notes();
+  await card("08-notes");
+  expect(await use).not.toHaveProperty("isError", true);
+  expect(desktop.requests.filter((r) => r.method === "session.observe")).toHaveLength(1);
+  await both((p) => p.getByText(/Notes on Studio Mac is now set to Allow/).waitFor());
+  await shot("09-app-allowed");
+  await both((p) => setting(p).click());
+  const notesChoice = (p: Page) => p.getByRole("combobox", { name: "Notes" });
+  await both((p) => notesChoice(p).waitFor());
+  expect(page.url()).toContain(mac.runnerId + "/apps");
+  await shot("10-apps");
+  await both((p) => text(p, "Choose apps").click());
+  await both((p) => button(p, "Next").waitFor());
+  await shot("11-picker");
+  await both((p) => button(p, "Next").click());
+  await both((p) => p.getByText(/^51–100 of/).waitFor());
+  await shot("12-more");
+  await both((p) => p.getByRole("searchbox", { name: /Search apps on/ }).fill("Nothing here"));
+  await both((p) => p.getByText(/No app called/).waitFor());
+  await shot("13-empty");
+  await both((p) => button(p, "Done").click());
+  await notesChoice(page).selectOption("refuse");
+  await saved("14-app-block", (p) =>
+    p
+      .getByRole("combobox", { name: "Notes" })
+      .and(p.locator("select:has(option[value=refuse]:checked)"))
+      .waitFor(),
+  );
+  const blocked = await notes();
+  expect(blocked.isError).toBe(true);
+  expect(await waiting()).toHaveLength(0);
+  expect((await read()).value).toEqual({ events: [], nextCursor: null });
+  await open(calendar);
+  await choose("15-block-calendar", "Don’t allow");
+  const relay = async (name: string, input: unknown) => {
+    const response = await fetch(new URL(agentToolHostRoutePath, host.origin), {
+      method: "POST",
+      headers: { authorization: "Bearer " + run.toolsToken, "content-type": "application/json" },
+      body: JSON.stringify({ name, input, callId: randomUUID() }),
+    });
+    return AgentToolRelayResponseSchema.parse(await response.json());
+  };
+  const no = await relay("plugin_call", { calls: { path: list, input: range } });
+  expect(no.isError).toBe(true);
+  expect(await waiting()).toHaveLength(0);
+  await run.complete();
+  await open(task);
+  const refusal = (p: Page) => p.getByRole("link", { name: "Open Calendar" });
+  await both((p) => refusal(p).waitFor());
+  expect(await page.locator("body").innerText()).toContain(
+    "You set Calendar on Studio Mac to Don’t allow, so you weren’t asked.",
+  );
+  await shot("16-refusal");
+  await both((p) => refusal(p).click());
+  expect(page.url()).toBe(calendar);
+
+  const start = async (title: string) => {
+    run = await dispatchCallerRun(host, caller, { key: randomUUID(), title });
+    gateway = keep(await integrationGateway(run.integrationTools));
+    await open("/tasks/" + run.threadId);
+  };
+  await open(device);
+  await both((p) => p.getByRole("button", { name: /Reset [0-9]+ changed/ }).waitFor());
+  await page.getByRole("button", { name: /Reset [0-9]+ changed/ }).click();
+  await saved("17-reset", async (p) => {
+    await radio(p, "Ask first").waitFor();
+    await p.getByRole("button", { name: /Reset [0-9]+ changed/ }).waitFor({ state: "detached" });
+  });
+  await start("Read my calendar");
+  const later = read();
+  await card("18-not-now", "Not now");
+  expect((await later).raw.structuredContent).toMatchObject({ status: "declined" });
+  expect((await read()).raw.structuredContent).toMatchObject({ status: "declined" });
+  expect(await waiting()).toHaveLength(0);
+  await run.complete();
+  await start("Try next time");
+  const again = read();
+  await both((p) => button(p, "Always allow").waitFor());
+  await shot("19-next-task");
+  await page.goto(calendar);
+  await radio(page, "Allow").click();
+  expect((await again).value).toEqual({ events: [], nextCursor: null });
+  await button(other, "Always allow").waitFor({ state: "hidden" });
+  expect(await waiting()).toHaveLength(0);
+  await open(calendar);
+  await both((p) => radio(p, "Allow").and(p.locator("[aria-checked=true]")).waitFor());
+  await shot("20-settled");
+  await run.complete();
+  await open(device);
+  await enter("Files and commands");
+  await both((p) => text(p, "Specific folders").waitFor());
+  await text(page, "Specific folders").click();
+  await saved("21-specific", (p) => text(p, "Add a folder").waitFor());
+  const share = join(await realpath(directory), "Reports");
+  await mkdir(share);
+  await writeFile(join(share, "inside.txt"), "Quarterly report");
+  const outside = join(directory, "outside.txt");
+  await writeFile(outside, "Outside");
+  await both(async (p) => {
+    await text(p, "Add a folder").click();
+    await p.getByLabel(/Folder path on/).fill(share);
+  });
+  await shot("22-folder");
+  await button(page, "Add folder").click();
+  await other.keyboard.press("Escape");
+  await saved("23-read-only", (p) => p.getByRole("combobox", { name: "Reports" }).waitFor());
+  await start("Read one folder");
+  const alias = run.machineAccess?.machines[0]?.alias;
+  expect(alias).toBeTruthy();
+  const launch = keep(await setUpCallerLaunchDirectory(host, run));
+  const copy = join(directory, "copy");
+  expect(
+    await runShim(launch, "scp", [alias + ":" + join(share, "inside.txt"), copy]),
+  ).toMatchObject({ code: 0 });
+  expect(await readFile(copy, "utf8")).toBe("Quarterly report");
+  expect((await runShim(launch, "scp", [alias + ":" + outside, copy])).code).not.toBe(0);
+  expect((await runShim(launch, "scp", [copy, alias + ":" + join(share, "upload")])).code).not.toBe(
+    0,
+  );
+  expect((await runShim(launch, "ssh", [alias!, "true"])).code).not.toBe(0);
+  await run.complete();
+
+  await open("/settings/devices");
+  await enter("My iPhone");
+  await choose("24-phone", "Full access");
+  await start("Check the phone");
+  const phoneList = await path("list_events", "my-iphone");
+  expect((await pluginCall(gateway, phoneList, range)).value).toBeDefined();
+  expect(mobile.invocations).toHaveLength(1);
+  await open("/settings/devices");
+  await both((p) => p.locator(".devices-main__open").click());
+  await both((p) => text(p, "Always on").waitFor());
+  expect(await radio(page, "No access").count()).toBe(0);
+  await choose("25-main", "Full access");
+  expect(
+    (await pluginCall(gateway, await path("list_events", "main-computer"), range)).value,
+  ).toBeDefined();
+  expect(main.invocations).toHaveLength(1);
+  await run.complete();
+}, 180000);
+
+const noteScript = (write: boolean) =>
+  'const w=await (await app("Notes",{computer:"Studio Mac"})).window(); await w.observe();' +
+  (write ? ' await w.type("milk");' : "") +
+  'return "done"';
+const useNotes = (gateway: Awaited<ReturnType<typeof integrationGateway>>, write = false) =>
+  gateway.callRaw("computer_use", { code: noteScript(write) });
+
+it("reviews supervised changes once each", async (ctx) => {
+  const {
+    host,
+    caller,
+    helper,
+    desktop,
+    keep,
+    page,
+    other,
+    open,
+    enter,
+    choose,
+    waiting,
+    card,
+    shot,
+  } = await openHome(ctx);
+  const pages = [page, other];
+  await open("/settings/devices");
+  await enter("Studio Mac");
+  await choose("26-full", "Full access");
+  const title = "Review changes";
+  const first = await dispatchCallerRun(host, caller, { key: randomUUID(), title });
+  await first.complete();
+  await host.store.updateThreadAccessMode({
+    threadId: first.threadId,
+    requestedBy: host.ownerId,
+    accessMode: "approval-required",
+  });
+  const run = await dispatchCallerRun(host, caller, {
+    threadId: first.threadId,
+    key: randomUUID(),
+    title,
+  });
+  const gateway = keep(await integrationGateway(run.integrationTools));
+  await open("/tasks/" + run.threadId);
+  expect(
+    (
+      await pluginCall(gateway, await deviceTool(gateway, "list_events"), {
+        start: "2026-10-01",
+        end: "2026-10-02",
+      })
+    ).value,
+  ).toBeDefined();
+  expect(await waiting()).toHaveLength(0);
+  const write = await deviceTool(gateway, "create_reminder");
+  helper.answer = () => ({ id: "R1" });
+  const before = helper.invocations.length;
+  const reminder = pluginCall(gateway, write, { title: "Buy milk" });
+  await card("27-supervised-reminder", "Allow");
+  expect((await reminder).value).toEqual({ id: "R1" });
+  expect(helper.invocations).toHaveLength(before + 1);
+  const edit = useNotes(gateway, true);
+
+  await Promise.all(pages.map((p) => p.getByRole("radio", { name: "Allow once" }).waitFor()));
+  expect(await waiting()).toHaveLength(1);
+  await shot("28-supervised-notes");
+  await page.getByRole("radio", { name: "Allow once" }).click();
+  expect(await edit).not.toHaveProperty("isError", true);
+  expect(desktop.requests.filter((r) => r.method === "session.act")).toHaveLength(1);
+  await run.complete();
+}, 180000);
+
+function notesDesktop() {
+  const installed = [
+    apps.notes,
+    ...Array.from({ length: 103 }, (_, n) => ({
+      bundleId: "invalid.example.app" + n,
+      displayName: n
+        ? "Office " + n
+        : "Operations and Planning for International Events · North America",
+      teamId: null,
+    })),
+  ];
+  const frame = { x: 0, y: 0, width: 1200, height: 900 };
+  const window = {
+    ref: "w1",
+    windowId: windowIds[0],
+    title: "Groceries",
+    frame,
+    focused: true,
+    main: true,
+    minimized: false,
+    onScreen: true,
+    modal: false,
+    current: true,
+  };
+  return startFakeDesktop(
+    (request) => {
+      switch (request.method) {
+        case "apps.installed": {
+          const { query, limit, offset } = ComputerUseInstalledAppsParamsSchema.parse(
+            request.params,
+          );
+          const matches = installed.filter((app) =>
+            app.displayName.toLowerCase().includes(query.toLowerCase()),
+          );
+          return {
+            result: {
+              apps: matches
+                .slice(offset, offset + limit)
+                .map((identity) => ({ identity, running: false })),
+              total: matches.length,
+            },
+          };
+        }
+        case "app.resolve":
+          return {
+            result: {
+              app: {
+                allowed: true,
+                identity: apps.notes,
+                path: "/Applications/Notes.app",
+                reason: null,
+                risk: "standard",
+                running: true,
+              },
+            },
+          };
+        case "view.windows":
+          return {
+            result: {
+              windows: [
+                {
+                  windowId: window.windowId,
+                  title: window.title,
+                  minimized: false,
+                  onScreen: true,
+                },
+              ],
+            },
+          };
+        case "window.resolve":
+          return {
+            result: {
+              windowId: window.windowId,
+              title: window.title,
+              app: apps.notes,
+              unavailableReason: null,
+            },
+          };
+        case "session.open":
+          return {
+            result: {
+              sessionId: ComputerUseSessionOpenParamsSchema.parse(request.params).sessionId,
+            },
+          };
+        case "session.close":
+          return { result: {} };
+        case "session.windows":
+        case "session.windowsExisting":
+          return { result: { windows: [window] } };
+        case "session.bind":
+        case "session.bindExisting":
+          return { result: { window } };
+        case "session.observe":
+          return {
+            result: {
+              observation: {
+                app: apps.notes,
+                capturedAt: new Date().toISOString(),
+                elementCount: 2,
+                focusChanged: false,
+                geometry: { width: 1200, height: 900 },
+                snapshot: "obs1",
+                windows: [window],
+                blockedBy: [],
+                alone: true,
+                screenshot: null,
+                tree,
+                truncated: false,
+                window: {
+                  ref: window.ref,
+                  windowId: window.windowId,
+                  frame,
+                  scale: 1,
+                  title: window.title,
+                },
+              },
+            },
+          };
+        case "session.act":
+          return { result: { error: null, performed: ["Typed milk"] } };
+        default:
+          return undefined;
+      }
+    },
+    { computerUseVersion: 2, ownerViewVersion: 3 },
+  );
+}
+
+async function deviceTool(
+  gateway: Awaited<ReturnType<typeof integrationGateway>>,
+  tool: string,
+  device = "studio-mac",
+) {
+  const found = await gateway.call("plugin_search", { query: tool });
+  const item = (found.items as { path: string }[]).find(
+    (i) => i.path.includes(device) && i.path.endsWith("." + tool),
+  );
+  if (!item) throw new Error(JSON.stringify(found));
+  return item.path;
+}
+
+it("keeps connected agents inside their selection and asks separately about changes", async (ctx) => {
+  const {
+    host,
+    caller,
+    mac,
+    helper,
+    desktop,
+    keep,
+    both,
+    open,
+    shot,
+    radio,
+    enter,
+    choose,
+    waiting,
+    card,
+  } = await openHome(ctx);
+  await open("/settings/devices");
+  await enter("Studio Mac");
+  await choose("30-full", "Full access");
+  const run = await dispatchCallerRun(host, caller, {
+    key: randomUUID(),
+    title: "Plan my afternoon",
+  });
+  const gateway = keep(await integrationGateway(run.integrationTools));
+  const write = await deviceTool(gateway, "create_reminder");
+  const list = await deviceTool(gateway, "list_events");
+  expect(await useNotes(gateway)).not.toHaveProperty("isError", true);
+  await run.complete();
+  const approvals = await testRpcData(
+    host.origin,
+    "integrations.get",
+    {},
+    { headers: host.ownerHeaders },
+  );
+  const approvalId = approvals.connections.find(
+    (row) => row.computer?.app?.bundleId === apps.notes.bundleId,
+  )?.id;
+  expect(approvalId).toBeDefined();
+  const view = await testRpcData(host.origin, "access.get", {}, { headers: host.ownerHeaders });
+  const plugin = view.plugins.find((p) => p.pluginId === "apple-reminders")!;
+  const target = plugin.sources.find(
+    (s) => s.source.kind === "device" && String(s.source.deviceId) === mac.runnerId,
+  )!.grantTarget!;
+  const selected = keep(
+    await connectAgent(
+      host,
+      AgentGrantSchema.parse({
+        scope: "selected",
+        tasks: false,
+        resources: [
+          { kind: "plugin", target, access: "read-write" },
+          {
+            kind: "computer-app",
+            approvalId,
+            deviceId: mac.runnerId,
+            app: { kind: "mac-app", teamId: null, bundleId: apps.notes.bundleId },
+          },
+        ],
+      }),
+      "approval-required",
+    ),
+  );
+  const all = keep(await connectAgent(host, { scope: "everything" }, "approval-required"));
+  const range = { start: "2026-10-01", end: "2026-10-02" };
+  const outside = await selected.call("plugin_call", { calls: { path: list, input: range } });
+  expect(outside.structuredContent).toEqual({
+    error: { code: "not_found", message: "That item is unavailable.", next: null },
+  });
+  expect(JSON.stringify(outside)).not.toMatch(/calendar|studio mac|ask first/i);
+  expect(
+    JSON.stringify(await selected.call("plugin_search", { query: "list_events" })),
+  ).not.toMatch(/calendar/i);
+  expect(JSON.stringify(await selected.call("opensteer_state", { area: "access" }))).not.toMatch(
+    /calendar/i,
+  );
+  expect(await waiting()).toHaveLength(0);
+  const one = async () => {
+    const first = await waitForValue(async () => (await waiting())[0]?.request, 20000);
+    expect(await waiting()).toHaveLength(1);
+    await open("/?needs-you=" + first.id);
+    return first;
+  };
+  helper.answer = () => ({ id: "R1" });
+  for (const [agent, label, n] of [
+    [all, "Everything I’ve allowed", 31],
+    [selected, "Selected access", 35],
+  ] as const) {
+    await open("/settings/external-agents/" + agent.id);
+    await both((p) => p.getByRole("radio", { name: label, checked: true }).waitFor());
+    await both((p) => radio(p, "Ask me").and(p.locator("[aria-checked=true],:checked")).waitFor());
+    await shot(n + "-agent");
+    await open("/settings/plugins/installed/apple-reminders?device=" + mac.runnerId);
+    await choose(n + 1 + "-ask", "Ask first");
+    const before = helper.invocations.length;
+    const pending = agent.call("plugin_call", {
+      calls: { path: write, input: { title: "Buy milk" } },
+    });
+    const first = await one();
+    expect(first.command?.type).toBe("access.set");
+    expect(helper.invocations).toHaveLength(before);
+    await card(n + 2 + "-access");
+    const second = await one();
+    expect(second.id).not.toBe(first.id);
+    expect(helper.invocations).toHaveLength(before);
+    await card(n + 3 + "-change", "Allow once");
+    expect(await pending).not.toHaveProperty("isError", true);
+    expect(helper.invocations).toHaveLength(before + 1);
+    expect(await waiting()).toHaveLength(0);
+  }
+  await open("/settings/plugins/installed/apple-reminders?device=" + mac.runnerId);
+  await choose("38-refuse", "Don’t allow");
+  const count = helper.invocations.length;
+  for (const agent of [all, selected]) {
+    const denied = await agent.call("plugin_call", {
+      calls: { path: write, input: { title: "Do not run" } },
+    });
+    expect(denied.isError).toBe(true);
+    expect(await waiting()).toHaveLength(0);
+  }
+  expect(helper.invocations).toHaveLength(count);
+  await open("/settings/devices");
+  await enter("Studio Mac");
+  await choose("39-ask", "Ask first");
+  const edit = () =>
+    selected.call("computer_use", {
+      computerId: mac.runnerId,
+      app: apps.notes.bundleId,
+      code: 'const w=await (await app("Notes")).window();await w.observe();await w.type("milk")',
+    });
+  const firstEdit = edit();
+  expect((await one()).command?.type).toBe("access.set");
+  await card("39-decline", "Not now");
+  expect((await firstEdit).structuredContent).toMatchObject({
+    error: { code: "access_denied", message: expect.stringContaining("declined") },
+  });
+  const next = edit();
+  expect((await one()).command?.type).toBe("access.set");
+  await card("39-notes");
+  await one();
+  await card("39-review", "Allow once");
+  expect(await next).not.toHaveProperty("isError", true);
+  expect(desktop.requests.filter((r) => r.method === "session.act")).toHaveLength(1);
+}, 180000);
+
+async function mailboxes(host: Awaited<ReturnType<typeof startMachineAccessWireHost>>) {
+  const service = host.runtime.plugins!;
+  const ownerContext = { caller: "personal", mode: "automatic" as const };
+  const home = new EngineHome(host.store.database, host.ownerId);
+  const name = "Mailboxes";
+  const files = pluginFixtureFiles(1, ["api.fixture.invalid"]).map((file) =>
+    file.path !== "index.ts"
+      ? file
+      : {
+          ...file,
+          content:
+            file.content.slice(0, file.content.indexOf("export default")) +
+            `
+ export default defineApp({user:{accounts:{service:service.many()}}},async ({user})=>({
+ tools:router({
+ list:query({input:object({})},async()=>user.accounts.service.map(a=>a.id)),
+ read:query({input:object({accountId:string()})},async()=>user.accounts.service.map(a=>a.id)),
+ write:mutation({input:object({})},async()=>user.accounts.service.map(a=>a.id)),
+ })
+ }));
+ `,
+        },
+  );
+  const installed = await service.install(
+    { kind: "files", files, name, publication: await home.publication(name) },
+    ownerContext,
+  );
+  if (installed.status !== "installed") throw new Error(JSON.stringify(installed));
+  const { id, slug, requirements } = installed.plugin;
+  const slot = { plugin: id, requirement: "service", scope: "user" as const };
+  const link = async (label: string) => {
+    const account = await service.createApiKeyAccount(
+      {
+        provider: requirements.accounts.service!.provider,
+        method: "key",
+        label,
+        fields: { token: "fixture-" + label },
+      },
+      ownerContext,
+    );
+    await service.linkAccount(
+      {
+        ...slot,
+        account: account.id,
+        consent: await service.reviewAccountLink(slot, ownerContext),
+      },
+      ownerContext,
+    );
+    return account.id;
+  };
+  return { id, slug, work: await link("Work"), personal: await link("Personal") };
+}
+
+it("limits a real plugin to one account and then to one tool", async (ctx) => {
+  const { host, caller, keep, page, both, open, shot, text, radio, enter, choose, saved, waiting } =
+    await openHome(ctx);
+  const { id, slug, work, personal } = await mailboxes(host);
+  const run = await dispatchCallerRun(host, caller, { key: randomUUID(), title: "Check mail" });
+  const gateway = keep(await integrationGateway(run.integrationTools));
+  const use = (tool: string) => pluginCall(gateway, "tools." + slug + "." + tool, {});
+  await open("/settings/plugins");
+  await both((p) => text(p, "Mailboxes").waitFor());
+  await shot("40-plugins");
+  await enter("Mailboxes");
+  await both((p) => text(p, "Work").waitFor());
+  await shot("41-accounts");
+  const account = (accountId: string) =>
+    open("/settings/plugins/installed/" + id + "?account=" + accountId);
+  await account(personal);
+  await choose("42-personal", "Don’t allow");
+  await account(work);
+  await choose("43-work", "Allow");
+  const readAccount = (accountId: string) =>
+    pluginCall(gateway, "tools." + slug + ".read", { accountId });
+  expect((await readAccount(work)).value).toEqual([work]);
+  expect((await readAccount(personal)).failure).toBeTruthy();
+  expect((await use("list")).value).toEqual([work]);
+  expect((await use("write")).value).toEqual([work]);
+  await choose("44-read", "Read-only tools");
+  expect((await use("list")).value).toEqual([work]);
+  // An unnamed call can still use the app itself. No account may reach this tool.
+  expect((await use("write")).value).toEqual([]);
+  await radio(page, "Specific tools").click();
+  const write = (p: Page) => p.getByRole("checkbox", { name: /write/i });
+  await both((p) => write(p).waitFor());
+  await write(page).check();
+  await saved("45-tools", (p) => write(p).and(p.locator(":checked")).waitFor());
+  await page.getByRole("checkbox", { name: /list/i }).uncheck();
+  await saved("46-no-list", (p) =>
+    p.getByRole("checkbox", { name: /list/i }).and(p.locator(":not(:checked)")).waitFor(),
+  );
+  expect((await use("write")).value).toEqual([work]);
+  expect((await use("list")).value).toEqual([]);
+  expect(await waiting()).toHaveLength(0);
+  await run.complete();
+}, 180000);
+
+it("answers a waiting account card after restarting the Home process", async (ctx) => {
+  const { host, keep, page, both, open, shot, button, radio, choose } = await openHome(ctx);
+  const { id, slug, work } = await mailboxes(host);
+  const account = "/settings/plugins/installed/" + id + "?account=" + work;
+  await open(account);
+  await choose("50-ask", "Ask first");
+  const agent = keep(
+    await connectAgent(host, {
+      scope: "selected",
+      tasks: false,
+      resources: [
+        {
+          kind: "plugin",
+          target: { kind: "installed", pluginId: id },
+          access: "read-write",
+          accounts: [{ accountId: work, access: "read-write" }],
+        },
+      ],
+    }),
+  );
+  const db = createDatabase({ connectionString: host.config.databaseUrl });
+  ctx.onTestFinished(() => db.destroy());
+  const boot = async () => {
+    const child = spawn(process.execPath, ["apps/host/dist/main.js"], {
+      env: {
+        PATH: process.env.PATH,
+        HOME: directory,
+        TMPDIR: tmpdir(),
+        ...host.environment,
+        OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE:
+          process.env.OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE,
+      },
+    });
+    let ready = false;
+    child.stdout.on("data", (chunk) => {
+      if (String(chunk).includes("Opensteer Host listening")) ready = true;
+    });
+    child.stderr.on("data", (chunk) => console.error(String(chunk).slice(0, 450)));
+    const exited = once(child, "exit");
+    const stop = async () => {
+      if (child.exitCode === null) child.kill("SIGTERM");
+      expect((await exited)[0]).toBe(0);
+    };
+    ctx.onTestFinished(stop);
+    await waitForValue(async () => (ready || child.exitCode !== null ? true : undefined), 45000);
+    expect(ready).toBe(true);
+    return stop;
+  };
+  await both((p) => p.goto("about:blank"));
+  await host.runtime.close();
+  const stop = await boot();
+  const args = { calls: { path: "tools." + slug + ".read", input: { accountId: work } } };
+  const pending = agent.call("plugin_call", args).catch(() => null);
+  const request = await waitForValue(
+    () => db.selectFrom("requests").select("id").where("status", "=", "pending").executeTakeFirst(),
+    20000,
+  );
+  const card = async (name: string) => {
+    await open("/?needs-you=" + request.id);
+    await both((p) => button(p, "Always allow").waitFor());
+    await shot(name);
+  };
+  await card("51-before");
+  await both((p) => p.goto("about:blank"));
+  await stop();
+  await pending;
+  await boot();
+  await card("52-after");
+  await button(page, "Always allow").click();
+  await both((p) => button(p, "Always allow").waitFor({ state: "hidden" }));
+  await open(account);
+  await both((p) => radio(p, "Allow").and(p.locator("[aria-checked=true]")).waitFor());
+  await shot("53-answered");
+  expect(
+    await db
+      .selectFrom("requests")
+      .select("status")
+      .where("id", "=", request.id)
+      .executeTakeFirst(),
+  ).toEqual({ status: "fulfilled" });
+  const again = await agent.call("plugin_call", args);
+  expect(again.structuredContent).toMatchObject({
+    result: { execution: { value: { ok: true, value: [work] } } },
+  });
+}, 180000);
