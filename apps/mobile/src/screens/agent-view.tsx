@@ -1,3 +1,4 @@
+import { AccessReceipt } from "../thread/access-receipt.js";
 import {
   agentHistoryDayLabel,
   agentHistoryLastAt,
@@ -94,7 +95,7 @@ function AgentView(props: {
   const sides = useCenteredContentInsets();
   const minute = useMinuteClock(true);
   const today = new Date(minute);
-  const view = useAgentView(host, connectionId);
+  const view = useAgentView(host, connectionId, { requestId });
   const { agents, asks, connection, dock, history } = view;
   const distinction = connection
     ? (connectedAgentDistinctions(agents.connections ?? []).get(connectionId) ?? null)
@@ -293,7 +294,7 @@ function AgentView(props: {
                 <AppText role="secondary" tone="muted">
                   {workWords("work.activityLoading")}
                 </AppText>
-              ) : history.empty && asks.length === 0 ? (
+              ) : history.empty && !view.receipt && asks.length === 0 ? (
                 <AppText role="secondary" tone="muted">
                   {workWords("work.activityEmpty")}
                 </AppText>
@@ -323,6 +324,7 @@ function AgentView(props: {
                   )}
                 </View>
               ))}
+              {view.receipt && <AccessReceipt card={view.receipt} deploymentId={deploymentId} />}
               {asks.map(({ request }) => (
                 <View
                   key={request.id}

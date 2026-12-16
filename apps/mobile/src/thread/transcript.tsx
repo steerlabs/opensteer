@@ -1,3 +1,5 @@
+import { accessSteps, useAccessReceipt } from "@opensteer/client/react";
+import { AccessReceipt, AccessFailure } from "./access-receipt.js";
 import type { HostClient } from "@opensteer/client/host";
 import { useTranscriptMessage, useTranscriptText } from "@opensteer/client/react";
 import {
@@ -49,6 +51,7 @@ import {
   type StretchRow,
   type SubagentDetailEntry,
   type ToolEntry,
+  type RequestReceiptEntry,
   type ThreadActivityIndicator,
   type TraceItem,
   type TranscriptGroup,
@@ -306,6 +309,9 @@ function TurnView(props: {
         turn={turn}
         live={props.live ?? true}
       />
+      {accessSteps(turn.work).map((entry) => (
+        <AccessStep key={entry.id} entry={entry} />
+      ))}
       <TaskCards entries={turn.assignments} live={props.live ?? true} />
       {turn.run !== null && (hasRunOutcome(turn.run) || restarted(turn.run)) ? (
         <RunOutcome run={turn.run} />
@@ -529,6 +535,9 @@ function ConversationTurn(props: {
           </AppText>
         </Animated.View>
       ) : null}
+      {accessSteps(turn.work).map((entry) => (
+        <AccessStep key={entry.id} entry={entry} />
+      ))}
       <TaskCards entries={turn.assignments} live={props.live} />
       {/* A turn that ended without a reply says how, and its Activity opens
           from that line, as a reply's opens from holding it. */}
@@ -1912,6 +1921,31 @@ function OwnMessage(props: {
 
 const ignoreDeliveryAction = () => {};
 
+function AccessStep({
+  entry,
+  children,
+}: {
+  entry: RequestReceiptEntry | ToolEntry;
+  children?: ReactNode;
+}) {
+  const scope = useContext(TaskScopeContext);
+  const client = scope?.hostClient ?? null;
+  const threadId = scope?.threadId ?? null;
+  const card = useAccessReceipt(
+    client,
+    threadId,
+    threadId && entry.kind === "request" && entry.requestKind === "person.question"
+      ? entry.requestId
+      : null,
+  );
+  const deploymentId = client?.getSnapshot().deploymentId;
+  if (card?.result && deploymentId)
+    return <AccessReceipt card={card} deploymentId={deploymentId} />;
+  if (entry.kind === "tool" && entry.state === "failed")
+    return <AccessFailure client={client} threadId={threadId} tool={entry} />;
+  return children;
+}
+
 function AnsweredQuestionRow(props: {
   readonly entry: AnsweredQuestionEntry;
   readonly open: boolean;
@@ -1920,18 +1954,20 @@ function AnsweredQuestionRow(props: {
   const { entry } = props;
   const scope = useContext(TaskScopeContext);
   return (
-    <AnsweredQuestionView
-      answeredAt={entry.createdAt}
-      onToggle={props.onToggle}
-      open={props.open}
-      question={entry.question}
-      source={{
-        client: scope?.hostClient ?? null,
-        threadId: scope?.threadId ?? null,
-        requestId: entry.requestId,
-      }}
-      title={entry.title}
-    />
+    <AccessStep entry={entry}>
+      <AnsweredQuestionView
+        answeredAt={entry.createdAt}
+        onToggle={props.onToggle}
+        open={props.open}
+        question={entry.question}
+        source={{
+          client: scope?.hostClient ?? null,
+          threadId: scope?.threadId ?? null,
+          requestId: entry.requestId,
+        }}
+        title={entry.title}
+      />
+    </AccessStep>
   );
 }
 
