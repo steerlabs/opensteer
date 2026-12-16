@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 import { stateAreas } from "../packages/agent-tools/src/tools/index.js";
 import type { AgentGrant } from "../packages/core/src/index.js";
 import { createHelperAppProvider } from "../apps/runner/src/index.js";
@@ -96,7 +97,12 @@ export const sweep: Record<string, (ids: readonly Value[]) => Args[]> = {
   opensteer_command: () => [{}, { command: { type: "x" } }],
   opensteer_state: () => stateAreas.map((area) => ({ area })),
   opensteer_request_read: () => [{ waitMs: 0 }],
-  opensteer_plugin_catalog: () => [{}, { search: "Calendar" }, { search: "Notes" }],
+  opensteer_plugin_catalog: () => [
+    {},
+    { search: "Calendar" },
+    { search: "Notes" },
+    { search: "fixture" },
+  ],
   plugin_resources: (ids) =>
     ["schedules", "workflows", "webhooks"].flatMap((resource) =>
       ids.map((pluginId) => ({ pluginId, resource })),
@@ -169,10 +175,18 @@ export function createConnectionShownHarness(
    * through the helper) and Notes (a Mac app), each approved by the person.
    */
   async function world() {
+    // Public entries can share a device definition's ID (for example, apple-calendar).
+    // Fix the public feed so every occurrence of a private fixture name is meaningful.
+    const registry = keep(await pluginFixtureRegistry(undefined, pluginFixtureFiles(1)));
     const host = keep(
       await startMachineAccessWireHost(database!.url, {
         remoteAccess: true,
         manualRunner: true,
+        pluginEngine: {
+          npmRegistry: registry.origin,
+          catalogUrl: `${registry.origin}/catalog`,
+          selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
+        },
       }),
     );
     const caller = keep(
