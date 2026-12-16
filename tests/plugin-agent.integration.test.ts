@@ -264,6 +264,17 @@ function createPluginService(dataDirectory = directory) {
   });
 }
 
+function createPluginAuthority() {
+  return new PluginAuthority({
+    store,
+    settings: records,
+    owner: async () => personal.userId,
+    // Like the Host, wait for the execution report before checking its authority.
+    beforeAuthorize: () => executions.settled(),
+    computerStopped: () => hostingMacStopped,
+  });
+}
+
 function createPluginExecutions(service: PluginService) {
   return new PluginExecutions({
     service,
@@ -396,14 +407,7 @@ beforeAll(async () => {
   personal = await seedPersonalFixture(database, directory);
   store = new OpensteerStore(database);
   records = new PluginAgentStore(database);
-  authority = new PluginAuthority({
-    store,
-    settings: records,
-    owner: async () => personal.userId,
-    // Like the Host, wait for the execution report before checking its authority.
-    beforeAuthorize: () => executions.settled(),
-    computerStopped: () => hostingMacStopped,
-  });
+  authority = createPluginAuthority();
   registry = await pluginFixtureRegistry(
     () => waitingForPlugin?.(),
     pluginFixtureFiles(1),
@@ -482,7 +486,8 @@ beforeAll(async () => {
             )
             .replace(
               "  wait: query",
-              `  input: query({ input: object({ label: string() }) }, async (ctx, { label }) => ({ label, response: await ctx.elicit({ mode: "form", message: "Name it", requestedSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } }) })),
+              `  unmarked: mutation({ input: object({ amount: number() }) }, async (ctx, { amount }) => {await ctx.fetch("https://api.fixture.invalid/effect"); return amount + 10;}),
+  input: query({ input: object({ label: string() }) }, async (ctx, { label }) => ({ label, response: await ctx.elicit({ mode: "form", message: "Name it", requestedSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } }) })),
   workspace_input: query({ input: object({ label: string() }) }, async (ctx, { label }) => ctx.elicit({
     mode: "form",
     message: "**Review** " + label + "\\n\\nCalendar: primary",
@@ -772,8 +777,11 @@ async function connect(
   return fixtureConnectionCaller(connection);
 }
 
-async function connectedRun(connection: Awaited<ReturnType<typeof connect>>) {
-  const started = await run("full-access");
+async function connectedRun(
+  connection: Awaited<ReturnType<typeof connect>>,
+  mode: ThreadAccessMode = "full-access",
+) {
+  const started = await run(mode);
   await database
     .updateTable("runs")
     .set({ connectionId: connection.connectionId })
@@ -2144,6 +2152,75 @@ test("an Off plugin keeps its tools visible and refuses every call, read or writ
     local: [],
     cursor: null,
   });
+});
+
+test.each(["approval-required", "auto-accept-edits"] as const)(
+  "asks for unmarked writes in %s on a Run, delegated work and an automation",
+  async (mode) => {
+    const delegated = await connectedRun(
+      await connect("full-access", "read-write", plugin, true),
+      mode,
+    );
+    for (const caller of [await run(mode), delegated, await program("trigger", mode)]) {
+      expect(await call(caller, "plugin_call", readCall)).toMatchObject({ status: "completed" });
+      for (const allow of [true, false]) {
+        const before = effects;
+        const pending = await call(caller, "plugin_call", {
+          calls: { path: "tools.fixture.unmarked", input: { amount: 4 } },
+        });
+        expect(pending).toMatchObject({ status: "pending" });
+        const id = RequestIdSchema.parse(pending.requestId);
+        expect(await store.requests.get(id)).toMatchObject({ kind: "plugin.approval" });
+        expect(effects).toBe(before);
+        await answer(id, allow);
+        const result = await call(caller, "plugin_resume", { executionId: pending.executionId });
+        expect(result).toMatchObject({
+          status: "completed",
+          result: { execution: { value: allow ? { ok: true, value: 14 } : { ok: false } } },
+        });
+        if (!allow) expect(JSON.stringify(result)).toContain("declined");
+        await call(caller, "plugin_resume", { executionId: pending.executionId });
+        expect(effects).toBe(before + Number(allow));
+      }
+    }
+  },
+);
+
+test.each(["waiting", "approved"] as const)(
+  "narrowing a task stops a %s write even between asking modes",
+  async (state) => {
+    const caller = await run("auto-accept-edits");
+    const before = effects;
+    const pending = await call(caller, "plugin_call", writeCall);
+    const id = RequestIdSchema.parse(pending.requestId);
+    if (state === "approved") await answer(id);
+    await database
+      .updateTable("threads")
+      .set({ accessMode: "approval-required" })
+      .where("id", "=", caller.thread.id)
+      .execute();
+    if (state === "waiting") await expect(answer(id)).rejects.toThrow(/authority changed/iu);
+    const stopped = await call({ ...caller, accessMode: "approval-required" }, "plugin_resume", {
+      executionId: pending.executionId,
+    });
+    expect(stopped).toMatchObject({ status: "interrupted" });
+    expect(effects).toBe(before);
+  },
+);
+
+test("a connection's new grant cannot spend the earlier delegated approval", async () => {
+  const connection = await connect("approval-required", "read-write", plugin, true);
+  const caller = { ...(await connectedRun(connection)), accessMode: connection.accessMode };
+  const before = effects;
+  const pending = await call(caller, "plugin_call", writeCall);
+  const id = RequestIdSchema.parse(pending.requestId);
+  await database
+    .updateTable("agentConnections")
+    .set({ grantRevision: connection.grantRevision + 1 })
+    .where("id", "=", connection.connectionId)
+    .execute();
+  await expect(answer(id)).rejects.toThrow();
+  expect(effects).toBe(before);
 });
 
 test("an ask-mode held write returns the actual result after the person approves", async () => {
@@ -4164,7 +4241,8 @@ test("native plugin completion is reserved before IPC and replays only data stil
   expect(effects).toBe(effectCount);
 });
 
-test("engine loss interrupts open and answered-but-unconsumed waits", async () => {
+test("engine loss preserves unsent writes and consumes each answer only once", async () => {
+  const before = effects;
   const caller = await run();
   const pending = await call(caller, "plugin_call", {
     calls: { path: "tools.fixture.reviewed", input: { amount: 5 } },
@@ -4180,18 +4258,33 @@ test("engine loss interrupts open and answered-but-unconsumed waits", async () =
   const health = await service.health({}, ownerContext);
   crashEngine(health.pid);
   await deadline(lost.promise, "Engine loss did not recover executions");
-  for (const result of [pending, answered]) {
-    const requestId = RequestIdSchema.parse(result.requestId);
-    expect(await store.requests.get(requestId)).toMatchObject({
-      status: "cancelled",
-      cancellationReason: "plugin-interrupted",
-    });
-    await expect(answer(requestId)).rejects.toThrow(/plugin engine stopped/iu);
-    expect(await call(caller, "plugin_resume", { executionId: result.executionId })).toMatchObject({
-      status: "interrupted",
-      next: expect.stringContaining("never rerun"),
-    });
+  // Start Home's plugin services with no live caller, driver or engine state.
+  await mcp.close();
+  await service.close();
+  await executions.close();
+  authority = createPluginAuthority();
+  service = createPluginService();
+  executions = createPluginExecutions(service);
+  mcp = createPluginMcp();
+  await executions.recover();
+  const requestId = RequestIdSchema.parse(pending.requestId);
+  expect(await store.requests.get(requestId)).toMatchObject({ status: "pending" });
+  await answer(requestId);
+  expect(effects).toBe(before);
+  for (const [result, value] of [
+    [pending, 6],
+    [answered, 7],
+  ] as const) {
+    for (let i = 0; i < 2; i++) {
+      expect(
+        await call(caller, "plugin_resume", { executionId: result.executionId }),
+      ).toMatchObject({
+        status: "completed",
+        result: { execution: { value: { ok: true, value } } },
+      });
+    }
   }
+  expect(effects).toBe(before + 2);
 }, 30000);
 
 test("a full-access Run starts workflows in its connection's lineage", async () => {

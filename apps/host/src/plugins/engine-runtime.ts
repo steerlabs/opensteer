@@ -161,6 +161,7 @@ import {
 } from "./engine-accounts.js";
 import {
   accountSelectionDigest,
+  type WriteReviews,
   compositeBackend,
   type EngineHostCallbacks,
 } from "./engine-backend.js";
@@ -913,6 +914,7 @@ export async function startEngine(
             driverDone: ReturnType<typeof Promise.withResolvers<void>>;
             direct: boolean;
             targets: Map<string, PluginExecutionTarget>;
+            reviews: WriteReviews;
             drain?: PromiseWithResolvers<void>;
           }
         >();
@@ -1032,6 +1034,7 @@ export async function startEngine(
       providers: EngineHostCallbacks["providers"] = () => callback("providers", context),
       publishedOnly = false,
       targets?: Map<string, PluginExecutionTarget>,
+      reviews?: WriteReviews,
     ) =>
       compositeBackend(
         engine,
@@ -1060,6 +1063,7 @@ export async function startEngine(
         direct,
         publishedOnly,
         targets && ((target) => targets.set(JSON.stringify(target), target)),
+        reviews,
       );
     const update = (
       record: { view: PluginExecution; drain?: PromiseWithResolvers<void>; scopeDrained?: boolean },
@@ -1085,6 +1089,7 @@ export async function startEngine(
         view: PluginExecution;
         direct: boolean;
         targets: Map<string, PluginExecutionTarget>;
+        reviews: WriteReviews;
       },
       result: McpExecutionResult,
       catalog: ReturnType<typeof backend>,
@@ -1128,10 +1133,26 @@ export async function startEngine(
         const answer = operations.execute.output.shape.result.parse(
           JSON.parse(JSON.stringify(presented)),
         );
+        const token =
+          result.status === "input-required"
+            ? result.elicitation._meta?.["opensteer/review"]
+            : null;
+        const review = typeof token === "string" ? record.reviews.pending.get(token) : undefined;
+        const interaction = pending ? JSON.parse(JSON.stringify(result)) : null;
+        if (review) {
+          interaction.status = "approval-required";
+          interaction.invocation = {
+            app: review.target.plugin,
+            version: review.target.version,
+            tool: review.target.tool,
+            input: review.input,
+          };
+        }
         const settled = update(record, {
+          review,
           state: pending ? "waiting" : unknown ? "interrupted" : "completed",
           targets: [...record.targets.values()],
-          interaction: pending ? JSON.parse(JSON.stringify(result)) : null,
+          interaction,
           result: answer,
           ...(unknown ? { reason: unknown } : {}),
         });
@@ -1973,6 +1994,13 @@ export async function startEngine(
               driverDone: Promise.withResolvers<void>(),
               direct: operation === "call",
               targets: new Map<string, PluginExecutionTarget>(),
+              reviews: {
+                pending: new Map(),
+                namespaces: new Map(),
+                ...(operation === "call"
+                  ? { approved: operations.call.input.parse(raw).reviewed }
+                  : {}),
+              } as WriteReviews,
               scopeDrained: false,
               ...(drain ? { drain } : {}),
             };
@@ -1991,7 +2019,15 @@ export async function startEngine(
                 operation === "call"
                   ? callTools(operations.call.input.parse(raw))
                   : executeProgram(operations.execute.input.parse(raw).code);
-              const catalog = backend(context, id, record.direct, undefined, false, record.targets);
+              const catalog = backend(
+                context,
+                id,
+                record.direct,
+                undefined,
+                false,
+                record.targets,
+                record.reviews,
+              );
               const result = yield* Effect.tryPromise({
                 try: () =>
                   run(
@@ -2001,7 +2037,9 @@ export async function startEngine(
                         catalog,
                         program,
                         "result",
-                        context.mode === "automatic" ? "client" : "ask",
+                        // The backend already obtained consent for this exact write, even for
+                        // tools without a plugin-defined approval policy.
+                        "client",
                         drain
                           ? {
                               id,
@@ -2251,6 +2289,7 @@ export async function startEngine(
                 undefined,
                 false,
                 record.targets,
+                record.reviews,
               );
               return yield* completed(
                 record,
