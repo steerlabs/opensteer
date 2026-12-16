@@ -2359,10 +2359,10 @@ export class CloudComputerStore {
   }
 
   async #requireBootedHome(
-    tx: TransactionDb,
+    tx: Database,
     id: CloudComputerId,
     authorization: string | undefined,
-    lock: "share" | "update",
+    lock: "share" | "read",
   ) {
     const basic = /^Basic ([A-Za-z0-9+/]{1,256}={0,2})$/iu.exec(authorization ?? "");
     const [clientId, clientSecret, extra] = basic
@@ -2375,9 +2375,7 @@ export class CloudComputerStore {
     const unauthorized = () => new ControlPlaneError("unauthorized", "Invalid Home credentials");
     if (!credentials?.success) throw unauthorized();
     const query = tx.selectFrom("cloudComputers").selectAll().where("id", "=", id);
-    const row = await (
-      lock === "update" ? query.forNoKeyUpdate() : query.forShare()
-    ).executeTakeFirst();
+    const row = await (lock === "read" ? query : query.forShare()).executeTakeFirst();
     const expected = row?.sealedOidcClientSecret
       ? digestSecret(
           this.#options.cipher.open(`oidc:${id}`, row.generation, row.sealedOidcClientSecret),
@@ -2677,6 +2675,9 @@ export class CloudComputerStore {
     report: HomeHealthReport,
     supportsWorkspace = false,
   ): Promise<ProblemCode[]> {
+    // Reject bad credentials without a transaction. Recheck under the row
+    // lock so rotation or deletion between the read and write wins.
+    await this.#requireBootedHome(this.#db, id, authorization, "read");
     const setup = await this.#db.transaction().execute(async (tx) => {
       const home = await this.#requireBootedHome(tx, id, authorization, "share");
       const workspaceGeneration = supportsWorkspace ? home.generation : null;
