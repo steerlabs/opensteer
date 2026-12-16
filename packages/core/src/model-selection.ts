@@ -1,6 +1,16 @@
 import type { ModelSelection } from "./models.js";
 import type { SelectionModelDescriptor as HarnessModelDescriptor } from "./model-candidates.js";
 
+/** Compare the person's choice, independent of the endpoint's catalog-owned native id. */
+export function sameModelSelection(left: ModelSelection, right: ModelSelection): boolean {
+  return (
+    left.providerId === right.providerId &&
+    left.modelId === right.modelId &&
+    Object.keys(left.options).length === Object.keys(right.options).length &&
+    Object.entries(left.options).every(([id, value]) => right.options[id] === value)
+  );
+}
+
 export type ModelSelectionMatch<T extends HarnessModelDescriptor = HarnessModelDescriptor> =
   | { readonly kind: "offered"; readonly model: T }
   | { readonly kind: "model-unavailable"; readonly reason?: string }

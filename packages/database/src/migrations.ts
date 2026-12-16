@@ -133,6 +133,7 @@ import {
 } from "./guest-tab-tombstones-migration.js";
 export const hostedPreviewMigrationName = "0207_hosted_preview";
 export const pluginAccountAccessMigrationName = "0208_plugin_account_access";
+export const taskMessageModelMigrationName = "0210_task_message_model";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
@@ -1610,6 +1611,15 @@ export function migrationProvider(options?: {
                 },
               },
               [taskArrangementMigrationName]: { up: applyTaskArrangement },
+              [taskMessageModelMigrationName]: {
+                async up(database) {
+                  await sql`
+                    alter table thread_inputs add column task_model jsonb;
+                    create or replace view thread_work_inputs as
+                      select * from thread_inputs where policy in ('queue', 'steer');
+                  `.execute(database);
+                },
+              },
             }
           : {}),
       };

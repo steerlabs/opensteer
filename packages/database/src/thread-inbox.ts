@@ -1,6 +1,7 @@
 import { outsideName } from "@opensteer/shared/outsideName";
 import type { PersonalInputQueue } from "@opensteer/protocol";
 import type { AuthSessionId } from "@opensteer/core";
+import { getHarnessCatalog } from "./harness-store.js";
 import { assignmentWasCancelled } from "./execution-authority.js";
 import { admitBridgeSender, chatWaitingError } from "./bridge-admission.js";
 import { writeExecutionItem } from "./execution-changes.js";
@@ -81,6 +82,10 @@ import {
   nonTerminalRunStatuses,
   normalizeThreadFolder,
   ModelSelectionSchema,
+  matchModelSelection,
+  storedModelSelection,
+  sameModelSelection,
+  queuedTaskModel,
   OpensteerError,
   ReplyTargetSchema,
   ThreadAccessModeSchema,
@@ -402,7 +407,7 @@ export async function readThreadInputQueue(
       canCancel: own && thread.status !== "archived",
       canMove: own && thread.status !== "archived",
       canSteer: Boolean(
-        steerable && own && !row.freshContext && compatibleSteeringTarget(active.replyTarget, row),
+        steerable && own && !row.freshContext && canSteerInput(active, thread, row),
       ),
     };
     while (
@@ -718,6 +723,19 @@ function compatibleSteeringTarget(
   return isDeepStrictEqual(target, input.replyTarget);
 }
 
+/** A queued task message must never be injected into a turn on different settings. */
+function canSteerInput(
+  run: RunRow,
+  thread: ThreadRow,
+  input: Selectable<ThreadInputTable>,
+): boolean {
+  return (
+    compatibleSteeringTarget(run.replyTarget, input) &&
+    (!input.taskModel ||
+      sameModelSelection(run.modelSelection, queuedTaskModel(thread, input.taskModel)))
+  );
+}
+
 async function conversationalReply(
   transaction: Transaction<DatabaseSchema>,
   thread: Pick<ThreadRow, "purpose">,
@@ -951,6 +969,8 @@ async function claimFollowUps(
       await refreshChangedInput(transaction, thread, cancelled);
       continue;
     }
+    // Both initial dispatch and later hand-offs must respect the choice at Send.
+    if (!sameModelSelection(run.modelSelection, queuedTaskModel(thread, row.taskModel))) break;
     if (input.holds?.(ContentPartSchema.array().parse(contentById.get(messageId)))) break;
     const steerCommandId = input.handOff ? await input.handOff(row) : null;
     const taken = await transaction
@@ -1442,7 +1462,7 @@ export async function steerThreadInputInTransaction(
     run.requestedBy !== request.requestedBy ||
     run.environmentId !== thread.environmentId ||
     run.harnessInstanceId !== thread.harnessInstanceId ||
-    !compatibleSteeringTarget(run.replyTarget, row) ||
+    !canSteerInput(run, thread, row) ||
     !(await threadExecutionIsAvailableToUser(transaction, thread.id, request.requestedBy))
   ) {
     throw new OpensteerError({
@@ -2776,6 +2796,50 @@ export async function lockThreadInputIdempotency(
     await lockCommandIdempotency(transaction, request.requestedBy, key);
 }
 
+/**
+ * Resolve the sender's choice under the same thread lock as admission, after replay.
+ * The outbox may have waited through a later model pick. Only the Host's catalog can
+ * supply the native id for a choice that differs from the current default.
+ */
+async function taskMessageModel(
+  transaction: Transaction<DatabaseSchema>,
+  thread: ThreadRow,
+  request: EnqueueThreadInputRequest,
+): Promise<Selectable<ThreadInputTable>["taskModel"]> {
+  const choice = request.taskModel;
+  if (request.source.kind !== "human" || request.policy !== "queue" || thread.purpose !== "task") {
+    if (choice)
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Only queued task messages can choose a model.",
+      });
+    return null;
+  }
+  const { harnessInstanceId, modelSelection } = thread;
+  if (choice && choice.harnessInstanceId !== harnessInstanceId)
+    throw new OpensteerError({
+      code: "conflict",
+      message: "The task's AI account changed before the message arrived.",
+    });
+  if (!choice || sameModelSelection(choice.modelSelection, modelSelection))
+    return { harnessInstanceId, modelSelection };
+
+  const catalog = await getHarnessCatalog(transaction, thread.environmentId, harnessInstanceId);
+  const match =
+    catalog?.status === "ready"
+      ? matchModelSelection(catalog.models, choice.modelSelection, "refuse")
+      : null;
+  if (match?.kind !== "offered")
+    throw new OpensteerError({
+      code: "conflict",
+      message: "The selected model or its options are no longer available on this account.",
+    });
+  return {
+    harnessInstanceId,
+    modelSelection: storedModelSelection(choice.modelSelection, match.model),
+  };
+}
+
 export async function enqueueThreadInputInTransaction(
   transaction: Transaction<DatabaseSchema>,
   request: EnqueueThreadInputRequest,
@@ -2804,6 +2868,7 @@ export async function enqueueThreadInputInTransaction(
       JSON.stringify({
         content,
         ...(request.compaction ? { compaction: request.compaction } : {}),
+        ...(request.taskModel ? { taskModel: request.taskModel } : {}),
         policy,
         ...(request.freshContext ? { freshContext: true } : {}),
         source: normalizedThreadInputSource(request.source),
@@ -2838,6 +2903,8 @@ export async function enqueueThreadInputInTransaction(
   const preconditions = prepared ?? (await lockThreadInputPreconditions(transaction, request));
   const { executionValid, prelockedActiveRunId } = preconditions;
   let thread = preconditions.thread;
+  const taskModel = await taskMessageModel(transaction, thread, request);
+  const messageModel = queuedTaskModel(thread, taskModel);
   if (
     request.maintenance &&
     !(await compactionIsEligible(
@@ -3152,7 +3219,7 @@ export async function enqueueThreadInputInTransaction(
     policy === "queue" &&
     activeRun?.phase === "background" &&
     activeRun.harnessInstanceId === thread.harnessInstanceId &&
-    isDeepStrictEqual(activeRun.modelSelection, thread.modelSelection) &&
+    sameModelSelection(activeRun.modelSelection, messageModel) &&
     !(await inputLeaseBarrier(transaction, thread.id, thread.nextMessageSequence));
   const steerTarget =
     (policy === "steer" || joinsBackground) &&
@@ -3203,7 +3270,7 @@ export async function enqueueThreadInputInTransaction(
       driverKind: harness.driverKind,
       environmentId: selected.environmentId,
       harnessInstanceId: selected.harnessInstanceId,
-      modelSelection: selected.modelSelection,
+      modelSelection: steerRun?.modelSelection ?? messageModel,
       // A queued batch or restart hands the message to the attempt's `run.execute`.
       steering: route === "native",
     });
@@ -3299,6 +3366,7 @@ export async function enqueueThreadInputInTransaction(
       messageId,
       policy,
       queueRank: thread.nextMessageSequence,
+      taskModel,
       replyTarget: facts.replyTarget ? jsonValue(facts.replyTarget) : null,
       requestedBy: request.requestedBy,
       requestFingerprint,
@@ -4039,8 +4107,8 @@ export async function ensureQueuedRun(
     .where("status", "=", "queued")
     .executeTakeFirst();
   if (existing) return { command: null, run: existing };
-  // Follow-ups remain inputs until their predecessor ends. They do not reserve
-  // a Run, charge its budget, or freeze execution settings while waiting.
+  // Follow-ups keep the person's model choice, but reserve no Run, budget,
+  // access mode or provider session until their predecessor ends.
   const active = await transaction
     .selectFrom("runs")
     .select("id")
@@ -4300,7 +4368,7 @@ export async function ensureQueuedRun(
       environmentId: thread.environmentId,
       harnessInstanceId: thread.harnessInstanceId,
       id: runId,
-      modelSelection: thread.modelSelection,
+      modelSelection: queuedTaskModel(thread, seed.taskModel),
       providerSessionId: selectedSession,
       replyTarget: seed.replyTarget,
       requestedBy: seed.requestedBy,

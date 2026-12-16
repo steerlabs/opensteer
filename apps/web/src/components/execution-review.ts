@@ -1,5 +1,5 @@
 import { Refusal } from "./use-action.js";
-import type { ThreadAccessMode } from "@opensteer/core";
+import { canChangeModelDuringRun, type ThreadAccessMode } from "@opensteer/core";
 import {
   accessModeOptions,
   canContinueThreadOnPlacement,
@@ -74,11 +74,7 @@ export type ExecutionSwitchReview =
 /** Why a change cannot be applied while the conversation is working. */
 const busyReason = "Let this response finish, or stop it, and then choose.";
 
-/**
- * A Run that has not reached a terminal state blocks every change, not only
- * one that would end the session: the Host refuses any execution change while
- * a Thread has work in its queue, admission-queued work included.
- */
+/** A queued Run already holds its session, even before its first dispatch. */
 function nonterminalRun(runQueue: readonly RunQueueEntry[], threadId: string): boolean {
   return runQueue.some((run) => run.threadId === threadId);
 }
@@ -101,7 +97,12 @@ export function reviewExecutionSwitch(input: {
   readonly selection: ExecutionSelection;
   readonly thread: Pick<
     ThreadSummary,
-    "accessMode" | "continuationIdentity" | "harnessInstanceId" | "id" | "providerSessionId"
+    | "accessMode"
+    | "continuationIdentity"
+    | "harnessInstanceId"
+    | "id"
+    | "providerSessionId"
+    | "purpose"
   >;
 }): ExecutionSwitchReview {
   const { placements, runQueue, selection, thread } = input;
@@ -114,12 +115,14 @@ export function reviewExecutionSwitch(input: {
     return { detail: "This AI is no longer offered on this work location.", kind: "unavailable" };
   }
   if (!target.available) return { detail: target.detail, kind: "unavailable" };
-  // Asked before compatibility: the Host refuses a change of model on a busy
-  // Thread too, so answering "compatible" there would offer an Apply that the
-  // Host is certain to refuse.
-  if (nonterminalRun(runQueue, thread.id)) return { kind: "busy", reason: busyReason };
+  const continues = canContinueThreadOnPlacement(thread, target);
   const access = accessChange(thread.accessMode, target);
-  if (canContinueThreadOnPlacement(thread, target)) {
+  if (
+    nonterminalRun(runQueue, thread.id) &&
+    (access || !canChangeModelDuringRun(thread, target.harnessInstanceId, !continues))
+  )
+    return { kind: "busy", reason: busyReason };
+  if (continues) {
     return access
       ? { access, engineName: target.engineName, kind: "access" }
       : { kind: "compatible" };

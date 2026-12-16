@@ -590,6 +590,13 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     .strictObject({
       content: MessageContentSchema,
       delivery: ThreadInputPolicySchema.extract(["queue", "steer"]).optional().default("queue"),
+      /** With task-message-model-v1, a queued task message keeps the choice made at Send. */
+      taskModel: z
+        .strictObject({
+          harnessInstanceId: HarnessInstanceIdSchema,
+          modelSelection: ModelSelectionSchema.omit({ nativeModelId: true }),
+        })
+        .optional(),
       compaction: CompactionSendChoiceSchema.optional(),
       freshContext: z.boolean().optional(),
       idempotencyKey: idempotencyKeySchema,
