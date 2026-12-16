@@ -414,15 +414,6 @@ integration.sequential("iPhone integrations Host contract", () => {
       structuredContent: {
         error: {
           code: "not_found",
-          access: {
-            because: "agent-tools",
-            tool: "create_event",
-            target: {
-              kind: "plugin",
-              pluginId: "apple-calendar",
-              source: { kind: "device", deviceId: world.phone.runnerId },
-            },
-          },
         },
       },
     });
@@ -802,19 +793,12 @@ integration.sequential("iPhone integrations Host contract", () => {
       structuredContent: {
         error: {
           code: "not_found",
-          access: {
-            target: {
-              kind: "plugin",
-              pluginId: "apple-calendar",
-              source: { kind: "device", deviceId: world.mac.runnerId },
-            },
-            because: "agent-tools",
-            tool: "create_event",
-          },
         },
       },
     });
     expect(absentWrite).toMatchObject({ structuredContent: { error: { code: "not_found" } } });
+    // Nothing sets the tool it wasn't given apart from one that isn't there.
+    expect(JSON.stringify(write)).not.toContain(world.mac.runnerId);
     expect(JSON.stringify(absentWrite)).not.toContain(world.mac.runnerId);
     expect(await waitingRequests()).toEqual([]);
     // Discover leaves that change out of the app's tools, and asked by id it reads as absent.

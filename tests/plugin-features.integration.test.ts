@@ -4,7 +4,8 @@ import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash, randomUUID, generateKeyPairSync } from "node:crypto";
+import { createHash, hkdfSync, randomUUID, generateKeyPairSync } from "node:crypto";
+import { Effect, Redacted } from "effect";
 import { sql } from "kysely";
 import { z } from "zod";
 import { createId, type AuthenticatedSession } from "../packages/core/src/index.js";
@@ -54,6 +55,8 @@ import { EngineHome, sandboxHome } from "../apps/host/src/plugins/plugin-publish
 import { registerPluginWebhookRoutes } from "../apps/host/src/plugins/plugin-webhook-routes.js";
 import { resolveCachedRunPlugins } from "../apps/runner/src/skills/plugin-cache.js";
 import { PluginSyncManager } from "../apps/runner/src/skills/plugin-sync.js";
+import { ApprovalRequestId } from "../packages/plugin-engine/sdk/src/contracts/shared.ts";
+import { aesGcmCredentials } from "../packages/plugin-engine/sdk/src/implementation/credentials.ts";
 import { engineDemand } from "../apps/host/src/plugins/engine-storage.js";
 import { createPersonalRunFixturePort } from "../packages/database/src/personal-run-fixture.test-support.js";
 import { SignedTokenService } from "../apps/host/src/identity/host-keys.js";
@@ -219,6 +222,7 @@ function onBackground<T>(read: () => T, matches: (value: Awaited<T>) => boolean)
     () => states.off("background", changed),
   );
 }
+const credentialKey = new Uint8Array(32).fill(9);
 beforeEach(async (testContext) => {
   publicOrigin = "https://fixture.invalid";
   const clone = await cloneTestDatabase("host");
@@ -313,7 +317,7 @@ beforeEach(async (testContext) => {
     databaseUrl: clone.url,
     dataDirectory: directory,
     owner: "personal",
-    credentialKey: new Uint8Array(32).fill(9),
+    credentialKey,
     origin: "https://fixture.invalid",
     webhookOrigin: async () => publicOrigin,
     npmRegistry: registry.origin,
@@ -668,28 +672,51 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
     },
     context,
   );
-  const reviewed = (await service.search({ query: "reviewed" }, owner)).items.find(({ path }) =>
-    path.endsWith(".reviewed"),
-  );
-  if (!reviewed) throw new Error("The reviewed tool is unavailable");
+  // A firing an earlier release left waiting on the engine's own saved approval. Calls are reviewed
+  // by the Home now, before the engine, so nothing saves one any more.
   const legacyFiring = async () => {
-    const before = (
-      await sql<{ id: string }>`select id from plugin_engine.plugin_engine_tool_approvals`.execute(
-        database,
-      )
-    ).rows;
-    const execution = await service.call(
-      { calls: { path: reviewed.path, input: { source: "reviewed" } } },
-      { ...owner, mode: "ask" },
+    const approval = ApprovalRequestId.make(`apr_${randomUUID()}`);
+    const { rows } = await sql<{ owner: string; deployment: string }>`
+      select schedule.owner, version.sandbox->>'deploymentId' as deployment
+      from plugin_engine.plugin_engine_schedules schedule
+      join plugins plugin on plugin.id = schedule.app
+      join plugin_versions version
+        on version.plugin_id = plugin.id and version.version = plugin.active_version
+      where schedule.app = ${fixture.plugin} and schedule.name = 'reviewed'`.execute(database);
+    const { owner: engineOwner, deployment } = rows[0]!;
+    const input = { source: "reviewed" };
+    const encrypted = await Effect.runPromise(
+      Effect.flatMap(
+        aesGcmCredentials(
+          Redacted.make(
+            Buffer.from(
+              hkdfSync("sha256", credentialKey, "", "opensteer/plugin-engine/credentials/v1", 32),
+            ).toString("hex"),
+          ),
+          globalThis.crypto,
+        ),
+        (credentials) =>
+          credentials.encrypt(
+            approval,
+            Redacted.make({
+              invocation: {
+                app: fixture.plugin,
+                owner: engineOwner,
+                deployment,
+                tool: "reviewed",
+                kind: "mutation",
+                input,
+                accounts: { app: {} },
+              },
+              originalInput: input,
+            }),
+          ),
+      ),
     );
-    expect(execution.state).toBe("waiting");
-    const { rows } = await sql<{
-      id: string;
-    }>`select id from plugin_engine.plugin_engine_tool_approvals
-      where status = 'pending' and id <> all(${before.map(({ id }) => id)}::text[])`.execute(
-      database,
-    );
-    expect(rows).toHaveLength(1);
+    await sql`insert into plugin_engine.plugin_engine_tool_approvals
+        (id, owner, status, revision, encrypted, expires_at)
+      values (${approval}, ${engineOwner}, 'pending', ${randomUUID()},
+        ${Buffer.from(encrypted)}, now() + interval '1 day')`.execute(database);
     const id = `run_${randomUUID()}`;
     await sql`with configured as (
       update plugin_engine.plugin_engine_schedules set active_run = ${id}, revision = ${id}
@@ -699,7 +726,7 @@ test("owner reads and commands match real catalog, accounts, schedule approvals,
       (id, schedule_id, app, installation, owner, name, status, scheduled_at, started_at,
         request_id, expires_at, runner, revision)
     select ${id}, id, app, installation, owner, name, 'awaiting-approval', now(), now(),
-      ${rows[0]!.id}, now() + interval '1 day', 'legacy-fixture', ${id}
+      ${approval}, now() + interval '1 day', 'legacy-fixture', ${id}
     from configured`.execute(database);
     return id;
   };

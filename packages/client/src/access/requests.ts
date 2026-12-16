@@ -170,26 +170,12 @@ export function accessRequestView(request: AccessRequest, view: AccessView) {
 export function accessRefusalView(
   view: AccessView,
   target: AccessTarget,
-  reason: Omit<AccessRefusal, "target" | "agent"> & {
-    agent?: { name: string; connectionId: string } | undefined;
-  } = { because: "rule" },
+  reason: Omit<AccessRefusal, "target"> = { because: "rule" },
 ) {
   const info = subject(view, target);
   if (!info) return null;
   const { device, what, label } = info;
-  const { agent, tool, because } = reason;
-  if (because === "not-given" || because === "agent-tools") {
-    if (!agent || (because === "agent-tools" && !tool)) return null;
-    const name = outsideName(agent.name);
-    return {
-      line:
-        because === "not-given"
-          ? words.agentRefused(name, what)
-          : words.toolRefused(label, outsideName(tool!), name),
-      label: words.open(name),
-      destination: { page: "agent", connectionId: agent.connectionId } as const,
-    };
-  }
+  const { tool, because } = reason;
   if (device?.access === "none" || target.kind === "device") {
     if (!device) return null;
     const name = outsideName(device.name);

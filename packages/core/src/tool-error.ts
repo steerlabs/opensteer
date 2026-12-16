@@ -42,10 +42,11 @@ export const BlockedSchema = z.strictObject({
 export type Blocked = z.infer<typeof BlockedSchema>;
 
 export class ToolBlockedError extends Error {
-  readonly blocked: Blocked;
+  /** With the person's setting that refused it, where one did. */
+  readonly blocked: Blocked & Pick<ToolError, "access">;
   readonly receipt: ToolFailureReceipt | undefined;
 
-  constructor(blocked: Blocked, receipt?: ToolFailureReceipt) {
+  constructor(blocked: Blocked & Pick<ToolError, "access">, receipt?: ToolFailureReceipt) {
     super(blocked.message);
     this.blocked = blocked;
     this.receipt = receipt;

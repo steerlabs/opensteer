@@ -244,12 +244,8 @@ export const accessCopy = {
     `You set ${what} to ${decision === "none" ? preset.none : rule[decision]}, so you weren’t asked.`,
   folderRefused: (names: string[], device: string) =>
     `You only share ${accessList(names) || "folders you pick"} on ${device}, so you weren’t asked.`,
-  agentRefused: (who: string, what: string) =>
-    `You haven’t given ${who} access to ${what}, so you weren’t asked.`,
-  toolRefused: (what: string, tool: string, who?: string) =>
-    (who
-      ? `You gave ${who} only some of ${what}'s tools, not “${tool}”`
-      : `You limited the tools for ${what} to leave out “${tool}”`) + ", so you weren’t asked.",
+  toolRefused: (what: string, tool: string) =>
+    `You limited the tools for ${what} to leave out “${tool}”, so you weren’t asked.`,
   outsideSelection: (thing: string, device: string) =>
     `You didn’t pick ${thing} on ${device}, so you weren’t asked.`,
 } as const;

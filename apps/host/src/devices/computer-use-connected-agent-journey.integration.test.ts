@@ -2059,9 +2059,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       expect(message(held)).toBe(message(missing));
       expect(message(held)).toContain("That item is unavailable.");
       if (held.status === "rejected")
-        expect(agentToolFailure(held.reason, "read")).toMatchObject({
-          access: { because: "not-given", target: { kind: "apps", deviceId: macId } },
-        });
+        expect(agentToolFailure(held.reason, "read")).not.toHaveProperty("access");
       // No operation was even recorded for either.
       expect(await database.selectFrom("agentOperations").select("id").execute()).toEqual([]);
       const listing = await s.apps();

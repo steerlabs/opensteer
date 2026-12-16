@@ -1,4 +1,4 @@
-import { accessRefused, type AccessAsk } from "../access/access-ask.js";
+import { accessUnavailable, type AccessAsk } from "../access/access-ask.js";
 import { IntegrationConnectionIdSchema } from "@opensteer/integration-core";
 import { PluginAccountIdSchema, OpensteerError } from "@opensteer/core";
 import type { AccessTarget } from "@opensteer/protocol";
@@ -113,8 +113,7 @@ export async function pluginAccessTarget(
     input && typeof input === "object" && "accountId" in input ? input.accountId : null,
   );
   if (named.success && linked?.length) {
-    if (!linked.includes(named.data))
-      throw accessRefused({ target: account(named.data), because: "not-given" });
+    if (!linked.includes(named.data)) throw accessUnavailable(account(named.data));
     return account(named.data);
   }
   if (!linked?.length) return whole;

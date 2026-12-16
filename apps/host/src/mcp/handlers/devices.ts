@@ -6,7 +6,7 @@ import {
 } from "@opensteer/database";
 import type { AccessTarget } from "@opensteer/protocol";
 import { dataAppName } from "../../devices/access-requests.js";
-import { accessRefused, type AccessAsk } from "../../access/access-ask.js";
+import { accessRefused, accessUnavailable, type AccessAsk } from "../../access/access-ask.js";
 import type { ComputerLookup } from "../../computer-use/computer-repl/computer-repl-service.js";
 import { computerAppIdentityKey, macAppIdentityOf } from "@opensteer/integration-core/computer-app";
 import { taskScriptReview, type ScriptReviewPorts } from "../../agent-work/task-script-review.js";
@@ -495,7 +495,7 @@ export class DeviceToolHandlers {
         );
       if (matches.length !== 1) {
         if (grant?.scope === "selected" && deviceId)
-          throw accessRefused({ target: { kind: "screen", deviceId }, because: "not-given" });
+          throw accessUnavailable({ kind: "screen", deviceId });
         const mac = machines.find((m) => m.deviceId === deviceId);
         throw refused(
           "bad_request",
@@ -520,7 +520,7 @@ export class DeviceToolHandlers {
             grant.resources.some((r) => r.kind === "computer-app" && r.deviceId === m.deviceId))),
     );
     if (deviceId && !visible.length && grant?.scope === "selected")
-      throw accessRefused({ target: { kind: "apps", deviceId }, because: "not-given" });
+      throw accessUnavailable({ kind: "apps", deviceId });
     const runner =
       caller.kind === "run"
         ? caller.claims.runnerId
@@ -569,8 +569,7 @@ export class DeviceToolHandlers {
     if (known.length > 1) throw refused("bad_request", "Name one app by its identifier.");
     const saved = known[0]?.computerApp;
     if (!saved) {
-      if (!reachesAccessTarget(grant, apps, []))
-        throw accessRefused({ target: apps, because: "not-given" });
+      if (!reachesAccessTarget(grant, apps, [])) throw accessUnavailable(apps);
       const device = await accessSubject(this.#access.database, caller.userId, apps);
       if (!device || device.reach === "refuse" || device.reach === "selected")
         throw accessRefused({ target: apps, because: "rule" });

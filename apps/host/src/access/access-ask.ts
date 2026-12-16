@@ -50,31 +50,33 @@ export type AccessWait = {
   next: string;
 };
 
+/** Outside what this caller was given: it reads exactly as something that isn't there. */
+export function accessUnavailable(target: AccessTarget) {
+  return new ToolBlockedError({
+    code: "not_found",
+    message:
+      target.kind === "plugin"
+        ? "Plugin tool is unavailable to this caller."
+        : "That item is unavailable.",
+    next: "Continue without it. No request was sent.",
+  });
+}
+
+/** The person's own setting refused it, which the app can say and link to. */
 export function accessRefused(access: AccessRefusal, reason?: Blocked) {
   // Keep the same reason that discovery showed for a tool this caller holds.
-  if (
-    reason?.code === "access_denied" &&
-    (access.because === "rule" || access.because === "tools")
-  ) {
-    const blocked = { ...reason, access };
-    return new ToolBlockedError(blocked);
-  }
-  const outside = access.because === "not-given" || access.because === "agent-tools";
-  const blocked = {
-    code: outside ? "not_found" : "access_denied",
-    message: outside
-      ? access.target.kind === "plugin"
-        ? "Plugin tool is unavailable to this caller."
-        : "That item is unavailable."
-      : access.because === "tools" &&
-          access.tool === "act" &&
-          (access.target.kind === "app" || access.target.kind === "screen")
+  if (reason?.code === "access_denied") return new ToolBlockedError({ ...reason, access });
+  return new ToolBlockedError({
+    code: "access_denied",
+    message:
+      access.because === "tools" &&
+      access.tool === "act" &&
+      (access.target.kind === "app" || access.target.kind === "screen")
         ? "This target allows observation only. Use readOnly: true."
         : "The person's access settings do not allow this operation.",
     next: "Continue without it. No request was sent.",
     access,
-  };
-  return new ToolBlockedError(blocked);
+  });
 }
 
 /** Only an Ask first decision becomes a proposal. The response is never authority to act. */
@@ -200,20 +202,14 @@ export class AccessAsk {
   ): Promise<AccessWait | null> {
     const check = async () => {
       const result = await this.decision(caller, target, options.tool);
-      if (result.answer === "refuse")
+      if (result.answer === "refuse") {
+        const { because } = result;
+        if (because !== "rule" && because !== "tools") throw accessUnavailable(target);
         throw accessRefused(
-          {
-            target,
-            because: result.because,
-            ...(caller.kind === "connection" &&
-            caller.label &&
-            ["agent-tools", "not-given"].includes(result.because)
-              ? { agent: { connectionId: caller.connectionId, name: caller.label.slice(0, 200) } }
-              : {}),
-            ...(options.tool ? { tool: options.tool.name } : {}),
-          },
+          { target, because, ...(options.tool ? { tool: options.tool.name } : {}) },
           "blocked" in result ? result.blocked : options.blocked,
         );
+      }
       return result.answer;
     };
     if ((await check()) === "allow") return null;

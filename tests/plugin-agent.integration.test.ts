@@ -3627,14 +3627,8 @@ test("an account can allow what its plugin asks about or limits to reads", async
       expect(JSON.stringify(answer)).not.toContain(shared);
       if (rule === "ask") {
         // Lending just Work cannot authorize a proposal to allow the whole plugin.
-        expect(answer).toMatchObject({
-          error: {
-            access: {
-              because: "not-given",
-              target: { kind: "plugin", pluginId: id, source: { kind: "plugin" } },
-            },
-          },
-        });
+        expect(answer).toMatchObject({ error: { code: "not_found" } });
+        expect(answer.error).not.toHaveProperty("access");
         expect(JSON.stringify(answer)).not.toContain(personalId);
       }
     }

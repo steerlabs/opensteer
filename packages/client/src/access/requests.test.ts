@@ -148,11 +148,6 @@ describe("Settings links", () => {
       label: "Open Computer Use",
       destination: { page: "apps" },
     });
-    const agent = { name: "Claude Code", connectionId: agents[0]!.id };
-    for (const because of ["not-given", "agent-tools"] as const)
-      expect(
-        accessRefusalView(view, plugin, { because, agent, tool: "Write" })?.destination,
-      ).toEqual({ page: "agent", connectionId: agent.connectionId });
     expect(accessRefusalView(view, plugin, { because: "tools", tool: "Write" })?.line).toContain(
       "“Write”",
     );
@@ -193,8 +188,6 @@ describe("Access results", () => {
     ])
       expect(toolAccessRefusal({ state: "failed", output: { text } })).toBeNull();
     expect(toolAccessRefusal({ state: "failed", output: undefined })).toBeNull();
-    expect(accessRefusalView(view, plugin, { because: "agent-tools" })).toBeNull();
-    expect(accessRefusalView(view, plugin, { because: "not-given" })).toBeNull();
     expect(accessRefusalView(view, plugin, { because: "tools" })).toBeNull();
   });
   it("only claims an Allow was saved when the Home confirms it", () => {

@@ -1,6 +1,5 @@
 import {
   AccessDecisionSchema,
-  AccessReasonSchema,
   AgentConnectionIdSchema,
   AgentGrantPluginTargetViewSchema,
   ComputerAppIdentityViewSchema,
@@ -249,17 +248,16 @@ export const AccessSetResultSchema = z.object({
 });
 export type AccessSetResult = z.infer<typeof AccessSetResultSchema>;
 
-/** Why the Home refused a call because of what agents may use: a tool failure's `error.access`. */
+/**
+ * The person's own setting that refused a call: a tool failure's `error.access`. A limit of the
+ * agent's own is never named here, as that call reads exactly as something that isn't there.
+ */
 export const AccessRefusalSchema = z.object({
   target: AccessTargetSchema,
-  because: AccessReasonSchema,
-  /** The tool the rule or the agent's own limit leaves out. */
+  /** The setting is Don't allow, or its tools leave this one out. */
+  because: z.enum(["rule", "tools"]),
   tool: z.string().min(1).max(200).optional(),
   /** A path outside the folders the person picked. */
   folder: z.literal(true).optional(),
-  /** The connected agent whose own access left it out. */
-  agent: z
-    .object({ connectionId: AgentConnectionIdSchema, name: z.string().min(1).max(200) })
-    .optional(),
 });
 export type AccessRefusal = z.infer<typeof AccessRefusalSchema>;

@@ -17,6 +17,7 @@ import {
 import {
   directMessagesMigrationName,
   harnessAuthRefusalMigrationName,
+  scriptReviewMigrationName,
   migrateToLatest,
   migrationProvider,
   pluginFinalCutoverMigrationName,
@@ -195,6 +196,7 @@ const fixtureSchemaMigrations = new Set<string>([
   directMessagesMigrationName,
   taskArrangementMigrationName,
   harnessAuthRefusalMigrationName,
+  scriptReviewMigrationName,
 ]);
 
 export async function initializePluginHistory(
