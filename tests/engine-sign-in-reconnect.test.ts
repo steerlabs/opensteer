@@ -99,7 +99,7 @@ async function setup() {
       );
       expect(ready).not.toHaveBeenCalled();
       socket = new AbortController();
-      await coordinator.onRunnerConnected(environmentId);
+      await coordinator.onRunnerConnected(environmentId, "managed");
     },
     restartHome() {
       coordinator.close();

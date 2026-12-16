@@ -1983,7 +1983,9 @@ describeStore("command Requests at the Home", (it) => {
     const proposed = await dispatchCommand(run, proposal as HostApiCommand, door(run));
     if (proposed.status !== "pending") throw new Error("Expected a personal sign-in request");
     const request = () => store.requests.get(proposed.requestId as never);
-    expect((await request())?.command?.command).toEqual({ type, ...target });
+    const pending = (await request())?.command;
+    expect(pending?.command).toEqual({ type, ...target });
+    expect(pending?.gives).toContain("account you choose");
     await expect(approve(proposed.requestId, {})).rejects.toMatchObject({
       reason: "command-needs-person-screen",
     });
@@ -2295,7 +2297,11 @@ describeStore("command Requests at the Home", (it) => {
     if (first.status !== "pending") throw new Error("Expected interface review");
     const id = RequestIdSchema.parse(first.requestId);
     expect(await store.requests.get(id)).toMatchObject({
-      command: { secretPaths: ["confirmation"], editor: { screen: "general-settings" } },
+      command: {
+        secretPaths: ["confirmation"],
+        editor: { screen: "general-settings" },
+        gives: expect.stringContaining("your Opensteer session"),
+      },
     });
     await expect(approve(id, {})).rejects.toMatchObject({ reason: "command-needs-person-screen" });
     await service.actions.observeInterfaces();
@@ -2428,7 +2434,9 @@ describeStore("command Requests at the Home", (it) => {
       return RequestIdSchema.parse(answer.requestId);
     };
     const id = await pending("inbox");
-    expect((await store.requests.get(id))?.command?.command).toEqual(goal);
+    const proposed = (await store.requests.get(id))?.command;
+    expect(proposed?.command).toEqual(goal);
+    expect(proposed?.gives).toContain("receive events");
     await expect(approve(id, {})).rejects.toMatchObject({ reason: "command-needs-person-screen" });
     expect(ran).toHaveLength(0);
     await service.settleDoneByPerson(f.userId, local);
@@ -2690,7 +2698,10 @@ describeStore("command Requests at the Home", (it) => {
     const { code } = await startBridgeOwnerLink(database, { userId: f.userId, accountId });
     await service.settleDoneByPerson(f.userId, command);
     const pending = await store.requests.get(id);
-    expect(pending).toMatchObject({ status: "pending", command: { secretPaths: ["code"] } });
+    expect(pending).toMatchObject({
+      status: "pending",
+      command: { secretPaths: ["code"], gives: expect.stringContaining("that sends the code") },
+    });
     expect(JSON.stringify(pending)).not.toContain(code);
     const claim = await bridge.claim({ eventId: "link", text: code, externalUserId: "U-OWNER" });
     expect(

@@ -418,20 +418,15 @@ describeStore("one admission for Home commands", (it) => {
       return { answer, reason, face };
     };
     const taskRows = taskScopedRows();
-    const onTask = (type: CommandType, threadId: string) =>
-      type === "thread.sendMessage"
-        ? ({
-            type,
-            threadId,
-            content: [{ type: "text", text: "Hello" }],
-            delivery: "queue",
-            idempotencyKey: randomUUID(),
-          } as Command)
-        : ({
-            ...sample(type),
-            threadId,
-            input: { anchorThreadId: threadId },
-          } as unknown as Command);
+    const onTask = (type: CommandType, threadId: ThreadId): Command => {
+      const { command, valid } = sampleCommand(type);
+      expect(valid, type).toBe(true);
+      if (command.type === "trigger.create") {
+        return { ...command, input: { ...command.input, anchorThreadId: threadId } };
+      }
+      if (!("threadId" in command)) throw new Error(`No task field for ${type}`);
+      return { ...command, threadId };
+    };
     expect(taskRows.length).toBeGreaterThan(10);
     const nf = expect.objectContaining({ answer: "not_found", reason: undefined });
     for (const type of taskRows) {

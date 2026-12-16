@@ -621,6 +621,7 @@ export class RunnerRuntime {
   readonly #harnessAuthenticationStartups = new Set<Promise<void>>();
   readonly #harnessAuthenticationStartupsByInstance = new Map<string, Promise<void>>();
   readonly #harnessAuthentications = new Map<string, HarnessAuthenticationEntry>();
+  readonly #signInListeners = new Set<(id: HarnessInstanceId) => void>();
   readonly #harnessMaintenance = new Set<HarnessInstanceId>();
   readonly #driverMaintenance = new Set<HarnessId>();
   readonly #driverInstallationFacts = new Map<HarnessId, HarnessInstallation>();
@@ -1502,6 +1503,12 @@ export class RunnerRuntime {
     return this.#harnesses.subscribePreparations(listener);
   }
 
+  /** A session starts answering catalog reads before its execution leases attach. */
+  subscribeHarnessSignIn(listener: (id: HarnessInstanceId) => void): () => void {
+    this.#signInListeners.add(listener);
+    return () => this.#signInListeners.delete(listener);
+  }
+
   /**
    * Answers one catalog request. `authoritative` marks the Host's
    * `host.reconcile-harnesses`, whose list is the complete desired set for this
@@ -2158,13 +2165,11 @@ export class RunnerRuntime {
       ...(entry.methodId ? { methodId: entry.methodId } : {}),
       state,
     });
-    // Nudge the current Home even if the last client has left. A new Home
-    // always inspects on registration and receives the sign-in age there.
-    // Replaying this nudge would invalidate that fresh observation.
+    // Notify any session that could already have answered a catalog read.
+    // With no session, registration will read the sign-in age. Replaying
+    // an old notification would discard that fresh observation.
     if (state.status === "ready") {
-      void this.#connection
-        ?.send({ harnessInstanceId, type: "runner.harness-catalog-invalidated" })
-        .catch(() => undefined);
+      for (const notify of this.#signInListeners) notify(harnessInstanceId);
     }
   }
 

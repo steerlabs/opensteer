@@ -16,6 +16,7 @@ import {
 } from "./plugin-parts-contract-migration.js";
 import {
   directMessagesMigrationName,
+  harnessAuthRefusalMigrationName,
   migrateToLatest,
   migrationProvider,
   pluginFinalCutoverMigrationName,

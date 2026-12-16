@@ -512,6 +512,15 @@ integration("what a connection is shown", () => {
           }),
         );
       expect([...new Set(leaks)]).toEqual([]);
+      const catalog = await agent.call("opensteer_plugin_catalog", { search: "fixture" });
+      expect(catalog.structuredContent?.items, JSON.stringify(catalog.content)).toEqual([
+        {
+          id: "fixture",
+          name: "Catalog fixture",
+          description: "Hermetic catalog plugin",
+          accounts: [],
+        },
+      ]);
       // What it holds it still learns: the device a Mac app is on, online, its Apps switch, and
       // whether computer use is ready there.
       if (

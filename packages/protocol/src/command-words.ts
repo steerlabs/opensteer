@@ -459,6 +459,18 @@ export function commandGives(
       return "It adds a device your agents may then use.";
     case "browser.source.pair":
       return "This Home could use approved site sign-ins from Chrome.";
+    case "harness.authentication.begin":
+      return "Tasks using this AI engine can run under the account you choose.";
+    case "channel.me.link":
+      return "Opensteer will recognize the chat account that sends the code as yours.";
+    case "iphone.screen.attach":
+      return "This Mac could connect to your iPhone screen.";
+    case "plugins.webhook.setup.complete":
+      return "This plugin could receive events from the provider.";
+    case "ui.activate":
+      return command.buildId && command.platform === "web"
+        ? "The custom interface runs with your Opensteer session and can act on your behalf."
+        : null;
     case "thread.access.update":
       return `Agents in this task would act with ${String(input.accessMode)} access.`;
     case "execution.preferences.remember": {

@@ -3704,16 +3704,14 @@ export async function createHostRuntime(
                   return;
                 }
                 if (current()) catalogResetCompleted.add(identity.connectionId);
-                // Rejoin an accepted sign-in or start it on a replacement Runner.
-                if (identity.runnerKind === "managed") {
-                  for (const environmentId of identity.environmentIds) {
-                    // Registration and catalog capture can continue in parallel.
-                    void harnessAuthenticationCoordinator
-                      ?.onRunnerConnected(environmentId)
-                      .catch((error: unknown) =>
-                        reportHarnessAuthenticationNudgeError(environmentId, error),
-                      );
-                  }
+                // Rejoin a sign-in that could have finished during the outage.
+                // Registration and catalog capture can continue in parallel.
+                for (const environmentId of identity.environmentIds) {
+                  void harnessAuthenticationCoordinator
+                    ?.onRunnerConnected(environmentId, identity.runnerKind)
+                    .catch((error: unknown) =>
+                      reportHarnessAuthenticationNudgeError(environmentId, error),
+                    );
                 }
                 if (supportsSelectiveReconcile) {
                   // Fast profile sync routed through the single per-environment

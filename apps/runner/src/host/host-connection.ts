@@ -2234,6 +2234,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
   readonly #commandResponses = new Set<Promise<void>>();
   readonly #invalidatedHarnesses = new Set<HarnessInstanceId>();
   readonly #unsubscribePreparation: () => void;
+  readonly #unsubscribeSignIn: () => void;
   readonly #unobserveApps: () => void;
   /**
    * Admit commands against the profile set they follow. Engine controls keep
@@ -2284,6 +2285,11 @@ export class AgentsWorkSession implements RunnerWorkSession {
         this.#invalidatedHarnesses.add(harnessInstanceId);
         this.#flushPreparationNotifications();
       },
+    );
+    // Sign-in invalidates even an inspection in flight. Send it immediately
+    // so the Home can reject the older result.
+    this.#unsubscribeSignIn = options.agents.runtime.subscribeHarnessSignIn((id) =>
+      this.#invalidateCatalog(id),
     );
   }
 
@@ -2460,6 +2466,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
 
   async close(): Promise<void> {
     this.#unsubscribePreparation();
+    this.#unsubscribeSignIn();
     this.#unobserveApps();
     this.#options.sink.setOutputImagePublisher(undefined);
     this.#options.agents.runtime.observeAgentHomeSkills(undefined);
@@ -3146,11 +3153,15 @@ export class AgentsWorkSession implements RunnerWorkSession {
     if (this.#invalidatedHarnesses.size === 0) return;
     for (const harnessInstanceId of this.#invalidatedHarnesses) {
       if (this.#hasInFlightCatalogResponse(harnessInstanceId)) continue;
-      this.#invalidatedHarnesses.delete(harnessInstanceId);
-      void this.#options.sink
-        .send({ type: "runner.harness-catalog-invalidated", harnessInstanceId })
-        .catch(() => this.#options.fail("Harness preparation notification failed"));
+      this.#invalidateCatalog(harnessInstanceId);
     }
+  }
+
+  #invalidateCatalog(harnessInstanceId: HarnessInstanceId): void {
+    this.#invalidatedHarnesses.delete(harnessInstanceId);
+    void this.#options.sink
+      .send({ type: "runner.harness-catalog-invalidated", harnessInstanceId })
+      .catch(() => this.#options.fail("Harness catalog notification failed"));
   }
 
   #hasInFlightCatalogResponse(harnessInstanceId: HarnessInstanceId): boolean {

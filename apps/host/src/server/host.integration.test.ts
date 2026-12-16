@@ -2894,6 +2894,7 @@ describe("durable harness catalogs", () => {
       );
       expect(fixture.recordHarnessCatalogs).toHaveBeenCalledWith({
         catalogs: [gatewayCatalog],
+        inspectedAt: expect.any(Number),
         // Written under the connection that answered.
         connectionGeneration: 1,
         environmentId,
@@ -3901,6 +3902,7 @@ describe("durable harness catalogs", () => {
       );
       expect(fixture.recordHarnessCatalogs).toHaveBeenCalledExactlyOnceWith({
         catalogs: [readyCatalog],
+        inspectedAt: expect.any(Number),
         // Written under the connection that answered.
         connectionGeneration: 1,
         environmentId,

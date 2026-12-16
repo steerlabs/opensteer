@@ -330,7 +330,8 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         ],
       },
     });
-    // The whole phone also covers its device plugin sources, even while paused.
+    // The public catalog supplies IDs for install requests. The whole phone also covers its
+    // device plugin sources, even while paused.
     const { tools } = await agent.client.listTools();
     expect(tools.map(({ name }) => name).sort()).toEqual(
       [

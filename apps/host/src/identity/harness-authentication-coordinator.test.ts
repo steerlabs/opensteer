@@ -187,7 +187,7 @@ describe("HarnessAuthenticationCoordinator", () => {
     expect(fixture.coordinator.hasPendingAttempt(environmentId)).toBe(true);
 
     fixture.setConnected(true);
-    await fixture.coordinator.onRunnerConnected(environmentId);
+    await fixture.coordinator.onRunnerConnected(environmentId, "managed");
     expect(fixture.manageHarnessAuthentication).toHaveBeenCalledTimes(1);
 
     // Neither the second POST nor registration moved the first POST's deadline.
@@ -219,14 +219,43 @@ describe("HarnessAuthenticationCoordinator", () => {
     expect(fixture.coordinator.hasPendingAttempt(environmentId)).toBe(true);
   });
 
+  it.each(["main", "local"] as const)(
+    "checks only the accepting boot on a %s Runner reconnect and never starts a login",
+    async (kind) => {
+      const fixture = coordinatorFixture({ connected: true });
+      const { coordinator, manageHarnessAuthentication } = fixture;
+      const ready = vi.fn();
+      coordinator.onAuthenticated(ready);
+      const local = { ...target, environment: { id: environmentId, kind } };
+      await coordinator.ensure(local, signal, selection);
+      fixture.setState({ status: "ready" });
+      await coordinator.onRunnerConnected(environmentId, kind);
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(coordinator.activeMethod(environmentId, harnessInstanceId)).toBeNull();
+
+      fixture.setState(pending);
+      await coordinator.ensure(local, signal, selection);
+      fixture.replaceRunner();
+      fixture.setState({ status: "ready" });
+      await coordinator.onRunnerConnected(environmentId, kind);
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(manageHarnessAuthentication.mock.calls.map(([, request]) => request.action)).toEqual([
+        "start",
+        "read",
+        "start",
+      ]);
+      coordinator.close();
+    },
+  );
+
   it("starts a waking attempt again when a replacement Runner registers", async () => {
     const fixture = coordinatorFixture();
     await fixture.coordinator.ensure(target, signal, selection);
     fixture.setConnected(true);
 
-    await fixture.coordinator.onRunnerConnected(environmentId);
+    await fixture.coordinator.onRunnerConnected(environmentId, "managed");
     fixture.replaceRunner();
-    await fixture.coordinator.onRunnerConnected(environmentId);
+    await fixture.coordinator.onRunnerConnected(environmentId, "managed");
 
     expect(fixture.getHarnessInstance).toHaveBeenCalledTimes(2);
     expect(fixture.manageHarnessAuthentication).toHaveBeenCalledTimes(2);
@@ -246,7 +275,8 @@ describe("HarnessAuthenticationCoordinator", () => {
       fixture.setConnected(false);
       fixture.setState({ status: "ready" });
       fixture.setConnected(true);
-      if (event === "reconnect") await fixture.coordinator.onRunnerConnected(environmentId);
+      if (event === "reconnect")
+        await fixture.coordinator.onRunnerConnected(environmentId, "managed");
       else await fixture.coordinator.ensure(target, signal, selection);
       expect(
         fixture.manageHarnessAuthentication.mock.calls.map(([, request]) => request.action),
@@ -280,6 +310,27 @@ describe("HarnessAuthenticationCoordinator", () => {
     expect(ready).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["read", "submit"] as const)(
+    "keeps the authenticated refresh when a concurrent %s finishes the same attempt",
+    async (operation) => {
+      const fixture = coordinatorFixture({ connected: true });
+      const { coordinator, manageHarnessAuthentication } = fixture;
+      const ready = vi.fn();
+      coordinator.onAuthenticated(ready);
+      await coordinator.ensure(target, signal, selection);
+      const response = Promise.withResolvers<HarnessAuthenticationState>();
+      manageHarnessAuthentication.mockImplementationOnce(() => response.promise);
+      const checking = coordinator.checkAfterInvalidation([environmentId], harnessInstanceId);
+      fixture.setState({ status: "ready" });
+      if (operation === "submit") await coordinator.submit(target, "input", signal);
+      else await coordinator.read(target, signal);
+      response.resolve(pending);
+      expect(await checking).toBe(true);
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(coordinator.hasPendingAttempt(environmentId)).toBe(false);
+    },
+  );
+
   it("does not count a replacement Runner's earlier result as proof of this attempt", async () => {
     const fixture = coordinatorFixture({ connected: true });
     const ready = vi.fn();
@@ -294,7 +345,7 @@ describe("HarnessAuthenticationCoordinator", () => {
     expect(ready).not.toHaveBeenCalled();
     expect(fixture.coordinator.hasPendingAttempt(environmentId)).toBe(true);
     fixture.setState(pending);
-    await fixture.coordinator.onRunnerConnected(environmentId);
+    await fixture.coordinator.onRunnerConnected(environmentId, "managed");
     expect(
       fixture.manageHarnessAuthentication.mock.calls.map(([, request]) => request.action),
     ).toEqual(["start", "read", "start"]);
@@ -310,7 +361,7 @@ describe("HarnessAuthenticationCoordinator", () => {
     fixture.setNow(5_100);
     expect(fixture.coordinator.hasPendingAttempt(environmentId)).toBe(false);
     fixture.setConnected(true);
-    await fixture.coordinator.onRunnerConnected(environmentId);
+    await fixture.coordinator.onRunnerConnected(environmentId, "managed");
     expect(fixture.manageHarnessAuthentication).not.toHaveBeenCalled();
   });
 
@@ -405,7 +456,7 @@ describe("HarnessAuthenticationCoordinator", () => {
     await fixture.coordinator.ensure(target, signal, selection);
     fixture.setConnected(true);
     fixture.setState({ status: "ready" });
-    await fixture.coordinator.onRunnerConnected(environmentId);
+    await fixture.coordinator.onRunnerConnected(environmentId, "managed");
     expect(fixture.coordinator.hasPendingAttempt(environmentId)).toBe(false);
   });
 
@@ -415,7 +466,7 @@ describe("HarnessAuthenticationCoordinator", () => {
     fixture.setConnected(true);
     fixture.setHarnessInstance(null);
 
-    await expect(fixture.coordinator.onRunnerConnected(environmentId)).rejects.toThrow(
+    await expect(fixture.coordinator.onRunnerConnected(environmentId, "managed")).rejects.toThrow(
       /no longer available/u,
     );
     // DELETE resolves its target through the AI engine that just vanished, so a
