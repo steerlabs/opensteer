@@ -43,6 +43,8 @@ import {
 import { computerAppIdentityKey, type TabViewer } from "@opensteer/protocol";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { useHeaderHeight } from "@react-navigation/elements";
+import Animated from "react-native-reanimated";
+import { dim } from "../ui/motion.js";
 import {
   StackActions,
   useIsFocused,
@@ -312,7 +314,7 @@ function ResumePage(props: {
   return (
     <Screen>
       {ready ? (
-        <TabStatus title="Opening…" waiting />
+        <TabStatus delayed title="Opening…" waiting />
       ) : (
         <ConnectionRouteGate connection={hostClient.connection} />
       )}
@@ -423,7 +425,7 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
         {syncing && !ready ? (
           <ConnectionRouteGate connection={hostClient.connection} />
         ) : syncing || left ? (
-          <TabStatus title="Opening…" waiting />
+          <TabStatus delayed title="Opening…" waiting />
         ) : (
           <ClosedTab
             hostClient={hostClient}
@@ -1792,13 +1794,23 @@ function TabStatus(props: {
   readonly action?: { readonly label: string; readonly onPress: () => void };
   /** A second way out, under the first. */
   readonly also?: { readonly label: string; readonly onPress: () => void } | undefined;
+  /**
+   * Hold passive reconciliation status briefly so a quick browser resume or
+   * inventory sync reveals the live page directly without a 1-frame spinner
+   * flash. Intentional user-triggered states leave this false.
+   */
+  readonly delayed?: boolean;
   /** Why, under the title, when there is more to say; with an address, as parts. */
   readonly detail?: string | readonly SentencePart[] | null;
   readonly title: string;
   readonly waiting?: boolean;
 }): ReactNode {
   return (
-    <View accessibilityLiveRegion="polite" style={styles.ended}>
+    <Animated.View
+      accessibilityLiveRegion="polite"
+      {...(props.delayed === true ? { entering: dim } : {})}
+      style={styles.ended}
+    >
       {props.waiting === true ? <ActivityIndicator color={color.muted} /> : null}
       <AppText role="bodyMedium" style={styles.centred}>
         {props.title}
@@ -1821,7 +1833,7 @@ function TabStatus(props: {
       {props.also === undefined ? null : (
         <SecondaryButton label={props.also.label} onPress={props.also.onPress} />
       )}
-    </View>
+    </Animated.View>
   );
 }
 

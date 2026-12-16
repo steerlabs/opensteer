@@ -103,11 +103,11 @@ export class SavedViewPresentation {
       this.#publish({ tasks: blocked, failure: this.#cache.getFailure() });
       return;
     }
-    if (scope !== null) this.load(scope);
+    if (scope !== null) void this.load(scope);
   }
 
   /** A late local credential read cannot restart or replace the selected live owner. */
-  load(scope: SavedViewScope): void {
+  load(scope: SavedViewScope): Promise<void> {
     if (
       this.#disposed ||
       this.#id !== scope.hostIdentity.deploymentId ||
@@ -115,7 +115,7 @@ export class SavedViewPresentation {
       this.#invalidating() ||
       !this.#lease()
     )
-      return;
+      return Promise.resolve();
     this.authorize(scope);
     if (
       this.#scope === null ||
@@ -123,10 +123,10 @@ export class SavedViewPresentation {
       !this.#diskAllowed ||
       this.#fresh.tasks
     )
-      return;
+      return Promise.resolve();
     const generation = this.#generation;
     const current = () => this.#current(generation);
-    void this.#cache
+    return this.#cache
       .load(scope, current)
       .then((view) => {
         if (!view || !current() || this.#fresh.tasks || this.#blocked) return;
@@ -207,6 +207,11 @@ export class SavedViewPresentation {
   }
 
   detach(): void {
+    // Disposing before any HostClient has attached must not cancel an in-flight
+    // cold-launch disk read for the currently selected deployment. Cancellation
+    // across sign-out, deselection, account changes, and invalidation is owned
+    // by `select()`, `block()`, `invalidate()`, and the selection lease.
+    if (this.#client === null && this.#detach === null) return;
     this.#generation += 1;
     this.#cancelTimer();
     this.#detach?.();

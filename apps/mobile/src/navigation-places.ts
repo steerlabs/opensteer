@@ -34,7 +34,10 @@ const homePlaces = ["NewTask", "Tabs"] as const;
 export type HomePlace = (typeof homePlaces)[number];
 
 /** The place a Home route in the stack's state shows: its navigator's route in front. */
-export function homePlace(route: StackRoute): HomePlace {
+export function homePlace(route: {
+  readonly name: string;
+  readonly state?: NestedState | undefined;
+}): HomePlace {
   const places = route.state;
   return places?.routes[places.index ?? 0]?.name === "Tabs" ? "Tabs" : "NewTask";
 }

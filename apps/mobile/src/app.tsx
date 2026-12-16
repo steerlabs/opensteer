@@ -14,7 +14,7 @@ import {
   useCloudComputerSession,
   useHostSelector,
 } from "@opensteer/client/react";
-import { confirmRemoveOtherDevice, isThisPhoneDevice } from "./screens/device-page.js";
+import { confirmRemoveOtherDevice, isThisPhoneDevice } from "./screens/device-removal.js";
 import {
   dropEarlierCheckpointFormats,
   fileCheckpointStorage,
@@ -66,28 +66,21 @@ import { AppState, Dimensions, Platform, StyleSheet, View } from "react-native";
 import { NavigationContainerRefContext, type InitialState } from "@react-navigation/native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
-import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  MockCloudComputerAccount,
-  mockIphoneRunnerId,
-  type MockHostClient,
-} from "@opensteer/client/mock";
+  initialWindowMetrics,
+  SafeAreaProvider,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import { createNetworkHostPort } from "./client/host-port.js";
-import { createMockHostPort } from "./client/mock-host-port.js";
-import { OpenComputer } from "./screens/open-computer.js";
+import { createMockMobileRuntime } from "./client/mock-host-port.js";
 import { MobileClient } from "./client/mobile-client.js";
 import { mobileOAuthCallbacks } from "./client/oauth-callbacks.js";
 import { forgetDraftFiles } from "./thread/draft-attachments.js";
-import {
-  mockDeploymentConnections,
-  mockIntegrationAuthorizationBrowser,
-  mockDeploymentId,
-  mockSignedOutDeploymentId,
-} from "./client/mock-mode.js";
 import { readMobileConfiguration } from "./config.js";
 import { resolveRefreshedApplicationLink, routeComputerLink } from "./links.js";
 import { PendingDestination } from "./pending-destination.js";
-import { Navigation, navigationTheme } from "./navigation.js";
+import { Navigation, navigationTheme, warmPrimaryRoutes } from "./navigation.js";
+import { homePlace } from "./navigation-places.js";
 import { sideMemory } from "./side-memory.js";
 import { enterSide, navigationRef, reconcileRootSelection, resetRoot } from "./navigation-ref.js";
 import { sidebarRef } from "./sidebar/sidebar-context.js";
@@ -100,7 +93,6 @@ import {
 import {
   createExpoNotificationPort,
   createExpoPushPermissions,
-  createMockNotificationPort,
 } from "./notifications/notification-port.js";
 import { PushRegistration } from "./notifications/push-registration.js";
 import {
@@ -113,7 +105,6 @@ import { createDocumentPrivateFilesystem } from "./platform/private-filesystem.j
 import { openReactNativeSocket } from "./platform/react-native-socket.js";
 import { createSecureRecordStore } from "./platform/secure-record-store.js";
 import { color, space } from "./theme.js";
-import { IphoneApprovalPrompt } from "./iphone-apps/approval-prompt.js";
 import { IphoneAppsProvider, useIphoneAppsState } from "./iphone-apps/context.js";
 import { IphoneAppsController } from "./iphone-apps/controller.js";
 import { createPhoneSetupFile } from "./phone-setup/setup-file.js";
@@ -123,7 +114,6 @@ import { attachPhoneBrowserHost, startPhoneBrowserRuntime } from "./phone-browse
 import { createIphoneBrowserPlatform } from "./phone-browser/iphone-platform.js";
 import { createAndroidBrowserPlatform } from "./phone-browser/android-platform.js";
 import { androidPhoneBridge, enrollAndroidPhone } from "./platform/phone-connection.js";
-import { createFakeIphoneApps, type FakeIphoneApps } from "./iphone-apps/fake-bridge.js";
 import { iphoneNotTold, opensteerOn } from "./iphone-apps/model.js";
 import { createShownApprovalsFile } from "./iphone-apps/shown-approvals-file.js";
 import { iphoneApps } from "./platform/iphone-apps.js";
@@ -176,10 +166,17 @@ const configuration = readMobileConfiguration(
   { development: __DEV__ },
 );
 
-// Keep the native launch screen up while the catalog and remembered selection
-// hydrate. The navigator's first frame is therefore the real root rather than
-// a catalog that immediately slides away.
+// Keep the native launch background up while local state hydrates, then reveal
+// the real root screen immediately with no 400 ms Android exit fade.
+SplashScreen.setOptions({ duration: 0, fade: false });
 void SplashScreen.preventAutoHideAsync();
+
+let splashHidden = false;
+function hideSplash(): void {
+  if (splashHidden) return;
+  splashHidden = true;
+  SplashScreen.hide();
+}
 
 const oauthIdentity: NativeOAuthIdentity = {
   accountCallback: opensteerMobileAccountOAuthCallback,
@@ -201,7 +198,7 @@ interface MobileRoot {
   readonly client: MobileClient;
   readonly iphone: IphoneAppsController;
   readonly notifications: MobileNotifications;
-  readonly cleanupObsoleteFiles: () => void;
+  readonly onFirstFrame: () => void;
 }
 
 let singleton: MobileRoot | null = null;
@@ -220,53 +217,22 @@ function mobileClient(): MobileRoot {
   });
   const callbacks = mobileOAuthCallbacks(oauthIdentity, configuration.refusal !== null);
   const broker = callbacks.broker;
-  // This iPhone's own apps. Mock mode's iPhone is the JS fake, joined to the
-  // in-memory Host of the Deployment it is added to; a shipped build has only
-  // the native module, which is a static unsupported stub where it is absent.
-  const mockHosts = new Map<string, MockHostClient>();
-  let fakeIphone: FakeIphoneApps | null = null;
-  if (configuration.mock) {
-    const android = Platform.OS === "android";
-    fakeIphone = createFakeIphoneApps({
-      browser: configuration.mockPhone !== "no-browser",
-      erasesOnRestart: android,
-      host: (deploymentId) => mockHosts.get(deploymentId) ?? null,
-      ...(android
-        ? { deviceName: "Pixel 9", offers: [], platform: "android" as const }
-        : { runnerId: mockIphoneRunnerId }),
-      scenario:
-        configuration.mockPhone === "away" || configuration.mockPhone === "needs-update"
-          ? configuration.mockPhone
-          : null,
-    });
-    // The mock world's own iPhone, which lends a browser there, is this phone.
-    const scene = configuration.mockPhone;
-    if (!android && (scene === null || scene === "removed"))
-      fakeIphone.device.enrolledTo({ deploymentId: mockDeploymentId, name: "Alex's iPhone" });
-    if (!android && scene === "elsewhere")
-      fakeIphone.device.enrolledTo({
-        deploymentId: mockSignedOutDeploymentId,
-        name: "Alex's iPhone",
-      });
-    if (scene === "removed") {
-      const removed = fakeIphone;
-      setTimeout(() => removed.device.removedByHost(), 4_000);
-    }
-  }
+  const platform = Platform.OS === "android" ? "android" : "ios";
+  // Mock mode's Host, iPhone, Cloud Computer and notification port live behind
+  // `./client/mock-host-port.js`, which Metro swaps for a stub in builds made
+  // without `EXPO_PUBLIC_OPENSTEER_MOCK=1`.
+  const mockRuntime = configuration.mock
+    ? createMockMobileRuntime({
+        configuration,
+        permissions: createExpoPushPermissions(Notifications),
+        platform,
+      })
+    : null;
   const iphone = new IphoneAppsController({
-    bridge: fakeIphone?.bridge ?? androidPhoneBridge ?? iphoneApps,
-    deliverLeave: configuration.mock
-      ? async (leave) => {
-          const host = mockHosts.get(leave.deploymentId);
-          if (host === undefined) return "unreachable";
-          await host.dispatch({
-            idempotencyKey: `leave:${leave.runnerId}`,
-            machineId: leave.runnerId,
-            type: "machine.revoke",
-          });
-          return "removed";
-        }
-      : networkLeaveDelivery((input, init) => mobileHostFetch(input, init)),
+    bridge: mockRuntime?.bridge ?? androidPhoneBridge ?? iphoneApps,
+    deliverLeave:
+      mockRuntime?.deliverLeave ??
+      networkLeaveDelivery((input, init) => mobileHostFetch(input, init)),
     setupFile: createPhoneSetupFile({
       filePath: `${root}${storeName}/phone-setup.json`,
       privateFiles,
@@ -283,37 +249,34 @@ function mobileClient(): MobileRoot {
       privateFiles,
     }),
   });
-  if (!configuration.mock) {
-    const phoneBrowserPlatform =
-      Platform.OS === "android"
-        ? createAndroidBrowserPlatform()
-        : createIphoneBrowserPlatform(iphoneApps);
-    if (phoneBrowserPlatform) startPhoneBrowserRuntime(phoneBrowserPlatform);
-  }
+  const phoneBrowserPlatform = configuration.mock
+    ? null
+    : Platform.OS === "android"
+      ? createAndroidBrowserPlatform()
+      : createIphoneBrowserPlatform(iphoneApps);
   const lifecycle = createMobileLifecycle({ appState: AppState, network: Network });
-  const platform = Platform.OS === "android" ? "android" : "ios";
-  const port = configuration.mock
-    ? createMockNotificationPort({ permissions: createExpoPushPermissions(Notifications) })
-    : createExpoNotificationPort({
-        application: Application,
-        // Stated by `app.config.ts` from the build's
-        // `OPENSTEER_MOBILE_GOOGLE_SERVICES_FILE`; a manifest without the fact
-        // is a build made before it existed, and an Android token it cannot
-        // mint is the honest reading.
-        androidPushConfigured: Constants.expoConfig?.extra?.["androidPushConfigured"] === true,
-        brandColor: color.ember,
-        channelName: "Opensteer",
-        notifications: Notifications,
-        platform,
-        registry: new AccountNotificationDevicesClient({
-          accountOrigin: configuration.accountOrigin,
-          authorization: {
-            accountAuthorizationLease: () => client.oauth.accountAuthorizationLease(),
-          },
-          fetch: (input, init) => globalThis.fetch(input as RequestInfo, init),
-        }),
-        signedInSubject: async () => (await client.oauth.state()).account.identity?.subject ?? null,
-      });
+  const port =
+    mockRuntime?.notificationPort ??
+    createExpoNotificationPort({
+      application: Application,
+      // Stated by `app.config.ts` from the build's
+      // `OPENSTEER_MOBILE_GOOGLE_SERVICES_FILE`; a manifest without the fact
+      // is a build made before it existed, and an Android token it cannot
+      // mint is the honest reading.
+      androidPushConfigured: Constants.expoConfig?.extra?.["androidPushConfigured"] === true,
+      brandColor: color.ember,
+      channelName: "Opensteer",
+      notifications: Notifications,
+      platform,
+      registry: new AccountNotificationDevicesClient({
+        accountOrigin: configuration.accountOrigin,
+        authorization: {
+          accountAuthorizationLease: () => client.oauth.accountAuthorizationLease(),
+        },
+        fetch: (input, init) => globalThis.fetch(input as RequestInfo, init),
+      }),
+      signedInSubject: async () => (await client.oauth.state()).account.identity?.subject ?? null,
+    });
   const registration = new PushRegistration({
     // A build with no Account service has nobody to register with, and mock
     // mode's Account is the port's own: both are settled answers, not
@@ -380,9 +343,7 @@ function mobileClient(): MobileRoot {
     ...(!configuration.mock ? { savedViewStore: createExpoSavedViews(storeName) } : {}),
     portalOrigin: configuration.portalOrigin,
     accountOrigin: configuration.accountOrigin,
-    ...(configuration.mock
-      ? { cloudComputers: new MockCloudComputerAccount(configuration.mockCloud ?? "none") }
-      : {}),
+    ...(mockRuntime ? { cloudComputers: mockRuntime.cloudComputers } : {}),
     catalogFilePath: `${root}${storeName}/deployments.json`,
     quietSeenFilePath: `${root}${storeName}/quiet-seen.json`,
     draftsFilePath: `${root}${storeName}/drafts-v3.json`,
@@ -390,37 +351,31 @@ function mobileClient(): MobileRoot {
     forgetMessageFiles: forgetDraftFiles,
     usageNoticesFilePath: `${root}${storeName}/usage-notices.json`,
     fetch: (input, init) => globalThis.fetch(input as RequestInfo, init),
-    hostPort: configuration.mock
-      ? createMockHostPort({
-          hosts: mockHosts,
-          subagents: configuration.mockSubagents,
-          plugins: configuration.mockPlugins,
-          agents: configuration.mockAgents,
-          phoneLayout: configuration.mockPhoneLayout,
-        })
-      : createNetworkHostPort({
-          browserPreferencesStorage: createBrowsingChoiceStorage(
-            new File(`${root}${storeName}/browsing-choices.json`),
-          ),
-          streamCache: () => personalStreamCache,
-          presence: (deploymentId) =>
-            phonePresenceProver({ deploymentId, bridge: androidPhoneBridge ?? iphoneApps }),
-          fetch: mobileHostFetch,
-          lifecycle,
-          now: () => new Date(),
-          openWebSocket: openReactNativeSocket,
-          origin: {
-            app: Platform.OS === "ios" ? "ios" : "android",
-            // Android names no tablet; 600dp is its own large-screen breakpoint.
-            device: (
-              Platform.OS === "ios"
-                ? Platform.isPad
-                : Math.min(Dimensions.get("screen").width, Dimensions.get("screen").height) >= 600
-            )
-              ? "tablet"
-              : "phone",
-          },
-        }),
+    hostPort:
+      mockRuntime?.hostPort ??
+      createNetworkHostPort({
+        browserPreferencesStorage: createBrowsingChoiceStorage(
+          new File(`${root}${storeName}/browsing-choices.json`),
+        ),
+        streamCache: () => personalStreamCache,
+        presence: (deploymentId) =>
+          phonePresenceProver({ deploymentId, bridge: androidPhoneBridge ?? iphoneApps }),
+        fetch: mobileHostFetch,
+        lifecycle,
+        now: () => new Date(),
+        openWebSocket: openReactNativeSocket,
+        origin: {
+          app: Platform.OS === "ios" ? "ios" : "android",
+          // Android names no tablet; 600dp is its own large-screen breakpoint.
+          device: (
+            Platform.OS === "ios"
+              ? Platform.isPad
+              : Math.min(Dimensions.get("screen").width, Dimensions.get("screen").height) >= 600
+          )
+            ? "tablet"
+            : "phone",
+        },
+      }),
     iphoneApps: iphone.owner,
     oauthIdentity,
     openAuthorization: createAuthorizationBrowser({
@@ -429,9 +384,9 @@ function mobileClient(): MobileRoot {
       oauth: oauthIdentity,
       platform: Platform.OS,
     }),
-    openIntegrationAuthorization: configuration.mock
-      ? mockIntegrationAuthorizationBrowser()
-      : createIntegrationAuthorizationBrowser({ browser: WebBrowser, platform: Platform.OS }),
+    openIntegrationAuthorization:
+      mockRuntime?.openIntegrationAuthorization ??
+      createIntegrationAuthorizationBrowser({ browser: WebBrowser, platform: Platform.OS }),
     privateFiles,
     randomBytes: (size) => getRandomValues(new Uint8Array(size)),
     records: createSecureRecordStore({
@@ -439,25 +394,33 @@ function mobileClient(): MobileRoot {
       // Sign-in's Keychain: a refused call reads as one sentence, its exception logged.
       secureStore: signInStorage(SecureStore, thisPhoneNoun),
     }),
-    ...(configuration.mock && configuration.mockPhone !== "first-run"
-      ? { seed: mockDeploymentConnections() }
-      : {}),
+    ...(mockRuntime?.seed ? { seed: mockRuntime.seed } : {}),
     selectionFilePath: `${root}${storeName}/selection.json`,
     signInHintFilePath: `${root}${storeName}/sign-in-hint.json`,
     signedOutFilePath: `${root}${storeName}/signed-out.json`,
   });
+  // Subscribe immediately so no push registration transition can be missed
+  // before `onFirstFrame`; actual native preparation waits until first frame or
+  // first authenticated reconcile.
   if (previews) {
-    void previews.start().catch(() => {});
     notifications.registration.subscribe(() => {
       void previews.reconcile().catch(() => {});
     });
   }
-  let cleanupScheduled = false;
-  const cleanupObsoleteFiles = () => {
-    if (cleanupScheduled) return;
-    cleanupScheduled = true;
+  let firstFrameStarted = false;
+  const onFirstFrame = () => {
+    if (firstFrameStarted) return;
+    firstFrameStarted = true;
+    // Start background runtimes, preview preparation, and idle route warming
+    // once the first screen has mounted so they never contend with cold-launch
+    // hydration or first-frame rendering.
+    if (phoneBrowserPlatform) startPhoneBrowserRuntime(phoneBrowserPlatform);
+    if (previews) {
+      void previews.start().catch(() => {});
+    }
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
+        warmPrimaryRoutes();
         void dropEarlierCheckpointFormats(privateFiles, storageRoot, personalCacheFormat).catch(
           () => undefined,
         );
@@ -466,7 +429,7 @@ function mobileClient(): MobileRoot {
     });
   };
   callbacks.deliverTo(client);
-  singleton = { broker, browserResume, cleanupObsoleteFiles, client, iphone, notifications };
+  singleton = { broker, browserResume, client, iphone, notifications, onFirstFrame };
   return singleton;
 }
 
@@ -496,7 +459,7 @@ function MobileCloudSession({ children }: { readonly children: ReactNode }) {
 }
 
 export function App(): ReactNode {
-  const [{ broker, browserResume, cleanupObsoleteFiles, client, iphone, notifications }] =
+  const [{ broker, browserResume, client, iphone, notifications, onFirstFrame }] =
     useState(mobileClient);
   useEffect(() => {
     if (supportsDraftPastes())
@@ -633,22 +596,50 @@ export function App(): ReactNode {
       void accept(url).catch(() => undefined);
     });
     const detachOpened = notifications.onOpened(({ deepLink }) => accept(deepLink));
+    // Start loading browser-resume state immediately so it overlaps with both
+    // `getInitialURL()` and `client.initialize()`. Hand any Connect link to
+    // `destinations` before `client.initialize()` runs its singleton-computer
+    // shortcut, and keep URL-read or notification startup errors from tearing
+    // down a healthy navigator.
+    const browserResumeLoaded = browserResume.load();
     void Linking.getInitialURL()
+      .catch(() => null)
       .then(async (url) => {
         if (!destinations.received && url !== null) void accept(url).catch(() => undefined);
-        await Promise.all([client.initialize(), browserResume.load()]);
+        await Promise.all([client.initialize(), browserResumeLoaded]);
         destinations.hydrated();
-        setInitialNavigationState(
-          await destinations.initialState(() => {
-            const { selection } = client.getSnapshot();
-            return browserResume.initialState(
-              selection,
-              browserLoginId(selection, client.oauth),
-              destinations.received,
-            );
-          }),
-        );
-        await notifications.start();
+        const initialState = await destinations.initialState(() => {
+          const { selection } = client.getSnapshot();
+          return browserResume.initialState(
+            selection,
+            browserLoginId(selection, client.oauth),
+            destinations.received,
+          );
+        });
+        // When opening directly onto Home's NewTask place (never Tabs), give the
+        // in-flight local saved-view read a brief bounded window to land before
+        // committing the navigator so frame 1 renders the composer immediately
+        // instead of flashing an empty DeploymentGate, while never blocking
+        // launch if Keychain is slow.
+        const rootRoute = initialState.routes[0];
+        if (
+          initialState.routes.length === 1 &&
+          rootRoute?.name === "Home" &&
+          homePlace(rootRoute) === "NewTask" &&
+          client.savedViews.getSnapshot().tasks.source === "pending"
+        ) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            client.waitForInitialSavedView(),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 150);
+            }),
+          ]).finally(() => {
+            if (timer !== undefined) clearTimeout(timer);
+          });
+        }
+        setInitialNavigationState(initialState);
+        void notifications.start().catch(() => undefined);
       })
       .catch((error: unknown) => {
         setStartupFailure({
@@ -786,17 +777,13 @@ export function App(): ReactNode {
     };
   }, [client, iphone]);
 
-  useEffect(() => {
-    if (initialNavigationState !== null || startupFailure !== null) {
-      void SplashScreen.hideAsync();
-    }
-  }, [initialNavigationState, startupFailure]);
-
   if (startupFailure !== null) {
     return (
-      <SafeAreaProvider>
-        {Platform.OS === "ios" ? null : <StatusBar style="light" />}
-        <StartupFailureView detail={startupFailure.detail} title={startupFailure.title} />
+      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+        <View onLayout={hideSplash} style={styles.root}>
+          {Platform.OS === "ios" ? null : <StatusBar style="light" />}
+          <StartupFailureView detail={startupFailure.detail} title={startupFailure.title} />
+        </View>
       </SafeAreaProvider>
     );
   }
@@ -831,7 +818,7 @@ export function App(): ReactNode {
                 <VoiceProvider>
                   <IphoneAppsProvider controller={iphone}>
                     <MobileNotificationsProvider notifications={notifications}>
-                      <SafeAreaProvider>
+                      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
                         <NativeLayoutProvider>
                           <AndroidOverlayLayer>
                             {Platform.OS === "ios" ? null : <StatusBar style="light" />}
@@ -856,7 +843,8 @@ export function App(): ReactNode {
                                 onReady={() => {
                                   destinations.ready();
                                   recordNavigation();
-                                  cleanupObsoleteFiles();
+                                  hideSplash();
+                                  onFirstFrame();
                                 }}
                                 onStateChange={recordNavigation}
                                 ref={navigationRef}
@@ -864,7 +852,7 @@ export function App(): ReactNode {
                               />
                               <ConnectionPill />
                             </AppLinksProvider>
-                            <OpenComputer />
+                            <OpenComputerOverlay />
                             {/* Outside the navigator: a Request card on the bar still navigates. */}
                             <NavigationContainerRefContext value={navigationRef}>
                               <VoiceOverlay />
@@ -906,9 +894,23 @@ function useDeploymentName(deploymentId: string | null): string | undefined {
   return useSyncExternalStore(client.subscribe, read, read);
 }
 
+/** Deferred until a deep link opens a computer that needs sign-in or recovery. */
+function OpenComputerOverlay(): ReactNode {
+  const pending = useMobileSelector((state) => state.pendingComputer);
+  if (pending === null || pending.status === "empty-account") return null;
+  const { OpenComputer } =
+    require("./screens/open-computer.js") as typeof import("./screens/open-computer.js");
+  return <OpenComputer />;
+}
+
 /** A request waiting on this iPhone, over whatever is open. */
 function IphoneAppsPrompt(props: { readonly controller: IphoneAppsController }): ReactNode {
-  const enrollment = useIphoneAppsState(props.controller).snapshot.enrollment;
+  const state = useIphoneAppsState(props.controller);
+  const [mounted, setMounted] = useState(state.prompt !== null);
+  useEffect(() => {
+    if (state.prompt !== null && !mounted) setMounted(true);
+  }, [mounted, state.prompt]);
+  const enrollment = state.snapshot.enrollment;
   const name = useDeploymentName(enrollment?.deploymentId ?? null);
   const opensteerFor = useCallback(
     (deploymentId: string) =>
@@ -919,6 +921,9 @@ function IphoneAppsPrompt(props: { readonly controller: IphoneAppsController }):
       ),
     [name, enrollment],
   );
+  if (!mounted && state.prompt === null) return null;
+  const { IphoneApprovalPrompt } =
+    require("./iphone-apps/approval-prompt.js") as typeof import("./iphone-apps/approval-prompt.js");
   return <IphoneApprovalPrompt controller={props.controller} opensteerFor={opensteerFor} />;
 }
 

@@ -74,6 +74,7 @@ import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js"
 import { wantsAlerts } from "../notifications/push-registration.js";
 import { useMobileNotifications, usePushRegistration } from "../ui/notifications-context.js";
 import { confirmDestructive } from "./confirm.js";
+import { confirmRemoveOtherDevice, isThisPhoneDevice } from "./device-removal.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import {
   deviceAsleepDetail,
@@ -115,47 +116,6 @@ export function DevicePageScreen({ route }: Props): ReactNode {
       machineId={route.params.machineId}
     />
   );
-}
-
-export function isThisPhoneDevice(
-  enrollment:
-    | { readonly state: string; readonly deploymentId: string; readonly runnerId?: string }
-    | null
-    | undefined,
-  deploymentId: string,
-  machineId: string,
-): boolean {
-  return (
-    enrollment?.state === "enrolled" &&
-    enrollment.runnerId === machineId &&
-    enrollment.deploymentId === deploymentId
-  );
-}
-
-/** Shared remove confirmation + command for removing another device on mobile. */
-export function confirmRemoveOtherDevice(input: {
-  readonly hostClient: HostClient;
-  readonly machine: Parameters<typeof deviceRemoval>[0];
-  readonly profiles: Parameters<typeof deviceRemoval>[1]["profiles"];
-  readonly run: (work: () => Promise<unknown>) => void;
-  readonly onRemoved?: () => void;
-}): void {
-  const removal = deviceRemoval(input.machine, {
-    noun: thisPhoneNoun,
-    profiles: input.profiles,
-    environments: input.hostClient.getSnapshot().environments,
-    thisDevice: false,
-  });
-  if (!removal) return;
-  confirmDestructive({
-    title: removal.title,
-    message: removal.message,
-    confirm: "Remove",
-    onConfirm: () =>
-      input.run(() =>
-        removeOtherDevice(input.hostClient, input.machine.id).then(() => input.onRemoved?.()),
-      ),
-  });
 }
 
 function DevicePage(props: {

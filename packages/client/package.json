@@ -18,6 +18,7 @@
     "./integrations": "./src/integrations/index.ts",
     "./media": "./src/media/media-link-client.ts",
     "./mock": "./src/mock/index.ts",
+    "./mock-scenes": "./src/mock/scenes.ts",
     "./plugins": "./src/plugins/index.ts",
     "./react": "./src/react/index.ts",
     "./test-support": "./src/test-support/index.ts",

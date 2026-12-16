@@ -24,6 +24,9 @@ export class NotificationPreviews {
   // Registrations land in order, so an older key cannot overwrite a newer one on the
   // Host. Clearing never waits on this chain: only reconcile joins it.
   #registrations: Promise<void> = Promise.resolve();
+  // Native storage is prepared once before any key lookup, even if an
+  // authenticated attachment reconciles before `start()` is invoked.
+  #prepared: Promise<void> | null = null;
   readonly native: NotificationPreviewNative | null;
   readonly push: PushRegistration;
   readonly subject: () => Promise<string | null>;
@@ -37,9 +40,15 @@ export class NotificationPreviews {
     this.subject = subject;
   }
   start(): Promise<void> {
-    return this.#run(async () => {
+    return this.#ensurePrepared().then(() => this.reconcile());
+  }
+  #ensurePrepared(): Promise<void> {
+    return (this.#prepared ??= this.#run(async () => {
       if (this.native?.notificationPreviewVersion === 1) await this.native.prepare();
-    });
+    }).catch((error: unknown) => {
+      this.#prepared = null;
+      throw error;
+    }));
   }
   /** Replaces this Deployment's attachment only; every other one stays registered. */
   attach(attachment: PreviewAttachment): void {
@@ -72,6 +81,8 @@ export class NotificationPreviews {
         )
           return;
         const installationId = await this.push.installationId();
+        if (!current()) return;
+        await this.#ensurePrepared();
         if (!current()) return;
         const key = await this.#run(async () =>
           current() ? native.key(attachment.deploymentId) : null,

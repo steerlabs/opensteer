@@ -2590,6 +2590,245 @@ describe("MobileClient cold saved launch", () => {
     client.dispose();
   });
 
+  it("keeps the initial saved-view read alive across cold attachment and exposes it via waitForInitialSavedView", async () => {
+    const encrypted = savedViewFixture(savedViewCleanup);
+    const store = encrypted.open();
+    const records = createSecureRecordStore({
+        keyPrefix: "test",
+        secureStore: new MemorySecureStore(),
+      }),
+      files = new MemoryPrivateFilesystem();
+    const firstPort = testPort({ held: true, realCredentials: true });
+    const { client: first } = open(firstPort.factory, files, {
+      records,
+      savedViewStore: store,
+    });
+    await first.catalog.upsertAndSelect(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+    );
+    await first.initialize();
+    await first.sessions.save(personalSession());
+    await first.retrySelection();
+    await settle();
+    await first.savedViews.flush();
+    first.dispose();
+
+    const diskGate = deferred<void>();
+    const rawLoad = store.load.bind(store);
+    const loadSpy = vi.fn<typeof store.load>(async (scope, isCurrent) => {
+      await diskGate.promise;
+      return rawLoad(scope, isCurrent);
+    });
+    const bootstrap = deferred<void>();
+    const port = testPort({
+      held: true,
+      realCredentials: true,
+      configureClient: (host) => {
+        const read = host.getSnapshot.bind(host);
+        vi.spyOn(host, "getSnapshot").mockImplementation(() => ({
+          ...read(),
+          user: null,
+          session: "checking",
+          savedViewReadiness: { tasksReady: false },
+        }));
+        host.load = () => bootstrap.promise;
+      },
+    });
+    const { client } = open(port.factory, files, {
+      records,
+      savedViewStore: {
+        ...store,
+        load: loadSpy,
+      },
+    });
+    await client.initialize();
+    // Let background attachment begin (which calls #disposeHostClient -> savedViews.detach())
+    // before the local disk read finishes.
+    await vi.waitFor(() => expect(port.attached).toHaveLength(1));
+    diskGate.resolve();
+    await client.waitForInitialSavedView();
+    expect(client.savedViews.getSnapshot().tasks.source).toBe("saved");
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    client.dispose();
+  });
+
+  it("never revives saved tasks when sign-out, deselect, invalidation or live data beats a gated disk read", async () => {
+    async function seedSaved() {
+      const encrypted = savedViewFixture(savedViewCleanup);
+      const store = encrypted.open();
+      const records = createSecureRecordStore({
+        keyPrefix: "test",
+        secureStore: new MemorySecureStore(),
+      });
+      const files = new MemoryPrivateFilesystem();
+      const firstPort = testPort({ held: true, realCredentials: true });
+      const { client: first } = open(firstPort.factory, files, { records, savedViewStore: store });
+      await first.catalog.upsertAndSelect(
+        asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+      );
+      await first.initialize();
+      await first.sessions.save(personalSession());
+      await first.retrySelection();
+      await settle();
+      await first.savedViews.flush();
+      first.dispose();
+      return { files, records, store };
+    }
+
+    for (const action of ["sign-out", "deselect", "invalidate", "live"] as const) {
+      const { files, records, store } = await seedSaved();
+      const diskGate = deferred<void>();
+      const diskStarted = deferred<void>();
+      const rawLoad = store.load.bind(store);
+      const bootstrap = deferred<void>();
+      let liveReady = action === "live";
+      const port = testPort({
+        held: true,
+        realCredentials: true,
+        configureClient: (host) => {
+          const read = host.getSnapshot.bind(host);
+          const load = host.load.bind(host);
+          vi.spyOn(host, "getSnapshot").mockImplementation(() =>
+            liveReady
+              ? read()
+              : {
+                  ...read(),
+                  user: null,
+                  session: "checking",
+                  savedViewReadiness: { tasksReady: false },
+                },
+          );
+          host.load = async () => {
+            if (!liveReady) await bootstrap.promise;
+            await load();
+          };
+        },
+      });
+      const { client } = open(port.factory, files, {
+        records,
+        savedViewStore: {
+          ...store,
+          load: async (scope, isCurrent) => {
+            diskStarted.resolve();
+            await diskGate.promise;
+            return rawLoad(scope, isCurrent);
+          },
+        },
+      });
+      await client.initialize();
+      await diskStarted.promise;
+
+      if (action === "sign-out") {
+        await client.signOut(serverId);
+      } else if (action === "deselect") {
+        await client.deselect();
+      } else if (action === "invalidate") {
+        client.savedViews.invalidate(serverId);
+      } else {
+        await vi.waitFor(() => expect(client.savedViews.getSnapshot().tasks.source).toBe("live"));
+      }
+
+      diskGate.resolve();
+      await settle();
+      if (action === "sign-out" || action === "invalidate") {
+        expect(client.savedViews.getSnapshot().tasks.source).toBe("blocked");
+      } else if (action === "deselect") {
+        expect(client.savedViews.getSnapshot().tasks.source).toBe("pending");
+      } else {
+        expect(client.savedViews.getSnapshot().tasks.source).toBe("live");
+      }
+      client.dispose();
+    }
+  });
+
+  it("coalesces an explicit select(sameId) during initial locally-activated startup into one attach and one disk read", async () => {
+    const encrypted = savedViewFixture(savedViewCleanup);
+    const store = encrypted.open();
+    const records = createSecureRecordStore({
+      keyPrefix: "test",
+      secureStore: new MemorySecureStore(),
+    });
+    const files = new MemoryPrivateFilesystem();
+    const firstPort = testPort({ held: true, realCredentials: true });
+    const { client: first } = open(firstPort.factory, files, { records, savedViewStore: store });
+    await first.catalog.upsertAndSelect(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+    );
+    await first.initialize();
+    await first.sessions.save(personalSession());
+    await first.retrySelection();
+    await settle();
+    await first.savedViews.flush();
+    first.dispose();
+
+    const loadSpy = vi.spyOn(store, "load");
+    const port = testPort({ held: true, realCredentials: true });
+    const { client } = open(port.factory, files, { records, savedViewStore: store });
+    await client.initialize();
+    await client.select(serverId);
+    await settle();
+    await client.waitForInitialSavedView();
+    expect(port.attached).toHaveLength(1);
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    client.dispose();
+  });
+
+  it("awaits an in-flight initial attachment when select(sameId) arrives during verifyEpoch", async () => {
+    const encrypted = savedViewFixture(savedViewCleanup);
+    const store = encrypted.open();
+    const records = createSecureRecordStore({
+      keyPrefix: "test",
+      secureStore: new MemorySecureStore(),
+    });
+    const files = new MemoryPrivateFilesystem();
+    const firstPort = testPort({ held: true, realCredentials: true });
+    const { client: first } = open(firstPort.factory, files, { records, savedViewStore: store });
+    await first.catalog.upsertAndSelect(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId })),
+    );
+    await first.initialize();
+    await first.sessions.save(personalSession());
+    await first.retrySelection();
+    await settle();
+    await first.savedViews.flush();
+    first.dispose();
+
+    const verifyStarted = deferred<void>();
+    const verifyGate = deferred<void>();
+    const loadSpy = vi.spyOn(store, "load");
+    const base = testPort({ held: true, realCredentials: true });
+    const gatedPort: MobileHostPortFactory = (input) => {
+      const port = base.factory(input);
+      return {
+        ...port,
+        verifyEpoch: async (...args) => {
+          verifyStarted.resolve();
+          await verifyGate.promise;
+          return port.verifyEpoch(...args);
+        },
+      };
+    };
+    const { client } = open(gatedPort, files, { records, savedViewStore: store });
+    await client.initialize();
+    await verifyStarted.promise;
+
+    let selectedSettled = false;
+    const selecting = client.select(serverId).then(() => {
+      selectedSettled = true;
+    });
+    await settle();
+    expect(selectedSettled).toBe(false);
+    expect(base.attached).toHaveLength(0);
+
+    verifyGate.resolve();
+    await selecting;
+    expect(selectedSettled).toBe(true);
+    expect(base.attached).toHaveLength(1);
+    expect(client.getSnapshot().selection.hostClient).not.toBeNull();
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    client.dispose();
+  });
+
   it("hides and invalidates private saved tasks when a retried handshake reports HTTP 403", async () => {
     const encrypted = savedViewFixture(savedViewCleanup);
     const store = encrypted.open();

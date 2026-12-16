@@ -1,18 +1,8 @@
-import { AccessScreen, ChooseAppsScreen, type AccessPageParams } from "./screens/access-page.js";
 import type { PluginSource } from "@opensteer/client/access";
-import { WorkspaceRoute } from "./voice/workspace-items.js";
-import { screenPresentations } from "./navigation-presentations.js";
-import type { ReactNode } from "react";
-import { SheetAnchor } from "./ui/sheet.js";
-import { SheetWindowTop } from "./ui/fit-sheet.js";
-import { withSheetChrome } from "./ui/sheet-chrome.js";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { PersonalReferenceProvider } from "./markdown/reference-navigation.js";
-import { useAttachedHostOf } from "./screens/deployment-gate.js";
-import { SettingsAiSharingScreen } from "./screens/settings-ai-sharing.js";
-import { isRecord } from "@opensteer/shared/isRecord";
-import { connectedAgentsCopy } from "@opensteer/client/host";
 import { cloudComputerCopy } from "@opensteer/client/computers";
+import { connectedAgentsCopy } from "@opensteer/client/host";
+import type { TabId } from "@opensteer/core";
+import { isRecord } from "@opensteer/shared/isRecord";
 import {
   createStaticNavigation,
   DarkTheme,
@@ -23,79 +13,135 @@ import {
   createNativeStackNavigator,
   type NativeStackNavigationOptions,
 } from "@react-navigation/native-stack";
+import type { ComponentType, ReactNode } from "react";
 import { Platform } from "react-native";
-import type { TabRoute } from "./browser/surface-route.js";
-import type { TabId } from "@opensteer/core";
-import { SetUpPhoneScreen } from "./phone-setup/setup-screen.js";
-import { headerActions, rootScreenOptions, TopLevelMenu } from "./navigation-header.js";
-import { BrowserHistoryScreen, type BrowserHistoryDestination } from "./screens/browser-history.js";
-import {
-  BrowserProfilesScreen,
-  type BrowserProfilesDestination,
-} from "./screens/browser-profiles.js";
-import { BrowserTabsScreen } from "./screens/browser-tabs.js";
-import { PlaceAgentsScreen } from "./browser/place-agents-sheet.js";
-import { AppShareScreen } from "./screens/app-share-sheet.js";
-import { ChromeScreen, type ChromeDestination } from "./screens/chrome.js";
-import { DevicePageScreen } from "./screens/device-page.js";
-import { ConversationActivityScreen } from "./screens/conversation-activity.js";
-import { DeploymentScreen } from "./screens/deployment.js";
-import { DeploymentsScreen, deploymentsOptions } from "./screens/deployments.js";
-import { HomeScreen } from "./screens/home.js";
-import { NotificationsIntroScreen } from "./screens/notifications-intro.js";
-import { SetupAiScreen, type SetupAiParams } from "./screens/setup-ai.js";
-import { OpenAppScreen, type OpenAppRoute } from "./screens/open-app.js";
-import { ScheduleScreen, type ScheduleDestination } from "./screens/schedule.js";
-import { SchedulesScreen } from "./screens/schedules.js";
-import { YourNameScreen, type YourNameParams } from "./screens/your-name.js";
-import {
-  SettingsAccountScreen,
-  SettingsSessionDetailScreen,
-  SettingsAIScreen,
-  SettingsDevicesScreen,
-  SettingsGeneralScreen,
-  SettingsScreen,
-  SettingsSignInsScreen,
-  SettingsExternalAgentsScreen,
-} from "./screens/settings-home.js";
-import { SettingsMessagingScreen } from "./screens/settings-messaging.js";
-import { SettingsSetupScreen } from "./screens/settings-setup.js";
-import { AgentAuthorizationScreen } from "./screens/agent-authorization.js";
-import { AgentViewScreen } from "./screens/agent-view.js";
-import { NeedsYouScreen } from "./screens/needs-you.js";
-import { ConnectedAgentScreen } from "./screens/connected-agent.js";
-import { CloudComputerScreen } from "./screens/cloud-computer.js";
-import { PluginCatalogScreen, PluginSkillsScreen, PluginsScreen } from "./screens/plugins.js";
-import { PluginAccountsScreen } from "./screens/plugin-accounts.js";
-import { OtherDeviceScreen } from "./screens/other-device.js";
-import { DeviceDataToolsScreen } from "./screens/device-data-tools.js";
-import { LayoutPageScreen, type LayoutPageParams } from "./screens/layout-page.js";
-import { PluginDetailScreen } from "./screens/plugin-detail.js";
-import { PluginConnectScreen } from "./screens/plugin-connect.js";
-import { AppsScreen } from "./screens/apps.js";
-import { TaskSearchScreen } from "./screens/task-search.js";
-import { ThreadFindScreen } from "./screens/thread-find.js";
-import { RequestSheetScreen } from "./thread/request-sheet.js";
-import { FileViewerScreen, type FileViewerParams } from "./thread/file-viewer.js";
-import { NewThreadScreen, ThreadSettingsScreen } from "./screens/thread-settings.js";
-import { RunningNowScreen } from "./screens/running-now.js";
-import { AgentsScreen } from "./screens/agents.js";
-import { SubagentScreen } from "./screens/subagent.js";
-import { ThreadStepScreen } from "./screens/thread-step.js";
-import { MessageHistoryScreen } from "./screens/message-history.js";
-import { ThreadTabsScreen } from "./screens/tabs.js";
-import { ThreadScreen } from "./screens/thread.js";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { OpeningTabRoute } from "./browser/open-tab.js";
-import { OpeningTabScreen, WorkspaceBrowserScreen } from "./screens/workspace-browser.js";
-import { SidebarShell } from "./sidebar/sidebar-shell.js";
-import { DoneTasksScreen } from "./screens/done-tasks.js";
-import { color } from "./theme.js";
-import { QuietlyMovedScreen } from "./threads/quietly-moved-sheet.js";
-import { ArrangeTasksScreen } from "./threads/arrange-tasks-sheet.js";
-import { PublishHeaderClearance } from "./ui/header-clearance.js";
-import { ConnectionSheetScreen } from "./screens/connection-sheet.js";
-import { Pane } from "./ui/pane.js";
+import type { TabRoute } from "./browser/surface-route.js";
 import { thisPhoneNoun } from "./computers/phone-noun.js";
+import { PersonalReferenceProvider } from "./markdown/reference-navigation.js";
+import { headerActions, rootScreenOptions, TopLevelMenu } from "./navigation-header.js";
+import { screenPresentations } from "./navigation-presentations.js";
+import type { AccessPageParams } from "./screens/access-page.js";
+import type { BrowserHistoryDestination } from "./screens/browser-history.js";
+import type { BrowserProfilesDestination } from "./screens/browser-profiles.js";
+import type { ChromeDestination } from "./screens/chrome.js";
+import { useAttachedHostOf } from "./screens/deployment-gate.js";
+import type { LayoutPageParams } from "./screens/layout-page.js";
+import type { OpenAppRoute } from "./screens/open-app.js";
+import type { ScheduleDestination } from "./screens/schedule.js";
+import type { SetupAiParams } from "./screens/setup-ai.js";
+import type { YourNameParams } from "./screens/your-name.js";
+import { SidebarShell } from "./sidebar/sidebar-shell.js";
+import { color } from "./theme.js";
+import type { FileViewerParams } from "./thread/file-viewer.js";
+import { SheetWindowTop } from "./ui/fit-sheet.js";
+import { PublishHeaderClearance } from "./ui/header-clearance.js";
+import { Pane } from "./ui/pane.js";
+import { SheetAnchor } from "./ui/sheet.js";
+import { WorkspaceRoute } from "./voice/workspace-items.js";
+
+/**
+ * Evaluate each route's module tree synchronously on its first mount (or when
+ * warmed during post-launch idle time) rather than upfront when the navigator
+ * loads. All screen modules are still bundled in Hermes bytecode, so first
+ * navigation has no async Suspense flash while cold launch skips screens that
+ * are not on the first frame.
+ */
+function lazyScreen<Props extends object>(
+  load: () => ComponentType<Props>,
+  name?: string,
+): ComponentType<Props> & { readonly warm: () => void } {
+  let Loaded: ComponentType<Props> | null = null;
+  const warm = () => {
+    if (Loaded === null) Loaded = load();
+  };
+  function LazyScreen(props: Props): ReactNode {
+    if (Loaded === null) Loaded = load();
+    return <Loaded {...props} />;
+  }
+  if (name !== undefined) LazyScreen.displayName = `Lazy(${name})`;
+  LazyScreen.warm = warm;
+  return LazyScreen;
+}
+
+function lazySheetChrome<Props extends object>(
+  load: () => ComponentType<Props>,
+  name?: string,
+): ComponentType<Props> & { readonly warm: () => void } {
+  return lazyScreen(
+    () =>
+      (require("./ui/sheet-chrome.js") as typeof import("./ui/sheet-chrome.js")).withSheetChrome(
+        load(),
+      ),
+    name,
+  );
+}
+
+const HomeLazyScreen = lazyScreen(
+  () => (require("./screens/home.js") as typeof import("./screens/home.js")).HomeScreen,
+  "Home",
+);
+const ThreadLazyScreen = lazyScreen(
+  () => (require("./screens/thread.js") as typeof import("./screens/thread.js")).ThreadScreen,
+  "Thread",
+);
+const WorkspaceBrowserLazyScreen = lazyScreen(
+  () =>
+    (require("./screens/workspace-browser.js") as typeof import("./screens/workspace-browser.js"))
+      .WorkspaceBrowserScreen,
+  "WorkspaceBrowser",
+);
+const BrowserTabsLazyScreen = lazyScreen(
+  () =>
+    (require("./screens/browser-tabs.js") as typeof import("./screens/browser-tabs.js"))
+      .BrowserTabsScreen,
+  "BrowserTabs",
+);
+const OpenAppLazyScreen = lazyScreen(
+  () => (require("./screens/open-app.js") as typeof import("./screens/open-app.js")).OpenAppScreen,
+  "OpenApp",
+);
+
+const primaryRouteWarmers: readonly (() => void)[] = [
+  WorkspaceBrowserLazyScreen.warm,
+  ThreadLazyScreen.warm,
+  OpenAppLazyScreen.warm,
+  BrowserTabsLazyScreen.warm,
+  HomeLazyScreen.warm,
+];
+
+let routesWarmed = false;
+
+/**
+ * Stagger-warm the highest-frequency post-launch destinations during idle time
+ * after the first frame settles so the first tap into Browser, New Tab, Tabs,
+ * or a Thread has zero synchronous module-evaluation lag.
+ */
+export function warmPrimaryRoutes(): void {
+  if (routesWarmed) return;
+  routesWarmed = true;
+  let index = 0;
+  const schedule = (work: () => void) => {
+    const requestIdle = (globalThis as { requestIdleCallback?: (cb: () => void) => number })
+      .requestIdleCallback;
+    if (typeof requestIdle === "function") requestIdle(work);
+    else setTimeout(work, 32);
+  };
+  const step = () => {
+    const warm = primaryRouteWarmers[index];
+    index += 1;
+    if (warm === undefined) return;
+    try {
+      warm();
+    } catch {
+      // Let an actual navigation to the route surface any load error rather than
+      // crashing an idle background warm.
+    }
+    if (index < primaryRouteWarmers.length) schedule(step);
+  };
+  schedule(step);
+}
 
 /**
  * The whole route table, written out.
@@ -252,27 +298,66 @@ const RootStack = createNativeStackNavigator({
   screenOptions: rootScreenOptions,
   screens: {
     // The person's Homes: Settings leads the bar at the stack's root, Back where it was pushed.
-    Deployments: { screen: DeploymentsScreen, options: deploymentsOptions },
+    Deployments: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/deployments.js") as typeof import("./screens/deployments.js"))
+            .DeploymentsScreen,
+      ),
+      options: (
+        props: Parameters<typeof import("./screens/deployments.js").deploymentsOptions>[0],
+      ) =>
+        (
+          require("./screens/deployments.js") as typeof import("./screens/deployments.js")
+        ).deploymentsOptions(props),
+    },
     // Home: a new task's composer, holding its one unsent draft, and Tabs, every tab this person
     // may see, as two places the dock switches between; the tasks themselves are in the
     // sidebar. The root every other screen of a Deployment stands on. Its bar is the place's
     // in front (`homeBar`): the new task's shows no title (its question says what it is), and
     // "New task" is what Back and a screen reader name it.
-    Home: { screen: HomeScreen, options: { headerTitle: "", title: "New task" } },
+    Home: {
+      screen: HomeLazyScreen,
+      options: { headerTitle: "", title: "New task" },
+    },
     // Account: the signed-in person, Devices, Settings, the legacy chooser when it applies,
     // and Sign out. Opened from the sidebar footer.
-    Deployment: { screen: DeploymentScreen, options: { title: "Account" } },
+    Deployment: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/deployment.js") as typeof import("./screens/deployment.js"))
+            .DeploymentScreen,
+      ),
+      options: { title: "Account" },
+    },
     // Every task in Done, newest Done first, from Done at the end of the sidebar's Recent.
-    DoneTasks: { screen: DoneTasksScreen, options: { headerLargeTitle: true, title: "Done" } },
+    DoneTasks: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/done-tasks.js") as typeof import("./screens/done-tasks.js"))
+            .DoneTasksScreen,
+      ),
+      options: { headerLargeTitle: true, title: "Done" },
+    },
     // The tasks just moved to Done for the reader, from "+N" on that line.
     QuietlyMoved: {
-      screen: QuietlyMovedScreen,
+      screen: lazyScreen(
+        () =>
+          (
+            require("./threads/quietly-moved-sheet.js") as typeof import("./threads/quietly-moved-sheet.js")
+          ).QuietlyMovedScreen,
+      ),
       options: sheet("QuietlyMoved", "Moved to Done for you"),
     },
     // Every open task to put in the person's own order, from Arrange Tasks in a task's menu.
     // Full height, and closed only by its Close: a downward drag there moves a task.
     ArrangeTasks: {
-      screen: ArrangeTasksScreen,
+      screen: lazyScreen(
+        () =>
+          (
+            require("./threads/arrange-tasks-sheet.js") as typeof import("./threads/arrange-tasks-sheet.js")
+          ).ArrangeTasksScreen,
+      ),
       options: {
         ...sheet("ArrangeTasks", "Arrange Tasks", "full"),
         gestureEnabled: false,
@@ -281,11 +366,20 @@ const RootStack = createNativeStackNavigator({
     },
     // The person's published apps, from All apps in New tab or the settings beside it, with
     // their compact title.
-    Apps: { screen: AppsScreen, options: { title: "Apps" } },
+    Apps: {
+      screen: lazyScreen(
+        () => (require("./screens/apps.js") as typeof import("./screens/apps.js")).AppsScreen,
+      ),
+      options: { title: "Apps" },
+    },
     // Everything set to run on its own, from Scheduled at the end of the sidebar's Recent or the
     // Home's own page, or one conversation's automations, from its menu.
     Schedules: {
-      screen: SchedulesScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/schedules.js") as typeof import("./screens/schedules.js"))
+            .SchedulesScreen,
+      ),
       options: ({ route }) => ({
         title:
           isRecord(route.params) && typeof route.params["threadId"] === "string"
@@ -295,35 +389,86 @@ const RootStack = createNativeStackNavigator({
     },
     // One schedule, from Automations. Its name is the large title, set once
     // it loads.
-    Schedule: { screen: ScheduleScreen, options: { headerLargeTitle: true, title: "" } },
+    Schedule: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/schedule.js") as typeof import("./screens/schedule.js"))
+            .ScheduleScreen,
+      ),
+      options: { headerLargeTitle: true, title: "" },
+    },
     // A task. Opened from the sidebar, a link or Home's Send it is a root over Home, beside the
     // new task rather than deeper (`top-level.ts`); opened from inside another root it is a
     // drill-in, and Back returns there.
-    Thread: { screen: ThreadScreen, options: { title: "Thread" } },
-    ThreadTabs: { screen: ThreadTabsScreen, options: { title: "Tabs" } },
+    Thread: {
+      screen: ThreadLazyScreen,
+      options: { title: "Thread" },
+    },
+    ThreadTabs: {
+      screen: lazyScreen(
+        () => (require("./screens/tabs.js") as typeof import("./screens/tabs.js")).ThreadTabsScreen,
+      ),
+      options: { title: "Tabs" },
+    },
     // A connected agent's one view: everything it did here, what it asks, Stop or Resume.
-    AgentView: { screen: AgentViewScreen, options: { title: "" } },
+    AgentView: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/agent-view.js") as typeof import("./screens/agent-view.js"))
+            .AgentViewScreen,
+      ),
+      options: { title: "" },
+    },
     // A Needs you link: stands until the Home is read, then gives way to where the ask is
     // answered (a task, an agent's view, or the Home's own ask in its sheet).
-    NeedsYou: { screen: NeedsYouScreen, options: { title: "" } },
+    NeedsYou: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/needs-you.js") as typeof import("./screens/needs-you.js"))
+            .NeedsYouScreen,
+      ),
+      options: { title: "" },
+    },
     // A subagent's own read-only conversation, pushed over the one that started
     // it; its own header names it, and Back returns to the parent.
-    Subagent: { screen: SubagentScreen, options: { title: "Subagent" } },
+    Subagent: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/subagent.js") as typeof import("./screens/subagent.js"))
+            .SubagentScreen,
+      ),
+      options: { title: "Subagent" },
+    },
     // A task before it exists: the first message makes it, then the task's
     // own screen replaces this one.
     // Every task on the Deployment, narrowed by the search field in its bar,
     // from Search in the bar of Tasks or the sidebar's.
-    TaskSearch: { screen: TaskSearchScreen, options: { title: "Search" } },
+    TaskSearch: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/task-search.js") as typeof import("./screens/task-search.js"))
+            .TaskSearchScreen,
+      ),
+      options: { title: "Search" },
+    },
     // Exactly one tab of any kind, by its tabId, from Tabs or a conversation;
     // from anywhere else it lands over Tabs. The native Back (and swipe, and
     // Android's back) returns, and leaving stops nothing.
-    OpeningTab: { screen: OpeningTabScreen, options: { title: "Opening…" } },
+    OpeningTab: {
+      screen: lazyScreen(
+        () =>
+          (
+            require("./screens/workspace-browser.js") as typeof import("./screens/workspace-browser.js")
+          ).OpeningTabScreen,
+      ),
+      options: { title: "Opening…" },
+    },
     // A tab chosen in New tab takes New tab's place, fading in where it stood, as a phone
     // browser's new tab becomes the page typed into it; one opened from its card in Tabs is put
     // under that card once it has grown to fill the screen, with no transition of its own; from
     // anywhere else it is pushed.
     WorkspaceBrowser: {
-      screen: WorkspaceBrowserScreen,
+      screen: WorkspaceBrowserLazyScreen,
       options: ({ route }) => ({
         title: "Tabs",
         ...(isRecord(route.params) && route.params["arrival"] === "new-tab"
@@ -337,19 +482,28 @@ const RootStack = createNativeStackNavigator({
     // marked. A grid needs the room, so it opens full height, as a phone
     // browser's tab overview does, its bar floating at its foot.
     BrowserTabs: {
-      screen: BrowserTabsScreen,
+      screen: BrowserTabsLazyScreen,
       options: sheet("BrowserTabs", "Tabs", "full"),
     },
     // Who is in a tab, from Ask on its bar: each agent with its Stop, and Ask
     // about this page. As tall as who is there; a choice closes it and the tab
     // under it acts on that choice.
     PlaceAgents: {
-      screen: PlaceAgentsScreen,
+      screen: lazyScreen(
+        () =>
+          (
+            require("./browser/place-agents-sheet.js") as typeof import("./browser/place-agents-sheet.js")
+          ).PlaceAgentsScreen,
+      ),
       options: sheet("PlaceAgents", "In this tab", "fit"),
     },
     // Share, from an app's menu: who can open it and its link, as a document is shared.
     AppShare: {
-      screen: AppShareScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/app-share-sheet.js") as typeof import("./screens/app-share-sheet.js"))
+            .AppShareScreen,
+      ),
       options: sheet("AppShare", "Share"),
     },
     // New tab, from `+` in Tabs or a tab's Tabs: a page of its own, as a phone browser's new
@@ -357,7 +511,7 @@ const RootStack = createNativeStackNavigator({
     // then the field where the address is). What is chosen takes its place; Back, or the swipe,
     // leaves it having opened nothing.
     OpenApp: {
-      screen: OpenAppScreen,
+      screen: OpenAppLazyScreen,
       options: {
         headerShown: false,
         title: "New tab",
@@ -372,20 +526,32 @@ const RootStack = createNativeStackNavigator({
     // in the list. Reviewing a switch and signing in to an account are steps
     // inside it, under the bar's Back.
     ThreadSettings: {
-      screen: withSheetChrome(ThreadSettingsScreen),
+      screen: lazySheetChrome(
+        () =>
+          (require("./screens/thread-settings.js") as typeof import("./screens/thread-settings.js"))
+            .ThreadSettingsScreen,
+      ),
       options: sheet("ThreadSettings", "Model"),
     },
     // Find in conversation. It opens part-way so the conversation it searches
     // stays in view, and a result returns to it at the message it names. Its bar
     // and field are the results list's held first row.
     ThreadFind: {
-      screen: ThreadFindScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/thread-find.js") as typeof import("./screens/thread-find.js"))
+            .ThreadFindScreen,
+      ),
       options: sheet("ThreadFind", "Find"),
     },
     // The same picker for a task not yet started, drawn as ThreadSettings is. A
     // choice is kept as it is made, so the bar's Close is its only way out.
     NewThread: {
-      screen: withSheetChrome(NewThreadScreen),
+      screen: lazySheetChrome(
+        () =>
+          (require("./screens/thread-settings.js") as typeof import("./screens/thread-settings.js"))
+            .NewThreadScreen,
+      ),
       options: sheet("NewThread", "Choose AI"),
     },
     // What a Request asks, when it's too much for its card. It opens part-way so
@@ -393,7 +559,11 @@ const RootStack = createNativeStackNavigator({
     // under its list, and only a single height keeps a pin where it was put.
     // Reviewing a Mac app before allowing it is a step inside it.
     RequestSheet: {
-      screen: RequestSheetScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./thread/request-sheet.js") as typeof import("./thread/request-sheet.js"))
+            .RequestSheetScreen,
+      ),
       options: ({ route }) =>
         sheet(
           "RequestSheet",
@@ -404,7 +574,11 @@ const RootStack = createNativeStackNavigator({
     // A file a link named: its lines, its image or its download, over everything,
     // with its own bar. Close returns to the words that named it.
     FileViewer: {
-      screen: FileViewerScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./thread/file-viewer.js") as typeof import("./thread/file-viewer.js"))
+            .FileViewerScreen,
+      ),
       options: {
         headerShown: false,
         presentation: screenPresentations.FileViewer,
@@ -414,7 +588,11 @@ const RootStack = createNativeStackNavigator({
     // One step of an agent's work, named whole under the sheet's bar. It opens
     // part-way so the transcript it came from stays in view.
     ThreadStep: {
-      screen: ThreadStepScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/thread-step.js") as typeof import("./screens/thread-step.js"))
+            .ThreadStepScreen,
+      ),
       options: sheet("ThreadStep", "Step"),
     },
     // Run details: what one of Opensteer's replies did on the way to it,
@@ -422,85 +600,254 @@ const RootStack = createNativeStackNavigator({
     // part-way, so the conversation it belongs to stays in view; a step in it
     // opens over that conversation once this sheet has closed.
     ConversationActivity: {
-      screen: ConversationActivityScreen,
+      screen: lazyScreen(
+        () =>
+          (
+            require("./screens/conversation-activity.js") as typeof import("./screens/conversation-activity.js")
+          ).ConversationActivityScreen,
+      ),
       options: sheet("ConversationActivity", "Run details"),
     },
     // What the connection pill opens, over whatever screen it was on. It is as
     // tall as what it says; other sessions in trouble are rows in it.
     ConnectionDetails: {
-      screen: ConnectionSheetScreen,
+      screen: lazyScreen(
+        () =>
+          (
+            require("./screens/connection-sheet.js") as typeof import("./screens/connection-sheet.js")
+          ).ConnectionSheetScreen,
+      ),
       options: sheet("ConnectionDetails", "Connection", "fit"),
     },
     // Every version of a message edited while it waited, from its "Edited"
     // mark. It is as tall as its versions, so the conversation stays in view.
     MessageHistory: {
-      screen: MessageHistoryScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/message-history.js") as typeof import("./screens/message-history.js"))
+            .MessageHistoryScreen,
+      ),
       options: sheet("MessageHistory", "Edit history", "fit"),
     },
     // Running now: what works for a conversation at this moment, from the
     // capsule over its composer. It opens part-way so the conversation stays
     // in view; a row opens over the conversation.
     RunningNow: {
-      screen: RunningNowScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/running-now.js") as typeof import("./screens/running-now.js"))
+            .RunningNowScreen,
+      ),
       options: sheet("RunningNow", "Running now"),
     },
     // Every agent the person connected, from the drawer: one list that opens part-way and grows.
     // A row closes it and opens that agent's work in the Thread screen a task opens in; its
     // bar is the sheet's own navigation bar (`withSheetChrome`), as the model picker's is.
     Agents: {
-      screen: withSheetChrome(AgentsScreen),
+      screen: lazySheetChrome(
+        () => (require("./screens/agents.js") as typeof import("./screens/agents.js")).AgentsScreen,
+      ),
       options: sheet("Agents", "Connected agents"),
     },
-    SettingsSetup: { screen: SettingsSetupScreen, options: { title: "Set up Opensteer" } },
-    SettingsAiSharing: { screen: SettingsAiSharingScreen, options: { title: "AI sharing" } },
-    SettingsGeneral: { screen: SettingsGeneralScreen, options: { title: "General" } },
-    SettingsAccount: { screen: SettingsAccountScreen, options: { title: "Account" } },
-    YourName: { screen: YourNameScreen, options: { title: "Your name" } },
+    SettingsSetup: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/settings-setup.js") as typeof import("./screens/settings-setup.js"))
+            .SettingsSetupScreen,
+      ),
+      options: { title: "Set up Opensteer" },
+    },
+    SettingsAiSharing: {
+      screen: lazyScreen(
+        () =>
+          (
+            require("./screens/settings-ai-sharing.js") as typeof import("./screens/settings-ai-sharing.js")
+          ).SettingsAiSharingScreen,
+      ),
+      options: { title: "AI sharing" },
+    },
+    SettingsGeneral: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/settings-home.js") as typeof import("./screens/settings-home.js"))
+            .SettingsGeneralScreen,
+      ),
+      options: { title: "General" },
+    },
+    SettingsAccount: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/settings-home.js") as typeof import("./screens/settings-home.js"))
+            .SettingsAccountScreen,
+      ),
+      options: { title: "Account" },
+    },
+    YourName: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/your-name.js") as typeof import("./screens/your-name.js"))
+            .YourNameScreen,
+      ),
+      options: { title: "Your name" },
+    },
     SettingsSessionDetail: {
-      screen: SettingsSessionDetailScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/settings-home.js") as typeof import("./screens/settings-home.js"))
+            .SettingsSessionDetailScreen,
+      ),
       options: { title: "Signed-in device" },
     },
-    SettingsAccess: { screen: AccessScreen, options: { title: "" } },
+    SettingsAccess: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/access-page.js") as typeof import("./screens/access-page.js"))
+            .AccessScreen,
+      ),
+      options: { title: "" },
+    },
     SettingsChooseApps: {
-      screen: ChooseAppsScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/access-page.js") as typeof import("./screens/access-page.js"))
+            .ChooseAppsScreen,
+      ),
       options: { title: "Choose apps", headerShown: Platform.OS !== "ios" },
     },
-    SettingsDevices: { screen: SettingsDevicesScreen, options: { title: "Devices" } },
-    SettingsMessaging: { screen: SettingsMessagingScreen, options: { title: "Messaging" } },
+    SettingsDevices: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/settings-home.js") as typeof import("./screens/settings-home.js"))
+            .SettingsDevicesScreen,
+      ),
+      options: { title: "Devices" },
+    },
+    SettingsMessaging: {
+      screen: lazyScreen(
+        () =>
+          (
+            require("./screens/settings-messaging.js") as typeof import("./screens/settings-messaging.js")
+          ).SettingsMessagingScreen,
+      ),
+      options: { title: "Messaging" },
+    },
     SettingsExternalAgents: {
-      screen: SettingsExternalAgentsScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/settings-home.js") as typeof import("./screens/settings-home.js"))
+            .SettingsExternalAgentsScreen,
+      ),
       options: { title: connectedAgentsCopy["agents.settings.label"] },
     },
-    ConnectedAgent: { screen: ConnectedAgentScreen, options: { title: "" } },
+    ConnectedAgent: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/connected-agent.js") as typeof import("./screens/connected-agent.js"))
+            .ConnectedAgentScreen,
+      ),
+      options: { title: "" },
+    },
     CloudComputer: {
-      screen: CloudComputerScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/cloud-computer.js") as typeof import("./screens/cloud-computer.js"))
+            .CloudComputerScreen,
+      ),
       options: { title: cloudComputerCopy["cloud.shortTitle"] },
     },
-    SettingsAI: { screen: SettingsAIScreen, options: { title: "AI" } },
-    SettingsPlugins: { screen: PluginsScreen, options: { title: "Plugins" } },
-    PluginSkills: { screen: PluginSkillsScreen, options: { title: "Skills" } },
-    PluginAccounts: { screen: PluginAccountsScreen, options: { title: "Connected accounts" } },
+    SettingsAI: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/settings-home.js") as typeof import("./screens/settings-home.js"))
+            .SettingsAIScreen,
+      ),
+      options: { title: "AI" },
+    },
+    SettingsPlugins: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/plugins.js") as typeof import("./screens/plugins.js")).PluginsScreen,
+      ),
+      options: { title: "Plugins" },
+    },
+    PluginSkills: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/plugins.js") as typeof import("./screens/plugins.js"))
+            .PluginSkillsScreen,
+      ),
+      options: { title: "Skills" },
+    },
+    PluginAccounts: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/plugin-accounts.js") as typeof import("./screens/plugin-accounts.js"))
+            .PluginAccountsScreen,
+      ),
+      options: { title: "Connected accounts" },
+    },
     // Pushed from Plugins. On iOS its search brings its own bar, whose back control the catalog
     // names; Android keeps this bar and its own back.
     PluginCatalog: {
-      screen: PluginCatalogScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/plugins.js") as typeof import("./screens/plugins.js"))
+            .PluginCatalogScreen,
+      ),
       options: { title: "Catalog", headerShown: Platform.OS !== "ios" },
     },
-    PluginDetail: { screen: PluginDetailScreen, options: { title: "Plugin" } },
+    PluginDetail: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/plugin-detail.js") as typeof import("./screens/plugin-detail.js"))
+            .PluginDetailScreen,
+      ),
+      options: { title: "Plugin" },
+    },
     // A sheet over the plugin or the Request that asked: a sign-in returns to it.
     PluginConnect: {
-      screen: PluginConnectScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/plugin-connect.js") as typeof import("./screens/plugin-connect.js"))
+            .PluginConnectScreen,
+      ),
       options: flow("PluginConnect", "Connect an account", "done"),
     },
     // One device, titled with its name once it loads, wherever it is opened from: the Home's
     // page, Devices, a tab on it, a reference in a conversation.
-    SettingsDeviceDetail: { screen: DevicePageScreen, options: { title: "Device" } },
+    SettingsDeviceDetail: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/device-page.js") as typeof import("./screens/device-page.js"))
+            .DevicePageScreen,
+      ),
+      options: { title: "Device" },
+    },
     // A device reached through a local server on one of the computers.
-    SettingsOtherDevice: { screen: OtherDeviceScreen, options: { title: "Device" } },
-    SettingsDeviceDataTools: { screen: DeviceDataToolsScreen, options: { title: "Device data" } },
+    SettingsOtherDevice: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/other-device.js") as typeof import("./screens/other-device.js"))
+            .OtherDeviceScreen,
+      ),
+      options: { title: "Device" },
+    },
+    SettingsDeviceDataTools: {
+      screen: lazyScreen(
+        () =>
+          (
+            require("./screens/device-data-tools.js") as typeof import("./screens/device-data-tools.js")
+          ).DeviceDataToolsScreen,
+      ),
+      options: { title: "Device data" },
+    },
     // A page a control of the Home's phone interface opens, under the control's own title.
     LayoutPage: {
-      screen: LayoutPageScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/layout-page.js") as typeof import("./screens/layout-page.js"))
+            .LayoutPageScreen,
+      ),
       options: ({ route }) => ({
         title:
           isRecord(route.params) && typeof route.params["title"] === "string"
@@ -508,24 +855,65 @@ const RootStack = createNativeStackNavigator({
             : "",
       }),
     },
-    SettingsSignIns: { screen: SettingsSignInsScreen, options: { title: "Sign-ins" } },
+    SettingsSignIns: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/settings-home.js") as typeof import("./screens/settings-home.js"))
+            .SettingsSignInsScreen,
+      ),
+      options: { title: "Sign-ins" },
+    },
     // What works before any Home is open, from the list of Homes. Everything else in Settings is
     // on a Home's own page.
-    Settings: { screen: SettingsScreen, options: { title: "Settings" } },
-    Chrome: { screen: ChromeScreen, options: { title: "Chrome" } },
+    Settings: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/settings-home.js") as typeof import("./screens/settings-home.js"))
+            .SettingsScreen,
+      ),
+      options: { title: "Settings" },
+    },
+    Chrome: {
+      screen: lazyScreen(
+        () => (require("./screens/chrome.js") as typeof import("./screens/chrome.js")).ChromeScreen,
+      ),
+      options: { title: "Chrome" },
+    },
     BrowserHistory: {
-      screen: BrowserHistoryScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/browser-history.js") as typeof import("./screens/browser-history.js"))
+            .BrowserHistoryScreen,
+      ),
       options: { title: "Browsing history" },
     },
-    BrowserProfiles: { screen: BrowserProfilesScreen, options: { title: "Browser profiles" } },
+    BrowserProfiles: {
+      screen: lazyScreen(
+        () =>
+          (
+            require("./screens/browser-profiles.js") as typeof import("./screens/browser-profiles.js")
+          ).BrowserProfilesScreen,
+      ),
+      options: { title: "Browser profiles" },
+    },
     // An agent's connection request, from the link its sign-in page opens on
     // this phone. Leaving it answers nothing; the request expires on its own.
     AgentAuthorization: {
-      screen: AgentAuthorizationScreen,
+      screen: lazyScreen(
+        () =>
+          (
+            require("./screens/agent-authorization.js") as typeof import("./screens/agent-authorization.js")
+          ).AgentAuthorizationScreen,
+      ),
       options: flow("AgentAuthorization", "Connect an agent", "cancel"),
     },
     SetUpPhone: {
-      screen: SetUpPhoneScreen,
+      screen: lazyScreen(
+        () =>
+          (
+            require("./phone-setup/setup-screen.js") as typeof import("./phone-setup/setup-screen.js")
+          ).SetUpPhoneScreen,
+      ),
       options: {
         gestureEnabled: false,
         headerShown: false,
@@ -533,13 +921,22 @@ const RootStack = createNativeStackNavigator({
       },
     },
     SetupAi: {
-      screen: SetupAiScreen,
+      screen: lazyScreen(
+        () =>
+          (require("./screens/setup-ai.js") as typeof import("./screens/setup-ai.js"))
+            .SetupAiScreen,
+      ),
       options: flow("SetupAi", "Your AI", "done"),
     },
     // Asked once, over Home, the first time this phone reaches a computer. It
     // sizes to its content and is dismissed like any sheet.
     NotificationsIntro: {
-      screen: NotificationsIntroScreen,
+      screen: lazyScreen(
+        () =>
+          (
+            require("./screens/notifications-intro.js") as typeof import("./screens/notifications-intro.js")
+          ).NotificationsIntroScreen,
+      ),
       options: sheet("NotificationsIntro", "Notifications", "fit"),
     },
   },

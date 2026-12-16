@@ -239,6 +239,10 @@ function readGoogleServicesFile(): string | undefined {
   );
 }
 
+// Matches `color.background` in `src/theme.ts` so native launch, window, and
+// adaptive icon surfaces match the app with no flash between frames.
+const launchBackgroundColor = "#080808";
+
 const config: ExpoConfig = {
   name: "Opensteer",
   // The Expo organization that owns the EAS project. EAS checks it against the project, and a
@@ -280,7 +284,7 @@ const config: ExpoConfig = {
   // Dark only. There is no light palette to switch to, so offering the choice
   // would be a setting that does nothing.
   userInterfaceStyle: "dark",
-  backgroundColor: "#080808",
+  backgroundColor: launchBackgroundColor,
   // There is no `newArchEnabled` here because SDK 58 has no other architecture:
   // React Native 0.86 dropped the legacy renderer, so the flag was removed from
   // the config type along with it.
@@ -373,7 +377,7 @@ const config: ExpoConfig = {
     ...(androidPushConfigured ? { googleServicesFile } : {}),
     adaptiveIcon: {
       foregroundImage: "./assets/adaptive-icon.png",
-      backgroundColor: "#080808",
+      backgroundColor: launchBackgroundColor,
       // There is no `newArchEnabled` here because SDK 58 has no other architecture:
       // React Native 0.86 dropped the legacy renderer, so the flag was removed from
       // the config type along with it.
@@ -432,15 +436,15 @@ const config: ExpoConfig = {
         icon: "./assets/notification-icon.png",
       },
     ],
+    // Registered before `expo-splash-screen` so its storyboard mod runs after
+    // `expo-splash-screen` removes the image and before the base mod writes XML.
+    ["./plugins/with-seamless-launch.cjs", { backgroundColor: launchBackgroundColor }],
     [
       "expo-splash-screen",
       {
-        backgroundColor: "#080808",
-        // There is no `newArchEnabled` here because SDK 58 has no other architecture:
-        // React Native 0.86 dropped the legacy renderer, so the flag was removed from
-        // the config type along with it.
-        image: "./assets/splash-icon.png",
-        imageWidth: 160,
+        // Keep the native launch surface matched to `color.background` with no
+        // separate branded logo step so the app opens straight into its screen.
+        backgroundColor: launchBackgroundColor,
       },
     ],
   ],
