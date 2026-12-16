@@ -587,6 +587,20 @@ export function AiEngineSettings({
     return () => window.removeEventListener("focus", check);
   });
 
+  // An engine installed from the list leaves it for a card of its own. Focus
+  // waits on its name, and follows it to the card unless the person moved on.
+  const followingInstall = useRef<string | null>(null);
+  useEffect(() => {
+    const driverKind = followingInstall.current;
+    if (driverKind === null) return;
+    const target = document.getElementById(engineFocusId(driverKind));
+    const active = document.activeElement;
+    if (active === target) return;
+    followingInstall.current = null;
+    if (target && (active === null || active === document.body))
+      target.focus({ preventScroll: true });
+  });
+
   const selectAction = (
     profile: HarnessSummary,
     catalog: HarnessCatalog | undefined,
@@ -965,7 +979,10 @@ export function AiEngineSettings({
             <InstallableEngines
               busy={pending !== null}
               engines={installable}
-              onInstall={installEngine}
+              onInstall={(engine) => {
+                followingInstall.current = engine.driverKind;
+                installEngine(engine);
+              }}
               statusOf={statusOf}
             />
           ) : null}
@@ -988,6 +1005,14 @@ export function AiEngineSettings({
       />
     </>
   );
+}
+
+/**
+ * Where keyboard focus waits on an engine while a step runs: its card's
+ * heading, or its name in the install list until it becomes a card.
+ */
+function engineFocusId(driverKind: string) {
+  return `settings-engine-${driverKind}`;
 }
 
 /** The engine's lab mark, or a terminal for an engine no lab is named for. */
@@ -1023,7 +1048,7 @@ function EngineCard({
   readonly onStep: (kind: "install" | "update") => void;
   readonly status: EngineStatus;
 }) {
-  const headingId = `settings-engine-${engine.driverKind}`;
+  const headingId = engineFocusId(engine.driverKind);
   const heading = useRef<HTMLHeadingElement>(null);
   const [manualOpen, setManualOpen] = useState(false);
   // The step's button goes away once it starts. Keep keyboard focus on this
@@ -1271,15 +1296,25 @@ function InstallableEngine({
   readonly status: EngineStatus;
 }) {
   const [commandOpen, setCommandOpen] = useState(false);
+  const name = useRef<HTMLSpanElement>(null);
   const { action, manual } = status;
-  const commandId = `settings-engine-${engine.driverKind}-install`;
+  const focusId = engineFocusId(engine.driverKind);
+  const commandId = `${focusId}-install`;
   const line = status.working ? status.label : (status.detail ?? status.label);
+  // Install goes away once it starts: keep focus on this engine, whose status
+  // announces the progress.
+  const install = () => {
+    name.current?.focus({ preventScroll: true });
+    onInstall();
+  };
   return (
     <div className="settings-engines__installable">
       <div className="card__row">
         <EngineMark driverKind={engine.driverKind} />
         <span className="card__row-body">
-          <span className="card__row-title">{engine.engineName}</span>
+          <span className="card__row-title" id={focusId} ref={name} tabIndex={-1}>
+            {engine.engineName}
+          </span>
           <span
             className={`card__row-detail${status.tone === "bad" ? " settings-engine__detail--bad" : ""}`}
             role="status"
@@ -1294,7 +1329,7 @@ function InstallableEngine({
               aria-label={action.accessibleLabel}
               className="btn btn--small"
               disabled={busy}
-              onClick={onInstall}
+              onClick={install}
               type="button"
             >
               {action.label}

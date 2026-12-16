@@ -2525,6 +2525,71 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it("reports a preference changed mid-update on that engine without touching its progress", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "engine-preference-updating-"));
+    const finish = join(directory, "finish");
+    const driverKind = HarnessIdSchema.parse("installed-preference-updating");
+    const registry = new HarnessRegistry();
+    registry.registerDriver(catalogDriver(driverKind), { status: "configured" });
+    const environmentId = createId("environment");
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    const reports = () =>
+      messages.flatMap((message) =>
+        message.type === "runner.harness-installation" ? [message.installation] : [],
+      );
+    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => ({
+      descriptor: { latestVersion: "2.0.0", scope: "all", update: "available", version: "1.0.0" },
+      plan: {
+        // Holds the update open until the test lets it fail, changing nothing.
+        args: [
+          "-e",
+          "const fs = require('node:fs'); const wait = () => fs.existsSync(process.argv[1]) ? process.exit(1) : setTimeout(wait, 20); wait();",
+          finish,
+        ],
+        environment: {},
+        executable: process.execPath,
+        installationKey: "npm:preference-updating",
+        serializationKey: "npm",
+        targetVersion: "2.0.0",
+      },
+    }));
+    const runtime = configuredRuntime({
+      environmentId,
+      registry,
+      privateStateDirectory: directory,
+    });
+    try {
+      await runtime.attach(
+        { ...testConnectionFence, leaseMs: 60_000, results: [], type: "host.executions.attached" },
+        sink,
+      );
+      expect(await runtime.handleCommand(updateCommand(environmentId, driverKind), sink)).toEqual({
+        status: "accepted",
+      });
+      expect(reports().at(-1)).toMatchObject({ automaticUpdates: false, update: "updating" });
+
+      expect(
+        await runtime.handleCommand(automaticUpdatesCommand(environmentId, true), sink),
+      ).toEqual({ status: "accepted" });
+      expect(reports().at(-1)).toMatchObject({ automaticUpdates: true, update: "updating" });
+      const listed = (await runtime.harnessDrivers()).find(
+        (driver) => driver.driverKind === driverKind,
+      );
+      expect(listed?.installation).toMatchObject({ automaticUpdates: true, update: "updating" });
+
+      // The outcome was built from the report taken before the change.
+      await writeFile(finish, "");
+      await vi.waitFor(
+        () => expect(reports().at(-1)).toMatchObject({ automaticUpdates: true, update: "failed" }),
+        { timeout: 5_000 },
+      );
+    } finally {
+      await runtime.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("allows an installed-engine update after sign-in has finished", async () => {
     const root = await mkdtemp(join(tmpdir(), "opensteer-engine-update-auth-"));
     const executable = join(root, "test-engine");

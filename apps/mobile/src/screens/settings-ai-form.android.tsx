@@ -212,6 +212,9 @@ function EngineStatusRows(props: {
           onPress={() => manual.url && form.onOpenGuide(manual.url)}
           title={manual.title}
         />
+      ) : manual ? (
+        // Only the tool that installed it can update it, and this says which.
+        <NoteRow text={manual.lead} />
       ) : null}
     </>
   );

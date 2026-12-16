@@ -1150,7 +1150,9 @@ label.machine-access__grant-head {
   font-weight: var(--weight-bold);
 }
 
-.settings-engine__title:focus {
+/* Where focus waits while a step runs: nothing to press, so no ring. */
+.settings-engine__title:focus,
+.settings-engines__installable .card__row-title:focus {
   outline: none;
 }
 

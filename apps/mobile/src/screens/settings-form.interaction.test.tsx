@@ -254,6 +254,23 @@ describe("Settings → AI services on a phone", () => {
     expect(form.onCopyCommand).toHaveBeenCalledWith("npm i -g @openai/codex@latest");
   });
 
+  it("says which tool updates an engine when there's no command to copy", async () => {
+    await render({
+      aiAccounts: aiAccounts({
+        ...updatable,
+        action: null,
+        manual: {
+          command: null,
+          lead: "Update this engine with mise.",
+          title: "How to update",
+          url: null,
+        },
+      }),
+      page: "ai",
+    });
+    expect(document.body.textContent).toContain("Update this engine with mise.");
+  });
+
   it("lists engines this computer could install after the installed ones, each with its step", async () => {
     const form = aiAccounts(updatable, {
       installable: [

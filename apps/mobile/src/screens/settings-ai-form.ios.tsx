@@ -266,6 +266,9 @@ function EngineStatusView(props: {
           onPress={() => manual.url && form.onOpenGuide(manual.url)}
           systemImage="arrow.up.right.square"
         />
+      ) : manual ? (
+        // Only the tool that installed it can update it, and this says which.
+        <Text modifiers={[secondary, footnote]}>{manual.lead}</Text>
       ) : null}
     </VStack>
   );

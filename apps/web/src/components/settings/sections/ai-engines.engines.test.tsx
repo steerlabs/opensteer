@@ -62,23 +62,31 @@ async function mount(
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
-  await act(async () => {
+  const render = (shown: readonly Environment[]) =>
     root.render(
       <MemoryRouter>
         <AiEngineSettings
           client={client}
-          environments={environments}
+          environments={shown}
           harnesses={harnesses}
           onAddAccount={vi.fn()}
           onAuthenticate={vi.fn()}
           onError={vi.fn()}
-          placements={threadPlacementOptions(environments, harnesses)}
+          placements={threadPlacementOptions(shown, harnesses)}
           updatesAvailable={options.updatesAvailable ?? true}
         />
       </MemoryRouter>,
     );
-  });
-  return { client, container, environment };
+  await act(async () => render(environments));
+  /** The page again, with the next snapshot's drivers. */
+  const rerender = (next: (driver: Driver) => Driver) =>
+    act(async () =>
+      render([
+        { ...environment, harnessDrivers: environment.harnessDrivers.map(next) },
+        ...environments.slice(1),
+      ]),
+    );
+  return { client, container, environment, rerender };
 }
 
 /** Every work location the mock reports, as the settings page receives them. */
@@ -436,6 +444,75 @@ describe("the engines this computer could install", () => {
     await act(async () => toggle.click());
     expect(list.hidden).toBe(false);
     await act(async () => refreshed.resolve());
+  });
+
+  it("keeps keyboard focus on an engine installed from the list, then on the card it becomes", async () => {
+    const { client, container, rerender } = await mount((driver) =>
+      driver.driverKind === "grok"
+        ? { ...driver, install: { status: "available" as const } }
+        : driver,
+    );
+    await act(async () => installList(container).toggle.click());
+    vi.spyOn(client, "dispatch").mockResolvedValue({
+      install: { status: "installing" },
+      type: "harness.install",
+    } as never);
+    vi.spyOn(client, "refresh").mockResolvedValue(undefined as never);
+    const grok = installRow(container, "Grok");
+    const install = button(grok, "Install Grok")!;
+    install.focus();
+
+    await act(async () => install.click());
+    // Install went away; focus waits on the engine's name while its status reports progress.
+    expect(document.activeElement?.textContent).toBe("Grok");
+    expect(grok.contains(document.activeElement)).toBe(true);
+
+    await rerender((driver) =>
+      driver.driverKind === "grok"
+        ? {
+            ...driver,
+            installation: {
+              latestVersion: null,
+              scope: "all",
+              update: "unknown",
+              version: "1.0.0",
+            },
+          }
+        : driver,
+    );
+    expect(document.activeElement).toBe(engineCard(container, "grok").querySelector("h3"));
+  });
+
+  it("leaves focus where the person moved it while an engine installed", async () => {
+    const { client, container, rerender } = await mount((driver) =>
+      driver.driverKind === "grok"
+        ? { ...driver, install: { status: "available" as const } }
+        : driver,
+    );
+    const toggle = installList(container).toggle;
+    await act(async () => toggle.click());
+    vi.spyOn(client, "dispatch").mockResolvedValue({
+      install: { status: "installing" },
+      type: "harness.install",
+    } as never);
+    vi.spyOn(client, "refresh").mockResolvedValue(undefined as never);
+    await act(async () => button(installRow(container, "Grok"), "Install Grok")!.click());
+    toggle.focus();
+
+    await rerender((driver) =>
+      driver.driverKind === "grok"
+        ? {
+            ...driver,
+            installation: {
+              latestVersion: null,
+              scope: "all",
+              update: "unknown",
+              version: "1.0.0",
+            },
+          }
+        : driver,
+    );
+    expect(document.activeElement).toBe(toggle);
   });
 
   it("opens on a failed install with the reason, Try again and the command to run", async () => {

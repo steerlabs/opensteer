@@ -1317,8 +1317,9 @@ export class RunnerRuntime {
       this.#refreshDriverInstallation(kind);
     }
     return drivers.map(({ kind, readiness }, index) => {
-      const installation =
+      const stored =
         this.#driverInstallationOperations.get(kind) ?? this.#driverInstallationFacts.get(kind);
+      const installation = stored && withAutomaticUpdates(stored, this.#automaticUpdates.current);
       if (readiness.status === "unavailable") {
         const install =
           this.#driverInstallOperations.get(kind) ??
@@ -1523,7 +1524,11 @@ export class RunnerRuntime {
     this.#pendingDriverInstallationAdvertisements.set(driverKind, pendingEntry);
     const connection = this.#connection ?? fallback;
     if (!connection) return;
-    await connection.send({ driverKind, installation, type: "runner.harness-installation" });
+    await connection.send({
+      driverKind,
+      installation: withAutomaticUpdates(installation, this.#automaticUpdates.current),
+      type: "runner.harness-installation",
+    });
     if (this.#pendingDriverInstallationAdvertisements.get(driverKind) === pendingEntry) {
       this.#pendingDriverInstallationAdvertisements.delete(driverKind);
     }
@@ -2697,14 +2702,21 @@ export class RunnerRuntime {
   /**
    * Changes the computer's preference, then reports it on every engine it
    * covers before accepting, so the Host's answer already reads the new value.
-   * An engine that is updating reports it when its update ends.
+   * An engine that is updating keeps its progress; only the preference changes.
    */
   async #setAutomaticUpdates(enabled: boolean, sink: RunnerMessageSink): Promise<CommandDecision> {
     await this.#automaticUpdates.setEnabled(enabled);
     const signal = this.#installationLifetime.signal;
     await Promise.all(
       this.#harnesses.listDrivers().map(async ({ kind }) => {
-        if (this.#driverMaintenance.has(kind)) return;
+        if (this.#driverMaintenance.has(kind)) {
+          // Its last report, which an update that hasn't started yet still stands by.
+          const last =
+            this.#driverInstallationOperations.get(kind) ?? this.#driverInstallationFacts.get(kind);
+          if (last?.automaticUpdates !== undefined)
+            await this.#publishDriverInstallation(kind, last, sink);
+          return;
+        }
         const resolved = await this.#harnesses.driverInstallation(kind, signal).catch(() => null);
         if (!resolved?.plan?.installationKey || this.#driverMaintenance.has(kind)) return;
         const { descriptor } = await this.#installationSnapshot(kind, resolved);
@@ -6585,6 +6597,22 @@ export function errorCatalog(
     setupMethods: [],
     status: "error",
   });
+}
+
+/**
+ * An installation the computer's one preference covers, reporting it as it is
+ * now: a report can be built before the preference changes and sent after,
+ * as an update's progress and outcome are.
+ */
+function withAutomaticUpdates(
+  installation: HarnessInstallation,
+  enabled: boolean | undefined,
+): HarnessInstallation {
+  return installation.automaticUpdates === undefined ||
+    enabled === undefined ||
+    installation.automaticUpdates === enabled
+    ? installation
+    : { ...installation, automaticUpdates: enabled };
 }
 
 function reject(

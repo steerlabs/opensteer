@@ -74,6 +74,14 @@ export class AutomaticEngineUpdates {
     return this.#enabled;
   }
 
+  /**
+   * The preference as last read or set. Known by the time any installation
+   * reports it, since reporting it is what reads it.
+   */
+  get current(): boolean | undefined {
+    return this.#enabled;
+  }
+
   /** A change starts every engine's wait again, so turning it on never updates at once. */
   setEnabled(enabled: boolean): Promise<void> {
     return this.#changes.run(async () => {
