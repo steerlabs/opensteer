@@ -594,7 +594,7 @@ function AgentName({
   const label = (
     <>
       <SentenceText parts={name.parts} quoteNames={false} />
-      {quiet ? <span className="connected-agent__distinction">{quiet}</span> : null}
+      {quiet ? <span className="connected-agent__distinction"> · {quiet}</span> : null}
     </>
   );
   return (
