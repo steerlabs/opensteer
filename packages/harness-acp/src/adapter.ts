@@ -1741,10 +1741,9 @@ class AcpHarnessSession implements HarnessSession {
     }
     // Opensteer resolves and reviews each effect itself. A tool title is not proof of its server.
     const mcp = acpMcpTool(request.toolCall);
+    const decision = this.#options.hooks.permissionDisposition?.(request, this.#context) ?? "ask";
     const disposition =
-      mcp && isOpensteerMcpServer(mcp.server)
-        ? "allow"
-        : (this.#options.hooks.permissionDisposition?.(request, this.#context) ?? "ask");
+      decision === "ask" && mcp && isOpensteerMcpServer(mcp.server) ? "allow" : decision;
     if (disposition === "allow" || disposition === "deny") {
       const selected = selectAutoPermissionOption(request.options, disposition);
       if (selected) return selected.id;

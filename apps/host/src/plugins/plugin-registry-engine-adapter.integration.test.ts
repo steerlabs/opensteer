@@ -36,6 +36,7 @@ import {
   taskArrangementMigrationName,
   harnessAuthRefusalMigrationName,
   pluginRulesMigrationName,
+  scriptReviewMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -349,6 +350,7 @@ it("migrates engine tables that predate the product tables, then installs the re
   );
   expect((await migrateToLatest(database)).results).toEqual([
     { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: scriptReviewMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   const store = new PluginAgentStore(database);
