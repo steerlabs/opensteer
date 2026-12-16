@@ -81,6 +81,15 @@ describe("two agents with the same name", () => {
     expect(words.get(second.id)).toContain(":00:48");
   });
 
+  it("keeps same-second additions distinct when the roster changes order", () => {
+    const first = connection({ createdAt: "2026-12-03T09:00:01.694Z" });
+    const second = connection({ createdAt: "2026-12-03T09:00:01.774Z" });
+    const words = connectedAgentDistinctions([second, first], { locale: "en-US" });
+    expect(words.get(first.id)).toMatch(/ \(1\)$/u);
+    expect(words.get(second.id)).toMatch(/ \(2\)$/u);
+    expect(connectedAgentDistinctions([first, second], { locale: "en-US" })).toEqual(words);
+  });
+
   it("falls back to when each was added, with the time when both came the same day", () => {
     const first = connection({ createdAt: "2026-12-03T09:00:00.000Z" });
     const second = connection({ createdAt: "2026-12-05T09:00:00.000Z" });

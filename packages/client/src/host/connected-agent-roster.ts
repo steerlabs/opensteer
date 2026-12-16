@@ -65,11 +65,30 @@ export function connectedAgentDistinctions(
   for (const group of groups.values()) {
     if (group.length < 2) continue;
     const first = group.map((connection) => [connection, firstWord(connection)] as const);
+    const byDate = new Map<string, DistinguishedConnection[]>();
     for (const [connection, word] of first) {
       const clashes = first.filter(([, other]) => other === word).length > 1;
       // Among words that tell them apart, the one with no word of its own stays plain.
-      const shown = clashes ? addedWord(connection, group, options.locale) : word;
-      if (shown) words.set(connection.id, shown);
+      if (!clashes) {
+        if (word) words.set(connection.id, word);
+        continue;
+      }
+      const date = addedWord(connection, group, options.locale);
+      if (date) {
+        const entries = byDate.get(date) ?? [];
+        entries.push(connection);
+        byDate.set(date, entries);
+      }
+    }
+    // Two clients can connect in the very same second. Keep their numbers
+    // stable even when recent activity changes the order of the roster.
+    for (const [date, entries] of byDate) {
+      entries.sort(
+        (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
+      );
+      entries.forEach(({ id }, index) =>
+        words.set(id, entries.length === 1 ? date : `${date} (${index + 1})`),
+      );
     }
   }
   return words;

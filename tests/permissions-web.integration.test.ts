@@ -788,6 +788,7 @@ it("keeps connected agents inside their selection and asks separately about chan
     return first;
   };
   helper.answer = () => ({ id: "R1" });
+  const headings = new Set<string>();
   for (const [agent, label, n] of [
     [all, "Everything I’ve allowed", 31],
     [selected, "Selected access", 35],
@@ -795,6 +796,12 @@ it("keeps connected agents inside their selection and asks separately about chan
     await open("/settings/external-agents/" + agent.id);
     await both((p) => p.getByRole("radio", { name: label, checked: true }).waitFor());
     await both((p) => radio(p, "Ask me").and(p.locator("[aria-checked=true],:checked")).waitFor());
+    await both(async (p) => {
+      const heading = await p.locator(".connected-agent__header h1").innerText();
+      expect(heading).toMatch(/Data app agent\s+·\s+Added /u);
+      headings.add(heading.replace(/\s+/gu, " "));
+    });
+    expect(headings.size).toBe(agent === all ? 1 : 2);
     await shot(n + "-agent");
     await open("/settings/plugins/installed/apple-reminders?device=" + mac.runnerId);
     await choose(n + 1 + "-ask", "Ask first");
