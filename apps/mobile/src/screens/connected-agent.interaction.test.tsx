@@ -774,7 +774,7 @@ describe("a chat on the phone", () => {
       ),
     );
     await vi.waitFor(() => expect(section("unreadable")).toBeDefined());
-    expect(row("unreadable", "unreadable").label).toBe("Couldn’t read your external agents.");
+    expect(row("unreadable", "unreadable").label).toBe("Couldn’t read your connected agents.");
     expect(section("gone")).toBeUndefined();
   });
 
@@ -1173,10 +1173,61 @@ describe("what a connected agent may use on the phone, device by device", () => 
     await press(phone);
     expect(section("master", state.sheet)?.rows[0]).toMatchObject({
       label: "Everything on this phone",
-      detail: "Its screen and its device data.",
+      detail: "Its screen and its plugins.",
       value: false,
     });
     expect(sheetKeys()).not.toContain("apps");
     expect(sheetKeys()).not.toContain("profiles");
   });
+});
+
+it("narrows a plugin grant, saves the mode and keeps the other device choices", async () => {
+  const client = new MockHostClient({ latencyMs: 0, accessRulesAvailable: true });
+  const dispatch = vi.spyOn(client, "dispatch");
+  await open("mcn_00000000-0000-4000-8000-000000000091", client);
+  await vi.waitFor(() =>
+    expect(row("scope", "selected")).toMatchObject({ selected: true, disabled: false }),
+  );
+  expect(section("mode")?.rows.map((r) => r.label)).toEqual(["Ask me", "Don’t ask"]);
+  const github = "plugin:plg_github";
+  await press(row(github, github));
+  expect(row(github, "use")).toMatchObject({ value: true });
+  await turn(row(github, "use"), false);
+  await vi.waitFor(() =>
+    expect(row(github, "use")).toMatchObject({ value: false, disabled: false }),
+  );
+  await press(row("mode", "full-access"));
+  await vi.waitFor(() =>
+    expect(row("mode", "full-access")).toMatchObject({ selected: true, disabled: false }),
+  );
+  const key = "device:rnr_11111111-1111-4111-8111-111111111111";
+  await press(row(key, key));
+  expect(section(key)?.rows.some((r) => r.kind === "toggle" && r.value)).toBe(true);
+  expect(dispatch.mock.calls.length).toBeGreaterThanOrEqual(2);
+});
+
+it("preserves an existing Auto mode through grant changes until explicitly replaced", async () => {
+  const client = new MockHostClient({
+    latencyMs: 0,
+    accessRulesAvailable: true,
+    connections: mockConnectedAgents("seeded").connections,
+  });
+  const dispatch = vi.spyOn(client, "dispatch");
+  await open(trips, client);
+  await vi.waitFor(() =>
+    expect(row("mode", "current")).toMatchObject({ kind: "text", label: "Auto" }),
+  );
+  await turn(row("tasks", "tasks"), false);
+  await vi.waitFor(() =>
+    expect(row("tasks", "tasks")).toMatchObject({ disabled: false, value: false }),
+  );
+  expect(
+    dispatch.mock.calls.find(([cmd]) => cmd.type === "connection.update")?.[0],
+  ).not.toHaveProperty("accessMode");
+  expect(row("mode", "current").label).toBe("Auto");
+  await press(row("mode", "approval-required"));
+  await vi.waitFor(() =>
+    expect(row("mode", "approval-required")).toMatchObject({ selected: true, disabled: false }),
+  );
+  expect(section("mode")?.rows.map((r) => r.label)).toEqual(["Ask me", "Don’t ask"]);
 });

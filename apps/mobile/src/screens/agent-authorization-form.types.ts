@@ -33,6 +33,7 @@ export type AgentAuthorizationFormProps =
     }
   | {
       readonly kind: "ready";
+      readonly selectionInvalid?: boolean;
       readonly title: string;
       /** Its provider's mark when the Home proved its origin, its initial otherwise; null on an older Home. */
       readonly mark: { readonly providerId: string | null; readonly initial: string } | null;

@@ -204,9 +204,13 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     expect(ownRequest.structuredContent).toMatchObject({
       pendingRequest: { id: ownedRequest.request.id },
     });
-    await expectUnknownTool(agent.client, "opensteer_request_read", {
-      requestId: hiddenRequest.request.id,
+    const readRequest = (requestId: string) => call("opensteer_request_read", { requestId });
+    expect((await readRequest(ownedRequest.request.id)).structuredContent).toMatchObject({
+      request: { id: ownedRequest.request.id, status: "pending" },
     });
+    const hidden = await readRequest(hiddenRequest.request.id);
+    expect(hidden.isError).toBe(true);
+    expect(hidden).toEqual(await readRequest(createId("request")));
 
     const ownNode = await subagent(storeFixture, ownRun.runId);
     const ownerNode = await subagent(storeFixture, f.run.id);
@@ -1247,20 +1251,9 @@ describeStore("a selected connection reads only its own lineage", (it) => {
       administration: {} as never,
       secretDigestKey: Buffer.alloc(32, 0x33),
       reads: () => ({
-        "requests.list": async () => ({
-          ok: true,
-          data: {
-            requests: (
-              await storeFixture.database
-                .selectFrom("requests")
-                .select(["id", "originatingThreadId"])
-                .where("requestedBy", "=", f.userId)
-                .where("status", "=", "pending")
-                .orderBy("id")
-                .execute()
-            ).map((request) => ({ request })),
-          },
-        }),
+        requests: async (owner) =>
+          (await storeFixture.store.requests.waitingOnUserPage({ userId: owner, limit: 100 }))
+            .requests,
       }),
     });
     const url = await serveMcp(storeFixture, { runScopes, commands });
@@ -1368,6 +1361,17 @@ describeStore("a selected connection reads only its own lineage", (it) => {
       };
     };
     const stateBefore = await stateRequests();
+    const listed = stateBefore.view.requests.find(
+      ({ request }) => request.id === visiblePending.request.id,
+    )!.request;
+    const detail = await callA("opensteer_request_read", { requestId: visiblePending.request.id });
+    expect(detail.structuredContent).toMatchObject({
+      request: { id: listed.id, kind: "person.question" },
+    });
+    for (const item of [listed, (detail.structuredContent as { request: unknown }).request]) {
+      for (const field of ["callId", "payload", "presentation", "settlement", "agentOperation"])
+        expect(item).not.toHaveProperty(field);
+    }
     expect(
       stateBefore.view.requests
         .filter(({ request }) => request.originatingThreadId === taskB)

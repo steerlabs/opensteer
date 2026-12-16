@@ -174,16 +174,17 @@ it("starts a device added without choices with every capability not yet allowed"
   expect(stored).toMatchObject({
     use: false,
     browser: false,
-    apps: false,
+    apps: true,
+    rules: { preset: "ask" },
     agents: false,
     reach: "nobody",
     commands: false,
   });
-  // Turning the device on allows nothing nobody chose: agents ask first.
+  // Apps being on lets an agent ask. No app is approved by this preset.
   expect(deviceAllowed({ ...stored, use: true })).toEqual({
     use: true,
     browser: false,
-    apps: false,
+    apps: true,
     files: false,
     commands: false,
     agents: false,
@@ -210,7 +211,7 @@ it("preserves false switches in old-shaped updates and fingerprints stale retry 
   expect(deviceAllowed((await policy(target.runnerId)).accessPolicy)).toEqual({
     use: false,
     browser: false,
-    apps: false,
+    apps: true,
     files: true,
     commands: true,
     agents: true,
@@ -234,7 +235,7 @@ it("preserves false switches in old-shaped updates and fingerprints stale retry 
 
 it("applies initial access only on first redemption and conflicts when replayed with different switches", async () => {
   const target = await device({ browser: false, apps: true, files: true });
-  expect((await policy(target.runnerId)).accessPolicy).toEqual({
+  expect((await policy(target.runnerId)).accessPolicy).toMatchObject({
     use: false,
     browser: false,
     apps: true,
@@ -257,7 +258,7 @@ it("applies initial access only on first redemption and conflicts when replayed 
     apps: false,
     files: false,
     commands: false,
-    agents: true,
+    agents: false,
   });
   await expect(
     store.createRunnerEnrollment({
@@ -295,7 +296,7 @@ it("keeps Run commands with Files when Files starts off and its master switch tu
   const target = await device({ browser: true, apps: true, files: false });
   const saved = (await policy(target.runnerId)).accessPolicy;
   // Run commands, omitted, follows Files: off with it.
-  expect(saved).toMatchObject({ reach: "nobody", commands: false, forwarding: true, shares: [] });
+  expect(saved).toMatchObject({ reach: "nobody", commands: false, forwarding: false, shares: [] });
   await store.updateMachineAccessPolicy({
     allowDeployment: true,
     ownerId: fixture.userId,
@@ -306,7 +307,7 @@ it("keeps Run commands with Files when Files starts off and its master switch tu
   expect((await policy(target.runnerId)).accessPolicy).toMatchObject({
     reach: "owner",
     commands: false,
-    forwarding: true,
+    forwarding: false,
     shares: [],
   });
 });
@@ -618,7 +619,7 @@ it("a main computer's handshake holds its policy to what a main computer's must"
   await db
     .updateTable("devices")
     .set({
-      accessPolicy: sql`access_policy || '{"use": false, "browser": false, "agents": false, "apps": false}'::jsonb`,
+      accessPolicy: sql`jsonb_set(access_policy,'{rules,apps}','"refuse"') || '{"use": false, "browser": false, "agents": false, "apps": false}'::jsonb`,
     })
     .where("id", "=", deviceId)
     .execute();

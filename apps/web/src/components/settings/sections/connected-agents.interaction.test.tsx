@@ -130,7 +130,7 @@ describe("Connected agents list", () => {
     host = seeded();
     const page = await mount(host);
     await vi.waitFor(() => expect(page.textContent).toContain("Grok"));
-    expect(page.querySelector("h1")?.textContent).toBe("External agents");
+    expect(page.querySelector("h1")?.textContent).toBe("Connected agents");
     // The person's own list: names plain, most recently used first; one that has done nothing
     // this app knows of says what it can use.
     expect(rows(page, "Connected")).toEqual([
@@ -215,7 +215,7 @@ describe("Connected agents list", () => {
     });
     await vi.waitFor(() =>
       expect(page.querySelector('[role="alert"]')?.textContent).toContain(
-        "Couldn’t read your external agents.",
+        "Couldn’t read your connected agents.",
       ),
     );
     expect(adds().every((disabled) => disabled)).toBe(true);
@@ -240,6 +240,15 @@ describe("Connected agents list", () => {
 });
 
 describe("one connected agent", () => {
+  it("separates the name from the date for same-named connections", async () => {
+    const agent = mockConnectedAgents("seeded").connections.find((item) => item.id === grok)!;
+    host = seeded([agent, { ...agent, id: claude as AgentConnection["id"] }]);
+    const page = await mount(host, `${base}/${grok}`);
+    await vi.waitFor(() =>
+      expect(page.querySelector("h1")?.textContent).toContain("Grok · Added "),
+    );
+  });
+
   it("keeps to its access and connection, and opens everything it did as its one view", async () => {
     const client = seeded();
     host = client;
@@ -721,7 +730,7 @@ describe("a chat, as a connected agent", () => {
     });
     const page = await mount(host, `${base}/${chat(1)}`);
     await vi.waitFor(() =>
-      expect(page.textContent).toContain("Couldn’t read your external agents."),
+      expect(page.textContent).toContain("Couldn’t read your connected agents."),
     );
     expect(page.textContent).not.toContain(agentWords("agent.notFound"));
     expect(buttonNamed(page, "Try again")).toBeTruthy();
@@ -748,7 +757,7 @@ describe("a chat, as a connected agent", () => {
       for (const listener of changed) listener();
     });
     await vi.waitFor(() =>
-      expect(page.textContent).toContain("Couldn’t read your external agents."),
+      expect(page.textContent).toContain("Couldn’t read your connected agents."),
     );
     const enabled = [
       ...page.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input"),
@@ -832,7 +841,7 @@ describe("a chat, as a connected agent", () => {
     host = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("chats-unreadable") });
     const page = await mount(host, `${base}/${chat(1)}`);
     await vi.waitFor(() =>
-      expect(page.textContent).toContain("Couldn’t read your external agents."),
+      expect(page.textContent).toContain("Couldn’t read your connected agents."),
     );
     expect(page.textContent).not.toContain("isn’t connected anymore");
     expect(buttonNamed(page, "Try again")).toBeTruthy();

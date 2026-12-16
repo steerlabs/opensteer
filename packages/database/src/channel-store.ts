@@ -1,3 +1,4 @@
+import { messagesSourceOn } from "./connection-liveness.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
@@ -404,13 +405,14 @@ export class ChannelStore {
           await revokeChannelConnectionsInTransaction(transaction, [connectionId]);
           return;
         }
+        const updatedAt = new Date();
         await transaction
           .updateTable("integrationConnections")
           .set({
             status: status === "connected" ? "pending" : status,
             statusDetail: status === "connected" ? "Reconnecting to messaging provider" : null,
             statusReason: null,
-            updatedAt: new Date(),
+            updatedAt,
           })
           .where("id", "=", connectionId)
           .where("connectionKind", "=", "channel")
@@ -425,7 +427,7 @@ export class ChannelStore {
           .execute();
         await transaction
           .updateTable("channelAccounts")
-          .set({ status: status === "paused" ? "paused" : "connected", updatedAt: new Date() })
+          .set({ status: status === "paused" ? "paused" : "connected", updatedAt })
           .where("connectionId", "=", connectionId)
           .execute();
       }),
@@ -517,7 +519,7 @@ export class ChannelStore {
       .where("integrationDefinitionId", "=", input.definitionId)
       .where("ownerUserId", "=", input.ownerUserId)
       .where(computerConnectionDeviceId, "=", deviceId)
-      .where("status", "!=", "revoked")
+      .where(messagesSourceOn())
       .executeTakeFirst();
     return row?.id ?? null;
   }
@@ -546,6 +548,9 @@ export class ChannelStore {
       ])
       .where("integrationConnections.id", "=", input.connectionId)
       .where("integrationConnections.provider", "=", input.provider)
+      .where(
+        sql<boolean>`(integration_connections.transport_kind <> 'computer' or exists(select from integration_connections messages where messages.id=integration_connections.source_connection_id and ${messagesSourceOn("messages")}))`,
+      )
       .where("integrationConnections.runnerId", "=", input.runnerId)
       .where("integrationConnections.status", "in", ["pending", "connected", "needs-attention"])
       .where("channelAccounts.status", "=", "connected")
@@ -653,13 +658,16 @@ export class ChannelStore {
     // Both rows in one transaction, the channel first then its account: two reports in flight
     // never leave the channel and its account saying different things.
     return this.#database.transaction().execute(async (transaction) => {
+      // Both dashboard lists order by update time. Use the Home clock for
+      // the whole report, as we do when creating or pausing a connection.
+      const updatedAt = new Date();
       const result = await transaction
         .updateTable("integrationConnections")
         .set({
           status,
           statusDetail: input.detail,
           statusReason: input.reason,
-          updatedAt: new Date(),
+          updatedAt,
         })
         .where("id", "=", input.connectionId)
         .where("connectionKind", "=", "channel")
@@ -686,7 +694,7 @@ export class ChannelStore {
           status === "connected" ? sql`account.metadata - 'initialCursor'` : sql`account.metadata`
         },
         status = ${accountStatus},
-        updated_at = now()
+        updated_at = ${updatedAt}
       from channel_accounts as before
       where before.id = account.id
         and account.connection_id = ${input.connectionId}
@@ -1351,6 +1359,7 @@ async function requireComputerChannelSource(
           "status",
         ])
         .where("id", "=", input.sourceConnectionId)
+        .where(messagesSourceOn())
         .forNoKeyUpdate()
         .executeTakeFirst()
     : undefined;

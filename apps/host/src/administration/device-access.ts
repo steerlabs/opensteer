@@ -50,7 +50,7 @@ export class DeviceAccessRefusal extends OpensteerError {
               : !useOn
                 ? `Agents can't use ${machineName ?? "this device"}. Do not request access.`
                 : capability === "agents"
-                  ? "Agents access is off. The person can turn it on in Opensteer."
+                  ? "Tasks and plugin servers don't run on this device. The person can allow all its files and commands, with Run tasks here on, in Devices."
                   : `${capability} is off. Use access_request if needed.`,
       details: {
         machineId,
@@ -135,7 +135,6 @@ export async function requireRunnerDeviceAccess(
   options: {
     readonly asleep?: boolean;
     readonly stopped?: boolean;
-    readonly agents?: boolean;
   } = {},
 ): Promise<void> {
   const runner = await database
@@ -165,14 +164,6 @@ export async function requireRunnerDeviceAccess(
       "device-access-off",
       runner.id,
       capability,
-      runner.name,
-      useOn(runner.accessPolicy),
-    );
-  if (options.agents && !deviceSwitchAdmits(runner.accessPolicy, "agents"))
-    throw new DeviceAccessRefusal(
-      "device-access-off",
-      runner.id,
-      "agents",
       runner.name,
       useOn(runner.accessPolicy),
     );

@@ -20,8 +20,6 @@ import {
 } from "@opensteer/protocol";
 import { ComputerAppError, RunFiles, type ComputerAppProvider } from "@opensteer/runner";
 import type WebSocket from "ws";
-import { startHeldRequest } from "../mcp/held-request.test-support.js";
-import { testRpcData } from "../server/test-host-api-request.js";
 import {
   connectComputerAppMachine,
   integrationGateway,
@@ -135,38 +133,6 @@ integration("files between a Run and an app on another computer", () => {
     closers.unshift(() => run.complete());
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
-    const held = await startHeldRequest(host, run.runId, () =>
-      gateway.call("access_request", {
-        ask: { kind: "data-app", access: "read-write", dataApp: "messages" },
-        reason: "Work with a photo",
-      }),
-    );
-    const [request] = await host.store.integrationRequests.listPendingIntegrationAccessRequests(
-      host.ownerId,
-    );
-    if (!request) throw new Error("The access Request was not created");
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        idempotencyKey: "files-access",
-        requestId: request.request.id,
-        expectedRevision: (await host.store.requests.revision(request.request.id))!,
-        response: {
-          kind: "external",
-          value: {
-            access: "read-write",
-            alias: "Messages on Studio Mac",
-            connectionId: enabled.connection.id,
-            decision: "fulfilled",
-            isDefault: true,
-          },
-        },
-        type: "request.respond",
-      },
-      { headers: host.ownerHeaders },
-    );
-    await expect(held.result).resolves.toMatchObject({ status: "fulfilled" });
     const namespace = localNamespace("messages-studio-mac", `app_device_${enabled.connection.id}`);
     return {
       caller,

@@ -9,7 +9,7 @@ import {
   type RequestSettlement,
 } from "@opensteer/core";
 import { deviceCapabilityName } from "@opensteer/client/computers";
-import { removedDeviceForId, removedDeviceLabel } from "@opensteer/client/host";
+import { removedDeviceForId, removedDeviceLabel, signedOutTaskHelp } from "@opensteer/client/host";
 import { deviceAccess, type MachineSummary, type RemovedDeviceSummary } from "@opensteer/protocol";
 import type { ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
@@ -80,7 +80,7 @@ export function UnifiedRequestBody(props: UnifiedRequestBodyProps): ReactNode {
           detail={
             isLimit
               ? "Your task paused until you sign in with another account or switch AI engines."
-              : "Sign back in to your AI account and this task will resume automatically."
+              : signedOutTaskHelp
           }
           tone="neutral"
         />

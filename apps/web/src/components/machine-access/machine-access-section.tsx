@@ -1,4 +1,8 @@
-import { machineAccessSharePathMaxBytes, type MachineSummary } from "@opensteer/protocol";
+import {
+  deviceAccess,
+  machineAccessSharePathMaxBytes,
+  type MachineSummary,
+} from "@opensteer/protocol";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import {
   useCallback,
@@ -64,6 +68,7 @@ export interface MachineAccessSectionProps {
   readonly ownership: MachineSummary["ownership"];
   /** Under a device's Files and commands switch, which owns reach, so no second switch. */
   readonly embedded?: boolean;
+  readonly activityOnly?: boolean;
 }
 
 /**
@@ -86,6 +91,7 @@ export function MachineAccessSection({
   deploymentName,
   desktopBridge,
   embedded = false,
+  activityOnly = false,
   machineId,
   machineName,
   machineRevision,
@@ -136,6 +142,7 @@ export function MachineAccessSection({
   // Turning the switch on admits the narrowest audience the Host will accept.
   const admitted = audiences[0]?.reach ?? null;
   const canSave = dirty && issues.length === 0 && !saving;
+  const showForwarding = !activityOnly || deviceAccess(access.policy).commands;
   const reachable = editor.draft.reach !== "nobody";
   // A folder row that fails validation must stay reachable even after reach is
   // set back to "No one": a disabled Save with its cause hidden is a dead end.
@@ -262,7 +269,11 @@ export function MachineAccessSection({
           not a heading and a row underneath repeating it. */}
       <header className="machine-access__header">
         <h3 id={headingId} ref={heading} tabIndex={-1}>
-          {embedded ? "Folders, commands and local services" : "Reachable by agents"}
+          {activityOnly
+            ? "Local services and sessions"
+            : embedded
+              ? "Folders, commands and local services"
+              : "Reachable by agents"}
         </h3>
         <span className="machine-access__status">
           {embedded ? null : (
@@ -297,205 +308,223 @@ export function MachineAccessSection({
           open the folders you share, and optionally run commands or reach local services.
         </p>
       )}
-      {!reachable && draftGrantsAnything(editor.draft) ? (
+      {!activityOnly && !reachable && draftGrantsAnything(editor.draft) ? (
         <p className="machine-access__lead machine-access__lead--note">
           Everything below is kept but has no effect.
         </p>
       ) : null}
 
-      <form className="machine-access__form" onSubmit={(event) => void save(event)}>
-        {/* Disabled as one while a save is in flight: an edit made then would be
+      {showForwarding ? (
+        <form className="machine-access__form" onSubmit={(event) => void save(event)}>
+          {/* Disabled as one while a save is in flight: an edit made then would be
             overwritten by the answer, so it is not accepted in the first place. */}
-        <fieldset className="machine-access__fields" disabled={saving}>
-          {reachable && audiences.length > 1 ? (
-            <div className="machine-access__group">
-              <div className="machine-access__who">
-                <label className="machine-access__who-label" htmlFor={whoId}>
-                  Who
-                </label>
-                <select
-                  className="select-input machine-access__who-select"
-                  id={whoId}
-                  onChange={(event) =>
-                    edit({
-                      reach: event.target.value === "owner" ? "owner" : "deployment",
-                      type: "reach-edited",
-                    })
-                  }
-                  value={editor.draft.reach}
-                >
-                  {audiences.map((option) => (
-                    <option key={option.reach} value={option.reach}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+          <fieldset className="machine-access__fields" disabled={saving}>
+            {!activityOnly && reachable && audiences.length > 1 ? (
+              <div className="machine-access__group">
+                <div className="machine-access__who">
+                  <label className="machine-access__who-label" htmlFor={whoId}>
+                    Who
+                  </label>
+                  <select
+                    className="select-input machine-access__who-select"
+                    id={whoId}
+                    onChange={(event) =>
+                      edit({
+                        reach: event.target.value === "owner" ? "owner" : "deployment",
+                        type: "reach-edited",
+                      })
+                    }
+                    value={editor.draft.reach}
+                  >
+                    {audiences.map((option) => (
+                      <option key={option.reach} value={option.reach}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-            </div>
-          ) : null}
+            ) : null}
 
-          {grantsShown ? (
-            <div className="machine-access__grants">
-              <p className="eyebrow machine-access__grants-label">What they can do</p>
-
-              <GrantRow detail={foldersCopy} glyph="folder" title="Open these folders">
-                {editor.draft.shares.length === 0 ? (
-                  <div className="machine-access__shares-empty">
-                    <span>No folders yet.</span>
-                    <button
-                      className="btn btn--small"
-                      onClick={() => edit({ type: "share-added" })}
-                      type="button"
-                    >
-                      Add folder
-                    </button>
-                  </div>
-                ) : (
+            {grantsShown ? (
+              <div className="machine-access__grants">
+                {activityOnly ? null : (
                   <>
-                    <div className="machine-access__shares">
-                      {editor.draft.shares.map((share, index) => (
-                        <div className="machine-access__share" key={index}>
-                          <input
-                            aria-label={`Folder ${index + 1} path for ${machineName}`}
-                            className="text-input machine-access__share-path"
-                            maxLength={machineAccessSharePathMaxBytes}
-                            onChange={(event) =>
-                              edit({ index, path: event.target.value, type: "share-path-edited" })
-                            }
-                            placeholder="/Users/person/Projects"
-                            value={share.path}
-                          />
-                          <select
-                            aria-label={`Folder ${index + 1} access for ${machineName}`}
-                            className="select-input machine-access__share-mode"
-                            onChange={(event) =>
-                              edit({
-                                index,
-                                mode: event.target.value === "read-write" ? "read-write" : "read",
-                                type: "share-mode-edited",
-                              })
-                            }
-                            value={share.mode}
-                          >
-                            <option value="read">Read only</option>
-                            <option value="read-write">Read &amp; write</option>
-                          </select>
-                          {desktopBridge ? (
-                            <button
-                              className="btn btn--small"
-                              onClick={() => void chooseFolder(index)}
-                              type="button"
-                            >
-                              Choose folder…
-                            </button>
-                          ) : null}
+                    <p className="eyebrow machine-access__grants-label">What they can do</p>
+
+                    <GrantRow detail={foldersCopy} glyph="folder" title="Open these folders">
+                      {editor.draft.shares.length === 0 ? (
+                        <div className="machine-access__shares-empty">
+                          <span>No folders yet.</span>
                           <button
-                            className="btn btn--ghost btn--small"
-                            onClick={() => edit({ index, type: "share-removed" })}
+                            className="btn btn--small"
+                            onClick={() => edit({ type: "share-added" })}
                             type="button"
                           >
-                            Remove
+                            Add folder
                           </button>
                         </div>
-                      ))}
-                    </div>
-                    <div className="machine-access__shares-actions">
-                      <button
-                        className="btn btn--small"
-                        disabled={editor.draft.shares.length >= shareLimit}
-                        onClick={() => edit({ type: "share-added" })}
-                        type="button"
-                      >
-                        Add folder
-                      </button>
-                    </div>
+                      ) : (
+                        <>
+                          <div className="machine-access__shares">
+                            {editor.draft.shares.map((share, index) => (
+                              <div className="machine-access__share" key={index}>
+                                <input
+                                  aria-label={`Folder ${index + 1} path for ${machineName}`}
+                                  className="text-input machine-access__share-path"
+                                  maxLength={machineAccessSharePathMaxBytes}
+                                  onChange={(event) =>
+                                    edit({
+                                      index,
+                                      path: event.target.value,
+                                      type: "share-path-edited",
+                                    })
+                                  }
+                                  placeholder="/Users/person/Projects"
+                                  value={share.path}
+                                />
+                                <select
+                                  aria-label={`Folder ${index + 1} access for ${machineName}`}
+                                  className="select-input machine-access__share-mode"
+                                  onChange={(event) =>
+                                    edit({
+                                      index,
+                                      mode:
+                                        event.target.value === "read-write" ? "read-write" : "read",
+                                      type: "share-mode-edited",
+                                    })
+                                  }
+                                  value={share.mode}
+                                >
+                                  <option value="read">Read only</option>
+                                  <option value="read-write">Read &amp; write</option>
+                                </select>
+                                {desktopBridge ? (
+                                  <button
+                                    className="btn btn--small"
+                                    onClick={() => void chooseFolder(index)}
+                                    type="button"
+                                  >
+                                    Choose folder…
+                                  </button>
+                                ) : null}
+                                <button
+                                  className="btn btn--ghost btn--small"
+                                  onClick={() => edit({ index, type: "share-removed" })}
+                                  type="button"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="machine-access__shares-actions">
+                            <button
+                              className="btn btn--small"
+                              disabled={editor.draft.shares.length >= shareLimit}
+                              onClick={() => edit({ type: "share-added" })}
+                              type="button"
+                            >
+                              Add folder
+                            </button>
+                          </div>
+                        </>
+                      )}
+                      {issueNotices}
+                    </GrantRow>
+
+                    <GrantRow
+                      chip={
+                        editor.draft.commands ? (
+                          <span className="chip chip--warn">Full account access</span>
+                        ) : null
+                      }
+                      control={
+                        <input
+                          aria-label={`Commands on ${machineName}`}
+                          checked={editor.draft.commands}
+                          className="switch"
+                          onChange={(event) =>
+                            edit({ commands: event.target.checked, type: "commands-edited" })
+                          }
+                          role="switch"
+                          type="checkbox"
+                        />
+                      }
+                      detail={commandsCopy}
+                      glyph="terminal"
+                      title="Run commands"
+                    >
+                      <p className="machine-access__footnote">{commandsFootnote}</p>
+                    </GrantRow>
                   </>
                 )}
-                {issueNotices}
-              </GrantRow>
 
-              <GrantRow
-                chip={
-                  editor.draft.commands ? (
-                    <span className="chip chip--warn">Full account access</span>
-                  ) : null
-                }
-                control={
-                  <input
-                    aria-label={`Commands on ${machineName}`}
-                    checked={editor.draft.commands}
-                    className="switch"
-                    onChange={(event) =>
-                      edit({ commands: event.target.checked, type: "commands-edited" })
-                    }
-                    role="switch"
-                    type="checkbox"
-                  />
-                }
-                detail={commandsCopy}
-                glyph="terminal"
-                title="Run commands"
-              >
-                <p className="machine-access__footnote">{commandsFootnote}</p>
-              </GrantRow>
-
-              <GrantRow
-                control={
-                  <input
-                    aria-label={`Port forwarding on ${machineName}`}
-                    checked={editor.draft.forwarding}
-                    className="switch"
-                    onChange={(event) =>
-                      edit({ forwarding: event.target.checked, type: "forwarding-edited" })
-                    }
-                    role="switch"
-                    type="checkbox"
-                  />
-                }
-                detail={forwardingCopy}
-                glyph="server"
-                note={editor.draft.commands ? forwardingRedundantCopy : null}
-                title="Reach local services"
-              />
-            </div>
-          ) : null}
-
-          <p className="machine-access__summary">
-            <Icon name={reachable ? "check-circle" : "shield"} />
-            <span>{machineAccessSummary(editor.draft, { deploymentName, machineName })}</span>
-          </p>
-
-          <div className="machine-access__actions">
-            <span className="machine-access__actions-note">
-              {dirty && liveCount > 0 ? sessionEndWarning(liveCount) : null}
-            </span>
-            {dirty ? (
-              <button className="btn btn--ghost" onClick={discard} type="button">
-                Discard changes
-              </button>
-            ) : null}
-            <button className="btn btn--primary" disabled={!canSave} type="submit">
-              {saving ? "Saving…" : machineAccessSaveLabel(liveCount)}
-            </button>
-          </div>
-          {conflict ? (
-            <div className="notice notice--warn" role="alert">
-              <div>
-                <span>{machineAccessConflictMessage}</span>
-                <span className="field__hint"> {machineAccessReloadHint}</span>
+                <GrantRow
+                  control={
+                    <input
+                      aria-label={`Port forwarding on ${machineName}`}
+                      checked={editor.draft.forwarding}
+                      className="switch"
+                      onChange={(event) =>
+                        edit({ forwarding: event.target.checked, type: "forwarding-edited" })
+                      }
+                      role="switch"
+                      type="checkbox"
+                    />
+                  }
+                  detail={forwardingCopy}
+                  glyph="server"
+                  note={editor.draft.commands ? forwardingRedundantCopy : null}
+                  title="Reach local services"
+                />
               </div>
-              <button className="btn btn--small" onClick={() => void reload()} type="button">
-                Reload
-              </button>
-            </div>
-          ) : null}
-          {error ? (
-            <p className="notice notice--error" role="alert">
-              {error}
-            </p>
-          ) : null}
-        </fieldset>
-      </form>
+            ) : null}
+
+            {!activityOnly ? (
+              <p className="machine-access__summary">
+                <Icon name={reachable ? "check-circle" : "shield"} />
+                <span>{machineAccessSummary(editor.draft, { deploymentName, machineName })}</span>
+              </p>
+            ) : null}
+
+            {!activityOnly || dirty ? (
+              <div className="machine-access__actions">
+                <span className="machine-access__actions-note">
+                  {dirty && liveCount > 0 ? sessionEndWarning(liveCount) : null}
+                </span>
+                {dirty ? (
+                  <button className="btn btn--ghost" onClick={discard} type="button">
+                    Discard changes
+                  </button>
+                ) : null}
+                <button className="btn btn--primary" disabled={!canSave} type="submit">
+                  {saving ? "Saving…" : machineAccessSaveLabel(liveCount)}
+                </button>
+              </div>
+            ) : null}
+            {conflict ? (
+              <div className="notice notice--warn" role="alert">
+                <div>
+                  <span>{machineAccessConflictMessage}</span>
+                  <span className="field__hint"> {machineAccessReloadHint}</span>
+                </div>
+                <button className="btn btn--small" onClick={() => void reload()} type="button">
+                  Reload
+                </button>
+              </div>
+            ) : null}
+            {error ? (
+              <p className="notice notice--error" role="alert">
+                {error}
+              </p>
+            ) : null}
+          </fieldset>
+        </form>
+      ) : (
+        <p className="settings-footnote">Port forwarding is off while commands are off.</p>
+      )}
+      {!showForwarding && error ? <p role="alert">{error}</p> : null}
 
       <div className="machine-access__activity">
         <p className="eyebrow">Connected now</p>

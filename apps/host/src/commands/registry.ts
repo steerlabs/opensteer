@@ -1,5 +1,8 @@
 import { OpensteerError } from "@opensteer/core";
+import type { AccessWriter } from "@opensteer/database";
 import {
+  type AccessSetCommand,
+  type AccessSetResult,
   type HostApiCommand,
   type HostApiCommandOutput,
   type HostApiServerContext,
@@ -78,6 +81,7 @@ type TriggerCommand = Extract<HostApiCommand, { readonly type: `trigger.${string
 export type CoreCommand = Exclude<
   HostApiCommand,
   | Extract<HostApiCommand, { type: `computer.view.${string}` }>
+  | Extract<HostApiCommand, { type: "access.set" }>
   | TriggerCommand
   | DeviceCommand
   | ChannelCommand
@@ -85,6 +89,12 @@ export type CoreCommand = Exclude<
   | PluginCommand
   | UiCommand
 >;
+
+/** `access.set`, the one write to what agents may use, as the Host wires it. */
+export type AccessCommand = (
+  command: AccessSetCommand,
+  writer: AccessWriter,
+) => Promise<AccessSetResult>;
 
 /** The families the person's commands reach, as the Host wires them. */
 export interface CommandFamilies {
@@ -98,6 +108,7 @@ export interface CommandFamilies {
   readonly devices: DeviceRpcOptions;
   readonly channels: ChannelService;
   readonly browserSources: BrowserSourceRpcOptions;
+  readonly access?: AccessCommand | undefined;
   readonly handleCoreCommand: (
     command: CoreCommand,
     context: HostApiServerContext,
@@ -121,6 +132,26 @@ export function createCommandRegistry(families: CommandFamilies): CommandRegistr
         accepts: "person",
         run: familyHandler(type, families),
       };
+  registry["access.set"] = {
+    accepts: "person",
+    run: async (actor, command, context) => {
+      if (command.type !== "access.set" || !families.access)
+        throw new OpensteerError({ code: "not_found", message: "Access settings unavailable." });
+      const { type, idempotencyKey, ...request } = command;
+      return families.access(command, {
+        ownerUserId: actor.userId,
+        identity: {
+          type,
+          idempotencyKey,
+          request,
+          requestedBy: actor.userId,
+          authoritySource: { kind: "person", ...actor.proposal?.proposedBy },
+          ...(actor.proposal?.readmit ? { admit: actor.proposal.readmit } : {}),
+        },
+        widens: presenceFor(families.presence, actor.session, command, context),
+      });
+    },
+  };
   return registry as CommandRegistry;
 }
 

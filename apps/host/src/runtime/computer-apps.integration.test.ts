@@ -1,7 +1,7 @@
+import { MachineAccessPolicyViewSchema } from "@opensteer/protocol";
 import { localNamespace } from "../plugins/provider-names.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { startHeldRequest } from "../mcp/held-request.test-support.js";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,7 +25,6 @@ import {
   requestComputerAppSetup,
   setComputerApp,
   contractOf,
-  grantAccess,
   scriptedHelper,
 } from "./computer-apps.test-support.js";
 import {
@@ -212,52 +211,12 @@ integration("computer apps", () => {
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
 
-    const held = await startHeldRequest(host, run.runId, () =>
-      gateway.call("access_request", {
+    expect(
+      await gateway.call("access_request", {
         ask: { kind: "data-app", access: "read", dataApp: "messages" },
         reason: "Read recent conversations",
       }),
-    );
-    const [readRequest] = await host.store.integrationRequests.listPendingIntegrationAccessRequests(
-      host.ownerId,
-    );
-    if (!readRequest) throw new Error("The read access Request was not created");
-    const allowRead = async (key: string) =>
-      testRpcData(
-        host.origin,
-        "commands.dispatch",
-        {
-          idempotencyKey: key,
-          requestId: readRequest.request.id,
-          expectedRevision: (await host.store.requests.revision(readRequest.request.id))!,
-          response: {
-            kind: "external",
-            value: {
-              access: "read",
-              alias: "Messages on Studio Mac",
-              connectionId: enabled.connection.id,
-              decision: "fulfilled",
-              isDefault: true,
-            },
-          },
-          type: "request.respond",
-        },
-        { headers: host.ownerHeaders },
-      );
-    // Allowing makes a standing grant: from a sign-in long ago with no device to prompt, the person
-    // is asked to confirm it's them, nothing is granted and the card still waits.
-    await host.store.database
-      .updateTable("authSessions")
-      .set({ signedInAt: new Date(Date.now() - 60 * 60_000) })
-      .where("userId", "=", host.ownerId)
-      .execute();
-    await expect(allowRead("messages-read-access-absent")).rejects.toThrow(/presence-required/u);
-    await expect(host.store.requests.get(readRequest.request.id)).resolves.toMatchObject({
-      status: "pending",
-    });
-    await ownerSignedInMomentsAgo(host);
-    await allowRead("messages-read-access");
-    await expect(held.result).resolves.toMatchObject({ status: "fulfilled" });
+    ).toMatchObject({ status: "fulfilled" });
     const messagesNamespace = localNamespace(
       "messages-studio-mac",
       `app_device_${enabled.connection.id}`,
@@ -278,39 +237,6 @@ integration("computer apps", () => {
       "messages-read-write",
     );
     await setComputerApp(host, computer, writeSetup, writeSetup.id);
-    const writeHeld = await startHeldRequest(host, run.runId, () =>
-      gateway.call("access_request", {
-        ask: { kind: "data-app", access: "read-write", dataApp: "messages" },
-        reason: "Send a message",
-      }),
-    );
-    const writeRequests = await host.store.integrationRequests.listPendingIntegrationAccessRequests(
-      host.ownerId,
-    );
-    const writeRequest = writeRequests.find(({ access }) => access === "read-write");
-    if (!writeRequest) throw new Error("The read-write access Request was not created");
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        idempotencyKey: "messages-write-access",
-        requestId: writeRequest.request.id,
-        expectedRevision: (await host.store.requests.revision(writeRequest.request.id))!,
-        response: {
-          kind: "external",
-          value: {
-            access: "read-write",
-            alias: "Messages on Studio Mac",
-            connectionId: enabled.connection.id,
-            decision: "fulfilled",
-            isDefault: true,
-          },
-        },
-        type: "request.respond",
-      },
-      { headers: host.ownerHeaders },
-    );
-    await expect(writeHeld.result).resolves.toMatchObject({ status: "fulfilled" });
     expect(
       (
         await pluginCall(gateway, sendMessage, {
@@ -346,8 +272,17 @@ integration("computer apps", () => {
       structuredContent: {
         error: {
           code: "access_denied",
+          access: {
+            because: "tools",
+            tool: "send_message",
+            target: {
+              kind: "plugin",
+              pluginId: "apple-messages",
+              source: { kind: "device", deviceId: computer.runnerId },
+            },
+          },
           message: "Apple Messages on Studio Mac allows reading only.",
-          next: `To send_message, call access_request {"ask":{"kind":"data-app","dataApp":"messages","computerId":"${computer.runnerId}","access":"read-write"},"reason":"<why you need it>"}; do not retry this call until it is fulfilled.`,
+          next: expect.stringContaining("Use its read operations"),
         },
       },
     });
@@ -360,19 +295,19 @@ integration("computer apps", () => {
     );
     await setComputerApp(host, computer, widenSetup, widenSetup.id);
     provider.holdNextWrite();
-    const appsOffWrite = pluginCall(gateway, sendMessage, {
+    const deviceOffWrite = pluginCall(gateway, sendMessage, {
       text: "apps off",
       to: { address: "friend@example.test" },
     });
     await withTimeout(provider.writeStarted, 3000, {
-      timeoutError: () => new Error("Apps-off write was not admitted"),
+      timeoutError: () => new Error("Device-off write was not admitted"),
     });
     const beforeSwitch = await host.store.database
       .selectFrom("devices")
       .select(["accessPolicy", "accessPolicyRevision"])
       .where("id", "=", DeviceIdSchema.parse(computer.runnerId))
       .executeTakeFirstOrThrow();
-    const updateSwitch = (apps: boolean, revision: number, key: string) =>
+    const updateSwitch = (use: boolean, revision: number, key: string) =>
       testRpcData(
         host.origin,
         "commands.dispatch",
@@ -381,12 +316,12 @@ integration("computer apps", () => {
           idempotencyKey: key,
           runnerId: computer.runnerId,
           expectedRevision: revision,
-          policy: { ...beforeSwitch.accessPolicy, apps },
+          policy: MachineAccessPolicyViewSchema.parse({ ...beforeSwitch.accessPolicy, use }),
         },
         { headers: host.ownerHeaders },
       );
-    await updateSwitch(false, beforeSwitch.accessPolicyRevision, "apps-off-during-write");
-    expect((await appsOffWrite).failure).toBe(
+    await updateSwitch(false, beforeSwitch.accessPolicyRevision, "device-off-during-write");
+    expect((await deviceOffWrite).failure).toBe(
       "Studio Mac did not confirm this. Check whether it happened before trying again.",
     );
     const offRefusal = await pluginCall(gateway, sendMessage, {
@@ -398,17 +333,26 @@ integration("computer apps", () => {
       structuredContent: {
         error: {
           code: "access_denied",
-          next: expect.stringContaining(`computerId=${computer.runnerId}, access=apps`),
+          message: "Apple Messages on Studio Mac is off for agents.",
+          access: {
+            because: "rule",
+            target: {
+              kind: "plugin",
+              pluginId: "apple-messages",
+              source: { kind: "device", deviceId: computer.runnerId },
+            },
+          },
         },
       },
     });
+    expect(provider.sent).toEqual(["hello"]);
     const connectionAfterOff = await host.store.database
       .selectFrom("integrationConnections")
       .select("status")
       .where("id", "=", enabled.connection.id)
       .executeTakeFirstOrThrow();
-    expect(connectionAfterOff.status).toBe("connected");
-    await updateSwitch(true, beforeSwitch.accessPolicyRevision + 1, "apps-on-after-write");
+    expect(connectionAfterOff.status).toBe("paused");
+    await updateSwitch(true, beforeSwitch.accessPolicyRevision + 1, "device-on-after-write");
 
     provider.holdNextWrite();
     const uncertain = pluginCall(gateway, sendMessage, {
@@ -458,21 +402,28 @@ integration("computer apps", () => {
       },
       { headers: host.ownerHeaders },
     );
-    const pendingHeld = await startHeldRequest(host, run.runId, () =>
-      gateway.call("access_request", {
-        ask: { kind: "data-app", access: "read-write", dataApp: "messages" },
-        reason: "Send a follow-up",
-      }),
-    );
-    const pending = await host.store.integrationRequests.listPendingIntegrationAccessRequests(
-      host.ownerId,
-    );
-    expect(pending).toHaveLength(1);
-    await revokeMachine(host, { key: "revoke-computer-app", runnerId: computer.runnerId });
-    await expect(host.store.requests.get(pending[0]!.request.id)).resolves.toMatchObject({
-      cancellationReason: null,
-      status: "pending",
+    const response = await gateway.callRaw("access_request", {
+      ask: {
+        kind: "data-app",
+        access: "read-write",
+        dataApp: "messages",
+        computerId: computer.runnerId,
+      },
+      reason: "Send a follow-up",
     });
+    expect(response).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: { access: { because: "tools", target: { pluginId: "apple-messages" } } },
+      },
+    });
+    expect(
+      await host.store.integrationRequests.listPendingIntegrationAccessRequests(host.ownerId),
+    ).toEqual([]);
+    expect(
+      (await host.store.requests.waitingOnUserPage({ userId: host.ownerId, limit: 10 })).requests,
+    ).toEqual([]);
+    await revokeMachine(host, { key: "revoke-computer-app", runnerId: computer.runnerId });
     await expect(
       host.store.database
         .selectFrom("requests")
@@ -503,7 +454,6 @@ integration("computer apps", () => {
         .execute(),
     ).resolves.toEqual([]);
     await run.complete();
-    await expect(pendingHeld.result).rejects.toThrow();
   }, 180_000);
 
   it("rejects out-of-sequence, malformed, and stale integration heartbeats", async () => {
@@ -601,38 +551,6 @@ integration("computer apps", () => {
     closers.unshift(() => run.complete());
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
-    const held = await startHeldRequest(host, run.runId, () =>
-      gateway.call("access_request", {
-        ask: { kind: "data-app", access: "read", dataApp: "messages" },
-        reason: "Read recent conversations",
-      }),
-    );
-    const [readRequest] = await host.store.integrationRequests.listPendingIntegrationAccessRequests(
-      host.ownerId,
-    );
-    if (!readRequest) throw new Error("The Personal read access Request was not created");
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        idempotencyKey: "personal-messages-read-access",
-        requestId: readRequest.request.id,
-        expectedRevision: (await host.store.requests.revision(readRequest.request.id))!,
-        response: {
-          kind: "external",
-          value: {
-            access: "read",
-            alias: "Messages on Studio Mac",
-            connectionId: enabled.connection.id,
-            decision: "fulfilled",
-            isDefault: true,
-          },
-        },
-        type: "request.respond",
-      },
-      { headers: host.ownerHeaders },
-    );
-    await expect(held.result).resolves.toMatchObject({ status: "fulfilled" });
     const queryMessages = `tools[${JSON.stringify(localNamespace("messages-studio-mac", `app_device_${enabled.connection.id}`))}].query_messages`;
     expect(await pluginPath(gateway, "query_messages", "query_messages")).toBe(queryMessages);
     expect((await pluginCall(gateway, queryMessages, { sql: "SELECT 1" })).value).toMatchObject({
@@ -727,17 +645,6 @@ integration("computer apps", () => {
       closers.unshift(() => run.complete());
       const gateway = await integrationGateway(run.integrationTools);
       closers.unshift(() => gateway.close());
-      await grantAccess(host, gateway, {
-        access: "read",
-        connectionId: calendar.connection.id,
-        integration: "apple-calendar",
-      });
-      await grantAccess(host, gateway, {
-        access: "read-write",
-        connectionId: reminders.connection.id,
-        integration: "apple-reminders",
-      });
-
       // 1. Full access not yet allowed: its tools are listed, and its namespace says why once.
       const calendarNamespace = () => gateway.call("plugin_search", { namespace: calendarSlug });
       const fullAccess =

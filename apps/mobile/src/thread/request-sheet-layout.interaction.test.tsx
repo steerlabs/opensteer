@@ -451,7 +451,7 @@ describe("a Mac app's review, a step of the sheet", () => {
           );
           const allow = () =>
             [...container.querySelectorAll<HTMLElement>("[data-pressable]")].find(
-              (control) => control.textContent === "Allow",
+              (control) => control.textContent === "Always allow",
             );
           await vi.waitFor(() => expect(allow()).toBeDefined());
           await act(async () => allow()!.click());
@@ -477,7 +477,7 @@ describe("a Mac app's review, a step of the sheet", () => {
             expect(Math.min(frame.width, frame.height)).toBeGreaterThanOrEqual(44);
             expect(inside(frame, side), "a bar control is past the sheet's side").toBe(true);
           }
-          for (const label of ["Not now", "Allow"]) {
+          for (const label of ["Not now", "Always allow"]) {
             const answer = [...container.querySelectorAll("[data-pressable]")].find(
               (control) => control.textContent === label,
             )!;

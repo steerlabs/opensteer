@@ -125,6 +125,7 @@ import {
   IdentityPasswordSchema,
   LocalPasswordRecoveryTokenSchema,
   MessageContentSchema,
+  TextMessageContentSchema,
   MessageEditViewSchema,
   MessageIdSchema,
   MessageRevisionViewSchema,
@@ -292,6 +293,7 @@ import {
   ShellSessionIdSchema,
   machineAccessHistoryMaxSessions,
 } from "./shell.js";
+import { AccessSetCommandSchema, AccessSetResultSchema, AccessViewSchema } from "./access.js";
 import {
   VoiceContextInputSchema,
   VoiceEmptyResultSchema,
@@ -435,6 +437,68 @@ export const ComputerAppSetupListResponseSchema = z.object({
     .max(1_000),
 });
 
+const ThreadSendMessageSchema = z
+  .strictObject({
+    content: MessageContentSchema,
+    delivery: ThreadInputPolicySchema.extract(["queue", "steer"]).optional().default("queue"),
+    compaction: CompactionSendChoiceSchema.optional(),
+    freshContext: z.boolean().optional(),
+    idempotencyKey: idempotencyKeySchema,
+    /** Sent only to a Host advertising `message-origin-v1`. */
+    origin: MessageOriginSchema.optional(),
+    threadId: ThreadIdSchema,
+    type: z.literal("thread.sendMessage"),
+    quotedMessageId: MessageIdSchema.optional(),
+  })
+  .refine((command) => !command.freshContext || command.delivery === "queue", {
+    message: "freshContext requires queue delivery",
+    path: ["freshContext"],
+  });
+
+// A direct agent message is text. Only people upload attachments and agents
+// pass places through task delegation, where reach is checked for both tasks.
+export const AgentThreadSendMessageSchema = ThreadSendMessageSchema.safeExtend({
+  content: TextMessageContentSchema,
+});
+
+// A review is bound both to the exact immutable build and to what it replaces.
+export const InterfaceReviewProposalSchema = z.strictObject({
+  type: z.literal("ui.activate"),
+  expectedActiveBuildId: UiBuildIdSchema.nullable(),
+  idempotencyKey: idempotencyKeySchema,
+  platform: UiPlatformSchema,
+  buildId: UiBuildIdSchema.nullable().describe("Use null for the standard interface"),
+});
+
+// The Mac app can split revocation from removal. Other callers ask to unlink.
+export const AccountUnlinkSchema = z.strictObject({
+  idempotencyKey: idempotencyKeySchema,
+  type: z.literal("personal.accountLink.unlink"),
+});
+
+export const ChromePairingSchema = z.strictObject({
+  type: z.literal("browser.source.pair"),
+  idempotencyKey: idempotencyKeySchema,
+  /** A repair replaces this source atomically and preserves its site grants. */
+  replaceSourceId: BrowserSourceIdSchema.optional(),
+});
+
+export const ChannelOwnerLinkSchema = z.strictObject({
+  type: z.literal("channel.me.link"),
+  idempotencyKey: idempotencyKeySchema,
+  accountId: ChannelAccountIdSchema,
+});
+
+// A request names an account. The person's client chooses a current sign-in
+// method for this account and connection.
+export const HarnessSignInProposalSchema = z.strictObject({
+  connectionSlot: z.string().min(1).max(100).optional(),
+  environmentId: EnvironmentIdSchema,
+  harnessInstanceId: HarnessInstanceIdSchema,
+  idempotencyKey: idempotencyKeySchema,
+  type: z.literal("harness.authentication.begin"),
+});
+
 // The goal the agent may ask for. The Mac observes identity and reads the current
 // assignment generation when the person completes the full command below.
 export const IphoneScreenAttachProposalSchema = z.strictObject({
@@ -532,25 +596,8 @@ const AgentOperationPageSchema = z.object({
   commands: z.array(AgentCommandActivitySchema).max(100),
 });
 
-export const AgentSendMessageSchema = z
-  .strictObject({
-    content: MessageContentSchema,
-    delivery: ThreadInputPolicySchema.extract(["queue", "steer"]).optional().default("queue"),
-    compaction: CompactionSendChoiceSchema.optional(),
-    freshContext: z.boolean().optional(),
-    idempotencyKey: idempotencyKeySchema,
-    /** Sent only to a Host advertising `message-origin-v1`. */
-    origin: MessageOriginSchema.optional(),
-    threadId: ThreadIdSchema,
-    type: z.literal("thread.sendMessage"),
-    quotedMessageId: MessageIdSchema.optional(),
-  })
-  .refine((command) => !command.freshContext || command.delivery === "queue", {
-    message: "freshContext requires queue delivery",
-    path: ["freshContext"],
-  });
-
 const otherCommandInputSchema = z.discriminatedUnion("type", [
+  AccessSetCommandSchema,
   IphoneScreenAttachCommandSchema,
   IphoneScreenDetachCommandSchema,
   ComputerViewCloseCommandSchema,
@@ -605,7 +652,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     threadId: ThreadIdSchema,
     type: z.literal("thread.icon.set"),
   }),
-  AgentSendMessageSchema.safeExtend({
+  ThreadSendMessageSchema.safeExtend({
     /** With task-message-model-v1, a queued task message keeps the choice made at Send. */
     taskModel: z
       .strictObject({
@@ -757,13 +804,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
       .optional()
       .describe("Stage for owner review by default. Only a direct owner action can activate."),
   }),
-  z.strictObject({
-    type: z.literal("ui.activate"),
-    expectedActiveBuildId: UiBuildIdSchema.nullable().optional(),
-    idempotencyKey: idempotencyKeySchema,
-    platform: UiPlatformSchema,
-    buildId: UiBuildIdSchema.nullable().describe("Use null for the standard interface"),
-  }),
+  InterfaceReviewProposalSchema.partial({ expectedActiveBuildId: true }),
   // Starts a task that rebuilds the active web interface on this Home's source and publishes it.
   // A phone layout depends on no source, so it has no update.
   z.strictObject({
@@ -919,14 +960,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     idempotencyKey: idempotencyKeySchema,
     type: z.literal("harness.install"),
   }),
-  z.strictObject({
-    connectionSlot: z.string().min(1).max(100).optional(),
-    environmentId: EnvironmentIdSchema,
-    harnessInstanceId: HarnessInstanceIdSchema,
-    idempotencyKey: idempotencyKeySchema,
-    methodId: z.string().min(1).max(100),
-    type: z.literal("harness.authentication.begin"),
-  }),
+  HarnessSignInProposalSchema.extend({ methodId: z.string().min(1).max(100) }),
   z.strictObject({
     environmentId: EnvironmentIdSchema,
     harnessInstanceId: HarnessInstanceIdSchema,
@@ -1005,10 +1039,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
    * Mac app sends it as two steps with its Account work between them: `revoke-sessions` ends the
    * Home's Remote access sessions, `remove-link` forgets the link. Without `step`, both.
    */
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
+  AccountUnlinkSchema.extend({
     step: z.enum(["revoke-sessions", "remove-link"]).optional(),
-    type: z.literal("personal.accountLink.unlink"),
   }),
   /**
    * Kept so older apps still parse: a Home refuses it with `conflict`, since Opensteer keeps no
@@ -1270,11 +1302,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
    * A code the person sends from their own account on the chat account, to link it as "me".
    * Linking another replaces the one linked before. Nothing is said in the chat.
    */
-  z.strictObject({
-    accountId: ChannelAccountIdSchema,
-    idempotencyKey: idempotencyKeySchema,
-    type: z.literal("channel.me.link"),
-  }),
+  ChannelOwnerLinkSchema,
   z.strictObject({
     connectionId: IntegrationConnectionIdSchema,
     idempotencyKey: idempotencyKeySchema,
@@ -1291,13 +1319,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     input: CreateBrowserProfileBodySchema,
     type: z.literal("browser.profile.create"),
   }),
-  z.strictObject({
-    // The new connection's device is what the Home verified about the caller, never named here.
-    idempotencyKey: idempotencyKeySchema,
-    /** When repairing an existing Chrome source, retire it atomically and carry its site grants over. */
-    replaceSourceId: BrowserSourceIdSchema.optional(),
-    type: z.literal("browser.source.pair"),
-  }),
+  ChromePairingSchema,
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
     name: BrowserSourceNameSchema,
@@ -1618,6 +1640,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.logout") }),
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.cancel") }),
   z.object({ tabId: TabIdSchema, type: z.literal("harness.authentication.browse") }),
+  AccessSetResultSchema,
   z.object({ type: z.literal("machine.revoke") }),
   z.object({ type: z.literal("machine.rename") }),
   z.object({ type: z.literal("machine.notice.dismiss") }),
@@ -2015,6 +2038,7 @@ const hostApiGroup3 = defineRpc({
   ),
   "personal.accountLink.get": declaration("GET", emptyInputSchema, PersonalAccountLinkStatusSchema),
   "plugins.overview.get": declaration("GET", z.strictObject({}), PluginsOverviewViewSchema),
+  "access.get": declaration("GET", z.strictObject({}), AccessViewSchema),
   "devices.overview.get": declaration("GET", z.strictObject({}), DevicesOverviewViewSchema),
   "plugins.installed.list": declaration(
     "GET",
@@ -2662,6 +2686,8 @@ export const hostFeatureCapabilities: Readonly<
   "command plugins.hosted.inspect": "plugin-account-access-v1",
   "command plugins.account.update": "plugin-account-access-v1",
   "command thread.place": "task-arrangement-v1",
+  "rpc access.get": "access-rules-v1",
+  "command access.set": "access-rules-v1",
 };
 
 export interface HostApiServerContext {

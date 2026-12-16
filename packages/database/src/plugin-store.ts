@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { commandNotFoundMessage } from "./resource-access.js";
+import { commandNotFoundMessage, pluginUnavailable } from "./resource-access.js";
 import { lockPersonalSyncState, withPersonalReadTransaction } from "./personal-transaction.js";
 import { publishThreadCard } from "./message-visibility.js";
 import { transcriptPreview } from "./transcript-store.js";
@@ -289,7 +289,7 @@ function activeEnabledVersions(db: Kysely<DatabaseSchema>, owner: UserId) {
     .where("plugin.ownerId", "=", owner)
     .where("plugin.deleting", "=", false)
     .where("version.prunedAt", "is", null)
-    .where("settings.access", "is distinct from", "off");
+    .where(sql<boolean>`${pluginUnavailable} is not true`);
 }
 
 const shared = sql<boolean>`exists (
@@ -432,7 +432,6 @@ export async function setPluginAuthor(
     .values({
       ownerUserId: ownerId,
       pluginId,
-      access: "all",
       author: chosen,
       versionAuthors,
     })
@@ -1039,7 +1038,7 @@ export class PluginStore {
         sql<string | null>`version.server->>'transportId'`.as("transportId"),
         sql<
           PluginInventoryItem["access"]
-        >`case when settings.access = 'off' then 'off' else 'all' end`.as("access"),
+        >`case when ${pluginUnavailable} then 'off' else 'all' end`.as("access"),
         sql<PluginInventoryItem["author"]>`coalesce(settings.author, 'agent')`.as("author"),
         sql<PluginInventoryItem["hosted"]>`case when hosted.plugin_id is not null then
           json_build_object('kind', hosted.kind, 'status', hosted.status) end`.as("hosted"),
@@ -1110,8 +1109,8 @@ export class PluginStore {
         .executeTakeFirst();
       if (!stored) return null;
       const settings = await tx
-        .selectFrom("pluginAgentSettings")
-        .select("access")
+        .selectFrom("pluginAgentSettings as settings")
+        .select(pluginUnavailable.as("off"))
         .where("ownerUserId", "=", owner)
         .where("pluginId", "=", pluginId)
         .executeTakeFirst();
@@ -1126,7 +1125,7 @@ export class PluginStore {
             ? pluginPlacement(placed)
             : null,
         hosted,
-        access: settings?.access === "off" ? "off" : "all",
+        access: settings?.off ? "off" : "all",
         author: stored.author,
       };
     });

@@ -1,3 +1,4 @@
+import { AgentRules } from "../../access/agent.js";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   accessTokenIdempotencyKey,
@@ -982,6 +983,7 @@ function TokenTab({
 }) {
   const { snapshot } = useShell();
   const { name, draft, mode } = form;
+  const [rulesReady, setRulesReady] = useState(false);
   const [editing, setEditing] = useState(false);
   const browser = agentBrowserOptions(snapshot);
   const names = { profiles: snapshot.browserProfiles, devices: grantDevices(snapshot.machines) };
@@ -1005,65 +1007,83 @@ function TokenTab({
           value={name}
         />
       </label>
-      <div className="card">
-        <div className="card__row">
-          <span className="card__row-body">
-            <span className="card__row-title">{agentWords("agents.token.canUse")}</span>
-            <span className="card__row-detail">{summary}</span>
-          </span>
-          <span className="card__row-actions">
-            <button
-              aria-expanded={editing}
-              className="btn btn--small"
-              onClick={() => setEditing(!editing)}
-              type="button"
-            >
-              {editing ? agentWords("agents.token.hide") : agentWords("agents.token.change")}
-            </button>
-          </span>
-        </div>
-      </div>
-      {editing ? (
-        <AgentGrantEditor
-          agent={name.trim() ? { name: name.trim() } : agentWords("agents.row.token")}
-          browser={browser}
+      {client.accessRulesAvailable?.() ? (
+        <AgentRules
+          onReady={setRulesReady}
           client={client}
-          disabled={busy}
+          browser={browser}
           draft={draft}
-          home={agentHomeName(snapshot)}
+          mode={mode}
+          disabled={busy}
           onChange={(next) => onChange({ ...form, draft: next })}
+          onMode={(next) => onChange({ ...form, mode: next })}
         />
-      ) : null}
-      <div className="field">
-        <span className="field__label" id="connect-token-safety">
-          {agentWords("agents.token.safety")}
-        </span>
-        <div
-          aria-labelledby="connect-token-safety"
-          className="segmented connect-safety"
-          role="radiogroup"
-        >
-          {connectionAccessModeOptions("agent").map((option) => (
-            <button
-              aria-checked={mode === option.mode}
-              className="segmented__option"
+      ) : (
+        <>
+          {" "}
+          <div className="card">
+            <div className="card__row">
+              <span className="card__row-body">
+                <span className="card__row-title">{agentWords("agents.token.canUse")}</span>
+                <span className="card__row-detail">{summary}</span>
+              </span>
+              <span className="card__row-actions">
+                <button
+                  aria-expanded={editing}
+                  className="btn btn--small"
+                  onClick={() => setEditing(!editing)}
+                  type="button"
+                >
+                  {editing ? agentWords("agents.token.hide") : agentWords("agents.token.change")}
+                </button>
+              </span>
+            </div>
+          </div>
+          {editing ? (
+            <AgentGrantEditor
+              agent={name.trim() ? { name: name.trim() } : agentWords("agents.row.token")}
+              browser={browser}
+              client={client}
               disabled={busy}
-              key={option.mode}
-              onClick={() => onChange({ ...form, mode: option.mode })}
-              role="radio"
-              type="button"
+              draft={draft}
+              home={agentHomeName(snapshot)}
+              onChange={(next) => onChange({ ...form, draft: next })}
+            />
+          ) : null}
+          <div className="field">
+            <span className="field__label" id="connect-token-safety">
+              {agentWords("agents.token.safety")}
+            </span>
+            <div
+              aria-labelledby="connect-token-safety"
+              className="segmented connect-safety"
+              role="radiogroup"
             >
-              {option.label}
-            </button>
-          ))}
-        </div>
-        <span className="field__hint">{connectionModeDescriptions[mode]}</span>
-      </div>
+              {connectionAccessModeOptions("agent").map((option) => (
+                <button
+                  aria-checked={mode === option.mode}
+                  className="segmented__option"
+                  disabled={busy}
+                  key={option.mode}
+                  onClick={() => onChange({ ...form, mode: option.mode })}
+                  role="radio"
+                  type="button"
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <span className="field__hint">{connectionModeDescriptions[mode]}</span>
+          </div>
+        </>
+      )}{" "}
       <SettingsError message={error} />
       <div className="form-actions">
         <button
           className="btn btn--primary"
-          disabled={busy || !name.trim() || !address}
+          disabled={
+            busy || !name.trim() || !address || (client.accessRulesAvailable?.() && !rulesReady)
+          }
           onClick={onCreate}
           type="button"
         >

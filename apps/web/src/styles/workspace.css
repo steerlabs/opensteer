@@ -5634,6 +5634,25 @@ html[data-row-sorting] * {
   min-width: 0;
 }
 
+.access-request .operation-request__says-text {
+  font-size: var(--text-sm);
+  color: var(--text-soft);
+}
+.access-request .operation-request__answers {
+  justify-content: flex-start;
+}
+.access-request .operation-request__after {
+  text-wrap: pretty;
+}
+.access-receipt {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.access-receipt .settings-link {
+  display: inline;
+}
 .operation-request__by {
   display: flex;
   align-items: center;

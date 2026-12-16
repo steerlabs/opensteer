@@ -162,6 +162,8 @@ export const HostCapabilitySchema = z.enum([
   "multi-mac-screen-drivers-v1",
   "automatic-models-v1",
   "plugin-account-access-v1",
+  /** One set of rules for what agents may use: `access.get` and `access.set`. */
+  "access-rules-v1",
   "model-access-v1",
   "notification-preview-v1",
   "tab-reopen-v1",

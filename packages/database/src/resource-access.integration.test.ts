@@ -16,6 +16,8 @@ import {
   authorizeTarget,
   bindingAgentConnectionId,
   coveredPluginServers,
+  intersectHeldGrants,
+  assertPluginDelegation,
   deviceSwitchAdmits,
   grantedDeviceApprovals,
   liveAgentConnection,
@@ -332,6 +334,82 @@ describeStore("a grant's covering resources", (it) => {
     };
   }
 
+  it("carries files, named server tools and account tools through standing, legacy edits and delegation", async ({
+    storeFixture,
+  }) => {
+    const { f, database, otherMac, connections, held, admit } = await coveringFixture(storeFixture);
+    const server = await seedLocalServer(database, f.runnerId, f.userId);
+    const target = { kind: "installed", pluginId: server.pluginId } as const;
+    const account = { accountId: "acc_work", access: "read" } as const;
+    const row = { kind: "plugin", target, access: "read", accounts: [account] } as const;
+    const selected = {
+      ...row,
+      tools: ["list", "post"],
+      accounts: [{ ...account, tools: ["list"] }],
+    };
+    const grant = {
+      scope: "selected" as const,
+      tasks: false,
+      resources: [selected],
+      files: [otherMac],
+    };
+    const created = await connections.create({
+      userId: f.userId,
+      label: "Named",
+      clientName: "Named",
+      accessMode: "full-access",
+      resource: "local",
+      grant,
+    });
+    await connections.connect(created.id, { accessHash: crypto.randomUUID() });
+    const parent = await held(created.id);
+    expect(parent).toMatchObject(grant);
+    expect(coveredPluginServers(parent)).toEqual([
+      {
+        pluginId: server.pluginId,
+        transportId: server.serverId,
+        access: "read",
+        tools: selected.tools,
+      },
+    ]);
+    const execution = await admit(created.id);
+    expect(() => assertPluginDelegation(execution, grant, "auto")).not.toThrow();
+    for (const resource of [
+      { ...selected, tools: ["other"] },
+      { ...selected, accounts: [{ ...account, tools: ["post"] }] },
+    ])
+      expect(() =>
+        assertPluginDelegation(execution, { ...grant, resources: [resource] }, "auto"),
+      ).toThrow();
+    const legacy = {
+      scope: "selected" as const,
+      tasks: true,
+      resources: [{ ...row, accounts: [account] }],
+    };
+    const edit = await connections.update(f.userId, {
+      connectionId: created.id,
+      grant: legacy,
+      expectedRevision: 1,
+    });
+    expect(edit.connection.grant).toEqual({ ...grant, tasks: true });
+    const update = (grant: AgentGrant) =>
+      connections.update(f.userId, {
+        connectionId: created.id,
+        grant,
+        expectedRevision: edit.connection.grantRevision!,
+      });
+    await expect(
+      update({ ...legacy, resources: [{ kind: "plugin", target, access: "read-write" }] }),
+    ).rejects.toThrow(/Update Opensteer/);
+    await update({ ...grant, files: [], resources: [{ ...selected, tools: ["list"] }] });
+    const child = intersectHeldGrants(parent, await held(created.id));
+    expect(child).not.toHaveProperty("files");
+    expect(coveredPluginServers(child)[0]?.tools).toEqual(["list"]);
+    expect(child).toMatchObject({
+      resources: [{ tools: ["list"], accounts: [{ tools: ["list"] }] }],
+    });
+  });
+
   it("a whole computer holds what is homed or approved there, now or later, and nothing else", async ({
     storeFixture,
   }) => {
@@ -429,7 +507,7 @@ describeStore("a grant's covering resources", (it) => {
     // A blocked approval is the person's last word on that app: covered or not, it lends nothing.
     await database
       .updateTable("integrationConnections")
-      .set({ computerBlockedAt: new Date() })
+      .set({ computerRule: "refuse" as const, status: "paused" })
       .where("id", "=", later as never)
       .execute();
     expect(await lent()).not.toContain(later);

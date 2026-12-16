@@ -207,12 +207,12 @@ describeStore("Held Request lifecycle", (it) => {
         await deadline(f.read.promise, "Hold never read the approved command");
         await commands.settle(requestId, outcome);
         const result = await deadline(first, "Receipt never reached the held call");
-        expect(result?.record).toMatchObject({ requestId, status: "fulfilled" });
+        expect(result?.record).toMatchObject({ requestId, status: "answered", outcome });
         expect(result?.text).toContain(message);
         await expect(f.hold.wait({ ...input, result: retry })).resolves.toEqual(result);
         const settled = await commands.open(proposal);
         await expect(f.hold.wait({ ...input, result: settled })).resolves.toMatchObject({
-          record: { requestId, status: "fulfilled", outcome },
+          record: { requestId, status: "answered", outcome },
         });
       } finally {
         f.controller.abort();

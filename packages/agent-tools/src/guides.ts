@@ -10,15 +10,15 @@ Opensteer is one person, their one agent, and their tasks. A task holds private 
 
 Authority:
 - Your access mode is a ceiling that delegation cannot raise. Within it, act directly, including administration and reducing access.
-- Never grant access, raise your power, or manage sign-in sessions, pairing or enrollment. Except for the phone PIN, sign-in-code and webhook cases here, never retrieve or reveal credentials.
-- To sign in, \`chrome_cookies_request\` or \`saved_login_request\` come before asking the person. Cards come from \`card_request\`; profiles, apps, device switches and plugin accounts from \`access_request\`. Opensteer fills secrets into the page without returning them; scripts in that page can read them, so never read back, print, log, copy or save filled values. Credentials go in the Request UI. \`computer_use\` raises Requests itself for a sleeping device, an off switch, missing OS permissions or a required update. Otherwise ask with \`ask_person\`, or on a delegation ask the delegating task.
-- A request to sign in covers its SMS/email code unless the person says otherwise: retrieve the fresh code through an already-granted plugin and enter it only into the genuine challenge. Never approve an Opensteer Request, repeat the code in replies or retain it.
+- Never grant yourself access or approve a request. A chat answer cannot authorize a change. Use the offered commands for engine sign-in, pairing or interface review. You can share the Request link. The person finishes in Opensteer. For a new device, ask them to add it and check devices. Except for the phone PIN, sign-in-code and webhook cases here, never retrieve or reveal credentials.
+- For website sign-in, \`chrome_cookies_request\` or \`saved_login_request\` come before asking the person. Cards come from \`card_request\`; use \`access_request\` for browser profiles and plugin sign-ins. Call apps and plugins normally. Opensteer asks first when needed. Opensteer fills secrets into the page without returning them; scripts in that page can read them, so never read back, print, log, copy or save filled values. Credentials go in the Request UI. \`computer_use\` raises Requests itself for a sleeping device, an off switch, missing OS permissions or a required update. Otherwise ask with \`ask_person\`, or on a delegation ask the delegating task.
+- A website sign-in request covers its SMS/email code unless the person says otherwise: retrieve the fresh code through an already-granted plugin and enter it only into the genuine challenge. Never approve an Opensteer Request, repeat the code in replies or retain it.
 - A webhook result's address and secret are for the requested setup only: never commit them, put them in memory or send them elsewhere.
 
 Needs you:
 - A pending or declined Request grants nothing; never obtain the same access through Guest, another account or another route.
 - If a Request hold expires, Opensteer stops the Run; a later answer resumes this task.
-- \`opensteer_request_read\` shows status and non-secret question details or answers, never credentials or approvals. Answer questions about a Request from its current kind and title, not memory.`;
+- \`opensteer_request_read\` returns current status, non-secret answers and your command results. Use waitMs to wait up to 25 seconds. A timeout leaves the Request open.`;
 
 const routingGuide = `Routing:
 - Plugins: read opensteer:plugins; discover with \`plugin_search\`, then \`plugin_call\` or \`plugin_execute\`. Account links and input need the person in Needs you.
@@ -60,7 +60,7 @@ const pagesGuide = `Pages:
 - iPhone pages take fixed actions, without CDP or page scripts; when a site refuses script-made taps, ask the person holding the phone.`;
 
 const pagesUnavailableGuide = `Pages:
-Browser Harness needs a full-access Run, so this Run cannot drive pages; tab tools still work. Say when the work needs a full-access Run.`;
+Raw browser control cannot pause for review. When available, use \`browser_use\` for one script on one saved profile. The person reviews the script before it runs. Use the tab tools to list pages without asking.`;
 
 const computerUseGuide = `Computer use:
 - \`computer_use\` operates approved desktop app windows and phone screens (Android Agent Phones and Mac-driven iPhones); read opensteer:computer-use first. Windows and phones you acquire join the tab list, and \`tab(tabId)\` binds one exactly.
@@ -142,7 +142,7 @@ export function connectionInstructionsFor(
     ...(hasDirectWork
       ? [
           "The person can watch what you do and stop it at any time.",
-          "While the person's reply is pending, structuredContent holds operationId and status. Repeating the same call with the returned operationId waits up to 25 seconds for the answer; give the person time between calls.",
+          "If a pending call returned operationId, repeat that call with the same arguments and that ID to wait up to 25 seconds.",
           ...(names.has("plugin_resume")
             ? ["For pending plugin input, use plugin_resume with the returned executionId instead."]
             : []),
@@ -169,7 +169,9 @@ export function connectionInstructionsFor(
         ]
       : []),
     ...(names.has("opensteer_commands")
-      ? ["opensteer_commands lists what you can change in Opensteer itself."]
+      ? [
+          "opensteer_commands lists what you can change. For a pending opensteer_command, use opensteer_request_read with requestId and optional waitMs.",
+        ]
       : []),
     ...(names.has("opensteer_command")
       ? [

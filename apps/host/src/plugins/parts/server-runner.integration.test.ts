@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import type { AgentGrant } from "@opensteer/core";
 import { createDatabase, PluginStore, pluginListLimit } from "@opensteer/database";
+import { MachineAccessPolicyViewSchema } from "@opensteer/protocol";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { sql } from "kysely";
@@ -316,7 +317,7 @@ it.for(["online", "offline"] as const)(
     };
     if (runnerState !== "online") await offline();
     if (runnerState === "offline") {
-      await setRunnerApps(host, device.id, false);
+      await setRunnerTasks(host, device.id, false);
       const reconciled = observeReconcile(host, device.runnerId);
       const waiting = await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
       await vi.waitFor(() => expect(reconciled()).toBe(true), { timeout: 15_000 });
@@ -325,7 +326,7 @@ it.for(["online", "offline"] as const)(
       await vi.waitFor(() =>
         expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
       );
-      await setRunnerApps(host, device.id, true);
+      await setRunnerTasks(host, device.id, true);
     }
     expect(
       await host.api["commands.dispatch"]({
@@ -362,10 +363,10 @@ it.for(["online", "offline"] as const)(
   },
 );
 
-async function setRunnerApps(
+async function setRunnerTasks(
   host: Awaited<ReturnType<typeof runnerHome>>["host"],
   deviceId: Awaited<ReturnType<typeof runnerHome>>["device"]["id"],
-  apps: boolean,
+  agents: boolean,
 ) {
   const policy = await host.store.database
     .selectFrom("devices")
@@ -377,7 +378,7 @@ async function setRunnerApps(
       type: "machine.access.update",
       deviceId,
       expectedRevision: Number(policy.accessPolicyRevision),
-      policy: { ...policy.accessPolicy, apps },
+      policy: { ...MachineAccessPolicyViewSchema.parse(policy.accessPolicy), agents },
       idempotencyKey: randomUUID(),
     }),
   ).toMatchObject({ ok: true, data: { outcome: "updated" } });
@@ -445,7 +446,7 @@ it("fails reconciliation when the selected grant no longer reaches the server's 
   expect(await attempts()).toEqual(before);
 }, 120_000);
 
-it("waits for the Apps switch to turn back on without marking the server failed", async (test) => {
+it("waits for the Run tasks switch to turn back on without marking the server failed", async (test) => {
   const { host, work, device, db } = await runnerHome(test);
   const agent = await connectAgent(host, { scope: "everything" });
   test.onTestFinished(() => agent.close());
@@ -465,7 +466,7 @@ it("waits for the Apps switch to turn back on without marking the server failed"
     vi.waitFor(() =>
       expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
     );
-  const setApps = async (apps: boolean) => {
+  const setTasks = async (agents: boolean) => {
     const policy = await db
       .selectFrom("devices")
       .select(["accessPolicy", "accessPolicyRevision"])
@@ -476,7 +477,7 @@ it("waits for the Apps switch to turn back on without marking the server failed"
         type: "machine.access.update",
         deviceId: device.id,
         expectedRevision: Number(policy.accessPolicyRevision),
-        policy: { ...policy.accessPolicy, apps },
+        policy: { ...MachineAccessPolicyViewSchema.parse(policy.accessPolicy), agents },
         idempotencyKey: randomUUID(),
       }),
     ).toMatchObject({ ok: true, data: { outcome: "updated" } });
@@ -484,7 +485,7 @@ it("waits for the Apps switch to turn back on without marking the server failed"
 
   await device.close();
   await offline();
-  await setApps(false);
+  await setTasks(false);
   const reconciled = observeReconcile(host, device.runnerId);
   const blocked = await reconnect();
   await vi.waitFor(() => expect(reconciled()).toBe(true), { timeout: 15_000 });
@@ -496,7 +497,7 @@ it("waits for the Apps switch to turn back on without marking the server failed"
 
   await blocked.close();
   await offline();
-  await setApps(true);
+  await setTasks(true);
   await reconnect();
   await vi.waitFor(
     async () => {
@@ -512,7 +513,7 @@ it("waits for the Apps switch to turn back on without marking the server failed"
   );
 }, 120_000);
 
-it("does not restart, without asking, a Full-access server whose connection was narrowed while its computer's Apps switch was off", async (test) => {
+it("does not restart, without asking, a Full-access server whose connection was narrowed while its computer's Run tasks switch was off", async (test) => {
   const { host, work, device, db } = await runnerHome(test);
   const agent = await connectAgent(host, { scope: "everything" });
   test.onTestFinished(() => agent.close());
@@ -532,7 +533,7 @@ it("does not restart, without asking, a Full-access server whose connection was 
     vi.waitFor(() =>
       expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
     );
-  const setApps = async (apps: boolean) => {
+  const setTasks = async (agents: boolean) => {
     const policy = await db
       .selectFrom("devices")
       .select(["accessPolicy", "accessPolicyRevision"])
@@ -543,7 +544,7 @@ it("does not restart, without asking, a Full-access server whose connection was 
         type: "machine.access.update",
         deviceId: device.id,
         expectedRevision: Number(policy.accessPolicyRevision),
-        policy: { ...policy.accessPolicy, apps },
+        policy: { ...MachineAccessPolicyViewSchema.parse(policy.accessPolicy), agents },
         idempotencyKey: randomUUID(),
       }),
     ).toMatchObject({ ok: true, data: { outcome: "updated" } });
@@ -562,10 +563,10 @@ it("does not restart, without asking, a Full-access server whose connection was 
     return ready;
   });
 
-  // The computer comes back with Apps off: the server waits, its running intent kept.
+  // The computer comes back with Run tasks off: the server waits, its running intent kept.
   await device.close();
   await offline();
-  await setApps(false);
+  await setTasks(false);
   const blocked = await reconnect();
   await vi.waitFor(() => expect(reconciles).toBeGreaterThan(0), { timeout: 15_000 });
   expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
@@ -588,7 +589,7 @@ it("does not restart, without asking, a Full-access server whose connection was 
 
   await blocked.close();
   await offline();
-  await setApps(true);
+  await setTasks(true);
   const seen = reconciles;
   await reconnect();
   await vi.waitFor(() => expect(reconciles).toBeGreaterThan(seen), { timeout: 15_000 });

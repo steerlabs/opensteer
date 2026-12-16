@@ -1,3 +1,4 @@
+import { accessAskAbout } from "./command-request-store.js";
 import {
   administrationCommand,
   type AdministrationCommandIdentity,
@@ -12,7 +13,7 @@ import {
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
-import type { BrowserSessionId, MachineAccessPolicy } from "@opensteer/protocol";
+import { compileDevicePolicy, type BrowserSessionId } from "@opensteer/protocol";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { cancelPending } from "./request-cancellation.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
@@ -22,16 +23,17 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue, type ChannelLinks } from "./store-primitives.js";
 
-const removedDeviceAccessPolicy: MachineAccessPolicy = {
-  use: false,
-  browser: false,
-  apps: false,
-  agents: false,
-  reach: "nobody",
-  commands: false,
+const removedDeviceAccessPolicy = compileDevicePolicy({
+  main: false,
+  off: true,
   shares: [],
-  forwarding: false,
-};
+  rules: {
+    preset: "ask",
+    apps: "refuse",
+    files: "refuse",
+    kept: { browser: false, runTasks: false, forwarding: false },
+  },
+});
 
 export async function lockDeviceRemovalInTransaction(
   transaction: Transaction<DatabaseSchema>,
@@ -286,6 +288,7 @@ export async function cancelRemovedDeviceRequestsInTransaction(
                 eb("kind", "=", "browser.password-sign-in"),
                 eb(sql<string>`payload->>'runnerId'`, "in", machineIds),
               ]),
+              accessAskAbout(machineIds),
             ]
           : []),
         ...(sessionIds.length

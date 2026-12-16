@@ -290,6 +290,43 @@ integration("Machine access session lifecycle", () => {
     expect(after).toMatchObject({ code: 0, stdout: "after\n" });
   }, 180_000);
 
+  it("closes an active SSH session and disables commands, forwarding and task placement on selecting folders", async () => {
+    scenario = await startShellAccessScenario(databaseUrl, {
+      policy: { ...openPolicy, agents: true, forwarding: true },
+    });
+    const { alias, host, launch, target } = scenario;
+    const command = startShim(launch, "ssh", [alias, "sleep 60"]);
+    const id = await activeSessionId(host, target.runnerId);
+    const deviceId = await host.store.requireSelfDeviceId(target.runnerId);
+    const saved = await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "access.set",
+        idempotencyKey: "folder-only",
+        change: {
+          kind: "files",
+          deviceId,
+          rule: "selected",
+          folders: [{ path: "/tmp", mode: "read" }],
+        },
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect(saved).toMatchObject({ outcome: "saved" });
+    expect((await command.exited).code).not.toBe(0);
+    await waitForCondition(async () =>
+      (await shellSessionRows(host)).some((r) => r.id === id && r.endReason === "policy-changed"),
+    );
+    expect((await host.store.getDevice(deviceId))?.accessPolicy).toMatchObject({
+      agents: false,
+      commands: false,
+      forwarding: false,
+      reach: "owner",
+    });
+    expect((await runShim(launch, "ssh", [alias, "true"])).code).toBe(126);
+  }, 90000);
+
   it("ends a live session on Stop, and says a second Stop ended nothing", async () => {
     scenario = await startShellAccessScenario(databaseUrl, {
       policy: openPolicy,
@@ -450,7 +487,7 @@ integration("Machine access session lifecycle", () => {
     });
   }, 180_000);
 
-  it("refuses a caller the machine's reach does not admit", async () => {
+  it("asks for files when remote access is turned off and reserves no shell session", async () => {
     scenario = await startShellAccessScenario(databaseUrl, {
       policy: openPolicy,
     });
@@ -472,10 +509,16 @@ integration("Machine access session lifecycle", () => {
     });
     const denied = await runShim(launch, "ssh", [alias, "true"]);
     expect(denied.code).toBe(255);
-    expect(denied.stderr).toContain(
-      `device-access-off: computerId=${target.runnerId}, capability=files.`,
-    );
-    expect(denied.stderr).toContain("Files and commands are off on Example Mac.");
+    expect(denied.stderr).toContain("The person was asked in Opensteer.");
+    const pending = (
+      await host.store.requests.waitingOnUserPage({ userId: host.ownerId, limit: 5 })
+    ).requests;
+    expect(pending).toHaveLength(1);
+    expect(denied.stderr).toContain(pending[0]!.request.id);
+    expect(pending[0]!.request.command?.command).toMatchObject({
+      type: "access.set",
+      change: { kind: "files", deviceId: target.runnerId, rule: "allow" },
+    });
     // A refusal reserves nothing, so no row was ever written for it: the one row is the admitted
     // session's, ended.
     const rows = await shellSessionRows(host);

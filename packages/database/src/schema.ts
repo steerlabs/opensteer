@@ -1,6 +1,7 @@
 import type {
   AgentGrant,
-  PluginAccountAccess,
+  AccessDecision,
+  ToolScope,
   AgentOperationDecision,
   AgentOperationId,
   AgentOperationEnding,
@@ -115,7 +116,7 @@ import type {
   BrowserSessionOpenerRecord,
   BrowserTabOpenBinding,
   HarnessInstanceCatalog,
-  MachineAccessPolicy,
+  StoredDevicePolicy,
   RunnerAuxiliaryFrameFence,
   RunnerDevice,
   RunnerModuleName,
@@ -707,6 +708,9 @@ interface RunnerEnrollmentTable {
  */
 interface HarnessInstanceTable {
   id: HarnessInstanceId;
+  /** A provider refusal the local catalog has not caught up with yet. */
+  authRefusedAt: NullableTimestamp;
+  authRefusedRunId: RunId | null;
   environmentId: EnvironmentId;
   driverKind: HarnessId;
   name: string;
@@ -1194,6 +1198,8 @@ export interface RequestTable {
   originatingHomeKey: Generated<string | null>;
   /** Unified settlement descriptor governing how this Request settles. */
   settlement: Generated<Readonly<Record<string, unknown>> | null>;
+  /** Digest of an unspent task script review. Only the Home may claim it, once. */
+  scriptReview: Generated<string | null>;
   /** The direct operation this Request decides, in its parts (`Request.agentOperation`). */
   agentOperation: Generated<Readonly<Record<string, unknown>> | null>;
   /** The Home command an agent proposed, in its parts (`Request.command`). */
@@ -1744,7 +1750,8 @@ export interface IntegrationConnectionTable {
    * index is byte-for-byte the key the code queries with.
    */
   computerAppKey: Generated<string | null>;
-  computerBlockedAt: NullableTimestamp;
+  computerRule: Generated<import("@opensteer/core").AccessDecision | null>;
+  computerTools: Generated<string[] | null>;
   computerPolicyRevision: Generated<number | null>;
   provider: string;
   integrationServerId: IntegrationServerId | null;
@@ -1881,7 +1888,7 @@ export interface IntegrationGrantTable {
   createdAt: Timestamp;
   updatedAt: Timestamp;
   revokedAt: NullableTimestamp;
-  status: "active" | "revoked";
+  status: "active" | "paused" | "revoked";
 }
 
 export interface ChannelAccountTable {
@@ -1928,16 +1935,6 @@ interface ChannelIngressEventTable {
   receivedAt: Timestamp;
   processedAt: NullableTimestamp;
   createdAt: Timestamp;
-  updatedAt: Timestamp;
-}
-
-interface ComputerUsePolicyTable {
-  deploymentId: DeploymentId;
-  /** Legacy storage name retained while the previous Host runs. */
-  runnerId: DeviceId;
-  ownerUserId: UserId;
-  appApproval: "ask" | "automatic";
-  revision: number;
   updatedAt: Timestamp;
 }
 
@@ -2249,10 +2246,15 @@ export interface DatabaseSchema {
     encryptedPayload: Buffer;
   };
   pluginAgentSettings: {
-    accountAccess: Generated<PluginAccountAccess | null>;
+    decision: Generated<AccessDecision>;
+    tools: Generated<ToolScope>;
+    accountRules: Generated<
+      { accountId: string; decision: AccessDecision | null; tools: ToolScope }[]
+    >;
+    askUnlisted: Generated<boolean>;
+    revision: Generated<number>;
     ownerUserId: UserId;
     pluginId: string;
-    access: "all" | "off";
     author: "catalog" | "agent";
     versionAuthors: JsonColumn<Record<string, "catalog" | "agent">>;
   };
@@ -2533,7 +2535,6 @@ export interface DatabaseSchema {
     deploymentId: string | null;
   };
   attachments: AttachmentTable;
-  computerUsePolicies: ComputerUsePolicyTable;
   computerUseStops: ComputerUseStopTable;
   computerAppSetupRequests: ComputerAppSetupRequestTable;
   deployments: DeploymentTable;
@@ -2950,7 +2951,7 @@ export interface DeviceTable {
   kind: DeviceKind;
   platform: DevicePlatform | null;
   form: DeviceForm | null;
-  accessPolicy: JsonColumn<MachineAccessPolicy>;
+  accessPolicy: JsonColumn<StoredDevicePolicy>;
   accessPolicyRevision: Generated<number>;
   screenIdentityHash: ColumnType<string | null, string | null | undefined, string | null>;
   facts: ColumnType<DeviceFacts, DeviceFacts | undefined, DeviceFacts>;

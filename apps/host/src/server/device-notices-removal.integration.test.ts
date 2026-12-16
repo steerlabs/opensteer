@@ -266,19 +266,6 @@ it("cleans up Chrome site grants, approvals, policies, notices on device removal
     })
     .execute();
 
-  // Seed a computer_use_policies entry for this device.
-  await host.store.database
-    .insertInto("computerUsePolicies")
-    .values({
-      deploymentId: deployment.id,
-      runnerId: deviceId,
-      ownerUserId: host.ownerId,
-      appApproval: "automatic",
-      revision: 1,
-      updatedAt: new Date(),
-    })
-    .execute();
-
   // Remove the device via machine.revoke.
   await testRpcData(
     host.origin,
@@ -305,13 +292,6 @@ it("cleans up Chrome site grants, approvals, policies, notices on device removal
     .executeTakeFirstOrThrow();
   expect(revokedGrant.revokedAt).not.toBeNull();
 
-  // Computer use policy is deleted and device accessPolicy is cleared.
-  const remainingPolicy = await host.store.database
-    .selectFrom("computerUsePolicies")
-    .select("runnerId")
-    .where("runnerId", "=", deviceId)
-    .executeTakeFirst();
-  expect(remainingPolicy).toBeUndefined();
   const removedDeviceRow = await host.store.database
     .selectFrom("devices")
     .select(["accessPolicy", "removedAt"])

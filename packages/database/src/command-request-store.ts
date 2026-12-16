@@ -1,7 +1,10 @@
+import { accessSubject } from "./access-target.js";
+import { accessChangeTarget, AccessChangeSchema } from "@opensteer/protocol";
 import { commandNotFoundMessage } from "./resource-access.js";
 import {
   commandAgentStatus,
   commandRequestReportedFailure,
+  commandStartedWork,
   commandRequestAnswers,
   CommandRequestPartSchema,
   createId,
@@ -21,6 +24,7 @@ import {
 } from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { outsideProse } from "@opensteer/protocol/command-review";
+import { cancelPending } from "./request-cancellation.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import {
   assertRequestRevision,
@@ -32,6 +36,7 @@ import { readRequestSettlementProvenance, requestSettlementActor } from "./reque
 import {
   enqueueContinuation,
   lockActiveDurableRequestAuthority,
+  type ObservedAction,
   type RequestOriginInput,
   type RequestStore,
 } from "./request-store.js";
@@ -114,9 +119,12 @@ export function settledPresentation(
 ): RequestPresentation {
   const sentence = part.sentence ?? part.summary;
   const reportedFailure = commandRequestReportedFailure(outcome);
+  const started = commandStartedWork(part.type);
   const [title, said] =
     outcome.status === "done"
-      ? ["Done", "You approved this, and it was done."]
+      ? started
+        ? ["Started", started]
+        : ["Done", "You approved this, and it was done."]
       : outcome.status === "failed"
         ? [
             "Did not happen",
@@ -186,7 +194,10 @@ async function answeredBeforeAsking(
   input: {
     readonly ownerUserId: UserId;
     readonly callId: string;
-    readonly part: Pick<CommandRequestPart, "askKey" | "argumentsDigest" | "proposer">;
+    readonly part: Pick<
+      CommandRequestPart,
+      "askKey" | "argumentsDigest" | "proposer" | "alsoCovers"
+    >;
     readonly now: Date;
   },
 ): Promise<CommandRequestOpened | null> {
@@ -229,31 +240,34 @@ async function answeredBeforeAsking(
       });
     return { status: "pending" as const, request: requestFromRow(open), replayed: true };
   }
-  const since = new Date(input.now.getTime() - declineRemembered);
-  const declines = await database
-    .selectFrom("requests")
-    .select(["id", "command", "response"])
-    .where("requestedBy", "=", owner)
-    .where("status", "=", "declined")
-    .where("command", "is not", null)
-    .where(sql<boolean>`command->>'askKey' = ${input.part.askKey}`)
-    .where("resolvedAt", ">", since)
-    .orderBy("resolvedAt", "desc")
-    .execute();
-  // Only the person's no counts; their saying they did it themselves is no refusal.
-  const noes = declines.filter(
-    (row) =>
-      commandAgentStatus({ status: "declined", response: row.response as never }) === "declined",
-  );
-  // The same proposal the person declined is answered as declined, with nothing opened.
-  const same = noes.find(
-    (row) =>
-      CommandRequestPartSchema.parse(row.command).argumentsDigest === input.part.argumentsDigest,
-  );
-  if (same) return { status: "declined", requestId: same.id };
-  // After enough noes about this thing, this proposer is answered no about it for a while.
-  if (noes.length >= commandAskLimits.declinesBeforeQuiet)
-    return { status: "declined", requestId: noes[0]!.id };
+  // An automatic access ask is keyed by Run/operation. Only its own replay remembers Not now.
+  if (!input.part.alsoCovers) {
+    const since = new Date(input.now.getTime() - declineRemembered);
+    const declines = await database
+      .selectFrom("requests")
+      .select(["id", "command", "response"])
+      .where("requestedBy", "=", owner)
+      .where("status", "=", "declined")
+      .where("command", "is not", null)
+      .where(sql<boolean>`command->>'askKey' = ${input.part.askKey}`)
+      .where("resolvedAt", ">", since)
+      .orderBy("resolvedAt", "desc")
+      .execute();
+    // Only the person's no counts; their saying they did it themselves is no refusal.
+    const noes = declines.filter(
+      (row) =>
+        commandAgentStatus({ status: "declined", response: row.response as never }) === "declined",
+    );
+    // The same proposal the person declined is answered as declined, with nothing opened.
+    const same = noes.find(
+      (row) =>
+        CommandRequestPartSchema.parse(row.command).argumentsDigest === input.part.argumentsDigest,
+    );
+    if (same) return { status: "declined", requestId: same.id };
+    // After enough noes about this thing, this proposer is answered no about it for a while.
+    if (noes.length >= commandAskLimits.declinesBeforeQuiet)
+      return { status: "declined", requestId: noes[0]!.id };
+  }
   const waiting = await pendingCommand(database, owner)
     .select(sql<number>`count(*)::int`.as("count"))
     .where(sql<boolean>`command->'proposer'->>'key' = ${input.part.proposer.key}`)
@@ -296,73 +310,96 @@ export class CommandRequestStore {
    * person declined is answered as declined for a day (`declineRemembered`).
    */
   async open(input: OpenInput): Promise<CommandRequestOpened> {
-    return this.#open(input);
+    const result = await this.#open(input);
+    if (result.status === "pending")
+      this.#requests.trackAction(result.request.id, input.part.type, input.part.command);
+    return result;
+  }
+
+  actionTargets(type: ObservedAction) {
+    return this.#requests.actionTargets(type);
+  }
+
+  pendingActions(type: ObservedAction, target?: string) {
+    return this.#requests.pendingActions(type, target);
   }
 
   /** What answers a proposal before the Home looks anything up for it (the same checks open makes). */
   answerBeforeAsking(input: {
     readonly ownerUserId: UserId;
     readonly callId: string;
-    readonly part: Pick<CommandRequestPart, "askKey" | "argumentsDigest" | "proposer">;
+    readonly part: Pick<
+      CommandRequestPart,
+      "askKey" | "argumentsDigest" | "proposer" | "alsoCovers"
+    >;
   }): Promise<CommandRequestOpened | null> {
     return answeredBeforeAsking(this.#database, { ...input, now: this.#now() });
   }
 
-  /**
-   * The person's own command did what pending proposals asked for: every pending proposal of
-   * this owner whose type and arguments digest are that command's (the digest leaves out the key
-   * and every value only the person types) is settled as done by the person. The Home writes this,
-   * after the person's command succeeded; no agent can.
-   */
+  /** A personal command matched the proposal, or the owner of a fact observed
+   * its current state. Never take an observation or a predicate from an agent. */
   async settleDoneByPerson(input: {
     readonly ownerUserId: UserId;
-    readonly type: string;
-    readonly argumentsDigest: string;
-    /** A replayed result can outlive its effect. Check it before resolving any waiting task. */
+    readonly match:
+      | { readonly type: string; readonly argumentsDigest: string }
+      | {
+          readonly ids: readonly RequestId[];
+          readonly check: (
+            part: CommandRequestPart,
+            createdAt: Date,
+          ) => "pending" | "done" | "obsolete";
+        };
     readonly stillCurrent?: (transaction: Kysely<DatabaseSchema>) => Promise<boolean>;
   }): Promise<readonly RequestId[]> {
-    return commitPersonalMutation(this.#database, async (transaction) => {
-      const matching = () =>
-        pendingCommand(transaction, input.ownerUserId)
-          .where(sql<boolean>`command->>'type' = ${input.type}`)
-          .where(sql<boolean>`command->>'argumentsDigest' = ${input.argumentsDigest}`);
+    const { match } = input;
+    const watched = "ids" in match ? match.ids : [];
+    if ("ids" in match && !watched.length) return [];
+    const result = await commitPersonalMutation(this.#database, async (transaction) => {
+      const matching = () => {
+        const query = pendingCommand(transaction, input.ownerUserId);
+        if ("ids" in match) return query.where("id", "in", match.ids);
+        return query
+          .where(sql<boolean>`command->>'type' = ${match.type}`)
+          .where(sql<boolean>`command->>'argumentsDigest' = ${match.argumentsDigest}`);
+      };
       // Their tasks first, then the Requests, in the order every lock is taken.
       const threads = await matching().select("originatingThreadId").distinct().execute();
-      if (!threads.length) return [];
+      if (!threads.length) return { finished: watched, settled: [] };
       await lockRequestThreads(
         transaction,
         threads.map(({ originatingThreadId }) => originatingThreadId),
       );
       const rows = await matching().selectAll().orderBy("id").forNoKeyUpdate().execute();
+      // Stop or an authority change may already have closed an indexed Request.
+      const live = new Set(rows.map(({ id }) => id));
+      const finished = watched.filter((id) => !live.has(id));
       const now = this.#now();
       const settled: RequestId[] = [];
-      if (input.stillCurrent && !(await input.stillCurrent(transaction))) return settled;
+      const obsolete: RequestId[] = [];
+      if (input.stillCurrent && !(await input.stillCurrent(transaction)))
+        return { finished, settled };
       for (const row of rows) {
         const part = CommandRequestPartSchema.parse(row.command);
-        const done = await transaction
-          .updateTable("requests")
-          .set({
-            status: "fulfilled",
-            resolvedAt: now,
-            resolvedBy: input.ownerUserId,
-            response: jsonValue({
-              kind: "form",
-              answers: { [commandRequestAnswers.field]: [commandRequestAnswers.doneByPerson] },
-            }),
-            command: partValue({ ...part, outcome: { status: "done" } }),
-          })
-          .where("id", "=", row.id)
-          .where("status", "=", "pending")
-          .returningAll()
-          .executeTakeFirst();
-        if (!done) continue;
-        const request = requestFromRow(done);
-        if (!request.originatingConnectionId) await enqueueContinuation(transaction, request, now);
-        await refreshRequestState(transaction, request.id);
-        settled.push(request.id);
+        const action = "check" in match ? match.check(part, row.createdAt) : "done";
+        if (action === "pending") continue;
+        if (action === "obsolete") {
+          obsolete.push(row.id);
+          continue;
+        }
+        await doneByPerson(transaction, row.id, input.ownerUserId, now, part);
+        settled.push(row.id);
       }
-      return settled;
+      if (obsolete.length)
+        await cancelPending(transaction, {
+          reason: "resource-deleted",
+          resolvedAt: now,
+          requestIds: obsolete,
+          requestedBy: input.ownerUserId,
+        });
+      return { finished: [...finished, ...settled, ...obsolete], settled };
     });
+    for (const id of result.finished) this.#requests.forgetAction(id);
+    return result.settled;
   }
 
   /**
@@ -524,7 +561,7 @@ export class CommandRequestStore {
     | { readonly status: "withdrawn"; readonly requestId: RequestId }
     | Exclude<CommandRequestOpened, { readonly status: "pending" }>
   > {
-    return commitPersonalMutation(this.#database, async (transaction) => {
+    const result = await commitPersonalMutation(this.#database, async (transaction) => {
       const asked = await transaction
         .selectFrom("requests")
         .select(["originatingThreadId", "command"])
@@ -567,6 +604,8 @@ export class CommandRequestStore {
       await refreshRequestState(transaction, request.id);
       return { status: "withdrawn" as const, requestId: request.id };
     });
+    this.#requests.forgetAction(input.requestId);
+    return result;
   }
 
   /**
@@ -601,6 +640,7 @@ export class CommandRequestStore {
         await enqueueContinuation(transaction, request, this.#now());
       await refreshRequestState(transaction, request.id);
     });
+    this.#requests.forgetAction(requestId);
   }
 
   /**
@@ -614,7 +654,7 @@ export class CommandRequestStore {
     readonly settlementSessionId?: string;
     readonly response: RequestResponse;
   }): Promise<{ readonly request: Request }> {
-    return commitPersonalMutation(this.#database, async (transaction) => {
+    const result = await commitPersonalMutation(this.#database, async (transaction) => {
       const row = await this.#lockPending(transaction, input);
       const now = this.#now();
       const resolved = await transaction
@@ -640,6 +680,8 @@ export class CommandRequestStore {
       await requestSettlementActor(transaction, input.resolvedBy, input.settlementSessionId);
       return { request: await refreshRequestState(transaction, request.id) };
     });
+    this.#requests.forgetAction(input.requestId);
+    return result;
   }
 
   /**
@@ -798,7 +840,7 @@ export class CommandRequestStore {
 
   /** Phase two: what the approved command came to, then the agent that asked is woken. */
   async settle(requestId: RequestId, outcome: CommandRequestOutcome): Promise<Request> {
-    return commitPersonalMutation(this.#database, async (transaction) => {
+    return commitPersonalMutation(this.#database, async (transaction, mutation) => {
       const row = await transaction
         .selectFrom("requests")
         .selectAll()
@@ -817,6 +859,9 @@ export class CommandRequestStore {
         })
         .where("id", "=", requestId)
         .execute();
+      // Approval already removed the attention row. The outcome is a second
+      // change, including for a direct connection with no task to wake.
+      mutation.pendingRequestsChanged();
       const request = await refreshRequestState(transaction, requestId);
       if (!request.originatingConnectionId)
         await enqueueContinuation(transaction, request, this.#now());
@@ -883,5 +928,94 @@ class ApprovalReplay extends Error {
   constructor(outcome: CommandRequestOutcome) {
     super("This approval was already made");
     this.outcome = outcome;
+  }
+}
+
+async function doneByPerson(
+  transaction: Transaction<DatabaseSchema>,
+  id: RequestId,
+  owner: UserId,
+  now: Date,
+  part: CommandRequestPart,
+) {
+  const done = await transaction
+    .updateTable("requests")
+    .set({
+      status: "fulfilled",
+      resolvedAt: now,
+      resolvedBy: owner,
+      response: jsonValue({
+        kind: "form",
+        answers: { [commandRequestAnswers.field]: [commandRequestAnswers.doneByPerson] },
+      }),
+      command: partValue({ ...part, outcome: { status: "done" } }),
+    })
+    .where("id", "=", id)
+    .where("status", "=", "pending")
+    .returningAll()
+    .executeTakeFirst();
+  if (!done) return;
+  const request = requestFromRow(done);
+  if (!request.originatingConnectionId) await enqueueContinuation(transaction, request, now);
+  await refreshRequestState(transaction, request.id);
+}
+
+/** A waiting ask for access to this device, or to something on it. */
+export function accessAskAbout(deviceIds: readonly string[]) {
+  return sql<boolean>`(command->>'type' = 'access.set' and coalesce(
+    command#>>'{command,change,deviceId}', command#>>'{command,change,source,deviceId}')
+    = any(${[...deviceIds]}::text[]))`;
+}
+
+type AccessAsksOf = { readonly deviceId: string } | { readonly pluginId: string };
+
+const accessAsks = (tx: Transaction<DatabaseSchema>, owner: UserId, of: AccessAsksOf) =>
+  pendingCommand(tx, owner)
+    .where(sql<boolean>`command->>'type' = 'access.set' and command->'alsoCovers' is not null`)
+    .where(
+      "deviceId" in of
+        ? accessAskAbout([of.deviceId])
+        : sql<boolean>`command#>>'{command,change,pluginId}' = ${of.pluginId} and command#>>'{command,change,source,kind}' <> 'device'`,
+    );
+
+/** Holds the tasks waiting on these asks: before the thing itself, in the order locks are taken. */
+export async function lockAccessAskTasks(
+  tx: Transaction<DatabaseSchema>,
+  owner: UserId,
+  of: AccessAsksOf,
+) {
+  const tasks = await accessAsks(tx, owner, of).select("originatingThreadId").distinct().execute();
+  await lockRequestThreads(
+    tx,
+    tasks.map((row) => row.originatingThreadId),
+  );
+}
+
+/** Holds the asks themselves: after the thing, before its saved rule. */
+export function lockAccessAsks(tx: Transaction<DatabaseSchema>, owner: UserId, of: AccessAsksOf) {
+  return accessAsks(tx, owner, of).selectAll().orderBy("id").forNoKeyUpdate().execute();
+}
+
+/** Settings and the command card write the very same rule. Settle covered asks under the
+ * writer's lock, including a child now following an allowed parent; a refusal closes the card. */
+export async function settleAccessAsks(
+  tx: Transaction<DatabaseSchema>,
+  owner: UserId,
+  changed: AccessAsksOf,
+) {
+  const rows = await lockAccessAsks(tx, owner, changed);
+  const now = new Date();
+  for (const row of rows) {
+    const part = CommandRequestPartSchema.parse(row.command);
+    const target = accessChangeTarget(AccessChangeSchema.parse(part.command.change));
+    const subject = await accessSubject(tx, owner, target);
+    if (subject?.rule.decision === "allow") await doneByPerson(tx, row.id, owner, now, part);
+    else if (subject?.rule.decision !== "ask")
+      await cancelPending(tx, {
+        reason: "authority-revoked",
+        resolvedAt: now,
+        requestIds: [row.id],
+        requestedBy: owner,
+      });
   }
 }

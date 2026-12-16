@@ -1,4 +1,5 @@
-import { integrationAccessCeilingForRun } from "@opensteer/integration-core/effective-grants";
+import { reachesAccessTarget } from "./access-target.js";
+import { accessChangeTarget } from "@opensteer/protocol";
 import type {
   IntegrationConnectionId,
   IntegrationInstallationId,
@@ -7,6 +8,7 @@ import { assertPersonalOwner } from "./private-resource-owner.js";
 import type { ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
 import { z } from "zod";
 import {
+  operationReview,
   AgentGrantResourceSchema,
   AgentGrantSchema,
   RunIdSchema,
@@ -29,6 +31,7 @@ import {
   intersectResourceAccess,
   pluginGrantResource,
   intersectAccountAccess,
+  intersectToolNames,
   scopedPluginGrant,
   isAllowedConnectionPageUrl,
   isExtensionUrl,
@@ -140,7 +143,9 @@ export function effectiveConnectionGrant(
  * holds it is that device's own, never where a session of it runs; never the AI engine sign-in
  * profile); every local server it runs; on any device, each standing data account and phone
  * screen approval there. An app approved on it later, a profile made there later, is covered from
- * the next read on; a removed device covers nothing, and a device id is never reused.
+ * the next read on; a removed device covers nothing, and a device id is never reused. And
+ * `approvals`, the apps, phone screens and device accounts it names one by one that still are what
+ * it named: the same app by the same signer on the same device of the person's, set to anything.
  *
  * The only definition of coverage the Home reads: a connection's standing
  * (`readConnectionStanding`), a change's narrowing (`connectionGrantsAsHeld`) and the Disconnect
@@ -157,6 +162,10 @@ export function grantCoverage(
     ), covering as (
       select distinct entry->>'kind' as kind, entry->>'deviceId' as device_id
       from named where entry->>'kind' in ('device', 'device-apps', 'guest-browser')
+      union
+      select 'device-files', device_id from jsonb_array_elements_text(
+        case when ${grant}->>'scope' = 'selected' then coalesce(${grant}->'files', '[]'::jsonb)
+        else '[]'::jsonb end) files(device_id)
     ), live as (
       select covering.kind, devices.id, devices.kind as device_kind
       from covering join devices on devices.id = covering.device_id
@@ -170,14 +179,15 @@ export function grantCoverage(
         on drivers.device_id = whole.id and drivers.role = 'self' and drivers.detached_at is null
       join runners on runners.id = drivers.runner_id and runners.revoked_at is null
     ), reached_servers as (
-      select placement.plugin_id, true as writes
+      select placement.plugin_id, true as writes, null::jsonb as tools
       from held join plugin_servers placement on placement.computer_id = held.runner_id
       union all
-      select entry->'target'->>'pluginId', entry->>'access' = 'read-write'
+      select entry->'target'->>'pluginId', entry->>'access' = 'read-write', entry->'tools'
       from named where entry->>'kind' = 'plugin' and entry->'target'->>'kind' = 'installed'
     ), server_parts as (
       select plugin.id, coalesce(version.server->>'transportId', plugin.id) as transport_id,
-        case when bool_or(reached.writes) then 'read-write' else 'read' end as access
+        case when bool_or(reached.writes) then 'read-write' else 'read' end as access,
+        case when bool_and(reached.tools is not null) then (jsonb_agg(reached.tools)->0) end as tools
       from reached_servers reached join plugins plugin on plugin.id = reached.plugin_id
       join plugin_servers placement on placement.plugin_id = plugin.id and placement.version = plugin.active_version
       join plugin_versions version on (version.plugin_id, version.version) = (plugin.id, placement.version)
@@ -186,10 +196,24 @@ export function grantCoverage(
       group by plugin.id, transport_id
     )
     select jsonb_build_object(
-      'serverParts', coalesce((select jsonb_agg(jsonb_build_object(
-        'pluginId', id, 'transportId', transport_id, 'access', access)) from server_parts), '[]'::jsonb),
+      'approvals', coalesce((select jsonb_agg(lower(approvals.id))
+        from named join integration_connections approvals
+          on lower(approvals.id) = coalesce(entry->>'approvalId', entry->'target'->>'integrationConnectionId')
+        join devices on devices.id = coalesce(approvals.device_id, approvals.runner_id)
+        where approvals.owner_user_id = ${ownerUserId}
+          and approvals.connection_kind = 'computer' and approvals.status <> 'revoked'
+          and devices.removed_at is null
+          and (devices.owner_user_id = ${ownerUserId} or devices.owner_kind = 'deployment')
+          and case when entry->>'kind' = 'computer-app'
+            then devices.id = entry->>'deviceId' and case entry->'app'->>'kind'
+              when 'phone-screen' then approvals.integration_definition_id = entry->'app'->>'definitionId'
+              else lower(approvals.computer_app->>'bundleId') = entry->'app'->>'bundleId'
+                and approvals.computer_app->>'teamId' is not distinct from entry->'app'->>'teamId' end
+            else approvals.computer_app is null end), '[]'::jsonb),
+      'serverParts', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+        'pluginId', id, 'transportId', transport_id, 'access', access, 'tools', tools))) from server_parts), '[]'::jsonb),
       'devices', coalesce((select jsonb_agg(distinct id) from live), '[]'::jsonb),
-      'homes', coalesce((select jsonb_agg(id) from whole where device_kind = 'home'), '[]'::jsonb),
+      'homes', coalesce((select jsonb_agg(distinct id) from live where device_kind = 'home'), '[]'::jsonb),
       'resources', coalesce((select jsonb_agg(resource) from (
         select jsonb_build_object('kind', part.kind, 'deviceId', whole.id) as resource
         from whole cross join (values ('device-apps'), ('guest-browser')) part(kind)
@@ -212,7 +236,6 @@ export function grantCoverage(
         where approvals.owner_user_id = ${ownerUserId}
           and approvals.connection_kind = 'computer'
           and approvals.status = 'connected'
-          and approvals.computer_blocked_at is null
           and approvals.computer_access is not null
           and (approvals.integration_definition_id = any(${phoneScreens})
             or approvals.computer_app is null)
@@ -220,6 +243,7 @@ export function grantCoverage(
 }
 
 const GrantCoverageSchema = z.object({
+  approvals: z.array(z.string()).default([]),
   devices: z.array(z.string()),
   homes: z.array(z.string()),
   resources: z.array(z.unknown()),
@@ -228,14 +252,38 @@ const GrantCoverageSchema = z.object({
       z.object({
         pluginId: z.string(),
         transportId: z.string(),
+        tools: z.array(z.string()).optional(),
         access: z.enum(["read", "read-write"]),
       }),
     )
     .default([]),
 });
 const serverParts = Symbol("serverParts");
+const standingApprovals = Symbol("standingApprovals");
 type ServerPart = z.infer<typeof GrantCoverageSchema>["serverParts"][number];
-type HeldGrant = AgentGrant & { readonly [serverParts]?: readonly ServerPart[] };
+type HeldGrant = AgentGrant & {
+  readonly [serverParts]?: readonly ServerPart[];
+  readonly [standingApprovals]?: readonly string[];
+};
+
+/**
+ * Whether a selected grant holds anything whose access can be read or asked about. An app or a
+ * device account it names that is gone counts for nothing, so no listing hints at it.
+ */
+function holdsAccessTargets(grant: Extract<HeldGrant, { scope: "selected" }>): boolean {
+  const standing = new Set(grant[standingApprovals]);
+  return (
+    Boolean(grant.files?.length) ||
+    grant.resources.some((entry) =>
+      entry.kind === "computer-app"
+        ? standing.has(entry.approvalId)
+        : entry.kind === "plugin"
+          ? entry.target.kind !== "device-account" ||
+            standing.has(entry.target.integrationConnectionId)
+          : entry.kind === "device" || entry.kind === "device-apps",
+    )
+  );
+}
 
 export function coveredPluginServers(grant: HeldGrant): readonly ServerPart[] {
   return grant[serverParts] ?? [];
@@ -300,9 +348,16 @@ export function grantAsHeld(grant: AgentGrant, coverage: unknown): HeldGrant {
     ...(covered.success && covered.data.serverParts.length
       ? { [serverParts]: covered.data.serverParts }
       : {}),
+    ...(covered.success && covered.data.approvals.length
+      ? { [standingApprovals]: covered.data.approvals }
+      : {}),
     resources: [...byKey.entries()]
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([, resource]) => resource),
+    // As with a whole `device`, never on the computer that hosts the Home, nor one that is gone.
+    ...grantedFilesOf(
+      (grant.files ?? []).filter((deviceId) => live.has(deviceId) && !homes.has(deviceId)),
+    ),
   };
 }
 
@@ -324,7 +379,15 @@ export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): Held
       if (access && (!accounts || accounts.length)) {
         resources.set(
           agentGrantResourceKey(resource),
-          scopedPluginGrant(resource.target, access, accounts),
+          scopedPluginGrant(
+            resource.target,
+            access,
+            accounts,
+            intersectToolNames(
+              pluginGrantResource(ceiling, resource.target)?.tools,
+              pluginGrantResource(parent, resource.target)?.tools,
+            ),
+          ),
         );
       }
     } else if (agentGrantHolds(ceiling, resource) && agentGrantHolds(parent, resource)) {
@@ -336,14 +399,31 @@ export function intersectHeldGrants(ceiling: HeldGrant, parent: HeldGrant): Held
       server.access,
       pluginServerAccess(parent, server.pluginId),
     );
-    return access ? [{ ...server, access }] : [];
+    const parentServer = coveredPluginServers(parent).find(
+      (part) => part.pluginId === server.pluginId,
+    );
+    const tools = intersectToolNames(server.tools, parentServer?.tools);
+    return access ? [{ ...server, access, ...(tools ? { tools } : {}) }] : [];
   });
+  const approvals = [...(ceiling[standingApprovals] ?? []), ...(parent[standingApprovals] ?? [])];
   return {
     scope: "selected",
     tasks: ceiling.tasks && parent.tasks,
     ...(heldServers.length ? { [serverParts]: heldServers } : {}),
+    ...(approvals.length ? { [standingApprovals]: approvals } : {}),
     resources: [...resources.values()],
+    ...grantedFilesOf(
+      [...(ceiling.files ?? []), ...(parent.files ?? [])].filter(
+        (deviceId) =>
+          agentGrantAccess(ceiling, { kind: "shell", deviceId }) !== null &&
+          agentGrantAccess(parent, { kind: "shell", deviceId }) !== null,
+      ),
+    ),
   };
+}
+
+function grantedFilesOf(deviceIds: readonly string[]) {
+  return deviceIds.length ? { files: [...new Set(deviceIds)].sort() } : {};
 }
 
 /**
@@ -806,11 +886,20 @@ export async function connectionTaskReadScope(
   return grant.scope;
 }
 
-export function connectionTaskRequestScope(
+export async function connectionTaskRequestScope(
   database: Kysely<DatabaseSchema>,
   input: Parameters<typeof connectionTaskReadScope>[1],
-): Promise<"everything" | "selected"> {
-  return connectionTaskReadScope(database, input, "Request is unavailable");
+): Promise<"everything" | "selected" | "direct"> {
+  const { grant, accessMode } = await liveAgentConnection(
+    database,
+    input.userId,
+    input.connectionId,
+    { acting: true },
+  );
+  if (!threadAccessModeAtMost(input.accessMode, accessMode))
+    throw forbidden("Request is unavailable");
+  // A direct operation belongs to this connection even without a Tasks grant.
+  return agentGrantAllowsTasks(grant) ? grant.scope : "direct";
 }
 
 /**
@@ -1511,34 +1600,33 @@ async function ownedThread(database: Kysely<DatabaseSchema>, id: ThreadId, owner
   return thread;
 }
 
-/**
- * May this admitted execution touch this concrete resource? The grant's ceiling only: the
- * owner's own approval, its access level and the Device switch are intersected by the caller.
- */
-/**
- * The person's switch on a plugin, Off or All, read here and nowhere else. Off: for every agent the
- * plugin is nothing at all (its tools, its page, its schedules, its engine's calls). All: the grant
- * and the task's mode decide, at the door, as for anything else the Home holds.
- */
+/** SQL preflight only. An allowed account can run under an Ask default.
+ * The actual tool and accounts are checked at dispatch. */
+export const pluginUnavailable = sql<boolean>`(settings.decision = 'refuse' or
+  (settings.decision = 'ask' and not settings.account_rules @> '[{"decision":"allow"}]'::jsonb))`;
+
 export function pluginsOff(database: Kysely<DatabaseSchema>, ownerId: UserId) {
   return database
-    .selectFrom("pluginAgentSettings as switch")
-    .select("switch.pluginId")
-    .where("switch.ownerUserId", "=", ownerId)
-    .where("switch.access", "=", "off");
+    .selectFrom("pluginAgentSettings as settings")
+    .select("settings.pluginId")
+    .where("settings.ownerUserId", "=", ownerId)
+    .where(pluginUnavailable);
 }
-/** Whether the person left this plugin on (All); see `pluginsOff`. */
 export async function pluginOn(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
   pluginId: string,
 ): Promise<boolean> {
   const off = await pluginsOff(database, ownerId)
-    .where("switch.pluginId", "=", pluginId)
+    .where("settings.pluginId", "=", pluginId)
     .executeTakeFirst();
   return off === undefined;
 }
 
+/**
+ * May this admitted execution touch this concrete resource? The grant's ceiling only: the
+ * owner's own approval, its access level and the Device switch are intersected by the caller.
+ */
 export function authorizeTarget(
   execution: Pick<ExecutionAuthority, "actor" | "agentConnection">,
   target: ExecutionGrantTarget,
@@ -1561,36 +1649,6 @@ export function deviceSwitchAdmits(accessPolicy: unknown, capability: string): b
   if (typeof accessPolicy !== "object" || accessPolicy === null) return false;
   const access = deviceAccess(accessPolicy as Parameters<typeof deviceAccess>[0]);
   return isDevicePolicyCapability(capability) ? access[capability] : access.use;
-}
-
-/**
- * What one approval on a device (a Mac app, a phone screen) lets a grant of it do now, as the
- * admission of an app or a screen reads it: nothing while the approval is not in force (paused,
- * blocked, no level) or the device's switch does not admit apps ("Let agents use" off, or Screen &
- * apps not on its Allowed list); otherwise the approval's own level.
- */
-export function deviceApprovalStanding(
-  approval: DeviceApprovalTerms,
-  accessPolicy: unknown,
-): ResourceAccessLevel | null {
-  return deviceSwitchAdmits(accessPolicy, "apps") ? deviceApprovalInForce(approval) : null;
-}
-
-interface DeviceApprovalTerms {
-  readonly status: string;
-  readonly computerBlockedAt: Date | null;
-  readonly computerAccess: ResourceAccessLevel | null;
-}
-
-/**
- * The level one approval gives by its own terms, whatever its device's switch says now: nothing
- * while it is paused, blocked or has no level. The switch can be turned back on without asking
- * about each approval, so a grant must never come to name an approval that gives more by its own
- * terms than the one it named.
- */
-export function deviceApprovalInForce(approval: DeviceApprovalTerms): ResourceAccessLevel | null {
-  if (approval.status !== "connected" || approval.computerBlockedAt !== null) return null;
-  return approval.computerAccess;
 }
 
 /**
@@ -1659,7 +1717,7 @@ export async function executionEnvironmentIsAvailableToUser(
  * the Home's own computer needs only what a task needs (Tasks, read by the caller's standing);
  * any other computer needs what a shell there needs (`authorizeTarget` over `grantAsHeld` with
  * `{ kind: "shell", deviceId }`): `everything` (never a chat anyone may speak in,
- * `effectiveConnectionGrant`), or a selected grant naming that computer's live device whole. A
+ * `effectiveConnectionGrant`), or a selected grant naming that computer's live device or its files. A
  * task there runs commands there. The only definition: the connection's standing reads it for a
  * target (`readConnectionStanding`), the door asks it (`admitExecutionComputer`), and the
  * Disconnect set reads it over its own row (`connectionAttempts`).
@@ -1682,8 +1740,9 @@ export function lineageHoldsComputer(
         where held_driver.runner_id = held_environment.runner_id and held_driver.role = 'self'
           and held_driver.detached_at is null and held_device.removed_at is null
           and held_device.kind <> 'home'
-          and ${grant}->'resources' @> jsonb_build_array(
-            jsonb_build_object('kind', 'device', 'deviceId', held_device.id)))))))`;
+          and (${grant}->'resources' @> jsonb_build_array(
+            jsonb_build_object('kind', 'device', 'deviceId', held_device.id))
+            or ${grant}->'files' ? held_device.id))))))`;
 }
 
 /** A standing read's computer: the environment named, the one a task runs on, or an automation's. */
@@ -1949,7 +2008,6 @@ export async function grantedDeviceApprovals(
     .where("integrationConnections.ownerUserId", "=", ownerUserId)
     .where("integrationConnections.connectionKind", "=", "computer")
     .where("integrationConnections.status", "=", "connected")
-    .where("integrationConnections.computerBlockedAt", "is", null)
     .where("integrationConnections.computerAccess", "is not", null)
     .where("devices.removedAt", "is", null)
     // The device is the person's, as their device list reads it: their own, or the Home's.
@@ -2183,33 +2241,52 @@ export async function resolveResourceAccess(
   };
 }
 
+/** The script keeps the task and grant it was admitted under across waits and callbacks. */
+export interface TaskScriptScope {
+  readonly mode: ThreadAccessMode;
+  readonly connectionId: string | null;
+  readonly revision: number | null;
+}
+export function assertTaskScriptScope(scope: TaskScriptScope, execution: ExecutionAuthority) {
+  if (
+    !threadAccessModeAtMost(scope.mode, execution.mode) ||
+    (execution.taskMode && !threadAccessModeAtMost(scope.mode, execution.taskMode)) ||
+    (execution.agentConnection?.agentConnectionId ?? null) !== scope.connectionId ||
+    (execution.agentConnection?.grantRevision ?? null) !== scope.revision
+  )
+    throw new OpensteerError({
+      code: "forbidden",
+      message: "This task's mode or grant changed. The script cannot continue.",
+    });
+}
+
 /** The execution's structural read/write ceiling, with no resource implied. */
 export function executionAccess(
-  execution: Pick<ExecutionAuthority, "mode" | "subject">,
+  execution: Pick<ExecutionAuthority, "mode" | "subject"> &
+    Partial<Pick<ExecutionAuthority, "taskMode">>,
   explicitAccess: ResourceAccessLevel | null = "read-write",
 ): ResourceAccessLevel | null {
   return intersectResourceAccess(explicitAccess, executionAccessCeiling(execution));
 }
 
-/**
- * What an execution may be offered and may attempt, before its grant and the target's approval.
- *
- * A connected agent acting itself (its open work, or the connection before it has opened any) gets
- * "read-write": every effect it attempts is one operation of `AgentWorkService.run()`, which
- * admits it, asks the person when the connection's mode says so, and decides it before hand-off
- * (and its changes to the Home go through the command door, which does the same). So its mode
- * decides only whether the person is asked, never whether a write exists; what it may reach is its
- * grant's and the approval's to say. Your own agents' Runs, and work delegated by a connection,
- * act without being asked effect by effect, so their mode is their ceiling.
- */
-function executionAccessCeiling(execution: Pick<ExecutionAuthority, "mode" | "subject">) {
+/** Raw sessions have no per-write approval. Reviewed tools use the target grant directly. */
+function executionAccessCeiling(
+  execution: Pick<ExecutionAuthority, "mode" | "subject"> &
+    Partial<Pick<ExecutionAuthority, "taskMode">>,
+) {
   const { subject } = execution;
   if (
     (subject.kind === "binding" && isAgentWorkBinding(subject.bindingId)) ||
     (subject.kind === "connection" && !subject.delegated)
   )
     return "read-write";
-  return integrationAccessCeilingForRun(execution.mode);
+  return operationReview(
+    minThreadAccessMode(execution.mode, execution.taskMode ?? null),
+    "write",
+    "task",
+  ) === "ask"
+    ? "read"
+    : "read-write";
 }
 
 export type CommandAnswer = "now" | "ask" | "not_found";
@@ -2279,6 +2356,16 @@ export function commandRule(
       .reduce((left, right) => stricter(left, right));
   const shape = row.faces[face];
   if (!shape) return { answer: "not_found" };
+  // A task of the owner's can ask for review of a personal action. The
+  // proposal is not authority to perform or approve it, even at Full access.
+  if (
+    shape.personOnly &&
+    row.personProposal &&
+    !caller.connection &&
+    caller.subject?.kind === "binding" &&
+    /^(run|thread):/.test(caller.subject.bindingId)
+  )
+    return { answer: "ask", reason: "approval" };
   if (row.personOnHome) return actsAsPersonOnHome(caller);
   const classes = shape.also ? [shape.class, shape.also] : [shape.class];
   const answer = classes
@@ -2748,6 +2835,8 @@ function selectedHoldsKind(
     case "assignment":
     case "automation":
       return agentGrantAllowsTasks(grant);
+    case "access":
+      return holdsAccessTargets(grant);
     case "request":
     case "connection":
       return true;
@@ -2990,6 +3079,28 @@ async function commandReach(
   )
     return outOfReach;
   const owner = execution.ownerUserId;
+  if (resource.kind === "access" && command.type === "access.set") {
+    if (!selected) return inReach;
+    if (connection?.grant.scope !== "selected") return outOfReach;
+    const target = accessChangeTarget(command.change);
+    const deviceId =
+      target.kind === "plugin"
+        ? target.source.kind === "device"
+          ? target.source.deviceId
+          : null
+        : target.deviceId;
+    const rows = deviceId
+      ? await database
+          .selectFrom("integrationConnections")
+          .selectAll()
+          .where("connectionKind", "=", "computer")
+          .where("ownerUserId", "=", owner)
+          .where("deviceId", "=", deviceId)
+          .where("status", "!=", "revoked")
+          .execute()
+      : [];
+    return reachesAccessTarget(connection.grant, target, rows) ? inReach : outOfReach;
+  }
   /**
    * Who this caller works for: the task it works in, or the agent working directly in its open
    * work. What it opens is its own work, and only that.

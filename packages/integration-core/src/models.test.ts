@@ -36,11 +36,10 @@ describe("integration readiness", () => {
     expect(
       resolveIntegrationReadiness({
         ...connected,
-        hasAccess: () => true,
+        hasAccess: (_, access) => access === "read",
         requiredAccess: "read-write",
-        runAccess: "read",
       }),
-    ).toMatchObject({ code: "READ_ONLY_TASK", requiredAccess: null });
+    ).toMatchObject({ code: "ACCESS_GRANT_REQUIRED", requiredAccess: "read-write" });
   });
 
   it("reports reauthorization instead of pretending a broken connection is usable", () => {

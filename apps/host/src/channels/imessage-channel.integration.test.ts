@@ -12,8 +12,7 @@ import { clearPersonalMachineFixture } from "../runtime/private-machine-host.tes
  * Ways this can fail, each asserted below:
  *  1. The Host refuses a Mac advertising `messaging`, or `machines.list` does
  *     not show the Mac with messaging and Messages, so setup cannot offer it.
- *  2. A channel is created without Messages allowed to read and send on that
- *     Mac, or by somebody who does not own the Mac.
+ *  2. A channel is created while Messages is refused or read-only, or by a non-owner.
  *  3. The channel is not pinned to the Mac, holds a credential, has no source,
  *     or forgets where setup said to start before it first connects.
  *  4. Texts already in Messages before setup are answered.
@@ -28,8 +27,7 @@ import { clearPersonalMachineFixture } from "../runtime/private-machine-host.tes
  *     again once it is back, or loses the texts that came meanwhile.
  * 10. Narrowing Messages to reading only still sends a reply that was on its
  *     way, or still runs texts; widening it again does not restore it.
- * 11. Removing Messages from the Mac leaves the channel alive, or leaves the
- *     Mac polling for it.
+ * 11. Clearing the plugin rule under Ask breaks the separately configured channel.
  *
  * Writes `result.json` to `OPENSTEER_IMESSAGE_E2E_ARTIFACT_DIR`, or a
  * temporary directory, whether it passes or not.
@@ -190,7 +188,25 @@ integration("iMessage channel", () => {
           { headers },
         );
 
-      // 2. Not without Messages at read and write, and never on another's Mac.
+      // Explicit refusal blocks a channel even though its source row already exists.
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "access.set",
+          idempotencyKey: "refuse-messages",
+          change: {
+            kind: "plugin",
+            pluginId: "apple-messages",
+            source: {
+              kind: "device",
+              deviceId: await host.store.requireSelfDeviceId(computer.runnerId),
+            },
+            rule: "refuse",
+          },
+        },
+        { headers: host.ownerHeaders },
+      );
       await expect(create(host.ownerHeaders, "imessage-no-app")).rejects.toThrow(
         /HTTP 403.*needs its app on that computer turned on, allowed to read and send/u,
       );
@@ -474,18 +490,17 @@ integration("iMessage channel", () => {
       );
       record("paused, then resumed with what was sent meanwhile", { guid: sentWhilePaused.guid });
 
-      // 10. Reading only: the bridge ends with the approval it spoke through. A reply on its
-      // way is never sent, texts start nothing, and allowing sending again does not revive it.
+      // A read-only source pauses the bridge until sending is allowed again.
       const executed = waitForExecute(caller.primary.socket);
       messages.receive(ownerPhone, "Draft a note to Sam");
       const run = await startRun(caller, await executed);
       await setMessagesAccess("read", "imessage-narrow");
       const withheld = await run.reply("Here is the draft.");
-      await waitForCondition(async () => (await bridgeState()) === "stopped", 45_000);
+      await waitForCondition(async () => (await bridgeState()) === "paused", 45_000);
       expect(await deliveryStatus(withheld)).not.toBe("sent");
       expect(messages.sends.map(({ text }) => text)).not.toContain("Here is the draft.");
-      const dropped = messages.receive(ownerPhone, "Anything else?");
-      await waitForCondition(async () => (await ingressStatus(dropped.guid)) === "ignored");
+      const held = messages.receive(ownerPhone, "Anything else?");
+      expect(await ingressStatus(held.guid)).toBeUndefined();
       const widen = await requestComputerAppSetup(
         host,
         computer.runnerId,
@@ -493,12 +508,11 @@ integration("iMessage channel", () => {
         "imessage-widen",
       );
       await setComputerApp(host, computer, widen, widen.id);
-      const afterWiden = messages.receive(ownerPhone, "And now?");
-      await waitForCondition(async () => (await ingressStatus(afterWiden.guid)) === "ignored");
-      expect(messages.sends.map(({ text }) => text)).not.toContain("Here is the draft.");
-      record("narrowing ended the bridge", { dropped: dropped.guid, withheld });
+      await waitForCondition(async () => (await bridgeState()) === "active");
+      await waitForCondition(async () => (await ingressStatus(held.guid)) === "adopted");
+      record("the bridge resumed", { held: held.guid, withheld });
 
-      // 11. Removing Messages ends the channel, on the Host and on the Mac.
+      // Clear Messages under Ask. The channel has its own explicit setup.
       await testRpcData(
         host.origin,
         "commands.dispatch",
@@ -509,14 +523,10 @@ integration("iMessage channel", () => {
         },
         { headers: host.ownerHeaders },
       );
-      await waitForCondition(async () => (await channelStatus()) === "revoked");
-      const pollsAtRemoval = messages.polls.length;
-      await new Promise((resolve) => setTimeout(resolve, 5_000));
-      expect(messages.polls.length - pollsAtRemoval).toBeLessThanOrEqual(1);
-      const ignoredAfterRemoval = messages.receive(ownerPhone, "Hello?");
-      await new Promise((resolve) => setTimeout(resolve, 3_000));
-      expect(await ingressStatus(ignoredAfterRemoval.guid)).toBeUndefined();
-      record("removed", { pollsAfterRemoval: messages.polls.length - pollsAtRemoval });
+      expect(await bridgeState()).toBe("active");
+      expect(await channelStatus()).toBe("connected");
+      const afterRemoval = messages.receive(ownerPhone, "Hello?");
+      await waitForCondition(async () => (await ingressStatus(afterRemoval.guid)) === "adopted");
 
       async function channelStatus() {
         const connection = await host.store.database

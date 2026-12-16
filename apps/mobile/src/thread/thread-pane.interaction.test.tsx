@@ -7688,7 +7688,7 @@ it("hides the composer and shows the ended notice on the phone when the task's c
     ],
     [
       "agent",
-      "This external agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from External agents.",
+      "This connected agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from Connected agents.",
     ],
   ] as const) {
     const snap = snapshotFor({ entries: [], run: null, threadId: workId });

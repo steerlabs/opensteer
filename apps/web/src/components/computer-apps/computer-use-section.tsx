@@ -1086,7 +1086,7 @@ function AddAppDialog({
  * One task using this Mac, and its Stop. The Stop is the same one the task's
  * own line and live view show, so pressing it here is seen there too.
  */
-function ComputerUseSessionRow({
+export function ComputerUseSessionRow({
   hostClient,
   machineName,
   owned,

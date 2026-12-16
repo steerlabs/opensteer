@@ -869,7 +869,7 @@ describeStore("computerId placement and live facts", (it) => {
       administration: admin,
       database: store.database,
       reads: () => ({
-        "machines.list": async () => ({ ok: true, data: machinesListPayload }),
+        machines: async () => machinesListPayload,
       }),
       registry: {} as never,
       requests: () => undefined,
@@ -1324,16 +1324,13 @@ describeStore("computerId placement and live facts", (it) => {
       administration: admin,
       database: store.database,
       reads: () => ({
-        "machines.list": async () => ({
-          ok: true,
-          data: {
-            machines: [
-              { ...machine(homeDeviceId, "Home"), kind: "home" },
-              machine(laptop.deviceId, "Laptop"),
-              machine(switchedOff.deviceId, "Switched Off"),
-              machine(other.deviceId, "Other"),
-            ],
-          },
+        machines: async () => ({
+          machines: [
+            { ...machine(homeDeviceId, "Home"), kind: "home" },
+            machine(laptop.deviceId, "Laptop"),
+            machine(switchedOff.deviceId, "Switched Off"),
+            machine(other.deviceId, "Other"),
+          ],
         }),
       }),
       registry: {} as never,

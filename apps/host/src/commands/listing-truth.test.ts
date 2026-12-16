@@ -186,7 +186,7 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
         const marked = new Set(
           answer === "now or ask"
             ? ["now", "ask"]
-            : answer === "ask in person"
+            : answer === "ask in person" || answer === "person action"
               ? ["ask"]
               : [answer],
         );
@@ -209,8 +209,7 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     const mark = (type: CommandType) =>
       commandMark(type, { scope: "everything", mode: "full-access" }).answer;
     const waiting = types.filter(
-      (type) =>
-        mark(type) !== "ask" && mark(type) !== "ask in person" && registry[type].accepts !== "any",
+      (type) => mark(type).startsWith("now") && registry[type].accepts !== "any",
     );
     const byRule = types.filter((type) => mark(type) !== "now");
     expect(waiting).toEqual([]);

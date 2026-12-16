@@ -1,3 +1,4 @@
+import { accessView } from "../access/access-view.js";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -557,13 +558,18 @@ it.each([true, false])(
         async () => [],
       );
       const detail = async (id?: string) => {
-        const { data } = await resources.detail({ user: { id: ownerId } } as never, {
+        const { data } = await resources.detail(ownerId, {
           kind: "environment",
           id,
         });
         if (data.kind !== "environment") throw new Error("Expected environment detail");
         return data.environments.filter((env) => env.managedWorkspace);
       };
+      // Its Runner offers no apps to control, so Settings offers no Computer Use choice for it.
+      const shown = (await accessView(db, ownerId)).devices.find(
+        (device) => device.main === primary,
+      );
+      expect(shown).toMatchObject({ apps: null, files: { rule: "allow" } });
       const offline = {
         id: environmentId,
         kind: primary ? "main" : "local",

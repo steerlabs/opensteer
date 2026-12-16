@@ -44,22 +44,22 @@
   "thread.input.cancel": {
     "own-full": "allowed",
     "own-supervised": "allowed",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
+    "everything": "refused:invalid_input",
+    "selected-covering": "refused:invalid_input",
     "selected-not": "refused:not_offered"
   },
   "thread.input.move": {
     "own-full": "allowed",
     "own-supervised": "allowed",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
+    "everything": "refused:invalid_input",
+    "selected-covering": "refused:invalid_input",
     "selected-not": "refused:not_offered"
   },
   "thread.input.steer": {
     "own-full": "allowed",
     "own-supervised": "allowed",
-    "everything": "refused:not_offered",
-    "selected-covering": "refused:not_offered",
+    "everything": "refused:invalid_input",
+    "selected-covering": "refused:invalid_input",
     "selected-not": "refused:not_offered"
   },
   "thread.inputQueue.resume": {

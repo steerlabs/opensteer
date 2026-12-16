@@ -1,3 +1,5 @@
+import { useAccessRequest } from "@opensteer/client/react";
+import { AccessReceipt } from "../access/receipt.js";
 import { useEffect, useEffectEvent, useState } from "react";
 import { useSearchParams } from "react-router";
 import { RequestIdSchema, type AnsweredQuestion, type Request } from "@opensteer/core";
@@ -77,6 +79,7 @@ export function useLinkedRequest(
     <TranscriptHostClientContext value={hostClient}>
       <TranscriptImageContext value={{ client: hostClient, threadId }}>
         <LinkedRequest
+          client={hostClient}
           onClose={() => setShown(null)}
           onRetry={(id) => setTarget({ id, threadId })}
           request={shown}
@@ -96,6 +99,7 @@ export function notFound(error: unknown): boolean {
  * never offered to be answered again; one still waiting opens in the dock instead.
  */
 function LinkedRequest({
+  client,
   onClose,
   onRetry,
   request,
@@ -103,7 +107,9 @@ function LinkedRequest({
   readonly onClose: () => void;
   readonly onRetry: (id: string) => void;
   readonly request: Shown;
+  readonly client: HostClient;
 }) {
+  const { card } = useAccessRequest(client, "state" in request ? null : request);
   if ("state" in request)
     return (
       <Dialog onClose={onClose} title="Request">
@@ -120,7 +126,9 @@ function LinkedRequest({
   return (
     <Dialog onClose={onClose} title="Request">
       <div data-focused-request-id={request.id}>
-        {receipt.question ? (
+        {card?.result ? (
+          <AccessReceipt card={card} />
+        ) : receipt.question ? (
           <AnsweredQuestionDialogBody
             answeredAt={receipt.createdAt}
             question={receipt.question}

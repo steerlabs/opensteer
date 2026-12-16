@@ -55,10 +55,8 @@ const capabilityHeadings = {
 it("matches the caller-visible MCP context byte budget", async () => {
   const metrics: Record<string, number> = {};
   const bytes = (text: string) => Buffer.byteLength(text, "utf8");
-  const listed: Record<string, { name: string }[]> = {};
   for (const kind of ["run", "program", "connection"] as const) {
     const context = await measureMcpContext(kind);
-    listed[kind] = JSON.parse(context.toolsJson) as { name: string }[];
     metrics[`opensteer.${kind}.toolsJsonBytes`] = bytes(context.toolsJson);
     metrics[`opensteer.${kind}.instructionsBytes`] = bytes(context.instructions);
     if (kind === "connection") {
@@ -125,7 +123,11 @@ it("matches the caller-visible MCP context byte budget", async () => {
   for (const [name, run] of Object.entries(runPlans)) {
     const input = { purpose: "task" as const, ...run };
     const plan = agentToolsPlanForRun(input);
-    const advertised = listed.run!.filter((tool) => plan.tools.includes(tool.name));
+    // A mode that asks first lists a browser script in place of raw page control.
+    const { toolsJson } = await measureMcpContext("run", { accessMode: run.accessMode });
+    const advertised = (JSON.parse(toolsJson) as { name: string }[]).filter((tool) =>
+      plan.tools.includes(tool.name),
+    );
     expect(advertised.map((tool) => tool.name)).toEqual(plan.tools);
     metrics[`runPlan.${name}.injectedTextBytes`] =
       bytes(plan.instructions) +

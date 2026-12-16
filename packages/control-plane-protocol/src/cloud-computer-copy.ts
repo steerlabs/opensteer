@@ -67,7 +67,7 @@ export const cloudComputerCopy = {
   "cloud.personal.suspend":
     "Suspend Opensteer and stop all work on this Cloud Computer. To keep your other devices connected, choose Shut down instead.",
   "cloud.personal.suspendConfirm":
-    "This stops running work, closes sessions and erases all workers. Saved files and installed apps stay on disk. You can lose unsaved work. External agents lose access until you resume.",
+    "This stops running work, closes sessions and erases all workers. Saved files and installed apps stay on disk. You can lose unsaved work. Connected agents lose access until you resume.",
   "cloud.personal.delete":
     "Your Ubuntu computer, its installed apps, files and workers will be deleted. Save any work you need to another computer first.",
   "cloud.plan.restart": "Restart subscription",
@@ -182,7 +182,7 @@ export const cloudComputerCopy = {
   "cloud.suspend.detail": "Agents can’t use it while it’s suspended. Save your work first.",
   "cloud.suspend.title": "Suspend Cloud Computer?",
   "cloud.suspend.body":
-    "Running work stops. External agents get “not available” until you resume. If you have a Linux workspace, your saved files and installed software stay on disk. Linux sessions end and workers are erased. You can lose unsaved work.",
+    "Running work stops. Connected agents get “not available” until you resume. If you have a Linux workspace, your saved files and installed software stay on disk. Linux sessions end and workers are erased. You can lose unsaved work.",
   "cloud.resume": "Resume",
   "cloud.resuming": "Resuming…",
   "cloud.delete": "Delete Cloud Computer",

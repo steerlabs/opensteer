@@ -1,4 +1,4 @@
-import { requestFromRow } from "@opensteer/database";
+import { requestFromRow, refreshAccessAudience } from "@opensteer/database";
 import {
   authorizedDetail,
   authorizedSyncState,
@@ -93,6 +93,7 @@ export function createThreadRequestHandler(
             message: "The reviewed Request changed.",
           });
         const requests = rows.map(requestFromRow);
+        await refreshAccessAudience(tx, requests);
         const byteCount = Buffer.byteLength(JSON.stringify(requests));
         return rpcSuccess(
           hostApi["thread.requests.list"].success.parse({

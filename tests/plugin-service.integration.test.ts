@@ -312,7 +312,7 @@ test("supervises plugins, consent, mixed codemode, approvals and lost executions
 
 async function outputFixture(
   context: import("vitest").TestContext,
-  options: Pick<PluginServiceOptions, "providers" | "authorize"> = {},
+  options: Pick<PluginServiceOptions, "providers" | "authorize" | "providerCall"> = {},
   handle?: Parameters<typeof pluginFixtureRegistry>[2],
 ) {
   const clone = await cloneTestDatabase("host");
@@ -449,6 +449,63 @@ test("reads installed metadata without decoding unrequested plugins", async (con
     await expect(service.installed({ plugins: ["unknown"] }, caller)).resolves.toEqual([]);
   } finally {
     await database.destroy();
+  }
+});
+
+test("a host tool that does not declare itself read-only counts as a write", async (context) => {
+  const app = hostProvider.id;
+  const { name, description, inputSchema } = hostProvider.tools[0]!;
+  let limited = true;
+  let calls = 0;
+  const { service } = await outputFixture(context, {
+    providers: async () => [{ ...hostProvider, tools: [{ name, description, inputSchema }] }],
+    providerCall: async () => {
+      calls++;
+      return { kind: "value", value: 10 };
+    },
+    authorize: async () => ({
+      allowed: true,
+      grants: { [app]: "all" as const },
+      rules: {
+        [app]: {
+          decision: "allow" as const,
+          tools: limited ? { kind: "readOnly" as const } : { kind: "all" as const },
+        },
+      },
+    }),
+  });
+  const automatic = { ...caller, mode: "automatic" as const };
+  for (const result of [
+    await service.search({ query: "double" }, automatic),
+    await service.describe({ paths: [localPath] }, automatic),
+  ])
+    expect(result).toMatchObject({
+      items: [{ path: localPath, blocked: { code: "access_denied" } }],
+    });
+  const direct = () => service.call({ calls: { path: localPath, input: { value: 5 } } }, automatic);
+  const execute = () =>
+    service.execute({ code: `return await ${localPath}({value:5});` }, automatic);
+  await direct();
+  await execute();
+  expect(calls).toBe(0);
+  limited = false;
+  await direct();
+  await execute();
+  expect(calls).toBe(2);
+  for (const action of ["decline", "accept"] as const) {
+    const pending = await service.call({ calls: { path: localPath, input: { value: 5 } } }, caller);
+    expect(pending).toMatchObject({
+      state: "waiting",
+      interaction: {
+        status: "approval-required",
+        invocation: { app, tool: name, input: { value: 5 } },
+      },
+    });
+    expect(calls).toBe(2);
+    await service.answer({ execution: pending.id, response: { action } }, caller);
+    const result = await service.resume({ execution: pending.id }, caller);
+    expect(result.state).toBe("completed");
+    expect(calls).toBe(action === "accept" ? 3 : 2);
   }
 });
 

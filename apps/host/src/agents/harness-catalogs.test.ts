@@ -697,6 +697,7 @@ describe("mutation-owned harness catalog reconciliation", () => {
     expect(reconcileHarnesses.mock.calls[1]?.[3]).toBeUndefined();
     expect(recordHarnessCatalogs).toHaveBeenCalledWith({
       catalogs: [],
+      inspectedAt: expect.any(Number),
       connectionGeneration: 1,
       environmentId: harnessEnvironmentId,
       expectedRevisions: new Map(),
@@ -1184,6 +1185,7 @@ describe("mutation-owned harness catalog reconciliation", () => {
       status: "error",
     });
     const recordInput = {
+      inspectedAt: Date.now(),
       catalogs: [sharedError],
       connectionGeneration: 1,
       environmentId: harnessEnvironmentId,
@@ -1380,6 +1382,7 @@ describe("mutation-owned harness catalog reconciliation", () => {
       status: "error",
     });
     await store.recordHarnessCatalogs({
+      inspectedAt: Date.now(),
       catalogs: [transientError],
       connectionGeneration: 2,
       environmentId: harnessEnvironmentId,
@@ -1590,6 +1593,7 @@ describe("mutation-owned harness catalog reconciliation", () => {
 
     // Delayed generation-1 non-error observation arrives after generation 2 preserved ready display.
     await store.recordHarnessCatalogs({
+      inspectedAt: Date.now(),
       catalogs: [readyCatalog()],
       connectionGeneration: 1,
       environmentId: harnessEnvironmentId,
@@ -1605,6 +1609,7 @@ describe("mutation-owned harness catalog reconciliation", () => {
       status: "error",
     });
     await store.recordHarnessCatalogs({
+      inspectedAt: Date.now(),
       catalogs: [gen2Error],
       connectionGeneration: 2,
       environmentId: harnessEnvironmentId,

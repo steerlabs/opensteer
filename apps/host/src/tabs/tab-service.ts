@@ -923,7 +923,7 @@ export class TabService implements TabServicePort {
               unavailableReason: !page
                 ? "This plugin has no page now."
                 : page.state === "off"
-                  ? "This plugin is turned off."
+                  ? "Set this plugin to Allow to open its page."
                   : page.state === "offline"
                     ? "This computer is offline."
                     : page.state === "stopped"

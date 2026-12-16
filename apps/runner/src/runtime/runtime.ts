@@ -346,6 +346,8 @@ type HarnessAuthenticationResponse = Pick<
 >;
 
 interface HarnessAuthenticationEntry {
+  /** A successful sign-in can finish while its Home is offline. */
+  readonly signedInAt?: number;
   readonly connectionSlot?: string;
   /** Settles only after provider startup or a pending sign-in has ended. */
   readonly completion?: Promise<void>;
@@ -647,6 +649,7 @@ export class RunnerRuntime {
   readonly #harnessAuthenticationStartups = new Set<Promise<void>>();
   readonly #harnessAuthenticationStartupsByInstance = new Map<string, Promise<void>>();
   readonly #harnessAuthentications = new Map<string, HarnessAuthenticationEntry>();
+  readonly #signInListeners = new Set<(id: HarnessInstanceId) => void>();
   readonly #harnessMaintenance = new Set<HarnessInstanceId>();
   readonly #driverMaintenance = new Set<HarnessId>();
   readonly #driverInstallationFacts = new Map<HarnessId, HarnessInstallation>();
@@ -1702,6 +1705,12 @@ export class RunnerRuntime {
     return this.#harnesses.subscribePreparations(listener);
   }
 
+  /** A session starts answering catalog reads before its execution leases attach. */
+  subscribeHarnessSignIn(listener: (id: HarnessInstanceId) => void): () => void {
+    this.#signInListeners.add(listener);
+    return () => this.#signInListeners.delete(listener);
+  }
+
   /**
    * Answers one catalog request. `authoritative` marks the Host's
    * `host.reconcile-harnesses`, whose list is the complete desired set for this
@@ -2081,6 +2090,18 @@ export class RunnerRuntime {
     }
   }
 
+  signInAgeMs(id: HarnessInstanceId, driver: HarnessId): number | undefined {
+    const entry = this.#harnessAuthentications.get(id);
+    if (
+      entry?.signedInAt === undefined ||
+      entry.driverKind !== driver ||
+      entry.state.status !== "ready"
+    )
+      return;
+    const elapsed = Date.now() - entry.signedInAt;
+    return elapsed >= 0 ? elapsed : undefined;
+  }
+
   async handleHarnessAuthentication(
     request: Extract<
       HostToRunnerMessage,
@@ -2236,10 +2257,15 @@ export class RunnerRuntime {
     }
     const priorStartup = this.#harnessAuthenticationStartupsByInstance.get(harness.id);
     const startup = new AbortController();
+    // Disconnection can cancel an unacknowledged start. The Runner owns an
+    // accepted attempt even if the provider is still preparing the challenge.
+    const disconnected = () => startup.abort(signal.reason);
+    if (signal.aborted) disconnected();
+    else signal.addEventListener("abort", disconnected, { once: true });
     const startupSignal = AbortSignal.any([
       this.#harnessAuthenticationLifetime.signal,
-      signal,
       startup.signal,
+      AbortSignal.timeout(harnessAuthenticationLifetimeMs),
     ]);
     let finishAuthenticationProcess!: () => void;
     const authenticationCompletion = new Promise<void>((resolvePromise) => {
@@ -2302,20 +2328,13 @@ export class RunnerRuntime {
           }
           return;
         }
-        const expiresAt = Date.now() + harnessAuthenticationLifetimeMs;
         if (started.status === "ready") {
-          this.#harnesses.recycle(harness.id);
-          await this.#warm.evict((engine) => engine.harnessInstanceId === harness.id);
-          if (this.#harnessAuthentications.get(harness.id) !== startingEntry) return;
-          startupSignal.throwIfAborted();
-          this.#harnessAuthentications.set(harness.id, {
-            ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
-            driverKind: harness.driverKind,
-            expiresAt,
-            methodId: request.methodId,
-            state: { status: "ready" },
-          });
-          this.#engineChecks?.signedIn(harness.id);
+          await this.#finishAuthentication(
+            harness.id,
+            startingEntry,
+            { status: "ready" },
+            startupSignal,
+          );
           return;
         }
         const entry: HarnessAuthenticationEntry = {
@@ -2323,7 +2342,7 @@ export class RunnerRuntime {
           completion: authenticationCompletion,
           ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
           driverKind: harness.driverKind,
-          expiresAt,
+          expiresAt: startingEntry.expiresAt,
           methodId: request.methodId,
           state: {
             challenge: started.challenge,
@@ -2361,6 +2380,7 @@ export class RunnerRuntime {
         }).catch(() => undefined),
       ]);
     } finally {
+      signal.removeEventListener("abort", disconnected);
       wait.abort();
     }
     return {
@@ -2371,24 +2391,33 @@ export class RunnerRuntime {
   }
 
   async #finishAuthentication(
-    harnessInstanceId: string,
+    harnessInstanceId: HarnessInstanceId,
     entry: HarnessAuthenticationEntry,
     state: HarnessAuthenticationState,
+    startupSignal?: AbortSignal,
   ): Promise<void> {
     if (this.#harnessAuthentications.get(harnessInstanceId) !== entry) return;
     if (state.status === "ready") {
-      this.#harnesses.recycle(harnessInstanceId as HarnessInstanceId);
+      this.#harnesses.recycle(harnessInstanceId);
       await this.#warm.evict((engine) => engine.harnessInstanceId === harnessInstanceId);
       if (this.#harnessAuthentications.get(harnessInstanceId) !== entry) return;
+      startupSignal?.throwIfAborted();
     }
     this.#harnessAuthentications.set(harnessInstanceId, {
       ...(entry.connectionSlot ? { connectionSlot: entry.connectionSlot } : {}),
+      ...(state.status === "ready" ? { signedInAt: Date.now() } : {}),
       driverKind: entry.driverKind,
-      expiresAt: entry.expiresAt,
+      expiresAt: startupSignal ? Date.now() + harnessAuthenticationLifetimeMs : entry.expiresAt,
       ...(entry.methodId ? { methodId: entry.methodId } : {}),
       state,
     });
-    if (state.status === "ready") this.#engineChecks?.signedIn(harnessInstanceId);
+    // Notify any session that could already have answered a catalog read.
+    // With no session, registration will read the sign-in age. Replaying
+    // an old notification would discard that fresh observation.
+    if (state.status === "ready") {
+      this.#engineChecks?.signedIn(harnessInstanceId);
+      for (const notify of this.#signInListeners) notify(harnessInstanceId);
+    }
   }
 
   #failAuthentication(
@@ -5461,6 +5490,7 @@ export class RunnerRuntime {
                       // with their exact code so session recovery and UI classification fire.
                       cause instanceof OpensteerError &&
                         (cause.code === "forbidden" ||
+                          cause.code === "unauthorized" ||
                           cause.code === harnessSessionBrokenFailureCode ||
                           cause.code === harnessUsageLimitFailureCode)
                       ? cause.code

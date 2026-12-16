@@ -102,9 +102,13 @@ export function PhoneSection({
 
   const titleId = `phone-use-title-${machine.id}`;
   const showAccess = appsOn && (screen === null || view.driver?.attached !== false);
-  const statusDetail = !appsOn
-    ? appsOffLine
-    : (screen?.fix ?? (screen?.tone === "online" ? phoneUseStatusLine(view, machine.name) : null));
+  const rules = hostClient.accessRulesAvailable?.();
+  const statusDetail = rules
+    ? screen?.fix
+    : !appsOn
+      ? appsOffLine
+      : (screen?.fix ??
+        (screen?.tone === "online" ? phoneUseStatusLine(view, machine.name) : null));
   const detached = view.driver?.attached === false;
   const setupRow = onFixSetup
     ? {
@@ -152,16 +156,16 @@ export function PhoneSection({
               <Icon name="phone" />
             </span>
             <span className="card__row-body">
-              <span className="card__row-title">{accessTitle(view)}</span>
+              <span className="card__row-title">{rules ? machine.name : accessTitle(view)}</span>
               <span className="card__row-detail card__row-detail--wrap">
-                {phoneUseStatusLine(view, machine.name)}
+                {rules ? null : phoneUseStatusLine(view, machine.name)}
               </span>
             </span>
           </div>
         )}
         {wifiRow}
         {appsSwitch}
-        {showAccess ? (
+        {showAccess && !rules ? (
           <div className="card__row phone-section__access">
             <span className="card__row-body">
               <span className="card__row-title" id={`${titleId}-access`}>

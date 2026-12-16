@@ -268,6 +268,7 @@ function drawnLine(value: string, address: boolean): string {
 }
 
 export function LinkRow(props: {
+  readonly expanded?: boolean | undefined;
   /** Which line is an email address, a host or a URL (`isAddress`). */
   readonly addressIn?: "title" | "detail" | undefined;
   /** The title as a sentence holding addresses among its words: each drawn as one. */
@@ -290,7 +291,8 @@ export function LinkRow(props: {
   // node with a description is spoken as that alone. A row with an address says itself whole, as
   // written, and its lines have none of their own (the address line's would be all that is heard).
   // A button of its own in `trailing` (MenuRow's "…") is a node apart, with its own name.
-  const merged = props.addressIn !== undefined || props.titleParts !== undefined;
+  const merged =
+    props.expanded !== undefined || props.addressIn !== undefined || props.titleParts !== undefined;
   const title = props.titleParts
     ? props.titleParts
         .map((part) =>
@@ -307,6 +309,7 @@ export function LinkRow(props: {
     props.titleParts ? plainSentence(props.titleParts) : props.title,
     props.detail,
     typeof props.trailing === "string" ? props.trailing : null,
+    props.expanded === undefined ? null : props.expanded ? "expanded" : "collapsed",
   ]
     .filter((line): line is string => typeof line === "string" && line !== "")
     .join(", ");
@@ -353,7 +356,15 @@ export function LinkRow(props: {
       {props.lead && props.leadAbove !== true ? (
         <ListItem.LeadingContent>{props.lead}</ListItem.LeadingContent>
       ) : null}
-      {props.trailing === undefined || props.trailing === null ? null : (
+      {props.expanded !== undefined ? (
+        <ListItem.TrailingContent>
+          <Glyph
+            name={props.expanded ? "expand_less" : "expand_more"}
+            size={20}
+            tint={color.muted}
+          />
+        </ListItem.TrailingContent>
+      ) : props.trailing === undefined || props.trailing === null ? null : (
         <ListItem.TrailingContent>
           {typeof props.trailing === "string" ? (
             <Text color={color.muted} style={{ typography: "bodyMedium" }}>

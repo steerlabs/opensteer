@@ -9,10 +9,10 @@ import type { BridgeEndedBy } from "./schema.js";
  *   finished signing in, or went unused past its idle deadline (an access token's own expiry is
  *   never a connection's end: the agent refreshes it). A chat is revoked; its grant holds no tasks; its chat account or
  *   channel is disconnected or gone, or belongs to someone else; a chat that runs on a computer
- *   lost that computer's Messages app at read and send, or the computer itself (its device or
+ *   lost its source permanently or the computer itself (its device or
  *   Runner removed, or its own driver detached).
  * - `waiting`: a chat that has not ended, whose account is paused (or needs attention) or whose
- *   channel is paused. It holds what it receives and makes, and acts on none of it, until it is
+ *   channel is paused, including a Mac whose Messages is refused or read-only or whose device is off. It holds what it receives and makes, and acts on none of it, until it is
  *   back.
  * - `live`: otherwise.
  */
@@ -42,7 +42,7 @@ const chatOwnerHolds = sql<boolean>`exists (
     and bridge_channel.owner_user_id = agent_connections.user_id)`;
 
 /**
- * An account that runs on a computer still has that computer's Messages app at read and send,
+ * An account that runs on a computer still has that computer's Messages identity,
  * and the computer itself: its device not removed, its own driver attached, its Runner not
  * revoked.
  */
@@ -56,7 +56,6 @@ function computerHeld(account: RawBuilder<unknown>) {
     where bridge_account.id = ${account}
       and (bridge_channel.transport_kind <> 'computer' or (
         bridge_source.status is not null and bridge_source.status <> 'revoked'
-        and bridge_source.computer_access = 'read-write'
         and bridge_source.owner_user_id = bridge_channel.owner_user_id
         and exists (
           select 1 from device_drivers bridge_driver
@@ -68,6 +67,15 @@ function computerHeld(account: RawBuilder<unknown>) {
             and bridge_runner.id = bridge_channel.runner_id))))`;
 }
 
+/** Messages has its own explicit consent. Ask does not turn a channel off. */
+export function messagesSourceOn(source = "integration_connections") {
+  const row = sql.table(source);
+  return sql<boolean>`${row}.status <> 'revoked' and ${row}.computer_access = 'read-write'
+   and ${row}.computer_rule is distinct from 'refuse'
+   and exists (select from devices source_device where source_device.id=coalesce(${row}.device_id,${row}.runner_id)
+    and source_device.removed_at is null and source_device.access_policy->>'use' is distinct from 'false')`;
+}
+
 /** The account is connected and its channel is on. */
 function accountOn(account: RawBuilder<unknown>) {
   return sql<boolean>`exists (
@@ -76,7 +84,10 @@ function accountOn(account: RawBuilder<unknown>) {
       on bridge_channel.id = bridge_account.connection_id
     where bridge_account.id = ${account}
       and bridge_account.status = 'connected'
-      and bridge_channel.status in ('pending', 'connected', 'needs-attention'))`;
+      and bridge_channel.status in ('pending', 'connected', 'needs-attention')
+      and (bridge_channel.transport_kind <> 'computer' or exists (
+       select from integration_connections messages where messages.id=bridge_channel.source_connection_id
+       and ${messagesSourceOn("messages")})))`;
 }
 
 /**

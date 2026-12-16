@@ -38,7 +38,7 @@ const signInCard = `<div class="req req--login" data-req="login">
   <div class="login__why"><small>Agent’s reason</small>Check when the 2027 benefits renewal is due.</div>
   <p class="login__saved">Saved on ${studio}</p>
   <p class="login__as">Sign in as <b>${benefitsAccount}</b></p>
-  <p class="login__fine">Let your agents sign in to benefits.bracken.internal as ${benefitsAccount}. Opensteer fills your saved login on benefits.bracken.internal, and in apps on your devices, like your phone, for Opensteer and external agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.</p>
+  <p class="login__fine">Let your agents sign in to benefits.bracken.internal as ${benefitsAccount}. Opensteer fills your saved login on benefits.bracken.internal, and in apps on your devices, like your phone, for Opensteer and connected agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.</p>
   <div class="login__foot"><small>Expires in 14 minutes</small>
     <span class="login__btn">Not now</span><span class="login__btn login-once">Only this time</span><span class="login__btn login__btn--main">${ic("ui-key")}Allow</span></div>
 </div>`;

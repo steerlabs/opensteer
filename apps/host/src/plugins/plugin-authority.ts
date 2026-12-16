@@ -1,6 +1,8 @@
+import type { AccessAsk } from "../access/access-ask.js";
 // Check current authority at admission and again at handover after a long wait.
 // Setting changes never wait on plugin work. Work already handed over may finish.
 
+import { pluginDecision, pluginAskMessage, pluginAccessTarget } from "./plugin-permission.js";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pluginOwnerId } from "./engine-protocol.js";
@@ -8,7 +10,10 @@ import {
   OpensteerError,
   AppIdSchema,
   agentGrantAccess,
+  allTools,
+  decideAccess,
   type PluginAccountAccess,
+  type AccessRule,
   intersectAccountAccess,
   type AgentGrant,
   type AgentGrantPluginTarget,
@@ -16,9 +21,11 @@ import {
   type ThreadId,
   type ThreadAccessMode,
   threadAccessModeAtMost,
+  operationReview,
 } from "@opensteer/core";
 import {
   executionDate,
+  effectivePluginRule,
   coveredPluginServers,
   runnerTransportGrantAccess,
   OpensteerStore,
@@ -48,22 +55,62 @@ import {
   type PluginCaller,
 } from "./engine-protocol.js";
 
-/** A selection narrows user links only. Device data and server tools have their own resource grants. */
+/** The engine receives just the reachable user links and both ceilings on each one. */
 export function pluginAccountLimits(
-  settings: ReadonlyArray<{ pluginId: string; accountAccess?: PluginAccountAccess | undefined }>,
+  settings: Awaited<ReturnType<PluginAgentStore["settings"]>>,
   grant?: AgentGrant,
+  aliases: readonly { id: string; alias: string }[] = [],
 ) {
   const limits = new Map<string, PluginAccountAccess>();
-  for (const { pluginId, accountAccess } of settings)
-    if (accountAccess) limits.set(pluginId, accountAccess);
-  if (grant?.scope === "selected")
-    for (const resource of grant.resources) {
-      if (resource.kind !== "plugin" || resource.target.kind !== "installed" || !resource.accounts)
-        continue;
-      const id = resource.target.pluginId;
-      limits.set(id, intersectAccountAccess(limits.get(id), resource.accounts)!);
+  const rules = new Map<string, AccessRule>();
+  const given = new Map<string, string[]>();
+  const askAccounts = new Map<string, PluginAccountAccess>();
+  for (const row of settings) {
+    const id = row.pluginId;
+    rules.set(id, effectivePluginRule(row));
+    if (!row.linkedAccounts) continue;
+    const allowed: PluginAccountAccess = [];
+    const ask: PluginAccountAccess = [];
+    for (const accountId of row.linkedAccounts) {
+      const rule = effectivePluginRule(row, accountId);
+      const { answer } = decideAccess({ rule, given: allTools });
+      if (answer === "refuse") continue;
+      (answer === "ask" ? ask : allowed).push({
+        accountId,
+        access: rule.tools.kind === "readOnly" ? "read" : "read-write",
+        ...(rule.tools.kind === "selected" ? { tools: rule.tools.names } : {}),
+      });
     }
-  return limits.size ? { accountAccess: Object.fromEntries(limits) } : {};
+    limits.set(id, allowed);
+    if (ask.length) askAccounts.set(id, ask);
+  }
+  for (const { id, alias } of aliases) {
+    const rule = rules.get(id);
+    if (rule) rules.set(alias, rule);
+  }
+  if (grant?.scope === "selected") {
+    for (const resource of grant.resources) {
+      if (resource.kind !== "plugin") continue;
+      const id =
+        resource.target.kind === "installed"
+          ? resource.target.pluginId
+          : `app_device_${resource.target.integrationConnectionId}`;
+      if (resource.tools) given.set(id, resource.tools);
+      if (resource.accounts) {
+        limits.set(id, intersectAccountAccess(limits.get(id), resource.accounts)!);
+        const ask = askAccounts.get(id);
+        if (ask) askAccounts.set(id, intersectAccountAccess(ask, resource.accounts)!);
+      }
+    }
+    for (const server of coveredPluginServers(grant))
+      if (server.tools) given.set(`app_server_${server.transportId}`, server.tools);
+  }
+  return {
+    ...(limits.size ? { accountAccess: Object.fromEntries(limits) } : {}),
+    ...(askAccounts.size ? { askAccounts: Object.fromEntries(askAccounts) } : {}),
+    ...(rules.size ? { rules: Object.fromEntries(rules) } : {}),
+    ...(given.size ? { givenTools: Object.fromEntries(given) } : {}),
+  };
 }
 
 function missingAuthority(error: unknown) {
@@ -132,7 +179,7 @@ export function pluginCaller(caller: AgentCaller): PluginCaller {
       ...subject,
       ...(lineage ? [lineage.agentConnectionId, lineage.revision] : []),
     ])}`,
-    mode: caller.accessMode === "auto" || caller.accessMode === "full-access" ? "automatic" : "ask",
+    mode: operationReview(caller.accessMode, "write", "task") === "ask" ? "ask" : "automatic",
   };
 }
 export interface PluginDirectScope {
@@ -192,6 +239,7 @@ export class PluginAuthority {
     settings: PluginAgentStore;
     owner: () => Promise<UserId>;
     beforeAuthorize?: () => Promise<void>;
+    access?: () => AccessAsk;
     computerStopped?: () => boolean;
   };
   constructor(options: PluginAuthority["options"]) {
@@ -234,6 +282,16 @@ export class PluginAuthority {
     if (!scope) return;
     if (live) scope.execution = id;
     else this.#callers.delete(key);
+  }
+  restore(row: PluginExecutionRecord, caller: AgentCaller) {
+    if (caller.kind === "connection" || !row.threadId || this.#callers.has(row.caller)) return;
+    this.#callers.set(row.caller, {
+      context: { caller: row.caller, mode: row.mode },
+      caller,
+      execution: row.id,
+      plugins: new Set(),
+      toolDepth: 0,
+    });
   }
   transfer(key: string, caller: AgentCaller) {
     const scope = this.#callers.get(key);
@@ -345,6 +403,7 @@ export class PluginAuthority {
     write: boolean,
     database: Db = this.options.store.database,
     signal?: AbortSignal,
+    tool?: string,
   ): Promise<AgentGrant | undefined> {
     if ((write && !principal.write) || this.options.computerStopped?.()) throw invocationMissing();
     if (database.isTransaction && principal.connectionId) {
@@ -391,9 +450,20 @@ export class PluginAuthority {
       if (taskMode && !threadAccessModeAtMost(principal.accessMode, taskMode))
         throw invocationMissing();
     }
+    if (tool) {
+      const limits = pluginAccountLimits(
+        await new PluginAgentStore(database).settings(owner),
+        current.agentConnection?.grant,
+      );
+      if (
+        pluginDecision({ allowed: true, ...limits }, plugin, { name: tool, readOnly: !write })
+          .answer !== "allow"
+      )
+        throw invocationMissing();
+    }
     if (origin.kind === "execution") {
       const permission = await this.authorize(
-        { ...principal.context, operation: "call", plugin, execution: origin.id, write },
+        { ...principal.context, operation: "call", plugin, execution: origin.id, write, tool },
         signal,
         database.isTransaction ? (database as Transaction<DatabaseSchema>) : undefined,
       );
@@ -411,12 +481,12 @@ export class PluginAuthority {
   direct(key: string) {
     return this.#callers.get(key)?.direct;
   }
-  async currentMode(key: string): Promise<PluginCaller["mode"]> {
+  async modeStillAllows(key: string, admitted: ThreadAccessMode | null) {
     const caller = this.caller(key);
-    if (this.direct(key)) return "automatic";
-    if (!caller || caller.kind === "connection") return "ask";
+    if (this.direct(key)) return true;
+    if (!caller || caller.kind === "connection" || !admitted) return false;
     const mode = await this.#mode(this.options.store, caller).catch(() => null);
-    return mode === "auto" || mode === "full-access" ? "automatic" : "ask";
+    return !!mode && threadAccessModeAtMost(admitted, mode);
   }
   /** The task's current mode, lowered to every mode in a connection lineage. */
   async #mode(store: OpensteerStore, caller: Exclude<AgentCaller, { kind: "connection" }>) {
@@ -512,20 +582,92 @@ export class PluginAuthority {
     signal?: AbortSignal,
     handoff?: Transaction<DatabaseSchema>,
   ): Promise<import("./engine-protocol.js").PluginAuthorizationResult> {
-    const decision = await this.#decide(input, signal, handoff);
-    const limits = input.plugin ? decision.accountAccess?.[input.plugin] : undefined;
-    // Selection is repeated at the actual handoff. A pause, resume or delegated step may
-    // have crossed a grant change since the tool was listed.
+    let decision = await this.#decide(input, signal, handoff);
+    // Ask first reads as Off to the engine. A program's own tool call still asks, below.
+    const asking = !decision.allowed && decision.reason === "plugin-ask";
     if (
-      limits &&
-      input.userAccounts?.some(
-        (id) =>
-          !limits.some(
-            (row) => row.accountId === id && (!input.write || row.access === "read-write"),
-          ),
-      )
+      !input.plugin ||
+      (!decision.allowed && !asking) ||
+      input.operation === "cancel" ||
+      discovery.has(input.operation) ||
+      input.operation === "resourcesStop"
     )
-      return { allowed: false, reason: pluginTargetUnavailableReason };
+      return decision;
+    // A workflow or webhook has no tool name. It cannot satisfy a specific selection.
+    const tool =
+      input.write !== undefined &&
+      (input.tool || input.userAccounts || input.operation === "resultAccess")
+        ? { name: input.tool ?? "", readOnly: !input.write }
+        : undefined;
+    // Before resolution a call is checked again with its live kind. Old results with no
+    // recorded tool cannot prove membership in a specific selection.
+    if (
+      !input.tool &&
+      input.operation === "resultAccess" &&
+      decision.accountAccess?.[input.plugin]?.some((row) => row.tools)
+    )
+      return { allowed: false };
+    // A program can discover a tool after it starts. Hold this callback before it receives
+    // accounts or hands anything over, so earlier calls in the same execution never repeat.
+    const scope = this.#callers.get(input.caller);
+    if (
+      !handoff &&
+      input.operation === "callTool" &&
+      input.execution &&
+      scope?.execution === input.execution &&
+      scope.caller.kind !== "connection" &&
+      tool &&
+      input.userAccounts === undefined &&
+      this.options.access &&
+      (asking ||
+        input.plugin.startsWith("app_device_") ||
+        // An account nobody named is asked about only once the engine finds the tool needs it.
+        decision.askAccounts?.[input.plugin]?.some(
+          (row) => row.accountId === input.requestedAccountId,
+        ) ||
+        pluginDecision(decision, input.plugin, tool).answer === "ask")
+    ) {
+      const access = this.options.access();
+      const plugin = input.plugin;
+      const links = asking
+        ? ((await this.options.settings.settings(scope.caller.userId)).find(
+            (row) => row.pluginId === plugin,
+          )?.linkedAccounts ?? [])
+        : [
+            ...(decision.accountAccess?.[plugin] ?? []),
+            ...(decision.askAccounts?.[plugin] ?? []),
+          ].map((r) => r.accountId);
+      let target: Awaited<ReturnType<typeof pluginAccessTarget>>;
+      try {
+        target = await pluginAccessTarget(
+          access,
+          scope.caller,
+          input.plugin,
+          tool,
+          { accountId: input.requestedAccountId },
+          links,
+        );
+      } catch (error) {
+        // Several accounts ask and the call named none: the program is told to name one.
+        if (!(error instanceof OpensteerError) || error.code !== "bad_request") throw error;
+        return { ...decision, allowed: false, reason: "plugin-ask", accessNext: error.message };
+      }
+      if (target && (await access.decision(scope.caller, target, tool)).answer === "ask") {
+        const waiting = await access.ask(scope.caller, target, {
+          tool,
+          callKey: input.execution,
+          signal,
+        });
+        if (waiting)
+          return { ...decision, allowed: false, reason: "plugin-ask", accessNext: waiting.next };
+        decision = await this.#decide(input, signal);
+      }
+    }
+    if (!decision.allowed) return decision;
+    const { answer } = pluginDecision(decision, input.plugin, tool, input.userAccounts);
+    if (answer === "refuse")
+      return { ...decision, allowed: false, reason: pluginTargetUnavailableReason };
+    if (answer === "ask") return { ...decision, allowed: false, reason: "plugin-ask" };
     return decision;
   }
   async #decide(
@@ -629,8 +771,12 @@ export class PluginAuthority {
     const partDeployment = part && (await deployment(part.id));
     const serverComponent = part &&
       partDeployment && { id: part.alias, deployment: partDeployment };
-    if (input.plugin && input.write && (grants[input.plugin] ?? "all") !== "all")
-      return { allowed: false, grants };
+    const settingId = aliases.find((part) => part.alias === input.plugin)?.id ?? input.plugin;
+    const ask = settings.some(
+      (row) => row.pluginId === settingId && row.decision === "ask" && row.access === "off",
+    );
+    const denied = { allowed: false, grants, ...(ask ? { reason: "plugin-ask" as const } : {}) };
+
     if (input.caller === pluginOwnerId) {
       if (pinned) {
         if (
@@ -685,7 +831,7 @@ export class PluginAuthority {
           input.plugin,
           input.workflowRun,
         );
-        if (!step) return { allowed: false, reason: "starter_changed" };
+        if (!step) return ask ? denied : { allowed: false, reason: "starter_changed" };
         grant = step.execution.agentConnection?.grant;
         agent = !!grant || !!step.threadId;
       } else if (input.scheduledExecution && input.plugin) {
@@ -704,17 +850,23 @@ export class PluginAuthority {
             signal,
           );
       }
+      // The person's schedule keeps its links while off. Firing is authorized separately.
+      if (input.operation === "resolve" && input.schedule && !agent && access === "off")
+        return { allowed: true };
       return {
         allowed:
           input.operation === "background" || input.operation === "personWorkflow"
             ? access === "all"
-            : // An owner's saved schedule still has its links while Off. Admission at
-              // firing separately checks background access before any work runs.
-              (input.operation === "resolve" && !!input.schedule && !agent) ||
-              !["resolve", "page", "webhook"].includes(input.operation) ||
-              access !== "off",
+            : !["resolve", "page", "webhook"].includes(input.operation) || access !== "off",
         ...(input.operation === "background" ? { grants } : {}),
-        ...(agent ? pluginAccountLimits(settings, grant) : {}),
+        ...(ask ? { reason: "plugin-ask" as const } : {}),
+        ...(agent ||
+        input.operation === "background" ||
+        input.operation === "webhook" ||
+        input.operation === "personWorkflow" ||
+        input.schedule
+          ? pluginAccountLimits(settings, grant, aliases)
+          : {}),
       };
     }
     const caller = scope?.caller;
@@ -777,7 +929,7 @@ export class PluginAuthority {
     }
     // Integration discovery/calls already use the personal owner's task authority, including team-bound tasks.
     if (direct) {
-      if (direct.write && (grants[direct.plugin] ?? "all") !== "all") return { allowed: false };
+      if (direct.write && (grants[direct.plugin] ?? "all") !== "all") return denied;
       if (input.execution && input.execution !== scope?.execution) return { allowed: false };
       if (!direct.write && (grants[direct.plugin] ?? "all") === "all")
         grants[direct.plugin] = "read-only";
@@ -800,6 +952,8 @@ export class PluginAuthority {
           execution.ownerUserId !== owner ||
           execution.caller !== input.caller ||
           execution.mode !== input.mode ||
+          (execution.admittedAccessMode &&
+            !threadAccessModeAtMost(execution.admittedAccessMode, mode)) ||
           (caller.kind === "run" && execution.runId !== caller.claims.runId) ||
           ["completed", "cancelled", "expired", "interrupted", "failed"].includes(execution.state))
       )
@@ -833,7 +987,7 @@ export class PluginAuthority {
         !["cancel", "resourcesStop", "resourcesRead"].includes(input.operation)) ||
         (input.operation === "resourcesUpdate" && (grants[input.plugin] ?? "all") !== "all"))
     )
-      return { allowed: false, grants };
+      return denied;
     signal?.throwIfAborted();
     if (
       this.options.computerStopped?.() &&
@@ -844,13 +998,13 @@ export class PluginAuthority {
     return {
       allowed: true,
       grants,
-      ...pluginAccountLimits(settings, ceiling?.grant),
+      ...pluginAccountLimits(settings, ceiling?.grant, aliases),
       ...(readOnlyGrant.length ? { readOnlyGrant } : {}),
       ...(serverComponent ? { serverComponent } : {}),
       ...(caller.kind === "connection" ? { connected: true } : {}),
       ...(direct
         ? {
-            visible: [direct.plugin],
+            visible: bound && boundComponent ? [direct.plugin, bound.alias] : [direct.plugin],
             ...(!boundComponent ? { pinnedVersion: direct.version } : {}),
           }
         : ceiling
@@ -891,7 +1045,10 @@ export class PluginAuthority {
     if (!result.allowed)
       throw new OpensteerError({
         code: "forbidden",
-        message: "Plugin operation is unavailable to this caller.",
+        message:
+          result.reason === "plugin-ask"
+            ? pluginAskMessage
+            : "Plugin operation is unavailable to this caller.",
         next: "Continue with the access currently available; the person controls plugin access.",
         ...(result.reason ? { reason: result.reason } : {}),
       });

@@ -1,3 +1,13 @@
+export type ComputerLookup = { kind: "app" | "screen"; query: string; computer?: string };
+/** Only a real lookup at the Host bridge can propose access. Guest errors carry no authority. */
+export class ComputerAccessNeeded extends Error {
+  readonly lookup: ComputerLookup;
+  constructor(lookup: ComputerLookup) {
+    super("The Home needs to check access to this target.");
+    this.lookup = lookup;
+  }
+  readonly code = "access_required";
+}
 import { DeviceAccessRefusal } from "../../administration/device-access.js";
 import { deviceRefusalSentence } from "../../devices/target-blocked.js";
 import {
@@ -81,6 +91,7 @@ interface Call<Request> {
   actionFailed?: true;
   /** True once any mutating operation in this script has completed or may have taken effect. */
   scriptHadEffect: boolean;
+  accessLookup?: ComputerLookup;
   lastDeviceNeedError?: {
     readonly code: string;
     readonly deviceName?: string;
@@ -133,6 +144,7 @@ type ReplEvents = {
 const settledDeadlineErrors = new WeakSet<ReplFailure>();
 
 export interface ReplFailureContext {
+  readonly accessLookup?: ComputerLookup;
   readonly hadEffect: boolean;
   readonly deviceName?: string;
   readonly platform?: "macos" | "android" | "ios" | "linux" | "windows";
@@ -540,6 +552,7 @@ export class ReplService<Request extends AnyReplRequest> {
       ) {
         call.scriptHadEffect = true;
       }
+      if (error instanceof ComputerAccessNeeded) call.accessLookup = error.lookup;
       if (error instanceof DeviceAccessRefusal) {
         call.lastDeviceNeedError = {
           code: failure.code,
@@ -946,6 +959,9 @@ export class ReplService<Request extends AnyReplRequest> {
           : undefined;
       replFailureContexts.set(failure, {
         hadEffect,
+        ...(call.accessLookup && failure.code === "access_required"
+          ? { accessLookup: call.accessLookup }
+          : {}),
         ...(meta?.deviceName ? { deviceName: meta.deviceName } : {}),
         ...(meta?.platform ? { platform: meta.platform } : {}),
         ...(meta?.permission ? { permission: meta.permission } : {}),

@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
-import { createChannelId, type ChannelConversationId } from "@opensteer/channel-core";
+import {
+  channelProviderCatalog,
+  createChannelId,
+  type ChannelConversationId,
+} from "@opensteer/channel-core";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { startPersonalQueuedRunFixture } from "./personal-run-fixture.test-support.js";
-import { describeStore } from "./store.integration.test-support.js";
+import { describeStore, testMessagingRunnerId } from "./store.integration.test-support.js";
 
 /**
  * A chat is live, waiting or ended, from one function, and every layer reads it. These are the
@@ -50,15 +54,21 @@ describeStore("a chat is live, waiting or ended, and every layer reads which", (
         routingMode: "shared",
       })
       .execute();
-    const statuses = async () =>
-      (
-        await database
-          .selectFrom("channelAccounts")
-          .select(["id", "status"])
-          .where("connectionId", "=", configured.connection.id)
-          .orderBy("id")
-          .execute()
-      ).map(({ status }) => status);
+    const statuses = async () => {
+      const { accounts, connections } = await channels.dashboard(
+        fixture.userId,
+        channelProviderCatalog,
+        [testMessagingRunnerId],
+      );
+      const connection = connections.find((row) => row.id === configured.connection.id);
+      expect(connection).toBeDefined();
+      // Both lists must place one change at the same time, even when the database clock differs.
+      expect(accounts.map((row) => row.updatedAt)).toEqual([
+        connection!.updatedAt,
+        connection!.updatedAt,
+      ]);
+      return accounts.map((row) => row.status);
+    };
     await channels.setConnectionStatus(configured.connection.id, fixture.userId, "paused");
     expect(await statuses()).toEqual(["paused", "paused"]);
     // Two changes at once on one connection: each takes both accounts in the same order.
@@ -69,6 +79,15 @@ describeStore("a chat is live, waiting or ended, and every layer reads which", (
     const after = await statuses();
     expect(after[0]).toBe(after[1]);
     await channels.setConnectionStatus(configured.connection.id, fixture.userId, "connected");
+    expect(await statuses()).toEqual(["connected", "connected"]);
+
+    await channels.setRuntimeConnectionHealth({
+      connectionId: configured.connection.id,
+      detail: null,
+      reason: null,
+      runnerId: testMessagingRunnerId,
+      status: "connected",
+    });
     expect(await statuses()).toEqual(["connected", "connected"]);
   });
 

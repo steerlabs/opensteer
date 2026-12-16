@@ -5,6 +5,8 @@ import {
   heldThread,
   interfaceChangeScope,
   interfaceDraft,
+  interfaceReviewChoice,
+  type PersonalCommandAction,
   reviewableBuild,
   selectInterface,
   startInterfaceUpdate,
@@ -228,12 +230,16 @@ function StartUpdate({ web, onStarted }: { web: UiPlatformState; onStarted: () =
   );
 }
 
-type Selection = {
+export type InterfaceSelection = {
   platform: UiPlatform;
   build: UiBuild | null;
   expected: string | null | undefined;
 };
-function selection(platform: UiPlatform, state: UiPlatformState, build: UiBuild | null): Selection {
+function selection(
+  platform: UiPlatform,
+  state: UiPlatformState,
+  build: UiBuild | null,
+): InterfaceSelection {
   return {
     platform,
     build,
@@ -241,15 +247,55 @@ function selection(platform: UiPlatform, state: UiPlatformState, build: UiBuild 
   };
 }
 
+/** Open the same review as Settings, pinned to the exact selection the person was asked about. */
+export function InterfaceRequestAction({
+  goal,
+  disabled,
+}: {
+  readonly goal: Extract<PersonalCommandAction, { type: "ui.activate" }>;
+  readonly disabled: boolean;
+}) {
+  const { hostClient, openInterfaceReview } = useShell();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function review() {
+    setLoading(true);
+    setError(null);
+    try {
+      const state = unwrapRpcResult(await hostClient.rpc["ui.get"]({}));
+      const current = interfaceReviewChoice(state, goal);
+      if (current) openInterfaceReview(current);
+      else setError("This selection has changed. Check the current interface in Settings.");
+    } catch {
+      setError("Couldn’t load this interface. Try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <>
+      <button
+        className="btn btn--primary"
+        type="button"
+        disabled={disabled || loading}
+        onClick={() => void review()}
+      >
+        {loading ? "Loading…" : "Review interface"}
+      </button>
+      {error && <p role="status">{error}</p>}
+    </>
+  );
+}
+
 /** Review never loads candidate HTML, code, a desktop bridge or a live Home in an iframe. */
-function ReviewInterface({
+export function ReviewInterface({
   choice,
   onClose,
   onApplied,
 }: {
-  choice: Selection;
+  choice: InterfaceSelection;
   onClose: () => void;
-  onApplied: () => void;
+  onApplied?: () => void;
 }) {
   const { hostClient, desktopDeployment } = useShell();
   const { platform, build, expected } = choice;
@@ -283,7 +329,7 @@ function ReviewInterface({
     try {
       if (!windowIssue) {
         await selectInterface(hostClient, platform, expected, build?.buildId ?? null);
-        onApplied();
+        onApplied?.();
       }
       if (!phone && build) {
         const issue = await openCustomHere(desktopDeployment?.id, build);
@@ -436,7 +482,7 @@ export function StandardInterfaceNotice() {
       return null;
     }
   });
-  const [review, setReview] = useState<Selection | null>(null);
+  const [review, setReview] = useState<InterfaceSelection | null>(null);
   const data = read.data;
   const web = data?.platforms.web;
   const active = web?.active;
@@ -537,7 +583,7 @@ export function StandardInterfaceNotice() {
 
 export function InterfaceGroup() {
   const read = useUiState();
-  const [review, setReview] = useState<Selection | null>(null);
+  const [review, setReview] = useState<InterfaceSelection | null>(null);
   const data = read.data;
   const recovery = useWindowRecovery(data?.platforms.web.active);
   const location = useLocation();

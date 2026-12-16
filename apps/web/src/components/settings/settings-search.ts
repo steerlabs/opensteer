@@ -1,3 +1,4 @@
+import { accessCopy, type AccessView } from "@opensteer/client/access";
 import { idleCompactionTitle } from "@opensteer/client/host";
 import { settingsItems, settingsSections, type SettingsSection } from "./copy.js";
 
@@ -25,12 +26,66 @@ interface SearchAvailability {
 
 const aliases: Partial<Record<SettingsSection, string>> = {
   ai: "providers models servers work location codex claude cursor opencode ollama",
-  devices: "computers phones mac iphone android signed in",
+  devices:
+    "computers phones mac iphone android signed in computer use apps folders files commands screen app approval rules ask first full access no access permissions",
+  plugins:
+    "tools accounts rules agent access read only specific tools device data integrations apple services",
+  "external-agents": "external agents grant selected access ask me",
   account: "sign out",
   messaging: "slack imessage",
 };
 
-/** Only labels and aliases belong in the index. Searching never reads another section's data. */
+function ruleTargets(view: AccessView): SearchTarget[] {
+  const rows: SearchTarget[] = [];
+  for (const d of view.devices) {
+    const base = "/" + encodeURIComponent(d.deviceId);
+    rows.push({
+      section: "devices",
+      label: d.name,
+      suffix: base,
+      keywords: ["rules", accessCopy.preset[d.access], d.changed ? "reset" : ""].join(" "),
+    });
+    if (d.apps || d.screen)
+      rows.push({
+        section: "devices",
+        label: "Computer Use · " + d.name,
+        suffix: base + "/apps",
+        keywords: [
+          d.screen ? accessCopy.screen : "apps",
+          d.screen && accessCopy.rule[d.screen.decision],
+          d.apps && accessCopy.apps[d.apps.rule][0],
+          ...(d.apps?.set.flatMap((a) => [a.app.displayName, accessCopy.rule[a.rule]]) ?? []),
+        ].join(" "),
+      });
+    if (d.files)
+      rows.push({
+        section: "devices",
+        label: "Files and commands · " + d.name,
+        suffix: base + "/files",
+        keywords: [
+          "folders",
+          d.files.alwaysOn ? accessCopy.alwaysOn : accessCopy.files[d.files.rule][0],
+          ...d.files.folders.flatMap((f) => [f.path, accessCopy.folderMode[f.mode]]),
+        ].join(" "),
+      });
+  }
+  for (const p of view.plugins)
+    rows.push({
+      section: "plugins",
+      label: p.name,
+      suffix: "/installed/" + encodeURIComponent(p.pluginId),
+      keywords: [
+        "tools",
+        ...p.sources.flatMap((s) => [
+          s.name,
+          accessCopy.rule[s.decision],
+          accessCopy.tools[s.tools.kind][0],
+        ]),
+        ...(p.tools?.flatMap((t) => [t.title, t.name]) ?? []),
+      ].join(" "),
+    });
+  return rows;
+}
 const sections = settingsSections.map((section) => ({
   section,
   label: settingsItems[section].label,
@@ -157,19 +212,20 @@ const destinations: readonly SearchTarget[] = [
 ];
 
 function normalize(text: string) {
-  return text.toLowerCase().replaceAll("-", " ");
+  return text.toLowerCase().replaceAll("-", " ").replaceAll("’", "'");
 }
 
 export function searchSettings(
   query: string,
   available: SearchAvailability,
+  view?: AccessView | null,
 ): readonly SearchTarget[] {
   const words = normalize(query).trim().split(/\s+/u);
   const matches = (text: string) => {
     const normalized = normalize(text);
     return words.every((word) => normalized.includes(word));
   };
-  const rows = destinations.filter(
+  const rows = [...destinations, ...(view ? ruleTargets(view) : [])].filter(
     ({ requires, label, keywords }) =>
       (!requires || available[requires]) && matches([label, keywords].join(" ")),
   );

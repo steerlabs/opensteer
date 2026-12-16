@@ -11,6 +11,7 @@ import { createIntegrationId, integrationDefinitionSummary } from "@opensteer/in
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import { integrationDefinitionDigest } from "@opensteer/integration-core/digest";
 import {
+  MachineAccessPolicyViewSchema,
   HostIntegrationsInvokeSchema,
   RunnerBootIdSchema,
   RunnerDescriptorSchema,
@@ -428,7 +429,11 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
         type: "machine.access.update",
         deviceId: phoneId,
         expectedRevision: phoneBefore.accessPolicyRevision,
-        policy: { ...phoneBefore.accessPolicy, use: true, apps: true },
+        policy: {
+          ...MachineAccessPolicyViewSchema.parse(phoneBefore.accessPolicy),
+          use: true,
+          apps: true,
+        },
         idempotencyKey: randomUUID(),
       },
       { headers: host.ownerHeaders },
@@ -588,7 +593,7 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
         type: "machine.access.update",
         deviceId: phoneId,
         expectedRevision: phoneEnabled.accessPolicyRevision,
-        policy: { ...phoneEnabled.accessPolicy, use: false },
+        policy: { ...MachineAccessPolicyViewSchema.parse(phoneEnabled.accessPolicy), use: false },
         idempotencyKey: randomUUID(),
       },
       { headers: host.ownerHeaders },
@@ -596,7 +601,11 @@ integration("merged iPhone device (self app runner + Mac screen driver)", () => 
     const calWhileOff = await agent.call("plugin_call", {
       calls: { path: calendarPath, input: {} },
     });
-    expect(JSON.stringify(calWhileOff)).toMatch(/can't use|access|blocked|off/i);
+    // The agent holds it, so it learns that the person turned it off.
+    expect(calWhileOff).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "access_denied" } },
+    });
     expect(phoneInvocations).toHaveLength(1);
 
     const screenWhileOff = await agent.call("computer_use", {

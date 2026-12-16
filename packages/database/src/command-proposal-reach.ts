@@ -6,6 +6,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { parseCommandArguments, type HostApiCommand } from "@opensteer/protocol";
+import { commandTable, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { cancelPending } from "./request-cancellation.js";
 import { admitCommand, type AuthoritySubject } from "./resource-access.js";
@@ -69,8 +70,13 @@ export function standingSubject(row: {
  * how the agent was told to ask, so it reads as the command without it.
  */
 export function storedProposal(part: { readonly type: string; readonly command: unknown }) {
+  // Earlier Homes also stored inputs now chosen on the person's screen.
+  // Read the stable goal only. Never replay the old choice as an approval.
+  const fields = { ...(part.command as Record<string, unknown>) };
+  const row = commandTable[part.type as CommandType] as CommandRow | undefined;
+  for (const field of row?.personProposal?.localFields ?? []) delete fields[field];
   const parsed = parseCommandArguments({
-    ...(part.command as Record<string, unknown>),
+    ...fields,
     type: part.type,
     idempotencyKey: "proposal",
   });

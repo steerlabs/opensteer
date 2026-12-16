@@ -14,6 +14,30 @@ const modelSelection = ModelSelectionSchema.parse({
   providerId: "openai",
 });
 describe("delegationPlacement on another machine", () => {
+  it("prefers a working account over a refused default, and honors an explicit retry", async () => {
+    const refused = { ...harness("Default", { isDefault: true }), reportedSignedOut: true };
+    const other = harness("Other");
+    const store = placementStore(
+      [refused, other],
+      new Map([refused, other].map((item) => [item.id, catalog(item.id, modelSelection.modelId)])),
+    );
+    const environment = { id: environmentId, name: "Other Mac" };
+    expect((await place(store, environment, thread())).harnessInstanceId).toBe(other.id);
+    expect((await place(store, environment, thread(), refused.id)).harnessInstanceId).toBe(
+      refused.id,
+    );
+    await expect(
+      place(
+        placementStore(
+          [refused],
+          new Map([[refused.id, catalog(refused.id, modelSelection.modelId)]]),
+        ),
+        environment,
+        thread(),
+      ),
+    ).rejects.toThrow(/sign in/i);
+  });
+
   it("requires an explicit compatible endpoint even when there is one default candidate", async () => {
     const parent = harness("Parent endpoint", {
       id: parentHarnessId,

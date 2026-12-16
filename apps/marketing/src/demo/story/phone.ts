@@ -33,7 +33,7 @@ export const drawerScreen = (
 ): string => `<section class="ip__scr ip__drawer" data-scr="drawer">
   <header class="ip__bar"><span class="ip__glass">${ic("ui-close")}</span></header>
   <div class="ip__dest">${ic("ui-tabs")}<b>Tabs</b><em>${tabs}</em></div>
-  <div class="ip__dest">${ic("ui-agents")}<b>External agents</b><i class="ip__destDot"></i></div>
+  <div class="ip__dest">${ic("ui-agents")}<b>Connected agents</b><i class="ip__destDot"></i></div>
   <small class="ip__sec">Recent</small>
   <div class="ip__rows">
     ${rows

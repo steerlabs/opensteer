@@ -27,6 +27,7 @@ import type { UiBuildService } from "../ui/ui-build-service.js";
 import {
   pluginCommandHandler,
   uiCommandHandler,
+  type AccessCommand,
   type ActorCommandHandler,
   type CommandRegistry,
 } from "./registry.js";
@@ -52,6 +53,7 @@ export interface AgentAutomationExecutor {
 
 /** What the agents' door runs for an admitted agent, as the Host wires it. */
 export interface AgentCommandFamilies {
+  readonly access?: () => AccessCommand | undefined;
   readonly administration: AdministrationService;
   readonly automations?: AgentAutomationExecutor | undefined;
   readonly ui?: Pick<UiBuildService, "command"> | undefined;
@@ -139,6 +141,13 @@ export function agentCommandRegistry(families: AgentCommandFamilies): CommandReg
   const handler = (type: CommandType): CommandRegistry[CommandType] => {
     const shared = uiCommandHandler(type, ui) ?? (plugins && pluginCommandHandler(type, plugins));
     if (shared) return shared as CommandRegistry[CommandType];
+    if (type === "access.set")
+      return agentHandler(async (agent, command, authority) => {
+        const run = families.access?.();
+        if (!run || command.type !== "access.set")
+          throw new OpensteerError({ code: "not_found", message: "Access settings unavailable." });
+        return run(command, { ownerUserId: agent.userId, identity: authority.identity });
+      });
     if (tabs && agentTabTypes.has(type))
       // As the subject the door admitted; the tab authority admits it again.
       return agentHandler((agent, command, authority) =>

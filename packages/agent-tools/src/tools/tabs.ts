@@ -34,6 +34,15 @@ export const directInput = {
     .optional()
     .describe("Connected agents only; shown if approval is asked."),
 };
+export const scriptInput = {
+  ...directInput,
+  operationKey: directInput.operationKey.describe(
+    "Use the Request ID to resume an approved script once. Connected agents can also supply their own key.",
+  ),
+  reason: directInput.reason.describe(
+    "Why this change is needed. Shown to the person during review.",
+  ),
+};
 /** What a connected agent's direct call reports beside the tool's own result. */
 export const directOutput = {
   operationId: AgentOperationIdSchema.optional(),

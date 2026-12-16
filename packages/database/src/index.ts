@@ -1,3 +1,15 @@
+export { computerDefinitions } from "./device-access-lock.js";
+export * from "./access-target.js";
+export * from "./access-rule-store.js";
+export {
+  prepareDeviceDefinition,
+  devicePlugins,
+  deviceRules,
+  ruledDevice,
+  allowsAllApps,
+  thingDecision,
+  thingDefinitionId,
+} from "./device-access-compiler.js";
 export * from "./thread-output-images.js";
 export * from "./run-tool-admission.js";
 export * from "./attachment-store.js";
@@ -137,6 +149,7 @@ export * from "./device-store.js";
 
 export type { DatabaseSchema, PersonalTabTable, TabLayoutTable } from "./schema.js";
 export * from "./plugin-agent-store.js";
+export * from "./plugin-rule-store.js";
 export * from "./plugin-schedule-store.js";
 export * from "./plugin-workflow-authority-store.js";
 

@@ -1,6 +1,12 @@
 // @vitest-environment happy-dom
+import { accessRead, accessCopy } from "@opensteer/client/access";
+import { mockAccessResults } from "@opensteer/client/test-support";
 import { MockHostClient } from "@opensteer/client/mock";
-import { commandRequestView, type RequestView } from "@opensteer/client/host";
+import {
+  commandRequestView,
+  threadPlacementOptions,
+  type RequestView,
+} from "@opensteer/client/host";
 import type { CommandRequestPart } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -18,6 +24,19 @@ const scroller = vi.hoisted(() => ({
   },
 }));
 const navigation = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock("@react-navigation/native", () => ({ useNavigation: () => navigation }));
+vi.mock("../tabs/viewer-open.js", () => ({ useShowTab: () => navigation.navigate }));
+// The native modal itself has a separate interaction suite. Keep the real
+// sign-in session, catalog and dispatch in the card test.
+vi.mock("../screens/account-sign-in-sheet.js", () => ({
+  AccountSignInSheet: ({ title, onShowTab }: { title: string; onShowTab?: unknown }) => (
+    <div role="dialog" data-browser={!!onShowTab}>
+      {title}
+    </div>
+  ),
+  AccountSignInAside: () => null,
+  AccountSignInStep: () => null,
+}));
 vi.mock("../navigation-ref.js", () => ({
   navigationRef: { isReady: () => true, navigate: navigation.navigate },
 }));
@@ -49,6 +68,9 @@ vi.mock("react-native", () => ({
   },
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1, flatten: (s: unknown) => s },
   useWindowDimensions: () => ({ fontScale: 1, height: 800, width: 390 }),
+  Text: (props: { children?: ReactNode; onPress?: () => void }) => (
+    <button onClick={props.onPress}>{props.children}</button>
+  ),
   TextInput: (props: { accessibilityLabel?: string; value: string }) => (
     <input aria-label={props.accessibilityLabel} readOnly value={props.value} />
   ),
@@ -83,13 +105,17 @@ afterEach(() => {
   root = undefined;
   document.body.replaceChildren();
   vi.useRealTimers();
+  vi.restoreAllMocks();
+  accessHost?.dispose();
+  accessHost = undefined;
 });
 
 const part: CommandRequestPart = {
   type: "connection.update",
   family: "connections",
   face: "widen-self",
-  summary: "Change a connected agent's access: “Research” · Asked by the external agent “Research”",
+  summary:
+    "Change a connected agent's access: “Research” · Asked by the connected agent “Research”",
   sentence: "Change a connected agent's access: “Research”",
   gives: null,
   command: {
@@ -166,6 +192,65 @@ const press = async (node: HTMLElement, label: string) =>
   });
 
 describe("a command an agent proposed, on the phone", () => {
+  it("opens the sign-in sheet for the requested account on tap without approving any command", async () => {
+    const host = new MockHostClient({ latencyMs: 0 });
+    host.connection.start();
+    await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"), {
+      timeout: 3000,
+    });
+    const snap = host.getSnapshot();
+    const target = threadPlacementOptions(snap.environments, snap.harnesses).find(
+      (item) =>
+        item.setupAvailable &&
+        item.harnessAuthenticationAllowed &&
+        item.setupMethods.some((method) => method.kind === "device-code"),
+    );
+    if (!target) throw new Error("Fixture needs a sign-in capable account");
+    const { environmentId, harnessInstanceId } = target;
+    const type = "harness.authentication.begin";
+    const dispatch = vi.spyOn(host, "dispatch");
+    const node = await mount(host, {
+      ...request,
+      command: { ...part, type, command: { type, environmentId, harnessInstanceId } },
+    });
+    expect(node.querySelector('[aria-label="Allow"]')).toBeNull();
+    expect(dispatch).not.toHaveBeenCalled();
+    await press(node, `Sign in to ${target.accountName}`);
+    expect(node.querySelector('[role="dialog"]')?.textContent).toContain(target.engineName);
+    expect(node.querySelector('[role="dialog"]')?.getAttribute("data-browser")).toBe("true");
+    await vi.waitFor(() =>
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type,
+          environmentId,
+          harnessInstanceId,
+          methodId: "device-code",
+          connectionSlot: "primary",
+        }),
+      ),
+    );
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("directs desktop interface review to a computer without offering a phone override", async () => {
+    const type = "ui.activate";
+    const node = await mount(new MockHostClient(), {
+      ...request,
+      command: {
+        ...part,
+        type,
+        command: {
+          type,
+          platform: "web",
+          buildId: "uib_00000000-0000-4000-8000-000000000001",
+          expectedActiveBuildId: null,
+        },
+      },
+    });
+    expect(node.textContent).toContain("Open this request on a computer");
+    expect(node.querySelector('[aria-label="Allow"]')).toBeNull();
+    expect(node.querySelector('[aria-label="Review interface"]')).toBeNull();
+  });
   it("shows every argument whole, what the Home knows beside it, and the agent's words apart", async () => {
     const node = await mount(new MockHostClient());
     const row = (path: string) =>
@@ -173,9 +258,9 @@ describe("a command an agent proposed, on the phone", () => {
         (span) => span.textContent,
       );
     expect(node.textContent).toContain("Change a connected agent's access: “Research”");
-    expect(node.textContent).toContain("Asked by the external agent “Research”");
+    expect(node.textContent).toContain("Asked by the connected agent “Research”");
     expect(node.textContent).toContain(
-      "Proposed by the external agent “Research”, exactly as it would run",
+      "Proposed by the connected agent “Research”, exactly as it would run",
     );
     expect(row("/connectionId")).toEqual(["Connected agent", '"mcn_1"', "“Research”"]);
     expect(row("/expectedRevision")).toEqual(["As of version", "3"]);
@@ -188,7 +273,7 @@ describe("a command an agent proposed, on the phone", () => {
     expect(row("/grant/resources/0/access")).toEqual(["Access", '"use"']);
     expect(node.querySelectorAll('[data-testid^="command-row:"]')).toHaveLength(10);
     expect(node.textContent).toContain(
-      "The external agent says (its own words, not checked by Opensteer)",
+      "The connected agent says (its own words, not checked by Opensteer)",
     );
     expect(node.textContent).toContain(
       "Allow runs it as you, exactly as shown. Not now tells the agent no.",
@@ -273,6 +358,49 @@ describe("a command an agent proposed, on the phone", () => {
     expect(approve()).toBe(false);
   });
 
+  it.each([
+    {
+      goal: {
+        type: "plugins.webhook.setup.complete",
+        pluginId: "plg_mail",
+        webhookId: "whk_inbox",
+      },
+      label: "Set up webhook",
+      screen: "PluginDetail",
+    },
+    {
+      goal: {
+        type: "plugins.account.link",
+        pluginId: "plg_mail",
+        requirement: "inbox",
+        scope: "user",
+      },
+      label: "Connect account",
+      screen: "PluginConnect",
+    },
+  ])(
+    "opens $screen at the requested plugin and target without generic approval",
+    async ({ goal, label, screen }) => {
+      const host = new MockHostClient();
+      const dispatch = vi.spyOn(host, "dispatch");
+      const { type, ...target } = goal;
+      const node = await mount(host, {
+        ...request,
+        command: { ...part, type, command: goal, editor: { screen: "plugin" } },
+      } as unknown as RequestView);
+      expect(node.querySelector('button[aria-label="Allow"]')).toBeNull();
+      expect(node.querySelector('button[aria-label="I did it myself"]')).toBeNull();
+      await press(node, label);
+      await vi.waitFor(() =>
+        expect(navigation.navigate).toHaveBeenCalledWith(screen, {
+          deploymentId: "dep_1",
+          ...target,
+        }),
+      );
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
+
   it("offers no Approve for a command that carries a secret: its own screen, I did it myself, or Decline", async () => {
     const host = new MockHostClient();
     const dispatch = vi.spyOn(host, "dispatch").mockResolvedValue({} as never);
@@ -309,7 +437,7 @@ describe("a command an agent proposed, on the phone", () => {
     ["automation", "Automations", "Schedules"],
     ["browser-profiles", "Browser profiles", "BrowserProfiles"],
     ["chrome", "Chrome", "Chrome"],
-    ["connected-agent", "External agents", "SettingsExternalAgents"],
+    ["connected-agent", "Connected agents", "SettingsExternalAgents"],
     ["device-access", "Devices", "SettingsDevices"],
     ["device-apps", "Devices", "SettingsDevices"],
     ["general-settings", "General settings", "SettingsGeneral"],
@@ -367,4 +495,89 @@ describe("a command an agent proposed, on the phone", () => {
       response: { kind: "form", answers: { decision: ["decline"] } },
     });
   });
+});
+
+let accessHost: MockHostClient | undefined;
+async function showAccess() {
+  const host = (accessHost = new MockHostClient({ accessRulesAvailable: true, latencyMs: 0 }));
+  await host.load();
+  await accessRead(host).refresh();
+  const ask = host
+    .getSnapshot()
+    .waitingRequests.find(
+      ({ request }) => request.command?.type === "access.set" && request.originatingThreadId,
+    )!.request;
+  vi.useFakeTimers();
+  const node = await mount(host, ask);
+  await arm();
+  return { host, ask, node };
+}
+
+it.each(["Always allow", "Not now"])(
+  "sends %s once, even on a double tap, and replaces the access question",
+  async (label) => {
+    const { host, node } = await showAccess();
+    const send = vi
+      .spyOn(host, "dispatch")
+      .mockResolvedValue({ outcome: { status: "done" } } as never);
+    expect(node.textContent).toContain("Let this task use Keynote on MacBook Air?");
+    expect(node.textContent).toContain("The agent says");
+    expect(node.textContent).toContain("It also covers Codex.");
+    const action = node.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    await act(async () => {
+      action.click();
+      action.click();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0].type).toBe(
+      label === "Always allow" ? "request.command.approve" : "request.respond",
+    );
+    expect(node.textContent).not.toContain("Always allow");
+    if (label === "Not now") expect(node.textContent).toContain(accessCopy.declined);
+    else {
+      expect(node.textContent).toContain("Keynote on MacBook Air is now set to Allow.");
+      await act(async () =>
+        [...node.querySelectorAll("button")]
+          .find((b) => b.textContent === "See the setting")!
+          .click(),
+      );
+      expect(navigation.navigate).toHaveBeenCalledWith(
+        "SettingsAccess",
+        expect.objectContaining({
+          deploymentId: "dep_1",
+          destination: expect.objectContaining({ page: "apps" }),
+        }),
+      );
+    }
+  },
+);
+it("drops the answers when settled elsewhere and keeps a broader command in full review", async () => {
+  const { host, ask, node } = await showAccess();
+  const results = mockAccessResults(ask);
+  for (const key of Object.keys(results) as (keyof typeof results)[]) {
+    const settled = results[key];
+    await render(host, settled);
+    expect(node.textContent).toContain(key === "saved" ? accessCopy.seeSetting : accessCopy[key]);
+    expect(node.textContent).not.toContain("Always allow");
+  }
+  const updated = { ...ask, command: { ...ask.command!, secretPaths: ["/secret"] } } as RequestView;
+  await render(host, updated);
+  expect(node.textContent).toContain("Proposed by the agent");
+  expect(node.textContent).toContain("Not now");
+  expect(node.textContent).toContain("/secret");
+});
+it("keeps the access request visible offline and never sends an approval", async () => {
+  const { host, node } = await showAccess();
+  const send = vi.spyOn(host, "dispatch");
+  vi.spyOn(host.connection, "getSnapshot").mockReturnValue({
+    ...host.connection.getSnapshot(),
+    network: "offline",
+  });
+  const label = "Always allow";
+  await act(async () => {
+    node.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click();
+  });
+  expect(send).not.toHaveBeenCalled();
+  expect(node.textContent).toMatch(/offline/i);
+  expect(node.textContent).toContain("Not now");
 });

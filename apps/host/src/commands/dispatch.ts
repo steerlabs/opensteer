@@ -1,4 +1,4 @@
-import { OpensteerError } from "@opensteer/core";
+import { commandAgentReceipt, OpensteerError } from "@opensteer/core";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import {
   runCommandEffect,
@@ -71,6 +71,8 @@ export type AgentCommandOutcome =
       readonly requestId: string;
       readonly reason: CommandAskReason;
       readonly existing: boolean;
+      readonly onPending?: "hold" | "notify" | "return";
+      readonly waitingFor?: "person-action" | "approval";
       readonly answers?: CommandAnsweredAsk;
     }
   /** The person declined this ask within the last day: answered at once, nothing opened. */
@@ -485,16 +487,13 @@ async function dispatchAdmittedAgentCommand(
   if (proposed.status === "answered") {
     const { status } = proposed.outcome;
     door.observeEffect?.(command.type, () => (status === "running" ? "unknown" : status));
+    return {
+      ...proposed,
+      outcome: commandAgentReceipt(command.type, proposed.outcome, holder.scope !== null),
+    };
   } else if (proposed.status === "done-by-person") {
     door.observeEffect?.(command.type, () => "done");
   }
-  if (
-    proposed.status === "answered" &&
-    proposed.outcome.status === "done" &&
-    proposed.outcome.result !== undefined &&
-    holder.scope !== null
-  )
-    return { ...proposed, outcome: { status: "done", result: { type: command.type } } };
   return proposed.status === "pending" ? { ...proposed, reason: ask.reason } : proposed;
 }
 

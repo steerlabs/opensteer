@@ -19,6 +19,7 @@ import {
   createId,
   formatRequestOperationDetail,
   WaitingRequestSchema,
+  type CommandRequestPart,
   type Request,
 } from "@opensteer/core";
 import { MemoryRouter } from "react-router";
@@ -44,6 +45,9 @@ const noPlaces = vi.hoisted(() => ({
   waitingRequests: [] as WaitingRequestView[],
 }));
 const shell = vi.hoisted(() => ({
+  placements: [] as unknown[],
+  openHarnessAuthentication: vi.fn(),
+  openInterfaceReview: vi.fn(),
   desktopBridge: null,
   desktopDeployment: null,
   hostClient: {
@@ -51,9 +55,12 @@ const shell = vi.hoisted(() => ({
     // The composer's place list reads the catalog; this conversation has none.
     getSnapshot: vi.fn(() => noPlaces),
     subscribe: vi.fn(() => () => undefined),
+    subscribePluginsChanged: vi.fn(() => () => undefined),
     getThreadTranscript: () => undefined,
     loadEarlierWorkspaces: vi.fn(async () => undefined),
     rpc: {
+      "ui.get": vi.fn<() => Promise<unknown>>(),
+      "plugins.webhook.setup.get": vi.fn<() => Promise<unknown>>(),
       "integration.platform.get": vi.fn(async () => ({
         data: {
           authorizationSurface: "canonical",
@@ -127,6 +134,8 @@ afterEach(async () => {
   disposeMessageOutbox(shell.hostClient as unknown as HostClient);
   document.body.replaceChildren();
   shell.hostClient.dispatch.mockClear();
+  shell.openHarnessAuthentication.mockClear();
+  shell.openInterfaceReview.mockClear();
   noPlaces.waitingRequests = [];
 });
 
@@ -330,7 +339,7 @@ describe("request surface connectivity", () => {
     expect(node.textContent).toContain("Can see · Allow on this device");
     expect(
       [...node.querySelectorAll(".action-buttons button")].map(({ textContent }) => textContent),
-    ).toEqual(["Allow", "Not now"]);
+    ).toEqual(["Always allow", "Not now"]);
 
     await act(async () => {
       [...node.querySelectorAll("button")]
@@ -981,7 +990,7 @@ describe("a command an agent proposed", () => {
     family: "connections",
     face: "widen-self",
     summary:
-      "Change a connected agent's access: “Research” · Asked by the external agent “Research”",
+      "Change a connected agent's access: “Research” · Asked by the connected agent “Research”",
     sentence: "Change a connected agent's access: “Research”",
     gives: null,
     command: {
@@ -1008,7 +1017,8 @@ describe("a command an agent proposed", () => {
     ],
     editor: null as { screen: string } | null,
   };
-  const proposal = (overrides: Partial<typeof part> = {}, revision = "7") =>
+  type Proposal = Omit<typeof part, "command"> & Pick<CommandRequestPart, "command">;
+  const proposal = (overrides: Partial<Proposal> = {}, revision = "7") =>
     ({
       ...request({
         kind: "form",
@@ -1079,9 +1089,9 @@ describe("a command an agent proposed", () => {
     const node = await mount(proposal());
     const card = node.querySelector(".command-request")!;
     expect(card.querySelector(".action-panel__title")?.textContent).toBe(part.sentence);
-    expect(card.textContent).toContain("Asked by the external agent “Research”");
+    expect(card.textContent).toContain("Asked by the connected agent “Research”");
     expect(card.querySelector(".command-request__heading")?.textContent).toBe(
-      "Proposed by the external agent “Research”, exactly as it would run",
+      "Proposed by the connected agent “Research”, exactly as it would run",
     );
     const rows = [...card.querySelectorAll<HTMLElement>(".command-request__row")].map((row) => [
       row.dataset.path,
@@ -1106,7 +1116,7 @@ describe("a command an agent proposed", () => {
       ["/note", "Note", JSON.stringify("n".repeat(6_000)), null, null],
     ]);
     expect(card.querySelector(".operation-request__says-label")?.textContent).toBe(
-      "The external agent says (its own words, not checked by Opensteer)",
+      "The connected agent says (its own words, not checked by Opensteer)",
     );
     expect(
       [...card.querySelectorAll(".operation-request__answers button")].map((b) => b.textContent),
@@ -1220,6 +1230,174 @@ describe("a command an agent proposed", () => {
     }
   });
 
+  it("opens the exact requested sign-in, including an older request with a stale method, without an approval", async () => {
+    const type = "harness.authentication.begin";
+    const environmentId = createId("environment");
+    const harnessInstanceId = createId("harnessInstance");
+    const placement = {
+      accountName: "Muse Code",
+      environmentId,
+      harnessInstanceId,
+      harnessAuthenticationAllowed: true,
+      setupAvailable: true,
+      setupMethods: [{ kind: "device-code", methodId: "subscription", connectionSlot: "primary" }],
+    };
+    shell.placements = [
+      { ...placement, harnessInstanceId: createId("harnessInstance") },
+      placement,
+    ];
+    try {
+      const node = await mount(
+        proposal({
+          type,
+          command: {
+            type,
+            environmentId,
+            harnessInstanceId,
+            connectionSlot: "primary",
+            methodId: "obsolete",
+          },
+        }),
+      );
+      expect(button(node, "Allow")).toBeUndefined();
+      expect(button(node, "I did it myself")).toBeUndefined();
+      await click(node, "Sign in to Muse Code");
+      expect(shell.openHarnessAuthentication).toHaveBeenCalledWith(placement, {
+        request: { connectionSlot: "primary", useLocalSignIn: false },
+      });
+      expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
+      await rerender(
+        proposal({
+          type,
+          command: { type, environmentId, harnessInstanceId: createId("harnessInstance") },
+        }),
+      );
+      expect(node.textContent).toContain("Sign-in is unavailable");
+      expect(button(node, "Sign in to Muse Code")).toBeUndefined();
+    } finally {
+      shell.placements = [];
+    }
+  });
+
+  it("a task that paused signed out opens the same account, while a usage limit keeps the account chooser", async () => {
+    const environmentId = createId("environment");
+    const harnessInstanceId = createId("harnessInstance");
+    const placement = {
+      environmentId,
+      harnessInstanceId,
+      accountName: "Muse Code",
+      harnessAuthenticationAllowed: true,
+      setupAvailable: true,
+      setupMethods: [{ kind: "device-code", methodId: "subscription", connectionSlot: "primary" }],
+    };
+    shell.placements = [
+      { ...placement, harnessInstanceId: createId("harnessInstance") },
+      placement,
+    ];
+    const homeAuth = (authReason: "signed-out" | "usage-limit") => ({
+      ...request({
+        kind: "external",
+        title: "Resume this task",
+        subject: { kind: "home.auth", id: harnessInstanceId },
+      }),
+      kind: "person.question" as const,
+      mode: "durable" as const,
+      payload: { kind: "person.question" as const },
+      settlement: {
+        mode: "account-link" as const,
+        subjectKind: "home-auth" as const,
+        harnessInstanceId,
+        authReason,
+        externalAction: {
+          kind: "sign-in-engine" as const,
+          label: "Open AI accounts",
+          targetId: harnessInstanceId,
+        },
+      },
+    });
+    try {
+      const node = await mount(homeAuth("signed-out"));
+      const primary = () => node.querySelector<HTMLButtonElement>(".unified-ask .btn--primary")!;
+      expect(primary().textContent).toBe("Sign in to Muse Code");
+      await act(async () => primary().click());
+      expect(shell.openHarnessAuthentication).toHaveBeenCalledWith(placement, {
+        request: { useLocalSignIn: false },
+      });
+      await rerender(homeAuth("usage-limit"));
+      expect(primary().textContent).toBe("Open AI accounts");
+      await act(async () => primary().click());
+      expect(shell.openHarnessAuthentication).toHaveBeenCalledTimes(1);
+      expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
+    } finally {
+      shell.placements = [];
+    }
+  });
+
+  it("opens the existing provider form for the requested webhook without approving the command", async () => {
+    const type = "plugins.webhook.setup.complete";
+    const target = { pluginId: "plg_mail", webhookId: "whk_inbox" };
+    const read = shell.hostClient.rpc["plugins.webhook.setup.get"];
+    read.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        step: "configure",
+        webhook: {
+          id: target.webhookId,
+          name: "New mail",
+          status: "setup-required",
+          account: "test",
+          failure: null,
+          createdAt: null,
+        },
+        revision: "webhook-form",
+        unavailable: null,
+        callbackUrl: "https://example.test/inbox",
+        instructions: "Follow the mail provider's instructions.",
+        stateSchema: null,
+        signingSecret: null,
+      },
+    });
+    const node = await mount(proposal({ type, command: { type, ...target } }));
+    expect(read).not.toHaveBeenCalled();
+    expect(button(node, "Allow")).toBeUndefined();
+    expect(button(node, "I did it myself")).toBeUndefined();
+    await click(node, "Set up webhook");
+    expect(read).toHaveBeenCalledWith(target);
+    expect(document.body.textContent).toContain("Set up New mail");
+    expect(document.body.textContent).toContain("Follow the mail provider's instructions.");
+    expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("opens review only for the exact requested build and current selection", async () => {
+    const type = "ui.activate";
+    const buildId = "uib_00000000-0000-4000-8000-000000000001";
+    const build = { buildId, compatible: true, draft: false };
+    const web = { active: null, builds: [build], supportsReview: true };
+    const rpc = shell.hostClient.rpc["ui.get"];
+    rpc.mockResolvedValueOnce({
+      ok: true,
+      data: { platforms: { web: { ...web, active: build } } },
+    });
+    rpc.mockResolvedValueOnce({ ok: true, data: { platforms: { web } } });
+    const node = await mount(
+      proposal({
+        type,
+        command: { type, platform: "web", buildId, expectedActiveBuildId: null },
+      }),
+    );
+    expect(button(node, "Allow")).toBeUndefined();
+    await click(node, "Review interface");
+    expect(node.textContent).toContain("selection has changed");
+    expect(shell.openInterfaceReview).not.toHaveBeenCalled();
+    await click(node, "Review interface");
+    expect(shell.openInterfaceReview).toHaveBeenCalledWith({
+      platform: "web",
+      expected: null,
+      build,
+    });
+    expect(shell.hostClient.dispatch).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])(
     "offers Add this Mac only on the requested desktop (local %s)",
     async (local) => {
@@ -1235,7 +1413,7 @@ describe("a command an agent proposed", () => {
           proposal({
             type,
             secretPaths: ["identityHash", "target.expectedGeneration"],
-            command: { type, driverRunnerId, target: { kind: "existing", deviceId } } as never,
+            command: { type, driverRunnerId, target: { kind: "existing", deviceId } },
             editor: { screen: "device-access" },
           }),
         );
@@ -1257,7 +1435,7 @@ describe("a command an agent proposed", () => {
     const asked = proposal({
       type: "plugin.oauthApp.save",
       secretPaths: ["input.clientSecret"],
-      command: { type: "plugin.oauthApp.save", input: { clientId: "c" } } as never,
+      command: { type: "plugin.oauthApp.save", input: { clientId: "c" } },
       editor: { screen: "plugin" },
     });
     const node = await mount(asked);

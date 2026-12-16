@@ -157,6 +157,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "apps/mobile/src/thread/use-request-response.ts": { count: 1, reason: reasons.answer },
   "apps/mobile/src/ui/client-feedback.ts": { count: 1, reason: reasons.signin },
   "apps/web/src/attachments-visual.tsx": { count: 1, reason: reasons.dev },
+  "apps/web/src/components/access/editor.tsx": { count: 2, reason: reasons.presenter },
   "apps/web/src/components/agent-activity.tsx": {
     count: 1,
     reason: "A computer-use Stop, in the feedback layer's words (computerUseStops).",
@@ -210,7 +211,8 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "packages/client/src/host/browser-editing.ts": { count: 1, reason: reasons.local },
   "packages/client/src/host/harness-authentication.ts": { count: 1, reason: reasons.desktop },
   "packages/client/src/host/host-api-client.ts": { count: 4, reason: reasons.wire },
-  "packages/client/src/host/host-session-client.ts": { count: 2, reason: reasons.wire },
+  "packages/client/src/host/host-session-client.ts": { count: 1, reason: reasons.wire },
+  "packages/client/src/host/rpc-result.ts": { count: 1, reason: reasons.wire },
   "packages/client/src/host/remote-access.ts": { count: 1, reason: reasons.local },
   "packages/client/src/mock/chat-parity.ts": { count: 2, reason: reasons.mock },
   "packages/client/src/mock/mock-host-client.ts": { count: 3, reason: reasons.mock },

@@ -10,6 +10,11 @@ a web build that runs as you. On a phone, a custom interface can supply a sideba
 and web screens. The sidebar calls its own plugin. Web screens use your session
 and need a separate web origin. Navigation and the composer stay in the phone app.
 
+An agent working in your Home can ask you to review a specific interface build.
+You decide whether to apply it. The request completes when that build is active.
+If it becomes unavailable or another selection replaces the one you were
+reviewing, the request closes and the agent can check the current builds.
+
 ## Name an account and choose who can use it
 
 In **Plugins**, open a plugin and choose **Edit** beside a connected account.
@@ -21,16 +26,21 @@ plugin with an agent lets it use the account within the access you grant.
 Even write access through that plugin leaves the shared name and description
 under your control.
 
-Under **Agent access**, each user account can be **Off**, **Read only** or
-**Read and write**. All accounts are included by default. Once you choose
-individual accounts, newly linked accounts stay off until you include them.
-A connected agent can have a narrower selection. Delegated work keeps the
-limits of both the parent and the delegate. Access follows the saved account
-when you rename or reconnect it. Check the provider identity when reconnecting.
+Installing a plugin, sharing it with a connected agent and linking an account
+are separate choices. A link request opens the plugin's current account review.
+Connecting the account from **Plugins** also completes the request. Linking
+keeps the agent's existing access limits.
 
-These controls apply to accounts a plugin uses on your behalf. A plugin can
-also have its own account or run a separate server. The plugin switch governs
-those. A device's data accounts are shared through the device's controls.
+Each account has its own setting: **Allow**, **Ask first** or **Don't allow**,
+with all its tools, read-only tools or specific ones. See
+[What agents can use](what-agents-can-use.md). A connected agent can be given
+less. Delegated work keeps the limits of both the parent and the delegate.
+Access follows the saved account when you rename or reconnect it. Check the
+provider identity when reconnecting.
+
+These settings apply to accounts a plugin uses on your behalf. A plugin can
+also have its own account or run a server on one of your computers. A server
+runs only where **Run tasks here** is on.
 
 ## Updating an existing Home
 

@@ -58,6 +58,7 @@ const expectedFamily = (type: CommandType): string => {
   if (type.startsWith("plugin.authorization.") || type.startsWith("plugin.oauthApp."))
     return "plugin-sign-in";
   if (type.startsWith("trigger.")) return "triggers";
+  if (type === "access.set") return "access";
   if (type.startsWith("integration.")) return "devices";
   if (type.startsWith("channel.")) return "channels";
   return "core";
@@ -70,6 +71,10 @@ describe("the command registry", () => {
     } as unknown as HostApiServerContext;
     const registry = createCommandRegistry({
       triggers: {} as never,
+      access: async () => {
+        routed.family.push("access");
+        return { type: "access.set", outcome: "saved", decision: "ask", revision: "1" };
+      },
       devices: {} as never,
       channels: {} as never,
       browserSources: {} as never,

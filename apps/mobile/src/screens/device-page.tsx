@@ -1,3 +1,5 @@
+import { deviceSections } from "./device-access-sections.js";
+import { missingAccess, useAccessSettings, useOpenAccess } from "./access-settings.js";
 import { personalHomeShape } from "@opensteer/client/computers";
 import {
   cancelDeviceSetup,
@@ -180,6 +182,8 @@ function DevicePage(props: {
   const screenMac = machine === null ? null : phoneScreenMac(machine);
   const canRespond = useHostSelector(props.hostClient, canRespondToRequests);
   const apps = useComputerUseData(props.hostClient);
+  const rules = useAccessSettings(props.hostClient, "device:" + props.machineId);
+  const openAccess = useOpenAccess(props.deploymentId);
   const tasks = useOpenTask(props.deploymentId, props.hostClient);
   const { registration } = useMobileNotifications();
   const push = usePushRegistration();
@@ -445,7 +449,7 @@ function DevicePage(props: {
     const appsOn = deviceSwitchOn(machine, "apps") !== false;
     const setup = screenMac === null ? null : phoneScreenSetupLine(machine);
     const rows: NativeSettingsRow[] = [
-      ...(phone !== null && (screenMac === null || (appsOn && hasAttachedMac))
+      ...(!rules.available && phone !== null && (screenMac === null || (appsOn && hasAttachedMac))
         ? [
             {
               key: "access",
@@ -505,7 +509,7 @@ function DevicePage(props: {
           : phoneUseCardTitle({ driver: machine.phoneDisplay?.driver ?? null }),
       ...(hasAttachedMac
         ? { footer: { text: iphoneScreenKeepAwakeTip } }
-        : phone?.access === null && screenMac === null
+        : !rules.available && phone?.access === null && screenMac === null
           ? { footer: { text: phoneUseIntroduction } }
           : {}),
       rows,
@@ -693,7 +697,7 @@ function DevicePage(props: {
   /** Who may use Run commands and shared folders on it, as chips, then what they reach. */
   const access = machine.access;
   const reachRows: NativeSettingsRow[] =
-    access === null || screenMac !== null || thisDevice
+    rules.available || access === null || screenMac !== null || thisDevice
       ? []
       : [
           {
@@ -829,7 +833,43 @@ function DevicePage(props: {
   const flagged = attention();
   const phoneCard = phoneSection();
   const pairedMacsCard = pairedMacsSection();
-  const appsCard = appsSection();
+  const appsCard = rules.available ? null : appsSection();
+  const current = rules.editor?.view.devices.find((d) => d.deviceId === machine.id);
+  const accessSections = [...rules.status];
+  if (rules.editor) {
+    if (current)
+      accessSections.push(
+        ...deviceSections(rules.editor, current, openAccess, {
+          here: thisDevice ? machine.id : null,
+          browser: deviceSwitchOn(machine, "browser") !== false,
+        }),
+      );
+    else accessSections.push(missingAccess());
+    if (browser && browser.kind !== "not-offered")
+      accessSections.push({
+        key: "profiles",
+        title: "",
+        rows: [
+          {
+            key: "profiles",
+            kind: "button",
+            label: "Browser profiles",
+            detail: deviceBrowserDetail(browser),
+            opens: true,
+            onPress: () =>
+              navigation.navigate("BrowserProfiles", { deploymentId: props.deploymentId }),
+          },
+        ],
+      });
+  }
+  // Sessions and screen pairing still have their own live read. Its retry
+  // used to be part of the app approvals section.
+  if (rules.available && apps.read.issue) {
+    const retry = settingsFooter(readLine(apps.read, apps.read.refresh));
+    if (retry) accessSections.push({ key: "session-read", title: "", rows: [], footer: retry });
+  }
+  if (rules.available && footer)
+    accessSections.push({ key: "answer", title: "", rows: [], footer });
   const cloud =
     homeKind === "mac"
       ? homeCloudComputerSection({
@@ -882,75 +922,80 @@ function DevicePage(props: {
             })),
           },
         ]),
-    {
-      key: "agent",
-      title: "Agents",
-      ...(footer && screenMac === null
-        ? { footer }
-        : agents.footer !== null
-          ? { footer: { text: agents.footer } }
-          : {}),
-      rows: [
-        ...(agents.use === null
-          ? []
-          : [
-              {
-                key: "use",
-                kind: "toggle" as const,
-                label: agents.use.title,
-                detail: pendingSwitch?.key === "use" ? "Saving…" : agents.use.detail,
-                disabled: pendingSwitch !== null || machine.access === null,
-                value:
-                  pendingSwitch?.key === "use" && pendingSwitch.on !== null
-                    ? pendingSwitch.on
-                    : agents.use.value,
-                onChange: setUse,
-              },
-            ]),
-        ...agents.allowed.flatMap((row): NativeSettingsRow[] => [
-          row.revoke === null
-            ? {
-                key: `allowed:${row.id}`,
+    ...(rules.available
+      ? accessSections
+      : [
+          {
+            key: "agent",
+            title: "Agents",
+            ...(footer && screenMac === null
+              ? { footer }
+              : agents.footer !== null
+                ? { footer: { text: agents.footer } }
+                : {}),
+            rows: [
+              ...(agents.use === null
+                ? []
+                : [
+                    {
+                      key: "use",
+                      kind: "toggle" as const,
+                      label: agents.use.title,
+                      detail: pendingSwitch?.key === "use" ? "Saving…" : agents.use.detail,
+                      disabled: pendingSwitch !== null || machine.access === null,
+                      value:
+                        pendingSwitch?.key === "use" && pendingSwitch.on !== null
+                          ? pendingSwitch.on
+                          : agents.use.value,
+                      onChange: setUse,
+                    },
+                  ]),
+              ...agents.allowed.flatMap((row): NativeSettingsRow[] => [
+                row.revoke === null
+                  ? {
+                      key: `allowed:${row.id}`,
+                      kind: "text",
+                      label: row.name,
+                      ...(row.detail ? { detail: row.detail } : {}),
+                    }
+                  : {
+                      key: `allowed:${row.id}`,
+                      kind: "button",
+                      label: row.name,
+                      detail:
+                        pendingSwitch?.key === row.id ? "Revoking…" : (row.detail ?? "Allowed"),
+                      disabled: pendingSwitch !== null,
+                      onPress: () => undefined,
+                      actions: [{ label: "Revoke", destructive: true, onPress: () => revoke(row) }],
+                    },
+                ...(row.id === "browser" && browser !== null && browser.kind !== "not-offered"
+                  ? [
+                      {
+                        key: "profiles",
+                        kind: "button" as const,
+                        label: "Browser profiles",
+                        detail: deviceBrowserDetail(browser),
+                        opens: true,
+                        onPress: () =>
+                          navigation.navigate("BrowserProfiles", {
+                            deploymentId: props.deploymentId,
+                          }),
+                      },
+                    ]
+                  : []),
+              ]),
+              ...agents.setUp.map((row): NativeSettingsRow => ({
+                key: `set-up:${row.id}`,
                 kind: "text",
                 label: row.name,
-                ...(row.detail ? { detail: row.detail } : {}),
-              }
-            : {
-                key: `allowed:${row.id}`,
-                kind: "button",
-                label: row.name,
-                detail: pendingSwitch?.key === row.id ? "Revoking…" : (row.detail ?? "Allowed"),
-                disabled: pendingSwitch !== null,
-                onPress: () => undefined,
-                actions: [{ label: "Revoke", destructive: true, onPress: () => revoke(row) }],
-              },
-          ...(row.id === "browser" && browser !== null && browser.kind !== "not-offered"
-            ? [
-                {
-                  key: "profiles",
-                  kind: "button" as const,
-                  label: "Browser profiles",
-                  detail: deviceBrowserDetail(browser),
-                  opens: true,
-                  onPress: () =>
-                    navigation.navigate("BrowserProfiles", {
-                      deploymentId: props.deploymentId,
-                    }),
-                },
-              ]
-            : []),
+                detail: row.detail,
+              })),
+            ],
+          } satisfies NativeSettingsSection,
         ]),
-        ...agents.setUp.map((row): NativeSettingsRow => ({
-          key: `set-up:${row.id}`,
-          kind: "text",
-          label: row.name,
-          detail: row.detail,
-        })),
-      ],
-    } satisfies NativeSettingsSection,
     ...(phoneCard === null
       ? []
-      : [screenMac !== null && footer ? { ...phoneCard, footer } : phoneCard]),
+      : [!rules.available && screenMac !== null && footer ? { ...phoneCard, footer } : phoneCard]),
     ...(pairedMacsCard === null ? [] : [pairedMacsCard]),
     ...(appsCard === null ? [] : [appsCard]),
     ...(reachRows.length === 0 ? [] : [{ key: "reach", title: "", rows: reachRows }]),

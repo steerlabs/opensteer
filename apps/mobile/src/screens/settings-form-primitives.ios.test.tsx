@@ -49,7 +49,7 @@ vi.mock("../theme.js", () => ({
 const { LineFooter, Tile } = await import("./settings-form-primitives.ios.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-it("hosts the External agents artwork and keeps native images for SF Symbols", () => {
+it("hosts the Connected agents artwork and keeps native images for SF Symbols", () => {
   const agents = renderToStaticMarkup(<Tile symbol="agents" />);
   expect(agents).toContain('data-native="RNHostView"');
   expect(agents).toContain('data-symbol="agents"');

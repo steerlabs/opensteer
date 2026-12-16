@@ -55,6 +55,7 @@ export interface AuthorizedModelAccountSnapshot {
   readonly sourceId: string;
   readonly isDefault: boolean;
   readonly enabled: boolean;
+  readonly reportedSignedOut?: boolean;
   readonly removed: boolean;
   readonly available: boolean;
   readonly catalog: SelectionCatalog | null;
@@ -127,7 +128,7 @@ export function modelCandidateKey(
 }
 type AccountEligibilityFacts = Pick<
   AuthorizedModelAccountSnapshot,
-  "harnessInstanceId" | "enabled" | "removed" | "available" | "catalog"
+  "harnessInstanceId" | "enabled" | "removed" | "available" | "catalog" | "reportedSignedOut"
 >;
 interface AccountEligibilityInput<T> {
   readonly excludedAccounts: readonly HarnessInstanceId[];
@@ -149,6 +150,8 @@ export function automaticAccountEligibility<T extends AccountEligibilityFacts>(
   if (!account.available) return { ok: false, reason: "offline" };
   const eligibility = input.canRun(account);
   if (!eligibility.ok) return eligibility;
+  if (account.reportedSignedOut)
+    return { ok: false, reason: "catalog-not-ready", detail: "Sign in again" };
   if (account.catalog?.status !== "ready") {
     const detail = account.catalog?.detail ?? account.catalog?.status;
     return { ok: false, reason: "catalog-not-ready", ...(detail ? { detail } : {}) };

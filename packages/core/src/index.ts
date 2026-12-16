@@ -37,6 +37,7 @@ export * from "./places.js";
 export * from "./person-show.js";
 
 export * from "./resource-access.js";
+export * from "./access-rule.js";
 export * from "./agent-grants.js";
 export * from "./agent-work.js";
 export * from "./work-owner.js";

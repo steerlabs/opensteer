@@ -372,6 +372,18 @@ export function threadAccessModeAtMost(mode: ThreadAccessMode, ceiling: ThreadAc
     ThreadAccessModeSchema.options.indexOf(mode) <= ThreadAccessModeSchema.options.indexOf(ceiling)
   );
 }
+/** A direct connection's Auto still asks about every write. A task's Auto has its own reviewer. */
+export function operationReview(
+  mode: ThreadAccessMode,
+  effect: "read" | "write",
+  actor: "direct" | "task",
+) {
+  if (effect === "read") return "structural-read";
+  if (mode === "full-access") return "full-access";
+  if (mode === "auto" && actor === "task") return "automatic";
+  return "ask";
+}
+
 export const DEFAULT_THREAD_ACCESS_MODE: ThreadAccessMode = "full-access";
 
 export const threadFolderMaxBytes = 1_024;
@@ -551,8 +563,12 @@ export const ArtifactContentPartSchema = z.object({
   name: z.string().min(1).max(1_024),
   sizeBytes: z.number().int().nonnegative().optional(),
 });
+const TextContentPartSchema = z.object({
+  type: z.literal("text"),
+  text: z.string().max(messageTextPartMaxLength),
+});
 export const ContentPartSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("text"), text: z.string().max(messageTextPartMaxLength) }),
+  TextContentPartSchema,
   BrowserPageContentPartSchema,
   ComputerAppContentPartSchema,
   PhoneContentPartSchema,
@@ -616,16 +632,21 @@ export type ComputerAppContentPart = Extract<ContentPart, { readonly type: "comp
 export type PhoneContentPart = Extract<ContentPart, { readonly type: "phone" }>;
 export type BrowserPageContentPart = Extract<ContentPart, { readonly type: "browser-page" }>;
 
-export const MessageContentSchema = z
-  .array(ContentPartSchema)
-  .min(1)
-  .max(messageContentMaxParts)
-  .refine(
-    (content) =>
-      new TextEncoder().encode(JSON.stringify(content)).byteLength <=
-      messageContentMaxSerializedBytes,
-    `Message content must not exceed ${messageContentMaxSerializedBytes} serialized bytes`,
-  );
+function messageContent<Part extends z.ZodType>(part: Part) {
+  return z
+    .array(part)
+    .min(1)
+    .max(messageContentMaxParts)
+    .refine(
+      (content) =>
+        new TextEncoder().encode(JSON.stringify(content)).byteLength <=
+        messageContentMaxSerializedBytes,
+      `Message content must not exceed ${messageContentMaxSerializedBytes} serialized bytes`,
+    );
+}
+
+export const MessageContentSchema = messageContent(ContentPartSchema);
+export const TextMessageContentSchema = messageContent(TextContentPartSchema);
 
 export const MessageKindSchema = z.enum(["input", "assistant", "run-result", "continuation"]);
 export type MessageKind = z.infer<typeof MessageKindSchema>;

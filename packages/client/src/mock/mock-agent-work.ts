@@ -485,7 +485,7 @@ export function mockAgentWork(input: {
     payload: { kind: "person.question" },
     presentation: {
       kind: "form",
-      title: `External agent ${claude.label} asks`,
+      title: `Connected agent ${claude.label} asks`,
       detail:
         "Enter passwords and codes only in the page.\n\nThe agent wrote:\n\n> Sign in to TAP Air Portugal\n> The site signed you out.",
       fields: [

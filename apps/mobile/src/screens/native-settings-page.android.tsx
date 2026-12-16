@@ -226,7 +226,12 @@ function Row_({ row }: { readonly row: NativeSettingsRow }): ReactNode {
           />
         );
       // A bare action reads as one; a row about a thing reads as that thing.
-      if (row.detail === undefined && row.opens !== true && lead === null)
+      if (
+        row.expanded === undefined &&
+        row.detail === undefined &&
+        row.opens !== true &&
+        lead === null
+      )
         return (
           <ActionRow
             destructive={row.destructive}
@@ -241,6 +246,7 @@ function Row_({ row }: { readonly row: NativeSettingsRow }): ReactNode {
           destructive={row.destructive}
           detail={row.detail}
           detailTone={row.tone}
+          expanded={row.expanded}
           disabled={row.disabled}
           lead={lead}
           onPress={row.onPress}

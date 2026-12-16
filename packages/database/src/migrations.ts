@@ -1,3 +1,8 @@
+import {
+  applyDeviceAccessRules,
+  deviceAccessRulesMigrationName,
+} from "./device-access-rules-migration.js";
+import { migratePluginRules } from "./plugin-rules-migration.js";
 import { UI_BUILDS_SQL, uiBuildsMigrationName } from "./ui-builds-migration.js";
 import {
   applyDeviceUseSwitch,
@@ -134,6 +139,10 @@ import {
 export const hostedPreviewMigrationName = "0207_hosted_preview";
 export const pluginAccountAccessMigrationName = "0208_plugin_account_access";
 export const taskMessageModelMigrationName = "0210_task_message_model";
+export const pluginRulesMigrationName = "0213_plugin_rules_contract";
+export { deviceAccessRulesMigrationName };
+export const scriptReviewMigrationName = "0214_script_review";
+export const harnessAuthRefusalMigrationName = "0211_harness_auth_refusal";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
@@ -1618,6 +1627,40 @@ export function migrationProvider(options?: {
                     create or replace view thread_work_inputs as
                       select * from thread_inputs where policy in ('queue', 'steer');
                   `.execute(database);
+                },
+              },
+              [harnessAuthRefusalMigrationName]: {
+                async up(database) {
+                  // Only outstanding refusals are known on upgrade. A closed
+                  // card from an older release has no later sign-in history.
+                  await sql`
+                    alter table harness_instances
+                      add column auth_refused_at timestamptz,
+                      add column auth_refused_run_id text;
+                    update harness_instances h
+                    set auth_refused_at = latest.created_at, auth_refused_run_id = latest.run_id
+                    from (
+                      select distinct on (settlement->>'harnessInstanceId')
+                        settlement->>'harnessInstanceId' as account,
+                        settlement->>'sourceRunId' as run_id, created_at
+                      from requests
+                      where status = 'pending' and settlement->>'subjectKind' = 'home-auth'
+                        and settlement->>'authReason' = 'signed-out'
+                      order by settlement->>'harnessInstanceId', created_at desc, id desc
+                    ) latest
+                    where h.id = latest.account and h.removed_at is null
+                      and not exists (
+                        select 1 from harness_catalogs c where c.harness_instance_id = h.id
+                          and c.catalog->>'status' = 'authentication-required'
+                      )
+                  `.execute(database);
+                },
+              },
+              [deviceAccessRulesMigrationName]: { up: applyDeviceAccessRules },
+              [pluginRulesMigrationName]: { up: migratePluginRules },
+              [scriptReviewMigrationName]: {
+                async up(database) {
+                  await sql`alter table requests add column script_review text`.execute(database);
                 },
               },
             }

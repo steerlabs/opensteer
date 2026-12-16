@@ -126,7 +126,7 @@ function Card(props: { readonly client: HostClient; readonly entry: PluginEntry 
       {off ? (
         <View style={styles.status}>
           <AppText tone="muted">
-            This plugin is turned off. Turn it on in Settings → Plugins.
+            Set this plugin to Allow in Settings → Plugins to open its page.
           </AppText>
         </View>
       ) : (

@@ -61,6 +61,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "harness.authentication.cancel": "Cancel an AI engine sign-in",
   "harness.authentication.browse": "Open an AI engine sign-in page",
   "harness.authentication.logout": "Sign out of an AI engine account",
+  "access.set": "Change what agents may use",
   "machine.access.update": "Change what agents may use on a device",
   "machine.rename": "Rename a device",
   "machine.revoke": "Remove a device",
@@ -132,7 +133,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "plugins.workflow.stop": "Stop a plugin workflow",
   "plugins.webhook.remove": "Remove a plugin webhook",
   "plugins.webhook.removal.confirm": "Confirm a webhook was removed at the provider",
-  "plugins.webhook.setup.complete": "Confirm a webhook was set up at the provider",
+  "plugins.webhook.setup.complete": "Finish setting up a webhook",
   "plugin.authorization.prepare": "Prepare a plugin sign-in",
   "plugin.authorization.begin": "Sign in to a plugin account",
   "plugin.authorization.return": "Finish a plugin sign-in",
@@ -201,12 +202,11 @@ const noEditor = new Set<CommandType>([
   "connection.remove",
   "session.revoke",
   "plugins.webhook.removal.confirm",
-  "plugins.webhook.setup.complete",
   "runner.enrollment.retire",
   "iphone.screen.detach",
-  "browser.source.pair",
 ]);
 const screenFor: Partial<Record<CommandType, CommandEditor>> = {
+  "browser.source.pair": { screen: "chrome" },
   "runner.enrollment.createLocal": { screen: "add-device" },
   "runner.enrollment.createPhone": { screen: "add-device" },
   "browser.source.rename": { screen: "chrome" },
@@ -453,6 +453,8 @@ export function commandGives(
         : "You could ask your agents to work from that conversation.";
     case "channel.connection.status.set":
       return "Its chats reach your agents again.";
+    case "access.set":
+      return "It lets agents use more than you allow now.";
     case "machine.access.update":
       return "It turns on something agents may use on this device.";
     case "personal.remoteAccess.request":
@@ -462,6 +464,18 @@ export function commandGives(
       return "It adds a device your agents may then use.";
     case "browser.source.pair":
       return "This Home could use approved site sign-ins from Chrome.";
+    case "harness.authentication.begin":
+      return "Tasks using this AI engine can run under the account you choose.";
+    case "channel.me.link":
+      return "Opensteer will recognize the chat account that sends the code as yours.";
+    case "iphone.screen.attach":
+      return "This Mac could connect to your iPhone screen.";
+    case "plugins.webhook.setup.complete":
+      return "This plugin could receive events from the provider.";
+    case "ui.activate":
+      return command.buildId && command.platform === "web"
+        ? "The custom interface runs with your Opensteer session and can act on your behalf."
+        : null;
     case "thread.access.update":
       return `Agents in this task would act with ${String(input.accessMode)} access.`;
     case "execution.preferences.remember": {

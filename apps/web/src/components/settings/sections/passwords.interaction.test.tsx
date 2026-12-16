@@ -53,7 +53,7 @@ describe("Settings → Passwords on the Mac that keeps them", () => {
         "div.settings-navigation__group:nth-of-type(2) .settings-navigation__link",
       ),
     ].map((link) => link.getAttribute("href"));
-    expect(links).toEqual(["/settings/ai", "/settings/plugins", "/settings/sign-ins"]);
+    expect(links).toEqual(["/settings/ai", "/settings/sign-ins", "/settings/messaging"]);
     expect(page.querySelector("h2.settings-group__title")?.textContent).toBe("Passwords");
   });
 
@@ -327,6 +327,7 @@ function page(
     refreshHarnessCatalog: async () => undefined,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
+    openInterfaceReview: noOp,
     placements: [],
     rememberExecution: noOp,
     reportActionError: noOp,

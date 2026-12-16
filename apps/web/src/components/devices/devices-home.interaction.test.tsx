@@ -115,6 +115,18 @@ const mainRow = (container: HTMLElement) =>
   container.querySelector('[aria-labelledby="devices-main-title"] .devices-main__inner');
 
 describe("Devices: the main computer says what kind it is", () => {
+  it("says Main computer once in a row with the default name", async () => {
+    const { container } = await render(<DevicesSection />, {
+      machines: (machines) =>
+        machines.map((machine) =>
+          hostsDeployment(machine) ? { ...machine, name: "Main computer" } : machine,
+        ),
+    });
+    await vi.waitFor(() =>
+      expect(container.querySelector("#devices-main-title")?.textContent).toBe("Main computer"),
+    );
+  });
+
   it("is this Mac when this window runs on the main computer", async () => {
     const { container } = await render(<DevicesSection />, { onThisComputer: true });
     await vi.waitFor(() => expect(mainRow(container)?.textContent).toContain("This Mac · Running"));

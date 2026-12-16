@@ -1,5 +1,10 @@
 import { defineAgentTool } from "../registry.js";
-import { RequestIdSchema, RequestResponseSchema, ThreadIdSchema } from "@opensteer/core";
+import {
+  agentOperationHoldMs,
+  RequestIdSchema,
+  RequestResponseSchema,
+  ThreadIdSchema,
+} from "@opensteer/core";
 import { z } from "zod";
 import { CursorSchema } from "./inputs.js";
 import { RequestListOutputSchema, RequestWithdrawOutputSchema } from "./outputs.js";
@@ -21,8 +26,11 @@ export const opensteer_request_list = defineAgentTool({
 export const opensteer_request_read = defineAgentTool({
   name: "opensteer_request_read",
   title: "Read a Request",
-  description: "Read a Request's status, revision and non-secret question details or answer.",
-  input: z.strictObject({ requestId: RequestIdSchema }),
+  description: `Read a Request's status, revision and non-secret details or answer. Set waitMs to wait up to ${agentOperationHoldMs} ms for settlement. A timeout returns the current state and leaves the request open.`,
+  input: z.strictObject({
+    requestId: RequestIdSchema,
+    waitMs: z.number().int().min(0).max(agentOperationHoldMs).optional(),
+  }),
   output: RequestWithdrawOutputSchema,
   access: "read",
   callers: ["run", "program", "connection"] as const,

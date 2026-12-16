@@ -64,6 +64,8 @@ export const HostBootstrapHarnessSchema = z.object({
   stateKind: HarnessInstanceStateKindSchema,
   /** Whether this viewer's defaults may use it unasked; absent means they may. */
   automaticEligible: z.boolean().optional(),
+  /** The provider refused a Run and the Home has not seen the account recover. */
+  reportedSignedOut: z.boolean().optional(),
 });
 export type HostBootstrapHarness = z.infer<typeof HostBootstrapHarnessSchema>;
 

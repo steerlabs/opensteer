@@ -56,7 +56,7 @@ describe("UnifiedRequestAction app approval", () => {
       request({ app: null, desktopApp: notepad }),
       settlement({ appName: "Notepad", bundleId: null, appKey: desktopAppKey(notepad) }),
     );
-    await click(button(container, "Allow"));
+    await click(button(container, "Always allow"));
     await vi.waitFor(() => expect(shell.dispatch).toHaveBeenCalledTimes(2));
     expect(shell.dispatch.mock.calls[0]?.[0]).toMatchObject({
       type: "integration.computer.setup.request",
@@ -80,7 +80,7 @@ describe("UnifiedRequestAction app approval", () => {
       request({ app: notes }),
       settlement({ appName: "Notes", bundleId: notes.bundleId }),
     );
-    await click(button(container, "Allow"));
+    await click(button(container, "Always allow"));
     await vi.waitFor(() => expect(shell.dispatch).toHaveBeenCalledTimes(2));
     const first = shell.dispatch.mock.calls[0]?.[0] as
       { readonly input?: Record<string, unknown> } | undefined;
@@ -100,7 +100,7 @@ describe("UnifiedRequestAction app approval", () => {
       request({ app: notes }),
       settlement({ appName: "Notepad", bundleId: null, appKey: desktopAppKey(notepad) }),
     );
-    await click(button(container, "Allow"));
+    await click(button(container, "Always allow"));
     await vi.waitFor(() =>
       expect(container.textContent).toContain("Allow Notepad from Computer on the Computers page."),
     );

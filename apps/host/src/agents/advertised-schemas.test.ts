@@ -79,6 +79,8 @@ it.each(["run", "program", "connection"] as const)(
     const specs = (kind === "connection" ? [...agentTools, discover] : agentTools).filter(
       (t) =>
         t.callers.some((c) => c === kind) &&
+        // This fixture is full access. The script route is for tasks that need review.
+        (kind === "connection" || t.name !== "browser_use") &&
         !(kind === "connection" && isRemovedConnectionTool(t.name)),
     );
     expect(listed.map((t) => t.name)).toEqual(specs.map((t) => t.name));

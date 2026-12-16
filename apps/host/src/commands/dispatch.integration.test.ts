@@ -241,7 +241,13 @@ describeStore("the door with the Home's own admission", (it) => {
       secretDigestKey: Buffer.alloc(32, 0x33),
       propose: async () => {
         opened.push("opened");
-        return { status: "pending" as const, requestId: "req_new" as never, existing: false };
+        return {
+          status: "pending" as const,
+          requestId: "req_new" as never,
+          existing: false,
+          onPending: "hold" as const,
+          waitingFor: "approval" as const,
+        };
       },
     };
     await expect(

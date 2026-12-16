@@ -30,7 +30,7 @@ import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { agentWorkComputerKey, endAgentWorkComputers } from "./device-service.js";
 import { type DeviceServicesTestOptions } from "../devices/device-services.test-support.js";
 import { IntegrationConnectionIdSchema } from "@opensteer/integration-core/ids";
-import { machineAccessPolicyDefault } from "@opensteer/protocol";
+import { MachineAccessPolicyViewSchema, machineAccessPolicyDefault } from "@opensteer/protocol";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { sql } from "kysely";
 import pg from "pg";
@@ -126,51 +126,9 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     });
     const onMac = options.target === "mac";
     const definitionId = onMac ? "macos-app" : "android-phone";
-    if (options.ownTaskAsked && onMac) {
-      const asked = await (
-        await world.gateway(await world.startRun("Ask for Notes"))
-      ).call("access_request", {
-        ask: { kind: "app", computerId: world.macId, app: "Notes", access: options.ownTaskAsked },
-        reason: "Use Notes",
-      });
-      expect(asked.isError).toBeUndefined();
-      const own = (await world.persistence.listComputerAppSetupRequests(world.owner.userId)).find(
-        (request) => request.definitionId === definitionId,
-      );
-      if (!own) throw new Error("Missing the task's device approval");
-      await world.approveOnMac(own);
-    }
-    if (options.personApproved && onMac)
-      await world.platform.devices.computerAppApprovals.requestComputerAppSetup({
-        access: options.access ?? "read-write",
-        actorUserId: world.owner.userId,
-        app: apps.notes,
-        definitionId,
-        kind: "app",
-        runnerId: world.macId,
-      });
-    else {
-      const asked = await (
-        await world.gateway(await world.startRun("Ask for device access"))
-      ).call("access_request", {
-        ask: onMac
-          ? {
-              kind: "app",
-              computerId: world.macId,
-              app: "Notes",
-              access: options.access ?? "read-write",
-            }
-          : { kind: "phone", computerId: world.phoneId, access: options.access ?? "read-write" },
-        reason: onMac ? "Use Notes" : "Use the phone",
-      });
-      expect(asked.isError).toBeUndefined();
-    }
-    const setup = (await world.persistence.listComputerAppSetupRequests(world.owner.userId)).find(
-      (request) => request.definitionId === definitionId,
-    );
-    if (!setup) throw new Error("Missing device approval");
-    if (onMac) await world.approveOnMac(setup);
-    else await world.allowPhoneFromClient(setup);
+    if (options.ownTaskAsked && onMac) await world.allowMac("Notes", options.ownTaskAsked);
+    if (onMac) await world.allowMac("Notes", options.access ?? "read-write");
+    else await world.allowPhone(options.access ?? "read-write");
     if (options.appLabel)
       await database
         .updateTable("integrationConnections")
@@ -220,7 +178,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     });
     const handlers = new DeviceToolHandlers({
       devices: world.platform.devices,
-      access: {} as never,
+      access: world.access,
       agentWork,
     });
     const caller: ConnectionCaller = {
@@ -243,7 +201,11 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     };
     const computerId = DeviceIdSchema.parse(row.deviceId);
     /** The tool's answer as the agent reads it: the content, and the receipt beside it. */
-    const call = async (input: Record<string, unknown>, operationKey: string = randomUUID()) => {
+    const call = async (
+      input: Record<string, unknown>,
+      operationKey: string = randomUUID(),
+      hold?: false,
+    ) => {
       const output = computerUseTool.output.parse(
         await handlers.computer_use({
           caller,
@@ -253,11 +215,16 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
             ...input,
           }),
           operationKey,
+          ...(hold === false ? { hold } : {}),
         }),
       );
       return {
         ...output.structuredContent,
-        requestId: output.structuredContent?.requestId,
+        operationId: output.structuredContent?.operationId,
+        requestId:
+          typeof output.structuredContent?.requestId === "string"
+            ? output.structuredContent.requestId
+            : undefined,
         status: output.structuredContent?.status,
         content: output.content,
         error: output.structuredContent?.error,
@@ -332,6 +299,84 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
 
   const tapScript =
     'const p=await phone("Pixel 8"); await p.observe(); await p.tap(1); return "tapped"';
+
+  for (const scope of ["selected", "everything"] as const) {
+    it(`asks for the screen before reviewing a ${scope} operation and executes it once`, async () => {
+      const s = await connectedAgent("approval-required", { scope });
+      try {
+        await s.world.setRule({ kind: "screen", deviceId: s.computerId, rule: "ask" });
+        const key = randomUUID();
+        const ask = await s.call({ code: tapScript }, key, false);
+        expect(ask.status).toBe("pending");
+        expect((await s.world.requestById(ask.requestId!)).command).toMatchObject({
+          type: "access.set",
+          alsoCovers: ["your tasks"],
+          command: { change: { kind: "screen", deviceId: s.computerId, rule: "allow" } },
+        });
+        expect(s.fake.frames.filter((f) => f.operation === "act")).toHaveLength(0);
+        await s.world.allowRequest(ask.requestId!);
+        const review = await s.call({ code: tapScript }, key, false);
+        expect(review).toMatchObject({ operationId: ask.operationId, status: "pending" });
+        expect(review.requestId).not.toBe(ask.requestId);
+        await s.answer(review.requestId!, "allow");
+        expect(await s.call({ code: tapScript }, key)).toMatchObject({
+          operationId: ask.operationId,
+          status: "completed",
+        });
+        expect(await s.call({ code: tapScript }, key)).toMatchObject({
+          operationId: ask.operationId,
+          status: "completed",
+        });
+        expect(s.fake.frames.filter((f) => f.operation === "act")).toHaveLength(1);
+      } finally {
+        s.agentWork.shutdown();
+        await s.world.close();
+      }
+    });
+  }
+
+  it("declines just one connected operation and lets the next one ask again", async () => {
+    const s = await connectedAgent("full-access", { scope: "selected" });
+    try {
+      await s.world.setRule({ kind: "screen", deviceId: s.computerId, rule: "ask" });
+      const key = randomUUID();
+      const first = await s.call({ code: tapScript }, key, false);
+      const requestId = first.requestId as RequestId;
+      await s.world.commands.decline({
+        requestId,
+        expectedRevision: (await s.world.store.requests.revision(requestId))!,
+        resolvedBy: s.world.owner.userId,
+        response: { kind: "form", answers: {} },
+      });
+      await expect(s.call({ code: tapScript }, key, false)).rejects.toThrow(/declined/);
+      expect(await s.operation(key)).toMatchObject({ state: "refused" });
+      const next = await s.call({ code: tapScript }, randomUUID(), false);
+      expect(next.status).toBe("pending");
+      expect(next.requestId).not.toBe(requestId);
+      expect(s.fake.frames.filter((f) => f.operation === "act")).toHaveLength(0);
+    } finally {
+      s.agentWork.shutdown();
+      await s.world.close();
+    }
+  });
+
+  it("closes an access proposal when the agent loses the screen", async () => {
+    const s = await connectedAgent("full-access", { scope: "selected" });
+    try {
+      await s.world.setRule({ kind: "screen", deviceId: s.computerId, rule: "ask" });
+      const pending = await s.call({ code: tapScript }, randomUUID(), false);
+      await s.agents.update(s.world.owner.userId, {
+        connectionId: s.record.id,
+        expectedRevision: s.caller.grantRevision,
+        grant: { scope: "selected", tasks: false, resources: [] },
+      });
+      expect((await s.world.requestById(pending.requestId!)).status).toBe("cancelled");
+      expect(s.fake.frames.filter((f) => f.operation === "act")).toHaveLength(0);
+    } finally {
+      s.agentWork.shutdown();
+      await s.world.close();
+    }
+  });
 
   it("ends an idle Mac hold on the person's Stop and opens the next generation on Resume", async () => {
     const s = await connectedAgent("full-access", { target: "mac", scope: "everything" });
@@ -809,7 +854,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   });
 
   it.each(["everything", "selected"] as const)(
-    "lets a %s connection act at the device-page approval's access over a narrower grant of the person's own task",
+    "raises the personal grant with the device-page approval for a %s connection",
     async (scope) => {
       const s = await connectedAgent("full-access", {
         target: "mac",
@@ -820,7 +865,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       try {
         expect(await notesStanding(s.approvalId)).toEqual({
           approval: "read-write",
-          ownGrants: ["read"],
+          ownGrants: ["read-write"],
         });
         const acted = await s.call({ code: actInNotes }, `${scope}-act-over-narrower-own-grant`);
         expect(acted, JSON.stringify(acted)).toMatchObject({ status: "completed" });
@@ -1017,7 +1062,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           deviceId: s.computerId,
           idempotencyKey: `apps-switch-${apps}`,
           expectedRevision,
-          policy: { ...device.accessPolicy, apps },
+          policy: { ...MachineAccessPolicyViewSchema.parse(device.accessPolicy), apps },
         });
         expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toMatchObject({
@@ -1027,10 +1072,12 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       };
       const expectOff = async () => {
         const off = await observe().catch((error: unknown) => agentToolFailure(error, "read"));
-        expect(JSON.stringify(off)).toContain(
-          `Screen & apps access is off on ${mac}. The person can turn it on in Opensteer.`,
-        );
-        expect(JSON.stringify(off)).not.toContain(absent);
+        expect(off).toMatchObject({
+          access: {
+            because: "rule",
+            target: { kind: "app", deviceId: s.computerId, app: { bundleId: apps.notes.bundleId } },
+          },
+        });
         expect(JSON.stringify(off)).not.toContain("needs-you");
       };
       await setApps(false, device.accessPolicyRevision);
@@ -1056,7 +1103,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   });
 
   it.each(["everything", "selected"] as const)(
-    "never reaches a %s connection's stored target on a Mac app the person removed and approved again",
+    "restores a %s connection's selection when the person allows the same Mac app again",
     async (scope) => {
       const s = await connectedAgent("full-access", { target: "mac", personApproved: true, scope });
       try {
@@ -1083,6 +1130,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           kind: "app",
           runnerId: s.world.macId,
         });
+        expect(await reached(s.target)).toBe(false);
         const setup = (
           await s.world.persistence.listComputerAppSetupRequests(s.world.owner.userId)
         ).find((request) => request.definitionId === "macos-app");
@@ -1094,12 +1142,9 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
           .where("integrationDefinitionId", "=", "macos-app")
           .where("status", "=", "connected")
           .executeTakeFirstOrThrow();
-        expect(row.id).not.toBe(s.approvalId);
-        // The old approval is reached by nobody, whatever the grant still names.
-        expect(await reached(s.target)).toBe(false);
-        expect(await reached(integrationConnectionGrantTarget(row) as typeof s.target)).toBe(
-          scope === "everything",
-        );
+        expect(row.id).toBe(s.approvalId);
+        expect(await reached(s.target)).toBe(true);
+        expect(await reached(integrationConnectionGrantTarget(row) as typeof s.target)).toBe(true);
       } finally {
         await s.world.close();
       }
@@ -2002,14 +2047,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
     const s = await connectedAgent("full-access");
     try {
       // The person's own task has Notes approved on their Mac.
-      const gateway = await s.world.gateway(await s.world.startRun("Use Notes"));
-      await gateway.call("access_request", {
-        ask: { kind: "app", computerId: s.world.macId, app: "Notes", access: "read-write" },
-        reason: "Write Notes",
-      });
-      const [setup] = await s.world.persistence.listComputerAppSetupRequests(s.world.owner.userId);
-      if (!setup) throw new Error("Missing Mac approval");
-      await s.world.approveOnMac(setup);
+      await s.world.allowMac("Notes", "read-write");
       const macId = DeviceIdSchema.parse(s.world.macId);
       const notes = s.call({ code: "return 1", computerId: macId, app: "Notes" });
       const nothing = s.call({ code: "return 1", computerId: macId, app: "Nothing" });
@@ -2019,7 +2057,9 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
       const message = (outcome: PromiseSettledResult<unknown>) =>
         outcome.status === "rejected" ? String((outcome.reason as Error).message) : "";
       expect(message(held)).toBe(message(missing));
-      expect(message(held)).toContain("No app or phone screen shared with this agent matches");
+      expect(message(held)).toContain("That item is unavailable.");
+      if (held.status === "rejected")
+        expect(agentToolFailure(held.reason, "read")).not.toHaveProperty("access");
       // No operation was even recorded for either.
       expect(await database.selectFrom("agentOperations").select("id").execute()).toEqual([]);
       const listing = await s.apps();

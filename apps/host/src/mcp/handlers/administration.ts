@@ -1,3 +1,4 @@
+import { ownerProfileView } from "../../administration/owner-profile.js";
 import { DefaultsReadOutputSchema } from "@opensteer/agent-tools/outputs";
 import { projectDeviceDrivers, projectMachines } from "../../runtime/machines.js";
 import {
@@ -52,6 +53,7 @@ export class AdministrationToolHandlers {
     return DefaultsReadOutputSchema.parse({
       ...defaultsView(executionPreferences),
       ownerName: owner?.name ?? null,
+      ownerNameVersion: owner ? ownerProfileView(owner).version : null,
       quietTaskDays,
       idleCompactionPolicy: settings?.idleCompactionPolicy ?? defaultIdleCompactionPolicy,
     });

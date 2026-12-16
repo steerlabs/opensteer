@@ -11,7 +11,8 @@ import {
   utf8Prefix,
   type ThreadAccessMode,
 } from "@opensteer/core";
-import { requestResult } from "../request-result.js";
+import { agentRequest, commandReceipt, requestResult } from "../request-result.js";
+import { readUntilSettled } from "../request-wait.js";
 import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
 import {
   savedLoginAgentResult,
@@ -25,7 +26,6 @@ type DelegationCall = ToolCall<"opensteer_task_delegate"> & {
 };
 import type { DeviceAccessService } from "../../administration/device-access-service.js";
 import { threadWaitMaxMs, type AccessAskOf } from "@opensteer/agent-tools/tools";
-import { toolRequestAnswerer } from "@opensteer/agent-tools/outputs";
 import {
   readAgentThreadRecent,
   readAgentThreadActivity,
@@ -48,6 +48,7 @@ import { stripRefs } from "@opensteer/shared/stripRefs";
 import { isDeepStrictEqual } from "node:util";
 import { ThreadService } from "../../threads/thread-service.js";
 import { ThreadWaitService } from "../../threads/thread-wait.js";
+import { questionFields } from "./agent-person.js";
 import type { TaskQuestionNotices } from "../../threads/task-question-notices.js";
 import { readThreadWaitSnapshot } from "@opensteer/database";
 import {
@@ -72,21 +73,17 @@ import type { CommandAuthority } from "../../commands/dispatch.js";
 import type { Command } from "@opensteer/protocol/command-table";
 import { CommandTools } from "./commands.js";
 import {
-  answeredQuestionPreviewBytes,
   agentDelegationMaxDepth,
   causalChainMaxDelegations,
   causalChainMaxAutonomousRuns,
   catalogDefaultModelSelection,
   isPlaceContentPart,
-  personQuestionRecord,
-  personQuestionRecordWithin,
   zeroSequence,
   OpensteerError,
   refused,
   placeContentLabel,
   provisionalThreadTitle,
   threadTitleMaxLength,
-  requestTitleText,
   formatReferenceLink,
   RequestIdSchema,
   requestIsAgentAnswerable,
@@ -556,28 +553,7 @@ export class ProductToolHandlers {
       payload: { kind: "person.question" },
       presentation: {
         ...(input.detail === undefined ? {} : { detail: input.detail }),
-        fields: input.questions.map((question, index) => ({
-          ...(question.options === undefined
-            ? {}
-            : {
-                choices: question.options.map(({ description, label }) => ({
-                  ...(description === undefined ? {} : { description }),
-                  label,
-                  value: label,
-                })),
-              }),
-          custom: question.custom ?? true,
-          id: `question_${index + 1}`,
-          multiSelect: question.multiSelect === true,
-          prompt: question.question,
-          secret: false,
-          // A Run hears the answer as task input, which carries the person's files;
-          // a trigger or watch has no Run to hand them to.
-          ...(activeCaller.kind === "run" &&
-          (question.options === undefined || question.custom !== false)
-            ? { attachments: true as const }
-            : {}),
-        })),
+        fields: questionFields(input.questions, activeCaller.kind),
         kind: "form",
         title: input.title,
       },
@@ -1348,9 +1324,13 @@ export class ProductToolHandlers {
     caller,
     input,
     operationKey,
+    signal,
+    checkLive,
+    liveCaller,
   }: Omit<ToolCall<"opensteer_request_answer">, "input"> & {
     input: {
       action: "list" | "read" | "respond";
+      waitMs?: number | undefined;
       requestId?: import("@opensteer/core").RequestId;
       response?: import("@opensteer/core").RequestResponse;
       expectedRevision?: string;
@@ -1378,17 +1358,70 @@ export class ProductToolHandlers {
       return { request: agentRequest(request!, "full") };
     }
     if (input.action === "read") {
-      const { request, revision } = await readAgentRequest(
-        this.#store.database,
-        threadCallerAuthority(caller),
-        input.requestId!,
-      );
-      // Under a connection's grant, a proposal it no longer reaches reads like nothing there.
-      if (!(await this.#reaches(caller, request)))
-        throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+      const id = input.requestId!;
+      const readCurrent = async () => {
+        if (liveCaller) caller = await liveCaller();
+        else await checkLive?.();
+        const current = await readAgentRequest(
+          this.#store.database,
+          threadCallerAuthority(caller),
+          id,
+        );
+        if (!(await this.#reaches(caller, current.request)))
+          throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+        return current;
+      };
+      let checkedReceipt = false;
+      const { request, revision } = await readUntilSettled({
+        signal,
+        waitMs: input.waitMs,
+        subscribe: (wake) => this.#realtime.observeScopes(["requests", "authority"], wake),
+        read: async () => {
+          const current = await readCurrent();
+          // An approved command can outlive its receipt write. Recover the
+          // attempt once, leaving a live execution to publish its own result.
+          if (
+            !checkedReceipt &&
+            this.#door &&
+            current.request.command?.outcome?.status === "running"
+          ) {
+            checkedReceipt = true;
+            await this.#door.reconcileRequest(id);
+            return readCurrent();
+          }
+          return current;
+        },
+        pending: ({ request }) =>
+          request.status === "pending" ||
+          Boolean(request.command && commandAgentStatus(request) === "approved-running"),
+      });
+      // Only a wait by the original Run can take delivery instead of its
+      // continuation. Plain reads, observers and answers with files never do.
+      if (
+        input.waitMs &&
+        caller.kind === "run" &&
+        request.originatingRunId === caller.claims.runId &&
+        request.command &&
+        request.command.resumeTask !== false &&
+        request.status !== "pending" &&
+        commandAgentStatus(request) !== "approved-running"
+      ) {
+        // Voice and background Runs leave delivery to the continuation.
+        // A refused claim doesn't invalidate an otherwise authorized read.
+        const delivery = await this.#store.requests.markToolDelivered(request.id, caller.claims);
+        if (delivery === "refused") await checkLive?.();
+      }
+      const own =
+        caller.kind === "connection"
+          ? request.originatingConnectionId === caller.connectionId
+          : request.originatingThreadId === callerThread(caller).id &&
+            (request.command?.proposer.connectionId ?? null) ===
+              (caller.agentConnection?.agentConnectionId ?? null);
+      const receipt = own && request.command ? commandReceipt(request) : undefined;
       return {
         request: {
           ...agentRequest(request, "full"),
+          ...(receipt?.status === "answered" ? { outcome: receipt.outcome } : {}),
           revision,
           ...(requestIsAgentAnswerable(request) ? { presentation: request.presentation } : {}),
         },
@@ -2336,6 +2369,7 @@ export class ProductToolHandlers {
         const preview = utf8Prefix(plain, 500);
         return {
           messageId: message.id,
+          revision: message.revision,
           link: formatReferenceLink(message.id, `Message · ${thread.title}`),
           author: message.author,
           preview,
@@ -2608,55 +2642,6 @@ function badRequest(message: string, next?: string): OpensteerError {
 
 function conflict(message: string, retryable = false): OpensteerError {
   return new OpensteerError({ code: "conflict", message, retryable });
-}
-
-const requestQuestionFullBytes = 16 * 1024;
-
-function agentRequest(request: Request, detail: "full" | "list" = "full") {
-  // A command an agent proposed reads as what was sent and where it stands: never the Home's
-  // sentence, card or anything it looked up (rule 5).
-  if (request.command) {
-    // The one value-free status every agent surface reads, and nothing of who answered or on
-    // which of the person's devices.
-    const title = `Proposal: ${request.command.type}`;
-    return {
-      id: request.id,
-      link: formatReferenceLink(request.id, title),
-      kind: request.kind,
-      status: request.status === "withdrawn" ? request.status : commandAgentStatus(request),
-      title,
-      reason: request.command.agentReason,
-      originatingThreadId: request.originatingThreadId,
-      createdAt: request.createdAt,
-      resolvedAt: request.resolvedAt,
-    };
-  }
-  const rawQuestion = personQuestionRecord(request);
-  const question = rawQuestion
-    ? personQuestionRecordWithin(
-        rawQuestion,
-        detail === "full" ? requestQuestionFullBytes : answeredQuestionPreviewBytes,
-      )
-    : null;
-  return {
-    id: request.id,
-    link: formatReferenceLink(request.id, requestTitleText(request.presentation)),
-    kind: request.kind,
-    status: request.status,
-    title: requestTitleText(request.presentation),
-    reason: "reason" in request.payload ? request.payload.reason : null,
-    originatingThreadId: request.originatingThreadId,
-    createdAt: request.createdAt,
-    resolvedAt: request.resolvedAt,
-    ...(question ? { question } : {}),
-    settlementProvenance: request.settlementProvenance
-      ? toolRequestAnswerer(
-          "kind" in request.settlementProvenance
-            ? request.settlementProvenance
-            : { deviceLabel: request.settlementProvenance.deviceLabel },
-        )
-      : request.settlementProvenance,
-  };
 }
 
 /** The connection whose lineage alone a selected grant may reach; undefined otherwise. */

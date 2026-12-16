@@ -584,7 +584,7 @@ export function createPersonalReads(
       return rpcSuccess(hostApi["transcript.item.get"].success.parse(bounded));
     },
     "resources.detail.get": async (input, context) =>
-      rpcSuccess(await resources.detail(requireSession(context), input)),
+      rpcSuccess(await resources.detail(requireSession(context).user.id, input)),
   } satisfies Pick<
     HostApiHandlers,
     | "personal.shell.get"

@@ -1649,6 +1649,21 @@ a.connected-agents__row:focus-visible {
   flex: 1;
   min-width: 0;
 }
+.connected-agent__name {
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.connected-agent__distinction {
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  font-weight: var(--weight-normal);
+  color: var(--muted);
+}
+.connected-agent__pencil {
+  margin-inline-start: 8px;
+  vertical-align: middle;
+  color: var(--muted);
+}
 .connected-agent__status {
   align-items: flex-start;
 }

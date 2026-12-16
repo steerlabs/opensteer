@@ -1,6 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { AccessAsk } from "../access/access-ask.js";
+import { setAccessRule } from "@opensteer/database";
+import type { AccessChange } from "@opensteer/protocol";
+import { createHash, randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import { seedDevice } from "@opensteer/database/test-support/device-approvals";
 import {
   agentWorkIdleMs,
   createId,
@@ -15,10 +19,14 @@ import {
 } from "@opensteer/core";
 import {
   AgentConnectionStore,
+  BrowserSourceStore,
+  decideBridgeIngress,
+  startBridgeOwnerLink,
   admitCommand,
   agentOperationRequestLifetimeMs,
   closeAgentWork,
   CommandRequestStore,
+  RequestStore,
   openAgentWork,
   stopAgent,
   pauseTriggerInTransaction,
@@ -36,7 +44,14 @@ import {
   testRunnerDescriptor,
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
-import { hostApi, type HostApiCommand, type HostApiServerContext } from "@opensteer/protocol";
+import {
+  hostApi,
+  HarnessInstanceCatalogSchema,
+  type UiState,
+  type UiBuild,
+  type HostApiCommand,
+  type HostApiServerContext,
+} from "@opensteer/protocol";
 import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
 import { expect, vi } from "vitest";
 import { commandContinuation } from "../agents/continuation-service.js";
@@ -53,14 +68,15 @@ import { createPresenceCheck } from "./presence.js";
 import type { CommandRegistry } from "./registry.js";
 import { CommandRequestService, proposerLineageKey, type ProposerLineageKey } from "./requests.js";
 import { commandActivity, reconcileCommandActivity } from "./activity.js";
-import { everyFieldCommand } from "@opensteer/protocol/test-support/command-samples";
+import type { ActionReaders } from "./personal-actions.js";
+import { everyFieldCommand, sampleCommand } from "@opensteer/protocol/test-support/command-samples";
 import { commandSentence } from "@opensteer/protocol/command-words";
 import { commandReviewFields, commandReviewText } from "@opensteer/protocol/command-review";
 
 const types = Object.keys(commandTable) as CommandType[];
 
 describeStore("command Requests at the Home", (it) => {
-  async function setup(storeFixture: StoreFixture) {
+  async function setup(storeFixture: StoreFixture, readers: ActionReaders = {}) {
     const f = await storeFixture.startRunFixture(`asks-${randomUUID().slice(0, 8)}`);
     const { database, store } = storeFixture;
     // Below Full access the rule puts a Home-scope change to the person; at Full access the Run
@@ -85,6 +101,7 @@ describeStore("command Requests at the Home", (it) => {
       store: commandStore,
       database,
       requests: store.requests,
+      ...readers,
       later: (work) => {
         later.push(work);
       },
@@ -132,7 +149,11 @@ describeStore("command Requests at the Home", (it) => {
       userId: f.userId as UserId,
       accessMode: "auto",
     } as unknown as AgentCaller;
-    const door = (_caller: AgentCaller, reason?: string): AgentCommandDoor => ({
+    const door = (
+      _caller: AgentCaller,
+      reason?: string,
+      onPending?: "hold" | "notify" | "return",
+    ): AgentCommandDoor => ({
       registry,
       admit: agentCommandAdmission(database),
       scope: agentCommandScope(database),
@@ -152,6 +173,7 @@ describeStore("command Requests at the Home", (it) => {
           origin: { runId: f.run.id, threadId: f.threadId },
           callKey: (command as { idempotencyKey: string }).idempotencyKey,
           ...(reason ? { reason } : {}),
+          ...(onPending ? { onPending } : {}),
         }),
     });
     const rename = (name: string, harnessInstanceId = "hin_00000000-0000-4000-8000-000000000001") =>
@@ -199,6 +221,296 @@ describeStore("command Requests at the Home", (it) => {
       failWith: (error: Error) => (fail = error),
     };
   }
+
+  async function accessFixture(storeFixture: StoreFixture) {
+    const { f, run, database, store, service, registry, approve } = await setup(storeFixture);
+    const runner = await database
+      .selectFrom("executionEnvironments")
+      .select("runnerId")
+      .where("id", "=", f.environmentId)
+      .executeTakeFirstOrThrow();
+    const deviceId = await store.requireSelfDeviceId(runner.runnerId!);
+    await database
+      .updateTable("devices")
+      .set({ platform: "macos", name: "Studio Mac" })
+      .where("id", "=", deviceId)
+      .execute();
+    const target = {
+      kind: "plugin",
+      pluginId: "apple-calendar",
+      source: { kind: "device", deviceId },
+    } as const;
+    const set = async (change: AccessChange, actor?: PersonActor, key = randomUUID().toString()) =>
+      (
+        await setAccessRule(
+          database,
+          { type: "access.set", change, idempotencyKey: key },
+          {
+            ownerUserId: f.userId,
+            identity: {
+              type: "access.set",
+              idempotencyKey: key,
+              request: { change },
+              requestedBy: f.userId,
+              authoritySource: { kind: "person" },
+              ...(actor?.proposal?.readmit ? { admit: actor.proposal.readmit } : {}),
+            },
+          },
+        )
+      ).result;
+    Object.assign(registry, {
+      "access.set": {
+        accepts: "person",
+        run: (actor: PersonActor, command: Extract<HostApiCommand, { type: "access.set" }>) =>
+          set(command.change, actor, command.idempotencyKey),
+      },
+    });
+    await set({ ...target, rule: "ask" });
+    const access = new AccessAsk(database, () => service);
+    const caller = {
+      ...run,
+      thread: { id: f.threadId },
+      claims: { runId: f.run.id },
+    } as AgentCaller;
+    const ask = (callKey: string) =>
+      access.ask(caller, target, { callKey, reason: "Find a free hour" });
+    return { access, caller, ask, approve, target, set, store, service, f };
+  }
+
+  it("asks through the command door and applies just Calendar from the phone", async ({
+    storeFixture,
+  }) => {
+    const { ask, approve, target, store, f } = await accessFixture(storeFixture);
+    const proposal = await ask("first");
+    expect(proposal?.status).toBe("pending");
+    expect((await store.requests.get(proposal!.requestId))?.command).toMatchObject({
+      type: "access.set",
+      command: { type: "access.set", change: { ...target, rule: "allow" } },
+      sentence: "Let this task use Calendar on Studio Mac",
+      alsoCovers: [],
+      agentReason: "Find a free hour",
+    });
+    const connections = new AgentConnectionStore(storeFixture.database);
+    const other = await connections.create({
+      userId: f.userId,
+      label: "Claude Code",
+      clientName: "Fixture",
+      accessMode: "full-access",
+      resource: "https://home.test/mcp",
+      expiresAt: new Date(Date.now() + 60 * 60_000),
+      grant: { scope: "everything" },
+    });
+    await connections.connect(other.id, { accessHash: randomUUID() });
+    expect((await store.requests.get(proposal!.requestId))?.command?.alsoCovers).toEqual([
+      "Claude Code",
+    ]);
+    const shown = await store.requests.referenceForOwner({
+      ownerId: f.userId,
+      requestId: proposal!.requestId,
+    });
+    expect(shown?.request.command?.alsoCovers).toEqual(["Claude Code"]);
+    expect(await approve(proposal!.requestId, {})).toMatchObject({ status: "done" });
+    expect(await ask("next")).toBeNull();
+  });
+
+  it("carries on when Settings allowed it while it was being asked", async ({ storeFixture }) => {
+    const { ask, target, set, service } = await accessFixture(storeFixture);
+    const propose = service.propose.bind(service);
+    vi.spyOn(service, "propose").mockImplementationOnce(async (input) => {
+      await set({ ...target, rule: "allow" });
+      return propose(input);
+    });
+    expect(await ask("raced")).toBeNull();
+  });
+
+  it("decides each thing by the person's rule within what an agent was given, and an ungiven thing reads as a missing one", async ({
+    storeFixture,
+  }) => {
+    const { access, set, f } = await accessFixture(storeFixture);
+    const deviceId = createId("device");
+    await seedDevice(storeFixture.database, {
+      id: deviceId,
+      name: "Studio",
+      ownerUserId: f.userId,
+    });
+    const app = (name: string) => ({
+      bundleId: `com.example.${name}`,
+      teamId: null,
+      displayName: name,
+    });
+    const plugin = (pluginId: string, on = deviceId) =>
+      ({ kind: "plugin", pluginId, source: { kind: "device", deviceId: on } }) as const;
+    const given = { kind: "app", deviceId, app: app("Given") } as const;
+    const other = { kind: "app", deviceId, app: app("Other") } as const;
+    const unseen = { kind: "app", deviceId, app: app("Unseen") } as const;
+    const calendar = plugin("apple-calendar");
+    const contacts = plugin("apple-contacts");
+    const nowhere = createId("device");
+    const missing = [
+      { ...given, deviceId: nowhere },
+      plugin("apple-calendar", nowhere),
+      { kind: "screen", deviceId: nowhere },
+    ] as const;
+    await set({ kind: "device", deviceId, access: "ask" });
+    for (const thing of [given, other]) await set({ ...thing, rule: "ask" });
+    const rows = await storeFixture.database
+      .selectFrom("integrationConnections")
+      .select(["id", "integrationDefinitionId", "computerAppKey"])
+      .where("deviceId", "=", deviceId)
+      .execute();
+    const row = (definition: string, key: string | null = null) =>
+      rows.find((r) => r.integrationDefinitionId === definition && r.computerAppKey === key)!.id;
+    const connection = (grant: AgentGrant) =>
+      ({
+        kind: "connection",
+        key: `connection:${randomUUID()}`,
+        userId: f.userId,
+        connectionId: createId("agentConnection"),
+        accessMode: "full-access",
+        grant,
+        grantRevision: 1,
+      }) as AgentCaller;
+    const everything = connection({ scope: "everything" });
+    const selected = connection({
+      scope: "selected",
+      tasks: false,
+      resources: [
+        {
+          kind: "computer-app",
+          deviceId,
+          approvalId: row("macos-app", "com.example.given"),
+          app: { kind: "mac-app", bundleId: "com.example.given", teamId: null },
+        },
+        {
+          kind: "plugin",
+          target: { kind: "device-account", integrationConnectionId: row("apple-calendar") },
+          access: "read",
+        },
+      ],
+    });
+    const read = { name: "list_events", readOnly: true };
+    const write = { name: "create_event", readOnly: false };
+    const decide = async (
+      caller: AgentCaller,
+      target: Parameters<AccessAsk["decision"]>[1],
+      tool?: typeof read,
+    ) => {
+      const { answer, because } = await access.decision(caller, target, tool);
+      return `${answer}:${because}`;
+    };
+    for (const rule of ["allow", "ask", "refuse", "device off"] as const) {
+      if (rule === "device off") await set({ kind: "device", deviceId, access: "none" });
+      else for (const thing of [given, other, calendar, contacts]) await set({ ...thing, rule });
+      const own = rule === "device off" ? "refuse" : rule;
+      const table: [
+        AgentCaller,
+        Parameters<AccessAsk["decision"]>[1],
+        typeof read | undefined,
+        string,
+      ][] = [
+        [everything, given, undefined, `${own}:rule`],
+        [everything, other, undefined, `${own}:rule`],
+        [everything, unseen, undefined, rule === "device off" ? "refuse:rule" : "ask:rule"],
+        [everything, calendar, write, `${own}:rule`],
+        [everything, contacts, read, `${own}:rule`],
+        [selected, given, undefined, `${own}:rule`],
+        [selected, calendar, read, `${own}:rule`],
+        // What it was given limits it before the person's rule is read.
+        [selected, calendar, write, "refuse:agent-tools"],
+        [selected, other, undefined, "refuse:not-given"],
+        [selected, unseen, undefined, "refuse:not-given"],
+        [selected, contacts, read, "refuse:not-given"],
+        ...missing.flatMap((target) =>
+          [everything, selected].map(
+            (caller) => [caller, target, undefined, "refuse:not-given"] as (typeof table)[number],
+          ),
+        ),
+      ];
+      for (const [caller, target, tool, expected] of table)
+        expect(
+          await decide(caller, target, tool),
+          JSON.stringify({
+            rule,
+            grant: caller === everything ? "everything" : "selected",
+            target,
+            tool,
+          }),
+        ).toBe(expected);
+      // Asking about what it wasn't given answers exactly as asking about what isn't there.
+      const refusal = (target: Parameters<AccessAsk["ask"]>[1]) =>
+        access.ask(selected, target, { callKey: randomUUID() }).then(
+          () => null,
+          (error: { blocked?: unknown }) => error.blocked,
+        );
+      for (const [absent, ungiven] of [
+        [missing[0], [other, unseen]],
+        [missing[1], [contacts]],
+      ] as const) {
+        const answer = await refusal(absent);
+        expect(answer).toMatchObject({ code: "not_found" });
+        expect(answer).not.toHaveProperty("access");
+        for (const target of ungiven)
+          expect(await refusal(target), JSON.stringify({ rule, target })).toEqual(answer);
+      }
+    }
+  });
+
+  it("closes an ask about a device that was removed", async ({ storeFixture }) => {
+    const { access, caller, target, set, store, f } = await accessFixture(storeFixture);
+    const deviceId = createId("device");
+    await seedDevice(storeFixture.database, {
+      id: deviceId,
+      name: "MacBook Air",
+      ownerUserId: f.userId,
+    });
+    await set({ kind: "device", deviceId, access: "ask" });
+    const { requestId } = (await access.ask(
+      caller,
+      { ...target, source: { kind: "device", deviceId } },
+      { callKey: "there" },
+    ))!;
+    await store.removeDevice(deviceId, f.userId);
+    expect(await store.requests.get(requestId)).toMatchObject({
+      status: "cancelled",
+      cancellationReason: "resource-deleted",
+    });
+  });
+
+  it("Not now answers only this Run and a refusal never opens a card", async ({ storeFixture }) => {
+    const { ask, target, set, store, service, f } = await accessFixture(storeFixture);
+    const { requestId } = (await ask("first"))!;
+    await service.decline({
+      requestId,
+      expectedRevision: (await store.requests.revision(requestId))!,
+      resolvedBy: f.userId,
+      response: { kind: "form", answers: {} },
+    });
+    expect(await ask("second")).toMatchObject({ status: "declined", requestId });
+    await set({ ...target, rule: "refuse" });
+    await expect(ask("third")).rejects.toMatchObject({
+      blocked: { access: { target, because: "rule" } },
+    });
+    expect(
+      (await store.requests.waitingOnUserPage({ userId: f.userId, limit: 10 })).requests,
+    ).toEqual([]);
+  });
+
+  for (const rule of ["allow", "refuse"] as const)
+    it(`settles a waiting access card on Settings ${rule} and fences the old approval`, async ({
+      storeFixture,
+    }) => {
+      const { ask, target, set, store, approve } = await accessFixture(storeFixture);
+      const { requestId } = (await ask("first"))!;
+      await set({ ...target, rule });
+      expect((await store.requests.get(requestId))?.status).toBe(
+        rule === "allow" ? "fulfilled" : "cancelled",
+      );
+      await expect(approve(requestId, {})).rejects.toThrow();
+      if (rule === "refuse")
+        await expect(ask("again")).rejects.toMatchObject({
+          blocked: { access: { because: "rule" } },
+        });
+    });
 
   it("puts a command to the person and runs exactly what was proposed, as the person, refusing anything else", async ({
     storeFixture,
@@ -272,13 +584,18 @@ describeStore("command Requests at the Home", (it) => {
       requestId: randomUUID(),
     } as HostApiServerContext;
     const presence = createPresenceCheck(database);
+    const accountId = "cha_" + randomUUID();
     const proposed = await dispatchCommand(
       run,
       {
-        type: "runner.enrollment.createPhone",
+        type: "channel.chat.create",
         idempotencyKey: randomUUID(),
-        name: "Work phone",
-      } as unknown as HostApiCommand,
+        accountId,
+        senders: "owner",
+        conversation: null,
+        grant: { scope: "everything" },
+        accessMode: "auto",
+      } as HostApiCommand,
       door(run),
     );
     // Whatever the agent's access, it is put to the person.
@@ -309,8 +626,10 @@ describeStore("command Requests at the Home", (it) => {
     expect(await approve()).toMatchObject({ status: "done" });
     expect(ran).toHaveLength(1);
     expect(ran[0]!.command).toMatchObject({
-      type: "runner.enrollment.createPhone",
-      name: "Work phone",
+      type: "channel.chat.create",
+      accountId,
+      senders: "owner",
+      accessMode: "auto",
     });
   });
 
@@ -1751,10 +2070,103 @@ describeStore("command Requests at the Home", (it) => {
     });
   });
 
-  it("settles a pending proposal done by the person when the person's own command does it, at the door (C2)", async ({
+  async function commitSignIn(
+    { f, store, service }: Awaited<ReturnType<typeof setup>>,
+    connectionSlot = "primary",
+  ) {
+    const catalog = HarnessInstanceCatalogSchema.parse({
+      driverKind: f.harnessInstance.driverKind,
+      harnessInstanceId: f.harnessInstance.id,
+      status: "ready",
+      setupMethods: [],
+      connections: [
+        {
+          connectionSlot,
+          authKind: "subscription",
+          status: "connected",
+          label: "Subscription",
+          logoutSupported: true,
+        },
+      ],
+      continuationIdentity: {
+        continuationKey: "runner:v1:gloDaTsWIkNBQ7kNDmrhYJ4LgXV9NgDqGfcuVjZ08-Y",
+        driverKind: f.harnessInstance.driverKind,
+      },
+      models: [
+        {
+          displayName: "Model",
+          isDefault: true,
+          modelId: "sample",
+          providerId: "openai",
+          options: [],
+        },
+      ],
+    });
+    await store.recordHarnessCatalogs({
+      environmentId: f.environmentId,
+      catalogs: [catalog],
+      expectedRevisions: new Map([[f.harnessInstance.id, f.harnessInstance.runtimeRevision]]),
+    });
+    await service.actions.observeAccounts(catalog.harnessInstanceId);
+  }
+
+  it("closes old account proof proposals at approval and leaves resume available as an ask", async ({
     storeFixture,
   }) => {
-    const { f, store, service, ran, context, registry } = await setup(storeFixture);
+    const { f, store, run, door, approve, ran } = await setup(storeFixture);
+    for (const type of ["personal.accountLink.approve", "personal.accountLink.complete"] as const) {
+      const { command: sample } = sampleCommand(type);
+      const command = hostApi["commands.dispatch"].payload.parse({
+        ...sample,
+        idempotencyKey: randomUUID(),
+        ...(sample.type === "personal.accountLink.approve"
+          ? {
+              challenge: {
+                ...sample.challenge,
+                challengeCredential: "olc_" + "x".repeat(43),
+                authorityEnvelope: {
+                  ...sample.challenge.authorityEnvelope,
+                  document: {
+                    ...sample.challenge.authorityEnvelope.document,
+                    canonicalOrigin: "https://example.test",
+                  },
+                },
+              },
+            }
+          : {}),
+      });
+      const entry = door(run);
+      await expect(dispatchCommand(run, command, entry)).rejects.toMatchObject({
+        code: "not_found",
+      });
+      // Start at the proposal writer to simulate a request saved under the
+      // older admission rule. The current rule must be checked again on tap.
+      const legacy = await entry.propose!(run, command, { status: "ask", reason: "identity" }, 0);
+      if (legacy.status !== "pending") throw new Error("Expected a saved approval");
+      await expect(approve(legacy.requestId, {})).rejects.toMatchObject({
+        reason: "proposer-gone",
+      });
+      expect(await store.requests.get(RequestIdSchema.parse(legacy.requestId))).toMatchObject({
+        status: "cancelled",
+        cancellationReason: "authority-revoked",
+        requestedBy: f.userId,
+      });
+    }
+    expect(
+      await dispatchCommand(
+        run,
+        { type: "personal.accountLink.resume", idempotencyKey: randomUUID() },
+        door(run),
+      ),
+    ).toMatchObject({ status: "pending" });
+    expect(ran).toHaveLength(0);
+  });
+
+  it("settles a legacy code submission only after the account read confirms readiness", async ({
+    storeFixture,
+  }) => {
+    const home = await setup(storeFixture);
+    const { f, store, service, context, registry } = home;
     const submit = (harnessInstanceId: string, value?: string) =>
       ({
         type: "harness.authentication.submit",
@@ -1779,35 +2191,821 @@ describeStore("command Requests at the Home", (it) => {
         callKey,
       }) as Promise<{ status: string; requestId: string }>;
     const mineKey = randomUUID();
-    const mine = (await ask("hin_00000000-0000-4000-8000-000000000071", mineKey)).requestId;
+    const mine = (await ask(f.harnessInstance.id, mineKey)).requestId;
     const another = (await ask("hin_00000000-0000-4000-8000-000000000072", randomUUID())).requestId;
     // The person's own command, through the door the person's apps use: the same command, with
     // the value only they type.
     const door = {
       registry,
-      afterPerson: (actor: PersonActor, command: HostApiCommand) =>
-        service.settleDoneByPerson(actor.userId, command),
+      afterPerson: (
+        actor: PersonActor,
+        command: HostApiCommand,
+        result: import("@opensteer/protocol").HostApiCommandOutput,
+      ) => service.settleDoneByPerson(actor.userId, command, result),
     };
+    const personalSubmit = submit(f.harnessInstance.id, "the-persons-value");
+    const handler = vi
+      .fn()
+      .mockResolvedValueOnce({
+        type: personalSubmit.type,
+        environmentStatus: "connected",
+        authentication: { status: "failed", detail: "Try again" },
+      })
+      .mockResolvedValueOnce({
+        type: personalSubmit.type,
+        environmentStatus: "connected",
+        authentication: { status: "ready" },
+      });
+    door.registry = {
+      ...registry,
+      "harness.authentication.submit": { accepts: "person", run: handler },
+    } as CommandRegistry;
+    await dispatchCommand(personActor(context), personalSubmit, door, context);
+    expect((await store.requests.get(mine as never))?.status).toBe("pending");
     await dispatchCommand(
       personActor(context),
-      submit("hin_00000000-0000-4000-8000-000000000071", "the-persons-value"),
+      { ...personalSubmit, idempotencyKey: randomUUID() } as HostApiCommand,
       door,
       context,
     );
-    expect(ran).toHaveLength(1);
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect((await store.requests.get(mine as never))?.status).toBe("pending");
+    await commitSignIn(home);
     const done = (await store.requests.get(mine as never))!;
     expect(done.status).toBe("fulfilled");
     expect(JSON.stringify(done)).not.toContain("the-persons-value");
-    expect(commandContinuation(done)).toMatch(
-      /did what you proposed themselves, with their own command/u,
-    );
+    expect(commandContinuation(done)).toMatch(/Opensteer verified the requested change/u);
     // Another proposal of another thing stays waiting.
     expect((await store.requests.get(another as never))!.status).toBe("pending");
     // The proposing call again reads what became of it: done by the person, not declined.
-    expect(await ask("hin_00000000-0000-4000-8000-000000000071", mineKey)).toEqual({
+    expect(await ask(f.harnessInstance.id, mineKey)).toEqual({
       status: "done-by-person",
       requestId: mine,
     });
+  });
+
+  it("keeps sign-in pending through approval, challenge and failure until the exact account is ready", async ({
+    storeFixture,
+  }) => {
+    const home = await setup(storeFixture);
+    const { f, store, run, door, service, approve, ran } = home;
+    const type = "harness.authentication.begin" as const;
+    const target = { environmentId: f.environmentId, harnessInstanceId: f.harnessInstance.id };
+    await store.recordHarnessCatalogs({
+      environmentId: f.environmentId,
+      expectedRevisions: new Map([[f.harnessInstance.id, f.harnessInstance.runtimeRevision]]),
+      catalogs: [
+        {
+          driverKind: f.harnessInstance.driverKind,
+          harnessInstanceId: target.harnessInstanceId,
+          models: [],
+          status: "authentication-required",
+          detail: "Sign in",
+          connections: [],
+          setupMethods: [
+            {
+              kind: "device-code",
+              methodId: "subscription",
+              label: "Subscription",
+              connectionSlot: "primary",
+            },
+          ],
+        },
+      ],
+    });
+    const proposal = { type, ...target, idempotencyKey: randomUUID() };
+    const proposed = await dispatchCommand(run, proposal as HostApiCommand, door(run));
+    if (proposed.status !== "pending") throw new Error("Expected a personal sign-in request");
+    const request = () => store.requests.get(proposed.requestId as never);
+    const pending = (await request())?.command;
+    expect(pending?.command).toEqual({ type, ...target });
+    expect(pending?.gives).toContain("account you choose");
+    await expect(approve(proposed.requestId, {})).rejects.toMatchObject({
+      reason: "command-needs-person-screen",
+    });
+    expect(ran).toHaveLength(0);
+    const begin = { ...proposal, methodId: "subscription", connectionSlot: "primary" };
+    await service.settleDoneByPerson(f.userId, begin, {
+      type,
+      environmentStatus: "connected",
+      authentication: {
+        status: "pending",
+        challenge: {
+          kind: "device-code",
+          verificationUrl: "https://example.test/signin",
+          userCode: "KEEP-LOCAL",
+        },
+      },
+    });
+    expect(JSON.stringify(await request())).not.toContain("KEEP-LOCAL");
+    expect((await request())?.status).toBe("pending");
+    await service.settleDoneByPerson(f.userId, begin, {
+      type,
+      environmentStatus: "connected",
+      authentication: { status: "failed", detail: "Expired" },
+    });
+    await service.actions.observeAccounts(createId("harnessInstance"));
+    await service.actions.observeAccounts(target.harnessInstanceId);
+    expect((await request())?.status).toBe("pending");
+    await commitSignIn(home);
+    expect((await request())?.status).toBe("fulfilled");
+    const revision = await store.requests.revision(proposed.requestId as never);
+    await service.actions.observeAccounts(target.harnessInstanceId);
+    expect(await store.requests.revision(proposed.requestId as never)).toBe(revision);
+  });
+
+  it("requires a slot for an ambiguous account, preserves pending replays, and settles only the slot that signed in", async ({
+    storeFixture,
+  }) => {
+    const home = await setup(storeFixture);
+    const { f, store, run, door, commandStore } = home;
+    const target = { environmentId: f.environmentId, harnessInstanceId: f.harnessInstance.id };
+    const type = "harness.authentication.begin";
+    const propose = (connectionSlot?: string) =>
+      dispatchCommand(
+        run,
+        {
+          type,
+          ...target,
+          idempotencyKey: randomUUID(),
+          ...(connectionSlot ? { connectionSlot } : {}),
+        } as HostApiCommand,
+        door(run),
+      );
+    await store.recordHarnessCatalogs({
+      environmentId: f.environmentId,
+      expectedRevisions: new Map([[f.harnessInstance.id, f.harnessInstance.runtimeRevision]]),
+      catalogs: [
+        {
+          driverKind: f.harnessInstance.driverKind,
+          harnessInstanceId: target.harnessInstanceId,
+          models: [],
+          status: "authentication-required",
+          detail: "Sign in",
+          connections: [],
+          setupMethods: ["primary", "secondary"].map((connectionSlot) => ({
+            kind: "device-code" as const,
+            connectionSlot,
+            methodId: connectionSlot,
+            label: connectionSlot,
+          })),
+        },
+      ],
+    });
+    await expect(propose()).rejects.toMatchObject({ reason: "sign-in-unavailable" });
+    await expect(propose("unknown")).rejects.toMatchObject({ reason: "sign-in-unavailable" });
+    const first = await propose("primary");
+    const other = await propose("secondary");
+    if (first.status !== "pending" || other.status !== "pending")
+      throw new Error("Expected both sign-in goals");
+    expect(first.requestId).not.toBe(other.requestId);
+    await store.discardHarnessCatalog(target.environmentId, target.harnessInstanceId);
+    expect(await propose("primary")).toMatchObject({
+      status: "pending",
+      requestId: first.requestId,
+      existing: true,
+    });
+    await commitSignIn(home);
+    expect((await store.requests.get(RequestIdSchema.parse(first.requestId)))?.status).toBe(
+      "fulfilled",
+    );
+    expect((await store.requests.get(RequestIdSchema.parse(other.requestId)))?.status).toBe(
+      "pending",
+    );
+    await commandStore.withdraw({
+      ownerUserId: f.userId,
+      requestId: RequestIdSchema.parse(other.requestId),
+      proposerKey: `task:${f.threadId}`,
+    });
+    const settle = vi.spyOn(commandStore, "settleDoneByPerson");
+    await commitSignIn(home, "secondary");
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("sees a catalog committed during ask creation and recovers a commit missed before a restart", async ({
+    storeFixture,
+  }) => {
+    const { f, store, database, service, commandStore, run, door } = await setup(storeFixture);
+    const target = { environmentId: f.environmentId, harnessInstanceId: f.harnessInstance.id };
+    const command = { type: "harness.authentication.begin", ...target } as const;
+    const propose = () =>
+      dispatchCommand(
+        run,
+        { ...command, idempotencyKey: randomUUID() } as HostApiCommand,
+        door(run),
+      );
+    const save = async (ready: boolean) => {
+      const catalog = HarnessInstanceCatalogSchema.parse({
+        driverKind: f.harnessInstance.driverKind,
+        harnessInstanceId: target.harnessInstanceId,
+        setupMethods: [
+          {
+            kind: "device-code",
+            label: "Subscription",
+            connectionSlot: "primary",
+            methodId: "device",
+          },
+        ],
+        ...(ready
+          ? {
+              status: "ready",
+              connections: [
+                {
+                  connectionSlot: "primary",
+                  authKind: "subscription",
+                  label: "Subscription",
+                  logoutSupported: true,
+                  status: "connected",
+                },
+              ],
+              continuationIdentity: {
+                continuationKey: "runner:v1:gloDaTsWIkNBQ7kNDmrhYJ4LgXV9NgDqGfcuVjZ08-Y",
+                driverKind: f.harnessInstance.driverKind,
+              },
+              models: [
+                {
+                  displayName: "Model",
+                  isDefault: true,
+                  modelId: "sample",
+                  providerId: "openai",
+                  options: [],
+                },
+              ],
+            }
+          : { status: "authentication-required", detail: "Sign in", models: [] }),
+      });
+      await store.recordHarnessCatalogs({
+        environmentId: f.environmentId,
+        catalogs: [catalog],
+        expectedRevisions: new Map([[f.harnessInstance.id, f.harnessInstance.runtimeRevision]]),
+      });
+      return catalog;
+    };
+    await save(false);
+    const open = commandStore.open.bind(commandStore);
+    vi.spyOn(commandStore, "open").mockImplementationOnce(async (input) => {
+      const ready = await save(true);
+      await service.actions.observeAccounts(ready.harnessInstanceId);
+      return open(input);
+    });
+    expect(await propose()).toMatchObject({ status: "done-by-person" });
+    expect(await propose()).toMatchObject({
+      status: "done",
+      output: { status: "ready", observedAt: expect.any(String) },
+    });
+    await save(false);
+    const waiting = await propose();
+    if (waiting.status !== "pending") throw new Error("Expected a pending sign-in");
+    await save(true);
+    const requests = new RequestStore(database);
+    await requests.seedPendingUnifiedAsks();
+    const restart = new CommandRequestService({
+      database,
+      requests,
+      store: new CommandRequestStore(database, requests),
+    });
+    await restart.actions.recoverActions();
+    expect((await requests.get(RequestIdSchema.parse(waiting.requestId)))?.status).toBe(
+      "fulfilled",
+    );
+    expect(requests.pendingActions("harness.authentication.begin")).toHaveLength(0);
+
+    // A local ready check cannot erase a more specific failure from a Run.
+    const ask = {
+      requestedBy: f.userId,
+      originatingThreadId: f.threadId,
+      harnessInstanceId: target.harnessInstanceId,
+      harnessLabel: "Test account",
+      harnessId: f.harnessInstance.driverKind,
+    };
+    await store.requests.createHomeAuthRequest({
+      ...ask,
+      callId: randomUUID(),
+      authReason: "usage-limit",
+    });
+    expect(await propose()).toMatchObject({ status: "done", output: { status: "ready" } });
+    const warning = await store.requests.createHomeAuthRequest({
+      ...ask,
+      callId: randomUUID(),
+      authReason: "signed-out",
+    });
+    const refused = await propose();
+    if (refused.status !== "pending") throw new Error("Expected a waitable sign-in");
+    await service.actions.observeAccounts(target.harnessInstanceId);
+    const requestId = RequestIdSchema.parse(refused.requestId);
+    expect((await store.requests.get(requestId))?.status).toBe("pending");
+    await store.requests.settleHomeAuthForHarness(target.harnessInstanceId, {
+      threadId: f.threadId,
+      switchedToHarnessLabel: "Another engine",
+    });
+    expect((await store.requests.get(warning.request.id))?.status).toBe("fulfilled");
+    // Switching a task to another account cannot prove this one works, even
+    // when no warning is left on the Home and a restart reloads the catalog.
+    const switched = new RequestStore(database);
+    await switched.seedPendingUnifiedAsks();
+    expect(switched.mayNeedHomeAuth(target.harnessInstanceId)).toBe(true);
+    const afterSwitch = new CommandRequestService({
+      database,
+      requests: switched,
+      store: new CommandRequestStore(database, switched),
+    });
+    await save(true);
+    await afterSwitch.actions.recoverActions();
+    expect((await switched.get(requestId))?.status).toBe("pending");
+    expect(await propose()).toMatchObject({ status: "pending", requestId });
+    // A fresh goal must reach the same conclusion without reusing the old card.
+    const another = await dispatchCommand(
+      run,
+      { ...command, connectionSlot: "primary", idempotencyKey: randomUUID() } as HostApiCommand,
+      door(run),
+    );
+    if (another.status !== "pending") throw new Error("Expected another sign-in request");
+    expect(another.requestId).not.toBe(requestId);
+    await switched.settleHomeAuthForHarness(target.harnessInstanceId);
+    expect(switched.mayNeedHomeAuth(target.harnessInstanceId)).toBe(false);
+    await service.actions.observeAccounts(target.harnessInstanceId);
+    expect((await store.requests.get(requestId))?.status).toBe("fulfilled");
+    expect((await store.requests.get(RequestIdSchema.parse(another.requestId)))?.status).toBe(
+      "fulfilled",
+    );
+    expect(await propose()).toMatchObject({ status: "done", output: { status: "ready" } });
+
+    // Account removal can also win the race before the new Request is indexed.
+    await save(false);
+    vi.spyOn(commandStore, "open").mockImplementationOnce(async (input) => {
+      await database
+        .updateTable("harnessInstances")
+        .set({ removedAt: new Date() })
+        .where("id", "=", target.harnessInstanceId)
+        .execute();
+      await service.actions.observeAccounts();
+      return open(input);
+    });
+    expect(await propose()).toMatchObject({ status: "closed" });
+    expect(store.requests.pendingActions("harness.authentication.begin")).toHaveLength(0);
+  });
+
+  it("observes the selected interface independently of the command, closes obsolete choices and never treats a review as approval", async ({
+    storeFixture,
+  }) => {
+    const build = (): UiBuild => ({
+      buildId: `uib_${randomUUID()}`,
+      compatible: true,
+      platform: "web",
+      hostApiVersion: 1,
+      author: { kind: "person" },
+      createdAt: new Date().toISOString(),
+      fileCount: 1,
+      sizeBytes: 12,
+    });
+    const one = build(),
+      two = build(),
+      three = build();
+    const web: UiState["platforms"]["web"] = {
+      supportsReview: true,
+      active: one,
+      builds: [one, two, three],
+    };
+    const interfaces = async (): Promise<UiState> => ({
+      hostApiVersion: 1,
+      sourceRevision: null,
+      platforms: { web, mobile: { supportsReview: true, active: null, builds: [] } },
+    });
+    const { store, commandStore, database, run, door, service, approve } = await setup(
+      storeFixture,
+      { interfaces },
+    );
+    const propose = (goal: UiBuild | null, delivery: "hold" | "notify" | "return") =>
+      dispatchCommand(
+        run,
+        {
+          type: "ui.activate",
+          platform: "web",
+          buildId: goal?.buildId ?? null,
+          expectedActiveBuildId: web.active?.buildId ?? null,
+          idempotencyKey: randomUUID(),
+        },
+        door(run, undefined, delivery),
+      );
+    const first = await propose(two, "notify");
+    if (first.status !== "pending") throw new Error("Expected interface review");
+    const id = RequestIdSchema.parse(first.requestId);
+    expect(await store.requests.get(id)).toMatchObject({
+      command: {
+        secretPaths: ["confirmation"],
+        editor: { screen: "general-settings" },
+        gives: expect.stringContaining("your Opensteer session"),
+      },
+    });
+    await expect(approve(id, {})).rejects.toMatchObject({ reason: "command-needs-person-screen" });
+    await service.actions.observeInterfaces();
+    expect((await store.requests.get(id))?.status).toBe("pending");
+    web.active = two;
+    await service.actions.observeInterfaces();
+    expect((await store.requests.get(id))?.status).toBe("fulfilled");
+    expect(await propose(two, "hold")).toMatchObject({
+      status: "done",
+      output: { buildId: two.buildId, compatible: true },
+    });
+    const stale = await propose(one, "notify");
+    const pruned = await propose(three, "return");
+    if (stale.status !== "pending" || pruned.status !== "pending")
+      throw new Error("Expected reviews");
+    web.builds = [one, two];
+    await service.actions.observeInterfaces();
+    expect(await store.requests.get(RequestIdSchema.parse(pruned.requestId))).toMatchObject({
+      status: "cancelled",
+      cancellationReason: "resource-deleted",
+    });
+    web.active = null;
+    await service.actions.observeInterfaces();
+    const obsolete = await store.requests.get(RequestIdSchema.parse(stale.requestId));
+    expect(obsolete).toMatchObject({ status: "cancelled", cancellationReason: "resource-deleted" });
+    expect(commandContinuation(obsolete!)).toContain("target changed");
+    const deliveries = await database
+      .selectFrom("requestContinuations")
+      .select("requestId")
+      .execute();
+    expect(deliveries.map((row) => row.requestId).sort()).toEqual([id, stale.requestId].sort());
+    const open = commandStore.open.bind(commandStore);
+    vi.spyOn(commandStore, "open").mockImplementationOnce((input) => {
+      web.active = one;
+      return open(input);
+    });
+    expect(await propose(one, "hold")).toMatchObject({ status: "done-by-person" });
+    expect(commandStore.pendingActions("ui.activate")).toHaveLength(0);
+  });
+
+  async function seedMailPlugin(
+    { f, database }: Awaited<ReturnType<typeof setup>>,
+    pluginId: string,
+  ) {
+    const now = new Date();
+    await database.transaction().execute(async (tx) => {
+      await tx
+        .insertInto("plugins")
+        .values({
+          id: pluginId,
+          ownerId: f.userId,
+          name: "Mail",
+          source: { kind: "app", computerId: f.runnerId },
+          namespace: null,
+          description: null,
+          threadId: null,
+          runId: null,
+          creationKey: null,
+          activeVersion: 1,
+          activeVersionBase: null,
+          originConnectionId: null,
+          latestVersion: 1,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .execute();
+      await tx
+        .insertInto("pluginVersions")
+        .values({
+          pluginId,
+          version: 1,
+          pages: { sha256: "0".repeat(64), sizeBytes: 10 },
+          pageSource: "pages",
+          server: null,
+          sandbox: null,
+          packageDigest: null,
+          packageFormat: null,
+          packageManifest: null,
+          createdByRun: null,
+          publishCallerKey: null,
+          publishKey: null,
+          createdAt: now,
+          prunedAt: null,
+        })
+        .execute();
+    });
+  }
+
+  it("observes only the requested webhook becoming active, including across restart", async ({
+    storeFixture,
+  }) => {
+    const pluginId = `plg_${randomUUID()}`;
+    const hooks: { id: string; status: "active" | "setup-required" }[] = [
+      { id: "already", status: "active" },
+      { id: "inbox", status: "setup-required" },
+      { id: "removed", status: "setup-required" },
+      { id: "decline", status: "setup-required" },
+    ];
+    const pluginWebhooks = vi.fn<NonNullable<ActionReaders["pluginWebhooks"]>>(
+      async (_owner, id) => (id === pluginId ? hooks : []),
+    );
+    const home = await setup(storeFixture, { pluginWebhooks });
+    const { f, store, database, run, door, service, approve, ran } = home;
+    await seedMailPlugin(home, pluginId);
+    const goal = { type: "plugins.webhook.setup.complete", pluginId, webhookId: "inbox" } as const;
+    const propose = (webhookId: string) =>
+      dispatchCommand(
+        run,
+        { ...goal, webhookId, idempotencyKey: randomUUID() } as HostApiCommand,
+        door(run),
+      );
+    expect(await propose("already")).toMatchObject({
+      status: "done",
+      output: { webhookId: "already", status: "active" },
+    });
+    await expect(propose("missing")).rejects.toMatchObject({ code: "not_found" });
+    const local = {
+      ...goal,
+      revision: "local-revision",
+      state: { chosen: "local-state" },
+      secret: "local-secret",
+      idempotencyKey: randomUUID(),
+    };
+    await expect(dispatchCommand(run, local, door(run))).rejects.toMatchObject({
+      code: "bad_request",
+    });
+    const pending = async (webhookId: string) => {
+      const answer = await propose(webhookId);
+      if (answer.status !== "pending") throw new Error("Expected a webhook setup Request");
+      return RequestIdSchema.parse(answer.requestId);
+    };
+    const id = await pending("inbox");
+    const proposed = (await store.requests.get(id))?.command;
+    expect(proposed?.command).toEqual(goal);
+    expect(proposed?.gives).toContain("receive events");
+    await expect(approve(id, {})).rejects.toMatchObject({ reason: "command-needs-person-screen" });
+    expect(ran).toHaveLength(0);
+    await service.settleDoneByPerson(f.userId, local);
+    expect((await store.requests.get(id))?.status).toBe("pending");
+    const removed = await pending("removed");
+    hooks.splice(2, 1);
+    await service.actions.observePlugins();
+    expect(await store.requests.get(removed)).toMatchObject({
+      status: "cancelled",
+      cancellationReason: "resource-deleted",
+    });
+    const declined = await pending("decline");
+    await service.decline({
+      requestId: declined,
+      expectedRevision: (await store.requests.revision(declined))!,
+      resolvedBy: f.userId,
+      response: { kind: "choice", optionId: "decline" },
+    });
+    expect(await propose("decline")).toEqual({ status: "declined", requestId: declined });
+    expect((await store.requests.get(id))?.status).toBe("pending");
+    hooks[1]!.status = "active";
+    const requests = new RequestStore(database);
+    await requests.seedPendingUnifiedAsks();
+    const restart = new CommandRequestService({
+      database,
+      requests,
+      store: new CommandRequestStore(database, requests),
+      pluginWebhooks,
+    });
+    await restart.actions.recoverActions();
+    await restart.settleDoneByPerson(f.userId, local);
+    const settled = await requests.get(id);
+    expect(settled?.status).toBe("fulfilled");
+    expect(JSON.stringify(settled)).not.toMatch(/local-(revision|state|secret)/);
+    expect(requests.pendingActions(goal.type)).toHaveLength(0);
+    expect(
+      await database
+        .selectFrom("requestContinuations")
+        .select("requestId")
+        .where("requestId", "=", id)
+        .execute(),
+    ).toHaveLength(1);
+  });
+
+  it("requires a fresh reviewed link to the requested plugin, requirement and scope, and retains no account or consent", async ({
+    storeFixture,
+  }) => {
+    const pluginId = `plg_${randomUUID()}`;
+    const links = [
+      { requirement: "mail", scope: "user" as const, linkedAt: Date.now() - 10000 },
+      { requirement: "mailbox", scope: "app" as const, linkedAt: Date.now() - 10000 },
+    ];
+    const pluginLinks = vi.fn<NonNullable<ActionReaders["pluginLinks"]>>(async (_owner, id) =>
+      id === pluginId ? links : [],
+    );
+    const onObservationError = vi.fn();
+    const home = await setup(storeFixture, { pluginLinks, onObservationError });
+    const { f, store, database, run, door, service, approve, commandStore } = home;
+    await seedMailPlugin(home, pluginId);
+    const goal = {
+      type: "plugins.account.link",
+      pluginId,
+      requirement: "mail",
+      scope: "user",
+    } as const;
+    const command = { ...goal, idempotencyKey: randomUUID() } as Extract<
+      HostApiCommand,
+      { type: "plugins.account.link" }
+    >;
+    await expect(
+      dispatchCommand(run, { ...command, scope: "app" } as HostApiCommand, door(run)),
+    ).rejects.toMatchObject({ reason: "plugin-account-unavailable" });
+    // Losing the engine after insertion must return the outstanding Request.
+    const unavailable = new Error("Plugin engine restarting");
+    pluginLinks.mockResolvedValueOnce(links).mockRejectedValueOnce(unavailable);
+    const proposal = await dispatchCommand(run, command, door(run));
+    if (proposal.status !== "pending") throw new Error("Expected a link request");
+    expect(onObservationError).toHaveBeenCalledWith(unavailable);
+    const id = RequestIdSchema.parse(proposal.requestId);
+    const current = () => store.requests.get(id);
+    expect((await current())?.command?.command).toEqual(goal);
+    await expect(approve(id, {})).rejects.toMatchObject({ reason: "command-needs-person-screen" });
+    const since = (await current())?.command?.observeSince;
+    if (since === undefined) throw new Error("Missing the start of the observation");
+    // A prior review in the same millisecond cannot prove a new link.
+    links[0]!.linkedAt = since;
+    links[1]!.linkedAt = since + 1;
+    await service.actions.observePlugin(pluginId);
+    await service.actions.observePlugin("another");
+    await service.settleDoneByPerson(f.userId, command);
+    expect((await current())?.status).toBe("pending");
+    links[0]!.linkedAt = since + 1;
+    await Promise.all([service.actions.observePlugins(), service.actions.observePlugin(pluginId)]);
+    expect((await current())?.status).toBe("fulfilled");
+    expect(
+      await database
+        .selectFrom("requestContinuations")
+        .select("requestId")
+        .where("requestId", "=", id)
+        .execute(),
+    ).toHaveLength(1);
+    const open = commandStore.open.bind(commandStore);
+    vi.spyOn(commandStore, "open").mockImplementationOnce((input) => {
+      links[0]!.linkedAt = input.part.observeSince! + 1;
+      return open(input);
+    });
+    expect(
+      await dispatchCommand(run, { ...command, idempotencyKey: randomUUID() }, door(run)),
+    ).toMatchObject({ status: "done-by-person" });
+    expect(commandStore.pendingActions(goal.type)).toHaveLength(0);
+    links[0]!.linkedAt = Date.now() - 10000;
+    const repeated = { ...command, idempotencyKey: randomUUID() };
+    const obsolete = await dispatchCommand(run, repeated, door(run));
+    if (obsolete.status !== "pending") throw new Error("Expected a link request");
+    const gone = RequestIdSchema.parse(obsolete.requestId);
+    pluginLinks.mockRejectedValueOnce(unavailable);
+    await expect(service.actions.observePlugin(pluginId)).rejects.toBe(unavailable);
+    expect((await store.requests.get(gone))?.status).toBe("pending");
+    links.shift();
+    expect(await dispatchCommand(run, repeated, door(run))).toMatchObject({
+      status: "closed",
+      requestId: gone,
+    });
+    expect(await store.requests.get(gone)).toMatchObject({
+      status: "cancelled",
+      cancellationReason: "resource-deleted",
+    });
+  });
+
+  it("returns the committed request ID even when rereading the receipt fails", async ({
+    storeFixture,
+  }) => {
+    const onObservationError = vi.fn();
+    const { store, commandStore, run, door } = await setup(storeFixture, { onObservationError });
+    const unavailable = new Error("Request read interrupted after commit");
+    const open = commandStore.open.bind(commandStore);
+    const opened = vi.spyOn(commandStore, "open").mockImplementationOnce(async (input) => {
+      const result = await open(input);
+      vi.spyOn(store.requests, "get").mockRejectedValueOnce(unavailable);
+      return result;
+    });
+    const command = { type: "browser.source.pair", idempotencyKey: randomUUID() } as const;
+    const first = await dispatchCommand(run, command, door(run));
+    if (first.status !== "pending") throw new Error("Expected a pairing request");
+    expect(onObservationError).toHaveBeenCalledWith(unavailable);
+    expect(await dispatchCommand(run, command, door(run))).toMatchObject({
+      status: "pending",
+      requestId: first.requestId,
+    });
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(commandStore.pendingActions(command.type)).toEqual([first.requestId]);
+  });
+
+  it("settles Chrome pairing on an active profile, and a repair only for the named source, including after restart", async ({
+    storeFixture,
+  }) => {
+    const { f, store, database, run, door, service, approve } = await setup(storeFixture);
+    const sources = new BrowserSourceStore(database);
+    const origin = "https://chrome.home.test";
+    const hash = () => createHash("sha256").update(randomUUID()).digest("hex");
+    const pair = async () => {
+      const codeHash = hash();
+      await sources.createPairing({
+        ownerId: f.userId,
+        caller: { sessionId: null, onThisMac: true },
+        codeHash,
+        expiresAt: new Date(Date.now() + 60000),
+        canonicalOrigin: origin,
+        remoteOrigin: null,
+        remoteGeneration: null,
+        pairingId: randomUUID(),
+      });
+      const tokenHash = hash();
+      return async (
+        replaces: {
+          sourceId: import("@opensteer/core").BrowserSourceId;
+          tokenHash: string;
+        } | null = null,
+      ) => ({
+        ...(await sources.consumePairing({
+          codeHash,
+          tokenHash,
+          origin,
+          routeGeneration: null,
+          replaces,
+          name: "Chrome",
+        })),
+        tokenHash,
+      });
+    };
+    const first = await (await pair())();
+    const command = { type: "browser.source.pair", idempotencyKey: randomUUID() } as const;
+    const proposal = await dispatchCommand(run, command, door(run));
+    if (proposal.status !== "pending") throw new Error("Expected a pairing request");
+    const id = RequestIdSchema.parse(proposal.requestId);
+    await expect(approve(id, {})).rejects.toMatchObject({ reason: "command-needs-person-screen" });
+    const consume = await pair();
+    await service.settleDoneByPerson(f.userId, command);
+    expect(await store.requests.get(id)).toMatchObject({
+      status: "pending",
+      command: { secretPaths: ["pairing"], editor: { screen: "chrome" } },
+    });
+    await consume();
+    await service.actions.observeChrome();
+    expect((await store.requests.get(id))?.status).toBe("fulfilled");
+    const repair = await dispatchCommand(
+      run,
+      { ...command, replaceSourceId: first.id, idempotencyKey: randomUUID() },
+      door(run),
+    );
+    if (repair.status !== "pending") throw new Error("Expected a repair request");
+    const repairId = RequestIdSchema.parse(repair.requestId);
+    await (
+      await pair()
+    )();
+    await service.actions.observeChrome();
+    expect((await store.requests.get(repairId))?.status).toBe("pending");
+    // Desktop does not name a replacement when creating a pairing. The
+    // extension proves the old source only when the pairing is consumed.
+    const replacement = await (await pair())({ sourceId: first.id, tokenHash: first.tokenHash });
+    const requests = new RequestStore(database);
+    await requests.seedPendingUnifiedAsks();
+    const restart = new CommandRequestService({
+      database,
+      requests,
+      store: new CommandRequestStore(database, requests),
+    });
+    await restart.actions.recoverActions();
+    expect((await requests.get(repairId))?.status).toBe("fulfilled");
+    expect(requests.pendingActions(command.type)).toHaveLength(0);
+    const reconnect = await dispatchCommand(
+      run,
+      { ...command, replaceSourceId: replacement.id, idempotencyKey: randomUUID() },
+      door(run),
+    );
+    if (reconnect.status !== "pending") throw new Error("Expected an offline profile");
+    await sources.recordAuthenticatedHello({
+      sourceId: replacement.id,
+      extensionVersion: "1.0.0",
+      extensionInstallType: "normal",
+    });
+    await service.actions.observeChrome();
+    expect((await store.requests.get(RequestIdSchema.parse(reconnect.requestId)))?.status).toBe(
+      "fulfilled",
+    );
+  });
+
+  it("settles a chat identity on a verified message, never on issuing a code", async ({
+    storeFixture,
+  }) => {
+    const { f, store, database, run, door, service, approve } = await setup(storeFixture);
+    const bridge = await storeFixture.createBridgeFixture("request-link", { linkOwner: false });
+    const accountId = bridge.configured.account.id;
+    const command = { type: "channel.me.link", accountId, idempotencyKey: randomUUID() } as const;
+    const proposal = await dispatchCommand(run, command, door(run));
+    if (proposal.status !== "pending") throw new Error("Expected a chat link request");
+    const id = RequestIdSchema.parse(proposal.requestId);
+    await expect(approve(id, {})).rejects.toMatchObject({ reason: "command-needs-person-screen" });
+    const { code } = await startBridgeOwnerLink(database, { userId: f.userId, accountId });
+    await service.settleDoneByPerson(f.userId, command);
+    const pending = await store.requests.get(id);
+    expect(pending).toMatchObject({
+      status: "pending",
+      command: { secretPaths: ["code"], gives: expect.stringContaining("that sends the code") },
+    });
+    expect(JSON.stringify(pending)).not.toContain(code);
+    const claim = await bridge.claim({ eventId: "link", text: code, externalUserId: "U-OWNER" });
+    expect(
+      await decideBridgeIngress(database, { ingressId: claim.id, claimToken: claim.claimToken }),
+    ).toEqual({ kind: "linked" });
+    await service.actions.observeChats();
+    expect((await store.requests.get(id))?.status).toBe("fulfilled");
+    expect(
+      await dispatchCommand(run, { ...command, idempotencyKey: randomUUID() }, door(run)),
+    ).toMatchObject({ status: "done", output: { linked: true } });
   });
 
   it("resolves an existing iPhone request only when the requested Mac really attached it", async ({
@@ -1932,15 +3130,27 @@ describeStore("command Requests at the Home", (it) => {
     expect((await request())?.status).toBe("pending");
     const paired = await pair(attach);
     if (paired.type !== type) throw new Error("Expected a pairing");
-    expect(commandContinuation((await request())!)).toMatch(/did what you proposed themselves/u);
+    expect(commandContinuation((await request())!)).toMatch(
+      /Opensteer verified the requested change/u,
+    );
     const thirdRequestId = RequestIdSchema.parse(separate.requestId);
     expect((await store.requests.get(thirdRequestId))?.status).toBe("pending");
-    // A legacy client's self-report cannot imply a physical pairing.
-    await service.decline({
+    // A legacy self-report proves no physical pairing and means no refusal.
+    const response = {
       requestId: thirdRequestId,
       expectedRevision: (await store.requests.revision(thirdRequestId))!,
       resolvedBy: f.userId,
-      response: { kind: "form", answers: { decision: ["done-myself"] } },
+    };
+    await expect(
+      service.decline({
+        ...response,
+        response: { kind: "form", answers: { decision: ["done-myself"] } },
+      }),
+    ).rejects.toMatchObject({ reason: "command-needs-person-screen" });
+    expect((await store.requests.get(thirdRequestId))?.status).toBe("pending");
+    await service.decline({
+      ...response,
+      response: { kind: "form", answers: { decision: ["decline"] } },
     });
     expect((await store.requests.get(thirdRequestId))?.response).toMatchObject({
       answers: { decision: ["decline"] },
@@ -2916,7 +4126,9 @@ describeStore("command Requests at the Home", (it) => {
   it("reads, re-admits and withdraws a connection's ask whose value only the person types, for every such command (Q2)", async ({
     storeFixture,
   }) => {
-    const { f, database, store, service } = await setup(storeFixture);
+    const { f, database, store, service } = await setup(storeFixture, {
+      pluginWebhooks: async () => [{ id: "inbox", status: "setup-required" }],
+    });
     const connections = new AgentConnectionStore(database);
     const connection = await connections.create({
       userId: f.userId,
@@ -2935,7 +4147,11 @@ describeStore("command Requests at the Home", (it) => {
     for (const type of secretTypes) {
       // As the tool tells the agent: every value only the person types left out.
       const command = everyFieldCommand(type);
-      for (const path of commandTable[type].secretFields ?? []) {
+      if (type === "plugins.webhook.setup.complete") command.webhookId = "inbox";
+      for (const path of [
+        ...(commandTable[type].secretFields ?? []),
+        ...(commandTable[type].personProposal?.localFields ?? []),
+      ]) {
         const keys = path.split(".");
         let at = command as Record<string, unknown>;
         for (const key of keys.slice(0, -1)) {

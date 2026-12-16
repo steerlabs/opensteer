@@ -52,7 +52,13 @@ export type AgentThreadActivityItem = ActivityBase &
     | { type: "place.entered"; place: PlaceView }
     | { type: "node.message"; text: string }
     | {
-        type: "plugin.published" | "node.started" | "node.completed";
+        type: "plugin.published";
+        title: string | null;
+        status: string;
+      }
+    | {
+        type: "node.started" | "node.completed";
+        nodeId: ExecutionNodeId;
         title: string | null;
         status: string;
       }
@@ -252,6 +258,7 @@ async function activityItems(
       "tool.isError",
       "request.status as requestStatus",
       "request.kind as requestKind",
+      "node.id as executionNodeId",
       "node.title as nodeTitle",
       "node.status as nodeStatus",
     ])
@@ -358,10 +365,11 @@ async function activityItems(
           { ...base, type: "plugin.published", status: "published", title: row.view.title ?? null },
         ];
       case "node":
-        return row.nodeStatus
+        return row.nodeStatus && row.executionNodeId
           ? [
               {
                 ...base,
+                nodeId: row.executionNodeId,
                 type: row.nodeStatus === "running" ? "node.started" : "node.completed",
                 status: row.nodeStatus === "running" ? "started" : row.nodeStatus,
                 title: row.nodeTitle,

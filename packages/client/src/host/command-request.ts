@@ -1,9 +1,20 @@
-import { IphoneScreenAttachProposalSchema } from "@opensteer/protocol";
+import {
+  ChannelOwnerLinkSchema,
+  ChromePairingSchema,
+  HarnessSignInProposalSchema,
+  InterfaceReviewProposalSchema,
+  IphoneScreenAttachProposalSchema,
+  PluginLinkProposalSchema,
+  PluginWebhookProposalSchema,
+} from "@opensteer/protocol";
+import type { HostClient } from "./client.js";
+import { mutationIdempotencyKey } from "./host-session-client.js";
 import { agentAskAnswers } from "./agent-ask.js";
 import {
   commandAgentStatus,
   commandRequestAnswers,
   commandRequestReportedFailure,
+  commandStartedWork,
   type CommandRequestPart,
   type Request,
 } from "@opensteer/core";
@@ -47,6 +58,118 @@ export interface CommandRequestRow extends CommandReviewRow {
 }
 
 const pairingGoal = IphoneScreenAttachProposalSchema.omit({ idempotencyKey: true });
+const signInGoal = HarnessSignInProposalSchema.omit({ idempotencyKey: true });
+const reviewGoal = InterfaceReviewProposalSchema.omit({ idempotencyKey: true });
+const webhookGoal = PluginWebhookProposalSchema.omit({ idempotencyKey: true });
+const pluginGoal = PluginLinkProposalSchema.omit({ idempotencyKey: true });
+const chromeGoal = ChromePairingSchema.omit({ idempotencyKey: true });
+const chatGoal = ChannelOwnerLinkSchema.omit({ idempotencyKey: true });
+
+/** Actions are parsed from the Home's structured goal, never from agent prose.
+ * A malformed or older goal must not fall through to a generic Allow button. */
+function personalAction(part: CommandRequestPart) {
+  switch (part.type) {
+    case "plugins.webhook.setup.complete": {
+      const { revision: _revision, state: _state, secret: _secret, ...goal } = part.command;
+      return {
+        action: webhookGoal.safeParse(goal).data,
+        needs: "Webhook setup",
+        heading: "Requested webhook",
+        line: "Finish setup with the provider. Opensteer will check when this webhook is active.",
+        continues: "The task continues when the webhook is active.",
+      };
+    }
+    case "plugins.account.link": {
+      const { accountId: _accountId, consent: _consent, ...goal } = part.command;
+      return {
+        action: pluginGoal.safeParse(goal).data,
+        needs: "Your account review",
+        heading: "Requested plugin account",
+        line: "Choose the account and review the plugin’s access before linking it.",
+        continues: "Linking an account continues the task.",
+      };
+    }
+    case "channel.me.link":
+      return {
+        action: chatGoal.safeParse(part.command).data,
+        needs: "Your chat identity",
+        heading: "Requested chat account",
+        line: "Get a one-time code and send it from your own account in a direct message to the account shown here.",
+        continues: "Confirming your identity continues the task.",
+      };
+    case "browser.source.pair":
+      return {
+        action: chromeGoal.safeParse(part.command).data,
+        needs: "Your Chrome profile",
+        heading: "Requested Chrome profile",
+        line: "Open this request on the computer with the Chrome profile you want to pair.",
+        continues: "Pairing Chrome continues the task.",
+      };
+    case "iphone.screen.attach": {
+      const action = pairingGoal.safeParse(part.command).data;
+      const mac = part.notes?.find((note) => note.path === "/driverRunnerId")?.name;
+      return {
+        action,
+        needs: `The iPhone and ${mac ? outsideProse(mac) : "the requested Mac"}`,
+        heading: "Requested pairing",
+        line: "Open this request on the selected Mac and choose Add this Mac. Have your iPhone and a USB cable ready.",
+        continues: "Pairing this Mac continues the task.",
+      };
+    }
+    case "harness.authentication.begin": {
+      // Previous versions carried a method. Only the person's current client
+      // can choose an available method. No stale choice is executed.
+      const { methodId: _methodId, ...goal } = part.command;
+      return {
+        action: signInGoal.safeParse(goal).data,
+        needs: "Your sign-in",
+        heading: "Requested account",
+        line: "Sign in on your device. This request stays open until Opensteer can verify the account.",
+        continues: "Signing in continues the task.",
+      };
+    }
+    case "ui.activate":
+      return {
+        action: reviewGoal.safeParse(part.command).data,
+        needs: "Your review",
+        heading: "Requested interface",
+        line: "Review the interface before switching. Only you can apply this change.",
+        continues: "Switching interfaces continues the task.",
+      };
+    default:
+      return null;
+  }
+}
+
+export type PersonalCommandAction = NonNullable<
+  NonNullable<ReturnType<typeof personalAction>>["action"]
+>;
+
+/** Keep the one-time challenge local to this view. Sending it to the owner
+ * does not complete the request. The chat service verifies the reply. */
+export function chatLinkAction(
+  client: Pick<HostClient, "dispatch">,
+  goal: Extract<PersonalCommandAction, { type: "channel.me.link" }>,
+  show: (line: string) => void,
+) {
+  return {
+    label: "get a chat code",
+    done: "code ready",
+    happened: "a code was created",
+    execute: async () => {
+      const result = await client.dispatch({
+        ...goal,
+        idempotencyKey: mutationIdempotencyKey("channel-me-link"),
+      });
+      if (result.type !== goal.type) throw new Error("Channel command mismatch.");
+      const time = new Date(result.expiresAt).toLocaleTimeString(undefined, {
+        hour: "numeric",
+        minute: "2-digit",
+      });
+      show(`Send ${result.code} in a direct message before ${time}.`);
+    },
+  };
+}
 
 export interface CommandRequestView {
   readonly requestId: string;
@@ -74,7 +197,7 @@ export interface CommandRequestView {
    */
   readonly personOnly: {
     readonly needs: string;
-    readonly addMac?: { readonly deviceId: string; readonly driverRunnerId: string };
+    readonly action?: PersonalCommandAction;
     readonly screen: { readonly id: string; readonly label: string } | null;
   } | null;
   readonly state: CommandRequestState;
@@ -106,7 +229,7 @@ export const commandRequestWords = {
     "You did it yourself in Opensteer. The agent was told, and its proposal did not run.",
   closed: "This ask closed before it was answered, so nothing changed.",
   continuesTask: "Allowing it continues the task, even after the agent's turn has ended.",
-  agentLooks: "The external agent sees your answer the next time it looks.",
+  agentLooks: "The connected agent sees your answer the next time it looks.",
   firingOwn: "Allowing it does this now; nothing else follows from it.",
   now: "Now",
   needs: "Needs",
@@ -147,7 +270,7 @@ const screenLabels: Readonly<Record<string, string>> = {
   "automation-secrets": "the automation's Secrets",
   "browser-profiles": "Browser profiles",
   chrome: "Chrome",
-  "connected-agent": "External agents",
+  "connected-agent": "Connected agents",
   "device-access": "Devices",
   "device-apps": "Devices",
   "general-settings": "General settings",
@@ -176,7 +299,7 @@ function meaningOf(path: string, value: string | null): string | null {
 }
 
 function who(proposer: CommandRequestPart["proposer"]): string {
-  return proposer.kind === "connection" ? "the external agent" : "the agent";
+  return proposer.kind === "connection" ? "the connected agent" : "the agent";
 }
 
 function askedBy(proposer: CommandRequestPart["proposer"]): string {
@@ -185,7 +308,7 @@ function askedBy(proposer: CommandRequestPart["proposer"]): string {
   const name = `${who(proposer)} “${outsideName(proposer.name)}”`;
   const working =
     proposer.kind !== "connection" && proposer.connectionId
-      ? `, working for the external agent “${outsideName(proposer.connectionName ?? "An external agent")}”`
+      ? `, working for the connected agent “${outsideName(proposer.connectionName ?? "A connected agent")}”`
       : "";
   return proposer.taskTitle
     ? `Asked by ${name}${working}, in its task “${outsideName(proposer.taskTitle)}”`
@@ -252,22 +375,15 @@ export function commandRequestView(
       ? commandRequestReportedFailure(part.outcome)
       : part.outcome?.status === "unknown"
         ? part.outcome.progress?.message
-        : undefined;
-  const pairing = part.type === "iphone.screen.attach";
-  const goal = pairing ? pairingGoal.safeParse(part.command) : null;
-  const macName = part.notes?.find((note) => note.path === "/driverRunnerId")?.name;
-  const personOnly: CommandRequestView["personOnly"] = pairing
+        : state === "done"
+          ? commandStartedWork(part.type)
+          : undefined;
+  const personal = personalAction(part);
+  const personOnly: CommandRequestView["personOnly"] = personal
     ? {
-        needs: `The iPhone and ${macName ? outsideProse(macName) : "the requested Mac"}`,
+        needs: personal.needs,
         screen: null,
-        ...(goal?.success
-          ? {
-              addMac: {
-                deviceId: goal.data.target.deviceId,
-                driverRunnerId: goal.data.driverRunnerId,
-              },
-            }
-          : {}),
+        ...(personal.action ? { action: personal.action } : {}),
       }
     : part.secretPaths.length > 0
       ? {
@@ -290,17 +406,18 @@ export function commandRequestView(
     asked: request.createdAt ? commandAskedAgo(request.createdAt, now) : null,
     // What is true for whoever asked: a Run's task continues; a connected agent looks again; an
     // automation's firing asked with no Run to resume, so approving only does it.
-    next: !pending
-      ? null
-      : part.proposer.kind === "connection"
-        ? commandRequestWords.agentLooks
-        : pairing
-          ? part.proposer.kind === "run"
-            ? "Pairing this Mac continues the task."
-            : null
-          : part.proposer.kind === "program"
-            ? commandRequestWords.firingOwn
-            : commandRequestWords.continuesTask,
+    next:
+      !pending || part.resumeTask === false
+        ? null
+        : part.proposer.kind === "connection"
+          ? commandRequestWords.agentLooks
+          : personal
+            ? part.proposer.kind === "run"
+              ? personal.continues
+              : null
+            : part.proposer.kind === "program"
+              ? commandRequestWords.firingOwn
+              : commandRequestWords.continuesTask,
     gives: part.gives === null ? null : outsideProse(part.gives).replace(/\n/gu, " "),
     agentWords: part.agentReason
       ? {
@@ -308,8 +425,8 @@ export function commandRequestView(
           text: outsideProse(part.agentReason),
         }
       : null,
-    rowsHeading: pairing
-      ? "Requested pairing"
+    rowsHeading: personal
+      ? personal.heading
       : `Proposed by ${who(part.proposer)} “${outsideName(part.proposer.name)}”, exactly as it would run`,
     rows: commandReviewRows(part.command, part.notes ?? []).map((row) => ({
       ...row,
@@ -318,10 +435,10 @@ export function commandRequestView(
     personOnly,
     state,
     line:
-      pending && pairing
-        ? goal?.success
-          ? "Open this request on the selected Mac and choose Add this Mac. Have your iPhone and a USB cable ready."
-          : "This pairing request is out of date. Decline it and ask the agent to try again."
+      pending && personal
+        ? personal.action
+          ? personal.line
+          : "This request is out of date. Decline it and ask the agent to try again."
         : pending && personOnly
           ? personOnly.screen
             ? commandRequestWords.personOnly

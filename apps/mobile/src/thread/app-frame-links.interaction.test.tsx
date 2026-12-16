@@ -316,7 +316,7 @@ it("explains turned-off and pageless plugin refusals without offering a pointles
   try {
     appView.shown = { view: null, failed: true, reason: "plugin-off" };
     app("nothing");
-    expect(document.body.textContent).toContain("This plugin is turned off.");
+    expect(document.body.textContent).toContain("Set this plugin to Allow to open its page.");
     expect(document.body.textContent).not.toContain("Tap to retry");
 
     document.body.replaceChildren();

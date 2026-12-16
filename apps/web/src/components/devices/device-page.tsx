@@ -1,3 +1,7 @@
+import { AccessEditor } from "../access/editor.js";
+import { DeviceRules } from "../access/device.js";
+import { LegacyApp } from "../access/plugins.js";
+import { SettingsRow } from "../settings/primitives.js";
 import { computerTargetId } from "@opensteer/client/host";
 import type { DesktopLockedUseStatus, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { useEffect, useId, useState } from "react";
@@ -350,7 +354,8 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const workspace = useOptionalWorkspace();
   const leavesHere = here && !home && device !== null;
   const homeName = snapshot.machines.find(hostsDeployment)?.name ?? deploymentName;
-  const apps = useComputerAppData(hostClient, snapshot.machineRevision);
+  const rules = hostClient.accessRulesAvailable?.();
+  const apps = useComputerAppData(hostClient, snapshot.machineRevision, !rules || phone);
   const approval = useComputerAppApproval(hostClient);
   const access = useAccessSwitch(hostClient, machine);
   const location = useLocation();
@@ -714,6 +719,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           deploymentName={deploymentName}
           desktopBridge={here ? desktopBridge : null}
           embedded
+          activityOnly={!!rules}
           machineId={machine.id}
           machineName={machine.name}
           machineRevision={snapshot.machineRevision}
@@ -825,36 +831,102 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           </div>
         </header>
 
-        <DeviceCapabilitiesSection
-          editors={editors}
-          machine={machine}
-          notice={access.notice}
-          onRevoke={(row) => void access.revoke(row)}
-          onSetUse={(on) => void access.set("use", on)}
-          pending={access.pending}
-          remedy={remedy}
-          setUp={
-            // An iPhone's first screen is set up from Opensteer on the Mac it is plugged into.
-            desktopBridge !== null && hostClient.iphoneSetup && deploymentId.success
-              ? {
-                  "iphone-screen": (
-                    <button
-                      className="btn btn--small"
-                      onClick={() =>
-                        setSettingUpAgain({
-                          target: { kind: "phone", deviceId: DeviceIdSchema.parse(machine.id) },
-                          addingMac: false,
-                        })
-                      }
-                      type="button"
-                    >
-                      Set up
-                    </button>
-                  ),
-                }
-              : {}
-          }
-        />
+        {rules ? (
+          <>
+            <AccessEditor client={hostClient}>
+              {(editor) => {
+                const target = editor.view.devices.find((d) => d.deviceId === machine.id);
+                if (!target)
+                  return (
+                    <p className="settings-footnote">
+                      Access settings aren’t available on this device.
+                    </p>
+                  );
+                if (focusDefinitionId)
+                  return (
+                    <LegacyApp
+                      view={editor.view}
+                      deviceId={machine.id}
+                      definitionId={focusDefinitionId}
+                    />
+                  );
+                return (
+                  <DeviceRules
+                    editor={editor}
+                    device={target}
+                    remedy={onThisMac ? remedy.apps : null}
+                  />
+                );
+              }}
+            </AccessEditor>
+            {!phone ? (
+              <>
+                <div className="card">
+                  {editors.browser}
+                  {onThisMac && machine.device?.platform === "macos" ? (
+                    <SettingsRow title="Full Disk Access" action={remedy.files} />
+                  ) : null}
+                </div>
+                {editors.files}
+              </>
+            ) : null}
+            {phone && !screenMac ? (
+              <>
+                {appsEditor}
+                {desktopBridge && hostClient.iphoneSetup && deploymentId.success ? (
+                  <SettingsRow
+                    title="iPhone screen"
+                    action={
+                      <button
+                        className="btn btn--small"
+                        type="button"
+                        onClick={() =>
+                          setSettingUpAgain({
+                            target: { kind: "phone", deviceId: DeviceIdSchema.parse(machine.id) },
+                            addingMac: false,
+                          })
+                        }
+                      >
+                        Set up
+                      </button>
+                    }
+                  />
+                ) : null}
+              </>
+            ) : null}
+          </>
+        ) : (
+          <DeviceCapabilitiesSection
+            editors={editors}
+            machine={machine}
+            notice={access.notice}
+            onRevoke={(row) => void access.revoke(row)}
+            onSetUse={(on) => void access.set("use", on)}
+            pending={access.pending}
+            remedy={remedy}
+            setUp={
+              // An iPhone's first screen is set up from Opensteer on the Mac it is plugged into.
+              desktopBridge !== null && hostClient.iphoneSetup && deploymentId.success
+                ? {
+                    "iphone-screen": (
+                      <button
+                        className="btn btn--small"
+                        onClick={() =>
+                          setSettingUpAgain({
+                            target: { kind: "phone", deviceId: DeviceIdSchema.parse(machine.id) },
+                            addingMac: false,
+                          })
+                        }
+                        type="button"
+                      >
+                        Set up
+                      </button>
+                    ),
+                  }
+                : {}
+            }
+          />
+        )}
         {screenMac ? (
           <>
             {appsEditor}
@@ -935,7 +1007,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         {!phone ? (
           <OnThisMacSection here={here && desktopBridge !== null} machine={machine} />
         ) : null}
-        {apps.error ? <SettingsError message={apps.error} /> : null}
+        {apps.error && (!rules || phone) ? <SettingsError message={apps.error} /> : null}
 
         {keepAwakeComputers[machine.device?.platform ?? ""] &&
         !phone &&

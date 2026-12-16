@@ -15,7 +15,11 @@ import {
   pluginAccountAccessMigrationName,
   taskArrangementMigrationName,
   taskMessageModelMigrationName,
+  harnessAuthRefusalMigrationName,
+  pluginRulesMigrationName,
+  scriptReviewMigrationName,
 } from "../packages/database/src/migrations.js";
+import { deviceAccessRulesMigrationName } from "../packages/database/src/device-access-rules-migration.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
 import {
   liveRequest,
@@ -371,6 +375,10 @@ test("carries a person's work from a database the released Home last migrated th
       pluginAccountAccessMigrationName,
       taskArrangementMigrationName,
       taskMessageModelMigrationName,
+      harnessAuthRefusalMigrationName,
+      deviceAccessRulesMigrationName,
+      pluginRulesMigrationName,
+      scriptReviewMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

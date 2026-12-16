@@ -1,12 +1,14 @@
+import type { AccessAsk } from "../../access/access-ask.js";
+import { pluginAccessTarget } from "../../plugins/plugin-permission.js";
 import {
   grantHolds,
   pluginGrantTarget,
   pluginAccountLimits,
 } from "../../plugins/plugin-authority.js";
 import { parseToolPath } from "@opensteer/plugin-engine-mcp";
+import { pluginDecision, pluginAskMessage } from "../../plugins/plugin-permission.js";
 import { pluginTargetBlocked } from "../../plugins/target-blocked.js";
-import { requestResult } from "../request-result.js";
-import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
+import { pluginAccountResult } from "../request-result.js";
 import type { PluginCaller } from "../../plugins/engine-protocol.js";
 import {
   agentOperationHoldMs,
@@ -18,22 +20,18 @@ import {
   type Blocked,
   type UserId,
 } from "@opensteer/core";
-import type { PluginChange } from "@opensteer/protocol";
+import { PluginWebhookViewSchema, type PluginChange } from "@opensteer/protocol";
 import {
   commandNotFoundMessage,
+  coveredPluginServers,
   PluginStore,
   type OpensteerStore,
   type PluginAgentStore,
 } from "@opensteer/database";
 import type { AgentToolHandlers, ToolCall } from "./types.js";
-import type { AccessAskOf } from "@opensteer/agent-tools/tools";
+import { opensteer_command, type AccessAskOf } from "@opensteer/agent-tools/tools";
 import { requireRun } from "../operations.js";
-import {
-  callerLineage,
-  callerThread,
-  type AgentCaller,
-  type ConnectionCaller,
-} from "../agent-caller.js";
+import { callerLineage, type AgentCaller, type ConnectionCaller } from "../agent-caller.js";
 import type { DefaultPlugin } from "../../plugins/default-plugins.js";
 import type { PluginService } from "../../plugins/plugin-service.js";
 import type { PluginAuthority } from "../../plugins/plugin-authority.js";
@@ -47,6 +45,7 @@ import type { HostProviders } from "../../plugins/host-providers.js";
 import {
   type PluginConsent,
   type PluginInput,
+  type PluginOutput,
   type SandboxFiles,
 } from "../../plugins/engine-protocol.js";
 import { keysetPage } from "../../plugins/keyset-page.js";
@@ -63,11 +62,12 @@ const owner = { caller: "personal", mode: "automatic" } as const;
 export const catalogUnavailable: Blocked = {
   code: "catalog_unavailable",
   message: "The plugin catalog can't be reached right now.",
-  next: "Retry opensteer_plugin_catalog in a few minutes. Installed plugins still work (opensteer_plugin_list).",
+  next: "Retry opensteer_plugin_catalog in a few minutes. Installed plugins still work.",
 };
 
 export class PluginToolHandlers {
   readonly options: {
+    access?: () => AccessAsk;
     service: PluginService;
     /** Device data apps and local servers, which list beside plugins. */
     localProviders?: Pick<HostProviders, "providers">;
@@ -107,7 +107,6 @@ export class PluginToolHandlers {
     const context = this.options.authority.admit(caller);
     const settings = await this.options.settings.settings(caller.userId);
     const grant = await this.options.authority.listingGrant(caller);
-    const { accountAccess } = pluginAccountLimits(settings, grant);
     const listsInstalled =
       !grant ||
       grant.resources.some(
@@ -118,16 +117,6 @@ export class PluginToolHandlers {
       c.discoveryInput !== undefined &&
       c.discoveryInput.id === undefined &&
       this.options.service.state().status === "unavailable";
-    const access = (id: string) => {
-      const configured = settings.find((s) => s.pluginId === id)?.access ?? "all";
-      if (configured === "off") return configured;
-      if (!grant) return configured;
-      return grantHolds(grant, id, true)
-        ? configured
-        : grantHolds(grant, id, false)
-          ? "read-only"
-          : "off";
-    };
     const filter = {
       ...(c.input.hasPage === undefined ? {} : { hasPage: c.input.hasPage }),
       ...(c.input.query ? { query: c.input.query } : {}),
@@ -141,6 +130,47 @@ export class PluginToolHandlers {
         .owner()
         .agentInventory(caller.userId, (id) => !grant || grantHolds(grant, id, false), filter),
     ]);
+    const aliases = inventory.flatMap(({ id, provider }) =>
+      provider ? [{ id, alias: provider }] : [],
+    );
+    if (grant)
+      for (const { pluginId, transportId } of coveredPluginServers(grant))
+        aliases.push({ id: pluginId, alias: `app_server_${transportId}` });
+    const limits = pluginAccountLimits(settings, grant, aliases);
+    const { accountAccess } = limits;
+    const toolsOf = (provider: import("../../plugins/engine-protocol.js").PluginHostProvider) =>
+      provider.tools.filter(
+        (tool) =>
+          pluginDecision(
+            {
+              allowed: true,
+              ...limits,
+              ...(grant && !grantHolds(grant, provider.id, true)
+                ? { readOnlyGrant: [provider.id] }
+                : {}),
+            },
+            provider.id,
+            { name: tool.name, readOnly: tool.readOnly === true },
+          ).answer === "allow",
+      );
+    const access = (id: string) => {
+      const setting = limits.rules?.[id];
+      const permission = { allowed: true, ...limits };
+      const configured =
+        pluginDecision(permission, id).answer !== "allow"
+          ? "off"
+          : setting?.tools.kind === "readOnly" &&
+              !accountAccess?.[id]?.some((row) => row.access === "read-write")
+            ? "read-only"
+            : "all";
+      if (configured === "off") return configured;
+      if (!grant) return configured;
+      return grantHolds(grant, id, true)
+        ? configured
+        : grantHolds(grant, id, false)
+          ? "read-only"
+          : "off";
+    };
     const rows = new Map(inventory.map((row) => [row.id, row]));
     const visible = inventory.filter(
       (row) =>
@@ -213,7 +243,10 @@ export class PluginToolHandlers {
       return {
         version: row?.version ?? null,
         hasPage: row?.hasPage ?? false,
-        server: row?.server ?? null,
+        server:
+          grant && row?.server
+            ? { state: row.server.state, computerId: null }
+            : (row?.server ?? null),
       };
     };
     const items = pagePlugins.map((id) => {
@@ -229,7 +262,7 @@ export class PluginToolHandlers {
         // Only a Home-wide, single-plugin read can return the complete replacement list.
         // A selected grant sees effective permissions on visible links only.
         ...(detailRequested && !grant && access(id) !== "off"
-          ? { accountAccess: allowed ?? null }
+          ? { accountAccess: settings.find((row) => row.pluginId === id)?.accountAccess ?? null }
           : {}),
         name: row.name,
         slug: row.namespace ?? provider?.slug ?? null,
@@ -247,7 +280,7 @@ export class PluginToolHandlers {
           ...(blocked ? { blocked } : {}),
           requirements: {},
           links: [],
-          ...(provider ? { toolCount: provider.tools.length } : {}),
+          ...(provider ? { toolCount: toolsOf(provider).length } : {}),
           status: blocked ? ("unavailable" as const) : ("active" as const),
         };
       }
@@ -257,7 +290,11 @@ export class PluginToolHandlers {
         if (link.scope === "app") return true;
         const requirement = plugin.requirements.accounts[link.requirement];
         if (requirement?.scope !== "user" || !link.current) return false;
-        return !levels || levels.has(link.account);
+        return (
+          !levels ||
+          (levels.has(link.account) &&
+            allowed?.find((row) => row.accountId === link.account)?.tools?.length !== 0)
+        );
       });
       const needsAccount = Object.values(detail.readiness).some(({ state }) => state !== "usable");
       const restricted =
@@ -278,7 +315,13 @@ export class PluginToolHandlers {
         : restricted
           ? {
               code: "access_denied" as const,
-              message: "No linked account is shared for this plugin.",
+              message: detail.links.some(
+                (link) =>
+                  link.current &&
+                  limits.askAccounts?.[id]?.some((row) => row.accountId === link.account),
+              )
+                ? pluginAskMessage
+                : "No linked account is shared for this plugin.",
               next: "Ask the person to change account access in Plugins.",
             }
           : needsAccount
@@ -288,8 +331,8 @@ export class PluginToolHandlers {
                 reason: `${plugin.name} needs account setup.`,
                 requirements: plugin.requirements.accounts,
                 readiness: detail.readiness,
-                canRequestAccount: c.caller.kind === "run" || c.caller.kind === "program",
-                connection: c.caller.kind === "connection",
+                canRequestAccount: access(plugin.id) === "all",
+                connection: c.caller.kind === "connection" || !!grant,
               })
             : undefined;
       return {
@@ -305,22 +348,23 @@ export class PluginToolHandlers {
         ),
         links: visibleLinks
           .slice(0, 100)
-          .map(({ requirement, scope, account, label, identity, description }) => ({
-            requirement,
-            scope,
-            account,
-            ...(scope === "user"
-              ? {
-                  label,
-                  identity,
-                  description,
-                  access:
-                    base.access === "read-only" || levels?.get(account) === "read"
-                      ? ("read" as const)
-                      : ("read-write" as const),
-                }
-              : {}),
-          })),
+          .map(({ requirement, scope, account, label, identity, description }) => {
+            const writable =
+              scope === "user" && base.access !== "read-only" && levels?.get(account) !== "read";
+            return {
+              requirement,
+              scope,
+              // A selected agent can refer to an effective, writable user link
+              // by its opaque ID. It never gets the account's Home-wide identity.
+              ...(!grant || writable ? { account } : {}),
+              ...(scope === "user"
+                ? {
+                    ...(!grant ? { label, identity, description } : {}),
+                    access: writable ? ("read-write" as const) : ("read" as const),
+                  }
+                : {}),
+            };
+          }),
         status: blocked ? ("unavailable" as const) : ("active" as const),
       };
     });
@@ -329,6 +373,7 @@ export class PluginToolHandlers {
       local: page.items.flatMap(({ kind, id }) => {
         const provider = kind === "local" ? local.find((entry) => entry.id === id) : undefined;
         if (!provider) return [];
+        const tools = toolsOf(provider);
         return [
           {
             id: provider.id,
@@ -337,8 +382,8 @@ export class PluginToolHandlers {
             access: access(provider.id) as "all" | "read-only",
             status: provider.blocked ? ("unavailable" as const) : ("active" as const),
             ...(provider.blocked ? { blocked: provider.blocked } : {}),
-            toolCount: provider.tools.length,
-            readOnlyToolCount: provider.tools.filter(({ readOnly }) => readOnly === true).length,
+            toolCount: tools.length,
+            readOnlyToolCount: tools.filter(({ readOnly }) => readOnly === true).length,
           },
         ];
       }),
@@ -369,6 +414,7 @@ export class PluginToolHandlers {
         : found;
     const unavailable = result.unavailableApps;
     if (!unavailable?.length) return result;
+    const grant = caller && (await this.options.authority.listingGrant(caller));
     const remoteIds = [...new Set(unavailable.filter((e) => !e.blocked).map((e) => e.app))];
     const installed = remoteIds.length
       ? await this.options.service.installed({ plugins: remoteIds }, owner).catch(() => [])
@@ -384,10 +430,8 @@ export class PluginToolHandlers {
             id: entry.app,
             name: entry.name,
             reason: entry.reason,
-            canRequestAccount:
-              this.options.authority.caller(context.caller)?.kind === "run" ||
-              this.options.authority.caller(context.caller)?.kind === "program",
-            connection: this.options.authority.caller(context.caller)?.kind === "connection",
+            canRequestAccount: !!caller && (!grant || grantHolds(grant, entry.app, true)),
+            connection: caller?.kind === "connection" || !!grant,
             requirements: detail?.plugin.requirements.accounts ?? {},
             readiness: detail?.readiness ?? {},
           }),
@@ -395,9 +439,80 @@ export class PluginToolHandlers {
       }),
     };
   }
+  /** Resolve all paths before submitting even the first call in a batch. Only the
+   * engine knows a path's tool name and effect. A grant is checked again at dispatch. */
+  async #call(call: ToolCall<"plugin_call">) {
+    const o = this.options;
+    const access = o.access?.();
+    let ready: PluginOutput<"resolveTools"> | undefined;
+    if (access) {
+      const items = Array.isArray(call.input.calls) ? call.input.calls : [call.input.calls];
+      const paths = items.map((i) => i.path);
+      const resolved = await o.service.resolveTools(
+        { paths },
+        o.authority.admit(call.caller),
+        call.signal,
+      );
+      // The engine can still resolve a path the caller guessed. Do not turn that
+      // private installation id into access facts. The ordinary unknown-path
+      // check below answers it exactly like a path that never existed.
+      const grant = callerLineage(call.caller)?.grant;
+      const visible = resolved.map((r) =>
+        r && (!grant || grantHolds(grant, r.plugin, false)) ? r : null,
+      );
+      const plugins = new Set(visible.flatMap((r) => (r ? [r.plugin] : [])));
+      if (call.caller.kind === "connection" && plugins.size > 1)
+        throw new OpensteerError({
+          code: "bad_request",
+          message: "Call one plugin per operation.",
+        });
+      ready = resolved;
+      let settings: Awaited<ReturnType<PluginAgentStore["settings"]>> | undefined;
+      for (const [index, entry] of visible.entries()) {
+        if (!entry) continue;
+        const tool = { name: entry.tool, readOnly: entry.readOnly };
+        // An available app can serve a call with no user account. Do not prompt
+        // for optional accounts the engine would leave out of that call.
+        const input = items[index]?.input;
+        if (!entry.blocked && !(input && typeof input === "object" && "accountId" in input))
+          continue;
+        if (!entry.plugin.startsWith("app_device_"))
+          settings ??= await o.settings.settings(call.caller.userId);
+        const links = settings?.find((r) => r.pluginId === entry.plugin)?.linkedAccounts;
+        const target = await pluginAccessTarget(
+          access,
+          call.caller,
+          entry.plugin,
+          tool,
+          input,
+          links,
+        );
+        if (!target) continue;
+        ready = undefined;
+        const wait = await access.ask(call.caller, target, {
+          callKey: call.operationKey,
+          reason: call.input.reason,
+          tool,
+          blocked: entry.blocked,
+          signal: call.signal,
+          hold: call.hold !== false,
+        });
+        if (wait)
+          return call.caller.kind === "connection"
+            ? access.direct(call.caller, wait, "plugin_call", call)
+            : wait;
+      }
+      if (!ready) await call.checkLive?.();
+    }
+    return call.caller.kind === "connection"
+      ? this.#directExecution(call.caller, call, ready)
+      : o.executions.execute(call.caller, "call", call.input, call.signal);
+  }
+
   async #directExecution(
     caller: ConnectionCaller,
     call: ToolCall<"plugin_call"> | ToolCall<"plugin_execute"> | ToolCall<"plugin_resume">,
+    ready?: PluginOutput<"resolveTools">,
   ) {
     const o = this.options;
     const work = requireDirectWork(o.agentWork?.());
@@ -468,7 +583,7 @@ export class PluginToolHandlers {
       assertPluginPaths(paths);
       // The engine alone reads which tool each path names, with its own parser and escaping; a
       // tool that is there but blocked comes with its reason.
-      const resolved = await o.service.resolveTools({ paths }, context, signal);
+      const resolved = ready ?? (await o.service.resolveTools({ paths }, context, signal));
       // A blocked tool this call's own grant holds (its level, the person's plugin setting, read
       // against write, for the tool the engine named) says why: never that it does not exist,
       // and never a Request for what cannot run. One it does not hold, or one the grant does not
@@ -520,6 +635,29 @@ export class PluginToolHandlers {
       );
       const provider = visible[0];
       if (visible.length !== 1 || !provider?.version) throw unavailable();
+      const access = o.access?.();
+      if (access) {
+        const links = (await o.settings.settings(caller.userId)).find(
+          (s) => s.pluginId === provider.id,
+        )?.linkedAccounts;
+        const subject = await pluginAccessTarget(
+          access,
+          caller,
+          provider.id,
+          undefined,
+          null,
+          links,
+        );
+        if (subject) {
+          const answer = await access.ask(caller, subject, {
+            reason,
+            callKey: call.operationKey,
+            signal,
+            hold: call.hold !== false,
+          });
+          if (answer) return access.direct(caller, answer, "plugin_execute", call);
+        }
+      }
       target = {
         plugin: provider.id,
         name: provider.name,
@@ -730,97 +868,92 @@ export class PluginToolHandlers {
       next: `Edit the draft, then publish it with opensteer_plugin_publish and pluginId ${c.input.pluginId}.`,
     };
   }
-  /** The engine's version ID of a numbered version; one it does not run reads as not there. */
   /** A Home change, as the same command through the one door (rule 2). */
   #door(c: Parameters<NonNullable<PluginToolHandlers["options"]["command"]>>[0]) {
     if (!this.options.command)
       throw new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
     return this.options.command(c);
   }
+  /** The engine's version ID of a numbered version; one it does not run reads as not there. */
   async #engineVersion(userId: UserId, pluginId: string, version: number) {
     const id = await this.options.owner().engineVersion(userId, pluginId, version);
     if (!id) throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     return id;
   }
-  /** An account for a plugin requirement, asked through `access_request`. */
-  requestAccount(c: ToolCall<"access_request">, ask: AccessAskOf<"plugin-account">) {
-    return this.options.authority.scoped(c.caller, () => this.#accountRequest(c, ask));
+  async #installedPlugin(userId: UserId, pluginId: string) {
+    const settings = await this.options.settings.settings(userId);
+    if (settings.some((s) => s.pluginId === pluginId && s.access === "off")) return;
+    const [detail] = await this.options.service.installed({ plugins: [pluginId] }, owner);
+    return detail;
   }
-  async #accountRequest(c: ToolCall<"access_request">, ask: AccessAskOf<"plugin-account">) {
-    const caller = c.caller.kind === "connection" ? requireRun(c.caller) : c.caller;
-    const context = this.options.authority.admit(caller);
-    await this.options.authority.assert(context, "account-request", ask.pluginId);
-    const target = {
-      plugin: ask.pluginId,
-      requirement: ask.requirement,
-      scope: ask.scope,
-    };
-    const [detail] = await this.options.service.installed(
-      { plugins: [target.plugin] },
+
+  async webhookStatuses(userId: UserId, pluginId: string) {
+    if (!(await this.#installedPlugin(userId, pluginId))) return [];
+    const hooks = await this.options.service.resourcesRead(
+      { pluginId, resource: "webhooks", outputs: false },
       owner,
-      c.signal,
     );
-    const consent = detail?.readiness[target.requirement]?.consent;
+    return PluginWebhookViewSchema.pick({ id: true, status: true }).array().parse(hooks);
+  }
+
+  /** Only the latest current person-reviewed link proves a link request. In
+   * particular a usable requirement can have no linked account at all. */
+  async accountLinks(userId: UserId, pluginId: string) {
+    const detail = await this.#installedPlugin(userId, pluginId);
+    if (!detail) return [];
     if (
-      !detail ||
-      !consent ||
-      detail.plugin.requirements.accounts[target.requirement]?.scope !== target.scope
+      !detail.plugin.activeVersion ||
+      Object.keys(detail.plugin.requirements.accounts).some(
+        (name) => !detail.readiness[name]?.consent,
+      )
     )
       throw new OpensteerError({
         code: "conflict",
-        message: "The plugin account requirement is unavailable.",
+        reason: "plugin-account-not-ready",
+        message:
+          "The plugin cannot show its current account permissions yet. Try again when the plugin is ready.",
       });
-    const version = detail.plugin.activeVersion;
-    const author =
-      (version
-        ? (
-            await this.options.settings.versionAuthors(caller.userId, [
-              { pluginId: target.plugin, version },
-            ])
-          ).get(`${target.plugin}\u0000${version}`)
-        : undefined) ?? "agent";
-    await this.options.authority.assert(context, "account-request", target.plugin);
-    const origin =
-      caller.kind === "run"
-        ? ({ originatingRunId: caller.claims.runId } as const)
-        : caller.program.kind === "trigger"
-          ? ({ originatingOccurrenceId: caller.program.occurrenceId } as const)
-          : ({ originatingWatchActivationId: caller.program.activationId } as const);
-    const created = await this.options.store.requests.create({
-      callId: `plugin-account:${c.operationKey}`,
-      kind: "plugin.account",
-      mode: "durable",
-      ...origin,
-      originatingThreadId: callerThread(caller).id,
-      requestedBy: caller.userId,
-      requiredActor: "owner",
-      payload: { kind: "plugin.account", ...target, consent },
-      presentation: {
-        kind: "external",
-        title: `Connect ${detail.plugin.name}`.slice(0, 240),
-        detail: `${c.input.reason}\nLinking trusts this plugin's code. Setup runs with the account before tool approval.`,
-        subject: { kind: "plugin.account", id: target.plugin },
-        plugin: {
-          plugin: { id: target.plugin, name: detail.plugin.name.slice(0, 240), author },
-          decision: {
-            kind: "account",
-            requirement: target.requirement,
-            scope: target.scope,
-            consent,
-          },
-        },
+    return Object.entries(detail.plugin.requirements.accounts).flatMap(
+      ([requirement, { scope }]) => {
+        const latest = detail.links
+          .filter(
+            (link) => link.requirement === requirement && link.scope === scope && link.current,
+          )
+          .reduce((at, link) => Math.max(at, link.linkedAt ?? 0), 0);
+        return [{ requirement, scope, linkedAt: latest || null }];
       },
-    });
-    return requestResult(
-      created.request,
-      created.request.status === "pending"
-        ? requestPendingGuidance
-        : created.request.status === "fulfilled"
-          ? "The request was fulfilled. Use plugin_search to check the plugin's current tools."
-          : "The request is closed. Continue without this account.",
-      created.replayed,
     );
   }
+
+  /** The task tool keeps its public receipt. Both entry points admit, dedupe
+   * and settle the same proposal, and only the person chooses the account. */
+  async requestAccount(c: ToolCall<"access_request">, ask: AccessAskOf<"plugin-account">) {
+    if (c.caller.kind === "connection") requireRun(c.caller);
+    await c.checkLive?.();
+    const { pluginId, requirement, scope } = ask;
+    const proposed = opensteer_command.output.parse(
+      await this.#door({
+        ...c,
+        input: {
+          command: { type: "plugins.account.link", pluginId, requirement, scope },
+          reason: c.input.reason,
+        },
+      }),
+    );
+    // A link is always reviewed, even when another account is already linked.
+    if (proposed.status === "done") throw new Error("Account review did not return a Request");
+    const request = await this.options.store.requests.get(proposed.requestId);
+    if (!request)
+      throw new OpensteerError({
+        code: "not_found",
+        message: "This request is no longer available.",
+      });
+    return pluginAccountResult(
+      request,
+      proposed.status === "pending" && proposed.onPending === "return",
+    );
+  }
+
   /** Called after a person-reviewed link commits, including an OAuth completion. */
   async accountLinked(input: {
     owner: UserId;
@@ -840,13 +973,14 @@ export class PluginToolHandlers {
         code: "conflict",
         message: "Plugin consent changed; review the account link again.",
       });
-    if (
-      !detail.links.some(
+    const reviewedAt = detail.links
+      .filter(
         (link) =>
           link.requirement === input.requirement && link.scope === input.scope && link.current,
       )
-    )
-      return;
+      .reduce((latest, link) => Math.max(latest, link.linkedAt ?? 0), 0);
+    if (!reviewedAt) return;
+    this.options.changed?.(input.owner);
     const pending = await this.options.store.database
       .selectFrom("requests")
       .select("id")
@@ -858,21 +992,26 @@ export class PluginToolHandlers {
       const request = await this.options.store.requests.get(row.id);
       const p = request?.payload;
       if (
+        !request ||
         p?.kind !== "plugin.account" ||
         p.plugin !== input.plugin ||
         p.requirement !== input.requirement ||
         p.scope !== input.scope ||
-        p.consent.digest !== input.consent.digest
+        new Date(request.createdAt).getTime() >= reviewedAt
       )
         continue;
-      await this.options.store.requests.settlePluginRequest({
-        requestId: row.id,
-        resolvedBy: input.owner,
-        decision: "fulfilled",
-        ...(input.settlementSessionId ? { settlementSessionId: input.settlementSessionId } : {}),
-      });
+      try {
+        await this.options.store.requests.settlePluginRequest({
+          requestId: row.id,
+          resolvedBy: input.owner,
+          decision: "fulfilled",
+          ...(input.settlementSessionId ? { settlementSessionId: input.settlementSessionId } : {}),
+        });
+      } catch (error) {
+        // A concurrent dismissal of one Request cannot undo a committed link.
+        if (!(error instanceof OpensteerError && error.code === "conflict")) throw error;
+      }
     }
-    this.options.changed?.(input.owner);
   }
   handlers(): Partial<AgentToolHandlers> {
     const o = this.options;
@@ -883,10 +1022,12 @@ export class PluginToolHandlers {
           o.authority.admit(c.caller),
           c.signal,
         );
-        // A default the person removed is listed first, from the Home itself.
-        const shipped = c.input.cursor
-          ? []
-          : ((await o.defaultCatalog?.(c.caller.userId, c.input.search)) ?? []);
+        // Removed defaults are personal installation history. The public
+        // catalog alone is available under a selected grant.
+        const shipped =
+          c.input.cursor || (await o.authority.listingGrant(c.caller))
+            ? []
+            : ((await o.defaultCatalog?.(c.caller.userId, c.input.search)) ?? []);
         // The engine lists an unread feed as empty, which is not "no such plugin".
         if (page.feed.status !== "listed" && shipped.length === 0)
           throw new ToolBlockedError(catalogUnavailable);
@@ -913,12 +1054,15 @@ export class PluginToolHandlers {
         };
       },
       plugin_skills: (c) => o.service.skills(c.input, o.authority.admit(c.caller), c.signal),
-      plugin_resources: (c) =>
-        o.service.resourcesRead(
+      plugin_resources: async (c) => {
+        const page = await o.service.resourcesRead(
           { ...c.input, outputs: c.caller.kind !== "connection" },
           o.authority.admit(c.caller),
           c.signal,
-        ),
+        );
+        // MCP structured content is an object. The engine returns this list as an array.
+        return c.input.resource === "webhooks" ? { webhooks: page } : page;
+      },
       // Background work changes the Home: each change is its command, through the one door,
       // where the task's mode decides whether it runs now or the person is asked.
       opensteer_plugin_resource_update: async (c) => {
@@ -965,10 +1109,7 @@ export class PluginToolHandlers {
         const context = o.authority.admit(c.caller);
         return this.discoveryResult(context, await o.service.describe(c.input, context, c.signal));
       },
-      plugin_call: (c) =>
-        c.caller.kind === "connection"
-          ? this.#directExecution(c.caller, c)
-          : o.executions.execute(c.caller, "call", c.input, c.signal),
+      plugin_call: (c) => this.#call(c),
       plugin_execute: (c) =>
         c.caller.kind === "connection"
           ? this.#directExecution(c.caller, c)

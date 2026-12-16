@@ -1,3 +1,10 @@
+import { useAccessRead } from "../../access/editor.js";
+import {
+  accessCopy as words,
+  agentAccessView,
+  draftFromGrant,
+  connectionGrant,
+} from "@opensteer/client/access";
 import { useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router";
 import {
@@ -209,6 +216,16 @@ function ConnectedAgentsList({
     profiles: shell.snapshot.browserProfiles,
     devices: grantDevices(shell.snapshot.machines),
   };
+  const access = useAccessRead(client);
+  function accessLine(id: string) {
+    const c = agents.connections?.find((item) => item.id === id);
+    if (!c || !access.data) return null;
+    const page = agentAccessView(access.data, draftFromGrant(connectionGrant(c)), c.accessMode, {
+      profiles: [],
+      apps: [],
+    });
+    return page.summary + " · " + page.mode.detail;
+  }
   const list = connectedAgentsView(agents.connections ?? [], names, agents.revoked);
   // The roster leaves chats out: they keep their own line, in the same list.
   const chats = list.connected.filter((row) => row.connection.bridge);
@@ -222,6 +239,7 @@ function ConnectedAgentsList({
     <>
       <SectionHeader
         title={agentWords("agents.settings.label")}
+        lead={client.accessRulesAvailable?.() ? (empty ? words.noAgents : words.agentsNote) : null}
         action={
           agents.connections !== null && !empty ? (
             <button
@@ -237,7 +255,7 @@ function ConnectedAgentsList({
         }
       />
       {agents.connections === null && agents.error ? (
-        <SettingsUnreadable label="your external agents" onRetry={() => void agents.refresh?.()} />
+        <SettingsUnreadable label="your connected agents" onRetry={() => void agents.refresh?.()} />
       ) : null}
       <ReadGate
         failed={readFailed}
@@ -286,6 +304,7 @@ function ConnectedAgentsList({
               {(roster ?? []).map((line) => (
                 <RosterRow
                   key={line.connectionId}
+                  access={accessLine(line.connectionId)}
                   line={line}
                   uses={
                     list.connected.find(({ id }) => id === line.connectionId)?.lineParts ?? null
@@ -372,10 +391,12 @@ export function rosterLineShape(
  * One that has done nothing this app knows of says what it can use instead.
  */
 function RosterRow({
+  access,
   line,
   uses,
 }: {
   readonly line: ConnectedAgentRosterLine;
+  readonly access: string | null;
   readonly uses: ConnectedAgentRow["lineParts"] | null;
 }) {
   const now = useMinuteClock(line.state === "quiet" || line.state === "failed");
@@ -399,9 +420,20 @@ function RosterRow({
             </>
           }
           identity={line.agent}
-          line={shape.line ?? (uses ? { parts: uses, tone: "quiet" } : null)}
+          line={
+            shape.line ??
+            (access
+              ? { parts: [access], tone: "quiet" }
+              : uses
+                ? { parts: uses, tone: "quiet" }
+                : null)
+          }
           nameParts={line.nameParts}
-          placeParts={shape.placeParts}
+          placeParts={
+            access && shape.line
+              ? [...shape.placeParts, ...(shape.placeParts.length ? [" · "] : []), access]
+              : shape.placeParts
+          }
           working={line.state === "working"}
         />
       </Link>

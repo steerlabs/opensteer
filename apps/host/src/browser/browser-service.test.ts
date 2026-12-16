@@ -11241,7 +11241,8 @@ describe("work under a connection's authority never uses the clipboard or change
     releaseBind.resolve();
     await expect(binding).rejects.toMatchObject({
       code: "forbidden",
-      message: "This task has read-only browser access and cannot drive or change tabs.",
+      message:
+        "Raw browser control cannot pause for approval. Use browser_use to submit one script for review.",
     });
 
     // 2. openAgentTab: lower mode during #holdForAgent's attachBrowserSession await.
@@ -11269,7 +11270,8 @@ describe("work under a connection's authority never uses the clipboard or change
     releaseOpen.resolve();
     await expect(opening).rejects.toMatchObject({
       code: "forbidden",
-      message: "This task has read-only browser access and cannot drive or change tabs.",
+      message:
+        "Raw browser control cannot pause for approval. Use browser_use to submit one script for review.",
     });
   });
 
@@ -11318,7 +11320,8 @@ describe("work under a connection's authority never uses the clipboard or change
     release.resolve();
     await expect(binding).rejects.toMatchObject({
       code: "forbidden",
-      message: "This task has read-only browser access and cannot drive or change tabs.",
+      message:
+        "Raw browser control cannot pause for approval. Use browser_use to submit one script for review.",
     });
     expect(recordUse.mock.calls.filter(([input]) => input.tabId !== null)).toEqual([]);
   });

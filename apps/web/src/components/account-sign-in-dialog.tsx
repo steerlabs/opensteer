@@ -41,6 +41,7 @@ export function AccountSignInDialog({
   continued = false,
   flow,
   onClose,
+  onCancel = onClose,
   onDone,
   onOtherSources,
   onShowTab,
@@ -51,6 +52,7 @@ export function AccountSignInDialog({
   readonly continued?: boolean;
   readonly flow: AccountSignInFlow;
   readonly onClose: () => void;
+  readonly onCancel?: () => void;
   readonly onDone: (state: Extract<AccountSignInState, { readonly kind: "done" }>) => void;
   readonly onOtherSources?: (() => void) | undefined;
   /** Shows a tab of the Home's browser, where a sign-in that returns there is finished. */
@@ -148,7 +150,7 @@ export function AccountSignInDialog({
   );
 
   const cancel = (
-    <button className="btn btn--ghost" onClick={onClose} type="button">
+    <button className="btn btn--ghost" onClick={onCancel} type="button">
       Cancel
     </button>
   );

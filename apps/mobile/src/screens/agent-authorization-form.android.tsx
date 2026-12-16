@@ -184,7 +184,12 @@ function Body(props: AgentAuthorizationFormProps): ReactNode {
       )}
       <ErrorText detail={props.error} />
       <PrimaryButton
-        disabled={busy || !props.label.trim() || props.code.value.length !== 6}
+        disabled={
+          busy ||
+          props.selectionInvalid === true ||
+          !props.label.trim() ||
+          props.code.value.length !== 6
+        }
         label={
           props.busy === "allow" ? agentWords("consent.allowing") : agentWords("consent.allow")
         }

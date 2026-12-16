@@ -98,6 +98,7 @@ export function activityItem(
   const rendered = itemText(text, maxChars, facts.offset);
   return {
     itemId: item.id,
+    ...("nodeId" in item ? { subagentId: item.nodeId } : {}),
     ...("requestId" in item ? { link: formatReferenceLink(item.requestId, item.title) } : {}),
     type: item.type,
     status,

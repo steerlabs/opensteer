@@ -758,6 +758,7 @@ export class ChannelService {
       ingressId: claim.id,
       claimToken: claim.claimToken,
     });
+    if (decision.kind === "linked") this.#onChanged();
     if (decision.kind !== "work") return;
     const chat = {
       conversationId: decision.conversationId,

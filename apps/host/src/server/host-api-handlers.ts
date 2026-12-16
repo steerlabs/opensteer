@@ -61,6 +61,7 @@ export function createHostApiHandlers(
     | "agentPhone.target.get"
     | "tabs.get"
     | "tabs.state"
+    | "access.get"
     | "machines.list"
     | "machines.wakeWorkspace"
     | "problems.get"
@@ -115,6 +116,7 @@ export function createHostApiHandlers(
   ui: UiBuildService | undefined,
   presence: PresenceCheck,
   sealedHome?: CommandDoor["sealedHome"],
+  access?: import("../commands/registry.js").AccessCommand,
 ): Omit<
   HostApiHandlers,
   | "personal.remoteAccess.get"
@@ -130,6 +132,7 @@ export function createHostApiHandlers(
     presence,
     ...(sealedHome ? { sealedHome } : {}),
     registry: createCommandRegistry({
+      access,
       ...(commandRequests
         ? {
             // The person's approval runs the proposed command through this same door, as them.
@@ -220,6 +223,7 @@ export function createHostApiHandlers(
       ),
   } satisfies Omit<
     HostApiHandlers,
+    | "access.get"
     | "machines.list"
     | "problems.get"
     | "tabs.get"

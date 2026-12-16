@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import type { TranscriptFixtureSnapshot } from "@opensteer/client/host";
+import { commandDecline, type TranscriptFixtureSnapshot } from "@opensteer/client/host";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import type { VoiceSnapshot } from "@opensteer/client/voice";
 import { client, mount, settle } from "./workspace/workspace.interaction.test-support.js";
@@ -100,7 +100,7 @@ it("shows what a call asks in the real shell, live on a page with a stable shell
   expect(document.querySelector(".request-card")?.textContent).toContain(title);
 });
 
-it("keeps the macOS grant on the call after Allow resolves the Request and the ask ends", async () => {
+it("keeps the macOS grant on the call after Always allow resolves the Request and the ask ends", async () => {
   voice = asking;
   const bridge = {
     browserIsLocal: async () => false,
@@ -153,9 +153,9 @@ it("keeps the macOS grant on the call after Allow resolves the Request and the a
     document.querySelector(".voice-island, .voice-notice")?.parentElement ?? null;
   const button = (name: string) =>
     [...document.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === name);
-  expect(button("Allow")).toBeDefined();
+  expect(button("Always allow")).toBeDefined();
 
-  await act(async () => button("Allow")!.click());
+  await act(async () => button("Always allow")!.click());
   await vi.waitFor(
     () => {
       const pending = Object.values(client.getSnapshot().requests)
@@ -171,10 +171,52 @@ it("keeps the macOS grant on the call after Allow resolves the Request and the a
     for (const listener of voiceListeners) listener();
   });
   await settle();
-  expect(button("Allow")).toBeUndefined();
+  expect(button("Always allow")).toBeUndefined();
   expect(island()?.textContent).toContain("Screen & apps is on for");
   expect(island()?.textContent).toContain("macOS still has to allow it here.");
 
   await act(async () => button("Do this later")!.click());
   expect(document.body.textContent).not.toContain("Screen & apps is on for");
+});
+
+it("shows the same access question on a voice call and removes it when answered elsewhere", async () => {
+  await mount(
+    (host) => {
+      const request = host
+        .getSnapshot()
+        .waitingRequests.find(
+          ({ request }) => request.originatingThreadId && request.command?.type === "access.set",
+        )!.request;
+      voice = { ...asking, ask: { kind: "request", requestId: request.id, others: 0 } };
+      const snapshot = host.getSnapshot;
+      let previous: TranscriptFixtureSnapshot | undefined;
+      let shown: TranscriptFixtureSnapshot;
+      vi.spyOn(host, "getSnapshot").mockImplementation(() => {
+        const current = snapshot();
+        if (previous !== current) {
+          previous = current;
+          shown = { ...current, voiceThreadId: request.originatingThreadId };
+        }
+        return shown;
+      });
+      return "/automations";
+    },
+    { mock: { accessRulesAvailable: true } },
+  );
+  await settle();
+  const card = () => document.querySelector(".access-request");
+  await vi.waitFor(() =>
+    expect(card()?.textContent).toContain("Let this task use Keynote on MacBook Air?"),
+  );
+  expect(card()?.textContent).toContain("Always allow");
+  const ask = client
+    .getSnapshot()
+    .waitingRequests.find(
+      ({ request }) => request.originatingThreadId && request.command?.type === "access.set",
+    )!.request;
+  await act(async () => {
+    await client.dispatch(commandDecline(ask, "voice-test"));
+  });
+  await settle();
+  expect(card()).toBeNull();
 });

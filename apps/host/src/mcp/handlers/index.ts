@@ -199,6 +199,8 @@ export function agentToolHandlers(options: {
       const { ask } = c.input;
       switch (ask.kind) {
         case "computer":
+          if (ask.access === "apps" || ask.access === "files" || ask.access === "commands")
+            return d.requestAppAccess(c, ask);
           return await p.requestComputerAccess(c, ask);
         case "browser-profile":
           return await p.requestBrowserProfile(c, ask);

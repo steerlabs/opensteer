@@ -485,7 +485,7 @@ it("publishes a phone interface from its folder, refuses a bad one with what to 
       }),
     );
     expect(await refused(sampleLayout(off, "listThreads"), guide)).toBe(
-      `${off} is off, so its sidebar tool was not called. Turn it on in Plugins, then publish again.${guide}`,
+      `${off} isn’t set to Allow, so its sidebar tool was not called. Change it in Plugins, then publish again.${guide}`,
     );
     answer = () => ({ status: "refused", code: "not_read_only", reason: "Not a read." });
     expect(await refused(sampleLayout(plugin), guide)).toBe(

@@ -1,3 +1,4 @@
+import { accessCopy } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
 import {
   DeviceIdSchema,
@@ -19,6 +20,8 @@ import {
   removedDeviceForId,
   removedDeviceLabel,
   requestDecision,
+  requestedSignIn,
+  signedOutTaskHelp,
 } from "@opensteer/client/host";
 import { turnOnDeviceAccess } from "@opensteer/client/computers";
 import { deviceAccess, isDevicePolicyCapability, type MachineSummary } from "@opensteer/protocol";
@@ -89,7 +92,8 @@ export function UnifiedRequestAction({
   readonly request: Request;
   readonly settlement: RequestSettlement;
 }) {
-  const { desktopBridge, hostClient, placements, snapshot } = useShell();
+  const { desktopBridge, hostClient, placements, snapshot, openHarnessAuthentication } = useShell();
+  const signIn = openHarnessAuthentication ? requestedSignIn(placements, settlement) : null;
   const navigate = useNavigate();
   const hereId = useHereId();
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -192,12 +196,18 @@ export function UnifiedRequestAction({
     }
   }
 
+  function signInToEngine() {
+    if (signIn && openHarnessAuthentication)
+      openHarnessAuthentication(signIn.placement, { request: signIn.request });
+    else void navigate("/settings/ai");
+  }
+
   async function runExternalAction() {
     const action = settlement.externalAction;
     if (!action || busyKey || disabled) return;
     switch (action.kind) {
       case "sign-in-engine":
-        void navigate("/settings/ai");
+        signInToEngine();
         return;
       case "restart-app":
         await restartApp();
@@ -220,20 +230,20 @@ export function UnifiedRequestAction({
   }
 
   if (settlement.subjectKind === "home-auth") {
-    const label = settlement.externalAction?.label ?? "Sign in";
+    const label = signIn?.label ?? settlement.externalAction?.label ?? "Sign in";
     const fallbacks = settlement.fallbackHarnesses ?? [];
     return (
       <div className="unified-ask">
         <ActionNote>
           {settlement.authReason === "usage-limit"
             ? "Your task paused because this AI account reached its usage limit. Sign in with another account or switch engines to keep going."
-            : "Your task paused because this AI account needs sign-in. Once signed back in, the task resumes automatically."}
+            : signedOutTaskHelp}
         </ActionNote>
         <div className="unified-ask__actions">
           <button
             className="btn btn--primary"
             disabled={disabled || busyKey !== null}
-            onClick={() => void navigate("/settings/ai")}
+            onClick={signInToEngine}
             type="button"
           >
             {label}
@@ -350,44 +360,6 @@ export function UnifiedRequestAction({
     setBusyKey(null);
   }
 
-  async function alwaysAllowApps() {
-    if (!deviceId || busyKey || disabled) return;
-    const runnerId = RunnerIdSchema.safeParse(deviceId);
-    if (!runnerId.success) return;
-    setBusyKey("app:always-allow");
-    setError(null);
-    const outcome = await runAction(hostClient, {
-      label: `always allow apps on ${deviceName}`,
-      done: "automatic app approval turned on",
-      happened: "automatic app approval was turned on",
-      execute: async () => {
-        const requested = await hostClient.dispatch({
-          type: "integration.computer.setup.request",
-          idempotencyKey: mutationIdempotencyKey(`app-policy:${request.id}:${runnerId.data}`),
-          input: {
-            kind: "policy",
-            appApproval: "automatic",
-            runnerId: runnerId.data,
-          },
-        });
-        if (
-          requested.type === "integration.computer.setup.request" &&
-          "request" in requested &&
-          requested.request?.id
-        ) {
-          await hostClient.dispatch({
-            type: "integration.computer.setup.respond",
-            idempotencyKey: mutationIdempotencyKey(`app-policy-respond:${requested.request.id}`),
-            setupRequestId: requested.request.id,
-            decision: "allow",
-          });
-        }
-      },
-    });
-    if (outcome.kind !== "confirmed") setError(outcomeWords(outcome));
-    setBusyKey(null);
-  }
-
   const showStandaloneExternalAction =
     settlement.externalAction &&
     (settlement.externalAction.kind === "open-url" ||
@@ -414,34 +386,18 @@ export function UnifiedRequestAction({
                 >
                   {busyKey === `switch:${need.capability}`
                     ? agentAskAnswers.allowing
-                    : agentAskAnswers.allow}
+                    : accessCopy.always}
                 </button>
               ) : null}
               {!met && need.kind === "app-approval" ? (
-                <span className="unified-ask__row-actions">
-                  <button
-                    className="btn btn--primary btn--small"
-                    disabled={disabled || busyKey !== null}
-                    onClick={() => void approveAppNeed(need)}
-                    type="button"
-                  >
-                    {busyKey === appNeedKey(need)
-                      ? agentAskAnswers.allowing
-                      : agentAskAnswers.allow}
-                  </button>
-                  {need.offerAlwaysAllow ? (
-                    <button
-                      className="btn btn--small"
-                      disabled={disabled || busyKey !== null}
-                      onClick={() => void alwaysAllowApps()}
-                      type="button"
-                    >
-                      {busyKey === "app:always-allow"
-                        ? "Enabling…"
-                        : `Always allow apps on ${deviceName}`}
-                    </button>
-                  ) : null}
-                </span>
+                <button
+                  className="btn btn--primary btn--small"
+                  disabled={disabled || busyKey !== null}
+                  onClick={() => void approveAppNeed(need)}
+                  type="button"
+                >
+                  {busyKey === appNeedKey(need) ? agentAskAnswers.allowing : accessCopy.always}
+                </button>
               ) : null}
               {!met && need.kind === "os-permission" && onThisDevice ? (
                 <button

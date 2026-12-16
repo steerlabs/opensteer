@@ -1,3 +1,6 @@
+import { accessCopy as words } from "@opensteer/client/access";
+import { note, useAccessRead, useOpenAccess } from "./access-settings.js";
+import { pluginListSection } from "./plugin-access-sections.js";
 import {
   installPlugin,
   pluginCatalogInstalled,
@@ -124,6 +127,8 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
   const navigation = useNavigation();
   // Every plugin, whether it has a page, a server or neither.
   const { list, state: read } = usePluginsList(host);
+  const access = useAccessRead(host);
+  const openAccess = useOpenAccess(deploymentId);
   const loaded = read.engine !== null;
   const engine = usePluginEngine(host, read.engine);
   const [adding, setAdding] = useState(false);
@@ -144,14 +149,46 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
         },
       ],
     });
-  const plugins = read.plugins;
+  const listed = new Set(access.view?.plugins.map((p) => p.pluginId));
+  const plugins = read.plugins?.filter((p) => !listed.has(p.id)) ?? null;
+  if (access.available) {
+    sections.push(note("intro", words.pluginsNote), ...access.status);
+    if (access.view?.plugins.length) {
+      const group = pluginListSection(access.view, openAccess);
+      const byId = new Map(read.plugins?.map((p) => [p.id, p]));
+      sections.push({
+        ...group,
+        rows: group.rows.map((row) => {
+          const installed = byId.get(row.key);
+          if (!installed || row.kind !== "button") return row;
+          return {
+            ...row,
+            mark: {
+              definitionId: installed.slug,
+              name: installed.name,
+              plugin: { hostClient: host, iconRef: installed.iconRef },
+            },
+            detail: [
+              row.detail,
+              installed.status === "ready" ? null : pluginStatusView(installed).label,
+              installed.hasPage ? "Page" : null,
+              installed.server ? "Server" : null,
+              installed.author === "agent" ? "Written by an agent" : null,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          };
+        }),
+      });
+    }
+  }
   if ((!loaded && !read.error) || (loaded && plugins === null && engine?.status !== "unavailable"))
     sections.push({
       key: "loading",
       title: "Plugins",
       rows: [{ key: "loading", kind: "text", label: "Loading plugins…" }],
     });
-  else if (plugins?.length === 0)
+  else if (plugins?.length === 0 && (!access.available || access.view?.plugins.length === 0))
     sections.push({
       key: "empty",
       title: "Plugins",
@@ -164,7 +201,9 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
         },
       ],
     });
-  for (const group of pluginInstalledGroups(plugins ?? []))
+  for (const group of pluginInstalledGroups(
+    access.available && !access.view && !access.failed ? [] : (plugins ?? []),
+  ))
     sections.push({
       key: group.id,
       title: group.title,
@@ -175,7 +214,7 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
           kind: "button",
           label: plugin.name,
           detail: [
-            status.label,
+            access.available && plugin.status === "ready" ? words.missing : status.label,
             plugin.hasPage ? "Page" : null,
             plugin.server ? "Server" : null,
             plugin.author === "agent" ? "Written by an agent" : null,
@@ -240,7 +279,7 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
   });
   sections.push({
     key: "agent",
-    title: "Your agent",
+    title: "Accounts and skills",
     rows: [
       {
         key: "accounts",

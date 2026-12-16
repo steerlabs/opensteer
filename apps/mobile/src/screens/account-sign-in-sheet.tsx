@@ -48,6 +48,7 @@ export interface AccountSignInProps {
   } | null;
   readonly flow: AccountSignInFlow | null;
   readonly onClose: () => void;
+  readonly onCancel?: () => void;
   readonly onDone: (state: Extract<AccountSignInState, { readonly kind: "done" }>) => void;
   /** Leaves this sign-in for the other sources the engine offers. */
   readonly onOtherSources?: (() => void) | null;
@@ -75,14 +76,13 @@ export function AccountSignInSheet(props: AccountSignInProps): ReactNode {
 /**
  * The same sign-in as a step of the route sheet it was started from, since nothing is presented
  * over a sheet. Back (the bar's, and Android's) leaves the sign-in, as the sheet's Close does,
- * and returns to the sheet's own content; the bar's Close closes the route sheet, which ends the
- * sign-in with it. The list is the sheet's direct child, as iOS sizes it to each detent; what the
+ * and returns to the sheet's own content. Only Cancel ends an existing account's attempt.
+ * The list is the sheet's direct child, as iOS sizes it to each detent; what the
  * step commits stands under what it asks, and the list keeps a field and that action above the
- * keyboard. A step never offers the Home's browser: that tab is a page, and a page is never
- * pushed over a sheet.
+ * keyboard. To show a tab, close the route sheet first.
  */
 export function AccountSignInStep(
-  props: Omit<AccountSignInProps, "onShowTab"> & {
+  props: AccountSignInProps & {
     /** Closes the route sheet this step is in. */
     readonly onCloseSheet: () => void;
   },
@@ -103,7 +103,7 @@ export function AccountSignInStep(
     <SheetScroll
       bar={
         <SheetBar
-          back={{ hint: "Stops signing in and returns to the list", onPress: onClose }}
+          back={{ hint: "Returns to the previous screen", onPress: onClose }}
           onClose={props.onCloseSheet}
           title={props.title}
         />
@@ -426,6 +426,14 @@ function useAccountSignInView(props: AccountSignInProps): {
     );
   }
 
+  if (signingIn && props.onCancel) {
+    body = (
+      <>
+        {body}
+        <SecondaryButton label="Cancel sign-in" onPress={props.onCancel} />
+      </>
+    );
+  }
   return { body, footer };
 }
 

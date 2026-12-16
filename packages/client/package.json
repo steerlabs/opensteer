@@ -5,6 +5,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./access": "./src/access/index.ts",
     "./assets/*": "./assets/*",
     "./auth": "./src/auth/index.ts",
     "./composer-shelf": "./src/composer-shelf/index.ts",

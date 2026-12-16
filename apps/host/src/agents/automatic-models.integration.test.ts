@@ -23,6 +23,7 @@ import {
   resolveAutomaticModels,
   type AutomaticModelDependencies,
 } from "./automatic-models.js";
+import { automaticTaskDefault } from "./new-task-selection.js";
 const userId = createId("user");
 let main = createId("environment");
 const laptop = createId("environment");
@@ -66,6 +67,7 @@ const effort = {
 };
 interface AccountSpec {
   readonly driverKind?: string;
+  readonly reportedSignedOut?: boolean;
   readonly environmentId?: EnvironmentId;
   readonly isDefault?: boolean;
   readonly sourceId?: string;
@@ -92,6 +94,7 @@ function world(
     environmentId: spec.environmentId ?? main,
     id: createId("harnessInstance"),
     isDefault: spec.isDefault ?? index === 0,
+    reportedSignedOut: spec.reportedSignedOut ?? false,
     name: `Account ${index + 1}`,
     removedAt: null,
     runtimeRevision: 1,
@@ -119,12 +122,12 @@ function world(
             },
           }
         : {}),
-      models: specs[index]!.models.map(([providerId, modelId]) => ({
+      models: specs[index]!.models.map(([providerId, modelId], modelIndex) => ({
         providerId,
         modelId,
         nativeModelId: `native/${modelId}`,
         displayName: `Display ${modelId}`,
-        isDefault: false,
+        isDefault: modelIndex === 0,
         options: [effort],
       })),
     }),
@@ -201,6 +204,22 @@ const selection = (modelId: string) =>
     options: {},
   });
 describe("automatic model resolution on the Host", () => {
+  it("skips a refused default for both background work and new tasks while its catalog still looks ready", async () => {
+    const { dependencies, harnesses } = world([
+      { models: [haiku], reportedSignedOut: true },
+      { models: [haiku] },
+    ]);
+    const { candidates } = await resolveAutomaticModels(dependencies, {
+      userId,
+      wants: (current) => backgroundModelWants(current, "light"),
+      canRun: anyAccount,
+    });
+    expect(candidates.map((candidate) => candidate.harnessInstanceId)).toEqual([harnesses[1]!.id]);
+    expect((await automaticTaskDefault(dependencies.store, userId, main))?.harnessInstanceId).toBe(
+      harnesses[1]!.id,
+    );
+  });
+
   it("considers a secondary configured account after the engine's default account", async () => {
     const { dependencies, harnesses } = world([
       {

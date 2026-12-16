@@ -6,13 +6,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import {
-  RequestIdSchema,
-  type AgentGrant,
-  type ThreadAccessMode,
-  type ThreadId,
-} from "@opensteer/core";
-import { AgentConnectionStore, admitCommand } from "@opensteer/database";
+import { RequestIdSchema, type AgentGrant, type ThreadId } from "@opensteer/core";
+import { AgentConnectionStore, CommandRequestStore, admitCommand } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { expect, it, vi } from "vitest";
 import {
@@ -21,109 +16,180 @@ import {
 } from "../mcp/connections/connection-authenticator.js";
 import { mcpResourcePath } from "../mcp/connections/connection-oauth.js";
 import {
-  connectCallerMachine,
   dispatchCallerRun,
   startPrivateMachineHost,
   waitForValue,
 } from "../runtime/private-machine-host.test-support.js";
+import { CommandRequestService } from "./requests.js";
+import { pluginFixture } from "../plugins/parts/server-runner.test-support.js";
 import { registeredHostRoutes } from "../server.js";
 import { hostInternalRoutePaths } from "../server/internal-routes.js";
 import { injectRpcRequest, testRpcData } from "../server/test-host-api-request.js";
 import { seedDeviceApproval } from "../mcp/device-approvals.test-support.js";
+import { commandHome } from "./command-home.test-support.js";
+
+it("wakes a direct connection on the outcome after approval removed the request from attention", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  const release = Promise.withResolvers<void>();
+  const settle = CommandRequestStore.prototype.settle;
+  const delayed = vi
+    .spyOn(CommandRequestStore.prototype, "settle")
+    .mockImplementation(async function (this: CommandRequestStore, id, outcome) {
+      await release.promise;
+      return settle.call(this, id, outcome);
+    });
+  const inspected = vi.spyOn(CommandRequestService.prototype, "reconcile");
+  try {
+    const { host, connect, call, rename } = await commandHome(close);
+    const agent = await connect({ scope: "everything" });
+    await host.store.database
+      .updateTable("agentConnections")
+      .set({ accessMode: "approval-required" })
+      .where("id", "=", agent.id)
+      .execute();
+    const ask = await call(agent.client, "opensteer_command", rename("Awaiting approval"));
+    const requestId = RequestIdSchema.parse(ask.structuredContent?.requestId);
+    const approval = testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "request.command.approve",
+        requestId,
+        idempotencyKey: randomUUID(),
+        expectedRevision: (await host.store.requests.revision(requestId))!,
+      },
+      { headers: host.ownerHeaders },
+    );
+    await vi.waitFor(() => expect(delayed).toHaveBeenCalled(), { timeout: 15_000 });
+    const read = (waitMs: number) =>
+      call(agent.client, "opensteer_request_read", { requestId, waitMs });
+    expect((await read(0)).structuredContent).toMatchObject({
+      request: { status: "approved-running" },
+    });
+    inspected.mockClear();
+    const waiting = read(25_000);
+    await vi.waitFor(() => expect(inspected).toHaveBeenCalledWith(requestId), { timeout: 10_000 });
+    const releasedAt = Date.now();
+    release.resolve();
+    await approval;
+    const result = await waiting;
+    expect(Date.now() - releasedAt).toBeLessThan(15_000);
+    expect(result.structuredContent, JSON.stringify(result.content)).toMatchObject({
+      request: {
+        status: "approved-done",
+        outcome: { status: "done", result: { type: "harness.rename" } },
+      },
+    });
+    expect(JSON.stringify(result.structuredContent)).not.toContain("Awaiting approval");
+  } finally {
+    release.resolve();
+    delayed.mockRestore();
+    inspected.mockRestore();
+    for (const step of close) await step().catch(() => undefined);
+  }
+}, 75_000);
+
+it("returns, waits or continues according to the originating task and only delivers a proposal outcome once", async () => {
+  const close: (() => Promise<unknown>)[] = [];
+  try {
+    const { host, runFor, call, rename } = await commandHome(close);
+    const client = await runFor("approval-required", "command-waits");
+    const ask = async (name: string, onPending: "return" | "notify" | "hold") => {
+      const reply = await call(client, "opensteer_command", { ...rename(name), onPending });
+      expect(reply.structuredContent, JSON.stringify(reply.content)).toMatchObject({
+        status: "pending",
+        waitingFor: "approval",
+      });
+      return {
+        id: RequestIdSchema.parse(reply.structuredContent?.requestId),
+        delivery: reply.structuredContent?.onPending,
+      };
+    };
+    const read = (requestId: string, waitMs?: number) =>
+      call(client, "opensteer_request_read", { requestId, ...(waitMs ? { waitMs } : {}) });
+    const approve = async (requestId: ReturnType<typeof RequestIdSchema.parse>) =>
+      testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "request.command.approve",
+          requestId,
+          idempotencyKey: randomUUID(),
+          expectedRevision: (await host.store.requests.revision(requestId))!,
+        },
+        { headers: host.ownerHeaders },
+      );
+    const deliveries = (requestId: ReturnType<typeof RequestIdSchema.parse>) =>
+      host.store.database
+        .selectFrom("requestContinuations")
+        .select("status")
+        .where("requestId", "=", requestId)
+        .execute();
+
+    const manual = await ask("First name", "return");
+    expect(manual.delivery).toBe("return");
+    expect(await ask("First name", "notify")).toEqual(manual);
+    expect((await read(manual.id, 5)).structuredContent).toMatchObject({
+      request: { id: manual.id, status: "pending" },
+    });
+    await approve(manual.id);
+    expect((await read(manual.id, 100)).structuredContent).toMatchObject({
+      request: {
+        id: manual.id,
+        status: "approved-done",
+        outcome: { status: "done", result: { type: "harness.rename" } },
+      },
+    });
+    expect(await deliveries(manual.id)).toEqual([]);
+
+    const notified = await ask("Second name", "notify");
+    expect(notified.delivery).toBe("notify");
+    expect(await ask("Second name", "return")).toEqual(notified);
+    const waiting = read(notified.id, 15_000);
+    await approve(notified.id);
+    const receipt = await waiting;
+    expect(receipt.structuredContent, JSON.stringify(receipt.content)).toMatchObject({
+      request: {
+        id: notified.id,
+        status: "approved-done",
+        outcome: { status: "done", result: { type: "harness.rename" } },
+      },
+    });
+    expect(await deliveries(notified.id)).toEqual([{ status: "delivered" }]);
+    expect((await read(notified.id)).structuredContent).toEqual(receipt.structuredContent);
+    expect(await deliveries(notified.id)).toEqual([{ status: "delivered" }]);
+
+    const plain = await ask("Third name", "notify");
+    await approve(plain.id);
+    expect((await read(plain.id)).structuredContent).toMatchObject({
+      request: { status: "approved-done" },
+    });
+    expect(await deliveries(plain.id)).toEqual([{ status: "waiting" }]);
+  } finally {
+    for (const step of close) await step().catch(() => undefined);
+  }
+});
 
 /**
  * The three tools (A5) on a real Home: what a caller may change is listed from the one rule,
  * a command goes through the one door, and what waits for the person opens a Request.
  */
 it("lists, runs and puts to the person a Home command, for each kind of agent", async () => {
-  const database = await cloneTestDatabase("host");
   const close: (() => Promise<unknown>)[] = [];
   try {
-    const host = await startPrivateMachineHost(database.url, { logger: false });
-    close.unshift(() => host.close());
-    const machine = await connectCallerMachine(host, {
-      name: "Commands computer",
-      token: host.hostingRunnerEnrollmentToken,
-    });
-    close.unshift(() => machine.close());
-    const owner = host.ownerId;
-    const task = async (title: string, accessMode: ThreadAccessMode) =>
-      (
-        (await testRpcData(
-          host.origin,
-          "commands.dispatch",
-          {
-            environmentId: machine.environmentId,
-            harnessInstanceId: machine.harnessInstanceId,
-            idempotencyKey: randomUUID(),
-            modelSelection: {
-              modelId: "gpt-5.6-sol",
-              options: { effort: "low" },
-              providerId: "openai",
-            },
-            title,
-            accessMode,
-            type: "thread.create",
-          } as never,
-          { headers: host.ownerHeaders },
-        )) as { thread: { id: ThreadId } }
-      ).thread.id;
-    const clients: Client[] = [];
-    const mcp = async (url: URL, bearer: string) => {
-      const client = new Client({ name: "command-tools", version: "1" });
-      clients.push(client);
-      close.unshift(() => client.close());
-      await client.connect(
-        new StreamableHTTPClientTransport(url, {
-          requestInit: { headers: { authorization: `Bearer ${bearer}` } },
-        }) as unknown as Transport,
-      );
-      return client;
-    };
-    const runIds: Record<string, string> = {};
-    const runFor = async (mode: ThreadAccessMode, key: string) => {
-      const run = await dispatchCallerRun(host, machine, {
-        key,
-        title: key,
-        threadId: await task(key, mode),
-      });
-      runIds[key] = run.runId;
-      return mcp(new URL(hostInternalRoutePaths.mcp, host.origin), run.toolsToken);
-    };
-    const connections = new AgentConnectionStore(host.store.database);
-    const connect = async (grant: AgentGrant, label = "Commands agent") => {
-      const record = await connections.create({
-        userId: owner,
-        label,
-        clientName: label,
-        accessMode: "full-access",
-        resource: new URL(mcpResourcePath, host.origin).href,
-        expiresAt: new Date(Date.now() + 60 * 60_000),
-        grant,
-      });
-      const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
-      await connections.connect(record.id, { accessHash: credentialHash(token) });
-      return {
-        id: record.id,
-        token,
-        client: await mcp(new URL(mcpResourcePath, host.origin), token),
-      };
-    };
-    const call = async (client: Client, name: string, args: Record<string, unknown>) =>
-      (await client.callTool({ name, arguments: args })) as {
-        isError?: boolean;
-        structuredContent?: Record<string, unknown>;
-        content?: unknown;
-      };
-    const rename = (name: string) => ({
-      command: {
-        type: "harness.rename",
-        environmentId: machine.environmentId,
-        harnessInstanceId: machine.harnessInstanceId,
-        name,
-      },
-    });
-
+    const {
+      host,
+      machine,
+      owner,
+      clients,
+      runFor,
+      runIds,
+      connections,
+      connect,
+      call,
+      rename,
+      task,
+    } = await commandHome(close);
     // Your own agent at Full access: it lists the change, reads its input, and makes it now.
     const full = await runFor("full-access", "commands-full");
     const useStandard = { command: { type: "ui.activate", platform: "web", buildId: null } };
@@ -131,7 +197,14 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     const available = (await call(full, "opensteer_commands", { family: "home" })).structuredContent
       ?.commands as { type: string }[];
     expect(available.map((item) => item.type)).toContain("ui.publish");
-    expect(available.map((item) => item.type)).not.toContain("ui.activate");
+    expect(available).toContainEqual(
+      expect.objectContaining({ type: "ui.activate", answer: "person action" }),
+    );
+    expect(
+      (await call(full, "opensteer_commands", { type: "ui.activate" })).structuredContent?.input,
+    ).toMatchObject({
+      required: expect.arrayContaining(["expectedActiveBuildId", "platform", "buildId"]),
+    });
     expect(available.map((item) => item.type)).not.toContain("ui.update");
     const families = await call(full, "opensteer_commands", {});
     expect(families.structuredContent?.families).toEqual(
@@ -289,7 +362,10 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     ).toEqual({
       status: "pending",
       requestId: request.id,
-      next: "This waits for the person in Opensteer. See it with opensteer_state, area requests.",
+      link: `[Request](opensteer:${request.id})`,
+      waitingFor: "person-action",
+      onPending: "return",
+      next: "This waits for the person in Opensteer. Use opensteer_request_read with requestId to check or wait.",
     });
     expect(await host.store.requests.get(request.id)).toMatchObject({ status: "pending" });
     await testRpcData(
@@ -304,7 +380,9 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       } as never,
       { headers: host.ownerHeaders },
     );
-    expect((await held).isError).not.toBe(true);
+    const declined = await held;
+    expect(declined.isError).not.toBe(true);
+    expect(declined.structuredContent).toMatchObject({ status: "declined", requestId: request.id });
     expect(await host.store.requests.get(request.id)).toMatchObject({ status: "declined" });
     expect(await host.store.getHarnessInstance(machine.harnessInstanceId as never)).toMatchObject({
       name: "Work",
@@ -354,6 +432,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       "settings",
       "connections",
       "devices",
+      "device-apps",
       "chats",
       "engines",
       "requests",
@@ -362,6 +441,26 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       const read = await call(full, "opensteer_state", { area });
       expect(read.isError, `${area}: ${JSON.stringify(read.content)}`).not.toBe(true);
       expect(read.structuredContent).toMatchObject({ area });
+      if (area === "device-apps") {
+        expect(read.structuredContent).toMatchObject({
+          view: {
+            installations: expect.any(Array),
+            connections: expect.any(Array),
+            setupRequests: expect.any(Array),
+            grants: expect.any(Array),
+            placements: expect.any(Array),
+          },
+        });
+        const setting = await call(full, "opensteer_commands", {
+          type: "settings.plugin.enabled.set",
+        });
+        expect(setting.structuredContent).toMatchObject({
+          sources: {
+            expectedRevision: "opensteer_state device-apps → placements[].revision",
+            target: "opensteer_state device-apps → placements[].target",
+          },
+        });
+      }
     }
     // A selected grant sees the devices of the apps it holds, and no other.
     const devicesSeen = async (client: Client) =>
@@ -435,6 +534,64 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       ]),
     );
     for (const harness of harnesses) expect(harness).not.toHaveProperty("config");
+    expect(engines.structuredContent).toMatchObject({
+      view: {
+        drivers: expect.arrayContaining([
+          expect.objectContaining({
+            environmentId: machine.environmentId,
+            driverKind: expect.any(String),
+            readiness: expect.any(String),
+          }),
+        ]),
+      },
+    });
+    expect(JSON.stringify(engines.structuredContent)).not.toMatch(
+      /manualCommand|verificationUrl|authorizationUrl|userCode|defaultValue/iu,
+    );
+    const configuration = await call(full, "opensteer_commands", {
+      type: "harness.model.configure",
+    });
+    expect(configuration.structuredContent).toMatchObject({
+      sources: { nativeModelId: expect.stringContaining("modelPage") },
+    });
+    const modelPage = { harnessInstanceId: machine.harnessInstanceId };
+    const modelRead = await call(full, "opensteer_state", { area: "engines", modelPage });
+    expect(modelRead.structuredContent, JSON.stringify(modelRead.content)).toMatchObject({
+      view: {
+        models: expect.arrayContaining([
+          expect.objectContaining({ nativeModelId: expect.any(String) }),
+        ]),
+      },
+    });
+    expect((await call(full, "opensteer_state", { area: "devices", modelPage })).isError).toBe(
+      true,
+    );
+    const addEngine = await call(full, "opensteer_commands", { type: "harness.create" });
+    expect(addEngine.structuredContent).toMatchObject({
+      sources: {
+        driverKind: expect.stringContaining("drivers[].driverKind"),
+        sourceId: expect.stringContaining("drivers[].sources[].sourceId"),
+      },
+    });
+    const sessions = await call(full, "opensteer_state", { area: "sessions" });
+    expect(sessions.structuredContent, JSON.stringify(sessions.content)).toMatchObject({
+      view: {
+        sessions: expect.arrayContaining([
+          expect.objectContaining({ id: expect.any(String), lastSeenAt: expect.any(String) }),
+        ]),
+      },
+    });
+    expect(JSON.stringify(sessions.structuredContent)).not.toMatch(
+      /userAgent|current|accessHash|cookie|token/iu,
+    );
+    const sources = await call(full, "opensteer_state", { area: "browser-sources" });
+    expect(sources.structuredContent, JSON.stringify(sources.content)).toMatchObject({
+      view: { sources: expect.any(Array) },
+    });
+    const remote = await call(full, "opensteer_state", { area: "remote-access" });
+    expect(remote.structuredContent, JSON.stringify(remote.content)).toMatchObject({
+      view: { mode: expect.any(String), generation: expect.any(Number) },
+    });
     // Below Full access, your own agent's requests area is its own task tree's, not every task's.
     const asker = await runFor("approval-required", "commands-asker");
     const stranger = await runFor("approval-required", "commands-stranger");
@@ -495,6 +652,19 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(chats.isError).toBe(true);
     expect(JSON.stringify(chats.content)).toBe(JSON.stringify(nowhere.content));
     const tasksOnly = await connect({ scope: "selected", tasks: true, resources: [] });
+    const automations = await call(tasksOnly.client, "opensteer_automation_list", {});
+    expect(automations.structuredContent, JSON.stringify(automations.content)).toMatchObject({
+      automations: [],
+    });
+    const automationRead = await call(tasksOnly.client, "opensteer_commands", {
+      type: "trigger.cancel",
+    });
+    expect(automationRead.structuredContent, JSON.stringify(automationRead.content)).toMatchObject({
+      sources: {
+        triggerId: "opensteer_automation_list → automations[].id",
+        occurrenceId: "opensteer_automation_read → occurrences[].id",
+      },
+    });
     const selectedDirectory = await call(tasksOnly.client, "opensteer_state", {
       area: "connections",
     });
@@ -509,7 +679,16 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     const selectedUi = await call(tasksOnly.client, "opensteer_command", useStandard);
     expect(selectedUi.isError).toBe(true);
     expect(selectedUi.content).toEqual(nowhere.content);
-    for (const area of ["settings", "engines", "chats", "ui"])
+    for (const area of [
+      "settings",
+      "engines",
+      "chats",
+      "ui",
+      "sessions",
+      "browser-sources",
+      "remote-access",
+      "device-apps",
+    ])
       expect((await call(tasksOnly.client, "opensteer_state", { area })).isError, area).toBe(true);
     const own = await call(tasksOnly.client, "opensteer_state", { area: "activity" });
     expect(own.isError).not.toBe(true);
@@ -766,6 +945,8 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       tasks: false,
       resources: [{ kind: "browser-profile", profileId: a.id }],
     });
+    for (const area of ["sessions", "remote-access", "browser-sources", "engines", "ui"])
+      expect((await call(holdsA.client, "opensteer_state", { area })).isError).toBe(true);
     const renameProfile = (profileId: string) => ({
       command: { type: "browser.profile.rename", profileId, name: "Renamed" },
     });
@@ -777,6 +958,41 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     });
     expect(onB.isError).toBe(true);
     expect(JSON.stringify(onB.content)).toBe(JSON.stringify(nothing.content));
+    // A browser grant alone can see its own proposals. It cannot see a task's
+    // or another connection's request, even if both use the same profile.
+    await host.store.database
+      .updateTable("agentConnections")
+      .set({ accessMode: "approval-required" })
+      .where("id", "=", holdsA.id)
+      .execute();
+    const direct = await call(holdsA.client, "opensteer_command", renameProfile(a.id));
+    expect(direct.structuredContent, JSON.stringify(direct.content)).toMatchObject({
+      status: "pending",
+      onPending: "return",
+    });
+    const profileRequest = RequestIdSchema.parse(direct.structuredContent?.requestId);
+    const directRead = await call(holdsA.client, "opensteer_request_read", {
+      requestId: profileRequest,
+      waitMs: 10,
+    });
+    expect(directRead.structuredContent, JSON.stringify(directRead.content)).toMatchObject({
+      request: { id: profileRequest, status: "pending" },
+    });
+    expect(
+      (await call(holdsA.client, "opensteer_request_read", { requestId: request.id })).isError,
+    ).toBe(true);
+    expect(
+      (await call(everything.client, "opensteer_request_read", { requestId: profileRequest }))
+        .isError,
+    ).toBe(true);
+    const watching = call(holdsA.client, "opensteer_request_read", {
+      requestId: profileRequest,
+      waitMs: 5_000,
+    });
+    await call(holdsA.client, "opensteer_command", { withdraw: profileRequest });
+    expect((await watching).structuredContent).toMatchObject({
+      request: { id: profileRequest, status: "withdrawn" },
+    });
     // Nor can a selected grant learn through its own Request what lies outside it (rule 5): one
     // that holds Tasks (so it reads its Requests) and profile A proposes a grant naming profile B,
     // and reads that Request back. The person's card names the profile; what the agent reads
@@ -857,6 +1073,10 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
           .structuredContent,
       );
     expect(await visible()).toContain(renameRequest);
+    const watchingBeforeChange = call(holdsAWithTasks.client, "opensteer_request_read", {
+      requestId: renameRequest,
+      waitMs: 2_000,
+    });
     const revision = (
       await host.store.database
         .selectFrom("agentConnections")
@@ -870,6 +1090,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       grant: { scope: "selected", tasks: true, resources: [] },
     });
     expect(await visible()).not.toContain(renameRequest);
+    expect((await watchingBeforeChange).isError).toBe(true);
     expect(await host.store.requests.get(renameRequest as never)).toMatchObject({
       status: "cancelled",
       cancellationReason: "authority-revoked",
@@ -898,9 +1119,8 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     const submitter = await connect({ scope: "everything" }, "Signing-in agent");
     const submitAsk = await call(submitter.client, "opensteer_command", {
       command: {
-        type: "harness.authentication.submit",
-        environmentId: machine.environmentId,
-        harnessInstanceId: machine.harnessInstanceId,
+        type: "plugin.oauthApp.save",
+        input: { issuer: "https://oauth.example.test", clientId: "client_123" },
       },
     });
     expect(submitAsk.structuredContent, JSON.stringify(submitAsk.content)).toMatchObject({
@@ -1077,7 +1297,6 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(mutating).toEqual([...doorRoutes.keys()].sort());
   } finally {
     for (const step of close) await step().catch(() => undefined);
-    await database.drop?.();
   }
 }, 180_000);
 
@@ -1522,212 +1741,399 @@ const doorRoutes = new Map<string, DoorRoute>([
   ],
 ]);
 
-it("reports a failed plugin build to the person and the connected agent that asked", async () => {
-  const database = await cloneTestDatabase("host");
-  const client = new Client({ name: "plugin-install", version: "1" });
-  const host = await startPrivateMachineHost(database.url, { logger: false });
-  const building = Promise.withResolvers<void>();
-  const finish = Promise.withResolvers<void>();
-  const message = "The OpenAPI document contains no supported operations.";
-  const install = vi.spyOn(host.runtime.plugins, "install").mockImplementation(async () => {
-    building.resolve();
-    await finish.promise;
-    return {
-      status: "build-error",
-      error: { message: message.replace("operations", "oper\u202eations\u200b") },
-    };
-  });
-  try {
-    const url = new URL(mcpResourcePath, host.origin);
-    const connections = new AgentConnectionStore(host.store.database);
-    const connection = await connections.create({
-      userId: host.ownerId,
-      label: "Plugin installer",
-      clientName: "Plugin installer",
-      accessMode: "approval-required",
-      resource: url.href,
-      expiresAt: new Date(Date.now() + 60_000),
-      grant: { scope: "everything" },
-    });
-    const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
-    expect(await connections.connect(connection.id, { accessHash: credentialHash(token) })).toBe(
-      true,
+it.each(["everything", "selected"] as const)(
+  "reports a failed plugin build and the installed ID without widening the %s grant",
+  async (scope) => {
+    const database = await cloneTestDatabase("host");
+    const client = new Client({ name: "plugin-install", version: "1" });
+    const { pluginFixtureRegistry, pluginFixtureFiles } = await pluginFixture();
+    const registry = await pluginFixtureRegistry(
+      undefined,
+      pluginFixtureFiles(1, ["api.fixture.invalid"]),
     );
-    await client.connect(
-      new StreamableHTTPClientTransport(url, {
-        requestInit: { headers: { authorization: `Bearer ${token}` } },
-      }) as unknown as Transport,
-    );
-    const asked = await client.callTool({
-      name: "opensteer_command",
-      arguments: {
-        command: {
-          type: "plugins.install",
-          source: { kind: "openapi", name: "Petstore", url: "https://example.test/openapi.json" },
-        },
+    const host = await startPrivateMachineHost(database.url, {
+      logger: false,
+      pluginEngine: {
+        npmRegistry: registry.origin,
+        catalogUrl: `${registry.origin}/catalog`,
+        selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
       },
     });
-    expect(asked.isError, JSON.stringify(asked.content)).not.toBe(true);
-    expect(asked.structuredContent).toMatchObject({
-      status: "pending",
-      requestId: expect.any(String),
+    const realInstall = host.runtime.plugins.install.bind(host.runtime.plugins);
+    const building = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const message = "The OpenAPI document contains no supported operations.";
+    const install = vi.spyOn(host.runtime.plugins, "install").mockImplementation(async () => {
+      building.resolve();
+      await finish.promise;
+      return {
+        status: "build-error",
+        error: { message: message.replace("operations", "oper\u202eations\u200b") },
+      };
     });
-    expect(install).not.toHaveBeenCalled();
-    const requestId = RequestIdSchema.parse(
-      (asked.structuredContent as { requestId?: unknown } | undefined)?.requestId,
-    );
-    const input = {
-      type: "request.command.approve",
-      idempotencyKey: randomUUID(),
-      requestId,
-      expectedRevision: (await host.store.requests.revision(requestId))!,
-    } as const;
-    const approve = () =>
-      testRpcData(host.origin, "commands.dispatch", input, { headers: host.ownerHeaders });
-    const approval = approve();
-    void approval.catch(() => undefined);
     try {
-      await Promise.race([building.promise, approval]);
-      expect(install).toHaveBeenCalledTimes(1);
-      expect.soft(await host.store.requests.get(requestId)).toMatchObject({
-        status: "fulfilled",
-        command: { outcome: { status: "running" } },
-        presentation: { detail: expect.stringContaining("it is being done") },
+      const url = new URL(mcpResourcePath, host.origin);
+      const connections = new AgentConnectionStore(host.store.database);
+      const grant: AgentGrant =
+        scope === "everything" ? { scope } : { scope, tasks: true, resources: [] };
+      const connection = await connections.create({
+        userId: host.ownerId,
+        label: "Plugin installer",
+        clientName: "Plugin installer",
+        accessMode: "approval-required",
+        resource: url.href,
+        expiresAt: new Date(Date.now() + 5 * 60_000),
+        grant,
       });
-    } finally {
-      finish.resolve();
-    }
-    const outcome = {
-      status: "failed",
-      message: `The plugin did not build: ${message}`,
-      result: { type: "plugins.install", result: { status: "build-error", message } },
-    };
-    expect(await approval).toMatchObject({ outcome });
-    const attempt = await host.store.database
-      .selectFrom("commandAttempts")
-      .selectAll()
-      .where("callerKey", "=", `request:${requestId}`)
-      .executeTakeFirstOrThrow();
-    expect(attempt).toMatchObject({ state: "failed", outcome });
-    expect(await host.store.requests.get(requestId)).toMatchObject({
-      status: "fulfilled",
-      command: { outcome },
-      presentation: {
-        title: expect.stringMatching(/^Did not happen/u),
-        detail: expect.stringContaining(
-          `You approved this, but the plugin did not build: ${message}`,
-        ),
-      },
-    });
-    // If writing the Request's receipt was interrupted, the same approval reads what the
-    // attempt recorded. It never sends another install.
-    await host.store.database
-      .updateTable("requests")
-      .set({ command: sql`jsonb_set(command, '{outcome}', '{"status":"running"}')` })
-      .where("id", "=", requestId)
-      .execute();
-    expect(await approve()).toMatchObject({ outcome });
-    expect(install).toHaveBeenCalledTimes(1);
-    const seen = await client.callTool({
-      name: "opensteer_state",
-      arguments: { area: "requests" },
-    });
-    expect(seen.isError, JSON.stringify(seen.content)).not.toBe(true);
-    expect(seen.structuredContent).toMatchObject({
-      view: {
-        requests: expect.arrayContaining([
-          {
-            request: expect.objectContaining({
-              id: requestId,
-              status: "approved-failed",
-              message: outcome.message,
-            }),
-          },
-        ]),
-      },
-    });
-    expect(await host.store.database.selectFrom("plugins").select("id").execute()).toEqual([]);
-    const askAgain = async (name: string) => {
-      const result = await client.callTool({
+      const token = `${connectionCredentialPrefix}${randomBytes(32).toString("base64url")}`;
+      expect(await connections.connect(connection.id, { accessHash: credentialHash(token) })).toBe(
+        true,
+      );
+      await client.connect(
+        new StreamableHTTPClientTransport(url, {
+          requestInit: { headers: { authorization: `Bearer ${token}` } },
+        }) as unknown as Transport,
+      );
+      const asked = await client.callTool({
         name: "opensteer_command",
         arguments: {
           command: {
             type: "plugins.install",
-            source: { kind: "openapi", name, url: `https://example.test/${name}.json` },
+            source: { kind: "openapi", name: "Petstore", url: "https://example.test/openapi.json" },
           },
         },
       });
-      expect(result.structuredContent).toMatchObject({ status: "pending" });
-      return RequestIdSchema.parse(
-        (result.structuredContent as { requestId?: unknown } | undefined)?.requestId,
+      expect(asked.isError, JSON.stringify(asked.content)).not.toBe(true);
+      expect(asked.structuredContent).toMatchObject({
+        status: "pending",
+        requestId: expect.any(String),
+      });
+      expect(install).not.toHaveBeenCalled();
+      const requestId = RequestIdSchema.parse(
+        (asked.structuredContent as { requestId?: unknown } | undefined)?.requestId,
       );
-    };
-    const declinedId = await askAgain("Declined");
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "request.respond",
+      const input = {
+        type: "request.command.approve",
         idempotencyKey: randomUUID(),
-        requestId: declinedId,
-        expectedRevision: (await host.store.requests.revision(declinedId))!,
-        response: { kind: "form", answers: { decision: ["decline"] } },
-      },
-      { headers: host.ownerHeaders },
-    );
-    expect(install).toHaveBeenCalledTimes(1);
-    expect(await host.store.requests.get(declinedId)).toMatchObject({ status: "declined" });
-    const warnings = ["GET /orders — This operation cannot be exposed as a tool."];
-    install.mockResolvedValueOnce({
-      status: "installed",
-      plugin: { id: "petstore" },
-      version: { id: "v1" },
-      warnings,
-    } as never);
-    const installedId = await askAgain("Installed");
-    await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        ...input,
-        idempotencyKey: randomUUID(),
-        requestId: installedId,
-        expectedRevision: (await host.store.requests.revision(installedId))!,
-      },
-      { headers: host.ownerHeaders },
-    );
-    const settled = await client.callTool({
-      name: "opensteer_state",
-      arguments: { area: "requests" },
-    });
-    expect(settled.structuredContent).toMatchObject({
-      view: {
-        requests: expect.arrayContaining([
-          {
-            request: expect.objectContaining({
-              id: declinedId,
-              status: "declined",
-              next: "The person declined. Do not ask again unless something changes.",
-            }),
+        requestId,
+        expectedRevision: (await host.store.requests.revision(requestId))!,
+      } as const;
+      const approve = () =>
+        testRpcData(host.origin, "commands.dispatch", input, { headers: host.ownerHeaders });
+      const approval = approve();
+      void approval.catch(() => undefined);
+      try {
+        await Promise.race([building.promise, approval]);
+        expect(install).toHaveBeenCalledTimes(1);
+        expect.soft(await host.store.requests.get(requestId)).toMatchObject({
+          status: "fulfilled",
+          command: { outcome: { status: "running" } },
+          presentation: { detail: expect.stringContaining("it is being done") },
+        });
+      } finally {
+        finish.resolve();
+      }
+      const outcome = {
+        status: "failed",
+        message: `The plugin did not build: ${message}`,
+        result: { type: "plugins.install", result: { status: "build-error", message } },
+      };
+      expect(await approval).toMatchObject({ outcome });
+      const attempt = await host.store.database
+        .selectFrom("commandAttempts")
+        .selectAll()
+        .where("callerKey", "=", `request:${requestId}`)
+        .executeTakeFirstOrThrow();
+      expect(attempt).toMatchObject({ state: "failed", outcome });
+      expect(await host.store.requests.get(requestId)).toMatchObject({
+        status: "fulfilled",
+        command: { outcome },
+        presentation: {
+          title: expect.stringMatching(/^Did not happen/u),
+          detail: expect.stringContaining(
+            `You approved this, but the plugin did not build: ${message}`,
+          ),
+        },
+      });
+      // If writing the Request's receipt was interrupted, the same approval reads what the
+      // attempt recorded. It never sends another install.
+      await host.store.database
+        .updateTable("requests")
+        .set({ command: sql`jsonb_set(command, '{outcome}', '{"status":"running"}')` })
+        .where("id", "=", requestId)
+        .execute();
+      expect(await approve()).toMatchObject({ outcome });
+      expect(install).toHaveBeenCalledTimes(1);
+      const seen = await client.callTool({
+        name: "opensteer_state",
+        arguments: { area: "requests" },
+      });
+      expect(seen.isError, JSON.stringify(seen.content)).not.toBe(true);
+      expect(seen.structuredContent).toMatchObject({
+        view: {
+          requests: expect.arrayContaining([
+            {
+              request: expect.objectContaining({
+                id: requestId,
+                status: "approved-failed",
+                message: outcome.message,
+              }),
+            },
+          ]),
+        },
+      });
+      expect(await host.store.database.selectFrom("plugins").select("id").execute()).toEqual([]);
+      const askAgain = async (name: string, catalogId?: string) => {
+        const result = await client.callTool({
+          name: "opensteer_command",
+          arguments: {
+            command: {
+              type: "plugins.install",
+              source: catalogId
+                ? { kind: "catalog", catalogId }
+                : { kind: "openapi", name, url: `https://example.test/${name}.json` },
+            },
           },
-          {
-            request: expect.objectContaining({
-              id: installedId,
-              status: "approved-done",
-              warnings,
-            }),
+        });
+        expect(result.structuredContent).toMatchObject({ status: "pending" });
+        return RequestIdSchema.parse(
+          (result.structuredContent as { requestId?: unknown } | undefined)?.requestId,
+        );
+      };
+      const declinedId = await askAgain("Declined");
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "request.respond",
+          idempotencyKey: randomUUID(),
+          requestId: declinedId,
+          expectedRevision: (await host.store.requests.revision(declinedId))!,
+          response: { kind: "form", answers: { decision: ["decline"] } },
+        },
+        { headers: host.ownerHeaders },
+      );
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(await host.store.requests.get(declinedId)).toMatchObject({ status: "declined" });
+      const warnings = ["GET /orders — This operation cannot be exposed as a tool."];
+      // Keep a warning on the real catalog build to exercise its projection as well.
+      install.mockImplementationOnce(async (...args) => {
+        const built = await realInstall(...args);
+        return built.status === "installed" ? { ...built, warnings } : built;
+      });
+      const catalog = await client.callTool({
+        name: "opensteer_plugin_catalog",
+        arguments: { search: "fixture" },
+      });
+      expect(catalog.structuredContent, JSON.stringify(catalog.content)).toMatchObject({
+        items: expect.arrayContaining([expect.objectContaining({ id: "fixture" })]),
+      });
+      const { id: catalogId } = (
+        catalog.structuredContent as { items: { id: string }[] }
+      ).items.find((item) => item.id === "fixture")!;
+      const installedId = await askAgain("Installed", catalogId);
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          ...input,
+          idempotencyKey: randomUUID(),
+          requestId: installedId,
+          expectedRevision: (await host.store.requests.revision(installedId))!,
+        },
+        { headers: host.ownerHeaders },
+      );
+      const installed = await host.store.database
+        .selectFrom("plugins")
+        .select("id")
+        .executeTakeFirstOrThrow();
+      const receipt = await client.callTool({
+        name: "opensteer_request_read",
+        arguments: { requestId: installedId },
+      });
+      expect(receipt.structuredContent).toMatchObject({
+        request: {
+          id: installedId,
+          status: "approved-done",
+          outcome: {
+            status: "done",
+            result: {
+              type: "plugins.install",
+              result: { status: "installed", pluginId: installed.id },
+            },
           },
-        ]),
-      },
-    });
-  } finally {
-    finish.resolve();
-    install.mockRestore();
-    await client.close();
-    await host.close();
-    await database.drop();
-  }
-});
+        },
+      });
+      expect(JSON.stringify(receipt.structuredContent)).not.toContain(warnings[0]);
+      if (scope === "selected") {
+        // Installation creates an item. Only a separate grant change can make
+        // that item reachable to the connection that asked for it.
+        const target = { pluginId: installed.id, requirement: "service", scope: "user" } as const;
+        const requestLink = () =>
+          client.callTool({
+            name: "opensteer_command",
+            arguments: { command: { type: "plugins.account.link", ...target } },
+          });
+        expect((await requestLink()).structuredContent).toMatchObject({
+          error: { code: "not_found" },
+        });
+        const directory = await client.callTool({
+          name: "opensteer_state",
+          arguments: { area: "connections" },
+        });
+        const row = (
+          directory.structuredContent as {
+            view: { connections: { id: string; grantRevision: number }[] };
+          }
+        ).view.connections[0]!;
+        expect(row).toMatchObject({ id: connection.id, grantRevision: 1, grant });
+        const change = await client.callTool({
+          name: "opensteer_command",
+          arguments: {
+            command: {
+              type: "connection.update",
+              connectionId: row.id,
+              expectedRevision: row.grantRevision,
+              grant: {
+                scope,
+                tasks: true,
+                resources: [
+                  {
+                    kind: "plugin",
+                    target: { kind: "installed", pluginId: installed.id },
+                    access: "read-write",
+                  },
+                ],
+              },
+            },
+          },
+        });
+        expect(change.structuredContent, JSON.stringify(change.content)).toMatchObject({
+          status: "pending",
+        });
+        expect((await requestLink()).structuredContent).toMatchObject({
+          error: { code: "not_found" },
+        });
+        expect(await connections.list(host.ownerId, { ids: [connection.id] })).toMatchObject([
+          { grant, grantRevision: 1 },
+        ]);
+        const grantRequest = RequestIdSchema.parse(
+          (change.structuredContent as { requestId?: string }).requestId,
+        );
+        const granted = await testRpcData(
+          host.origin,
+          "commands.dispatch",
+          {
+            ...input,
+            idempotencyKey: randomUUID(),
+            requestId: grantRequest,
+            expectedRevision: (await host.store.requests.revision(grantRequest))!,
+          },
+          { headers: host.ownerHeaders },
+        );
+        expect(granted).toMatchObject({ outcome: { status: "done" } });
+        const grantedConnections = await connections.list(host.ownerId, { ids: [connection.id] });
+        expect(grantedConnections).toMatchObject([
+          {
+            grantRevision: 2,
+            grant: {
+              scope: "selected",
+              resources: [
+                {
+                  kind: "plugin",
+                  target: { kind: "installed", pluginId: installed.id },
+                  access: "read-write",
+                },
+              ],
+            },
+          },
+        ]);
+        const link = await requestLink();
+        expect(link.structuredContent, JSON.stringify(link.content)).toMatchObject({
+          status: "pending",
+          waitingFor: "person-action",
+          onPending: "return",
+        });
+        const linkId = RequestIdSchema.parse(
+          (link.structuredContent as { requestId?: string }).requestId,
+        );
+        const follow = (waitMs = 0) =>
+          client.callTool({
+            name: "opensteer_request_read",
+            arguments: { requestId: linkId, ...(waitMs ? { waitMs } : {}) },
+          });
+        const pending = await follow();
+        expect(pending.structuredContent).toMatchObject({
+          request: {
+            id: linkId,
+            type: "plugins.account.link",
+            status: "pending",
+            waitingFor: "person-action",
+          },
+        });
+        const owner = { headers: host.ownerHeaders };
+        const review = await testRpcData(host.origin, "plugins.account.review", target, owner);
+        const connected = await testRpcData(
+          host.origin,
+          "commands.dispatch",
+          {
+            type: "plugins.account.create",
+            idempotencyKey: randomUUID(),
+            provider: review.requirement.provider,
+            method: review.methods[0]!.method,
+            fields: { token: "fixture-account-key" },
+            link: { ...target, consent: review.consent },
+          },
+          owner,
+        );
+        if (connected.type !== "plugins.account.create")
+          throw new Error("Expected a linked fixture account");
+        const finished = await follow(10000);
+        expect(finished.structuredContent).toMatchObject({
+          request: { id: linkId, type: "plugins.account.link", status: "done-by-person" },
+        });
+        const seen = JSON.stringify([link, pending, finished]);
+        for (const value of ["fixture-account-key", review.consent.digest, connected.account.id])
+          expect(seen).not.toContain(value);
+        expect((await connections.list(host.ownerId, { ids: [connection.id] }))[0]).toMatchObject({
+          grant: grantedConnections[0]!.grant,
+          grantRevision: 2,
+        });
+      }
+      const settled = await client.callTool({
+        name: "opensteer_state",
+        arguments: { area: "requests" },
+      });
+      expect(settled.structuredContent).toMatchObject({
+        view: {
+          requests: expect.arrayContaining([
+            {
+              request: expect.objectContaining({
+                id: declinedId,
+                status: "declined",
+                next: "The person declined. Do not ask again unless something changes.",
+              }),
+            },
+            {
+              request: expect.objectContaining({
+                id: installedId,
+                status: "approved-done",
+                warnings,
+              }),
+            },
+          ]),
+        },
+      });
+    } finally {
+      finish.resolve();
+      install.mockRestore();
+      await client.close();
+      await host.close();
+      await registry.close();
+      await database.drop();
+    }
+  },
+);
 
 it("keeps the plugin engine idle when a connected agent discovers an empty inventory", async () => {
   const database = await cloneTestDatabase("host");

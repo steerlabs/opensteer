@@ -144,7 +144,11 @@ export interface PluginOwnerApiOptions {
   readonly assertOwner: (userId: UserId) => Promise<void>;
   /** The owner's device data apps and local servers in the plugin namespace, read live. */
   readonly localTools?: (owner: UserId, id?: string) => Promise<readonly LocalTool[]>;
-  readonly cancelPlugin?: (owner: UserId, plugin: string) => Promise<void>;
+  readonly cancelPlugin?: (
+    owner: UserId,
+    plugin: string,
+    reason: "off" | "account",
+  ) => Promise<void>;
   /** Tells the owner's clients to reread what they show. */
   readonly changed: (owner: UserId, change?: PluginChange) => void;
   /** A published version has a page: counted, anonymously, as the `app_publish` feature. */
@@ -206,6 +210,15 @@ export class PluginOwnerApi {
   }
   #call<T>(promise: Promise<T>): Promise<T> {
     return promise.catch(hostError);
+  }
+
+  async ruleChanged(
+    userId: UserId,
+    { pluginId, accessChanged, narrowed, off }: import("@opensteer/database").PluginRuleEffect,
+  ) {
+    if (off || narrowed)
+      await this.#options.cancelPlugin?.(userId, pluginId, off ? "off" : "account");
+    this.#options.changed(userId, accessChanged ? pageChange(pluginId) : { pluginIds: [pluginId] });
   }
 
   /** Every plugin an agent may see, as its list shows it: the inventory cut to `visible`. */
@@ -672,13 +685,12 @@ export class PluginOwnerApi {
           command.accountAccess,
           command.expectedAccountAccess,
         );
-        if (command.access === "off" || narrowed)
-          await this.#options.cancelPlugin?.(userId, pluginId);
-        // Only changing plugin access takes the page away or brings it back.
-        this.#options.changed(
-          userId,
-          accessChanged ? pageChange(pluginId) : { pluginIds: [pluginId] },
-        );
+        await this.ruleChanged(userId, {
+          pluginId,
+          accessChanged,
+          narrowed,
+          off: command.access === "off",
+        });
         return {
           type: command.type,
           access: command.access,
@@ -733,7 +745,7 @@ export class PluginOwnerApi {
           service.removeAccount({ account: command.accountId }, owner),
         );
         await Promise.all(
-          affectedPlugins.map((plugin) => this.#options.cancelPlugin?.(userId, plugin)),
+          affectedPlugins.map((plugin) => this.#options.cancelPlugin?.(userId, plugin, "account")),
         );
         changed();
         return { type: command.type };
@@ -754,7 +766,7 @@ export class PluginOwnerApi {
             owner,
           ),
         );
-        await this.#options.cancelPlugin?.(userId, command.pluginId);
+        await this.#options.cancelPlugin?.(userId, command.pluginId, "account");
         changed();
         return { type: command.type };
       case "plugins.schedule.configure":

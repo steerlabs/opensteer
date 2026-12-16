@@ -90,6 +90,7 @@ export async function preparePendingCancellation(
       .clearSelect()
       .select("id")
       .where("mode", "=", "durable")
+      .where(sql<boolean>`command->>'resumeTask' is distinct from 'false'`)
       .where("originatingConnectionId", "is", null)
       .orderBy("id", "asc")
       .execute();

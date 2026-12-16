@@ -22,6 +22,7 @@ import {
   chromeConnectPagePath,
   realtimeIdleProbeDeadlineMs,
   realtimeIdleProbeMs,
+  unwrapRpcResult,
 } from "@opensteer/client/host";
 
 document.documentElement.dataset.opensteerWebBuild = personalWebBuildId;
@@ -183,6 +184,7 @@ async function renderOpensteer(): Promise<void> {
               const mockHome = search.get("mock-home");
               const agentFixtures = agents ? mockConnectedAgents(agents) : null;
               const client = new MockHostClient({
+                accessRulesAvailable: search.has("mock-access"),
                 ...(cloudScene ? { portalOrigin: "https://app.opensteer.example" } : {}),
                 ...(mockHome === "server" ||
                 mockHome === "cloud" ||
@@ -350,6 +352,15 @@ async function renderOpensteer(): Promise<void> {
                 host: client.rpc,
               });
               if (!bridge) return client;
+              if (client.accessRulesAvailable()) {
+                bridge.computerUseSetupApps = async (input) => {
+                  const runnerId = client.getSnapshot().machines.find((m) => m.kind === "home")!.id;
+                  return unwrapRpcResult(
+                    await client.rpc["integration.computer.apps.installed"]({ ...input, runnerId }),
+                  );
+                };
+                bridge.pickFolder = async () => ({ path: "/Users/alex/Documents" });
+              }
               if (cloud)
                 Object.assign(bridge, {
                   cloudComputerRead: () => cloud.read(),

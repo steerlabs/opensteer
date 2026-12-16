@@ -137,6 +137,7 @@ const harness = {
 };
 // These integration tests use another workspace's built files without importing its code.
 const integrationArtifactPackages = {
+  "tests/personal-actions.integration.test.ts": "@opensteer/web",
   "apps/host/src/browser/browser-source-journey.integration.test.ts":
     "@opensteer/browser-extension",
 };

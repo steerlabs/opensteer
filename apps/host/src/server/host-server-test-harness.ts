@@ -78,7 +78,7 @@ export function hostServerTestDependencies(
     harnessAuthenticationCoordinator: new HarnessAuthenticationCoordinator({
       harnesses: { getHarnessInstance: async () => null },
       runners: {
-        isAvailable: () => false,
+        identityForEnvironment: () => undefined,
         manageHarnessAuthentication: async () => {
           throw new Error("No Runner is connected in this fixture");
         },

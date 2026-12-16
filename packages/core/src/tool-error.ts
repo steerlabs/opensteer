@@ -12,6 +12,11 @@ export const ToolErrorSchema = z.strictObject({
   device: z
     .strictObject({ id: z.string().min(1).max(100), name: z.string().min(1).max(200) })
     .optional(),
+  /**
+   * The setting that refused it, as `AccessRefusalSchema` in the protocol reads it, so an app can
+   * say so in its own words and link there. Structured only, like `device`.
+   */
+  access: z.record(z.string(), z.unknown()).optional(),
 });
 export const ToolErrorViewSchema = z.object({
   ...ToolErrorSchema.shape,
@@ -37,10 +42,11 @@ export const BlockedSchema = z.strictObject({
 export type Blocked = z.infer<typeof BlockedSchema>;
 
 export class ToolBlockedError extends Error {
-  readonly blocked: Blocked;
+  /** With the person's setting that refused it, where one did. */
+  readonly blocked: Blocked & Pick<ToolError, "access">;
   readonly receipt: ToolFailureReceipt | undefined;
 
-  constructor(blocked: Blocked, receipt?: ToolFailureReceipt) {
+  constructor(blocked: Blocked & Pick<ToolError, "access">, receipt?: ToolFailureReceipt) {
     super(blocked.message);
     this.blocked = blocked;
     this.receipt = receipt;

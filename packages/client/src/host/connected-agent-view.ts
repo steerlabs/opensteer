@@ -632,6 +632,7 @@ export function connectedAgentDetail(
 export interface AgentGrantDraft {
   readonly scope: "selected" | "everything";
   readonly tasks: boolean;
+  readonly files?: readonly string[];
   /** Chosen existing resources, by `agentGrantResourceKey`. */
   readonly resources: readonly AgentGrantResource[];
   /**
@@ -653,6 +654,7 @@ export function draftFromGrant(grant: AgentGrant, chat?: ChatGrantShape): AgentG
         scope: "selected",
         tasks: chat !== undefined || grant.tasks,
         resources: grant.resources,
+        ...(grant.files?.length ? { files: grant.files } : {}),
         newProfile: null,
       };
 }
@@ -686,7 +688,12 @@ export function grantFromDraft(draft: AgentGrantDraft, createdProfileId?: string
         },
       ]
     : draft.resources;
-  return { scope: "selected", tasks: draft.tasks, resources: canonicalResources(resources) };
+  return {
+    scope: "selected",
+    tasks: draft.tasks,
+    resources: canonicalResources(resources),
+    ...(draft.files?.length ? { files: [...draft.files].sort() } : {}),
+  };
 }
 
 function canonicalResources(resources: readonly AgentGrantResource[]): AgentGrantResource[] {
@@ -755,6 +762,7 @@ export function draftChoosesSomething(draft: AgentGrantDraft): boolean {
   return (
     draft.scope === "everything" ||
     draft.tasks ||
+    (draft.files?.length ?? 0) > 0 ||
     draft.resources.length > 0 ||
     draft.newProfile !== null
   );
@@ -776,7 +784,12 @@ export function draftSharedProfiles(draft: AgentGrantDraft, names: GrantNames): 
 export function sameGrant(left: AgentGrant, right: AgentGrant): boolean {
   if (left.scope !== right.scope) return false;
   if (left.scope === "everything" || right.scope === "everything") return true;
-  if (left.tasks !== right.tasks) return false;
+  if (
+    left.tasks !== right.tasks ||
+    JSON.stringify([...(left.files ?? [])].sort()) !==
+      JSON.stringify([...(right.files ?? [])].sort())
+  )
+    return false;
   const a = canonicalResources(left.resources);
   const b = canonicalResources(right.resources);
   return (
@@ -789,6 +802,7 @@ export function sameGrant(left: AgentGrant, right: AgentGrant): boolean {
         resource.kind !== "plugin" ||
         (other.kind === "plugin" &&
           resource.access === other.access &&
+          JSON.stringify(resource.tools) === JSON.stringify(other.tools) &&
           accountAccessCovers(resource.accounts, other.accounts) &&
           accountAccessCovers(other.accounts, resource.accounts))
       );

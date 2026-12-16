@@ -531,7 +531,16 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
       command,
       this.#door(caller, this.#registry(writeKey, ownTask)),
     );
-    return toToolWriteResult(outcome);
+    const result = toToolWriteResult(outcome);
+    // The interpreter can select a tool or account from data it reads at run time.
+    // Saving a script never runs it to discover those dependencies.
+    if (outcome.status === "done" && "script" in input && input.script)
+      return {
+        ...result,
+        accessNote:
+          "Opensteer checks access when this automation runs. If it needs something on Ask first, the person will get a request in Needs you.",
+      };
+    return result;
   }
 }
 

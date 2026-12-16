@@ -1,4 +1,4 @@
-import { requestDecision } from "@opensteer/client/host";
+import { requestDecision, threadPlacementOptions } from "@opensteer/client/host";
 // @vitest-environment happy-dom
 import { controlledClientSession } from "@opensteer/client/test-support";
 import { DeviceIdSchema } from "@opensteer/core";
@@ -205,7 +205,49 @@ vi.mock("../markdown/markdown.js", () => ({
   Markdown: ({ text }: { text: string }) => <p>{text}</p>,
 }));
 // A question opens as its card, which question.interaction.test.tsx covers.
-vi.mock("./waiting-questions.js", () => ({ QuestionCard: () => null }));
+vi.mock("./waiting-questions.js", () => ({
+  QuestionCard: ({
+    onSignIn,
+    surface,
+  }: {
+    onSignIn: (input: unknown) => void;
+    surface: SurfaceModel;
+  }) => (
+    <button
+      onClick={() =>
+        onSignIn({
+          ...surface.request.command?.command,
+          title: "Sign in to Muse",
+          whereLabel: "Mac",
+        })
+      }
+    >
+      Sign in
+    </button>
+  ),
+}));
+vi.mock("../screens/account-sign-in-sheet.js", () => ({
+  AccountSignInSheet: () => <div>Nested modal</div>,
+  AccountSignInAside: () => null,
+  AccountSignInStep: ({
+    title,
+    onClose,
+    onDone,
+    onShowTab,
+  }: {
+    title: string;
+    onClose: () => void;
+    onDone: (result: { accountLabel: string }) => void;
+    onShowTab?: unknown;
+  }) => (
+    <>
+      <button data-browser={!!onShowTab} onClick={onClose}>
+        {title}
+      </button>
+      <button onClick={() => onDone({ accountLabel: "Second account" })}>Finish sign-in</button>
+    </>
+  ),
+}));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock("react-native-safe-area-context", () => ({
@@ -280,7 +322,7 @@ describe("RequestSheetContent computer owner approvals", () => {
         machines: [studio],
       });
       expect(review).not.toHaveBeenCalled();
-      await click("Allow");
+      await click("Always allow");
       if (definitionId === "macos-app") {
         expect(review).toHaveBeenCalledOnce();
         // Nothing is presented over a sheet: the review is a step of this one, under its bar,
@@ -292,7 +334,7 @@ describe("RequestSheetContent computer owner approvals", () => {
         );
         expect(document.querySelectorAll('[aria-label="Close"]')).toHaveLength(1);
         expect(text()).toContain("Not now");
-        await click("Allow");
+        await click("Always allow");
         expect(dispatch).toHaveBeenCalledWith(
           expect.objectContaining({
             type: "integration.computer.setup.respond",
@@ -328,7 +370,7 @@ describe("RequestSheetContent computer owner approvals", () => {
       const dispatch = vi.fn(async (command: { type: string }) => ({ type: command.type }));
       const review = computerAppReview(request);
       await render(surface(request), dispatch, { review });
-      await click("Allow");
+      await click("Always allow");
       expect(text()).toContain("Allow macos-app?");
       if (way === "the bar's Back") await click("Back");
       else
@@ -340,8 +382,8 @@ describe("RequestSheetContent computer owner approvals", () => {
       expect(text()).not.toContain("Allow macos-app?");
       expect(document.querySelector('[data-testid="sheet-bar"] [aria-label="Back"]')).toBeNull();
       expect(hardwareBack.handlers.size).toBe(0);
-      expect(button("Allow").disabled).toBe(false);
-      await click("Allow");
+      expect(button("Always allow").disabled).toBe(false);
+      await click("Always allow");
       expect(review).toHaveBeenCalledTimes(2);
       expect(dispatch).not.toHaveBeenCalled();
       expect(document.querySelector("[data-modal]")).toBeNull();
@@ -353,10 +395,10 @@ describe("RequestSheetContent computer owner approvals", () => {
     const dispatch = vi.fn(async (command: { type: string }) => ({ type: command.type }));
     const review = computerAppReview(request);
     await render(surface(request), dispatch, { review });
-    await click("Allow");
+    await click("Always allow");
     await closeAndReopen();
     expect(document.querySelector("[data-modal]")).toBeNull();
-    await click("Allow");
+    await click("Always allow");
     expect(review).toHaveBeenCalledTimes(2);
     expect(dispatch).not.toHaveBeenCalled();
   });
@@ -372,14 +414,14 @@ describe("RequestSheetContent computer owner approvals", () => {
     );
     const review = computerAppReview(request);
     await render(surface(request), dispatch, { review });
-    await click("Allow");
-    await click("Allow");
+    await click("Always allow");
+    await click("Always allow");
     await closeAndReopen();
-    await click("Allow");
+    await click("Always allow");
     expect(review).toHaveBeenCalledTimes(2);
-    expect(button("Allow").disabled).toBe(true);
+    expect(button("Always allow").disabled).toBe(true);
     await act(async () => fail?.(new Error("offline")));
-    await click("Allow");
+    await click("Always allow");
     expect(dispatch).toHaveBeenCalledTimes(2);
     // An answer on its way outlives its sheet, so this one has to finish too.
     await act(async () => fail?.(new Error("offline")));
@@ -395,10 +437,10 @@ describe("RequestSheetContent computer owner approvals", () => {
         }),
     );
     await render(surface(request), dispatch, { review: computerAppReview(request) });
-    await click("Allow");
-    await click("Allow");
+    await click("Always allow");
+    await click("Always allow");
     await closeAndReopen();
-    await click("Allow");
+    await click("Always allow");
     await act(async () => land?.({ type: "integration.computer.setup.respond" }));
     expect(document.querySelector("[data-modal]")).toBeNull();
     expect(dispatch).toHaveBeenCalledOnce();
@@ -413,10 +455,10 @@ describe("RequestSheetContent computer owner approvals", () => {
         }),
     );
     await render(surface(request), vi.fn(), { review });
-    await click("Allow");
+    await click("Always allow");
     await closeAndReopen();
     expect(text()).not.toContain("Couldn't confirm your answer was sent.");
-    expect(button("Allow").disabled).toBe(false);
+    expect(button("Always allow").disabled).toBe(false);
   });
 });
 
@@ -618,7 +660,7 @@ describe("RequestSheetContent saved-password sign-ins", () => {
 
     expect(text()).toContain("Sign in to github.com");
     expect(text()).toContain(
-      "Opensteer fills your saved login on github.com, and in apps on your devices, like your phone, for Opensteer and external agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.",
+      "Opensteer fills your saved login on github.com, and in apps on your devices, like your phone, for Opensteer and connected agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.",
     );
     expect(text()).toContain("Agent’s reason");
     // A phone keeps no passwords: the sign-in names the Mac whose saved login it uses.
@@ -928,7 +970,7 @@ describe("RequestSheetContent external requests", () => {
     }));
     await render(surface(request), dispatch, { machines: [laptop] });
     expect(text()).toContain("Let your agent use Apps on MacBook Pro (2)?");
-    await click("Allow");
+    await click("Always allow");
     expect(dispatch).toHaveBeenCalledWith({
       expectedRevision: 7,
       idempotencyKey: expect.any(String),
@@ -973,7 +1015,7 @@ describe("RequestSheetContent external requests", () => {
       machine.access!.policy.shares = [{ path: "/current", mode: "read" }];
     });
     await render(surface(request), dispatch, { machines: [machine], refresh });
-    await click("Allow");
+    await click("Always allow");
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(dispatch).toHaveBeenNthCalledWith(
       2,
@@ -984,9 +1026,9 @@ describe("RequestSheetContent external requests", () => {
     );
     expect(refresh).toHaveBeenCalled();
     expect(text()).toContain("Couldn't confirm your answer was sent.");
-    expect(button("Allow").disabled).toBe(false);
+    expect(button("Always allow").disabled).toBe(false);
     succeeds = true;
-    await click("Allow");
+    await click("Always allow");
     expect(dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({ expectedRevision: machine.access!.revision }),
     );
@@ -1015,7 +1057,7 @@ describe("RequestSheetContent external requests", () => {
       revision: 8,
     }));
     await render(surface(files), dispatch, { machines: [laptop] });
-    await click("Allow");
+    await click("Always allow");
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         policy: {
@@ -1759,10 +1801,102 @@ describe("RequestSheetScreen opened from a link", () => {
   const settled = "req_0192f4a1-1111-4000-8000-000000000001";
   const threadId = "thr_00000000-0000-4000-8000-000000000003";
 
-  async function open(requestId: string, refreshing = false) {
+  async function open(
+    requestId: string,
+    refreshing = false,
+    signIn: boolean | "signed-out" = false,
+  ) {
     const host = new MockHostClient({ latencyMs: 0 });
     await host.load();
-    if (refreshing) {
+    const snapshot = host.getSnapshot();
+    const target = threadPlacementOptions(snapshot.environments, snapshot.harnesses).find(
+      (placement) =>
+        placement.setupAvailable &&
+        placement.harnessAuthenticationAllowed &&
+        placement.setupMethods.some((method) => method.kind === "device-code"),
+    );
+    if (signIn) {
+      if (!target) throw new Error("A device-code account is required");
+      const source = host.getThreadTranscript(threadId);
+      const account = { id: target.harnessInstanceId, environmentId: target.environmentId };
+      const type = "harness.authentication.begin";
+      const { reviewedRevision, ...request } = (await host.readRequest(threadId, requestId))!;
+      const pending =
+        signIn === "signed-out"
+          ? {
+              ...request,
+              kind: "person.question",
+              mode: "durable",
+              payload: { kind: "person.question" },
+              presentation: {
+                kind: "external",
+                title: "Resume task",
+                subject: { kind: "home.auth", id: account.id },
+              },
+              settlement: {
+                mode: "account-link",
+                subjectKind: "home-auth",
+                authReason: "signed-out",
+                harnessInstanceId: account.id,
+                externalAction: {
+                  kind: "sign-in-engine",
+                  label: "Sign in to continue",
+                  targetId: account.id,
+                },
+              },
+            }
+          : {
+              ...request,
+              kind: "person.question",
+              mode: "durable",
+              payload: { kind: "person.question" },
+              presentation: {
+                kind: "form",
+                title: "Sign in",
+                fields: [
+                  {
+                    id: "decision",
+                    prompt: "Sign in or decline.",
+                    choices: [{ label: "Decline", value: "decline" }],
+                    multiSelect: false,
+                    custom: false,
+                    secret: false,
+                  },
+                ],
+              },
+              command: {
+                type,
+                family: "engines",
+                face: "secret",
+                summary: "Sign in",
+                sentence: "Sign in",
+                gives: null,
+                command: {
+                  type,
+                  harnessInstanceId: account.id,
+                  environmentId: account.environmentId,
+                },
+                secretPaths: ["methodId"],
+                governs: { kind: "engine", id: account.id },
+                askKey: "0".repeat(64),
+                argumentsDigest: "1".repeat(64),
+                proposer: { kind: "run", name: "Agent", taskTitle: "Task", key: "thread:test" },
+                notes: [],
+                agentReason: null,
+                editor: null,
+              },
+            };
+      const state = {
+        ...source.getSnapshot(),
+        synchronized: true,
+        requests: [{ ...RequestSchema.parse(pending), reviewedRevision }],
+        pendingRequestIds: [requestId],
+      };
+      vi.spyOn(host, "getThreadTranscript").mockReturnValue({
+        ...source,
+        getSnapshot: () => state,
+      });
+    } else if (refreshing) {
       expect(
         host.getSnapshot().waitingRequests.some(({ request }) => request.id === requestId),
       ).toBe(true);
@@ -1806,7 +1940,7 @@ describe("RequestSheetScreen opened from a link", () => {
         />,
       ),
     );
-    return { container, dispatch, goBack };
+    return { container, dispatch, goBack, target };
   }
 
   async function settledSheet() {
@@ -1818,6 +1952,38 @@ describe("RequestSheetScreen opened from a link", () => {
     );
     return opened;
   }
+
+  it("starts a paused task's sign-in in the same sheet for the affected account", async () => {
+    const { container, dispatch, goBack, target } = await open(settled, false, "signed-out");
+    await vi.waitFor(() => expect(container.textContent).toContain("Sign in to continue"));
+    await click("Sign in to continue");
+    expect(container.textContent).toContain("Sign in to " + target!.engineName);
+    expect(container.textContent).not.toContain("Nested modal");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(goBack).not.toHaveBeenCalled();
+  });
+
+  it("opens an account request as a step of the link sheet and returns to it without presenting another modal", async () => {
+    const { container, goBack } = await open(settled, false, true);
+    const findButton = (text: string) =>
+      [...container.querySelectorAll("button")].find((node) => node.textContent === text);
+    await vi.waitFor(() => expect(findButton("Sign in")).toBeDefined());
+    await act(async () => findButton("Sign in")!.click());
+    const step = findButton("Sign in to Muse")!;
+    expect(step.getAttribute("data-browser")).toBe("true");
+    expect(container.textContent).not.toContain("Nested modal");
+    expect(findButton("Sign in")).toBeUndefined();
+    await act(async () => step.click());
+    expect(findButton("Sign in")).toBeDefined();
+    await act(async () => findButton("Sign in")!.click());
+    await act(async () => findButton("Finish sign-in")!.click());
+    // The sheet can be shorter than the request. Show the outcome above the card.
+    expect(container.textContent).toContain("Signed in as Second account");
+    expect(container.textContent!.indexOf("Signed in as Second account")).toBeLessThan(
+      container.textContent!.indexOf("Sign in"),
+    );
+    expect(goBack).not.toHaveBeenCalled();
+  });
 
   it("draws the sheets' one bar over a settled Request, and closes from it", async () => {
     const { container, dispatch, goBack } = await settledSheet();

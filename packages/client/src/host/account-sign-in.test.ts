@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createId } from "@opensteer/core";
 import type { HarnessSetupMethod, HostApiCommandOutput } from "@opensteer/protocol";
 import type { HarnessAuthenticationEnvelope, HostSnapshot } from "./client.js";
-import { startAccountSignIn, type AccountSignInTarget } from "./harness-authentication.js";
+import {
+  startAccountSignIn,
+  type AccountSignInTarget,
+  type RequestedSignIn,
+} from "./harness-authentication.js";
 
 const environmentId = createId("environment");
 const harnessInstanceId = createId("harnessInstance");
@@ -33,6 +37,8 @@ function deferred<Value>() {
 function fixture(
   options: {
     existing?: boolean;
+    requested?: RequestedSignIn;
+    selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
     holdCreate?: boolean;
     loseCreateAnswer?: boolean;
     holdBegin?: boolean;
@@ -50,7 +56,6 @@ function fixture(
     localRunnerId?: string | null;
     refuseBrowse?: string;
     authentication?: HarnessAuthenticationEnvelope["authentication"];
-    selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
   } = {},
 ) {
   const harness = {
@@ -67,14 +72,19 @@ function fixture(
   let accounts = options.existing ? [harness] : [];
   if (options.duplicate)
     accounts = [{ ...harness, id: duplicateId, enabled: !options.disabledDuplicate }, ...accounts];
-  const connection = { status: "connected", accountLabel: "person@example.com" };
+  const connection = {
+    status: "connected",
+    connectionSlot: "primary",
+    accountLabel: "person@example.com",
+  };
   const makeCatalog = (status = options.catalogStatus ?? "authentication-required") => ({
+    capturedAt: new Date().toISOString(),
     harnessInstanceId: harness.id,
     driverKind: "codex",
     status,
     detail: "Sign in to this account",
     models: [],
-    connections: status === "ready" ? [connection] : [],
+    connections: status === "ready" ? [{ ...connection }] : [],
     setupMethods: options.setupMethods ?? methods,
   });
   let catalogs = options.existing ? [makeCatalog()] : [];
@@ -121,7 +131,16 @@ function fixture(
       };
     },
     refresh: vi.fn(async () => undefined),
-    rpc: { "harness.authentication.get": async () => ({ ok: true, data: envelope }) },
+    rpc: {
+      "harness.authentication.get": async () => ({
+        ok: true,
+        data:
+          attempts.size ||
+          (envelope.authentication.status === "pending" && envelope.authentication.methodId)
+            ? envelope
+            : { environmentStatus: "connected", authentication: { status: "not-started" } },
+      }),
+    },
     dispatch: async (command): Promise<HostApiCommandOutput> => {
       switch (command.type) {
         case "harness.create": {
@@ -175,14 +194,19 @@ function fixture(
     },
   };
   const target: AccountSignInTarget = options.existing
-    ? { kind: "existing", environmentId: environmentId, harnessInstanceId: harness.id }
+    ? {
+        kind: "existing",
+        environmentId,
+        harnessInstanceId: harness.id,
+        ...(options.requested ? { request: options.requested } : {}),
+      }
     : { kind: "create", request };
   const flow = startAccountSignIn({
     client,
     target,
     errorMessage: (cause) => (cause instanceof Error ? cause.message : "Failed"),
-    ...(options.localRunnerId === undefined ? {} : { localRunnerId: options.localRunnerId }),
     ...(options.selectMethod ? { selectMethod: options.selectMethod } : {}),
+    ...(options.localRunnerId === undefined ? {} : { localRunnerId: options.localRunnerId }),
   });
   return {
     flow,
@@ -207,7 +231,12 @@ function fixture(
         changed();
       }
     },
-    updateCatalog(status: string) {
+    reissueSnapshot() {
+      catalogs = catalogs.map((item) => ({ ...item }));
+      changed();
+    },
+    updateCatalog(status: string, label?: string) {
+      if (label) connection.accountLabel = label;
       catalogs = catalogs.map((item) =>
         item.harnessInstanceId === harness.id ? makeCatalog(status) : item,
       );
@@ -224,6 +253,160 @@ afterEach(() => {
   vi.useRealTimers();
 });
 const flush = () => vi.advanceTimersByTimeAsync(0);
+
+describe("sign-in from a request", () => {
+  const requested = { useLocalSignIn: false, connectionSlot: "primary" };
+  it("joins a challenge already shown on another device and leaves that attempt running when dismissed", async () => {
+    const test = fixture({
+      existing: true,
+      requested,
+      setupMethods: [
+        { kind: "browser-code", methodId: "browser", label: "Browser", connectionSlot: "primary" },
+        ...methods,
+      ],
+      localRunnerId: "mac",
+      runnerId: "mac",
+      authentication: {
+        status: "pending",
+        connectionSlot: "primary",
+        methodId: "device",
+        challenge: {
+          kind: "device-code",
+          userCode: "CURRENT",
+          verificationUrl: "https://example.com/device",
+        },
+      },
+    });
+    await flush();
+    expect(test.flow.getState()).toMatchObject({
+      kind: "signing-in",
+      methodId: "device",
+      session: { view: { userCode: "CURRENT" } },
+    });
+    test.flow.chooseMethod("other");
+    expect(test.slots).toEqual(["primary"]);
+    await test.flow.cancel("leave");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(test.attempts).toEqual(new Set(["device"]));
+    expect(test.flow.getState().kind).toBe("cancelled");
+  });
+
+  it("reopens the live attempt in Settings, where the person can explicitly cancel it", async () => {
+    const test = fixture({
+      existing: true,
+      authentication: {
+        status: "pending",
+        methodId: "other",
+        connectionSlot: "secondary",
+        challenge: {
+          kind: "device-code",
+          userCode: "SECONDARY",
+          verificationUrl: "https://example.com/device",
+        },
+      },
+    });
+    await flush();
+    expect(test.slots).toEqual(["secondary"]);
+    expect(test.flow.getState()).toMatchObject({ kind: "signing-in", methodId: "other" });
+    await test.flow.cancel();
+    expect(test.attempts.size).toBe(0);
+  });
+
+  it("respects an explicit plan choice on the same slot without replacing another slot", async () => {
+    for (const connectionSlot of ["primary", "secondary"]) {
+      const test = fixture({
+        existing: true,
+        setupMethods: [
+          ...methods,
+          { kind: "device-code", methodId: "plan", label: "Plan", connectionSlot: "primary" },
+        ],
+        selectMethod: () => "plan",
+        authentication: {
+          status: "pending",
+          methodId: connectionSlot === "primary" ? "device" : "other",
+          connectionSlot,
+          challenge: {
+            kind: "device-code",
+            userCode: "OPEN",
+            verificationUrl: "https://example.com/device",
+          },
+        },
+      });
+      await flush();
+      if (connectionSlot === "primary") {
+        expect([...test.attempts]).toEqual(["plan"]);
+        await test.flow.cancel();
+      } else {
+        expect(test.attempts.size).toBe(0);
+        expect(test.flow.getState()).toMatchObject({ kind: "failed" });
+      }
+    }
+  });
+
+  it("never changes another slot's challenge or chooses for an ambiguous request", async () => {
+    for (const selection of [requested, { useLocalSignIn: false }]) {
+      const test = fixture({
+        existing: true,
+        requested: selection,
+        authentication: {
+          status: "pending",
+          methodId: "other",
+          connectionSlot: "secondary",
+          challenge: {
+            kind: "device-code",
+            userCode: "SECONDARY",
+            verificationUrl: "https://example.com/device",
+          },
+        },
+      });
+      await flush();
+      expect(test.flow.getState().kind).toBe("failed");
+      if (selection === requested)
+        expect(test.flow.getState()).toMatchObject({
+          message: expect.stringContaining("cancel it in AI settings"),
+        });
+      expect(test.attempts.size).toBe(0);
+      await test.flow.cancel();
+    }
+  });
+
+  it("uses a current interactive method and never silently imports credentials on a changed catalog", async () => {
+    const local = {
+      kind: "local-import",
+      methodId: "local",
+      label: "Local",
+      connectionSlot: "primary",
+    } as const;
+    const test = fixture({
+      existing: true,
+      requested,
+      setupMethods: [local, methods[0]!],
+      authentication: { status: "not-started" },
+    });
+    await flush();
+    expect(test.attempts).toEqual(new Set(["device"]));
+    await test.flow.cancel();
+    expect(test.attempts.size).toBe(0);
+    const stale = fixture({
+      existing: true,
+      requested,
+      setupMethods: [local],
+      authentication: { status: "not-started" },
+    });
+    await flush();
+    expect(stale.flow.getState().kind).toBe("failed");
+    expect(stale.attempts.size).toBe(0);
+    const explicit = fixture({
+      existing: true,
+      requested: { ...requested, useLocalSignIn: true },
+      setupMethods: [local],
+      authentication: { status: "not-started" },
+    });
+    await flush();
+    expect(explicit.attempts).toEqual(new Set(["local"]));
+    await explicit.flow.cancel();
+  });
+});
 
 describe("account sign-in ownership", () => {
   it("removes an account whose create committed though its answer was lost", async () => {
@@ -277,6 +460,7 @@ describe("account sign-in ownership", () => {
 
   it("releases a late begin even when the earlier cancel response arrives last", async () => {
     const test = fixture({ existing: true, holdBegin: true, holdCancel: true });
+    await flush();
     const cancelled = test.flow.cancel();
     await vi.advanceTimersByTimeAsync(5_000);
     test.resolveBegin();
@@ -290,6 +474,7 @@ describe("account sign-in ownership", () => {
 
   it("releases the old method before beginning its replacement, including late ensures", async () => {
     const test = fixture({ holdBegin: true, existing: true });
+    await flush();
     test.flow.chooseMethod("other");
     await vi.advanceTimersByTimeAsync(5_000);
     expect([...test.attempts]).toEqual([]);
@@ -380,6 +565,19 @@ describe("account completion", () => {
         accountLabel: "person@example.com",
       });
     }
+  });
+
+  it("never reports the old identity when another client signs in again on a ready account", async () => {
+    const test = fixture({ existing: true, catalogStatus: "ready", readyCatalog: false });
+    await flush();
+    test.status("connected", "ready");
+    await vi.advanceTimersByTimeAsync(1_500);
+    test.reissueSnapshot();
+    expect(test.flow.getState()).toMatchObject({ kind: "finishing" });
+    test.updateCatalog("ready", "new@example.com");
+    expect(test.flow.getState()).toMatchObject({ kind: "done", accountLabel: "new@example.com" });
+    expect(test.listeners()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("finishes with no label after fifteen seconds even if refresh is stuck", async () => {
@@ -473,15 +671,52 @@ describe("account completion", () => {
     },
   );
 
-  it("finishes a freshly created account that is already ready without starting sign-in", async () => {
-    const test = fixture({ catalogStatus: "ready", setupMethods: [] });
-    await flush();
-    expect(test.flow.getState()).toMatchObject({
-      kind: "done",
-      accountLabel: "person@example.com",
+  it.each([{ setupMethods: [] }, { setupMethods: methods.slice(0, 1) }])(
+    "accepts a freshly connected account without repeating sign-in ($setupMethods)",
+    async ({ setupMethods }) => {
+      const test = fixture({ catalogStatus: "ready", setupMethods });
+      await flush();
+      expect(test.flow.getState()).toMatchObject({
+        kind: "done",
+        accountLabel: "person@example.com",
+      });
+      expect([...test.attempts]).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("still offers a key when a new account can already run free models", async () => {
+    const test = fixture({
+      catalogStatus: "ready",
+      setupMethods: [
+        {
+          kind: "secret-input",
+          methodId: "api-key",
+          label: "API key",
+          inputLabel: "OpenCode Zen API key",
+          connectionSlot: "primary",
+        },
+      ],
+      authentication: {
+        status: "pending",
+        challenge: { kind: "secret-input", inputLabel: "OpenCode Zen API key" },
+      },
     });
-    expect([...test.attempts]).toEqual([]);
-    expect(vi.getTimerCount()).toBe(0);
+    await flush();
+    expect([...test.attempts]).toEqual(["api-key"]);
+    expect(test.flow.getState()).toMatchObject({ kind: "signing-in", methodId: "api-key" });
+    await test.flow.cancel();
+  });
+
+  it("honors a specific method even if a new account reports that slot connected", async () => {
+    const test = fixture({
+      catalogStatus: "ready",
+      setupMethods: methods.slice(0, 1),
+      selectMethod: () => "device",
+    });
+    await flush();
+    expect([...test.attempts]).toEqual(["device"]);
+    await test.flow.cancel();
   });
 
   it.each([

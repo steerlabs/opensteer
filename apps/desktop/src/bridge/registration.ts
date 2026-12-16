@@ -77,6 +77,7 @@ import {
 import {
   handleCloseComputerUsePermissionsPanel,
   handleUseComputerViewOnThisMac,
+  handleListSetupApps,
   handleGetComputerUsePermissions,
   handleGetComputerUseLockedUse,
   handleOpenComputerUsePermissionsPanel,
@@ -416,6 +417,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     handleComputerAppSetupStartDrag(context),
   );
   register(desktopBridgeChannels.closeComputerAppSetup, handleCloseComputerAppSetup(context));
+  register(desktopBridgeChannels.listSetupApps, handleListSetupApps(context));
   register(
     desktopBridgeChannels.getComputerUsePermissions,
     handleGetComputerUsePermissions(context),

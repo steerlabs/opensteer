@@ -91,9 +91,7 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
           desktopApp: picked,
         });
 
-        // A task asks to use the approved app. The lookup finds the stored Windows or Linux
-        // connection under its own identity, so nothing new is asked on the computer: only
-        // whether this task may use it, which the owner answers with that very connection.
+        // The same approval covers this task immediately.
         const run = await world.startRun(`Use apps on ${desktopPlatform}`);
         const gateway = await world.gateway(run);
         const reviews = world.fakeMac.reviews.length;
@@ -108,25 +106,12 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
             reason: "Work in the approved app",
           }),
         ) as { kind: string; requestId: string; status: string };
-        expect(use).toMatchObject({ kind: "integration.access", status: "pending" });
-        expect(world.fakeMac.reviews).toHaveLength(reviews);
-        const requestId = use.requestId as never;
-        await world.platform.access.resolve({
-          requestId,
-          expectedRevision: (await world.persistence.requests.revision(requestId))!,
-          resolvedBy: world.owner.userId,
-          response: {
-            kind: "external",
-            value: {
-              access: "read-write",
-              alias: stored!.displayName,
-              connectionId: stored!.id,
-              decision: "fulfilled",
-              isDefault: true,
-            },
-          },
+        expect(use).toMatchObject({
+          kind: "person.question",
+          status: "fulfilled",
+          requestId: null,
         });
-        expect((await world.requestById(requestId)).status).toBe("fulfilled");
+        expect(world.fakeMac.reviews).toHaveLength(reviews);
 
         // An agent asks for a second app by name; the computer resolves it, the person allows it.
         const ask = await gateway.call("access_request", {
@@ -139,12 +124,10 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
           reason: "Work in both apps",
         });
         expect(ask.isError, JSON.stringify(ask)).toBeUndefined();
-        const setup = (
-          await world.persistence.listComputerAppSetupRequests(world.owner.userId)
-        ).find((pending) => pending.desktopApp?.displayName === asked.displayName);
-        if (!setup) throw new Error("The agent's ask left no approval");
-        expect(setup).toMatchObject({ app: null, desktopApp: asked });
-        await world.approveOnMac(setup);
+        expect(await world.persistence.listComputerAppSetupRequests(world.owner.userId)).toEqual(
+          [],
+        );
+        await world.allowRequest((json(ask) as { requestId: string }).requestId);
         const connected = (await world.connections.listConnections(world.owner.userId))
           .filter(({ status }) => status === "connected")
           .map(({ computer }) => computer?.desktopApp);
@@ -200,6 +183,47 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
         expect(world.fakeMac.frames.filter(({ operation }) => operation === "act")).toEqual(
           actsBefore,
         );
+
+        // Review follows the first app's actual identity. The same code cannot spend it on the
+        // other approved app, even when the same task has already operated both of them.
+        await database
+          .updateTable("threads")
+          .set({ accessMode: "approval-required" })
+          .where("id", "=", run.threadId)
+          .execute();
+        const code = `for(const name of ${JSON.stringify([picked.displayName, asked.displayName])}) {
+          const a=await app(name);
+          const w=await a.window((await a.windows())[0].windowId);
+          await w.observe();
+          await w.click(1);
+        }`;
+        const pending = await gateway.call("computer_use", { code });
+        expect(pending, JSON.stringify(pending)).toMatchObject({ status: "pending" });
+        expect(world.fakeMac.frames.filter(({ operation }) => operation === "act")).toEqual(
+          actsBefore,
+        );
+        const { id: requestId } = await database
+          .selectFrom("requests")
+          .select("id")
+          .where("originatingRunId", "=", run.runId)
+          .where("status", "=", "pending")
+          .where("kind", "=", "person.question")
+          .executeTakeFirstOrThrow();
+        await world.store.requests.answerPersonQuestion({
+          requestId,
+          expectedRevision: (await world.store.requests.revision(requestId))!,
+          resolvedBy: world.owner.userId,
+          response: { kind: "form", answers: { decision: ["allow"] } },
+        });
+        const stopped = await gateway.call("computer_use", { code, operationKey: requestId });
+        expect(stopped, JSON.stringify(stopped)).toMatchObject({ isError: true });
+        expect(JSON.stringify(stopped)).toContain("changed");
+        expect(
+          world.fakeMac.frames
+            .filter(({ operation }) => operation === "act")
+            .slice(actsBefore.length)
+            .map((frame) => frame.app),
+        ).toEqual([picked]);
       } finally {
         await world.close();
       }

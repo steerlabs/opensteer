@@ -678,14 +678,17 @@ describe("Muse Code sessions", () => {
     }
   });
 
-  it("answers workflow-child approvals itself in Full mode", async () => {
-    const fixture = await setup("child-approval");
+  it.each([
+    ["child-approval", "full-access"],
+    ["home-tool", "approval-required"],
+  ] as const)("answers %s itself in %s", async (scenario, accessMode) => {
+    const fixture = await setup(scenario);
     const adapter = await fixture.driver.create({
       config: {},
       instanceId: fixture.context.harnessInstanceId,
       sourceId: "meta",
     });
-    const session = await adapter.startSession(fixture.context);
+    const session = await adapter.startSession({ ...fixture.context, accessMode });
     const observer = observe(session.events);
     await session.execute(fixture.turn("check"));
     expect(observer.events.some((event) => event.type === "request.opened")).toBe(false);

@@ -164,6 +164,10 @@ it("asks for the code on the number pad, offered from Messages, and allows only 
         button.textContent?.includes("Allow"),
       )!;
     expect(allow().getAttribute("data-disabled")).toBe("true");
+    await act(async () =>
+      root.render(<AgentAuthorizationForm {...ready("482913")} selectionInvalid />),
+    );
+    expect(allow().getAttribute("data-disabled")).toBe("true");
     await act(async () => root.render(<AgentAuthorizationForm {...ready("482913")} />));
     expect(allow().getAttribute("data-disabled")).toBe("false");
     await act(async () =>

@@ -2,7 +2,7 @@ import { testResourceData } from "../server/test-host-api-request.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { hostApiVersion } from "@opensteer/deployment-authority";
-import { hostApiVersionHeader } from "@opensteer/protocol";
+import { MachineAccessPolicyViewSchema, hostApiVersionHeader } from "@opensteer/protocol";
 import { browserRows } from "./browser-rows.test-support.js";
 import {
   connectCallerMachine,
@@ -592,7 +592,7 @@ integration("Host browser broker vertical", () => {
           idempotencyKey: "browser-off",
           runnerId: browserRuntime.runnerId,
           expectedRevision: before.accessPolicyRevision,
-          policy: { ...before.accessPolicy, browser: false },
+          policy: { ...MachineAccessPolicyViewSchema.parse(before.accessPolicy), browser: false },
         },
         { headers: sessionHeaders },
       );

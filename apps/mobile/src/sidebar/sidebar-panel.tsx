@@ -320,7 +320,7 @@ const drawerFadeTint = "rgba(8, 8, 8, 0.9)";
 
 /**
  * The sidebar, where the person's tasks are: the places to go (New task, Tabs
- * and the external agents, one kind of row), the open tasks under "Recent", and round
+ * and the connected agents, one kind of row), the open tasks under "Recent", and round
  * controls that float over them — Close at the top trailing corner level with
  * New task, and a glass capsule of Search and the person at the foot. Home is
  * a new task's composer, so New task is the way back to it. As the drawer it
@@ -1306,11 +1306,11 @@ function VoiceRows(props: {
 }
 
 const agentsSymbol: SymbolName = "agents";
-const agentsName = "External agents";
-const agentsHint = "Opens External agents";
+const agentsName = "Connected agents";
+const agentsHint = "Opens Connected agents";
 
 /**
- * External agents, with a dot at the row's end only when there is something to say:
+ * Connected agents, with a dot at the row's end only when there is something to say:
  * amber while one asks something or a sign-in waits for the reader, green
  * while one works.
  */

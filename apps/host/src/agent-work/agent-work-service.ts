@@ -8,6 +8,7 @@ import {
   agentOperationEndingSentence,
   agentOperationEndingWords,
   agentOperationHoldMs,
+  operationReview,
   agentWorkIdleMs,
   refused,
   requestOperationCallsMaxLength,
@@ -27,6 +28,7 @@ import {
 } from "@opensteer/core";
 import {
   admitAgentOperation,
+  waitingForAccess,
   agentOperationGrantTarget,
   agentWorkBinding,
   agentWorkOpen,
@@ -37,6 +39,7 @@ import {
   connectionEndReason,
   decideAgentOperation,
   type AgentOperationWrittenDecision,
+  type OperationReviewTarget,
   expireAgentOperationRequests,
   findAgentOperation,
   handOffAgentOperation,
@@ -121,7 +124,7 @@ function quoteIsolatedOutsideName(value: string): string {
   return `“\u2068${safe}\u2069”`;
 }
 
-export function directOperationCopy(tool: string, target: AgentOperationTarget, agent: string) {
+export function directOperationCopy(tool: string, target: OperationReviewTarget, agent: string) {
   const phone = target.grant.kind === "computer-app" && target.grant.app.kind === "phone-screen";
   const device = target.device?.name;
   const action =
@@ -597,7 +600,7 @@ export class AgentWorkService {
       agentConnectionId: operation.agentConnectionId,
       identity: { key: operation.operationKey },
     });
-    if (existing) {
+    if (existing && !waitingForAccess(existing)) {
       // Authorize the stored operation's target before comparing arguments or returning any
       // receipt (completed, failed, unknown, or refused); an unreachable stored target reads
       // exactly as an unknown operation and never reuses the key to run a new effect. A stopped
@@ -1099,11 +1102,9 @@ export class AgentWorkService {
   ): Promise<AgentOperationRow> {
     const decide = (decision: AgentOperationWrittenDecision) =>
       decideAgentOperation(this.#store.database, row, decision);
-    // Every other mode, Auto included, asks the person before an effect.
-    if (!operation.question) {
-      if (row.effect === "read") return decide({ by: "structural-read" });
-      if (row.mode === "full-access") return decide({ by: "full-access" });
-    }
+    const review = operationReview(row.mode, row.effect, "direct");
+    if (!operation.question && (review === "structural-read" || review === "full-access"))
+      return decide({ by: review });
     const asked = await askForAgentOperation(this.#store.database, this.#store.requests, {
       operation: row,
       generation: row.generation,

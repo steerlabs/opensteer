@@ -497,6 +497,10 @@ describe("registered ACP agents", () => {
         await prepared.promise;
         const ready = await inspect();
         expect(ready).toMatchObject({ status: "ready" });
+        if (id === "github-copilot-cli")
+          expect(ready).toMatchObject({
+            setupMethods: [{ kind: "device-code", methodId: "github-device" }],
+          });
         expect(ready).not.toHaveProperty("workerEligibility");
         const adapter = await registry.adapter(definition.id);
         expect(adapter).not.toHaveProperty("workerLaunch");
@@ -797,6 +801,7 @@ describe("registered ACP agents", () => {
       await local(version, false, true, true);
       expect(await driver.inspect(inspection)).toMatchObject({
         status: "ready",
+        setupMethods: [{ kind: "browser-code", label: "Sign in via browser" }],
         connections: [{ logoutSupported: true }],
       });
       await driver.logout(inspection);
@@ -853,6 +858,7 @@ describe("registered ACP agents", () => {
     await local(1);
     expect(await driver.inspect(account)).toMatchObject({
       status: "ready",
+      setupMethods: [{ kind: "secret-input", methodId: "api-key" }],
       connections: [{ authKind: "api-key" }],
     });
     await driver.logout(account);
@@ -1158,9 +1164,10 @@ setTimeout(()=>{},10000);
     const context = { operation: "prompt", providerSessionReference: "s", stderrTail: "" } as const;
     const error = Object.assign(new Error("The model 'x' is not available"), { code: -32000 });
     expect(hooks.classifyError(error, context)?.message).toContain("not available");
-    expect(hooks.classifyError(new Error("Authentication required"), context)?.message).toContain(
-      "Sign in",
-    );
+    expect(hooks.classifyError(new Error("Authentication required"), context)).toMatchObject({
+      code: "unauthorized",
+      message: expect.stringContaining("Sign in"),
+    });
     expect(
       hooks.toolUpdates?.({
         id: "call",

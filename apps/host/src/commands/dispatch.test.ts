@@ -668,7 +668,9 @@ describe("dispatchCommand", () => {
             secretDigestKey,
           }),
           `${type}.${path}`,
-        ).rejects.toMatchObject({ code: "bad_request" });
+        ).rejects.toMatchObject({
+          code: row.faces.every((face) => face.personOnly) ? "not_found" : "bad_request",
+        });
     }
     // Only those paths: a custom sign-in app proposed without its client secret is fine.
     await expect(
@@ -701,7 +703,13 @@ describe("dispatchCommand", () => {
       }),
       propose: async () => {
         proposed.push("opened");
-        return { status: "pending" as const, requestId: "req_new" as never, existing: false };
+        return {
+          status: "pending" as const,
+          requestId: "req_new" as never,
+          existing: false,
+          onPending: "hold" as const,
+          waitingFor: "approval" as const,
+        };
       },
     };
     await expect(

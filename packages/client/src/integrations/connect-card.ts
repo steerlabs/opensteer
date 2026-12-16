@@ -1,3 +1,4 @@
+import { accessCopy } from "../access/copy.js";
 import {
   accessPlan,
   accessServerChoices,
@@ -113,7 +114,7 @@ export function connectCard(input: {
     primary = { kind: "upgrade", label: `Request sending access on ${upgrade.displayName}` };
   } else if (selected || plan.requirement.kind === "none") {
     phase = selected ? "choose-account" : "ask";
-    primary = { kind: "use", label: "Allow" };
+    primary = { kind: "use", label: accessCopy.always };
   } else {
     phase = "needs-form";
     form = "computer";

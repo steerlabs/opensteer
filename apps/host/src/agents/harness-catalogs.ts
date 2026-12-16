@@ -68,6 +68,8 @@ interface HarnessCatalogReconciliationRunner extends HarnessCatalogSource {
 
 export interface HarnessCatalogRecorder {
   recordHarnessCatalogs(input: {
+    /** Home time before the Runner read fences evidence against later provider refusals. */
+    readonly inspectedAt: number;
     readonly catalogs: readonly HarnessInstanceCatalog[];
     readonly environmentId: EnvironmentId;
     readonly expectedRevisions: ReadonlyMap<HarnessInstanceId, number>;
@@ -142,6 +144,7 @@ export async function inspectAndRecordHarnessCatalogs(options: {
   readonly runners: HarnessCatalogInspector;
   readonly signal: AbortSignal;
   readonly fresh?: boolean;
+  readonly inspectedAt?: number;
   readonly priority?: "interactive" | "background";
   /**
    * When set (e.g. invalidation recapture), fences the inspection and durable
@@ -169,6 +172,7 @@ export async function inspectAndRecordHarnessCatalogs(options: {
           },
         ]
       : [];
+  const inspectedAt = options.inspectedAt ?? Date.now();
   const catalogs = await options.runners.inspectHarnesses(
     options.environmentId,
     options.harnesses,
@@ -183,6 +187,7 @@ export async function inspectAndRecordHarnessCatalogs(options: {
     if (postInspectGeneration !== options.expectedConnectionGeneration) return [];
   }
   return options.catalogs.recordHarnessCatalogs({
+    inspectedAt,
     catalogs,
     environmentId: options.environmentId,
     connectionGeneration,
@@ -538,11 +543,7 @@ export class HarnessCatalogReconciliationOwner {
   readonly #dirty = new Map<EnvironmentId, PendingReconciliationRequest>();
   readonly #lifetime = new AbortController();
   readonly #onCommitted:
-    | ((
-        environmentId: EnvironmentId,
-        catalogs: readonly HarnessInstanceCatalog[],
-        captureStartedAt: Date,
-      ) => void)
+    | ((environmentId: EnvironmentId, catalogs: readonly HarnessInstanceCatalog[]) => void)
     | undefined;
   readonly #onError: (environmentId: EnvironmentId, error: unknown) => void;
   readonly #operations = new Map<EnvironmentId, Promise<void>>();
@@ -566,7 +567,6 @@ export class HarnessCatalogReconciliationOwner {
     readonly onCommitted?: (
       environmentId: EnvironmentId,
       catalogs: readonly HarnessInstanceCatalog[],
-      captureStartedAt: Date,
     ) => void;
     readonly onError: (environmentId: EnvironmentId, error: unknown) => void;
     readonly reconcileTimeoutMs?: number;
@@ -948,7 +948,7 @@ export class HarnessCatalogReconciliationOwner {
             inspectIds = validIds;
           }
         }
-        const captureStartedAt = new Date();
+        const inspectedAt = Date.now();
         const catalogs = await this.#runners.reconcileHarnesses(
           environmentId,
           desired,
@@ -969,6 +969,7 @@ export class HarnessCatalogReconciliationOwner {
           continue;
         }
         const recorded = await this.#catalogs.recordHarnessCatalogs({
+          inspectedAt,
           catalogs,
           environmentId,
           connectionGeneration,
@@ -978,9 +979,9 @@ export class HarnessCatalogReconciliationOwner {
         });
         if (recorded.length > 0) {
           this.#recordForCollectors(environmentId, recorded);
-          this.#onCommitted?.(environmentId, recorded, captureStartedAt);
+          this.#onCommitted?.(environmentId, recorded);
         } else if (desired.length === 0 && inspectIds === "all") {
-          this.#onCommitted?.(environmentId, [], captureStartedAt);
+          this.#onCommitted?.(environmentId, []);
         }
         if (
           !this.#canReconcile(environmentId) ||
@@ -1017,7 +1018,7 @@ export class HarnessCatalogReconciliationOwner {
           desired.find((h) => !probedIds.has(h.id) && !probedDriverKinds.has(h.driverKind)) ??
           desired.find((h) => !probedIds.has(h.id));
         if (sibling) {
-          const siblingStartedAt = new Date();
+          const siblingInspectedAt = Date.now();
           const siblingCatalogs = await this.#runners.reconcileHarnesses(
             environmentId,
             desired,
@@ -1038,6 +1039,7 @@ export class HarnessCatalogReconciliationOwner {
           }
           if (siblingCatalogs.length > 0) {
             const recordedSibling = await this.#catalogs.recordHarnessCatalogs({
+              inspectedAt: siblingInspectedAt,
               catalogs: siblingCatalogs,
               environmentId,
               connectionGeneration,
@@ -1046,7 +1048,7 @@ export class HarnessCatalogReconciliationOwner {
               ),
             });
             this.#recordForCollectors(environmentId, recordedSibling);
-            this.#onCommitted?.(environmentId, recordedSibling, siblingStartedAt);
+            this.#onCommitted?.(environmentId, recordedSibling);
           }
           if (siblingCatalogs.some((catalog) => catalog.status !== "error")) {
             this.#markReconciled(environmentId, connectionGeneration, desiredFingerprint);
@@ -1301,6 +1303,7 @@ export async function reconcileHarnessCatalogs(options: {
         if (remaining.length === 0) return;
       }
       const catalogs = await inspectAndRecordHarnessCatalogs({
+        inspectedAt: now,
         catalogs: options.catalogs,
         environmentId,
         // A missing durable observation may follow failed invalidation

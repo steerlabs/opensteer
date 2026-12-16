@@ -3927,6 +3927,85 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it.each(["immediate", "interactive"] as const)(
+    "retains %s sign-in evidence on reconnect without invalidating a fresh catalog",
+    async (kind) => {
+      const temporaryRoot = await mkdtemp(join(tmpdir(), "opensteer-sign-in-reconnect-"));
+      const driverKind = HarnessIdSchema.parse("sign-in-reconnect-test");
+      const account = harnessDefinition(driverKind, "Account", 1);
+      const result = deferred<{ status: "ready" } | { status: "failed"; detail: string }>();
+      const connection = new AbortController();
+      const cancelled = vi.fn(() => result.resolve({ status: "failed", detail: "Driver stopped" }));
+      const registry = new HarnessRegistry();
+      registry.registerDriver({
+        ...catalogDriver(driverKind),
+        authenticate: async ({ signal }) => {
+          if (kind === "immediate") return { status: "ready" };
+          signal.addEventListener("abort", cancelled, { once: true });
+          return {
+            status: "pending",
+            cancel: async () => undefined,
+            challenge: {
+              kind: "device-code",
+              userCode: "TEST-ONLY",
+              verificationUrl: "https://example.test/device",
+            },
+            result: result.promise,
+          };
+        },
+      });
+      const runtime = configuredRuntime({
+        environmentId: createId("environment"),
+        registry,
+        privateStateDirectory: join(temporaryRoot, "private"),
+      });
+      const messages: RunnerOperationalReport[] = [];
+      try {
+        const start = await runtime.handleHarnessAuthentication(
+          {
+            action: "start",
+            harness: account,
+            methodId: "device-code",
+            connectionSlot: "primary",
+          },
+          connection.signal,
+        );
+        expect(start.state.status).toBe(kind === "interactive" ? "pending" : "ready");
+        if (kind === "interactive")
+          expect(runtime.signInAgeMs(account.id, driverKind)).toBeUndefined();
+        connection.abort(new Error("Host disconnected during sign-in"));
+        expect(cancelled).not.toHaveBeenCalled();
+        result.resolve({ status: "ready" });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await runtime.attach(
+          {
+            ...testConnectionFence,
+            leaseMs: 60_000,
+            results: [],
+            type: "host.executions.attached",
+          },
+          { send: async (message) => void messages.push(message) },
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(
+          messages.filter((message) => message.type === "runner.harness-catalog-invalidated"),
+        ).toEqual([]);
+        expect(runtime.signInAgeMs(account.id, driverKind)).toBeGreaterThanOrEqual(0);
+        expect(runtime.signInAgeMs(createId("harnessInstance"), driverKind)).toBeUndefined();
+        expect(runtime.signInAgeMs(account.id, HarnessIdSchema.parse("other"))).toBeUndefined();
+        await runtime.handleHarnessAuthentication({
+          action: "cancel",
+          driverKind,
+          harnessInstanceId: account.id,
+        });
+        expect(runtime.signInAgeMs(account.id, driverKind)).toBeUndefined();
+      } finally {
+        await runtime.close();
+        await rm(temporaryRoot, { force: true, recursive: true });
+      }
+    },
+  );
+
   it("bounds a sign-in attempt, restarts a completed one, and forgets a cancelled one", async () => {
     const temporaryRoot = await mkdtemp(join(tmpdir(), "opensteer-authentication-lifetime-"));
     const registry = new HarnessRegistry();

@@ -4,16 +4,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ComputerAppHub } from "../apps/host/src/computer-apps/computer-app-hub.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ComputerUseBridgeError, createHelperAppProvider } from "../apps/runner/src/index.js";
-import { TriggerStore } from "../packages/database/src/index.js";
+import { CommandRequestStore, TriggerStore } from "../packages/database/src/index.js";
 import {
   EngineHome,
   seedServerPlugin,
 } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { DeviceToolHandlers } from "../apps/host/src/mcp/handlers/devices.js";
-import { AccessRequests } from "../apps/host/src/devices/access-requests.js";
-import { deviceDefinitions } from "../packages/integration-catalog/src/devices.js";
+import { AccessAsk } from "../apps/host/src/access/access-ask.js";
+import { CommandRequestService } from "../apps/host/src/commands/requests.js";
+
 import type { AgentCaller } from "../apps/host/src/mcp/agent-caller.js";
-import { RequestIdSchema, type ThreadId } from "../packages/core/src/index.js";
+import { DeviceIdSchema, RequestIdSchema, type ThreadId } from "../packages/core/src/index.js";
 import {
   hostInternalRoutePaths,
   type TriggerExecutionContext,
@@ -24,7 +25,6 @@ import {
   connectComputerAppMachine,
   contractOf,
   expectPluginSettingRefusal,
-  grantAccess,
   integrationGateway,
   pluginCall,
   pluginPath,
@@ -112,34 +112,23 @@ integration("device data apps as plugin tools", () => {
       "apple-reminders",
     );
     const reminders = await setComputerApp(host, computer, remindersSetup, remindersSetup.id);
-    // Messages, approved on the Mac and never granted to the task below.
-    if (options.messages) {
-      const messagesSetup = await requestComputerAppSetup(
-        host,
-        computer.runnerId,
-        "read-write",
-        "messages-write",
-        "apple-messages",
-      );
-      await setComputerApp(host, computer, messagesSetup, messagesSetup.id);
-    }
     const run = await dispatchCallerRun(host, caller, { key: "device-plugins", title: "Plan" });
     closers.unshift(() => run.complete());
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
-    await grantAccess(host, gateway, {
-      access: "read",
-      connectionId: calendar.connection.id,
-      integration: "apple-calendar",
-    });
-    await grantAccess(host, gateway, {
-      access: "read-write",
-      connectionId: reminders.connection.id,
-      integration: "apple-reminders",
-    });
     return { host, helper, caller, computer, gateway, calendar, reminders, run };
   }
 
+  async function pendingAccess(host: Awaited<ReturnType<typeof start>>["host"]) {
+    const waiting = async () =>
+      (await host.store.requests.waitingOnUserPage({ userId: host.ownerId, limit: 10 })).requests
+        .map((r) => r.request)
+        .filter((r) => r.command?.alsoCovers);
+    await waitForCondition(async () => (await waiting()).length > 0);
+    const requests = await waiting();
+    expect(requests).toHaveLength(1);
+    return requests[0]!;
+  }
   it("refuses device plugin access revoked while waiting for Device admission", async () => {
     const { host, helper, gateway, calendar } = await start();
     const path = await pluginPath(gateway, "list_events", "list_events");
@@ -199,6 +188,67 @@ integration("device data apps as plugin tools", () => {
     }
   });
 
+  it.each(["approval-required", "auto-accept-edits"] as const)(
+    "holds the resolved Reminders call for one decision in %s",
+    async (accessMode) => {
+      const { host, caller, helper, run } = await start();
+      await run.complete();
+      await host.store.updateThreadAccessMode({
+        threadId: run.threadId,
+        requestedBy: host.ownerId,
+        accessMode,
+      });
+      const task = await dispatchCallerRun(host, caller, {
+        threadId: run.threadId,
+        key: `review-${accessMode}`,
+        title: "Reminders",
+      });
+      closers.unshift(() => task.complete());
+      const gateway = await integrationGateway(task.integrationTools);
+      closers.unshift(() => gateway.close());
+      const path = await pluginPath(gateway, "create_reminder", "create_reminder");
+      const pending = () =>
+        host.store.database
+          .selectFrom("requests")
+          .select("id")
+          .where("originatingThreadId", "=", run.threadId)
+          .where("kind", "=", "plugin.approval")
+          .where("status", "=", "pending")
+          .execute();
+      for (const optionId of ["decline", "accept"] as const) {
+        const before = helper.invocations.length;
+        const work = pluginCall(gateway, path, { title: "Pick up a book" });
+        await Promise.race([
+          waitForCondition(async () => (await pending()).length > 0),
+          work.then((result) => {
+            throw new Error(JSON.stringify(result.raw));
+          }),
+        ]);
+        const requests = await pending();
+        expect(requests).toHaveLength(1);
+        expect(helper.invocations).toHaveLength(before);
+        const requestId = requests[0]!.id;
+        await testRpcData(
+          host.origin,
+          "commands.dispatch",
+          {
+            type: "request.respond",
+            idempotencyKey: randomUUID(),
+            requestId,
+            expectedRevision: (await host.store.requests.revision(requestId))!,
+            response: { kind: "choice", optionId },
+          },
+          { headers: host.ownerHeaders },
+        );
+        const result = await work;
+        expect(helper.invocations).toHaveLength(before + Number(optionId === "accept"));
+        if (optionId === "decline") expect(JSON.stringify(result.raw)).toContain("declined");
+        expect(await pending()).toHaveLength(0);
+      }
+    },
+    60000,
+  );
+
   it("refuses a write when task mode narrows during the final Runner send lookup", async () => {
     const { host, helper, gateway, run } = await start();
     const path = await pluginPath(gateway, "create_reminder", "create_reminder");
@@ -253,16 +303,40 @@ integration("device data apps as plugin tools", () => {
         "needs macOS full access",
       ),
     );
-    const answers = async (through = gateway) => ({
-      messages: (await pluginCall(through, queryMessages, {})).raw.structuredContent,
-      reminders: (await pluginCall(through, listReminders, {})).raw.structuredContent,
-    });
+    const answers = async (through = gateway) => {
+      const pending = pluginCall(through, queryMessages, {});
+      const request = await pendingAccess(host);
+      expect(request.command?.command).toMatchObject({
+        type: "access.set",
+        change: {
+          kind: "plugin",
+          pluginId: "apple-messages",
+          source: { kind: "device" },
+          rule: "allow",
+        },
+      });
+      await testRpcData(
+        host.origin,
+        "commands.dispatch",
+        {
+          type: "request.respond",
+          idempotencyKey: randomUUID(),
+          requestId: request.id,
+          expectedRevision: (await host.store.requests.revision(request.id))!,
+          response: { kind: "form", answers: { decision: ["decline"] } },
+        },
+        { headers: host.ownerHeaders },
+      );
+      return {
+        messages: (await pending).raw.structuredContent,
+        reminders: (await pluginCall(through, listReminders, {})).raw.structuredContent,
+      };
+    };
     const expectOwnReasons = (seen: Awaited<ReturnType<typeof answers>>) => {
       const text = JSON.stringify(seen);
       expect(text).not.toContain("This task runs read-only.");
-      // Messages was never granted to this task: its read asks for the grant.
-      expect(JSON.stringify(seen.messages), text).toContain('"code":"access_required"');
-      expect(JSON.stringify(seen.messages), text).toContain("Call access_request");
+      // Messages is on Ask first, so its read asks for access.
+      expect(seen.messages).toMatchObject({ status: "declined", requestId: expect.any(String) });
       // Reminders is granted: what keeps its read is the Mac's missing permission.
       expect(JSON.stringify(seen.reminders), text).toContain(
         "Reminders needs macOS full access to reminders for Opensteer Computer Use on Studio Mac.",
@@ -346,10 +420,79 @@ integration("device data apps as plugin tools", () => {
       code: `const events = await tools[${JSON.stringify(localNamespace("calendar-studio-mac", `app_device_${calendar.connection.id}`))}].list_events({ start: "2026-10-01", end: "2026-10-02" });
 return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
     });
-    expect(mixed).toMatchObject({
+    expect(mixed, JSON.stringify(mixed)).toMatchObject({
       status: "completed",
       result: { execution: { ok: true, value: { events: page, cloud: 3 } } },
     });
+
+    // The plugin's rule, saved from Settings, holds the very next call.
+    const headers = { headers: host.ownerHeaders };
+    const fixtureRule = async () =>
+      (await testRpcData(host.origin, "access.get", {}, headers)).plugins.find(
+        ({ name }) => name === "Fixture",
+      )!;
+    const readFixture = async () =>
+      JSON.stringify(
+        await gateway.callRaw("plugin_call", {
+          calls: { path: "tools.fixture.read", input: { amount: 2 } },
+        }),
+      );
+    const setRule = async (decision: "allow" | "ask" | "refuse", expectedRevision: string) => {
+      const { pluginId } = await fixtureRule();
+      const command = {
+        type: "access.set" as const,
+        idempotencyKey: randomUUID(),
+        expectedRevision,
+        change: {
+          kind: "plugin" as const,
+          pluginId,
+          source: { kind: "plugin" as const },
+          rule: decision,
+        },
+      };
+      const saved = await testRpcData(host.origin, "commands.dispatch", command, headers);
+      // A replay answers the same and does nothing again.
+      expect(await testRpcData(host.origin, "commands.dispatch", command, headers)).toEqual(saved);
+      return saved;
+    };
+
+    const firstRule = await fixtureRule();
+    expect(firstRule).toMatchObject({
+      fromDevice: false,
+      sources: [{ decision: "allow", own: "allow" }],
+    });
+    expect(await readFixture()).toContain('"value":3');
+
+    expect(await setRule("ask", firstRule.revision)).toMatchObject({
+      outcome: "saved",
+      decision: "ask",
+    });
+    expect((await fixtureRule()).sources).toMatchObject([{ decision: "ask", own: "ask" }]);
+    const waiting = readFixture();
+    const request = await pendingAccess(host);
+    expect(request.command?.command).toMatchObject({
+      type: "access.set",
+      change: {
+        kind: "plugin",
+        pluginId: firstRule.pluginId,
+        source: { kind: "plugin" },
+        rule: "allow",
+      },
+    });
+    expect(await setRule("allow", (await fixtureRule()).revision)).toMatchObject({
+      decision: "allow",
+    });
+    expect(await waiting).toContain('"value":3');
+    expect(await setRule("allow", firstRule.revision)).toMatchObject({ outcome: "conflict" });
+
+    expect(await setRule("refuse", (await fixtureRule()).revision)).toMatchObject({
+      decision: "refuse",
+    });
+    expect(await readFixture()).not.toContain('"value":3');
+    expect(await setRule("allow", (await fixtureRule()).revision)).toMatchObject({
+      decision: "allow",
+    });
+    expect(await readFixture()).toContain('"value":3');
 
     // The Mac approved Calendar for reading only: a change is refused before it reaches the Mac.
     const createEvent = await pluginPath(gateway, "create_event", "create_event");
@@ -369,7 +512,7 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
       blocked: {
         code: "access_denied",
         message: expect.stringContaining("allows reading only"),
-        next: expect.stringContaining("call access_request"),
+        next: expect.stringContaining("Use its read operations"),
       },
     });
     // The write it may not make is named without its input type or signature.
@@ -378,7 +521,7 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
     ).not.toHaveProperty("input");
     const blockedDescription = await gateway.call("plugin_describe", { paths: [createEvent] });
     expect((blockedDescription.items as { blocked?: unknown }[])[0]).toMatchObject({
-      blocked: { code: "access_denied", next: expect.stringContaining('"dataApp":"calendar"') },
+      blocked: { code: "access_denied", next: expect.stringContaining("Use its read operations") },
     });
     expect((blockedDescription.items as object[])[0]).not.toHaveProperty("signature");
     let sent = helper.invocations.length;
@@ -392,8 +535,15 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
       structuredContent: {
         error: {
           code: "access_denied",
-          message: "Calendar on Studio Mac allows reading only.",
-          next: `To create_event, call access_request {"ask":{"kind":"data-app","dataApp":"calendar","computerId":"${computer.runnerId}","access":"read-write"},"reason":"<why you need it>"}; do not retry this call until it is fulfilled.`,
+          access: {
+            target: {
+              kind: "plugin",
+              pluginId: "apple-calendar",
+              source: { kind: "device", deviceId: computer.runnerId },
+            },
+            because: "tools",
+            tool: "create_event",
+          },
         },
       },
     });
@@ -439,7 +589,7 @@ return { found, described, refused };`,
     expect(program.refused).toMatchObject({
       code: "access_denied",
       message: "Calendar on Studio Mac allows reading only.",
-      recovery: { instructions: expect.stringContaining("call access_request") },
+      recovery: { instructions: expect.stringContaining("Use its read operations") },
     });
     expect(helper.invocations).toHaveLength(sent);
 
@@ -587,9 +737,9 @@ return { found, described, refused };`,
     const offlineError = {
       code: "computer_offline",
       message: "Device is offline. Do not request access.",
-      next: `computerId=${computer.runnerId}, access=apps. Continue without it and tell the person what the message says.`,
+      next: `computerId=${computer.runnerId}, access=apple-calendar. Continue without it and tell the person what the message says.`,
     };
-    expect(offline.raw).toMatchObject({
+    expect(offline.raw, JSON.stringify(offline.raw)).toMatchObject({
       isError: true,
       structuredContent: { error: offlineError },
     });
@@ -610,7 +760,15 @@ return { found, described, refused };`,
   }, 240_000);
 
   it("serves a Trigger program's device call with the Trigger's own authority", async () => {
-    const { host, helper, caller: hosting, gateway, run, calendar, computer } = await start();
+    const {
+      host,
+      helper,
+      caller: hosting,
+      gateway,
+      run,
+      calendar,
+      computer,
+    } = await start({ messages: true });
     await pluginPath(gateway, "list_events", "list_events");
     const page = { events: [{ id: "E1" }], nextCursor: null };
     helper.answer = () => page;
@@ -631,11 +789,15 @@ return { found, described, refused };`,
     const devices = host.runtime.devices;
     const handlers = new DeviceToolHandlers({
       devices,
-      access: new AccessRequests({
-        definitions: deviceDefinitions,
-        devices,
-        store: devices.store,
-      }),
+      access: new AccessAsk(
+        host.store.database,
+        () =>
+          new CommandRequestService({
+            database: host.store.database,
+            requests: host.store.requests,
+            store: new CommandRequestStore(host.store.database, host.store.requests),
+          }),
+      ),
     });
     // The person's own server on the hosting computer: a plugin this Trigger may ask to change.
     const pluginId = await seedServerPlugin(host.store.database, {
@@ -654,7 +816,12 @@ return { found, described, refused };`,
         },
       },
     });
-    const ask = { kind: "data-app", dataApp: "calendar", access: "read-write" } as const;
+    const ask = {
+      kind: "data-app",
+      dataApp: "messages",
+      computerId: DeviceIdSchema.parse(computer.runnerId),
+      access: "read",
+    } as const;
     const call = {
       caller,
       operationKey: "trigger-calendar-access",
@@ -662,16 +829,35 @@ return { found, described, refused };`,
     } as const;
     const asked = await handlers.requestAppAccess(call, ask);
     expect(asked).toMatchObject({
-      kind: "integration.access",
+      kind: "person.question",
       status: "pending",
       replayed: false,
-      next: expect.stringContaining("A later occurrence can check access"),
+      next: expect.stringContaining("The person was asked"),
     });
     expect(await handlers.requestAppAccess(call, ask)).toMatchObject({
       requestId: asked.requestId,
       replayed: true,
       status: "pending",
     });
+
+    helper.grants.contacts = "granted";
+    helper.grants["full-disk-access"] = "granted";
+    helper.grants.automation = "granted";
+    const messagesPath = await pluginPath(gateway, "query_messages", "query_messages");
+    const before = helper.invocations.length;
+    const query = () =>
+      host.runtime.pluginTools!.handlers().plugin_call!({
+        caller,
+        operationKey: "trigger-messages",
+        input: { calls: { path: messagesPath, input: { sql: "SELECT 1" } } },
+      });
+    const implicit = await query();
+    expect(implicit).toMatchObject({
+      status: "pending",
+      requestId: asked.requestId,
+      replayed: true,
+    });
+    expect(helper.invocations).toHaveLength(before);
 
     const database = host.store.database;
     await testRpcData(
@@ -721,6 +907,28 @@ return { found, described, refused };`,
           .executeTakeFirst(),
       ).toBeUndefined();
     }
+    const requestId = asked.requestId!;
+    await testRpcData(
+      host.origin,
+      "commands.dispatch",
+      {
+        type: "request.command.approve",
+        requestId,
+        idempotencyKey: randomUUID(),
+        expectedRevision: (await host.store.requests.revision(requestId))!,
+      },
+      { headers: host.ownerHeaders },
+    );
+    expect((await host.store.requests.get(requestId))?.status).toBe("fulfilled");
+    const rows = { columns: ["guid"], rows: [["chat-1"]], truncated: false };
+    helper.answer = () => rows;
+    expect(helper.invocations).toHaveLength(before);
+    const resumed = await query();
+    expect(resumed, JSON.stringify(resumed)).toMatchObject({
+      status: "completed",
+      result: { execution: { value: { ok: true, value: rows } } },
+    });
+    expect(helper.invocations.slice(before)).toMatchObject([{ operation: "query_messages" }]);
   }, 240_000);
 });
 

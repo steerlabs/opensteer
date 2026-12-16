@@ -1,5 +1,5 @@
 import { randomUUID, type KeyObject } from "node:crypto";
-import { expect, vi } from "vitest";
+import { expect } from "vitest";
 import { computerAppIntegrations } from "@opensteer/integration-catalog/devices";
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import { computerAppOperationContract } from "@opensteer/integration-core/computer-app-tools";
@@ -561,7 +561,7 @@ export type FakeDesktopAnswer =
  */
 export async function startFakeDesktop(
   answer: (request: ComputerUseBridgeRequest) => FakeDesktopAnswer | undefined = () => undefined,
-  options: { readonly computerUseVersion?: 2 } = {},
+  options: { readonly computerUseVersion?: 2; readonly ownerViewVersion?: 3 } = {},
 ) {
   const token = randomUUID();
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -683,60 +683,6 @@ export function scriptedHelper() {
       script.answer = answer;
     },
   };
-}
-
-/** The agent asks for access, and the owner fulfils it with the Mac's connection. */
-export async function grantAccess(
-  host: MachineAccessHost,
-  gateway: Awaited<ReturnType<typeof integrationGateway>>,
-  input: {
-    readonly access: IntegrationAccess;
-    readonly connectionId: string;
-    readonly integration: string;
-  },
-) {
-  const held = gateway.call("access_request", {
-    ask: {
-      kind: "data-app",
-      access: input.access,
-      dataApp: input.integration.replace(/^(?:apple|iphone)-/u, ""),
-    },
-    reason: `Use ${input.integration}`,
-  });
-  const request = await vi.waitFor(
-    async () => {
-      const pending = await host.store.integrationRequests.listPendingIntegrationAccessRequests(
-        host.ownerId,
-      );
-      const row = pending.at(-1);
-      expect(row, "The access Request was not created").toBeDefined();
-      return row!;
-    },
-    { timeout: 10_000 },
-  );
-  if (!request) throw new Error(`The ${input.integration} access Request was not created`);
-  await testRpcData(
-    host.origin,
-    "commands.dispatch",
-    {
-      idempotencyKey: `${input.integration}-access`,
-      requestId: request.request.id,
-      expectedRevision: (await host.store.requests.revision(request.request.id))!,
-      response: {
-        kind: "external",
-        value: {
-          access: input.access,
-          alias: `${input.integration} on Studio Mac`,
-          connectionId: input.connectionId,
-          decision: "fulfilled",
-          isDefault: true,
-        },
-      },
-      type: "request.respond",
-    },
-    { headers: host.ownerHeaders },
-  );
-  await expect(held).resolves.toMatchObject({ status: "fulfilled" });
 }
 
 export function contractOf(definitionId: string, name: string): string {

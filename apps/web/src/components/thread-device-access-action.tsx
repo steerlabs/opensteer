@@ -1,3 +1,4 @@
+import { accessCopy } from "@opensteer/client/access";
 import { agentAskAnswers, deviceUseQuestion, requestDecision } from "@opensteer/client/host";
 import { useContext, useState, type ReactNode } from "react";
 import type { Request } from "@opensteer/core";
@@ -210,7 +211,7 @@ export function ThreadDeviceAccessAction({
           onClick={() => void turnOn()}
           type="button"
         >
-          {pending === "on" ? agentAskAnswers.allowing : agentAskAnswers.allow}
+          {pending === "on" ? agentAskAnswers.allowing : accessCopy.always}
         </button>
       </div>
       {error ? <ActionNote alert>{error}</ActionNote> : null}

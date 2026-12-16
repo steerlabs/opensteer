@@ -11,7 +11,6 @@ import {
   platform,
   computerConnectionSummary,
   computerCallable,
-  integrationRequest,
   listedTool,
 } from "./device-service.test-support.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -25,7 +24,6 @@ import {
   createIntegrationId,
   integrationDefinitionSummary,
   isComputerAppDefinition,
-  type IntegrationConnectionSummary,
   type IntegrationGrant,
   type IntegrationInstallation,
   type IntegrationServer,
@@ -36,7 +34,6 @@ import { integrationDefinitionDigest } from "@opensteer/integration-core/digest"
 import {
   ComputerAppNotOfferedError,
   type CallableIntegrationTool,
-  type DeviceComputerAppAccessDecision as ComputerAppAccessDecision,
   type IntegrationPlatformStore,
 } from "@opensteer/database";
 import { TabIdSchema, WindowIdSchema, createToolOutput, createId } from "@opensteer/core";
@@ -2271,185 +2268,5 @@ describe("DeviceService computer use gateway", () => {
       performed: ["Pressed Escape"],
       value: { observation: null, performed: ["Pressed Escape"] },
     });
-  });
-});
-describe("computer app request matrix", () => {
-  const definition = computerAppIntegrations.find(({ id }) => id === "macos-app")!;
-  const identity = { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null };
-  function fixture(
-    options: {
-      connectionAccess?: "read" | "read-write";
-      callableAccess?: "read" | "read-write";
-      blocked?: boolean;
-      offline?: boolean;
-      allowed?: boolean;
-      /** What the store decided under the Mac's lock. */
-      decision?: "approved" | "computer" | "personal-grant";
-    } = {},
-  ) {
-    const runnerId = createId("runner");
-    const connectionId = createIntegrationId("connection");
-    const grantId = createIntegrationId("grant");
-    const connection = {
-      ...computerConnectionSummary(options.connectionAccess ?? "read-write"),
-      id: connectionId,
-      definitionId: "macos-app",
-      computer: {
-        access: options.connectionAccess ?? "read-write",
-        app: identity,
-        runnerId,
-        blockedAt: options.blocked ? now : null,
-        policyRevision: null,
-      },
-    } satisfies IntegrationConnectionSummary;
-    let available = options.callableAccess;
-    const refs = (access: "read" | "read-write" | undefined): CallableIntegrationTool[] =>
-      !access
-        ? []
-        : (access === "read" ? ["observe"] : ["observe", "act"]).map(
-            (name) =>
-              ({
-                grant: { id: grantId, connectionId },
-                tool: {
-                  name,
-                  id: name === "observe" ? "observe-id" : "act-id",
-                  schemaDigest: "digest",
-                },
-              }) as unknown as CallableIntegrationTool,
-          );
-    const request = integrationRequest("integration.access", "pending");
-    const setupRequest = { id: crypto.randomUUID(), runnerId };
-    let admitted = false;
-    const threadReadInsideAdmission: boolean[] = [];
-    const requestComputerAppAccess = vi.fn(
-      async (
-        input: Parameters<IntegrationPlatformStore["requestDeviceComputerAppAccess"]>[0],
-      ): Promise<ComputerAppAccessDecision> => {
-        switch (options.decision ?? "computer") {
-          case "approved":
-            available = input.access;
-            return {
-              connection: deviceConnection(connection),
-              kind: "approved",
-            };
-          case "personal-grant":
-            return { kind: "personal-grant", replayed: false, request };
-          case "computer":
-            return {
-              kind: "computer",
-              replayed: false,
-              request,
-              setupRequest: setupRequest as never,
-            };
-        }
-      },
-    );
-    // The Mac hears of its approvals as the whole list, on its own stream.
-    const pushed = vi.fn(async () => true);
-    const resolveApp = vi.fn(async () => ({
-      allowed: options.allowed !== false,
-      identity,
-      reason: options.allowed === false ? "This app is off limits." : null,
-      risk: "standard" as const,
-      running: true,
-      path: "/System/Applications/Notes.app",
-    }));
-    const service = platform({
-      definitions: [definition],
-      listConnections: async () => (options.connectionAccess ? [connection] : []),
-      computerApps: {
-        attached: () => !options.offline,
-        appStatus: () => null,
-        send: vi.fn(),
-        withRunnerAdmission: async (_id, task) => {
-          admitted = true;
-          try {
-            return await task();
-          } finally {
-            admitted = false;
-          }
-        },
-      },
-      computerUse: {
-        eligibleInventory: async () => ({
-          machines: [
-            {
-              name: "Alex's Mac",
-              runnerId,
-              state: options.offline ? ("offline" as const) : ("ready" as const),
-              ready: !options.offline,
-            },
-          ],
-          phones: [],
-        }),
-        // Only a Mac is set up here: asked for its phones, the person has none.
-        eligibleMachines: async (_owner, definitionId) =>
-          definitionId === "macos-app"
-            ? [
-                {
-                  name: "Alex's Mac",
-                  runnerId,
-                  state: options.offline ? "offline" : "ready",
-                  ready: !options.offline,
-                },
-              ]
-            : [],
-        resolveApp,
-        holders: () => new Map(),
-        threadTitle: async () => {
-          threadReadInsideAdmission.push(admitted);
-          return "Shopping list";
-        },
-        closeForConnection: vi.fn(),
-        installedApps: vi.fn(),
-        prepare: vi.fn(),
-        release: vi.fn(),
-        releaseSession: vi.fn(),
-        sendAct: vi.fn(),
-        sendObserve: vi.fn(),
-        sendWindowOperation: vi.fn(),
-        stop: vi.fn(),
-      },
-      store: {
-        requireSelfDeviceId: async (id) => DeviceIdSchema.parse(id),
-        listCallableTools: async () => refs(available),
-        requestDeviceComputerAppAccess: requestComputerAppAccess,
-      },
-    });
-    const input = {
-      access: "read-write" as const,
-      app: "Notes",
-      reason: "Add groceries",
-      callId: "call-1",
-      ownerUserId: createId("user"),
-      originatingRunId: createId("run"),
-      runnerId,
-      threadId: createId("thread"),
-    };
-    return {
-      service,
-      input,
-      pushed,
-      requestComputerAppAccess,
-      resolveApp,
-      threadReadInsideAdmission,
-    };
-  }
-
-  it("reads the Thread's name before the Mac's admission turn", async () => {
-    const test = fixture();
-    await test.service.devices.computerAppApprovals.requestComputerAppAccess(test.input);
-    expect(test.threadReadInsideAdmission).toEqual([false]);
-  });
-  it("returns the resolved target when the requested access is callable", async () => {
-    const test = fixture({ connectionAccess: "read-write", callableAccess: "read-write" });
-    expect(
-      await test.service.devices.computerAppApprovals.requestComputerAppAccess(test.input),
-    ).toMatchObject({
-      status: "fulfilled",
-      app: { displayName: expect.any(String), bundleId: expect.any(String) },
-      computerId: expect.any(String),
-    });
-    expect(test.requestComputerAppAccess).not.toHaveBeenCalled();
   });
 });

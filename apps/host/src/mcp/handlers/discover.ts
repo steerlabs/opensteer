@@ -181,7 +181,7 @@ function address(id: string) {
 
 function tabItem(
   tab: Pick<Tab, "tabId" | "kind" | "title" | "state"> &
-    Partial<Pick<Tab, "computer" | "bundleId">>,
+    Partial<Pick<Tab, "computer" | "bundleId" | "groupId">>,
 ): DiscoverItem {
   const computer = tab.computer?.name;
   const use =
@@ -194,6 +194,7 @@ function tabItem(
     id: tab.tabId,
     kind: "tab",
     name: tab.title,
+    ...(tab.groupId ? { groupId: tab.groupId } : {}),
     reachable: tab.state === "open",
     ...(computer ? { computer } : {}),
     untrusted: true,
@@ -450,31 +451,42 @@ export function discoverHandler(
         ].map((plugin): DiscoverItem => {
           const pluginId = localToolPath(plugin.slug);
           const readiness = "status" in plugin ? plugin : undefined;
+          // Only a targeted read includes the command IDs. The plugin listing
+          // already restricted links to what this caller can name.
+          const detail =
+            target?.kind === "plugin" && target.id === pluginId && "versions" in plugin
+              ? plugin
+              : null;
+          const accounts =
+            detail && "links" in detail
+              ? detail.links.flatMap((link) =>
+                  link.scope === "user" && link.access && link.account
+                    ? [
+                        {
+                          accountId: link.account,
+                          requirement: link.requirement,
+                          access: link.access,
+                          ...(link.label ? { label: link.label } : {}),
+                        },
+                      ]
+                    : [],
+                )
+              : [];
           return {
             id: pluginId,
             kind: "plugin",
             name: plugin.name,
-            // Reuse the plugin detail's scoped read. No more account data or
-            // plugin lookups on the top-level discovery page.
-            ...(target?.kind === "plugin" &&
-            target.id === pluginId &&
-            grant.scope === "everything" &&
-            "accountAccess" in plugin &&
-            plugin.accountAccess !== undefined
+            ...(detail
               ? {
-                  pluginId: plugin.id,
-                  accountAccess: plugin.accountAccess,
-                  ...("links" in plugin
-                    ? {
-                        accounts: plugin.links.flatMap((link) =>
-                          link.scope === "user" && link.access
-                            ? [{ accountId: link.account, label: link.label, access: link.access }]
-                            : [],
-                        ),
-                      }
-                    : {}),
+                  pluginId: detail.id,
+                  ...("requirements" in detail ? { requirements: detail.requirements } : {}),
                 }
               : {}),
+            ...(detail && grant.scope === "everything" && detail.accountAccess !== undefined
+              ? { accountAccess: detail.accountAccess, accounts }
+              : accounts.length
+                ? { accounts }
+                : {}),
             access: plugin.access === "all" ? "read-write" : "read-only",
             ...(readiness ? { reachable: readiness.status === "active" } : {}),
             // What keeps it, as a call to it says it.
@@ -813,8 +825,10 @@ export function discoverHandler(
         ...(reason ? { blocked: reason, use: itemUse("discover", "id", target.id) } : {}),
       };
     });
+    // Skills are decoded with the app's own account selection. An unavailable
+    // app can still describe its target and what the caller can do to unblock it.
     const documents =
-      after || serverOnly
+      after || serverOnly || item.reachable === false
         ? []
         : (await lookup(lookups.plugin_skills, { app: target.slug }, skillIndex)).skills
             .filter(({ name }) => matches(name))

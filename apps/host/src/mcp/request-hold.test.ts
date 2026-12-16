@@ -1,4 +1,5 @@
-import { createId, type Request } from "@opensteer/core";
+import { commandRequestAnswers, createId, type Request } from "@opensteer/core";
+import { commandContinuation } from "../agents/continuation-service.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunCaller } from "./agent-caller.js";
 import { RequestHold } from "./request-hold.js";
@@ -72,6 +73,20 @@ function fixture() {
 afterEach(() => vi.useRealTimers());
 
 describe("Request hold", () => {
+  it("never parks a Run on a manually followed command, even through access_request", async () => {
+    const f = fixture();
+    f.snapshot.request = {
+      ...f.snapshot.request,
+      command: { type: "plugins.account.link", resumeTask: false },
+    } as Request;
+    await expect(
+      f.hold.wait({ ...f.input, tool: "access_request", limitMs: 0 }),
+    ).resolves.toBeNull();
+    expect(f.stopHeldRun).not.toHaveBeenCalled();
+    expect(f.markToolDelivered).not.toHaveBeenCalled();
+    expect(f.outcome).not.toHaveBeenCalled();
+  });
+
   it("leaves device fulfillment for a new Run instead of delivering it to stale routes", async () => {
     const f = fixture();
     f.snapshot.request = {
@@ -259,6 +274,34 @@ describe("Request hold", () => {
     f.holdSnapshot.mockRejectedValueOnce(new Error("connection lost"));
     await expect(f.hold.wait(f.input)).resolves.toMatchObject({ text: expect.any(String) });
     expect(f.stopHeldRun).not.toHaveBeenCalled();
+    expect(f.markToolDelivered).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the access_request result when a plugin command settles during a hold", async () => {
+    const f = fixture();
+    Object.assign(f.snapshot.request, {
+      kind: "person.question",
+      payload: { kind: "person.question" },
+      status: "fulfilled",
+      presentation: { kind: "form", fields: [] },
+      response: {
+        kind: "form",
+        answers: { [commandRequestAnswers.field]: [commandRequestAnswers.doneByPerson] },
+      },
+      command: { type: "plugins.account.link", outcome: { status: "done" } },
+    });
+    f.outcome.mockImplementation(async (request) => ({
+      request,
+      text: commandContinuation(request),
+    }));
+    const held = await f.hold.wait({ ...f.input, tool: "access_request" });
+    expect(held?.record).toMatchObject({
+      requestId: f.input.result.requestId,
+      kind: "plugin.account",
+      status: "fulfilled",
+      next: expect.stringContaining("plugin_search"),
+    });
+    expect(f.onError).not.toHaveBeenCalled();
     expect(f.markToolDelivered).toHaveBeenCalledOnce();
   });
 

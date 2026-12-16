@@ -150,7 +150,15 @@ describe("the interface commands act as the person on the Home", () => {
     });
 
     it.each(cases)(`${type}: %s`, (_label, connection, subject, mode, publication) => {
-      const want = type === "ui.publish" ? publication : "not_found";
+      const want =
+        type === "ui.publish"
+          ? publication
+          : type === "ui.activate" &&
+              !connection &&
+              subject?.kind === "binding" &&
+              (subject.bindingId.startsWith("run:") || subject.bindingId.startsWith("thread:"))
+            ? "ask"
+            : "not_found";
       const caller = { connection, mode, subject, reach: true, ownWork: true };
       expect(commandRule(row(type), 0, caller).answer).toBe(want);
       expect(commandRule(row(type), undefined, caller).answer).toBe(want);

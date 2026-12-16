@@ -1,8 +1,9 @@
+import type { RequestId } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { DeviceIdSchema, createId, HarnessIdSchema, type ContentPart } from "@opensteer/core";
 import { createDatabase, OpensteerStore } from "@opensteer/database";
 import { ComputerUseSessionIdSchema, readComputerUseResultHeadline } from "@opensteer/protocol";
-import { accessRequestCall } from "@opensteer/agent-tools/tools";
+
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -115,26 +116,13 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     gateway: Gateway,
     access: "read" | "read-write",
   ): Promise<void> {
-    const { fakePhone, phoneId } = phoneOf(world);
-    const asked = json(
-      await gateway.call("access_request", {
-        ask: { kind: "phone", access, computerId: phoneId },
-        reason: "Text the driver the gate code.",
-      }),
-    );
-    expect(asked).toMatchObject({ kind: "computer.app.access", status: "pending" });
-    const setup = (await world.persistence.listComputerAppSetupRequests(world.owner.userId)).find(
-      ({ definitionId }) => definitionId === "android-phone",
-    );
-    if (!setup) throw new Error("The phone was not asked");
-    expect(fakePhone.lists).toEqual([]);
-    await world.allowPhoneFromClient(setup);
+    await world.allowPhone(access);
     const row = await phoneRow(gateway);
     expect(row.phones[0]).toMatchObject({ access });
     expect(row.phones[0]).not.toHaveProperty("toolRefs");
   }
 
-  it("keeps a connected phone visible without a personal grant and returns one blocker on every surface", async () => {
+  it("lists an ungranted phone as asking first and proposes its screen when used", async () => {
     const world = await createWorld(database, { phone: true });
     try {
       const { phoneId } = phoneOf(world);
@@ -155,9 +143,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
         computerId: phoneId,
         blocked: {
           code: "access_required",
-          next: expect.stringContaining(
-            accessRequestCall({ kind: "phone", computerId: phoneId, access: "read-write" }),
-          ),
+          next: expect.stringContaining("Opensteer asks"),
         },
       });
       expect(row).not.toHaveProperty("access");
@@ -166,7 +152,13 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
       const selected = await gateway.call("computer_use", {
         code: `await phone(${JSON.stringify(phoneId)})`,
       });
-      expect(selected.structuredContent).toMatchObject({ error: row.blocked });
+      expect(text(selected)).toContain("The person was asked");
+      const requestId = text(selected).match(/Request (\S+)\./)?.[1];
+      expect(requestId).toBeDefined();
+      expect((await world.requestById(requestId as RequestId)).command).toMatchObject({
+        type: "access.set",
+        command: { change: { kind: "screen", deviceId: phoneId, rule: "allow" } },
+      });
     } finally {
       await world.close();
     }
@@ -763,12 +755,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
         ask: { kind: "app", access: "read", app: "Messages", computerId: phoneId },
         reason: "Read the messages.",
       }),
-    ).toEqual(
-      toolRefusal(
-        "invalid_input",
-        `${phone} is a phone, which is asked for whole: call access_request with ask {kind:"phone", computerId, access}.`,
-      ),
-    );
+    ).toEqual(toolRefusal("invalid_input", `${phone} is a phone. Choose its screen.`));
 
     // 2. Ask for the whole phone: a durable Request, with no phone relay.
     const pending = json(
@@ -777,19 +764,11 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
         reason: "Text the driver the gate code.",
       }),
     );
-    expect(pending).toMatchObject({
-      kind: "computer.app.access",
-      next: expect.stringContaining("Nothing is granted until they answer"),
-      replayed: false,
-      status: "pending",
-    });
-    const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
-    expect(setup).toMatchObject({
-      access: "read-write",
-      app: null,
-      definitionId: "android-phone",
-      reason: "Text the driver the gate code.",
-      threadTitle: "Text the driver",
+    expect(pending).toMatchObject({ kind: "person.question", replayed: false, status: "pending" });
+    expect(await world.persistence.listComputerAppSetupRequests(world.owner.userId)).toEqual([]);
+    expect((await world.requestById(pending.requestId)).command).toMatchObject({
+      command: { change: { kind: "screen", deviceId: phoneId, rule: "allow" } },
+      agentReason: "Text the driver the gate code.",
     });
     expect(fakePhone.lists).toEqual([]);
     expect(
@@ -798,11 +777,11 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
       ),
     ).toEqual([]);
     expect((await phoneRow(a)).phones[0]).toMatchObject({
-      blocked: { code: "access_pending" },
+      blocked: { code: "access_required", message: expect.stringContaining("asks first") },
     });
 
     // 3. The owner allows it from a client; the continuation names the phone() handle.
-    await world.allowPhoneFromClient(setup!);
+    await world.allowRequest(pending.requestId);
     const fulfilled = await world.requestById(pending.requestId);
     expect(fulfilled.status).toBe("fulfilled");
     const granted = (await phoneRow(a)).phones[0]!;
@@ -815,10 +794,9 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
       definitionId: "android-phone",
     });
     expect(granted).not.toHaveProperty("toolRefs");
-    expect(await continuationMessage(fulfilled, inventorySource(world.platform))).toBe(
-      `Request ${fulfilled.id} was fulfilled. ${phone} is ready. Use phone(${JSON.stringify(phoneId)}) in computer_use.`,
+    expect(await continuationMessage(fulfilled, inventorySource(world.platform))).toContain(
+      "access.set",
     );
-
     const [row] = await world.platform.listCallableTools({
       ownerUserId: world.owner.userId,
       threadId: runA.threadId,
@@ -1109,9 +1087,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     expect(lowered).not.toHaveProperty("toolRefs");
     expect(text(await phoneCode(gateway, "await p.observe()"))).toContain(`Looked at ${phone}`);
     expect(await phoneCode(gateway, 'await p.act([{ type: "wake" }])')).toEqual(
-      refusal(
-        `failed: ${phone} allows seeing only. Ask for read-write access to act: call access_request for it with access "read-write"; do not retry this call until it is fulfilled.`,
-      ),
+      refusal(`failed: ${phone} allows seeing only. Continue without changing it.`),
     );
 
     expect(fakePhone.received("act")).toBe(0);
@@ -1177,7 +1153,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     await world.close();
   });
 
-  it("never asks somebody else's phone, an unknown one, a Mac without its app, or an offline phone", async () => {
+  it("never asks somebody else's phone, an unknown one, a Mac without its app, and checks access before readiness on an offline phone", async () => {
     const world = await createWorld(database, { phone: true });
     const { fakePhone, phoneId } = phoneOf(world);
     const strangers = await world.addStrangersPhone("Someone else's Pixel");
@@ -1190,17 +1166,14 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     const unknown = (runnerId: string) =>
       `No phone display set up for agents has computerId ${runnerId}. Call computer_apps to list your phones and their computerIds.`;
 
-    expect(await ask(strangers)).toEqual(toolRefusal("invalid_input", unknown(strangers)));
+    expect(await ask(strangers)).toEqual(toolRefusal("not_found", unknown(strangers)));
     const nobody = createId("runner");
-    expect(await ask(nobody)).toEqual(toolRefusal("invalid_input", unknown(nobody)));
+    expect(await ask(nobody)).toEqual(toolRefusal("not_found", unknown(nobody)));
     expect(await ask(world.macId)).toEqual(
-      toolRefusal(
-        "invalid_input",
-        `${mac} is a Mac, whose apps are asked for one at a time: call access_request with ask {kind:"app", computerId, app, access}.`,
-      ),
+      toolRefusal("invalid_input", `${mac} is a Mac. Name one app on this computer.`),
     );
     fakePhone.detach();
-    expect(await ask(phoneId)).toEqual(toolRefusal("conflict", `${phone} is offline.`));
+    expect(json(await ask(phoneId))).toMatchObject({ kind: "person.question", status: "pending" });
     expect(await world.persistence.listComputerAppSetupRequests(world.owner.userId)).toEqual([]);
     await world.close();
   });

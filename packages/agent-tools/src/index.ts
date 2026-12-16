@@ -17,5 +17,6 @@ export {
   connectionTaskKind,
   connectionToolDescription,
   connectionTaskCreateInput,
+  connectionCallInput,
   connectionToolSchema,
 } from "./connection-tools.js";

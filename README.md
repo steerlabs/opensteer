@@ -81,6 +81,7 @@ If you find a security problem, please tell us privately. See [SECURITY.md](SECU
 
 ## Documents
 
+- [What agents can use](docs/what-agents-can-use.md) explains Allow, Ask first and Don't allow.
 - [Point and ask](docs/point.md) explains how to send a selection to a new or running task.
 - [Known limits](docs/known-limits.md): what Opensteer does not guarantee, and what is not built
   on purpose.

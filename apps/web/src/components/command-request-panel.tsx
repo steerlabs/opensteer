@@ -1,23 +1,32 @@
+import { accessCopy } from "@opensteer/client/access";
+import { useCommandReview } from "@opensteer/client/react";
+import { AccessReceipt } from "./access/receipt.js";
 import { deviceRoute } from "./devices/device-routes.js";
 import { useHereId } from "./computers/here.js";
 import { RequestExtrasSlot } from "./request-extras.js";
+import { ConnectChrome } from "./chrome/connect-chrome.js";
+import { useShellChromeEnvironment } from "./chrome/use-shell-chrome-environment.js";
+import { WebhookSetup } from "./plugins/plugin-page.js";
+import { PluginConnectDialog } from "./plugins/plugin-connect.js";
 import {
+  chatLinkAction,
   commandApproval,
   commandApprovalRefusal,
-  commandApproveArmMs,
   commandDecline,
   commandDoneMyself,
-  commandRequestView,
   commandRequestWords,
   mutationIdempotencyKey,
+  requestedSignIn,
   type CommandRequestView,
+  type PersonalCommandAction,
   type RequestView,
 } from "@opensteer/client/host";
 import type { CommandRequestOutcome } from "@opensteer/core";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { ActionLine } from "./action-line.js";
 import { useShell } from "./app-shell.js";
+import { InterfaceRequestAction } from "./settings/sections/interface.js";
 import { Refusal, requestAnswer, useAction } from "./use-action.js";
 
 const approveAction = {
@@ -60,22 +69,19 @@ export function CommandRequestPanel({
   readonly request: RequestView;
   readonly view: CommandRequestView;
 }) {
-  const { hostClient, snapshot } = useShell();
+  const { hostClient, snapshot, placements, openHarnessAuthentication } = useShell();
   const hereId = useHereId();
   const navigate = useNavigate();
-  const identity = view.identity;
+  const {
+    identity,
+    access,
+    loading,
+    armed,
+    offline,
+    record,
+    view: shown,
+  } = useCommandReview(hostClient, request, view);
   const notesId = useId();
-  // Every local fact of the card is this revision's own: a new one reads none of the last.
-  const [result, setResult] = useState<{
-    readonly identity: string;
-    readonly outcome: CommandRequestOutcome;
-  } | null>(null);
-  const [armedFor, setArmedFor] = useState<string | null>(null);
-  useEffect(() => {
-    const timer = setTimeout(() => setArmedFor(identity), commandApproveArmMs);
-    return () => clearTimeout(timer);
-  }, [identity]);
-  const armed = armedFor === identity;
   const scroller = useRef<HTMLDivElement>(null);
   const [seenFor, setSeenFor] = useState<string | null>(null);
   const check = useCallback(() => {
@@ -86,7 +92,7 @@ export function CommandRequestPanel({
     // A new revision starts at its top; one short enough to show whole is seen at once.
     if (scroller.current) scroller.current.scrollTop = 0;
     check();
-  }, [identity, check]);
+  }, [identity, check, loading]);
   const seenEnd = seenFor === identity;
   const approve = useAction(
     hostClient,
@@ -97,7 +103,7 @@ export function CommandRequestPanel({
           const answered = (await hostClient.dispatch(commandApproval(request))) as {
             readonly outcome?: CommandRequestOutcome;
           };
-          if (answered.outcome) setResult({ identity, outcome: answered.outcome });
+          if (answered.outcome) record(answered.outcome);
           return answered;
         } catch (error) {
           // The Home's reason, where it says one: changed since it was read, or no longer asked.
@@ -107,35 +113,87 @@ export function CommandRequestPanel({
         }
       },
     },
-    `command-approve:${identity}`,
+    `command-approve:${view.identity}`,
   );
   const answer = useAction(
     hostClient,
     {
       ...requestAnswer,
-      execute: (done: boolean) =>
-        hostClient.dispatch(
+      execute: async (done: boolean) => {
+        const result = await hostClient.dispatch(
           (done ? commandDoneMyself : commandDecline)(
             request,
             mutationIdempotencyKey(`request:${request.id}`),
           ),
-        ),
+        );
+        if (access && !done) record(null);
+        return result;
+      },
     },
     `request:${request.id}`,
   );
-  // What the approval came to, as soon as the Home answers it, before the Request is read again.
-  const shown =
-    result?.identity === identity
-      ? commandRequestView({
-          ...request,
-          status: "fulfilled",
-          command: { ...request.command!, outcome: result.outcome },
-        })!
-      : view;
-  const busy = disabled || approve.running || answer.running;
+  const busy = disabled || offline || approve.running || answer.running;
   const ready = armed && seenEnd;
+  if (loading) return <p role="status">{view.sentence}</p>;
+  if (access) {
+    if (access.result) return <AccessReceipt card={access} />;
+    return (
+      <fieldset
+        className="action-panel operation-request command-request access-request"
+        aria-label={access.title}
+        data-request-id={request.id}
+        disabled={disabled}
+      >
+        <div className="action-panel__head">
+          <p className="action-panel__title">{access.title}</p>
+          <RequestExtrasSlot />
+        </div>
+        <div className="command-request__scroll" onScroll={check} ref={scroller}>
+          {access.why && (
+            <blockquote className="operation-request__says">
+              <span className="operation-request__says-label">{accessCopy.agentSays}</span>
+              <span className="operation-request__says-text">{access.why}</span>
+            </blockquote>
+          )}
+          <div className="operation-request__answers">
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy || !ready}
+              onClick={() => void approve.run()}
+            >
+              {access.approve}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => void answer.run(false)}
+            >
+              {access.decline}
+            </button>
+          </div>
+          <p className="operation-request__after">{access.note}</p>
+        </div>
+        {!seenEnd && <p className="command-request__more">{commandRequestWords.more}</p>}
+        {offline && !approve.line && !answer.line && (
+          <p role="status" className="command-request__more">
+            {accessCopy.offline}
+          </p>
+        )}
+        {approve.line && <ActionLine line={approve.line} wrap />}
+        {answer.line && <ActionLine line={answer.line} wrap />}
+      </fieldset>
+    );
+  }
   const screen = shown.personOnly?.screen;
-  const addMac = shown.personOnly?.addMac;
+  const action = shown.personOnly?.action;
+  const addMac =
+    action?.type === "iphone.screen.attach"
+      ? { driverRunnerId: action.driverRunnerId, deviceId: action.target.deviceId }
+      : null;
+  const signIn =
+    action?.type === "harness.authentication.begin" ? requestedSignIn(placements, action) : null;
   const triggerId = (request.command?.command as { readonly triggerId?: unknown } | undefined)
     ?.triggerId;
   const screenPath =
@@ -227,6 +285,37 @@ export function CommandRequestPanel({
       {shown.next ? <p className="command-request__next">{shown.next}</p> : null}
       {shown.decline ? (
         <div className="operation-request__answers">
+          {action?.type === "harness.authentication.begin" ? (
+            signIn && openHarnessAuthentication ? (
+              <button
+                className="btn btn--primary"
+                disabled={busy}
+                type="button"
+                onClick={() =>
+                  openHarnessAuthentication(signIn.placement, { request: signIn.request })
+                }
+              >
+                {signIn.label}
+              </button>
+            ) : (
+              <p role="status">
+                Sign-in is unavailable for this account here. Check the account in AI settings.
+              </p>
+            )
+          ) : null}
+          {action?.type === "ui.activate" ? (
+            <InterfaceRequestAction key={identity} goal={action} disabled={busy} />
+          ) : null}
+          {action?.type === "browser.source.pair" ? (
+            <ChromeAction key={identity} goal={action} disabled={busy} />
+          ) : null}
+          {action?.type === "plugins.account.link" ||
+          action?.type === "plugins.webhook.setup.complete" ? (
+            <PluginAction key={identity} goal={action} disabled={busy} />
+          ) : null}
+          {action?.type === "channel.me.link" ? (
+            <ChatAction key={identity} goal={action} disabled={busy} />
+          ) : null}
           {addMac && hereId === addMac.driverRunnerId && hostClient.iphoneSetup ? (
             <button
               className="btn btn--primary"
@@ -286,5 +375,88 @@ export function CommandRequestPanel({
       {approve.line ? <ActionLine line={approve.line} wrap /> : null}
       {answer.line ? <ActionLine line={answer.line} wrap /> : null}
     </fieldset>
+  );
+}
+
+interface ActionProps<Type extends PersonalCommandAction["type"]> {
+  readonly goal: Extract<PersonalCommandAction, { type: Type }>;
+  readonly disabled: boolean;
+}
+
+function PluginAction({
+  goal,
+  disabled,
+}: ActionProps<"plugins.account.link" | "plugins.webhook.setup.complete">) {
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  return (
+    <>
+      <button
+        className="btn btn--primary"
+        type="button"
+        disabled={disabled}
+        onClick={() => setOpen(true)}
+      >
+        {goal.type === "plugins.account.link" ? "Connect account" : "Set up webhook"}
+      </button>
+      {open &&
+        (goal.type === "plugins.account.link" ? (
+          <PluginConnectDialog
+            target={{ pluginId: goal.pluginId, requirement: goal.requirement, scope: goal.scope }}
+            onClose={close}
+            onLinked={close}
+          />
+        ) : (
+          <WebhookSetup pluginId={goal.pluginId} webhookId={goal.webhookId} onClose={close} />
+        ))}
+    </>
+  );
+}
+
+function ChromeAction({ goal, disabled }: ActionProps<"browser.source.pair">) {
+  const { hostClient } = useShell();
+  const environment = useShellChromeEnvironment();
+  const [open, setOpen] = useState(false);
+  return open ? (
+    <ConnectChrome
+      requestOwned
+      compact
+      client={hostClient}
+      environment={environment}
+      replaceSourceId={goal.replaceSourceId ?? null}
+    />
+  ) : (
+    <button
+      className="btn btn--primary"
+      type="button"
+      disabled={disabled}
+      onClick={() => setOpen(true)}
+    >
+      {goal.replaceSourceId ? "Reconnect Chrome" : "Pair Chrome"}
+    </button>
+  );
+}
+
+function ChatAction({ goal, disabled }: ActionProps<"channel.me.link">) {
+  const { hostClient } = useShell();
+  const [code, setCode] = useState("");
+  const action = useAction(
+    hostClient,
+    chatLinkAction(hostClient, goal, setCode),
+    `chat-link:${goal.accountId}`,
+  );
+  return (
+    <>
+      {code ? <p role="status">{code}</p> : null}
+      <button
+        className="btn btn--primary"
+        type="button"
+        disabled={disabled || action.running}
+        onClick={() => void action.run(undefined)}
+      >
+        {code ? "Get a new code" : "Get code"}
+      </button>
+      {action.line ? <ActionLine line={action.line} wrap /> : null}
+    </>
   );
 }

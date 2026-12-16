@@ -46,6 +46,8 @@ const phoneScreen = { ...phone, deviceId: phoneId };
 
 /** Every shape that holds a Home command lists the two command tools (A5). */
 const common = [
+  "opensteer_plugin_catalog",
+  "opensteer_request_read",
   "ask_person",
   "discover",
   "opensteer_commands",
@@ -54,8 +56,11 @@ const common = [
 ];
 const browser = ["browser_connect", "browser_use"];
 const passwords = ["saved_login_request", "card_request"];
-const plugins = ["plugin_call", "plugin_resume"];
+const plugins = ["plugin_call", "plugin_resume", "plugin_resources"];
 const tasks = [
+  "opensteer_task_queue",
+  "opensteer_automation_list",
+  "opensteer_automation_read",
   "opensteer_task_create",
   "opensteer_task_read",
   "opensteer_task_send",
@@ -87,9 +92,7 @@ const removedNames = [
   "browser_profile_update",
   "browser_profile_remove",
   "plugin_search",
-  "opensteer_plugin_catalog",
   "plugin_skills",
-  "plugin_resources",
   "opensteer_plugin_resource_update",
   "plugin_describe",
   "opensteer_plugin_list",
@@ -101,7 +104,6 @@ const removedNames = [
   "local_server_list",
   "local_server_remove",
   "opensteer_request_list",
-  "opensteer_request_read",
   "opensteer_delegation_wait",
   "opensteer_subagent_read",
   "opensteer_task_resume",
@@ -109,11 +111,8 @@ const removedNames = [
   "opensteer_delegation_status",
   "opensteer_task_update",
   "opensteer_task_configure",
-  "opensteer_task_queue",
-  "opensteer_automation_read",
   "opensteer_automation_update",
   "opensteer_automation_control",
-  "opensteer_automation_list",
   "opensteer_automation_create",
   "tab_open",
   "tab_close",
@@ -237,8 +236,23 @@ describe("the connection's actual MCP listing", () => {
           "connections",
           "requests",
           "activity",
-          ...(selectedGrant ? [] : ["settings", "engines", "problems", "ui"]),
+          ...(selectedGrant
+            ? []
+            : [
+                "settings",
+                "engines",
+                "problems",
+                "ui",
+                "sessions",
+                "browser-sources",
+                "remote-access",
+                "device-apps",
+              ]),
           ...(!selectedGrant || apps ? ["devices"] : []),
+          ...(!selectedGrant ||
+          /"(?:computer-app|device|device-apps|plugin)"/u.test(JSON.stringify(grant))
+            ? ["access"]
+            : []),
         ].sort(),
       );
       // Its words name only those, and the connections area as this connection's own.
@@ -248,6 +262,7 @@ describe("the connection's actual MCP listing", () => {
         connectionId: { type: "string" },
         before: { type: "string" },
       });
+      expect(Object.hasOwn(state.inputSchema.properties ?? {}, "modelPage")).toBe(!selectedGrant);
       expect((state.description ?? "").includes("ui: Home source revision")).toBe(!selectedGrant);
     },
   );
@@ -289,6 +304,11 @@ describe("the connection's actual MCP listing", () => {
       if (names.has("opensteer_task_interrupt")) {
         expect(description("opensteer_task_interrupt")).toContain("Only the person can resume it.");
         expect(description("opensteer_task_send")).toContain("waits if paused");
+        expect(input("opensteer_task_queue")).toMatchObject({
+          properties: { action: { enum: ["list"] } },
+          required: expect.arrayContaining(["action", "taskId"]),
+        });
+        expect(input("opensteer_task_queue")?.properties).not.toHaveProperty("messageId");
         const create = input("opensteer_task_create")?.properties;
         expect(create).not.toHaveProperty("aiAccountId");
         expect(create).not.toHaveProperty("model");
@@ -308,7 +328,7 @@ describe("the connection's actual MCP listing", () => {
           maxItems: 1,
           items: {
             additionalProperties: false,
-            properties: { question: { type: "string" } },
+            properties: { question: { type: "string" }, custom: { type: "boolean" } },
           },
         });
         expect(JSON.stringify(question)).not.toMatch(/multiSelect|free.text/u);
@@ -367,10 +387,18 @@ describe("the connection's actual MCP listing", () => {
       }
       if (grant.scope === "selected" && !grant.tasks) {
         expect(names.has("opensteer_ai_account_list")).toBe(false);
-        expect(instructions).not.toMatch(
-          /opensteer_(?:task|request|delegation|subagent|automation)_/u,
+        // A connection can follow a Request it made itself without access to tasks.
+        const related =
+          instructions.match(/\bopensteer_(?:task|request|delegation|subagent|automation)_\w+/gu) ??
+          [];
+        expect(related).toEqual(
+          names.has("opensteer_request_read") ? ["opensteer_request_read"] : [],
         );
       }
+      if (names.has("opensteer_command"))
+        expect(instructions).toContain(
+          "use opensteer_request_read with requestId and optional waitMs",
+        );
       if (grant.scope === "selected" && grant.tasks) {
         expect(input("opensteer_task_create")?.properties).not.toHaveProperty("aiAccountId");
         expect(input("opensteer_task_create")?.properties).not.toHaveProperty("model");

@@ -1,3 +1,8 @@
+import { accessCopy as words } from "@opensteer/client/access";
+import { useSearchParams } from "react-router";
+import { useAccessRead, AccessEditor } from "../access/editor.js";
+import { DevicePlugins, PluginRulesList, PluginAccessPage } from "../access/plugins.js";
+import { SettingsSelect, SettingsUnreadable } from "../settings/primitives.js";
 import { act, failureWords, readWords } from "../use-action.js";
 import { useId, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -64,13 +69,32 @@ export function EngineNotice({ engine }: { readonly engine: PluginEngineStateVie
  * catalog loads only when opened, and a plugin's page only when chosen.
  */
 export function PluginsArea() {
+  const { hostClient } = useShell();
+  const [search] = useSearchParams();
+  const rules = hostClient.accessRulesAvailable?.();
   const { pathname } = useLocation();
   const suffix = pathname.slice(pluginsPath.length).split("/").filter(Boolean);
   if (suffix[0] === "catalog" || suffix[0] === "add") return <PluginCatalog />;
+  if (rules && suffix[0] === "installed" && suffix[1]) {
+    const id = decodeURIComponent(suffix[1]);
+    return (
+      <AccessEditor client={hostClient} key={id}>
+        {(editor) => {
+          const plugin = editor.view.plugins.find((item) => item.pluginId === id);
+          return plugin?.fromDevice ? (
+            <PluginAccessPage editor={editor} plugin={plugin} />
+          ) : (
+            <PluginPage pluginId={id} editor={editor} />
+          );
+        }}
+      </AccessEditor>
+    );
+  }
   if (suffix[0] === "installed" && suffix[1])
     return <PluginPage key={suffix[1]} pluginId={decodeURIComponent(suffix[1])} />;
   if (suffix[0] === "skills") return <AgentHomeSkills />;
   if (suffix[0] === "accounts") return <PluginAccounts />;
+  if (rules && search.get("device")) return <DevicePlugins deviceId={search.get("device")!} />;
   return <InstalledPlugins />;
 }
 
@@ -82,12 +106,22 @@ function InstalledPlugins() {
   const { list, state: installed } = usePluginsList(hostClient, filter);
   const engine = usePluginEngine(installed.engine);
   const [installing, setInstalling] = useState(false);
-  const plugins = installed.plugins;
+  const nav = useNavigate();
+  const rules = hostClient.accessRulesAvailable?.();
+  const access = useAccessRead(hostClient);
+  const plugins =
+    installed.plugins?.filter(
+      (p) => !access.data?.plugins.some((item) => item.pluginId === p.id),
+    ) ?? null;
   return (
     <div className="plugins-area">
       <SectionHeader
         title="Plugins"
-        lead="Manage the plugins your agents can use and the pages they publish."
+        lead={
+          rules
+            ? words.pluginsNote
+            : "Manage the plugins your agents can use and the pages they publish."
+        }
         action={
           <Link className="btn btn--primary btn--small" to={`${pluginsPath}/catalog`}>
             <Icon name="plus" />
@@ -106,6 +140,25 @@ function InstalledPlugins() {
           value={search}
         />
       </label>
+      {access.issue ? <SettingsUnreadable label={words.read} onRetry={access.refresh} /> : null}
+      {access.data ? (
+        <>
+          <SettingsSelect
+            label="Filter plugins by device"
+            value=""
+            options={[
+              { label: "All devices and accounts", value: "" },
+              ...access.data.devices
+                .filter((d) => d.plugins.length)
+                .map((d) => ({ value: d.deviceId, label: d.name })),
+            ]}
+            onChange={(id) => void nav(pluginsPath + "?device=" + encodeURIComponent(id))}
+          />
+          <PluginRulesList view={access.data} query={query} />
+        </>
+      ) : rules && !access.issue ? (
+        <LoadingRows rows={4} label="Loading plugins" />
+      ) : null}
       <EngineNotice engine={engine} />
       <SettingsError message={installed.error} />
       {installed.error && !plugins ? (
@@ -116,7 +169,8 @@ function InstalledPlugins() {
         engine?.status === "unavailable" ? null : (
           <LoadingRows label="Loading plugins" rows={3} />
         )
-      ) : query && plugins.length === 0 ? (
+      ) : rules && !plugins.length && access.data?.plugins.length ? null : query &&
+        plugins.length === 0 ? (
         <p className="settings-catalog__empty">No plugins match your search.</p>
       ) : plugins.length === 0 ? (
         <div className="plugins-empty">
@@ -163,7 +217,7 @@ function InstalledPlugins() {
         </>
       )}
       <section className="settings-group">
-        <h2 className="settings-group__title">Your agent</h2>
+        <h2 className="settings-group__title">{rules ? "Accounts and skills" : "Your agent"}</h2>
         <div className="card">
           <Link className="card__row plugins-link-row" to={pluginAccountsPath}>
             <span aria-hidden className="plugins-link-row__glyph">

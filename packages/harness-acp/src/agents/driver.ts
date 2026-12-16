@@ -323,7 +323,7 @@ export class AcpAgentDriver implements HarnessDriver {
     const key = config.keyVariable ? await secret(state).read() : undefined;
     if (config.keyVariable && !key)
       throw new OpensteerError({
-        code: "harness_error",
+        code: "unauthorized",
         message: "Enter an API key in AI settings before starting this agent.",
       });
     return {
@@ -436,22 +436,23 @@ export class AcpAgentDriver implements HarnessDriver {
       );
       this.#versions.set(state.continuationKey, info.version);
       if (this.kind === "fx" && info.models) this.capabilities.steering = info.steering;
-      if (!info.models) {
-        if (this.kind === "acp" && !setupMethods.length)
-          for (const method of info.methods
-            .filter((m) => !m.terminal && !m.environment)
-            .slice(0, 16)) {
-            setupMethods.push({
-              kind: "browser-code",
-              methodId: methodId(method.id),
-              label: method.name.slice(0, 120) || "Sign in",
-              connectionSlot: primary,
-            });
-          }
-        return signIn();
-      }
+      // A local session may still open after a provider refused a Run. Keep
+      // its supported sign-in methods available for reconnecting the account.
+      if (this.kind === "acp" && !setupMethods.length)
+        for (const method of info.methods
+          .filter((m) => !m.terminal && !m.environment)
+          .slice(0, 16)) {
+          setupMethods.push({
+            kind: "browser-code",
+            methodId: methodId(method.id),
+            label: method.name.slice(0, 120) || "Sign in",
+            connectionSlot: primary,
+          });
+        }
+      if (!info.models) return signIn();
       return {
         status: "ready",
+        setupMethods,
         models: info.models,
         connections: [
           {

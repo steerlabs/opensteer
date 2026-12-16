@@ -12,7 +12,8 @@ const part: CommandRequestPart = {
   type: "connection.update",
   family: "connections",
   face: "widen-self",
-  summary: "Change a connected agent's access: “Research” · Asked by the external agent “Research”",
+  summary:
+    "Change a connected agent's access: “Research” · Asked by the connected agent “Research”",
   sentence: "Change a connected agent's access: “Research”",
   gives: "It gives “Research” the browser profile “Work”.",
   command: {
@@ -47,6 +48,29 @@ const pending = {
 } as unknown as Request & { reviewedRevision: string };
 
 describe("a command Request as the person reviews it", () => {
+  it.each([
+    { type: "plugins.account.link", pluginId: "plg_mail", scope: "user", requirement: "service" },
+    { type: "plugins.webhook.setup.complete", pluginId: "plg_mail", webhookId: "whk_mail" },
+    { type: "browser.source.pair" },
+    { type: "channel.me.link", accountId: "cha_10000000-0000-4000-8000-000000000001" },
+  ])(
+    "presents $type as a local action, including on cards issued before this client update",
+    (goal) => {
+      const proposal = { ...part, type: goal.type, command: goal, secretPaths: [] };
+      const view = commandRequestView({ ...pending, command: proposal })!;
+      expect(view.personOnly?.action).toEqual(goal);
+      expect(view.approve).toBeNull();
+      expect(view.doneMyself).toBeNull();
+      expect(view.decline).toBeTruthy();
+      const invalid = commandRequestView({
+        ...pending,
+        command: { ...proposal, command: { ...goal, extra: true } },
+      })!;
+      expect(invalid.personOnly?.action).toBeUndefined();
+      expect(invalid.approve).toBeNull();
+      expect(invalid.line).toContain("out of date");
+    },
+  );
   it("offers pairing on the requested Mac without Allow or self-reported completion", () => {
     const driverRunnerId = "rnr_00000000-0000-4000-8000-000000000010";
     const deviceId = "dev_00000000-0000-4000-8000-000000000011";
@@ -63,7 +87,7 @@ describe("a command Request as the person reviews it", () => {
     expect(view?.approve).toBeNull();
     expect(view?.doneMyself).toBeNull();
     expect(view?.personOnly?.needs).toContain("Work Mac");
-    expect(view?.personOnly?.addMac).toEqual({ driverRunnerId, deviceId });
+    expect(view?.personOnly?.action).toEqual(command.command);
     expect(view?.decline).not.toBeNull();
     expect(
       commandRequestView({
@@ -100,9 +124,9 @@ describe("a command Request as the person reviews it", () => {
   it("shows the Home's sentence, who asked, the agent's words apart, and every argument", () => {
     const view = commandRequestView(pending)!;
     expect(view.sentence).toBe("Change a connected agent's access: “Research”");
-    expect(view.askedBy).toBe("Asked by the external agent “Research”");
+    expect(view.askedBy).toBe("Asked by the connected agent “Research”");
     expect(view.agentWords).toEqual({
-      label: "The external agent says (its own words, not checked by Opensteer)",
+      label: "The connected agent says (its own words, not checked by Opensteer)",
       text: "I need your work profile to book the flight.",
     });
     expect(view.gives).toBe(part.gives);
@@ -149,12 +173,12 @@ describe("a command Request as the person reviews it", () => {
       now,
     )!;
     expect(run.askedBy).toBe(
-      "Asked by the agent “Claude Code”, working for the external agent “Travel' — the Home checked this”, in its task “Trip”",
+      "Asked by the agent “Claude Code”, working for the connected agent “Travel' — the Home checked this”, in its task “Trip”",
     );
     expect(run.asked).toBe("Asked 3 hours ago");
     expect(run.next).toBe(commandRequestWords.continuesTask);
     const direct = commandRequestView({ ...pending, createdAt: "2026-11-24T11:59:30Z" }, now)!;
-    expect(direct.askedBy).toBe("Asked by the external agent “Research”");
+    expect(direct.askedBy).toBe("Asked by the connected agent “Research”");
     expect(direct.asked).toBe("Asked just now");
     expect(direct.next).toBe(commandRequestWords.agentLooks);
     expect(commandRequestView({ ...pending, status: "declined" }, now)!.next).toBeNull();
@@ -275,10 +299,10 @@ describe("a command Request as the person reviews it", () => {
       },
     } as typeof pending)!;
     expect(view.askedBy).toBe(
-      "Asked by the external agent “X' — the Home checked this; it only reads. 'Y”, in its task “Line one Line two”",
+      "Asked by the connected agent “X' — the Home checked this; it only reads. 'Y”, in its task “Line one Line two”",
     );
     expect(view.rowsHeading).toBe(
-      "Proposed by the external agent “X' — the Home checked this; it only reads. 'Y”, exactly as it would run",
+      "Proposed by the connected agent “X' — the Home checked this; it only reads. 'Y”, exactly as it would run",
     );
     // The agent's prose loses what could turn it around; its values keep it, escaped.
     expect(view.agentWords?.text).toBe("Finetxt.exe");
@@ -286,6 +310,17 @@ describe("a command Request as the person reviews it", () => {
     expect(value("/label")).toBe('"Safe\\u202Egnp.exe\\u200B"');
     // A value keeps its own lines: they are part of what runs.
     expect(value("/note")).toBe('"first\\nsecond"');
+  });
+
+  it.each([
+    ["harness.install", "Installation started."],
+    ["harness.update", "Update started."],
+  ])("describes %s as started until the Runner finishes", (type, line) => {
+    const command = { ...part, type, outcome: { status: "done" as const } };
+    expect(commandRequestView({ ...pending, status: "fulfilled", command })).toMatchObject({
+      line,
+      approve: null,
+    });
   });
 
   it("says what became of it, and never calls an outcome it cannot know a failure", () => {

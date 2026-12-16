@@ -1,3 +1,4 @@
+import type { WebhookSubscription } from "@opensteer/plugin-engine-sdk/core";
 import { createHash } from "node:crypto";
 import { keysetPage } from "./keyset-page.js";
 import { pluginDetailPageMax, pluginDetailPreview, pluginStaleRunText } from "@opensteer/protocol";
@@ -93,7 +94,17 @@ export function agentDefinitions(raw: unknown) {
         : { name: entry.name.slice(0, 240), truncated: true },
     );
 }
-/** A finished run as an agent reads it: a short preview of its output, never the whole value. */
+/** The subscription facts a shared plugin exposes, without the callback address,
+ * account binding or the identity of the person who set it up. */
+export function sharedWebhook({
+  id,
+  name,
+  status,
+  failure,
+  createdAt,
+}: Pick<WebhookSubscription, "id" | "name" | "status" | "failure" | "createdAt">) {
+  return { id, name, status, failure, createdAt };
+}
 /** A workflow run as an agent reads it: a stale end says plainly what to do. */
 export function agentWorkflowRun<R extends { status: string }>(run: R) {
   return "error" in run && run.error === "stale"
@@ -101,11 +112,14 @@ export function agentWorkflowRun<R extends { status: string }>(run: R) {
     : run;
 }
 /** A scheduled run as an agent reads it: a stale end says plainly what to do. */
-export function agentScheduledRun<R extends object>(run: R) {
-  return "failure" in run && run.failure === "stale"
-    ? { ...run, failure: pluginStaleRunText.schedule }
-    : run;
+export function agentScheduledRun<
+  R extends { failure: string | null; owner?: string; requestId?: string | null },
+>(run: R, shared = false) {
+  const { owner: _owner, requestId: _requestId, ...facts } = run;
+  const visible = shared ? facts : run;
+  return run.failure === "stale" ? { ...visible, failure: pluginStaleRunText.schedule } : visible;
 }
+/** An agent reads a bounded preview of the output of a finished run. */
 export function previewOutput<R extends { status: string }>(run: R) {
   if (!("output" in run)) return run;
   const text = JSON.stringify(run.output) ?? "null";

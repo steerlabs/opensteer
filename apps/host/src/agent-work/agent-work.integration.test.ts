@@ -2564,7 +2564,6 @@ describeStore("a connected agent's direct work", (it) => {
           administration: {} as never,
           requests: () => undefined,
           secretDigestKey: Buffer.alloc(32),
-          reads: () => reads,
         }),
       });
       const sent = Promise.withResolvers<void>();

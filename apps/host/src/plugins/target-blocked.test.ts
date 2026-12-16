@@ -13,7 +13,7 @@ it("names the missing plugin account without suggesting credentials or another i
     readiness: { mail: { state: "required-but-missing" as const, consent: null } },
   };
   expect(pluginTargetBlocked({ ...input, canRequestAccount: false }).next).toContain(
-    "Only a task Run",
+    "does not allow requesting a link",
   );
   expect(
     pluginTargetBlocked({
@@ -23,8 +23,14 @@ it("names the missing plugin account without suggesting credentials or another i
   ).toMatchObject({
     code: "sign_in_required",
     message: "Mail needs its account link reviewed.",
-    next: expect.stringContaining("review the changed account link in Plugins"),
+    next: expect.stringContaining('access_request {"ask":{"kind":"plugin-account"'),
   });
+  expect(pluginTargetBlocked({ ...input, connection: true }).next).toBe(
+    'Call opensteer_command {"command":{"type":"plugins.account.link","pluginId":"plugin-mail","requirement":"mail","scope":"user"},"reason":"<why you need it>"}.',
+  );
+  expect(
+    pluginTargetBlocked({ ...input, connection: true, canRequestAccount: false }).next,
+  ).not.toContain("opensteer_command");
   const blocked = pluginTargetBlocked(input);
   expect(BlockedSchema.parse(blocked)).toEqual({
     code: "sign_in_required",
@@ -51,19 +57,16 @@ it.each([{ dataApp: "Calendar", computerId: "dev_mac" }, { server: "Issues" }])(
     };
     const blocked = localTargetBlocked(readiness, "Local", target)!;
     expect(BlockedSchema.parse(blocked).code).toBe("access_required");
-    // Only a data app is asked for; a server's access is the person's to allow in Plugins.
     expect(blocked.next).toBe(
       "dataApp" in target
-        ? `Call access_request ${JSON.stringify({ ask: { kind: "data-app", ...target, access: "read-write" }, reason: "<why you need it>" })}.`
+        ? "Ask the person to manage this data app in the device's settings in Opensteer."
         : "Ask the person to allow read-write access to this server in Plugins in Opensteer.",
     );
-    // An agent that cannot ask (a connected agent has no task to ask from) is never told to.
-    const cannotAsk = localTargetBlocked(readiness, "Local", target, false);
-    expect(cannotAsk).toMatchObject({
+    expect(blocked).toMatchObject({
       code: "access_required",
       next: expect.stringMatching(/^Ask the person .*Opensteer/),
     });
-    expect(cannotAsk?.next).not.toMatch(/task|owner|access_request/u);
+    expect(blocked?.next).not.toMatch(/task|owner|access_request/u);
     const readOnly = localTargetBlocked(
       { ...readiness, code: "READ_ONLY_TASK", requiredAccess: null },
       "Local",

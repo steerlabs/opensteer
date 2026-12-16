@@ -1,3 +1,5 @@
+import { editComputerGrant } from "./access-rule-store.js";
+import { revokeComputerConnectionsInTransaction } from "./integration-platform-stores.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import {
   OpensteerError,
@@ -82,7 +84,7 @@ export class PrivateResourceStore implements PrivateResourceStorePort {
       grant.connectionId === null ? null : IntegrationConnectionIdSchema.parse(grant.connectionId);
     await withPersonalTransaction(this.database, async (tx) => {
       await this.#assertOwner(tx, actor);
-      await writeIntegrationGrantInTransaction(tx, {
+      await (connectionId ? editComputerGrant : writeIntegrationGrantInTransaction)(tx, {
         access: grant.access,
         alias: grant.alias ?? "Default",
         connectionId,
@@ -99,6 +101,24 @@ export class PrivateResourceStore implements PrivateResourceStorePort {
   ): Promise<void> {
     await this.assertOwner(actor);
     await withPersonalTransaction(this.database, async (tx) => {
+      if (grant.connectionId) {
+        await this.#assertOwner(tx, actor);
+        const id = IntegrationConnectionIdSchema.parse(grant.connectionId);
+        const exists = await tx
+          .selectFrom("integrationGrants")
+          .select("id")
+          .where("ownerUserId", "=", actor.ownerId)
+          .where("connectionId", "=", id)
+          .where("installationId", "=", IntegrationInstallationIdSchema.parse(grant.installationId))
+          .where("status", "=", "active")
+          .executeTakeFirst();
+        if (exists)
+          await revokeComputerConnectionsInTransaction(tx, {
+            connectionId: id,
+            ownerUserId: actor.ownerId,
+          });
+        return;
+      }
       await tx
         .updateTable("integrationGrants")
         .set({ status: "revoked", revokedAt: new Date(), updatedAt: new Date() })

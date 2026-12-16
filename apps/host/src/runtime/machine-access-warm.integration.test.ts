@@ -214,7 +214,7 @@ integration("Warm engines with machine access", () => {
       });
       const policyChanged = await active.run("Policy changed");
       expect(policyChanged.notice).toContain(
-        `- example-mac (macOS, online): shares ${shared} (read-only); commands off; port forwarding allowed`,
+        `- example-mac (macOS, online): shares ${shared} (read-only); commands off; port forwarding off`,
       );
 
       await mac.disconnect();

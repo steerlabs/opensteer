@@ -112,12 +112,13 @@ it("attaches without approval, replays exactly and fences detach/re-attach gener
   const attached = await store.attachIphoneScreen(input);
   expect(await store.attachIphoneScreen(input)).toEqual(attached);
   expect((await store.getDevice(attached.deviceId))?.kind).toBe("phone");
-  expect((await store.getDevice(attached.deviceId))?.accessPolicy.apps).toBe(false);
+  expect((await store.getDevice(attached.deviceId))?.accessPolicy.use).toBe(false);
   expect(
     await db
       .selectFrom("integrationConnections")
       .select("id")
       .where("deviceId", "=", attached.deviceId)
+      .where("status", "=", "connected")
       .execute(),
   ).toEqual([]);
   const detach = {
@@ -222,6 +223,13 @@ it("Runner revoke removes self but retains and detaches its screen targets; Devi
   });
   const connectionIds = [];
   for (const phone of [first, second]) {
+    await store.updateDeviceAccessPolicy({
+      deviceId: phone.deviceId,
+      ownerId: fixture.userId,
+      allowDeployment: false,
+      expectedRevision: 1,
+      policy: { ...machineAccessPolicyDefault, use: true, browser: false, apps: true },
+    });
     const result = await platform.setDeviceComputerConnection({
       deviceId: phone.deviceId,
       actorUserId: fixture.userId,
@@ -242,13 +250,6 @@ it("Runner revoke removes self but retains and detaches its screen targets; Devi
       ownerUserId: fixture.userId,
       installationId,
       isDefault: false,
-    });
-    await store.updateDeviceAccessPolicy({
-      deviceId: phone.deviceId,
-      ownerId: fixture.userId,
-      allowDeployment: false,
-      expectedRevision: 1,
-      policy: { ...machineAccessPolicyDefault, browser: false, apps: true },
     });
     await store.recordComputerUseStop({ deviceId: phone.deviceId, runId: fixture.runId });
   }
@@ -454,7 +455,11 @@ it("rolls back an in-flight attach when its person session is revoked", async ()
 it("revokes Runner-bound sessions even when the Runner has no Device", async () => {
   const driver = await mac();
   await db.deleteFrom("deviceDrivers").where("runnerId", "=", driver.runnerId).execute();
-  await db.deleteFrom("devices").where("id", "=", DeviceIdSchema.parse(driver.runnerId)).execute();
+  const id = DeviceIdSchema.parse(driver.runnerId);
+  const sources = db.selectFrom("integrationConnections").select("id").where("deviceId", "=", id);
+  await db.deleteFrom("integrationGrants").where("connectionId", "in", sources).execute();
+  await db.deleteFrom("integrationConnections").where("deviceId", "=", id).execute();
+  await db.deleteFrom("devices").where("id", "=", id).execute();
   await db
     .updateTable("authSessions")
     .set({ deviceId: DeviceIdSchema.parse(driver.runnerId) })
@@ -989,7 +994,7 @@ it("folds an earlier screen-only row into the iPhone once the join is known", as
       .select(["deviceId", "status"])
       .where("id", "=", approval)
       .executeTakeFirstOrThrow(),
-  ).toEqual({ deviceId: first, status: "connected" });
+  ).toEqual({ deviceId: first, status: "paused" });
   // The agent's grant of that screen names it on the phone now, as exactly that screen.
   expect(
     await db
@@ -1196,9 +1201,17 @@ it("revokes a merged iPhone with both self-app tools and screen approval in lock
   // and its device-bound Screen connection in a single lock-order-safe pass.
   const removed = await store.revokeRunner(selfRunnerId, fixture.userId);
   expect(removed.removedDeviceIds).toEqual([phone]);
-  expect([...removed.revokedComputerConnectionIds].sort()).toEqual(
-    [calendarApproval, screenApproval].sort(),
+  expect(removed.revokedComputerConnectionIds).toEqual(
+    expect.arrayContaining([calendarApproval, screenApproval]),
   );
+  expect(
+    await db
+      .selectFrom("integrationConnections")
+      .select("id")
+      .where("deviceId", "=", phone)
+      .where("status", "!=", "revoked")
+      .execute(),
+  ).toEqual([]);
   expect(await store.listDeviceDrivers({ deviceId: phone })).toEqual([]);
   expect(await store.runnerForAuthentication(driver.runnerId)).toMatchObject({ revokedAt: null });
 });
@@ -1389,7 +1402,7 @@ it("refuses to fold a screen-only row set up again while another iPhone is plugg
       .select(["deviceId", "status"])
       .where("id", "=", approvalA)
       .executeTakeFirstOrThrow(),
-  ).toEqual({ deviceId: a.deviceId, status: "connected" });
+  ).toEqual({ deviceId: a.deviceId, status: "paused" });
   expect(await readGrant()).toEqual({
     grant: { scope: "selected", resources: [grantOfA] },
     grantRevision: 1,
@@ -1486,7 +1499,7 @@ it("a fold never lets a grant reach more of the iPhone's screen than the folded 
       .updateTable("integrationConnections")
       .set({
         computerAccess: from.access,
-        ...(from.blocked ? { computerBlockedAt: new Date(), status: "paused" as const } : {}),
+        ...(from.blocked ? { computerRule: "refuse" as const, status: "paused" as const } : {}),
       })
       .where("id", "=", fromApproval)
       .execute();
@@ -1601,7 +1614,7 @@ it("moves a folded screen's approval to an iPhone that has none only when it giv
       .selectFrom("integrationConnections")
       .select("id")
       .where("deviceId", "=", off.phone)
-      .where("connectionKind", "=", "computer")
+      .where("integrationDefinitionId", "=", "iphone-screen")
       .where("status", "!=", "revoked")
       .execute(),
   ).toEqual([]);

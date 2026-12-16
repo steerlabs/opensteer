@@ -204,13 +204,13 @@ function LiveApp({
       </header>
       {off ? (
         <p className="app-frame__status" role="status">
-          This plugin is turned off. Turn it on in{" "}
+          Set this plugin to Allow in{" "}
           {inRouter ? (
             <Link to={pluginPath(entry.pluginId)}>Settings → Plugins</Link>
           ) : (
             "Settings → Plugins"
-          )}
-          .
+          )}{" "}
+          to open its page.
         </p>
       ) : failed ? (
         <AppLoadFailure retry={retry} />

@@ -44,9 +44,6 @@ export type DistinguishedConnection = Pick<
     >
   >;
 
-const sameDay = (left: string, right: string) =>
-  new Date(left).toDateString() === new Date(right).toDateString();
-
 /**
  * A quiet second word for each connection whose name is the same as another one's, and nothing
  * for one whose name is its own: the name the person gave it where that is not already its name
@@ -68,20 +65,30 @@ export function connectedAgentDistinctions(
   for (const group of groups.values()) {
     if (group.length < 2) continue;
     const first = group.map((connection) => [connection, firstWord(connection)] as const);
+    const byDate = new Map<string, DistinguishedConnection[]>();
     for (const [connection, word] of first) {
       const clashes = first.filter(([, other]) => other === word).length > 1;
       // Among words that tell them apart, the one with no word of its own stays plain.
-      const shown = clashes
-        ? addedWord(
-            connection,
-            group.some(
-              (other) =>
-                other.id !== connection.id && sameDay(other.createdAt, connection.createdAt),
-            ),
-            options.locale,
-          )
-        : word;
-      if (shown) words.set(connection.id, shown);
+      if (!clashes) {
+        if (word) words.set(connection.id, word);
+        continue;
+      }
+      const date = addedWord(connection, group, options.locale);
+      if (date) {
+        const entries = byDate.get(date) ?? [];
+        entries.push(connection);
+        byDate.set(date, entries);
+      }
+    }
+    // Two clients can connect in the very same second. Keep their numbers
+    // stable even when recent activity changes the order of the roster.
+    for (const [date, entries] of byDate) {
+      entries.sort(
+        (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
+      );
+      entries.forEach(({ id }, index) =>
+        words.set(id, entries.length === 1 ? date : `${date} (${index + 1})`),
+      );
     }
   }
   return words;
@@ -97,16 +104,24 @@ function firstWord(connection: DistinguishedConnection): string | null {
 }
 
 function addedWord(
-  connection: Pick<AgentConnection, "createdAt">,
-  withTime: boolean,
+  connection: DistinguishedConnection,
+  group: readonly DistinguishedConnection[],
   locale: string | undefined,
 ): string | null {
   const at = new Date(connection.createdAt);
   if (!Number.isFinite(at.getTime())) return null;
+  const others = group
+    .filter((other) => other.id !== connection.id)
+    .map((other) => new Date(other.createdAt));
+  const withTime = others.some((other) => other.toDateString() === at.toDateString());
+  const withSeconds = others.some(
+    (other) => Math.floor(other.getTime() / 60000) === Math.floor(at.getTime() / 60000),
+  );
   const date = new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "numeric",
     ...(withTime ? { hour: "numeric", minute: "2-digit" } : {}),
+    ...(withSeconds ? { second: "2-digit" } : {}),
   }).format(at);
   return workWords("roster.added", { date });
 }

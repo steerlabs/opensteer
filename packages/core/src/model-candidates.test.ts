@@ -144,6 +144,9 @@ describe("automatic model resolver", () => {
       { reason: "catalog-not-ready", detail: "Sign in to OpenCode Go" },
     ]);
     const base = account();
+    expect(resolve([{ ...base, reportedSignedOut: true }]).skipped).toMatchObject([
+      { reason: "catalog-not-ready", detail: "Sign in again" },
+    ]);
     const retired = account("codex", {
       catalog: {
         status: "ready",

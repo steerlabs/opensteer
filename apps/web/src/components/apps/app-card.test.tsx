@@ -720,7 +720,7 @@ it("shows a clean turned-off status with Settings link and no Open button when t
   expect(container.querySelector("section.app-card")).not.toBeNull();
   expect(container.textContent).toContain("Budget");
   expect(container.textContent).toContain(
-    "This plugin is turned off. Turn it on in Settings → Plugins.",
+    "Set this plugin to Allow in Settings → Plugins to open its page.",
   );
   expect(container.textContent).not.toContain("Could not load this app");
   expect(container.querySelector("button")).toBeNull();
@@ -745,7 +745,7 @@ it("shows the turned-off status when viewPluginPage refuses with plugin-off befo
   );
   const container = await mount(client, 1, frame);
   expect(container.textContent).toContain(
-    "This plugin is turned off. Turn it on in Settings → Plugins.",
+    "Set this plugin to Allow in Settings → Plugins to open its page.",
   );
   expect(container.textContent).not.toContain("Could not load this app");
   expect(container.querySelector("button")).toBeNull();

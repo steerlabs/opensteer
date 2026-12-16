@@ -40,7 +40,17 @@ export const accessModeOptions: readonly AccessModeOption[] = [
  */
 export function connectionAccessModeOptions(kind: "agent" | "chat"): readonly AccessModeOption[] {
   const modes = connectionAccessModes(kind);
-  return accessModeOptions.filter((option) => modes.includes(option.mode));
+  return accessModeOptions
+    .filter((option) => modes.includes(option.mode))
+    .map((option) =>
+      kind === "agent" && option.mode === "auto"
+        ? {
+            ...option,
+            description:
+              "Ask before direct changes. In tasks, approve routine actions automatically.",
+          }
+        : option,
+    );
 }
 
 /**

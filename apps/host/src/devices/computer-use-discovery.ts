@@ -8,7 +8,6 @@ import type { PhoneDisplayDefinitionId } from "@opensteer/core";
 import type { CallableIntegrationTool } from "@opensteer/database";
 import type { IntegrationAccess, IntegrationConnectionId } from "@opensteer/integration-core";
 import type { Blocked } from "@opensteer/core";
-import { accessRequestCall } from "@opensteer/agent-tools/tools";
 
 function toolReference(callable: CallableIntegrationTool): string {
   return `${callable.grant.id}.${callable.tool.id}.${callable.tool.schemaDigest}`;
@@ -31,16 +30,6 @@ export function computerToolRefs(
   }
   return refs;
 }
-
-/**
- * Every computer-use ask has this one shape. The ordinary `integration` form
- * names no app, so it can neither add an app nor say which one to grant.
- */
-export const computerAppRequestShape =
-  'access_request with ask {kind:"app", computerId, app, access}';
-
-/** A phone is asked for whole, so its ask names the phone and no app. */
-export const phoneRequestShape = 'access_request with ask {kind:"phone", computerId, access}';
 
 export const noPhone =
   "No phone display is set up for agents. The person adds one from Computers in Opensteer, with the phone plugged in.";
@@ -116,16 +105,9 @@ export function computerMachineProblem(
     );
   return null;
 }
-export function pendingOnComputerNextAction(machine: string, connection = false): string {
-  // A connected agent never asks for access itself, so it is told only what the person decides.
-  if (connection)
-    return `The owner can answer the pending request for ${machine} from any Opensteer app. A pending request grants nothing yet.`;
-  return `The owner can answer the pending request for ${machine} from any Opensteer app. A pending request grants nothing yet. Its outcome goes to the task that opened it; a running task can call access_request if it needs its own continuation. Automation occurrences receive no continuation.`;
+export function pendingOnComputerNextAction(machine: string) {
+  return `The person can answer the pending request for ${machine} in Opensteer. A pending request grants nothing yet.`;
 }
-
-/** What a connected agent is told when a target it holds needs the person's approval first. */
-const connectionAccessRequired =
-  "The person can approve it in Opensteer and share it with you under Connected agents. Continue with what is shared with you.";
 interface CommonFacts {
   readonly callable: boolean;
   readonly canAct?: boolean;
@@ -167,15 +149,13 @@ export function computerAppDiscovery(facts: ComputerAppDiscoveryFacts): Computer
     return blocked(
       "access_pending",
       `Access to ${name} is pending.`,
-      pendingOnComputerNextAction(name, facts.connectedAgent),
+      pendingOnComputerNextAction(name),
     );
   if (facts.heldByAnotherRun) return busy(name);
   return blocked(
     "access_required",
-    `${name} needs access for this task.`,
-    facts.connectedAgent
-      ? connectionAccessRequired
-      : `Request access with ${accessRequestCall({ kind: "app", computerId: facts.computerId, app: facts.app, access: "read-write" })}; ${facts.machine.appApproval === "automatic" ? "access is approved automatically." : "the owner can approve from any Opensteer app."}`,
+    `${name} asks first.`,
+    "Use computer_use. Opensteer asks the person before it starts.",
   );
 }
 export interface PhoneDiscoveryFacts extends CommonFacts {
@@ -218,21 +198,19 @@ export function phoneDiscovery(facts: PhoneDiscoveryFacts): ComputerAccess {
     return blocked(
       "access_pending",
       `Access to ${name} is pending.`,
-      pendingOnComputerNextAction(name, facts.connectedAgent),
+      pendingOnComputerNextAction(name),
     );
   if (facts.heldByAnotherRun) return busy(name);
   return blocked(
     "access_required",
-    `${name} needs access for this task.`,
-    facts.connectedAgent
-      ? connectionAccessRequired
-      : `Request access with ${accessRequestCall({ kind: "phone", computerId: facts.phone.computerId, access: "read-write" })}; the owner can approve from any Opensteer app.`,
+    `${name} asks first.`,
+    "Use computer_use. Opensteer asks the person before it starts.",
   );
 }
 
 function phoneProblem(
   phone: PhoneDiscoveryFacts["phone"],
-  connection = false,
+  _connection = false,
 ): { blocked: Blocked } | null {
   const isIphone = phone.definitionId === "iphone-screen";
   const reason = phone.availability?.reason?.kind;
@@ -267,9 +245,7 @@ function phoneProblem(
     return blocked(
       "permission_required",
       `Apps access is off on ${phone.name}.`,
-      connection
-        ? `Ask the person to turn on Apps access for ${phone.name} in Opensteer.`
-        : `Ask with ${accessRequestCall({ kind: "computer", computerId: phone.computerId, access: "apps" })}.`,
+      "The person can change screen access in Opensteer.",
     );
   if (reason === "driver-update-required")
     return blocked(

@@ -1757,7 +1757,7 @@ describe("the main computer's entry screens", () => {
     await mac.close();
   });
 
-  it("adds a Mac with nothing on it to the account's Opensteer, agents off unless switched on", async () => {
+  it("opens the account’s main computer without choosing access for the new Mac", async () => {
     const cloud = cloudRow();
     const mac = await app(
       snapshot({
@@ -1770,20 +1770,13 @@ describe("the main computer's entry screens", () => {
     // The account's list names the Opensteer, not the computer it runs on: without the
     // computer's own name the screen says "another computer", never the Opensteer's name.
     expect(mac.text()).toContain(
-      "Your account already has Opensteer on another computer. This Mac becomes one of its devices.",
+      "Your account already has Opensteer on another computer. Choose what agents can use before adding this Mac.",
     );
     expect(mac.text()).not.toContain("runs on Cloud Computer");
-    const toggle = mac.container.querySelector<HTMLInputElement>('input[role="switch"]')!;
-    expect(toggle.checked).toBe(false);
-    expect(mac.text()).toContain("Let agents use this Mac");
-    expect(mac.text()).not.toContain("separate");
-    expect(mac.text()).not.toContain("Start Opensteer");
-    await act(async () => toggle.click());
-    expect(toggle.checked).toBe(true);
-    await act(async () => mac.button("Add this Mac").click());
+    expect(mac.container.querySelector('input[role="switch"]')).toBeNull();
+    await act(async () => mac.button("Continue to setup").click());
     expect(mac.bridge.addThisMac).toHaveBeenCalledExactlyOnceWith({ deploymentId: cloud.id });
     expect(JSON.parse(localStorage.getItem("opensteer.add-this-mac.v1")!)).toEqual({
-      agents: true,
       deploymentId: cloud.id,
       issuer: ada.issuer,
       subject: ada.subject,
@@ -1815,7 +1808,7 @@ describe("the main computer's entry screens", () => {
       "If it’s only asleep or off, open Opensteer on Studio Mac and everything comes back.",
     );
     expect(mac.text()).not.toMatch(/restor|back(ed)? ?up/iu);
-    expect(mac.button("Add this Mac").className).toContain("btn--primary");
+    expect(mac.button("Continue to setup").className).toContain("btn--primary");
     const opener = mac.button("Start new on this Mac…");
     expect(opener.className).not.toContain("btn--primary");
     expect(opener.className).toContain("onboarding__danger");
@@ -2007,20 +2000,20 @@ describe("the main computer's entry screens", () => {
       }),
     );
     expect(mac.text()).toContain(
-      "Your account already has Opensteer on another computer. This Mac becomes one of its devices.",
+      "Your account already has Opensteer on another computer. Choose what agents can use before adding this Mac.",
     );
     expect(mac.text()).toContain("Nothing on this Mac is deleted");
     expect(mac.text()).toContain(
       "Tasks and files from Studio Mac stay on this Mac’s disk, but Opensteer won’t show them anymore.",
     );
-    expect(mac.button("Add this Mac").className).toContain("btn--primary");
+    expect(mac.button("Continue to setup").className).toContain("btn--primary");
     await act(async () => mac.button("Use a different account").click());
     expect(mac.bridge.signOut).toHaveBeenCalledTimes(1);
     expect(mac.bridge.addThisMac).not.toHaveBeenCalled();
     await mac.close();
   });
 
-  it("keeps a Mac added while its main computer sleeps, and opens Opensteer once it answers", async () => {
+  it("keeps setup pending while the main computer sleeps, and opens Opensteer once it answers", async () => {
     const asleep = cloudRow("offline");
     const first = snapshot({
       account: ada as never,
@@ -2028,9 +2021,9 @@ describe("the main computer's entry screens", () => {
       mainComputer: standing({ elsewhere: { deploymentId: asleep.id, name: "Cloud Computer" } }),
     });
     const mac = await app(first);
-    await act(async () => mac.button("Add this Mac").click());
+    await act(async () => mac.button("Continue to setup").click());
     await mac.emit(snapshot({ ...first, revision: 3 }));
-    expect(mac.text()).toContain("This Mac is added to Opensteer");
+    expect(mac.text()).toContain("Waiting to set up this Mac");
     expect(mac.text()).toContain("Your computer is asleep");
     expect(mac.text()).toContain("It connects by itself when your main computer is back.");
     expect(mac.text()).toContain("Opensteer continues when it wakes.");

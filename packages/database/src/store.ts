@@ -1322,7 +1322,7 @@ export class OpensteerStore {
       readonly id?: HarnessInstanceId;
       readonly limit?: number;
     } = {},
-  ): Promise<readonly HarnessInstanceRecord[]> {
+  ) {
     return harnessStore.listAgentHarnessInstancesForUser(this.#database, userId, options);
   }
   async getHarnessInstance(id: HarnessInstanceId): Promise<HarnessInstanceRecord | null> {
@@ -1356,6 +1356,7 @@ export class OpensteerStore {
   }
   async recordHarnessCatalogs(input: {
     readonly catalogs: readonly HarnessInstanceCatalog[];
+    readonly inspectedAt?: number;
     readonly environmentId: EnvironmentId;
     readonly expectedRevisions: ReadonlyMap<HarnessInstanceId, number>;
     readonly connectionGeneration?: number;

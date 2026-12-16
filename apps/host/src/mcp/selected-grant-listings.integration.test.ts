@@ -330,7 +330,8 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         ],
       },
     });
-    // The tools are those of what it covers: computer use for Mac apps and a phone screen.
+    // The public catalog supplies IDs for install requests. The whole phone also covers its
+    // device plugin sources, even while paused.
     const { tools } = await agent.client.listTools();
     expect(tools.map(({ name }) => name).sort()).toEqual(
       [
@@ -339,6 +340,8 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         "discover",
         "opensteer_command",
         "opensteer_commands",
+        "opensteer_plugin_catalog",
+        "opensteer_request_read",
         "opensteer_state",
       ].sort(),
     );

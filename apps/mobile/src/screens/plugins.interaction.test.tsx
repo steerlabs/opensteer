@@ -1,5 +1,8 @@
 // @vitest-environment happy-dom
 import { act } from "react";
+import { IphoneAppsProvider } from "../iphone-apps/context.js";
+import { IphoneAppsController } from "../iphone-apps/controller.js";
+import { createFakeIphoneApps } from "../iphone-apps/fake-bridge.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
@@ -29,7 +32,7 @@ const state = vi.hoisted(() => ({
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() }, Platform: { OS: "ios" } }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ navigate: state.navigate, goBack: () => undefined }),
+  useNavigation: () => ({ navigate: state.navigate, setOptions: vi.fn(), goBack: () => undefined }),
 }));
 vi.mock("./deployment-gate.js", () => ({
   useAttachedHost: () => state.host,
@@ -59,6 +62,7 @@ vi.mock("./native-settings-page.js", () => ({
   },
 }));
 const { PluginDetailScreen } = await import("./plugin-detail.js");
+const { DeviceDataToolsScreen } = await import("./device-data-tools.js");
 const { PluginAccountsScreen } = await import("./plugin-accounts.js");
 const { PluginCatalogScreen, PluginsScreen } = await import("./plugins.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -73,8 +77,8 @@ afterEach(() => {
   state.navigate.mockClear();
 });
 
-async function host() {
-  client = new MockHostClient({ latencyMs: 0 });
+async function host(accessRulesAvailable = false) {
+  client = new MockHostClient({ latencyMs: 0, accessRulesAvailable });
   await client.load();
   // The mock engine takes a moment to start on its first read, as the real one does.
   await client.rpc["plugins.accounts.list"]({});
@@ -538,4 +542,93 @@ it("puts the plugins that need the person first, whatever order the Host lists t
     { title: "Needs attention", names: needs },
     { title: "Installed", names: ready },
   ]);
+});
+
+it("opens built-in and installed plugins together and keeps account management", async () => {
+  await host(true);
+  await render(<PluginsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />);
+  await until(() => has(undefined, "Calendar") && has(undefined, "Gmail"), "access list");
+  await press(undefined, "Calendar");
+  expect(state.navigate).toHaveBeenCalledWith(
+    "PluginDetail",
+    expect.objectContaining({ pluginId: "apple-calendar" }),
+  );
+});
+it.each([
+  ["apple-calendar", "Studio Mac", "Find events"],
+  ["plg_gmail", "tim@work.example", "Read mail"],
+])("edits tools for just one source of %s", async (id, source, tool) => {
+  const home = await host(true);
+  await render(detail(id));
+  const item = (label: string) => row(page(), (r) => r.label === label);
+  await until(() => has(undefined, source), "source");
+  expect(item("Agent access")).toBeUndefined();
+  if (!(item(source) as { expanded: boolean }).expanded) await press(undefined, source);
+  await press(undefined, "Specific tools");
+  await until(() => has(undefined, tool), "tools");
+  const checked = () => {
+    const r = item(tool);
+    return r?.kind === "choice" && !r.disabled ? r.selected : null;
+  };
+  await until(() => checked() !== null, "selection ready");
+  const before = checked();
+  await press(undefined, tool);
+  await until(() => checked() === !before, "saved selection");
+  const plugin = (await home.getAccess()).plugins.find((p) => p.pluginId === id)!;
+  expect(plugin.sources.filter((s) => s.tools.kind === "selected")).toHaveLength(1);
+  await press(undefined, "Don’t allow");
+  await until(() => !has(undefined, tool), "refused");
+  await until(() => has(undefined, "Codex"), "who can use it");
+  await press(undefined, "Codex");
+  expect(state.navigate).toHaveBeenCalledWith(
+    "ConnectedAgent",
+    expect.objectContaining({ pluginId: id }),
+  );
+});
+
+it("resolves an older device plugin link to the corresponding source", async () => {
+  const home = await host(true);
+  const calendar = (await home.getAccess()).plugins.find((p) => p.pluginId === "apple-calendar")!;
+  const source = calendar.sources[1]!;
+  if (source.grantTarget?.kind !== "device-account") throw new Error("missing device account");
+  const id = "app_device_" + source.grantTarget.integrationConnectionId;
+  await render(
+    <DeviceDataToolsScreen route={{ params: { deploymentId: "dep_fixture", id } } as never} />,
+  );
+  await until(() => has(undefined, "Specific tools"), "resolved access controls");
+  expect(row(page(), (r) => r.label === source.name)).toMatchObject({ expanded: true });
+  expect(has(undefined, "Agents may use")).toBe(false);
+});
+
+it("offers iOS permission and limited pickers only on this phone’s own source", async () => {
+  const home = await host(true);
+  const phone = (await home.getAccess()).devices[2]!;
+  const { bridge, device } = createFakeIphoneApps({ runnerId: phone.deviceId });
+  device.enrolledTo({ deploymentId: "dep_fixture", name: phone.name });
+  device.answerPermissionWith("apple-contacts", "limited");
+  const controller = new IphoneAppsController({
+    bridge,
+    shownApprovals: { read: async () => [], write: async () => undefined },
+  });
+  await controller.load();
+  const ask = vi.spyOn(controller, "requestPermission");
+  const choose = vi.spyOn(controller, "chooseContacts");
+  try {
+    await render(
+      <IphoneAppsProvider controller={controller}>{detail("apple-contacts")}</IphoneAppsProvider>,
+    );
+    await until(() => has(undefined, phone.name), "phone source");
+    expect(has(undefined, "Allow on this iPhone")).toBe(false);
+    await press(undefined, phone.name);
+    expect(ask).not.toHaveBeenCalled();
+    await press(undefined, "Allow on this iPhone");
+    await until(() => has(undefined, "Choose contacts"), "limited access");
+    await press(undefined, "Choose contacts");
+    expect(choose).toHaveBeenCalledOnce();
+    await press(undefined, "Don’t allow");
+    await until(() => !has(undefined, "Choose contacts"), "disabled access");
+    expect(ask).toHaveBeenCalledOnce();
+  } finally {
+    controller.dispose();
+  }
 });

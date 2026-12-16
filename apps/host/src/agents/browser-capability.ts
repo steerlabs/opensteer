@@ -1,11 +1,15 @@
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
-import { agentGrantToolFamilies, type AgentGrant, type ThreadAccessMode } from "@opensteer/core";
-import { integrationAccessCeilingForRun } from "@opensteer/integration-core/effective-grants";
+import {
+  agentGrantToolFamilies,
+  operationReview,
+  type AgentGrant,
+  type ThreadAccessMode,
+} from "@opensteer/core";
 
 export function runHasBrowserPages(driverKind: string, accessMode: ThreadAccessMode): boolean {
   return (
     (driverKind !== "codex" || accessMode === "full-access") &&
-    integrationAccessCeilingForRun(accessMode) === "read-write"
+    operationReview(accessMode, "write", "task") !== "ask"
   );
 }
 

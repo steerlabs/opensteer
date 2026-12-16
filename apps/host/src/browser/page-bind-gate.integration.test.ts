@@ -75,7 +75,7 @@ describeStore("the page-bind gate", (it) => {
       const refused = await bind();
       expect(refused.statusCode).toBe(403);
       expect(refused.json()).toMatchObject({
-        error: { message: "Browser control requires full access for this Run." },
+        error: { message: "Raw browser control cannot pause for approval." },
       });
       expect(pages.requireOpenPage).toHaveBeenCalledTimes(2);
     } finally {

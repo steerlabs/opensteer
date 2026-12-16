@@ -1,3 +1,4 @@
+import { useAccessRead } from "./access-settings.js";
 import { useUnreadableResources } from "@opensteer/client/react";
 import { Sheet } from "../ui/sheet.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
@@ -67,6 +68,7 @@ export function DevicesSettingsController(): ReactNode {
   const iphone = useIphoneAppsState(useIphoneApps());
   const tasks = useOpenTask(selection.deploymentId, selection.hostClient);
   const host = selection.hostClient;
+  const access = useAccessRead(host);
   const machinesRead = useUnreadableResources(host, machineKinds);
   const deploymentId = selection.deploymentId;
   const overview = useScreenRead(host, {
@@ -94,9 +96,9 @@ export function DevicesSettingsController(): ReactNode {
   });
   const dataTools = useScreenRead(host, {
     key: "device-data-tools",
-    label: "device data tools",
+    label: "device plugins",
     read:
-      host === null
+      host === null || access.available
         ? null
         : () =>
             Promise.all([
@@ -174,6 +176,7 @@ export function DevicesSettingsController(): ReactNode {
     () =>
       deviceListSections({
         machines: snapshot?.machines ?? [],
+        ...(access.available ? { access: access.view ?? null } : {}),
         sessions: sessions.data?.sessions ?? [],
         here,
         noun: thisPhoneNoun,
@@ -181,7 +184,16 @@ export function DevicesSettingsController(): ReactNode {
         deploymentName,
         devicesAvailable,
       }),
-    [deploymentName, devicesAvailable, here, homeKind, sessions.data, snapshot?.machines],
+    [
+      access.available,
+      access.view,
+      deploymentName,
+      devicesAvailable,
+      here,
+      homeKind,
+      sessions.data,
+      snapshot?.machines,
+    ],
   );
   const pluginRows = useMemo(
     () =>
@@ -274,6 +286,7 @@ export function DevicesSettingsController(): ReactNode {
       ]
     : [];
   const nativeSections: NativeSettingsSection[] = [
+    ...access.status,
     ...(answer === undefined ? [] : [{ key: "failure", title: "", rows: [], footer: answer }]),
     ...unreadableDevices,
     // Held devices stay with their controls, under the error.
@@ -350,7 +363,7 @@ export function DevicesSettingsController(): ReactNode {
           },
         ]),
   ];
-  if (dataTools.data?.definitions.length || dataToolsFooter)
+  if (!access.available && (dataTools.data?.definitions.length || dataToolsFooter))
     nativeSections.push({
       key: "device-data-tools",
       title: "Device data tools",

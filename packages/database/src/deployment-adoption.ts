@@ -1,3 +1,4 @@
+import { lockDeviceAccess } from "./device-access-lock.js";
 import {
   OpensteerError,
   runTerminationUnprovenCode,
@@ -8,7 +9,7 @@ import {
   type RunnerId,
   type TriggerId,
 } from "@opensteer/core";
-import { mainComputerPolicyFixed, type MachineAccessPolicy } from "@opensteer/protocol";
+import { compileDeviceAccess } from "./device-access-compiler.js";
 import { TriggerSourceSchema } from "@opensteer/triggers";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { settleOrphanedAgentOperations } from "./agent-work-store.js";
@@ -944,35 +945,25 @@ async function rebindMainComputer(
       .execute();
   // Each table's rows are taken in id order before they change.
   const changedRunnerIds = changes.map(({ runner }) => runner.id);
-  if (changedRunnerIds.length > 0)
-    await transaction
-      .selectFrom("devices")
-      .select("id")
-      .where("id", "in", (eb) =>
-        eb
-          .selectFrom("deviceDrivers")
-          .select("deviceId")
-          .where("runnerId", "in", changedRunnerIds)
-          .where("role", "=", "self"),
-      )
-      .orderBy("id")
-      .forNoKeyUpdate()
+  if (changedRunnerIds.length > 0) {
+    const selves = await transaction
+      .selectFrom("deviceDrivers")
+      .select("deviceId")
+      .where("runnerId", "in", changedRunnerIds)
+      .where("role", "=", "self")
       .execute();
-  for (const { runner, to } of changes)
-    await transaction
+    await lockDeviceAccess(
+      transaction,
+      selves.map(({ deviceId }) => deviceId),
+    );
+  }
+  for (const { runner, to } of changes) {
+    const devices = await transaction
       .updateTable("devices")
       .set({
         ownerKind: to.ownerKind,
         ownerUserId: to.ownerUserId,
         kind: classifySelfDevice({ ...runner, ...to }).kind,
-        // The computer made main holds a main computer's policy from now on, as a change the
-        // person's clients are told of; the one stepping down keeps what it had.
-        ...(to.kind === "main"
-          ? {
-              accessPolicy: sql<MachineAccessPolicy>`devices.access_policy || ${JSON.stringify(mainComputerPolicyFixed)}::jsonb`,
-              accessPolicyRevision: sql<number>`devices.access_policy_revision + 1`,
-            }
-          : {}),
         updatedAt: now,
       })
       .where("id", "in", (eb) =>
@@ -982,7 +973,11 @@ async function rebindMainComputer(
           .where("runnerId", "=", runner.id)
           .where("role", "=", "self"),
       )
+      .returning("id")
       .execute();
+    for (const { id } of devices)
+      await compileDeviceAccess(transaction, id, { forceRevision: true });
+  }
   if (changedRunnerIds.length > 0)
     await transaction
       .selectFrom("executionEnvironments")

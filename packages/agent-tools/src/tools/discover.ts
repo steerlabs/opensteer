@@ -1,6 +1,7 @@
 import {
   BlockedSchema,
   ThreadIdSchema,
+  TabGroupIdSchema,
   PluginAccountAccessViewSchema,
   PluginAccountIdSchema,
 } from "@opensteer/core";
@@ -35,12 +36,17 @@ const item = z.object({
     })
     .optional(),
   appId: z.string().optional(),
+  groupId: TabGroupIdSchema.optional(),
   pluginId: z.string().optional(),
+  requirements: z
+    .record(z.string(), z.object({ scope: z.enum(["app", "user"]), provider: z.string() }))
+    .optional(),
   accountAccess: PluginAccountAccessViewSchema.nullable().optional(),
   accounts: z
     .array(
       z.object({
         accountId: PluginAccountIdSchema,
+        requirement: z.string().optional(),
         label: z.string().optional(),
         access: z.enum(["read", "read-write"]),
       }),

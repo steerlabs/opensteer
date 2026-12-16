@@ -1,3 +1,9 @@
+import {
+  devicePlugins,
+  reachesAccessTarget,
+  ruledDevice,
+  thingDecision,
+} from "@opensteer/database";
 import { forgetLent, lentNow, lentRequester } from "../mcp/lent-now.js";
 import {
   deviceAppBlocked,
@@ -515,7 +521,6 @@ export class HostProviders {
     inventory: Awaited<ReturnType<IntegrationPlatformStore["listDiscoveryInventory"]>>,
     callables: Awaited<ReturnType<IntegrationPlatformStore["listCallableTools"]>>,
     readOnlyConnections: ReadonlyMap<string, boolean>,
-    canAsk: boolean,
     lookup: "discover" | "plugin_search",
   ): Located {
     // Every operation that cannot run carries its own reason, whether or not anything else of its
@@ -565,8 +570,6 @@ export class HostProviders {
             !tool.readOnly &&
             !!provider.connectionId &&
             readOnlyConnections.get(provider.connectionId) === true,
-          operation: tool.name,
-          canAsk,
         });
       return [
         tool.name,
@@ -591,9 +594,6 @@ export class HostProviders {
     if (id !== undefined && !requested) return { providers: [], callables: [] };
     const metadataOnly = caller.kind === "owner";
     const store = this.#options.store;
-    const canAsk =
-      caller.kind === "run" || (caller.kind === "program" && caller.program.kind === "trigger");
-    // A connected agent has no task to ask for access from: it is told only what the person does.
     const connected = caller.kind === "connection";
     // What the one rule lends this caller's connection lineage now, read once for the call.
     const lent =
@@ -700,25 +700,14 @@ export class HostProviders {
                           dataApp: dataAppName(definition),
                           computerId: connection.deviceId,
                         },
-                        canAsk,
                       ),
                 unavailable: ready
                   ? undefined
                   : (state?.detail ??
                     (state?.code === "ACCESS_GRANT_REQUIRED"
-                      ? "Agents need access. Request it from a task."
+                      ? "This device needs an access grant."
                       : `${entry.installation.title} is unavailable on ${connection.runnerName}.`)),
-                tools: definition.config.operations.map((operation) => ({
-                  name: operation.name,
-                  description: `${operation.title}. ${skillReference(operation.description)}`.slice(
-                    0,
-                    2000,
-                  ),
-                  inputSchema: metadataOnly
-                    ? {}
-                    : JSON.parse(JSON.stringify(operation.inputSchema)),
-                  readOnly: operation.effect === "read",
-                })),
+                tools: deviceTools(definition, metadataOnly, connection.tools),
               }),
             );
           }
@@ -733,18 +722,18 @@ export class HostProviders {
             inventory,
             callables,
             readOnlyConnections,
-            canAsk,
             caller.kind === "connection" ? "discover" : "plugin_search",
           ),
         );
-    // A data app its device cannot serve now (its Apps switch off, offline, asleep, stopped) reads
+    // A data app its device cannot serve now (off, offline, asleep, stopped) reads
     // as a call to it says it, for a connected agent and a Run alike, each in its own words: the
-    // device's own refusal first, for the app and each operation. Once per device, from the
+    // device's own refusal first, for the app and each operation. Once per app, from the
     // device's switches and name the approval's row brought (facts.connectionFor, read for the
     // listing anyway) and the Home's own state of it: no statement of its own (rule 7).
     const refusals = new Map<string, Promise<Blocked | undefined>>();
     const deviceRefusal = (deviceId: DeviceId, connectionId: string | null) => {
-      let refusal = refusals.get(deviceId);
+      const key = `${deviceId}:${connectionId ?? ""}`;
+      let refusal = refusals.get(key);
       if (!refusal) {
         refusal = (async () => {
           const row = connectionId
@@ -760,12 +749,13 @@ export class HostProviders {
                   removed: row.runnerRevoked,
                 }
               : undefined,
+            row?.connection.definitionId ?? undefined,
           );
         })()
           // A device the Home no longer knows, or whose driver is not loaded, is left to what the
           // inventory says of it: the listing and the call alike.
           .catch(() => undefined);
-        refusals.set(deviceId, refusal);
+        refusals.set(key, refusal);
       }
       return refusal;
     };
@@ -784,6 +774,69 @@ export class HostProviders {
               : entry;
           }),
         );
+    // A paused approval lends no callable tools. Show its catalog only to a caller whose
+    // grant covers that very row, without attempting to connect to the device.
+    if (caller.kind !== "owner") {
+      const grant = callerLineage(caller)?.grant ?? null;
+      const paused = await store.pausedDevicePlugins(caller.userId);
+      for (const row of paused) {
+        if (!row.deviceId || !row.integrationServerId || (id && id !== "app_device_" + row.id))
+          continue;
+        const definition = devicePlugins(row.platform).find(
+          (d) => d.id === row.integrationDefinitionId,
+        );
+        if (
+          !definition ||
+          !reachesAccessTarget(
+            grant,
+            {
+              kind: "plugin",
+              pluginId: definition.id,
+              source: { kind: "device", deviceId: row.deviceId },
+            },
+            [row],
+          )
+        )
+          continue;
+        const decision = thingDecision(
+          ruledDevice(row.accessPolicy),
+          row.platform,
+          definition.id,
+          row.computerRule,
+        );
+        if (decision === "allow") continue;
+        const name = definition.name + " on " + row.deviceName;
+        shown.push(
+          provider({
+            id: "app_device_" + row.id,
+            kind: "device-app",
+            base: dataAppName(definition),
+            computer: { id: row.deviceId, name: row.deviceName },
+            name,
+            installationId: row.installationId,
+            installationName: definition.id,
+            serverId: row.integrationServerId,
+            connectionId: row.id,
+            requestName: dataAppName(definition),
+            title: definition.name,
+            unavailable: undefined,
+            blocked:
+              decision === "ask"
+                ? {
+                    code: "access_denied",
+                    message: name + " asks first.",
+                    next: "Call the tool. Opensteer asks the person before it starts.",
+                  }
+                : {
+                    code: "access_denied",
+                    message: name + " is off for agents.",
+                    next: "Continue without it.",
+                  },
+            tools: deviceTools(definition, false, row.computerTools),
+          }),
+        );
+      }
+    }
     const providers = shown
       .sort((left, right) => left.id.localeCompare(right.id))
       .map((entry) => ({ ...entry, slug: localNamespace(entry.slug, entry.id) }))
@@ -858,6 +911,21 @@ function providerTarget(id: string) {
     if (connectionId.success) return { connectionId: connectionId.data };
   }
   return undefined;
+}
+
+function deviceTools(
+  definition: ReturnType<typeof devicePlugins>[number],
+  metadataOnly: boolean,
+  names?: readonly string[] | null,
+) {
+  return definition.config.operations
+    .filter((operation) => !names || names.includes(operation.name))
+    .map((operation) => ({
+      name: operation.name,
+      description: `${operation.title}. ${skillReference(operation.description)}`.slice(0, 2000),
+      inputSchema: metadataOnly ? {} : JSON.parse(JSON.stringify(operation.inputSchema)),
+      readOnly: operation.effect === "read",
+    }));
 }
 
 function provider(input: {

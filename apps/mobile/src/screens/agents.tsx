@@ -24,7 +24,7 @@ import { useWorkspaceSheetRows, WorkspaceRows } from "../voice/workspace-items.j
 
 export type AgentsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
-const title = "External agents";
+const title = "Connected agents";
 
 /**
  * Every agent the person connected, from the drawer: one calm list in the roster's order, each
@@ -163,7 +163,7 @@ function AgentsList(props: {
             </AppText>
           </Pressable>
           <Pressable
-            accessibilityHint="Opens External agents in Settings"
+            accessibilityHint="Opens Connected agents in Settings"
             accessibilityLabel="Manage agents"
             accessibilityRole="button"
             onPress={() => leaveTo(StackActions.push("SettingsExternalAgents", { deploymentId }))}

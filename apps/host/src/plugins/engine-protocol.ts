@@ -1,6 +1,8 @@
 import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
 import {
   BlockedSchema,
+  AccessDecisionSchema,
+  ToolScopeSchema,
   PluginAccountAccessSchema,
   ThreadIdSchema,
   DeploymentIdSchema,
@@ -156,6 +158,7 @@ export const EngineAccountMetadataSchema = z.object({
       requirement: id,
       scope: z.enum(["app", "user"]),
       account: id,
+      linkedAt: z.number().optional(),
       current: z.boolean(),
       label: z.string().optional(),
       identity: z.string().optional(),
@@ -212,8 +215,18 @@ const executionTarget = z.strictObject({
   version: id,
   write: z.boolean(),
   accountSelection: id.optional(),
+  tool: id.optional(),
+  userAccounts: z.array(id).optional(),
 });
 export type PluginExecutionTarget = z.infer<typeof executionTarget>;
+
+// Private to the Home and its engine. Only the resolved call can be resumed after a restart.
+export const PluginWriteReviewSchema = z.strictObject({
+  target: executionTarget.required({ tool: true }),
+  path: id,
+  input: JsonSchema,
+});
+export type PluginWriteReview = z.infer<typeof PluginWriteReviewSchema>;
 
 export const ExecutionSchema = z.strictObject({
   id,
@@ -246,6 +259,7 @@ export const ExecutionSchema = z.strictObject({
     .optional(),
   reason: z.string().optional(),
   targets: z.array(executionTarget).optional(),
+  review: PluginWriteReviewSchema.optional(),
 });
 export type PluginExecution = z.infer<typeof ExecutionSchema>;
 const call = z.strictObject({ path: id, input: JsonSchema });
@@ -539,6 +553,7 @@ export const operations = {
       z
         .strictObject({
           plugin: id,
+          tool: id,
           name: id,
           version: id,
           readOnly: z.boolean(),
@@ -551,6 +566,7 @@ export const operations = {
   call: {
     input: z.strictObject({
       calls: z.union([call, z.array(call).min(1)]),
+      reviewed: PluginWriteReviewSchema.optional(),
       executionId: id.optional(),
     }),
     output: ExecutionSchema,
@@ -628,6 +644,8 @@ export const scheduleSubject = z.discriminatedUnion("kind", [
 ]);
 
 export const AuthorizationSchema = z.strictObject({
+  /** A tool argument used only to choose a proposal. Never authorizes the account. */
+  requestedAccountId: id.optional(),
   /** Only the engine may report the concrete account ids at the final runtime handoff. */
   userAccounts: z.array(id).optional(),
   scheduledExecution: id.optional(),
@@ -645,9 +663,21 @@ export const AuthorizationSchema = z.strictObject({
 export type PluginAuthorization = z.infer<typeof AuthorizationSchema>;
 export const AuthorizationResultSchema = z.strictObject({
   accountAccess: z.record(z.string(), PluginAccountAccessSchema).optional(),
+  rules: z
+    .record(z.string(), z.object({ decision: AccessDecisionSchema, tools: ToolScopeSchema }))
+    .optional(),
+  givenTools: z.record(z.string(), z.array(id)).optional(),
+  askAccounts: z.record(z.string(), PluginAccountAccessSchema).optional(),
   allowed: z.boolean(),
+  /** Advice for a call that already asked for access while resolving a tool. */
+  accessNext: z.string().optional(),
   reason: z
-    .enum([pluginComputerStoppedReason, pluginTargetUnavailableReason, "starter_changed"])
+    .enum([
+      pluginComputerStoppedReason,
+      pluginTargetUnavailableReason,
+      "starter_changed",
+      "plugin-ask",
+    ])
     .optional(),
   grants: z.record(z.string(), z.enum(["all", "read-only", "off"])).optional(),
   /** For a connection's selected grant: the only apps it may learn exist. */

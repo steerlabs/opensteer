@@ -34,7 +34,7 @@ import {
 } from "@opensteer/triggers";
 import Fastify from "fastify";
 import { sql } from "kysely";
-import { describe, expect, it as standaloneIt, vi } from "vitest";
+import { assert, describe, expect, it as standaloneIt, vi } from "vitest";
 import type { AdministrationService } from "../administration/administration-service.js";
 import { HostCommandDispatcher } from "../agents/dispatcher.js";
 import { personActor } from "../commands/actor.js";
@@ -679,6 +679,7 @@ describeStore("automation secrets through the one door", (it) => {
       input: { type: "trigger.secrets.set" },
       operationKey: "s2-sup-schema",
     });
+    assert("input" in supSchema);
     expect(JSON.stringify(supSchema.input)).not.toContain('"set"');
     expect(JSON.stringify(supSchema.input)).toContain('"names"');
     expect(JSON.stringify(supSchema.input)).toContain('"remove"');

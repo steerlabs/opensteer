@@ -133,7 +133,7 @@ export function AppFrame(props: {
 }
 
 const noAppAddress = "Pages can’t open in this Opensteer: it has no separate address for them.";
-const pluginOffMessage = "This plugin is turned off.";
+const pluginOffMessage = "Set this plugin to Allow to open its page.";
 const pluginNoPageMessage = "This plugin has no page now.";
 
 function AppFailure(props: {

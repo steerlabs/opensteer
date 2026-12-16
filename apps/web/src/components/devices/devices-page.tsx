@@ -1,3 +1,5 @@
+import { useAccessRead } from "../access/editor.js";
+import { accessCopy, deviceAccessRows } from "@opensteer/client/access";
 import { useUnreadableResources } from "@opensteer/client/react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -52,6 +54,13 @@ const deviceKinds = ["machine"] as const;
 export function DevicesSection() {
   const { desktopBridge, hostClient, snapshot } = useShell();
   const home = useHomeKind();
+  const rules = hostClient.accessRulesAvailable?.();
+  const access = useAccessRead(hostClient);
+  const summaries = new Map(
+    access.data
+      ? deviceAccessRows(access.data).map((r) => [String(r.device.deviceId), r.summary])
+      : [],
+  );
   const hold = useMainComputerHold();
   const toast = useToast();
   const hereId = useHereId();
@@ -94,6 +103,9 @@ export function DevicesSection() {
   // A move replaces the main computer summary, but the device remains reachable.
   const mainRow = view.computers.find((row) => row.main);
   const computers = hold ? view.computers : view.computers.filter((row) => !row.main);
+  const others = [...computers, ...view.phones].sort(
+    (a, b) => Number(summaries.has(b.machine.id)) - Number(summaries.has(a.machine.id)),
+  );
   const otherDevices = overview.data?.otherDevices ?? [];
   const machinesRead = useUnreadableResources(hostClient, deviceKinds);
 
@@ -143,7 +155,7 @@ export function DevicesSection() {
             </button>
           </span>
         }
-        lead={deviceWords("devices.intro")}
+        lead={rules ? accessCopy.devicesNote : deviceWords("devices.intro")}
         title={view.title}
       />
       {/* With devices held they stay, with their controls, under the error. */}
@@ -156,36 +168,81 @@ export function DevicesSection() {
         <>
           <MainComputerMovedNotice home={home} />
           {hold ? <MainComputerHoldStatus hold={hold} /> : null}
-          {!hold || computers.length > 0 ? (
-            <section aria-labelledby="devices-computers-title" className="settings-group">
-              <h2 className="settings-group__title" id="devices-computers-title">
-                {deviceWords("devices.section.computers")}
-              </h2>
-              <ul className="card devices-list">
-                {!hold ? (
-                  <li className="devices-list__item">
-                    <MainComputerCard row={mainRow} home={home} main={view.main} />
-                  </li>
-                ) : null}
-                {computers.map((row) => (
-                  <DeviceListRow key={row.machine.id} row={row} />
-                ))}
-              </ul>
-            </section>
+          {access.issue ? (
+            <SettingsUnreadable
+              held={!!access.data}
+              label={accessCopy.read}
+              onRetry={access.refresh}
+            />
           ) : null}
-          {view.phones.length > 0 ? (
-            <section aria-labelledby="devices-phones-title" className="settings-group">
-              <h2 className="settings-group__title" id="devices-phones-title">
-                {deviceWords("devices.section.phones")}
-              </h2>
-              <ul className="card devices-list">
-                {view.phones.map((row) => (
-                  <DeviceListRow key={row.machine.id} row={row} />
-                ))}
-              </ul>
-            </section>
+          {rules && !access.data && !access.issue ? (
+            <LoadingRows label="Loading devices" rows={3} />
+          ) : rules ? (
+            <>
+              {!hold ? (
+                <section className="settings-group">
+                  <h2 className="settings-group__title">Main computer</h2>
+                  <ul className="card devices-list">
+                    <li className="devices-list__item">
+                      <MainComputerCard
+                        row={mainRow}
+                        home={home}
+                        main={view.main}
+                        summary={summaries.get(mainRow?.machine.id ?? view.main.machineId ?? "")}
+                      />
+                    </li>
+                  </ul>
+                </section>
+              ) : null}
+              {others.length ? (
+                <section className="settings-group">
+                  <h2 className="settings-group__title">Other devices</h2>
+                  <ul className="card devices-list">
+                    {others.map((row) => (
+                      <DeviceListRow
+                        key={row.machine.id}
+                        row={row}
+                        summary={summaries.get(row.machine.id) ?? accessCopy.missing}
+                      />
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+            </>
           ) : (
-            <p className="settings-footnote">{deviceWords("devices.phones.empty")}</p>
+            <>
+              {!hold || computers.length > 0 ? (
+                <section aria-labelledby="devices-computers-title" className="settings-group">
+                  <h2 className="settings-group__title" id="devices-computers-title">
+                    {deviceWords("devices.section.computers")}
+                  </h2>
+                  <ul className="card devices-list">
+                    {!hold ? (
+                      <li className="devices-list__item">
+                        <MainComputerCard row={mainRow} home={home} main={view.main} />
+                      </li>
+                    ) : null}
+                    {computers.map((row) => (
+                      <DeviceListRow key={row.machine.id} row={row} />
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+              {view.phones.length > 0 ? (
+                <section aria-labelledby="devices-phones-title" className="settings-group">
+                  <h2 className="settings-group__title" id="devices-phones-title">
+                    {deviceWords("devices.section.phones")}
+                  </h2>
+                  <ul className="card devices-list">
+                    {view.phones.map((row) => (
+                      <DeviceListRow key={row.machine.id} row={row} />
+                    ))}
+                  </ul>
+                </section>
+              ) : (
+                <p className="settings-footnote">{deviceWords("devices.phones.empty")}</p>
+              )}
+            </>
           )}
         </>
       )}
@@ -231,13 +288,19 @@ export function DevicesSection() {
         message={(failedSignOut === null ? error : null) ?? sessions.error ?? overview.error}
       />
       {otherDevices.length > 0 ? <OtherDevices devices={otherDevices} /> : null}
-      <DeviceDataSetup />
+      {rules ? null : <DeviceDataSetup />}
       {adding ? <AddDeviceDialog homeName={homeName} onClose={() => setAdding(false)} /> : null}
     </>
   );
 }
 
-function DeviceListRow({ row }: { readonly row: DeviceScreenRow }) {
+function DeviceListRow({
+  row,
+  summary,
+}: {
+  readonly row: DeviceScreenRow;
+  readonly summary?: string | undefined;
+}) {
   return (
     <li className="devices-list__item">
       <Link
@@ -245,7 +308,7 @@ function DeviceListRow({ row }: { readonly row: DeviceScreenRow }) {
         data-device-id={row.machine.id}
         to={deviceRoute(row.machine.id)}
       >
-        <DeviceRowContents row={row} />
+        <DeviceRowContents row={row} summary={summary} />
       </Link>
     </li>
   );

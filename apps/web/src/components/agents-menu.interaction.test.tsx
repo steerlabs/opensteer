@@ -41,29 +41,29 @@ async function openPanel() {
   await vi.waitFor(() => expect(rows().length).toBeGreaterThan(0));
 }
 
-describe("the header's External agents button", () => {
+describe("the header's Connected agents button", () => {
   it("says in words and with its dot when an agent works or asks, and is plain otherwise", async () => {
     await mount("/", { mock: noSignIn });
-    expect(agentsButton().getAttribute("aria-label")).toBe("External agents");
+    expect(agentsButton().getAttribute("aria-label")).toBe("Connected agents");
     expect(agentsButton().querySelector(".agents-button__dot")).toBeNull();
     // Claude works and Grok waits on the person's Allow: the ask is what the dot says.
     await act(async () => client.mockAgentWork());
     await vi.waitFor(() =>
       expect(agentsButton().getAttribute("aria-label")).toMatch(
-        /^External agents, \d+ working, 1 asking$/u,
+        /^Connected agents, \d+ working, 1 asking$/u,
       ),
     );
     expect(agentsButton().querySelector(".agents-button__dot--asking")).not.toBeNull();
     // Once nobody asks (Grok stopped, its ask closed with it), the dot is the green of work.
     await act(async () => expect(await client.agentStop(mockAgentWorkAgents.waiting)).toBe(true));
     await vi.waitFor(() =>
-      expect(agentsButton().getAttribute("aria-label")).toMatch(/^External agents, \d+ working$/u),
+      expect(agentsButton().getAttribute("aria-label")).toMatch(/^Connected agents, \d+ working$/u),
     );
     expect(agentsButton().querySelector(".agents-button__dot--working")).not.toBeNull();
   });
 });
 
-describe("the External agents popover", () => {
+describe("the Connected agents popover", () => {
   it("lists every agent on one row, the one asking first, names plain and never a key", async () => {
     await mount("/", seeded);
     await openPanel();

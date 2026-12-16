@@ -123,15 +123,15 @@ const decided: Readonly<Record<string, string>> = {
   "tab.close (the person's tab) / everything":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "thread.input.cancel / everything":
-    "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
+    "Connections can list the queue. Its mutation actions are unavailable to them. A change goes through the command rule.",
   "thread.input.cancel / selected-covering":
-    "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
+    "Connections can list the queue. Its mutation actions are unavailable to them. A change goes through the command rule.",
   "thread.input.move / everything":
-    "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
+    "Connections can list the queue. Its mutation actions are unavailable to them. A change goes through the command rule.",
   "thread.input.move / selected-covering":
-    "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
+    "Connections can list the queue. Its mutation actions are unavailable to them. A change goes through the command rule.",
   "thread.input.steer / selected-covering":
-    "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
+    "Connections can list the queue. Its mutation actions are unavailable to them. A change goes through the command rule.",
   "thread.inputQueue.resume / selected-covering":
     "differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2)",
   "request.respond / selected-covering":
@@ -191,6 +191,7 @@ const decided: Readonly<Record<string, string>> = {
 const withoutTool: Readonly<Record<string, string>> = {
   "channel.connection.status.set":
     "the messaging bridge tools were removed at 5766f3613; a chat account is another connection (X13)",
+  "access.set": "no legacy tool changes what agents may use; access_request asks for it",
   "ui.publish": "the command door stages interface previews",
   "plugins.publish": "the canonical publication command has no legacy tool of the same shape",
   "plugins.connection.set": "plugin bindings are configured through the command door",

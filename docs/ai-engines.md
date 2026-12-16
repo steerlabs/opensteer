@@ -5,6 +5,25 @@ Codex, Claude or Cursor sign-in, Opensteer uses that computer's installed CLI.
 If every installed copy of Codex is too old, Opensteer can use its bundled
 copy with your existing sign-in. Settings shows which copy is in use.
 
+## When an agent asks you to sign in
+
+Open the request in **Needs you**. It names the account and computer.
+For Muse Code, choose **Sign in**, then **Copy code and open browser** and
+finish signing in with Meta. The code and verification page stay in the
+sign-in screen. You can also start from **Settings → AI** for that account.
+
+Closing the screen leaves an existing account's sign-in attempt running.
+Reopen it to continue, or cancel the attempt explicitly. If the code expires,
+you can try again from the same request. The Home checks the account on the
+computer and reports completion once it observes the sign-in. Starting the
+attempt alone leaves the request pending.
+
+If the provider says an account is signed out, dismissing the warning or
+switching a task to another engine leaves that account marked as signed out.
+Opensteer clears the warning when it sees a successful sign-in, a later
+successful run on the account, or the engine change from requiring sign-in
+to ready.
+
 The [engine catalog](../packages/core/src/harness-catalog.ts) lists supported
 features. See `pnpm engines --help` for versions and model checks.
 

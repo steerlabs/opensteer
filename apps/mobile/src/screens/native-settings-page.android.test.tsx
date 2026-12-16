@@ -36,11 +36,11 @@ vi.mock("../ui/stacked-layout.js", () => ({ useStackedLayout: () => stacked.valu
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-it("draws the shared External agents path on Android without a Material symbol", () => {
+it("draws the shared Connected agents path on Android without a Material symbol", () => {
   const row = {
     key: "agents",
     kind: "button",
-    label: "External agents",
+    label: "Connected agents",
     opens: true,
     symbol: "agents",
     onPress: vi.fn(),
@@ -351,6 +351,43 @@ it("puts a footer's sentence above its link, and lets a sheet's title take the r
       (span) => span.textContent === "Apps and phone screens",
     )!;
     expect(title.getAttribute("data-weight")).toBe("true");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("announces a collapsed source's current choice to TalkBack and opens it", async () => {
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const press = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        <NativeSettingsPage
+          sections={[
+            {
+              key: "source",
+              title: "Devices",
+              rows: [
+                {
+                  key: "studio",
+                  kind: "button",
+                  label: "Studio Mac",
+                  detail: "Ask first",
+                  expanded: false,
+                  onPress: press,
+                },
+              ],
+            },
+          ]}
+        />,
+      ),
+    );
+    const button = element.querySelector<HTMLElement>(
+      '[aria-label="Studio Mac, Ask first, collapsed"]',
+    )!;
+    await act(async () => button.click());
+    expect(press).toHaveBeenCalledOnce();
   } finally {
     act(() => root.unmount());
   }

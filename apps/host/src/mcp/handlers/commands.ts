@@ -1,3 +1,6 @@
+import { accessView } from "../../access/access-view.js";
+import { commandInputSchemas, commandInputSources, commandListed } from "../command-input.js";
+import { agentRequest } from "../request-result.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
 import { liveWorkspace } from "./workspace.js";
 import { connectionStateAreas } from "@opensteer/agent-tools/tools";
@@ -5,17 +8,21 @@ import {
   AgentConnectionIdSchema,
   agentGrantAllows,
   commandAgentStatus,
+  formatReferenceLink,
   CommandRequestPartSchema,
   OpensteerError,
   raisedBeforeEffect,
+  type EnvironmentId,
+  type HarnessInstanceId,
+  type Request,
   type RequestId,
   type ThreadAccessMode,
   type ThreadId,
+  type UserId,
 } from "@opensteer/core";
 import {
   chatWaitingError,
   readConnectionRowStanding,
-  commandHolds,
   commandNotFoundMessage,
   commandRule,
   commandSubject,
@@ -31,8 +38,12 @@ import {
   type DatabaseSchema,
 } from "@opensteer/database";
 import {
-  commandSchemaVariants,
   PluginCommandResultSchema,
+  type BrowserSourcesState,
+  type UiState,
+  type hostApi,
+  type HostBootstrapHarness,
+  type PersonalRemoteAdministrationStatus,
   type HostApiCommand,
 } from "@opensteer/protocol";
 import { commandActivity, reconcileCommandActivity } from "../../commands/activity.js";
@@ -58,6 +69,7 @@ import {
 import type { CommandRegistry } from "../../commands/registry.js";
 import {
   proposerLineageKey,
+  commandWaitingFor,
   rootTask,
   type CommandProposer,
   type CommandRequestService,
@@ -68,9 +80,27 @@ import { operationId } from "../operations.js";
 import type { AdministrationToolHandlers } from "./administration.js";
 import { lentDevice, lentNow, lentMachineView } from "../lent-now.js";
 import type { ToolCall } from "./types.js";
+import type { HarnessAuthenticationCoordinator } from "../../identity/harness-authentication-coordinator.js";
 
-type Answer = "now" | "ask" | "now or ask" | "ask in person";
+type Answer = "now" | "ask" | "now or ask" | "ask in person" | "person action";
 const notFound = () => new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+
+/** The read side of the same resources the apps use. A caller is admitted by
+ * agentCommandScope. These readers need the owner ID, never a session. */
+type OwnerRead<T> = (owner: UserId) => Promise<T>;
+export interface OwnerStateReads {
+  machines: OwnerRead<{
+    machines: readonly { id: string; selfRunnerId?: string | null | undefined }[];
+  }>;
+  deviceApps: import("../../devices/device-service.js").DeviceService["deviceAppState"];
+  requests: OwnerRead<readonly AgentReadRequest[]>;
+  harnesses: OwnerRead<readonly HostBootstrapHarness[]>;
+  chrome: OwnerRead<BrowserSourcesState>;
+  chats: OwnerRead<z.output<(typeof hostApi)["channels.get"]["success"]>>;
+  remoteAccess?: OwnerRead<PersonalRemoteAdministrationStatus>;
+  ui?: OwnerRead<UiState>;
+  problems?: OwnerRead<readonly unknown[]>;
+}
 
 /**
  * The three tools for Home commands. What a caller may change is listed from the one rule, cut
@@ -83,17 +113,19 @@ export class CommandTools {
   readonly #registry: CommandRegistry;
   readonly #requests: () => CommandRequestService | undefined;
   readonly #administration: AdministrationToolHandlers;
-  readonly #reads: () => Readonly<Record<string, unknown>> | undefined;
+  readonly #authentication: Pick<HarnessAuthenticationCoordinator, "activeMethod"> | undefined;
+  readonly #reads: () => Partial<OwnerStateReads> | undefined;
   readonly #secretDigestKey: Buffer;
   readonly #counted: AgentCommandDoor["counted"];
   constructor(options: {
     /** The person's read handlers, as the Host registered them. */
     readonly realtime?: Pick<RealtimeHub, "workspace">;
-    readonly reads?: () => Readonly<Record<string, unknown>> | undefined;
+    readonly reads?: () => Partial<OwnerStateReads> | undefined;
     readonly database: Kysely<DatabaseSchema>;
     readonly registry: CommandRegistry;
     readonly requests: () => CommandRequestService | undefined;
     readonly administration: AdministrationToolHandlers;
+    readonly authentication?: Pick<HarnessAuthenticationCoordinator, "activeMethod">;
     readonly secretDigestKey: Buffer;
     /** Counts an agent's command for the seal's drain (`SealedHome.count`). */
     readonly counted?: AgentCommandDoor["counted"];
@@ -103,9 +135,14 @@ export class CommandTools {
     this.#registry = options.registry;
     this.#requests = options.requests;
     this.#administration = options.administration;
+    this.#authentication = options.authentication;
     this.#reads = options.reads ?? (() => undefined);
     this.#secretDigestKey = options.secretDigestKey;
     this.#counted = options.counted;
+  }
+
+  async reconcileRequest(id: RequestId) {
+    await this.#requests()?.reconcile(id);
   }
 
   /** What this caller holds, and how the Home answers each: from the rule, cut to the caller. */
@@ -117,9 +154,9 @@ export class CommandTools {
     const { scope, mode } = holder;
     return (Object.keys(commandTable) as CommandType[]).flatMap((type) => {
       const row = commandRow(type) as CommandRow;
-      if (!commandHolds(type, holder)) return [];
+      if (!commandListed(type, holder, caller.kind)) return [];
       const { answer } = commandMark(type, { scope, mode });
-      return [{ type, family: row.family, title: commandTitles[type], answer, mode, scope }];
+      return [{ type, family: row.family, title: commandTitles[type], answer, holder }];
     });
   }
 
@@ -133,12 +170,12 @@ export class CommandTools {
       // S2: only commands declaring `agentMaySet` can expose a secret field, and only when the
       // caller's live admission can run that face directly.
       if (row.agentMaySet?.length) {
-        const connection = found.scope ? { grant: found.scope } : null;
+        const connection = found.holder.scope ? { grant: found.holder.scope } : null;
         const setFaceIndex = found.type === "trigger.secrets.set" ? 1 : 0;
         const canRunInOwnLineage =
           commandRule(row, setFaceIndex, {
             connection,
-            mode: found.mode,
+            mode: found.holder.mode,
             reach: true,
             ownWork: true,
             ownLineage: true,
@@ -148,12 +185,14 @@ export class CommandTools {
       const schemas = commandInputSchemas(
         found.type,
         allowedSecretPaths,
-        found.scope === "selected",
+        found.holder.scope === "selected",
       );
+      const sources = commandInputSources(found.type, schemas, found.holder, caller.kind);
       return {
         type: found.type,
         title: found.title,
         answer: found.answer,
+        ...(Object.keys(sources).length ? { sources } : {}),
         input: (schemas.length === 1 ? schemas[0]! : { anyOf: schemas }) as Record<string, unknown>,
       };
     }
@@ -296,7 +335,7 @@ export class CommandTools {
     const door =
       caller.kind === "connection"
         ? this.#connectionDoor(caller, input.reason)
-        : this.#door(caller, taskOrigin(caller), input.reason);
+        : this.#door(caller, taskOrigin(caller), input.reason, this.#registry, input.onPending);
     const outcome = await dispatchCommand(caller, command, {
       ...door,
       observeEffect: observeCommandEffect,
@@ -340,26 +379,10 @@ export class CommandTools {
       caller.kind === "connection"
         ? caller.connectionId
         : caller.agentConnection?.agentConnectionId;
-    // The person's own read, by its handler; the area is cut afterwards, never widened.
-    const read = async (name: string, request: Record<string, unknown>) => {
-      const handler = this.#reads()?.[name] as
-        | ((input: unknown, context: unknown) => Promise<{ ok?: boolean; data?: unknown }>)
-        | undefined;
-      if (!handler) throw notFound();
-      const reply = await handler(request, {
-        // The person as their own apps sign in: the owner, not disabled.
-        session: {
-          id: `ses_state_${caller.userId}`,
-          user: { id: caller.userId, disabledAt: null },
-        },
-        headers: {},
-        afterResponse: () => undefined,
-        setHeader: () => undefined,
-      });
-      return (reply && typeof reply === "object" && "data" in reply ? reply.data : reply) as Record<
-        string,
-        unknown
-      >;
+    const reads = this.#reads();
+    const read = async <T>(source: OwnerRead<T> | undefined) => {
+      if (!source) throw notFound();
+      return source(caller.userId);
     };
     switch (input.area) {
       case "view": {
@@ -369,20 +392,90 @@ export class CommandTools {
       }
       case "ui":
         if (scope === "selected") throw notFound();
-        return { area: input.area, view: await read("ui.get", {}) };
+        return { area: input.area, view: await read(reads?.ui) };
       case "settings":
         if (scope === "selected") throw notFound();
         return { area: input.area, view: await this.#administration.settingsView(caller) };
+      case "sessions": {
+        if (scope === "selected") throw notFound();
+        const sessions =
+          await this.#administration.service.dependencies.authenticator.identity.listUserSessions(
+            caller.userId,
+          );
+        // There is no "current" personal session for a tool call.
+        return {
+          area: input.area,
+          view: {
+            sessions: sessions.map(
+              ({ id, deviceId, deviceLabel, form, lastSeenAt, expiresAt }) => ({
+                id,
+                deviceId,
+                deviceLabel,
+                form,
+                lastSeenAt,
+                expiresAt,
+              }),
+            ),
+          },
+        };
+      }
+      case "browser-sources": {
+        if (scope === "selected") throw notFound();
+        const { sources, supportsReplaceSource } = await read(reads?.chrome);
+        return {
+          area: input.area,
+          view: {
+            supportsReplaceSource,
+            sources: sources.map(
+              ({ id, name, connected, lastSeenAt, reconnectReason, extensionVersion }) => ({
+                id,
+                name,
+                connected,
+                lastSeenAt,
+                reconnectReason,
+                extensionVersion,
+              }),
+            ),
+          },
+        };
+      }
+      case "remote-access": {
+        if (scope === "selected") throw notFound();
+        const { access, executorConnected, operation, reach, revision } = await read(
+          reads?.remoteAccess,
+        );
+        return {
+          area: input.area,
+          view: {
+            mode: access.mode,
+            generation: access.generation,
+            accountLink: access.accountLink?.state ?? null,
+            executorConnected,
+            reach,
+            revision,
+            operation: operation && {
+              id: operation.id,
+              action: operation.intent.action,
+              state: operation.state,
+              detail: operation.detail,
+              ...(operation.intent.action === "configure"
+                ? { requestedMode: operation.intent.mode }
+                : {}),
+            },
+          },
+        };
+      }
       case "chats":
         // A chat account and its chats are other connections (X13).
         if (connectionId) throw notFound();
-        return { area: input.area, view: await read("channels.get", {}) };
+        return { area: input.area, view: await read(reads?.chats) };
+      case "access":
+        return { area: input.area, view: await accessView(this.#database, caller.userId, grant) };
+      case "device-apps":
+        if (scope === "selected") throw notFound();
+        return { area: input.area, view: await read(reads?.deviceApps) };
       case "devices": {
-        const view = await read("machines.list", {});
-        const machines = (view.machines ?? []) as readonly {
-          readonly id: string;
-          readonly selfRunnerId?: string | null;
-        }[];
+        const { machines } = await read(reads?.machines);
         // Whether a task can start there, as `computerId` naming it is answered.
         const takesTasks = await this.#administration.takesTasks(caller);
         if (scope !== "selected" || grant?.scope !== "selected")
@@ -433,15 +526,142 @@ export class CommandTools {
       }
       case "engines": {
         if (scope === "selected") throw notFound();
-        // The person's own read of their engine accounts, the snapshot's `harness` resource;
-        // cut to leave out `config`, the source fields the person typed for an engine.
-        // A page of the snapshot's resource: its rows under `data`.
-        const view = await read("resources.detail.get", { kind: "harness" });
-        const page = (view.data ?? {}) as {
-          readonly harnesses?: readonly Record<string, unknown>[];
-        };
-        const harnesses = (page.harnesses ?? []).map(({ config: _config, ...harness }) => harness);
-        return { area: input.area, view: { harnesses } };
+        const accounts = await read(reads?.harnesses);
+        const { store, runners } = this.#administration.service.dependencies;
+        const environments = await store.listEnvironmentsForUser(caller.userId);
+        const ids = accounts.map(({ id }) => id as HarnessInstanceId);
+        const catalogs = await store.listHarnessCatalogs(
+          environments.map(({ id }) => id),
+          ids,
+        );
+        // An endpoint can advertise thousands of models. Fetch a page only
+        // for the account being configured, including unavailable entries.
+        if (input.modelPage) {
+          const { harnessInstanceId, offset = 0 } = input.modelPage;
+          const account = accounts.find((item) => item.id === harnessInstanceId);
+          if (!account) throw notFound();
+          const catalog = catalogs.find(
+            (item) =>
+              item.harnessInstanceId === account.id &&
+              item.environmentId === account.environmentId &&
+              item.catalog.driverKind === account.driverKind,
+          )?.catalog;
+          const models = catalog?.models ?? [];
+          const page = models
+            .slice(offset, offset + 40)
+            .map(
+              ({
+                modelId,
+                nativeModelId,
+                displayName,
+                providerId,
+                needsContextWindow,
+                contextWindow,
+                maxOutputTokens,
+                unavailableReason,
+              }) => ({
+                modelId,
+                nativeModelId: nativeModelId ?? modelId,
+                displayName,
+                providerId,
+                needsContextWindow,
+                contextWindow,
+                maxOutputTokens,
+                unavailableReason,
+              }),
+            );
+          return {
+            area: input.area,
+            view: {
+              harnessInstanceId,
+              models: page,
+              nextOffset: offset + page.length < models.length ? offset + page.length : null,
+            },
+          };
+        }
+        // Installation belongs to a driver on a computer. It is observable
+        // before an account exists and independent of any account's sign-in.
+        const drivers = environments.flatMap(({ id: environmentId }) =>
+          (runners.identityForEnvironment(environmentId)?.modules.agents?.harnessDrivers ?? []).map(
+            (driver) => ({
+              environmentId,
+              driverKind: driver.driverKind,
+              readiness: driver.readiness,
+              install: driver.install?.status ?? null,
+              installation: driver.installation
+                ? {
+                    update: driver.installation.update,
+                    version: driver.installation.version,
+                    latestVersion: driver.installation.latestVersion,
+                    scope: driver.installation.scope,
+                  }
+                : null,
+              sources:
+                driver.readiness === "unavailable"
+                  ? []
+                  : driver.sources.map(({ sourceId, kind, label, stateKinds, fields }) => ({
+                      sourceId,
+                      kind,
+                      label,
+                      stateKinds,
+                      fields: fields.map(({ id, kind, label, options, required }) => ({
+                        id,
+                        kind,
+                        label,
+                        options,
+                        required,
+                      })),
+                    })),
+            }),
+          ),
+        );
+        const harnesses = accounts.map(({ config: _config, ...harness }) => {
+          const environment = environments.find(({ id }) => id === harness.environmentId);
+          const record = catalogs.find(
+            (item) =>
+              item.harnessInstanceId === harness.id &&
+              item.environmentId === harness.environmentId &&
+              item.catalog.driverKind === harness.driverKind,
+          );
+          const catalog = record?.catalog;
+          return {
+            ...harness,
+            connected: Boolean(
+              environment?.runnerId && runners.isRunnerConnected(environment.runnerId),
+            ),
+            status: harness.reportedSignedOut
+              ? "authentication-required"
+              : (catalog?.status ?? "unobserved"),
+            ...(harness.reportedSignedOut
+              ? { catalogStatus: catalog?.status ?? "unobserved" }
+              : {}),
+            observedAt: record?.capturedAt ?? null,
+            connections:
+              catalog?.connections.map(
+                ({ connectionSlot, label, status, accountLabel, authKind, logoutSupported }) => ({
+                  connectionSlot,
+                  label,
+                  status,
+                  accountLabel,
+                  authKind,
+                  logoutSupported,
+                }),
+              ) ?? [],
+            setupMethods:
+              catalog?.setupMethods.map(({ connectionSlot, methodId, label, kind }) => ({
+                connectionSlot,
+                methodId,
+                label,
+                kind,
+              })) ?? [],
+            signIn:
+              this.#authentication?.activeMethod(
+                harness.environmentId as EnvironmentId,
+                harness.id as HarnessInstanceId,
+              ) ?? null,
+          };
+        });
+        return { area: input.area, view: { harnesses, drivers } };
       }
       case "requests": {
         // Under a connection's grant (a connected agent, or a Run or automation in its lineage)
@@ -451,13 +671,13 @@ export class CommandTools {
         // A command Request as an agent reads it: what it sent, the status and a confirmed
         // failure or import warnings of its own command. The card, notes and other successful
         // results can name things beyond its grant (rule 5).
-        const project = async (item: AgentReadRequest): Promise<AgentReadRequest | null> => {
-          if (!item.request.command) return item;
+        const project = async (item: AgentReadRequest) => {
+          if (!item.request.command) return { request: agentRequest(item.request, "list") };
           return withDatabaseTransaction(this.#database, async (transaction) => {
             const row = await transaction
               .selectFrom("requests")
-              .select(["id", "status", "command", "response"])
-              .where("id", "=", item.request.id as RequestId)
+              .select(["id", "status", "command", "response", "cancellationReason"])
+              .where("id", "=", item.request.id)
               .executeTakeFirst();
             if (!row?.command) return null;
             const part = CommandRequestPartSchema.parse(row.command);
@@ -485,6 +705,8 @@ export class CommandTools {
                 id: row.id,
                 kind: "command",
                 status,
+                ...(row.status === "pending" ? { waitingFor: commandWaitingFor(part) } : {}),
+                ...(row.cancellationReason ? { cancellationReason: row.cancellationReason } : {}),
                 type: part.type,
                 // What it sent: never what the Home added for the card.
                 command: Object.fromEntries(
@@ -503,11 +725,10 @@ export class CommandTools {
                       : {}
                   : {}),
               },
-            } as unknown as AgentReadRequest;
+            };
           });
         };
-        const view = await read("requests.list", {});
-        const personItems = (view.requests ?? []) as readonly AgentReadRequest[];
+        const personItems = await read(reads?.requests);
         // Your own agents at Full access see what the person sees; anyone else, its lineage's:
         // a connected agent's, a Run's whole lineage (`rootTask`, wherever its tasks are placed),
         // or an automation's anchor task and the tasks nested in it, taken as its own page
@@ -576,12 +797,11 @@ export class CommandTools {
               .selectAll()
               .where("id", "=", id)
               .executeTakeFirst();
-            if (row)
-              own.push({ request: requestFromRow(row) as unknown as AgentReadRequest["request"] });
+            if (row) own.push({ request: requestFromRow(row) });
           }
           items = own;
         }
-        const projected: AgentReadRequest[] = [];
+        const projected = [];
         for (const item of items) {
           const shown = await project(item);
           if (shown) projected.push(shown);
@@ -627,8 +847,7 @@ export class CommandTools {
         if (scope === "selected") throw notFound();
         // The person's own read, its problems only: what this Home would send is not an
         // agent's to see or to shape, and nothing here sends it.
-        const view = await read("problems.get", {});
-        return { area: input.area, view: { problems: view.problems ?? [] } };
+        return { area: input.area, view: { problems: await read(reads?.problems) } };
       }
     }
   }
@@ -638,6 +857,7 @@ export class CommandTools {
     origin: CommandRequestOrigin,
     reason: string | undefined,
     registry: CommandRegistry = this.#registry,
+    onPending?: "hold" | "notify" | "return",
   ) {
     const requests = this.#requests();
     return agentCommandDoor({
@@ -653,137 +873,21 @@ export class CommandTools {
                 command,
                 ask,
                 face,
-                proposer: await this.#proposer(
+                proposer: await commandProposer(
+                  this.#database,
                   caller,
                   "threadId" in origin ? origin.threadId : null,
                 ),
                 proposerCallerKey: agent.key,
                 origin,
                 callKey: (command as { idempotencyKey: string }).idempotencyKey,
+                ...(agent.kind === "run" && onPending ? { onPending } : {}),
                 ...(reason ? { reason } : {}),
               }),
           }
         : {}),
     });
   }
-
-  /** Who asks, as the person knows them, and the root of its lineage. */
-  async #proposer(caller: AgentCaller, taskId: ThreadId | null): Promise<CommandProposer> {
-    const database = this.#database;
-    const task = taskId
-      ? await database
-          .selectFrom("threads")
-          .select(["title", "harnessInstanceId"])
-          .where("id", "=", taskId)
-          .executeTakeFirst()
-      : undefined;
-    const connectionId =
-      caller.kind === "connection"
-        ? caller.connectionId
-        : caller.agentConnection?.agentConnectionId;
-    const connection = connectionId
-      ? await database
-          .selectFrom("agentConnections")
-          .select(["label", "grantRevision"])
-          .where("id", "=", connectionId)
-          .executeTakeFirst()
-      : undefined;
-    const name =
-      caller.kind === "connection"
-        ? (connection?.label ?? "A connected agent")
-        : caller.kind === "program"
-          ? ((
-              await database
-                .selectFrom("triggers")
-                .select("name")
-                .where(
-                  "id",
-                  "=",
-                  caller.program.kind === "watch"
-                    ? caller.program.triggerId
-                    : (
-                        await database
-                          .selectFrom("triggerOccurrences")
-                          .select("triggerId")
-                          .where("id", "=", caller.program.occurrenceId)
-                          .executeTakeFirstOrThrow()
-                      ).triggerId,
-                )
-                .executeTakeFirst()
-            )?.name ?? "An automation")
-          : ((
-              await database
-                .selectFrom("harnessInstances")
-                .select("name")
-                .where("id", "=", task?.harnessInstanceId ?? ("" as never))
-                .executeTakeFirst()
-            )?.name ?? "Your agent");
-    return {
-      kind: caller.kind,
-      name: name.slice(0, 200),
-      taskTitle: task?.title?.slice(0, 240) ?? null,
-      key: await proposerLineageKey(database, caller),
-      ...(connectionId && connection
-        ? {
-            connectionId,
-            grantRevision: connection.grantRevision,
-            // A Run or automation under a connection: the card names whose it is.
-            ...(caller.kind !== "connection"
-              ? { connectionName: connection.label.slice(0, 200) }
-              : {}),
-          }
-        : {}),
-    };
-  }
-}
-
-/**
- * One command's input as JSON Schemas, one per variant: without its key, and without any secret
- * path unless that path is explicitly in `allowedSecretPaths` (S1/S2).
- */
-export function commandInputSchemas(
-  type: CommandType,
-  allowedSecretPaths: readonly string[] = [],
-  selected = false,
-): Record<string, unknown>[] {
-  const row = commandRow(type) as CommandRow;
-  const allowed = new Set(allowedSecretPaths);
-  return commandSchemaVariants(type, selected).map((variant) => {
-    const schema = z.toJSONSchema(variant, {
-      io: "input",
-      unrepresentable: "any",
-    }) as Record<string, unknown>;
-    dropPath(schema, ["idempotencyKey"]);
-    for (const path of row.secretFields ?? []) {
-      if (allowed.has(path) && row.agentMaySet?.includes(path)) {
-        const properties = schema.properties as Record<string, Record<string, unknown>> | undefined;
-        if (type === "trigger.secrets.set" && path === "set" && properties?.set) {
-          properties.set.description =
-            "Values to set (accepted directly only at Full access on automations in your own lineage; otherwise omit set and pass names to ask the person).";
-        }
-        continue;
-      }
-      dropPath(schema, path.split("."));
-    }
-    return schema;
-  });
-}
-
-/** Removes a dotted path from a JSON Schema, through its properties and its unions. */
-function dropPath(node: unknown, path: readonly string[]): void {
-  if (!node || typeof node !== "object" || path.length === 0) return;
-  const schema = node as Record<string, unknown>;
-  for (const key of ["anyOf", "oneOf", "allOf"])
-    if (Array.isArray(schema[key])) for (const option of schema[key]) dropPath(option, path);
-  const properties = schema.properties as Record<string, unknown> | undefined;
-  if (!properties || !(path[0]! in properties)) return;
-  if (path.length === 1) {
-    delete properties[path[0]!];
-    if (Array.isArray(schema.required))
-      schema.required = (schema.required as string[]).filter((name) => name !== path[0]);
-    return;
-  }
-  dropPath(properties[path[0]!], path.slice(1));
 }
 
 /**
@@ -814,6 +918,7 @@ export function commandMark(
     }
   });
   // The one door puts every such command to the person, whose approval proves them present.
+  if (row.personProposal) return { answer: "person action" };
   if (presenceStopsAgent(row.presence) && answers.size > 0) return { answer: "ask in person" };
   // A connectionless caller can still narrow/remove or publish without a connection, but giving or
   // widening a plugin's connection asks the person; a connected agent delegates within its grant.
@@ -836,15 +941,15 @@ function tooled(outcome: AgentCommandOutcome, type: CommandType) {
       return {
         status: "pending" as const,
         requestId: outcome.requestId as RequestId,
-        // A tool every caller holds: a connection has no opensteer_request_read (G6). A command
-        // that answers a Request the person has opens nothing for them to approve.
-        next:
+        link: formatReferenceLink(outcome.requestId as RequestId, "Request"),
+        waitingFor: outcome.waitingFor ?? ("person-action" as const),
+        onPending: outcome.onPending ?? ("return" as const),
+        next: `${
           commandRow(type).personProposal?.next ??
-          `${
-            outcome.answers
-              ? "This waits for the person in Opensteer."
-              : "The person decides in Opensteer: they approve exactly this, or decline it."
-          } See it with opensteer_state, area requests.`,
+          (outcome.answers
+            ? "This waits for the person in Opensteer."
+            : "The person decides in Opensteer whether to approve this exact change or decline it.")
+        } Use opensteer_request_read with requestId to check or wait.`,
       };
     case "ask":
       throw new OpensteerError({
@@ -894,21 +999,88 @@ async function lineageRequests(
 }
 
 type AgentReadRequest = {
-  readonly request: {
-    readonly id: string;
-    readonly command?: unknown;
-  };
+  readonly request: Request;
 };
 
 /** The most Requests an agent reads in one look at its waiting ones. */
 const stateRequestsLimit = 50;
 
 /** Where a task's work asks from: its Run, or the automation running in it. */
-function taskOrigin(
+export function taskOrigin(
   caller: Exclude<AgentCaller, { readonly kind: "connection" }>,
 ): CommandRequestOrigin {
   if (caller.kind === "run") return { runId: caller.claims.runId, threadId: caller.thread.id };
   return caller.program.kind === "watch"
     ? { watchActivationId: caller.program.activationId, threadId: caller.anchor.id }
     : { occurrenceId: caller.program.occurrenceId, threadId: caller.anchor.id };
+}
+
+/** Who asks, as the person knows them, and the root of its lineage. */
+export async function commandProposer(
+  database: Kysely<DatabaseSchema>,
+  caller: AgentCaller,
+  taskId: ThreadId | null,
+): Promise<CommandProposer> {
+  const task = taskId
+    ? await database
+        .selectFrom("threads")
+        .select(["title", "harnessInstanceId"])
+        .where("id", "=", taskId)
+        .executeTakeFirst()
+    : undefined;
+  const connectionId =
+    caller.kind === "connection" ? caller.connectionId : caller.agentConnection?.agentConnectionId;
+  const connection = connectionId
+    ? await database
+        .selectFrom("agentConnections")
+        .select(["label", "grantRevision"])
+        .where("id", "=", connectionId)
+        .executeTakeFirst()
+    : undefined;
+  const name =
+    caller.kind === "connection"
+      ? (connection?.label ?? "A connected agent")
+      : caller.kind === "program"
+        ? ((
+            await database
+              .selectFrom("triggers")
+              .select("name")
+              .where(
+                "id",
+                "=",
+                caller.program.kind === "watch"
+                  ? caller.program.triggerId
+                  : (
+                      await database
+                        .selectFrom("triggerOccurrences")
+                        .select("triggerId")
+                        .where("id", "=", caller.program.occurrenceId)
+                        .executeTakeFirstOrThrow()
+                    ).triggerId,
+              )
+              .executeTakeFirst()
+          )?.name ?? "An automation")
+        : ((
+            await database
+              .selectFrom("harnessInstances")
+              .select("name")
+              .where("id", "=", task?.harnessInstanceId ?? ("" as never))
+              .executeTakeFirst()
+          )?.name ?? "Your agent");
+  return {
+    kind: caller.kind,
+    name: name.slice(0, 200),
+    taskTitle: task?.title?.slice(0, 240) ?? null,
+    key: await proposerLineageKey(database, caller),
+    ...(connectionId && connection
+      ? {
+          connectionId,
+          grantRevision: connection.grantRevision,
+          // A Run or automation under a connection: the card names whose it is.
+          ...(caller.kind !== "connection"
+            ? { connectionName: connection.label.slice(0, 200) }
+            : {}),
+        }
+      : {}),
+  };
 }

@@ -1,3 +1,5 @@
+import { AgentRules } from "../../access/agent.js";
+import { useSearchParams } from "react-router";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
@@ -63,6 +65,7 @@ export function ConnectedAgentPage({
   readonly connectionId: string;
 }) {
   const shell = useShell();
+  const [search] = useSearchParams();
   const workspace = useOptionalWorkspace();
   const navigate = useNavigate();
   const agents = useConnectedAgents(client);
@@ -84,6 +87,7 @@ export function ConnectedAgentPage({
   const [profileError, setProfileError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   // What it can use and how freely read as one line each until the person asks to change them.
+  const [rulesReady, setRulesReady] = useState(false);
   const [editingAccess, setEditingAccess] = useState(false);
   const back = (
     <Link className="settings-link connected-agent__back" to="..">
@@ -136,6 +140,7 @@ export function ConnectedAgentPage({
   // A chat is a connected agent with two facts of its own: where it listens, who may speak.
   const chat = chatFacts(connection, detail.row.phase);
   // What a chat's grant may hold, as the Home says; the editor offers only that.
+  const rules = client.accessRulesAvailable?.() && !connection.bridge;
   const chatShape = connection.bridge?.grantShape as ChatGrantShape | undefined;
   const connected = connectedAgentConnected(detail.row.phase);
   // An edit belongs to the revision it was made against; a newer one shows what is set now.
@@ -276,7 +281,7 @@ export function ConnectedAgentPage({
             />
           </SettingsGroup>
         )}
-        {detail.editable && !(editingAccess || dirty || profileError !== null) ? (
+        {detail.editable && !rules && !(editingAccess || dirty || profileError !== null) ? (
           <SettingsGroup heading={null} headingId="connected-agent-access">
             <SettingsRow
               title={agentWords("agent.canUse.title")}
@@ -315,50 +320,68 @@ export function ConnectedAgentPage({
             <SentenceText parts={agentSentence("agent.saved", { agent: { name: agent } })} />
           </p>
         ) : null}
-        {detail.editable && (editingAccess || dirty || profileError !== null) ? (
+        {detail.editable && (rules || editingAccess || dirty || profileError !== null) ? (
           <>
-            <AgentGrantEditor
-              chat={chatShape}
-              agent={{ name: agent }}
-              browser={browser}
-              client={client}
-              disabled={busy}
-              draft={draft}
-              home={agentHomeName(snapshot)}
-              onChange={(next) => change({ draft: next })}
-            />
-            <ConnectionModeChoices
-              descriptions={detail.modeDescriptions}
-              disabled={busy}
-              mode={mode}
-              onChange={(next) => change({ mode: next })}
-              options={detail.modeOptions}
-              showSettingsNote={draft.scope === "everything"}
-            />
-            <div className="form-actions">
-              <button
-                className="btn"
+            {rules ? (
+              <AgentRules
+                onReady={setRulesReady}
+                client={client}
+                draft={draft}
+                mode={mode}
                 disabled={busy}
-                onClick={() => {
-                  setEdit(null);
-                  setProfileError(null);
-                  setEditingAccess(false);
-                }}
-                type="button"
-              >
-                {agentWords("common.cancel")}
-              </button>
-              <button
-                className="btn btn--primary"
-                disabled={busy || !dirty}
-                onClick={requestSave}
-                type="button"
-              >
-                {pending === "update" || creating
-                  ? agentWords("common.saving")
-                  : agentWords("common.save")}
-              </button>
-            </div>
+                browser={browser}
+                initialPlugin={search.get("plugin")}
+                onChange={(next) => change({ draft: next })}
+                onMode={(next) => change({ mode: next })}
+              />
+            ) : (
+              <>
+                <AgentGrantEditor
+                  chat={chatShape}
+                  agent={{ name: agent }}
+                  browser={browser}
+                  client={client}
+                  disabled={busy}
+                  draft={draft}
+                  home={agentHomeName(snapshot)}
+                  onChange={(next) => change({ draft: next })}
+                />
+                <ConnectionModeChoices
+                  descriptions={detail.modeDescriptions}
+                  disabled={busy}
+                  mode={mode}
+                  onChange={(next) => change({ mode: next })}
+                  options={detail.modeOptions}
+                  showSettingsNote={draft.scope === "everything"}
+                />
+              </>
+            )}
+            {!rules || dirty ? (
+              <div className="form-actions">
+                <button
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setEdit(null);
+                    setProfileError(null);
+                    setEditingAccess(false);
+                  }}
+                  type="button"
+                >
+                  {agentWords("common.cancel")}
+                </button>
+                <button
+                  className="btn btn--primary"
+                  disabled={busy || !dirty || (rules && !rulesReady)}
+                  onClick={requestSave}
+                  type="button"
+                >
+                  {pending === "update" || creating
+                    ? agentWords("common.saving")
+                    : agentWords("common.save")}
+                </button>
+              </div>
+            ) : null}
             <SettingsError message={profileError} />
           </>
         ) : null}
@@ -571,7 +594,7 @@ function AgentName({
   const label = (
     <>
       <SentenceText parts={name.parts} quoteNames={false} />
-      {quiet ? <span className="connected-agent__distinction">{quiet}</span> : null}
+      {quiet ? <span className="connected-agent__distinction"> · {quiet}</span> : null}
     </>
   );
   return (

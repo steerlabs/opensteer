@@ -1,4 +1,5 @@
 import {
+  requestFormAnswersProblem,
   AgentConnectionIdSchema,
   AgentOperationTargetSchema,
   agentWorkIdleMs,
@@ -13,6 +14,7 @@ import {
   type AgentOperationOutcome,
   type AgentOperationState,
   type AgentOperationTarget,
+  type AgentGrantTarget,
   type AgentOperationView,
   type RequestId,
   type RequestPresentation,
@@ -733,7 +735,13 @@ export async function agentWorkOpen(
   return open !== undefined;
 }
 
+/** An access proposal precedes target admission and review. It can never run an effect. */
+export function waitingForAccess(row: AgentOperationRow) {
+  return row.state === "admitted" && row.requestId !== null && row.target.grant.kind === "device";
+}
+
 export interface AdmitOperationInput {
+  readonly accessRequestId?: RequestId;
   readonly userId: UserId;
   readonly agentConnectionId: AgentConnectionId;
   /** The generation of open work the call runs in (`openAgentWork`). */
@@ -781,6 +789,37 @@ export async function admitAgentOperation(
           reason: "operation-key-reused",
           message: "This operationKey already names a different call.",
         });
+      if (waitingForAccess(existing) && !input.accessRequestId) {
+        // Another task can open access after this operation was declined. Its rule
+        // is sufficient for new calls, but never revives this operation.
+        const answer = await tx
+          .selectFrom("requests")
+          .select("status")
+          .where("id", "=", existing.requestId!)
+          .executeTakeFirst();
+        if (answer?.status === "declined")
+          throw refused("The person declined access. Continue without it.");
+        if (answer?.status !== "fulfilled") throw refused(lineageEndedMessage);
+        await lockOpenWork(tx, input.agentConnectionId, existing.generation);
+        if (
+          connection.grantRevision !== input.grantRevision ||
+          existing.grantRevision !== input.grantRevision
+        )
+          throw refused(lineageEndedMessage);
+        const bound = await reviewedOperationUpdate(tx, existing, "admitted")
+          .set({
+            requestId: null,
+            target: jsonValue(AgentOperationTargetSchema.parse(input.target)),
+            targetGeneration: input.targetGeneration,
+            calls: input.calls,
+            mode: input.mode,
+            effect: input.effect,
+          })
+          .returningAll()
+          .executeTakeFirst();
+        if (!bound) throw refused(lineageEndedMessage);
+        return { operation: bound, replay: false };
+      }
       return { operation: existing, replay: true };
     }
     await lockOpenWork(tx, input.agentConnectionId, input.generation);
@@ -802,7 +841,7 @@ export async function admitAgentOperation(
         effect: input.effect,
         state: "admitted",
         decision: null,
-        requestId: null,
+        requestId: input.accessRequestId ?? null,
         calls: input.calls,
         agentReason: input.agentReason,
         handedOffAt: null,
@@ -876,6 +915,61 @@ export function findAgentOperation(
   ).executeTakeFirst();
 }
 
+// Task scripts also reach Windows and Linux apps. Keep those private grant identities out
+// of the connected-agent receipt, whose schema is part of the personal wire.
+export type OperationReviewTarget = Omit<AgentOperationTarget, "grant"> & {
+  grant: AgentGrantTarget;
+};
+
+/** The same allow-once form for a task and for a connected agent acting directly. */
+export function operationReviewForm(
+  operation: Pick<AgentOperationRow, "agentReason" | "calls"> & { target: OperationReviewTarget },
+  { title, summary }: { title: string; summary: string },
+) {
+  const reason = operation.agentReason
+    ? `\n\nThe agent's own reason (its words, not checked): ${operation.agentReason}`
+    : "";
+  const { untrustedTitle: suppliedTitle, ...target } = operation.target;
+  const titleLabel = target.grant.kind === "computer-app" ? "The app calls itself" : null;
+  const untrustedTitle = suppliedTitle
+    ?.replace(/[\r\n\t\u0085\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/[\p{Cc}\p{Cf}]/gu, "")
+    .trim()
+    .replace(/[!-/:-@\x5b-\x60{-~]/gu, (character) =>
+      String.fromCharCode(character.charCodeAt(0) + 0xfee0),
+    );
+  const titleLine =
+    titleLabel && untrustedTitle
+      ? `\n\n${titleLabel}: "${Array.from(untrustedTitle).slice(0, 160).join("")}"`
+      : "";
+  const detail = formatRequestOperationDetail({
+    summary,
+    titleLine,
+    calls: operation.calls,
+    reason,
+  });
+  const presentation: Extract<RequestPresentation, { kind: "form" }> = {
+    kind: "form",
+    title: title.slice(0, 200),
+    detail,
+    detailFormat: "plain",
+    fields: [
+      {
+        id: operationDecisionFieldId,
+        prompt: "Allow this once?",
+        choices: [
+          { label: "Allow once", value: operationAllow },
+          { label: "Don't allow", value: operationDeny },
+        ],
+        custom: false,
+        multiSelect: false,
+        secret: false,
+      },
+    ],
+  };
+  return { presentation, target, summary };
+}
+
 export const operationDecisionFieldId = "decision";
 export const operationAllow = "allow";
 export const operationDeny = "deny";
@@ -919,29 +1013,10 @@ export async function askForAgentOperation(
       await refuseUnsentAgentOperation(tx, operation.id, operation.grantRevision);
       return readAgentOperation(tx, operation.id);
     }
-    const reason = operation.agentReason
-      ? `\n\nThe agent's own reason (its words, not checked): ${operation.agentReason}`
-      : "";
-    const { title, summary } = input.copy(connection.label);
-    const { untrustedTitle: suppliedTitle, ...target } = operation.target;
-    const titleLabel = target.grant.kind === "computer-app" ? "The app calls itself" : null;
-    const untrustedTitle = suppliedTitle
-      ?.replace(/[\r\n\t\u0085\p{Zl}\p{Zp}]+/gu, " ")
-      .replace(/[\p{Cc}\p{Cf}]/gu, "")
-      .trim()
-      .replace(/[!-/:-@\x5b-\x60{-~]/gu, (character) =>
-        String.fromCharCode(character.charCodeAt(0) + 0xfee0),
-      );
-    const titleLine =
-      titleLabel && untrustedTitle
-        ? `\n\n${titleLabel}: "${Array.from(untrustedTitle).slice(0, 160).join("")}"`
-        : "";
-    const detail = formatRequestOperationDetail({
-      summary,
-      titleLine,
-      calls: operation.calls,
-      reason,
-    });
+    const { presentation, target, summary } = operationReviewForm(
+      operation,
+      input.copy(connection.label),
+    );
     const created = await requests.create(
       {
         // One Request per review round: a fresh review after a grant change asks again.
@@ -951,25 +1026,7 @@ export async function askForAgentOperation(
         originatingConnectionId: connectionId,
         originatingThreadId: null,
         payload: { kind: "person.question" },
-        presentation: input.presentation ?? {
-          kind: "form",
-          title: title.slice(0, 200),
-          detail,
-          detailFormat: "plain",
-          fields: [
-            {
-              id: operationDecisionFieldId,
-              prompt: "Allow this once?",
-              choices: [
-                { label: "Allow once", value: operationAllow },
-                { label: "Don't allow", value: operationDeny },
-              ],
-              custom: false,
-              multiSelect: false,
-              secret: false,
-            },
-          ],
-        },
+        presentation: input.presentation ?? presentation,
         requestedBy: operation.userId,
         requiredActor: "requester",
       },
@@ -1074,12 +1131,12 @@ export async function respondToAgentOperation(
         response.kind !== "form" ||
         Object.keys(response.answers).length !== 1 ||
         answers?.length !== 1 ||
-        !field.choices?.some(({ value }) => value === answers[0])
+        requestFormAnswersProblem([field], response.answers, response.attachments) !== null
       )
         throw new OpensteerError({
           code: "bad_request",
           message:
-            "Choose an answer shown on the Request. Enter passwords or codes only in the page.",
+            "Give one answer that fits the question. Enter passwords or codes only in the page.",
         });
       allowedResponse = true;
     } else {

@@ -308,6 +308,11 @@ describe.skipIf(platform() !== "darwin")("ChromeNativeHostServer with real macOS
             stderr += chunk.toString("utf8");
           });
           child.once("error", reject);
+          // Refusal can close stdin before the frame is written. The exit
+          // code, refusal message and empty output below must still match.
+          child.stdin.once("error", (error: NodeJS.ErrnoException) => {
+            if (error.code !== "EPIPE") reject(error);
+          });
           child.once("close", (code) =>
             resolve({ code, stderr, out: Buffer.concat(stdoutChunks).byteLength }),
           );

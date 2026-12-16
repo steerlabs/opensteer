@@ -191,7 +191,7 @@ async function startRelayFixture(
       harnessAuthenticationCoordinator: new HarnessAuthenticationCoordinator({
         harnesses: { getHarnessInstance: async () => null },
         runners: {
-          isAvailable: () => false,
+          identityForEnvironment: () => undefined,
           manageHarnessAuthentication: async () => ({ status: "not-started" }),
         },
       }),

@@ -15,7 +15,7 @@ import {
 
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 describe.skipIf(!databaseUrl || process.platform === "win32")(
-  "ACP file delivery across engine changes",
+  "ACP sessions through the Home and Runner",
   () => {
     let stack: VerticalStack | undefined;
     let home: string | undefined;
@@ -27,7 +27,7 @@ describe.skipIf(!databaseUrl || process.platform === "win32")(
         if (home) await rm(home, { recursive: true, force: true });
       }
     }, 60_000);
-    it("keeps dispatching an existing conversation with files through Kiro, fx and a local command", async () => {
+    async function startAgents(refusal?: "session/new" | "session/prompt") {
       home = await mkdtemp(join(tmpdir(), "opensteer-acp-stack-"));
       const bin = join(home, "bin");
       const registrations = join(home, ".config", "opensteer", "acp");
@@ -44,7 +44,10 @@ describe.skipIf(!databaseUrl || process.platform === "win32")(
         await writeFile(join(bin, name), program, { mode: 0o755 });
       await writeFile(
         join(registrations, "file-agent.json"),
-        JSON.stringify({ executable: join(bin, "file-agent"), args: ["acp"] }),
+        JSON.stringify({
+          executable: join(bin, "file-agent"),
+          args: refusal ? ["acp", refusal] : ["acp"],
+        }),
       );
       vi.stubEnv("HOME", home);
       vi.stubEnv("PATH", bin + ":/usr/bin:/bin:/usr/sbin:/sbin");
@@ -100,6 +103,66 @@ describe.skipIf(!databaseUrl || process.platform === "win32")(
           },
           { timeout: 20_000, interval: 200 },
         );
+      return { active, selection };
+    }
+
+    it.each(["session/new", "session/prompt"] as const)(
+      "records a provider refusal at %s even when the ACP catalog is still ready",
+      async (refusal) => {
+        const { active, selection } = await startAgents(refusal);
+        const account = active.harnessInstanceId;
+        const threadId = await active.createThread({
+          title: "Check the ACP account",
+          modelSelection: await selection(account),
+        });
+        const turn = await active.sendMessage({ threadId, text: "Run the fixture" });
+        expect(turn.status).toBe("failed");
+        const database = active.host.store.database;
+        const { failure } = await database
+          .selectFrom("runs")
+          .select("failure")
+          .where("id", "=", turn.runId)
+          .executeTakeFirstOrThrow();
+        expect(failure).toMatchObject({ code: "unauthorized" });
+        await vi.waitFor(
+          async () => {
+            const stored = await database
+              .selectFrom("harnessInstances")
+              .select(["authRefusedAt", "authRefusedRunId"])
+              .where("id", "=", account)
+              .executeTakeFirstOrThrow();
+            expect(stored).toMatchObject({
+              authRefusedAt: expect.any(Date),
+              authRefusedRunId: turn.runId,
+            });
+          },
+          { timeout: 5000 },
+        );
+        const asks = await database
+          .selectFrom("requests")
+          .select(["status", "settlement"])
+          .where("originatingThreadId", "=", threadId)
+          .where("status", "=", "pending")
+          .execute();
+        expect(asks).toContainEqual(
+          expect.objectContaining({
+            settlement: expect.objectContaining({
+              subjectKind: "home-auth",
+              authReason: "signed-out",
+              harnessInstanceId: account,
+            }),
+          }),
+        );
+        expect(
+          await active.host.store.listHarnessInstances({ environmentIds: [active.environmentId] }),
+        ).toContainEqual(expect.objectContaining({ id: account, reportedSignedOut: true }));
+        await selection(account);
+      },
+      60_000,
+    );
+
+    it("keeps dispatching an existing conversation with files through Kiro, fx and a local command", async () => {
+      const { active, selection } = await startAgents();
       const threadId = await active.createThread({
         title: "Change engines with files",
         modelSelection: await selection(active.harnessInstanceId),

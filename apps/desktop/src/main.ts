@@ -2538,6 +2538,7 @@ async function runDesktop(
       },
       verifyBundledHelper: () => computerUse.verifyBundledHelper(),
       openSystemSettings: (pane) => computerUsePermissionsPanel.openSystemSettings(pane),
+      setupApps: (input) => computerUse.setupApps(input),
       permissions: () => computerUse.permissions(),
       lockedUseStatus: () => computerUse.lockedUseStatus(),
       setLockedUse: (enabled) => computerUse.setLockedUse(enabled),

@@ -1,3 +1,4 @@
+import { accessCopy } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
@@ -57,7 +58,7 @@ function ApprovalDialog(props: {
             onClick={() => void props.answer("allow")}
             type="button"
           >
-            {agentAskAnswers.allow}
+            {accessCopy.always}
           </button>
         </>
       }

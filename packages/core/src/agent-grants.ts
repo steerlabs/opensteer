@@ -3,7 +3,8 @@ import { ComputerAppBundleIdSchema, ComputerAppTeamIdSchema } from "./computer-a
 import { DeviceIdSchema, PhoneDisplayDefinitionIdSchema } from "./devices.js";
 import { BrowserProfileIdSchema } from "./ids.js";
 import { ThreadAccessModeSchema, threadAccessModeAtMost, type ThreadAccessMode } from "./models.js";
-import type { ResourceAccessLevel } from "./resource-access.js";
+import { toolScopeMaxNames } from "./access-rule.js";
+import { intersectResourceAccess, type ResourceAccessLevel } from "./resource-access.js";
 
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const integrationId = (prefix: string) =>
@@ -48,7 +49,27 @@ export const PluginAccountIdSchema = z.string().startsWith("acc_").min(5).max(24
 const accountAccessRow = {
   accountId: PluginAccountIdSchema,
   access: z.enum(["read", "read-write"]),
+  /** Only these tools, within `access`. Omitted is every tool `access` allows, later ones too. */
+  tools: z
+    .array(z.string().min(1).max(255))
+    .max(toolScopeMaxNames)
+    .transform((names) => [...new Set(names)].sort())
+    .optional(),
 };
+
+/** Whether the tools `held` names, now or later, include all that `wanted` names. */
+function toolNamesCover(
+  held: readonly string[] | undefined,
+  wanted: readonly string[] | undefined,
+): boolean {
+  return !held || (wanted !== undefined && wanted.every((name) => held.includes(name)));
+}
+/** The tools both lists name; a list that is not there names every tool. */
+export function intersectToolNames(left: string[] | undefined, right: string[] | undefined) {
+  if (!left) return right;
+  return right ? left.filter((name) => right.includes(name)) : left;
+}
+const withTools = (tools: string[] | undefined) => (tools ? { tools } : {});
 
 function pluginAccountAccessSchema(kind: "input" | "view") {
   return z
@@ -83,7 +104,8 @@ export function accountAccessCovers(
       held.some(
         (item) =>
           item.accountId === row.accountId &&
-          (item.access === "read-write" || row.access === "read"),
+          (item.access === "read-write" || row.access === "read") &&
+          toolNamesCover(item.tools, row.tools),
       ),
     )
   );
@@ -99,7 +121,13 @@ export function intersectAccountAccess(
   return left.flatMap((row) => {
     const match = right.find((item) => item.accountId === row.accountId);
     if (!match) return [];
-    return [row.access === "read" ? row : match];
+    return [
+      {
+        accountId: row.accountId,
+        access: intersectResourceAccess(row.access, match.access)!,
+        ...withTools(intersectToolNames(row.tools, match.tools)),
+      },
+    ];
   });
 }
 
@@ -117,6 +145,8 @@ export const AgentGrantResourceSchema = z.discriminatedUnion("kind", [
     target: AgentGrantPluginTargetSchema,
     accounts: PluginAccountAccessSchema.optional(),
     access: z.enum(["read", "read-write"]),
+    /** Only these tools, within `access`; each account's own list narrows it further. */
+    tools: accountAccessRow.tools,
   }),
   /**
    * Everything on one of the person's devices (`agentGrantCoveringKinds`). On a computer: the
@@ -153,12 +183,23 @@ export function isAgentGrantCoveringResource(
   return (agentGrantCoveringKinds as readonly string[]).includes(resource.kind);
 }
 
+/**
+ * Devices whose files and commands it may use, as far as the person allows them there. Its own
+ * list, beside what `resources` names: an app or a Home that doesn't know it grants nothing by it.
+ */
+const grantedFiles = z
+  .array(DeviceIdSchema)
+  .max(agentGrantMaxResources)
+  .transform((ids) => [...new Set(ids)].sort())
+  .optional();
+
 const AgentGrantInputSchema = z.discriminatedUnion("scope", [
   z.strictObject({ scope: z.literal("everything") }),
   z.strictObject({
     scope: z.literal("selected"),
     tasks: z.boolean(),
     resources: z.array(AgentGrantResourceSchema).max(agentGrantMaxResources),
+    files: grantedFiles,
   }),
 ]);
 
@@ -168,6 +209,7 @@ export type AgentGrant =
       readonly scope: "selected";
       readonly tasks: boolean;
       readonly resources: readonly AgentGrantResource[];
+      readonly files?: readonly string[] | undefined;
     };
 /** One validated value: resources deduplicated by identity (widest access kept) and sorted. */
 export const AgentGrantSchema: z.ZodType<AgentGrant, unknown> =
@@ -241,17 +283,17 @@ export function scopedPluginGrant(
   target: AgentGrantPluginTarget,
   access: "read" | "read-write",
   accounts?: PluginAccountAccess,
+  tools?: string[],
 ): Extract<AgentGrantResource, { kind: "plugin" }> {
-  if (!accounts) return { kind: "plugin", target, access };
+  if (!accounts) return { kind: "plugin", target, access, ...withTools(tools) };
   const scoped =
-    access === "read"
-      ? accounts.map(({ accountId }) => ({ accountId, access: "read" as const }))
-      : accounts;
+    access === "read" ? accounts.map((row) => ({ ...row, access: "read" as const })) : accounts;
   return {
     kind: "plugin",
     target,
     accounts: scoped,
     access: scoped.some((row) => row.access === "read-write") ? "read-write" : "read",
+    ...withTools(tools),
   };
 }
 
@@ -263,7 +305,9 @@ function canonicalAgentGrant(
   const byKey = new Map<string, AgentGrantResource>();
   for (const item of grant.resources) {
     const resource =
-      item.kind === "plugin" ? scopedPluginGrant(item.target, item.access, item.accounts) : item;
+      item.kind === "plugin"
+        ? scopedPluginGrant(item.target, item.access, item.accounts, item.tools)
+        : item;
     if (
       resource.kind === "plugin" &&
       resource.accounts &&
@@ -293,6 +337,8 @@ function canonicalAgentGrant(
     resources: [...byKey.entries()]
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([, resource]) => resource),
+    // An explicit empty list clears a previous selection. Older editors omit the field.
+    ...(grant.files ? { files: grant.files } : {}),
   };
 }
 
@@ -318,7 +364,7 @@ export type AgentGrantTarget =
   /** The Guest browser on one computer: a `guest-browser` or `device` resource grants it. */
   | { readonly kind: "guest-browser"; readonly deviceId: string }
   /**
-   * A shell to one device: only a `device` resource grants it, and never on the computer that
+   * A shell to one device: only a `device` resource or its files grant it, and never on the computer that
    * hosts the Home (the Home holds that one as what it covers, `grantAsHeld`); the caller applies
    * its mode rule.
    */
@@ -342,6 +388,8 @@ export function agentGrantAccess(
   target: AgentGrantTarget,
 ): ResourceAccessLevel | null {
   if (grant.scope === "everything") return "read-write";
+  // What the person allows of the device's files and commands is the shell's own to hold.
+  if (target.kind === "shell" && grant.files?.includes(target.deviceId)) return "read-write";
   let access: ResourceAccessLevel | null = null;
   for (const resource of grant.resources) {
     const level = resourceAccess(resource, target);
@@ -485,7 +533,8 @@ export function agentGrantHolds(grant: AgentGrant, resource: AgentGrantResource)
       return (
         !!held &&
         (held.access === "read-write" || resource.access === "read") &&
-        accountAccessCovers(held.accounts, resource.accounts)
+        accountAccessCovers(held.accounts, resource.accounts) &&
+        toolNamesCover(held.tools, resource.tools)
       );
     }
     case "browser-profile":
@@ -505,6 +554,10 @@ export function agentGrantNarrowed(before: AgentGrant, after: AgentGrant): boole
   if (after.scope === "everything") return false;
   if (before.scope === "everything") return true;
   if (before.tasks && !after.tasks) return true;
+  if (
+    before.files?.some((deviceId) => !agentGrantAllows(after, { kind: "shell", deviceId }, "read"))
+  )
+    return true;
   // Any change to one approval's terms (another Device or signer) withdraws the original.
   return before.resources.some((resource) => !agentGrantHolds(after, resource));
 }

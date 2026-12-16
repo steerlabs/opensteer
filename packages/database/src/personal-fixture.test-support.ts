@@ -3,7 +3,7 @@ import { createId, type DeploymentId, type ComputerFolder, type UserId } from "@
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
-import { initializePersonalSettings } from "./personal-settings-store.js";
+import { initializePersonalSettings, insertPersonalSettings } from "./personal-settings-store.js";
 
 export async function seedPersonalFixture(database: Kysely<DatabaseSchema>, path: string) {
   const deploymentId = createId("deployment");
@@ -78,7 +78,14 @@ export async function seedPersonalOwnerResources(
   await sql`insert into execution_environments(id,name,kind,runner_id,capabilities) values(${environmentId},'Hosting computer','main',${runnerId},'[]')`.execute(
     database,
   );
-  await initializePersonalSettings(database, input.userId, agentHome);
+  // This schema alone: a released Home's fixture stands beside today's.
+  const { rows } = await sql<{ current: boolean }>`select exists (
+    select from information_schema.columns where table_schema = current_schema()
+      and table_name = 'integration_connections' and column_name = 'computer_rule') as current`.execute(
+    database,
+  );
+  if (rows[0]?.current) await initializePersonalSettings(database, input.userId, agentHome);
+  else await insertPersonalSettings(database, input.userId, agentHome);
   return { runnerId, environmentId, agentHome };
 }
 

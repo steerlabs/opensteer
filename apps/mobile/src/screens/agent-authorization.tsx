@@ -1,7 +1,10 @@
+import { useAgentEditor } from "./agent-access-editor.js";
+import { useOpenAccess } from "./access-settings.js";
 import { classifyClientFailure } from "@opensteer/client/connections";
 import {
   connectionAccessModeOptions,
   connectionModeDescriptions,
+  isPresenceCancelled,
   agentClaim,
   agentConsentHeading,
   agentWhoOriginParts,
@@ -53,7 +56,7 @@ type Props = StaticScreenProps<{ readonly deploymentId: string; readonly request
 
 /**
  * An agent asking to use Opensteer, opened from the link its sign-in page hands this
- * phone, from the code a computer shows for it, or from External agents' waiting sign-ins.
+ * phone, from the code a computer shows for it, or from Connected agents' waiting sign-ins.
  * This app never started the sign-in, so the person types the code its starting page shows;
  * that page then finishes the sign-in by itself, and this one never opens its completion.
  */
@@ -131,14 +134,10 @@ function AgentAuthorization(props: {
   const createdProfile = useRef<string | null>(null);
   const mounted = useRef(true);
   // The device lists and accounts are read once this flow can choose things.
-  const apps = useAgentAppOptions(
-    host,
-    load.kind === "ready" && load.consent.grantsAvailable === true,
-  );
-  const plugins = useAgentPluginOptions(
-    host,
-    load.kind === "ready" && load.consent.grantsAvailable === true,
-  );
+  const editor = useAgentEditor(host, grantsAvailable);
+  const openAccess = useOpenAccess(deploymentId);
+  const apps = useAgentAppOptions(host, grantsAvailable && !editor);
+  const plugins = useAgentPluginOptions(host, grantsAvailable && !editor);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -168,10 +167,10 @@ function AgentAuthorization(props: {
 
   const canCreate = browser.homes === null || browser.homes.length > 0;
   const chosen: AgentGrantDraft = draft ?? {
-    scope: "selected",
+    scope: editor ? "everything" : "selected",
     tasks: false,
     resources: [],
-    newProfile: canCreate ? { homeRunnerId: browser.defaultHome } : null,
+    newProfile: !editor && canCreate ? { homeRunnerId: browser.defaultHome } : null,
   };
   // Approved here: once the agent finishes signing in where it started, its page is next.
   const before = answered?.approved ? answered.before : null;
@@ -189,7 +188,7 @@ function AgentAuthorization(props: {
   }, [arrived, deploymentId, navigation]);
   const decide = async (approve: boolean) => {
     if (load.kind !== "ready" || busy !== null || (approve && !label.trim())) return;
-    if (approve && code.length !== 6) return;
+    if (approve && (code.length !== 6 || (editor && !editor.valid(chosen, mode)))) return;
     const { consent } = load;
     setBusy(approve ? "allow" : "deny");
     setError(null);
@@ -241,6 +240,10 @@ function AgentAuthorization(props: {
       });
       setBusy(null);
     } catch (failure) {
+      if (isPresenceCancelled(failure)) {
+        setBusy(null);
+        return;
+      }
       if (!mounted.current) return;
       const refusal = signInCodeRefusal(failure);
       if (refusal !== null) {
@@ -364,6 +367,7 @@ function AgentAuthorization(props: {
     <>
       <AgentAuthorizationForm
         kind="ready"
+        selectionInvalid={editor !== null && !editor.valid(chosen, mode)}
         busy={busy}
         code={{
           value: code,
@@ -416,23 +420,34 @@ function AgentAuthorization(props: {
         onLabel={setLabel}
         onMode={setMode}
         sections={
-          grantsAvailable
-            ? [
-                ...agentGrantSections({
-                  ...context,
-                  draft: chosen,
-                  mode,
-                  onScope: (scope) => setDraft({ ...chosen, scope }),
-                  onOpen: setSheet,
-                  onChange: setDraft,
-                }),
-                agentModeSection({
-                  mode,
-                  disabled,
-                  onMode: setMode,
-                }),
-              ]
-            : null
+          editor
+            ? editor.sections({
+                draft: chosen,
+                mode,
+                disabled,
+                agent,
+                open: openAccess,
+                createProfile: true,
+                onChange: setDraft,
+                onMode: setMode,
+              })
+            : grantsAvailable
+              ? [
+                  ...agentGrantSections({
+                    ...context,
+                    draft: chosen,
+                    mode,
+                    onScope: (scope) => setDraft({ ...chosen, scope }),
+                    onOpen: setSheet,
+                    onChange: setDraft,
+                  }),
+                  agentModeSection({
+                    mode,
+                    disabled,
+                    onMode: setMode,
+                  }),
+                ]
+              : null
         }
         title={heading.title}
         who={{

@@ -1,3 +1,4 @@
+import { AgentRules } from "./access/agent.js";
 import { AgentWhoLine } from "./settings/agent-who.js";
 import {
   AgentConnectionAuthorizationTargetSchema,
@@ -596,6 +597,7 @@ function ConsentForm({
   // Inside a sentence: its verified name, or the name it gave itself.
   const named = signInAgentPart(identity);
   const disabled = busy !== null;
+  const [rulesReady, setRulesReady] = useState(false);
   return (
     <>
       <div className="agent-consent__identity">
@@ -686,7 +688,18 @@ function ConsentForm({
           ) : null}
         </div>
       ) : null}
-      {grants ? (
+      {grants?.client.accessRulesAvailable?.() ? (
+        <AgentRules
+          onReady={setRulesReady}
+          client={grants.client}
+          browser={grants.browser}
+          draft={grants.draft}
+          mode={mode}
+          disabled={disabled}
+          onChange={grants.onDraft}
+          onMode={onMode}
+        />
+      ) : grants ? (
         <>
           <AgentGrantEditor
             agent={agent}
@@ -765,7 +778,12 @@ function ConsentForm({
         </button>
         <button
           className="btn btn--primary"
-          disabled={disabled || !label.trim() || (code !== null && code.value.length !== 6)}
+          disabled={
+            disabled ||
+            (grants?.client.accessRulesAvailable?.() && !rulesReady) ||
+            !label.trim() ||
+            (code !== null && code.value.length !== 6)
+          }
           onClick={() => onDecide(true)}
           type="button"
         >

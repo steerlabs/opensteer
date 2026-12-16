@@ -1,5 +1,14 @@
 import { currentTaskMode } from "./plugin-workflow-authority-store.js";
-import { OpensteerError, minThreadAccessMode, type UserId } from "@opensteer/core";
+import {
+  allTools,
+  decideAccess,
+  pluginGrantResource,
+  pluginAccountRule,
+  toolScopeOf,
+  OpensteerError,
+  minThreadAccessMode,
+  type UserId,
+} from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { RequestStore } from "./request-store.js";
@@ -173,15 +182,46 @@ export function admitPluginSchedule(
             .onRef("settings.pluginId", "=", "plugin.id")
             .onRef("settings.ownerUserId", "=", "plugin.ownerId"),
         )
-        .select(["plugin.name", "version.version", "version.sandbox", "settings.author"])
+        .select([
+          "plugin.name",
+          "version.version",
+          "version.sandbox",
+          "settings.author",
+          "settings.decision",
+          "settings.tools",
+          "settings.accountRules",
+          "settings.askUnlisted",
+        ])
         .where("plugin.id", "=", input.pluginId)
         .where("plugin.ownerId", "=", ownerId)
         .where("plugin.deleting", "=", false)
         .executeTakeFirst();
+      const grant = execution.agentConnection?.grant;
+      const resource = grant && pluginGrantResource(grant, target(input.pluginId).target);
+      if (!plugin || plugin.sandbox?.deploymentId !== input.deploymentId) return "decline";
+      const rule = { decision: plugin.decision ?? "allow", tools: plugin.tools ?? allTools };
+      const tool = { name: input.tool, readOnly: false };
+      const given = resource ? toolScopeOf(resource.access, resource.tools) : allTools;
+      // The scheduler resolves the final set of linked accounts at dispatch.
       if (
-        !plugin ||
-        plugin.sandbox?.deploymentId !== input.deploymentId ||
-        !(await pluginOn(tx, ownerId, input.pluginId))
+        decideAccess({ rule, given, tool }).answer !== "allow" &&
+        !plugin.accountRules?.some((own) => {
+          const account = resource?.accounts?.find((row) => row.accountId === own.accountId);
+          if (
+            resource?.accounts &&
+            (!account ||
+              account.access === "read" ||
+              (account.tools && !account.tools.includes(input.tool)))
+          )
+            return false;
+          return (
+            decideAccess({
+              rule: pluginAccountRule(rule, own, plugin.askUnlisted ?? false),
+              given,
+              tool,
+            }).answer === "allow"
+          );
+        })
       )
         return "decline";
 

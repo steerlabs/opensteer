@@ -1,3 +1,5 @@
+import { useAccessReceipt } from "@opensteer/client/react";
+import { AccessReceipt } from "./access/receipt.js";
 import {
   formatClockTime,
   type AnsweredQuestionEntry,
@@ -22,6 +24,8 @@ export function AnsweredQuestionRow({
   threadId: string | null;
 }) {
   const [open, setOpen] = usePersistentDisclosure(`question:${entry.requestId}`);
+  const card = useAccessReceipt(client, threadId, threadId ? entry.requestId : null);
+  if (card?.result) return <AccessReceipt card={card} />;
   return (
     <AnsweredQuestionView
       answeredAt={entry.createdAt}

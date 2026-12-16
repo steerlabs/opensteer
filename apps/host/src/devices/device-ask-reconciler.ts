@@ -77,7 +77,7 @@ export class DeviceAskReconciler {
   } | null> {
     const device = await this.#options.database
       .selectFrom("devices")
-      .select(["id", "accessPolicy", "facts", "removedAt"])
+      .select(["id", "platform", "accessPolicy", "facts", "removedAt"])
       .where("id", "=", deviceId)
       .executeTakeFirst();
     if (!device || device.removedAt !== null) return null;
@@ -88,30 +88,30 @@ export class DeviceAskReconciler {
     const parsedFacts = DeviceFactsSchema.safeParse(device.facts);
     const facts = parsedFacts.success ? parsedFacts.data : null;
 
-    const [policy, connections] = await Promise.all([
-      this.#options.database
-        .selectFrom("computerUsePolicies")
-        .select("appApproval")
-        .where("runnerId", "=", deviceId)
-        .executeTakeFirst(),
-      this.#options.database
-        .selectFrom("integrationConnections")
-        .select(["computerAppKey", "integrationDefinitionId"])
-        .where("connectionKind", "=", "computer")
-        .where("status", "=", "connected")
-        .where("computerBlockedAt", "is", null)
-        .where((eb) =>
-          runnerId
-            ? eb.or([eb("deviceId", "=", deviceId), eb("runnerId", "=", runnerId)])
-            : eb("deviceId", "=", deviceId),
-        )
-        .execute(),
-    ]);
+    const rules = device.accessPolicy.rules;
+    const automatic =
+      switches.apps && device.platform === "macos" && (rules?.apps ?? rules?.preset) === "allow";
+    const connections = await this.#options.database
+      .selectFrom("integrationConnections")
+      .select(["computerAppKey", "integrationDefinitionId", "status"])
+      .where("connectionKind", "=", "computer")
+      .where("status", "in", ["connected", "paused"])
+      .where((eb) =>
+        runnerId
+          ? eb.or([eb("deviceId", "=", deviceId), eb("runnerId", "=", runnerId)])
+          : eb("deviceId", "=", deviceId),
+      )
+      .execute();
 
     const approvedBundleIds = new Set<string>();
+    const pausedBundleIds = new Set<string>();
     const approvedAppKeys = new Set<string>();
     const approvedDefinitionIds = new Set<string>();
     for (const connection of connections) {
+      if (connection.status === "paused") {
+        if (connection.computerAppKey) pausedBundleIds.add(connection.computerAppKey.toLowerCase());
+        continue;
+      }
       if (connection.computerAppKey) {
         approvedBundleIds.add(connection.computerAppKey.toLowerCase());
         // A Windows or Linux app is stored by its opaque `desktopAppKey`, which an ask for it
@@ -132,7 +132,8 @@ export class DeviceAskReconciler {
         asleep,
         switches,
         facts,
-        appApprovalMode: policy?.appApproval ?? "ask",
+        appApprovalMode: automatic ? "automatic" : "ask",
+        pausedBundleIds,
         approvedBundleIds,
         approvedAppKeys,
         approvedDefinitionIds,
@@ -347,7 +348,13 @@ export function classifyHomeAuthFailure(
 ): "usage-limit" | "signed-out" | null {
   if (code === harnessUsageLimitFailureCode) return "usage-limit";
   const normalizedCode = code.trim().toLowerCase().replaceAll("-", "_");
-  if (signedOutFailureCodes.has(normalizedCode) || signedOutMessagePattern.test(message)) {
+  // Older ACP Runners replaced the refusal code at both session start and prompt time.
+  if (
+    signedOutFailureCodes.has(normalizedCode) ||
+    signedOutMessagePattern.test(message) ||
+    message.endsWith("Sign in to this agent in AI settings.") ||
+    message.endsWith("Enter an API key in AI settings before starting this agent.")
+  ) {
     return "signed-out";
   }
   return null;

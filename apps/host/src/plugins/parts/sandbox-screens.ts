@@ -1,4 +1,10 @@
-import { PluginAccountAccessSchema, OpensteerError, type UserId } from "@opensteer/core";
+import { pluginAskMessage } from "../plugin-permission.js";
+import {
+  AccessDecisionSchema,
+  PluginAccountAccessSchema,
+  OpensteerError,
+  type UserId,
+} from "@opensteer/core";
 import type { PluginAgentStore } from "@opensteer/database";
 import {
   pluginDetailPreview,
@@ -39,6 +45,7 @@ const owner: PluginCaller = { caller: "personal", mode: "automatic" };
 const settingsRow = z.object({
   pluginId: z.string(),
   access: z.enum(["all", "off"]),
+  decision: AccessDecisionSchema.optional(),
   accountAccess: PluginAccountAccessSchema.optional(),
   author: z.enum(["catalog", "agent"]),
   versionAuthors: z.record(z.string(), z.enum(["catalog", "agent"])),
@@ -711,11 +718,13 @@ export async function sandboxScreen(
             })),
       webhooks: detail.webhooks.slice(0, 50).map(webhookView),
       backgroundUnavailable:
-        settingsOf?.access === "off"
-          ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
-          : requirementViews.some(({ readiness }) => readiness === "consent-needs-review")
-            ? "Review and link the changed account declaration before this plugin can run."
-            : null,
+        settingsOf?.decision === "ask" && settingsOf.access === "off"
+          ? `${pluginAskMessage} Its schedules, webhooks and workflows cannot run.`
+          : settingsOf?.access === "off"
+            ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
+            : requirementViews.some(({ readiness }) => readiness === "consent-needs-review")
+              ? "Review and link the changed account declaration before this plugin can run."
+              : null,
       webhookUnavailable: await webhookIssue(
         sources.origin,
         detail.webhooks.map((webhook) => webhook.callbackUrl),

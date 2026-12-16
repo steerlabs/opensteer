@@ -15,6 +15,7 @@ import {
   pluginScheduleApprovalsPageMax,
   type PluginResourceCategory,
 } from "@opensteer/protocol";
+import { pluginAskMessage } from "./plugin-permission.js";
 import { CurrentPluginRequest } from "./engine-authority.js";
 import {
   engineHomeCall,
@@ -25,6 +26,7 @@ import {
 import { directOutcomeUnknown, projectDirectPluginTools } from "./local-tool-results.js";
 import {
   agentDefinitions,
+  sharedWebhook,
   agentScheduledRun,
   agentWorkflowRun,
   detailSection,
@@ -67,6 +69,7 @@ import { SqlClient } from "effect/sql";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   createPluginEngine,
+  invocationAccounts,
   toEffectRuntime,
   runtimeAdapter,
   makePluginEngineStorage,
@@ -158,6 +161,7 @@ import {
 } from "./engine-accounts.js";
 import {
   accountSelectionDigest,
+  type WriteReviews,
   compositeBackend,
   type EngineHostCallbacks,
 } from "./engine-backend.js";
@@ -389,7 +393,12 @@ export async function startEngine(
                 permission.allowed
                   ? Effect.void
                   : Effect.fail(
-                      new PluginServiceError("forbidden", "Plugin access does not allow this work"),
+                      new PluginServiceError(
+                        "forbidden",
+                        permission.reason === "plugin-ask"
+                          ? pluginAskMessage
+                          : "Plugin access does not allow this work",
+                      ),
                     ),
               ),
             ),
@@ -494,7 +503,15 @@ export async function startEngine(
             new PluginServiceError("forbidden", "Plugin authority changed before dispatch"),
         ) =>
           callback("authorize", input).pipe(
-            Effect.flatMap(({ allowed }) => (allowed ? Effect.void : Effect.fail(refusal()))),
+            Effect.flatMap(({ allowed, reason }) =>
+              allowed
+                ? Effect.void
+                : Effect.fail(
+                    reason === "plugin-ask"
+                      ? new PluginServiceError("forbidden", pluginAskMessage)
+                      : refusal(),
+                  ),
+            ),
           );
         /**
          * The owner's standing for background work. With a workflow run, the Home also admits it
@@ -510,6 +527,8 @@ export async function startEngine(
           run?: string,
           userAccounts?: string[],
           write = true,
+          tool?: string,
+          version?: string,
         ) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
@@ -525,20 +544,25 @@ export async function startEngine(
               ...(run ? { workflowRun: run } : {}),
               ...(scheduledExecution ? { scheduledExecution } : {}),
               ...(userAccounts ? { userAccounts, write } : {}),
+              ...(tool ? { tool } : {}),
+              ...(version ? { version } : {}),
             });
             if (allowed) return;
+            if (refusal) return yield* Effect.fail(refusal());
             return yield* Effect.fail(
-              reason === "starter_changed"
+              reason === "plugin-ask"
                 ? new WorkflowFailure({
                     reason: "approval",
                     retryable: false,
-                    message: workflowStarterRefusedMessage,
+                    message: pluginAskMessage,
                   })
-                : (refusal?.() ??
-                    new PluginServiceError(
-                      "forbidden",
-                      "Plugin authority changed before dispatch",
-                    )),
+                : reason === "starter_changed"
+                  ? new WorkflowFailure({
+                      reason: "approval",
+                      retryable: false,
+                      message: workflowStarterRefusedMessage,
+                    })
+                  : new PluginServiceError("forbidden", "Plugin authority changed before dispatch"),
             );
           });
         const beforeResourceWrite = (
@@ -581,24 +605,31 @@ export async function startEngine(
           }).pipe(Effect.orDie);
         const nativeRuntime = toEffectRuntime(local.runtime, blobs);
         const dispatch = <A, E, R>(
-          input: { app: string } & HostContext,
+          input: { app: string; build: string; tool?: string; name?: string } & HostContext,
           write: boolean,
           work: Effect.Effect<A, E, R>,
         ) =>
           Effect.gen(function* () {
             const request = yield* CurrentPluginRequest;
             const userAccounts = userAccountIds(Redacted.value(input.accounts));
+            const tool = input.tool ?? input.name;
+            const version = yield* engineDeploymentOfBuild(sql, input.app, input.build).pipe(
+              Effect.mapError(() => new RuntimeProtocolFailed({ reason: "unrecognized" })),
+            );
+            if (!version) return yield* new RuntimeProtocolFailed({ reason: "unrecognized" });
             yield* (
               request
                 ? check({
                     ...request.context,
                     operation: request.operation,
                     plugin: input.app,
+                    version,
+                    ...(tool ? { tool } : {}),
                     write,
                     userAccounts,
                     ...(request.execution ? { execution: request.execution } : {}),
                   })
-                : standing(input.app, undefined, undefined, userAccounts, write)
+                : standing(input.app, undefined, undefined, userAccounts, write, tool, version)
             ).pipe(Effect.mapError(() => new RuntimeProtocolFailed({ reason: "unrecognized" })));
             yield* accountAdapter
               .recheckLinks(input.app, Redacted.value(input.accounts))
@@ -883,6 +914,7 @@ export async function startEngine(
             driverDone: ReturnType<typeof Promise.withResolvers<void>>;
             direct: boolean;
             targets: Map<string, PluginExecutionTarget>;
+            reviews: WriteReviews;
             drain?: PromiseWithResolvers<void>;
           }
         >();
@@ -987,7 +1019,9 @@ export async function startEngine(
                     )
                   : new PluginExecutionRefused(
                       "forbidden",
-                      "Plugin operation is not authorized",
+                      result.reason === "plugin-ask"
+                        ? pluginAskMessage
+                        : "Plugin operation is not authorized",
                       result.reason,
                     ),
               ),
@@ -1000,6 +1034,7 @@ export async function startEngine(
       providers: EngineHostCallbacks["providers"] = () => callback("providers", context),
       publishedOnly = false,
       targets?: Map<string, PluginExecutionTarget>,
+      reviews?: WriteReviews,
     ) =>
       compositeBackend(
         engine,
@@ -1028,6 +1063,7 @@ export async function startEngine(
         direct,
         publishedOnly,
         targets && ((target) => targets.set(JSON.stringify(target), target)),
+        reviews,
       );
     const update = (
       record: { view: PluginExecution; drain?: PromiseWithResolvers<void>; scopeDrained?: boolean },
@@ -1053,6 +1089,7 @@ export async function startEngine(
         view: PluginExecution;
         direct: boolean;
         targets: Map<string, PluginExecutionTarget>;
+        reviews: WriteReviews;
       },
       result: McpExecutionResult,
       catalog: ReturnType<typeof backend>,
@@ -1096,10 +1133,26 @@ export async function startEngine(
         const answer = operations.execute.output.shape.result.parse(
           JSON.parse(JSON.stringify(presented)),
         );
+        const token =
+          result.status === "input-required"
+            ? result.elicitation._meta?.["opensteer/review"]
+            : null;
+        const review = typeof token === "string" ? record.reviews.pending.get(token) : undefined;
+        const interaction = pending ? JSON.parse(JSON.stringify(result)) : null;
+        if (review) {
+          interaction.status = "approval-required";
+          interaction.invocation = {
+            app: review.target.plugin,
+            version: review.target.version,
+            tool: review.target.tool,
+            input: review.input,
+          };
+        }
         const settled = update(record, {
+          review,
           state: pending ? "waiting" : unknown ? "interrupted" : "completed",
           targets: [...record.targets.values()],
-          interaction: pending ? JSON.parse(JSON.stringify(result)) : null,
+          interaction,
           result: answer,
           ...(unknown ? { reason: unknown } : {}),
         });
@@ -1941,6 +1994,13 @@ export async function startEngine(
               driverDone: Promise.withResolvers<void>(),
               direct: operation === "call",
               targets: new Map<string, PluginExecutionTarget>(),
+              reviews: {
+                pending: new Map(),
+                namespaces: new Map(),
+                ...(operation === "call"
+                  ? { approved: operations.call.input.parse(raw).reviewed }
+                  : {}),
+              } as WriteReviews,
               scopeDrained: false,
               ...(drain ? { drain } : {}),
             };
@@ -1959,7 +2019,15 @@ export async function startEngine(
                 operation === "call"
                   ? callTools(operations.call.input.parse(raw))
                   : executeProgram(operations.execute.input.parse(raw).code);
-              const catalog = backend(context, id, record.direct, undefined, false, record.targets);
+              const catalog = backend(
+                context,
+                id,
+                record.direct,
+                undefined,
+                false,
+                record.targets,
+                record.reviews,
+              );
               const result = yield* Effect.tryPromise({
                 try: () =>
                   run(
@@ -1969,7 +2037,9 @@ export async function startEngine(
                         catalog,
                         program,
                         "result",
-                        context.mode === "automatic" ? "client" : "ask",
+                        // The backend already obtained consent for this exact write, even for
+                        // tools without a plugin-defined approval policy.
+                        "client",
                         drain
                           ? {
                               id,
@@ -2023,6 +2093,9 @@ export async function startEngine(
                 ...context,
                 operation: "resultAccess",
                 plugin: target.plugin,
+                version: target.version,
+                tool: target.tool,
+                userAccounts: target.userAccounts,
                 write: target.write,
               });
               if (!permission.allowed) return false;
@@ -2030,8 +2103,15 @@ export async function startEngine(
                 const providers = yield* callback("providers", context);
                 if (
                   !providers.some(
-                    ({ id, version, blocked }) =>
-                      id === target.plugin && version === target.version && !blocked,
+                    ({ id, version, blocked, tools }) =>
+                      id === target.plugin &&
+                      version === target.version &&
+                      !blocked &&
+                      (!target.tool ||
+                        tools.some(
+                          (tool) =>
+                            tool.name === target.tool && (tool.readOnly !== true) === target.write,
+                        )),
                   )
                 )
                   return false;
@@ -2046,6 +2126,7 @@ export async function startEngine(
                       undefined,
                       permission.accountAccess?.[app],
                       target.write,
+                      target.tool,
                     ),
                   ) !== target.accountSelection
                 )
@@ -2139,6 +2220,40 @@ export async function startEngine(
               );
             const requestId = Schema.decodeUnknownSync(InteractionId)(interaction.requestId);
             const pending = yield* manager.pendingInteraction(context.caller, requestId);
+            const targets = [...record.targets.values()];
+            if (pending?.status === "approval-required") {
+              const call = pending.invocation;
+              targets.push({
+                plugin: call.app,
+                tool: call.tool,
+                version: call.version,
+                write: call.kind !== "query",
+                userAccounts: Object.values(invocationAccounts(call).user ?? {}).flat(),
+              });
+            }
+            for (const { plugin, version, tool, write, userAccounts } of targets) {
+              const access = yield* callback("authorize", {
+                ...context,
+                execution: record.view.id,
+                operation,
+                plugin,
+                version,
+                tool,
+                write,
+                userAccounts,
+              });
+              if (!access.allowed) {
+                yield* manager.discard(context.caller, requestId);
+                return update(record, {
+                  state: "cancelled",
+                  interaction: null,
+                  reason:
+                    access.reason === "plugin-ask"
+                      ? pluginAskMessage
+                      : "Plugin access changed while the call was waiting.",
+                });
+              }
+            }
             if (pending)
               yield* backend(context, record.view.id, record.direct).authorizeElicitation(
                 pending.status === "approval-required"
@@ -2174,6 +2289,7 @@ export async function startEngine(
                 undefined,
                 false,
                 record.targets,
+                record.reviews,
               );
               return yield* completed(
                 record,
@@ -2261,17 +2377,52 @@ export async function startEngine(
                 ...(yield* definitions("workflows.list")),
               };
             }
-            if (input.resource === "webhooks") return yield* engine.webhooks.list({ app });
+            // Connected callers and tasks under selected grants can identify the
+            // resource they manage without learning linked accounts or owner IDs.
+            const shared = permission.connected || permission.visible !== undefined;
+            if (input.resource === "webhooks") {
+              const webhooks = yield* engine.webhooks.list({ app });
+              return shared ? webhooks.map(sharedWebhook) : webhooks;
+            }
             const page = yield* scheduledRunPage(composed.sql, {
               app,
               owner,
               limit: 20,
               ...cursor,
             });
+            const schedules = input.cursor
+              ? undefined
+              : yield* engine.schedules.list({ app, owner });
             return {
               ...(yield* definitions("schedules.definitions")),
-              ...(input.cursor ? {} : { schedules: yield* engine.schedules.list({ app, owner }) }),
-              runs: page.runs.map(agentScheduledRun),
+              ...(schedules
+                ? {
+                    schedules: shared
+                      ? schedules.map(
+                          ({
+                            id,
+                            name,
+                            enabled,
+                            timing,
+                            nextAt,
+                            activeRun,
+                            accountRequired,
+                            reconnectAccount,
+                          }) => ({
+                            id,
+                            name,
+                            enabled,
+                            timing,
+                            nextAt,
+                            activeRun,
+                            accountRequired,
+                            needsReconnect: !!reconnectAccount,
+                          }),
+                        )
+                      : schedules,
+                  }
+                : {}),
+              runs: page.runs.map((run) => agentScheduledRun(run, shared)),
               ...(page.next ? { next: page.next } : {}),
             };
           }

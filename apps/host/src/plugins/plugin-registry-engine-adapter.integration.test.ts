@@ -6,6 +6,7 @@ import {
   createDatabase,
   MigrationLineageError,
   PluginAgentStore,
+  effectivePluginRule,
   migrateToLatest,
   migrationProvider,
   pluginConnectionsMigrationName,
@@ -34,6 +35,10 @@ import {
   pluginAccountAccessMigrationName,
   taskArrangementMigrationName,
   taskMessageModelMigrationName,
+  harnessAuthRefusalMigrationName,
+  deviceAccessRulesMigrationName,
+  pluginRulesMigrationName,
+  scriptReviewMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -328,19 +333,66 @@ it("migrates engine tables that predate the product tables, then installs the re
     on conflict (owner_user_id, plugin_id) do update set access = excluded.access,
       author = excluded.author, version_authors = excluded.version_authors`.execute(database);
   const prior = await versions(id, "current");
-  expect((await migrateToLatest(database)).results).toEqual([
+  expect(
+    (await migrateToLatest(database, through(harnessAuthRefusalMigrationName))).results,
+  ).toEqual([
     { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskArrangementMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskMessageModelMigrationName, direction: "Up", status: "Success" },
+    { migrationName: harnessAuthRefusalMigrationName, direction: "Up", status: "Success" },
+  ]);
+  const damaged = `app_${randomUUID()}`;
+  const empty = `app_${randomUUID()}`;
+  await sql`update plugin_agent_settings set account_access='[{"accountId":"acc_a","access":"read"},{"accountId":"acc_b","access":"read-write"}]' where plugin_id=${id}`.execute(
+    database,
+  );
+  await sql`insert into plugin_agent_settings (owner_user_id, plugin_id, access, author, account_access)
+    values (${ownerId},${empty},'all','catalog','[]'),
+    (${ownerId},${damaged},'all','catalog','[{"accountId":"acc_valid","access":"read-write"},{"accountId":"acc_b","access":"invalid"}]')`.execute(
+    database,
+  );
+  expect((await migrateToLatest(database)).results).toEqual([
+    { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: scriptReviewMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   const store = new PluginAgentStore(database);
   expect(await store.settings(ownerId)).toEqual(
     expect.arrayContaining([
-      { pluginId: id, access: "all", author: "agent" },
-      { pluginId: other, access: "off", author: "catalog" },
+      expect.objectContaining({ pluginId: id, access: "all", author: "agent", decision: "allow" }),
+      expect.objectContaining({
+        pluginId: other,
+        access: "off",
+        author: "catalog",
+        decision: "refuse",
+      }),
     ]),
   );
+  const migrated = await store.settings(ownerId);
+  expect(migrated.find((row) => row.pluginId === damaged)).toMatchObject({
+    accountRules: [],
+    askUnlisted: true,
+  });
+  const list = migrated.find((row) => row.pluginId === id)!;
+  expect(effectivePluginRule(list, "acc_a")).toEqual({
+    decision: "allow",
+    tools: { kind: "readOnly" },
+  });
+  expect(effectivePluginRule(list, "acc_b")).toEqual({ decision: "allow", tools: { kind: "all" } });
+  expect(effectivePluginRule(list, "acc_future").decision).toBe("ask");
+  expect(
+    effectivePluginRule(
+      migrated.find((row) => row.pluginId === empty)!,
+      "acc_future",
+    ).decision,
+  ).toBe("ask");
+  expect(
+    effectivePluginRule(
+      migrated.find((row) => row.pluginId === other)!,
+      "acc_future",
+    ).decision,
+  ).toBe("refuse");
   expect(await versions(id, "current")).toEqual(prior);
   expect(
     (

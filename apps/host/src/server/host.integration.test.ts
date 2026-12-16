@@ -44,6 +44,7 @@ import { hostApiVersion, minimumHostApiVersion } from "@opensteer/deployment-aut
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import {
   machineAccessPolicyDefault,
+  type MachineAccessPolicy,
   agentToolPayloadMaxSerializedBytes,
   HarnessInstanceCatalogSchema,
   hostApiVersionHeader,
@@ -503,6 +504,7 @@ describe("Host signing keys", () => {
         bootstrapMethods: ["password"],
         capabilities: [
           "devices-v1",
+          "access-rules-v1",
           "automatic-models-v1",
           "plugin-account-access-v1",
           "model-access-v1",
@@ -655,6 +657,7 @@ describe("Host signing keys", () => {
         currentApiVersion: hostApiVersion,
         capabilities: [
           "devices-v1",
+          "access-rules-v1",
           "automatic-models-v1",
           "plugin-account-access-v1",
           "model-access-v1",
@@ -1434,7 +1437,10 @@ describe("rpc envelope", () => {
     // with the same key commits nothing and replays the recorded answer.
     const recorded = new Map<string, { readonly outcome: "updated"; readonly revision: number }>();
     const updateDeviceAccessPolicy = vi.fn(
-      async (input: { readonly idempotency: { readonly key: string } }) => {
+      async (input: {
+        readonly idempotency: { readonly key: string };
+        readonly policy: MachineAccessPolicy;
+      }) => {
         const replay = recorded.get(input.idempotency.key);
         if (replay)
           return {
@@ -1448,6 +1454,7 @@ describe("rpc envelope", () => {
         return {
           ...result,
           changed: { shell: true, browser: false, apps: false },
+          effects: { before: machineAccessPolicyDefault, after: input.policy, narrowed: [] },
           requestEvents: [],
           replayed: false,
         };
@@ -2667,6 +2674,7 @@ describe("durable harness catalogs", () => {
         options.connected && id === (options.resourcePlace?.environmentId ?? environmentId)
           ? {
               runnerId,
+              bootId: "rbt_aaf63132-64ab-4d94-b6c4-a8a46c881cd9",
               capabilities: options.runnerCapabilities ?? ["agent-tools-plan-v1"],
               modules: {
                 agents: {
@@ -2940,6 +2948,7 @@ describe("durable harness catalogs", () => {
       );
       expect(fixture.recordHarnessCatalogs).toHaveBeenCalledWith({
         catalogs: [gatewayCatalog],
+        inspectedAt: expect.any(Number),
         // Written under the connection that answered.
         connectionGeneration: 1,
         environmentId,
@@ -3971,6 +3980,7 @@ describe("durable harness catalogs", () => {
       );
       expect(fixture.recordHarnessCatalogs).toHaveBeenCalledExactlyOnceWith({
         catalogs: [readyCatalog],
+        inspectedAt: expect.any(Number),
         // Written under the connection that answered.
         connectionGeneration: 1,
         environmentId,

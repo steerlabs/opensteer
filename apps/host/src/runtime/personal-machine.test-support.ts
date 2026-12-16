@@ -64,10 +64,10 @@ export async function ownerSignedInMomentsAgo(
 
 /**
  * A computer the person adds for their agents, as setup leaves it: "Let agents use" on, with
- * Browser, Apps and tasks allowed and Files off. A new device starts off; setup is where the
- * person turns it on.
+ * Browser, Apps, Files and tasks allowed (tasks run where all files are). A new device starts off;
+ * setup is where the person turns it on.
  */
-const addedForAgents: DeviceInitialAccess = { use: true, browser: true, apps: true, files: false };
+const addedForAgents: DeviceInitialAccess = { use: true, browser: true, apps: true, files: true };
 
 export async function enrollmentToken(
   host: Pick<MachineAccessHost, "api"> & Partial<Pick<MachineAccessHost, "store" | "ownerId">>,

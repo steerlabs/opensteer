@@ -149,6 +149,7 @@ describe("AgentsWorkSession", () => {
         setHostRunWorking: () => undefined,
         setHostRunPlacement: () => undefined,
         subscribeHarnessPreparation: () => () => undefined,
+        subscribeHarnessSignIn: () => () => undefined,
         appServers: { observe: () => () => undefined },
         handleCommand: async (command: RunnerCommand) => {
           calls.push(command.type);
@@ -241,12 +242,14 @@ describe("AgentsWorkSession", () => {
     },
   );
 
-  it("flushes preparation invalidation per profile without blocking on unrelated slow catalog requests", async () => {
+  it("sends sign-in and unrelated preparation changes immediately during a catalog inspection", async () => {
+    const signedInId = createId("harnessInstance");
     const slowId = createId("harnessInstance");
     const fastId = createId("harnessInstance");
     const environmentId = createId("environment");
     const slowInspect = Promise.withResolvers<readonly HarnessInstanceCatalog[]>();
     let onPrepared: ((id: HarnessInstanceId) => void) | undefined;
+    let onSignIn: ((id: HarnessInstanceId) => void) | undefined;
     const messages: RunnerOperationalReport[] = [];
     const sink = new CausallyOrderedRunnerSink({
       send: async (message) => {
@@ -264,6 +267,12 @@ describe("AgentsWorkSession", () => {
       reconcileHarnesses: async () => undefined,
       setHostRunRetryEvents: () => undefined,
       setHostRunWorking: () => undefined,
+      subscribeHarnessSignIn: (listener: (id: HarnessInstanceId) => void) => {
+        onSignIn = listener;
+        return () => {
+          onSignIn = undefined;
+        };
+      },
       setHostRunPlacement: () => undefined,
       subscribeHarnessPreparation: (listener: (id: HarnessInstanceId) => void) => {
         onPrepared = listener;
@@ -305,7 +314,7 @@ describe("AgentsWorkSession", () => {
       } as unknown as HarnessInstanceDefinition;
       await work.handle({
         ...fence,
-        harnesses: [slowHarness],
+        harnesses: [slowHarness, { ...slowHarness, id: signedInId }],
         requestId: CorrelationIdSchema.parse("slow-req"),
         type: "host.inspect-harnesses",
       });
@@ -321,6 +330,12 @@ describe("AgentsWorkSession", () => {
         harnessInstanceId: slowId,
         type: "runner.harness-catalog-invalidated",
       });
+      // A sign-in supersedes any preparation notification already queued
+      // for this account. It must reach the Home before the older reply.
+      onPrepared?.(signedInId);
+      onSignIn?.(signedInId);
+      const changed = { harnessInstanceId: signedInId, type: "runner.harness-catalog-invalidated" };
+      await vi.waitFor(() => expect(messages).toContainEqual(changed));
       slowInspect.resolve([]);
       await vi.waitFor(() =>
         expect(messages).toContainEqual({
@@ -328,11 +343,20 @@ describe("AgentsWorkSession", () => {
           type: "runner.harness-catalog-invalidated",
         }),
       );
+      expect(
+        messages.filter(
+          (report) =>
+            report.type === "runner.harness-catalog-invalidated" &&
+            report.harnessInstanceId === signedInId,
+        ),
+      ).toEqual([changed]);
       expect(fail).not.toHaveBeenCalled();
     } finally {
       slowInspect.resolve([]);
       await work.close();
       sink.close();
+      expect(onSignIn).toBeUndefined();
+      expect(onPrepared).toBeUndefined();
     }
   });
 
@@ -357,6 +381,7 @@ describe("AgentsWorkSession", () => {
       setHostRunWorking: () => undefined,
       setHostRunPlacement: () => undefined,
       subscribeHarnessPreparation: () => () => undefined,
+      subscribeHarnessSignIn: () => () => undefined,
     } as unknown as RunnerRuntime;
     const fail = vi.fn();
     const fence: RunnerConnectionFence = {
@@ -2800,12 +2825,18 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
-  it.each([false, true])(
-    "gates usage window providerIds on Host challenge advertisement (%s)",
-    async (usageWindowProviderIds) => {
-      const host = await fakeAgentsHost(
-        usageWindowProviderIds ? { usageWindowProviderIds: true } : {},
-      );
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ] as const)(
+    "gates usage window providerIds (%s) and sign-in evidence (%s) on their own Host advertisements",
+    async (usageWindowProviderIds, catalogSignInAge) => {
+      const host = await fakeAgentsHost({
+        ...(usageWindowProviderIds ? { usageWindowProviderIds: true } : {}),
+        ...(catalogSignInAge ? { catalogSignInAge: true } : {}),
+      });
       const runner = engineRecheckRunner(host.url, () => true);
       const driverKind = HarnessIdSchema.parse("antigravity");
       const harness = {
@@ -2817,6 +2848,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
         sourceId: "oauth-personal",
         stateKind: "isolated" as const,
       };
+      const age = vi.spyOn(runner.runtime, "signInAgeMs").mockReturnValue(4231);
       vi.spyOn(runner.runtime, "inspectHarnesses").mockResolvedValue([
         HarnessInstanceCatalogSchema.parse({
           connections: [
@@ -2873,6 +2905,13 @@ describe("ReconnectingHostConnection engine rechecks", () => {
           "the catalog response",
         );
         const reply = host.catalogs.find((response) => response.requestId === "usage-compat")!;
+        if (catalogSignInAge) {
+          expect(age).toHaveBeenCalledWith(harness.id, driverKind);
+          expect(reply.catalogs[0]).toHaveProperty("signInAgeMs", 4231);
+        } else {
+          expect(age).not.toHaveBeenCalled();
+          expect(reply.catalogs[0]).not.toHaveProperty("signInAgeMs");
+        }
         const connection = reply.catalogs[0]?.connections[0];
         if (usageWindowProviderIds) {
           expect(connection?.usage?.windows).toEqual([
@@ -3826,6 +3865,7 @@ async function fakeAgentsHost(
         readonly harnessDriverUpdates?: true;
         readonly legacyAgentHome?: string;
         readonly usageWindowProviderIds?: true;
+        readonly catalogSignInAge?: true;
       },
 ) {
   const legacyAgentHome = typeof arg === "string" ? arg : arg?.legacyAgentHome;
@@ -3891,6 +3931,7 @@ async function fakeAgentsHost(
         runEventsVersion: 2,
         ...(options.usageWindowProviderIds ? { usageWindowProviderIds: true } : {}),
         ...(options.harnessCatalogReconciled ? { harnessCatalogReconciled: true } : {}),
+        ...(options.catalogSignInAge ? { catalogSignInAge: true } : {}),
         ...(options.harnessDriverUpdates ? { harnessDriverUpdates: true } : {}),
         type: "host.challenge",
       }),

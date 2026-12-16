@@ -1,4 +1,5 @@
 import {
+  operationReview,
   agentGrantToolFamilies,
   type AgentGrant,
   type AgentGrantToolFamily,
@@ -42,7 +43,7 @@ export const agentToolFamilies: Readonly<Record<AgentToolName, ToolFamily>> = {
   chrome_cookies_request: "widen",
   card_request: browser,
   plugin_search: plugins,
-  opensteer_plugin_catalog: settings,
+  opensteer_plugin_catalog: ["tasks", "browser", "computer", "plugins"],
   plugin_skills: plugins,
   plugin_resources: plugins,
   opensteer_plugin_resource_update: plugins,
@@ -50,7 +51,7 @@ export const agentToolFamilies: Readonly<Record<AgentToolName, ToolFamily>> = {
   plugin_call: plugins,
   plugin_execute: plugins,
   plugin_resume: plugins,
-  opensteer_plugin_list: settings,
+  opensteer_plugin_list: plugins,
   opensteer_plugin_install: settings,
   opensteer_plugin_publish: settings,
   opensteer_plugin_start: settings,
@@ -59,7 +60,7 @@ export const agentToolFamilies: Readonly<Record<AgentToolName, ToolFamily>> = {
   opensteer_plugin_activate: settings,
   opensteer_plugin_remove: settings,
   opensteer_request_list: tasks,
-  opensteer_request_read: tasks,
+  opensteer_request_read: ["tasks", "browser", "computer", "plugins"],
   opensteer_request_answer: tasks,
   opensteer_request_withdraw: tasks,
   opensteer_task_create: tasks,
@@ -119,6 +120,9 @@ const connectionSurface: ReadonlySet<AgentToolName> = new Set([
   "opensteer_commands",
   "opensteer_command",
   "opensteer_state",
+  "opensteer_request_read",
+  "opensteer_automation_list",
+  "opensteer_automation_read",
   "ask_person",
   "browser_use",
   "browser_connect",
@@ -127,9 +131,12 @@ const connectionSurface: ReadonlySet<AgentToolName> = new Set([
   "computer_use",
   "plugin_call",
   "plugin_resume",
+  "plugin_resources",
+  "opensteer_plugin_catalog",
   "plugin_execute",
   "opensteer_task_create",
   "opensteer_task_send",
+  "opensteer_task_queue",
   "opensteer_task_read",
   "opensteer_task_wait",
   "opensteer_task_interrupt",
@@ -168,6 +175,13 @@ export function toolsFor(caller: {
   return (caller.kind === "connection" ? connectedTools : agentTools).filter(
     (tool) =>
       tool.callers.some((kind) => kind === caller.kind) &&
+      (tool.name !== "browser_use" ||
+        caller.kind === "connection" ||
+        (caller.personalContext !== false &&
+          caller.capabilities?.tabs !== false &&
+          operationReview(caller.accessMode, "write", "task") === "ask" &&
+          (caller.grant?.scope !== "selected" ||
+            caller.grant.resources.some((resource) => resource.kind === "browser-profile")))) &&
       (caller.personalContext !== false || !tool.name.startsWith("opensteer_automation_")) &&
       (!("capability" in tool) ||
         !caller.capabilities ||

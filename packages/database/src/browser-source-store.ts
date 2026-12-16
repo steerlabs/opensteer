@@ -343,6 +343,13 @@ export class BrowserSourceStore {
             .where("reconnectAfterUpgrade", "=", true)
             .execute();
         }
+        // Desktop pairings can prove the replacement with the old profile
+        // at redemption time. Retain only the verified relation for recovery.
+        await transaction
+          .updateTable("browserSourcePairings")
+          .set({ replaceSourceId: verified.id })
+          .where("codeHash", "=", input.codeHash)
+          .executeTakeFirstOrThrow();
         retiredId = verified.id;
       }
       const retiredIds: readonly BrowserSourceId[] = retiredId ? [retiredId] : [];
@@ -364,6 +371,9 @@ export class BrowserSourceStore {
         .values({
           id: createId("browserSource"),
           ownerId: pairing.ownerId,
+          // Use the same Home clock as consumption, reconnects and the original
+          // pairing request. The database can run on a different computer.
+          createdAt: now,
           // The Chrome profile's name as the extension reports it: a name from outside.
           name: outsideName(input.name, 120) || "Chrome",
           tokenHash: input.tokenHash,

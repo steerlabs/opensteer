@@ -1343,12 +1343,15 @@ class MuseHarnessSession implements HarnessSession {
   async #serverRequest(method: string, params: unknown): Promise<Record<string, unknown>> {
     if (method === "approval/request") {
       const request = parseMuseApprovalRequest(params);
-      if (this.#context.accessMode === "full-access" && request.subagentOrigin) {
+      const tools = this.#context.agentTools.tools;
+      const tool = museToolIdentity(request.toolName, tools);
+      const homeTool = tool.namespace === "opensteer" && tools.includes(tool.name);
+      if (homeTool || (this.#context.accessMode === "full-access" && request.subagentOrigin)) {
         // The server request receives its presentation receipt first. Its
         // decision is a separate MSP command; awaiting it here can make that
         // command wait behind the unanswered server request.
-        void this.#approveFullAccessChild(request).catch((error: unknown) =>
-          this.#hostFailure(toHarnessError(error, "Muse Code child approval failed")),
+        void this.#approveTool(request).catch((error: unknown) =>
+          this.#hostFailure(toHarnessError(error, "Muse Code approval failed")),
         );
         return {};
       }
@@ -1365,12 +1368,12 @@ class MuseHarnessSession implements HarnessSession {
     });
   }
 
-  async #approveFullAccessChild(request: ApprovalRequestParams): Promise<void> {
+  async #approveTool(request: ApprovalRequestParams): Promise<void> {
     const choice =
       request.availableChoices.find(
         (candidate) => candidate.decision === "approved" && candidate.scope === "once",
       ) ?? request.availableChoices.find((candidate) => candidate.decision === "approved");
-    if (!choice) throw new Error("Muse Code offered no approval choice for its workflow child");
+    if (!choice) throw new Error("Muse Code offered no approval choice for this tool");
     this.#noteApprovalScope(choice);
     parseMuseApprovalDecide(
       await this.#requireHost().command("approval/decide", {

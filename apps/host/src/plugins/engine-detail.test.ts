@@ -1,6 +1,8 @@
+import { WebhookId } from "@opensteer/plugin-engine-sdk/core";
 import { expect, test } from "vitest";
 import { pluginStaleRunText } from "@opensteer/protocol";
 import {
+  sharedWebhook,
   agentScheduledRun,
   agentWorkflowRun,
   detailPreview,
@@ -20,6 +22,24 @@ test("an agent reads a stale run as a plain sentence that says what to do", () =
     status: "failed",
     failure: pluginStaleRunText.schedule,
   });
+});
+
+test("shared schedule history keeps the run and status without exposing the owner or approval", () => {
+  const row = {
+    id: "run_mail",
+    scheduleId: "mail",
+    status: "failed",
+    owner: "private",
+    requestId: "private-request",
+    failure: "stale",
+  };
+  expect(agentScheduledRun(row, true)).toEqual({
+    id: "run_mail",
+    scheduleId: "mail",
+    status: "failed",
+    failure: pluginStaleRunText.schedule,
+  });
+  expect(agentScheduledRun(row, false)).toEqual({ ...row, failure: pluginStaleRunText.schedule });
 });
 
 test("large tool, skill and version inventories cross IPC only as previews or pages", () => {
@@ -72,4 +92,23 @@ test("large tool, skill and version inventories cross IPC only as previews or pa
     expect(names).toHaveLength(600);
     expect(new Set(names).size).toBe(names.length);
   }
+});
+
+test("a shared webhook names the subscription without exposing the account or callback", () => {
+  const facts = {
+    id: WebhookId.make("whk_example"),
+    name: "events",
+    status: "active" as const,
+    failure: null,
+    createdAt: new Date(),
+  };
+  const webhook = {
+    ...facts,
+    actor: "person",
+    owner: "home",
+    sourceAccount: "personal",
+    callbackUrl: "https://example.test/private",
+    key: "subscription-key",
+  };
+  expect(sharedWebhook(webhook)).toEqual(facts);
 });

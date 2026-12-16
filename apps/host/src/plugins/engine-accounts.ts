@@ -1,9 +1,13 @@
 import type { ResolvedAccounts } from "apps/contracts";
 import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-storage.js";
 export { migrateEngineProduct };
+import { pluginAskMessage } from "./plugin-permission.js";
 import { createHash } from "node:crypto";
 import {
   OpensteerError,
+  allTools,
+  decideAccess,
+  toolScopeOf,
   type PluginAccountAccess,
   presenceRequiredReason,
   UserIdSchema,
@@ -58,10 +62,25 @@ export function scopedAccountLinks<T extends { id: string }>(
   links: Readonly<Record<string, { cardinality: "one" | "many"; accounts: readonly T[] }>>,
   access: PluginAccountAccess | undefined,
   write = false,
+  tool?: string,
 ) {
   if (!access) return links;
   const allowed = new Set(
-    access.filter((row) => !write || row.access === "read-write").map((row) => row.accountId),
+    access
+      .filter((row) => {
+        if (!tool) return (!write || row.access === "read-write") && row.tools?.length !== 0;
+        return (
+          decideAccess({
+            given: toolScopeOf(row.access),
+            rule: {
+              decision: "allow",
+              tools: row.tools ? { kind: "selected", names: row.tools } : allTools,
+            },
+            tool: { name: tool, readOnly: !write },
+          }).answer === "allow"
+        );
+      })
+      .map((row) => row.accountId),
   );
   return Object.fromEntries(
     Object.entries(links).map(([name, slot]) => {
@@ -107,6 +126,7 @@ const rows = Schema.Array(
     scope: Schema.Literals(["app", "user"]),
     account: AccountId,
     consent: Schema.String,
+    linkedAt: Schema.Number,
   }),
 );
 const storage = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -366,12 +386,13 @@ export function engineAccounts(options: {
       );
       return {
         readiness,
-        links: links.map(({ requirement, scope, account, consent }) => {
+        links: links.map(({ requirement, scope, account, consent, linkedAt }) => {
           const expected = readiness[requirement]?.consent;
           return {
             requirement,
             scope,
             account,
+            linkedAt,
             current:
               expected != null &&
               app.requirements.accounts[requirement]?.scope === scope &&
@@ -452,24 +473,56 @@ export function engineAccounts(options: {
         ),
       };
     });
-  const accounts = (app: AppId, version?: VersionId, access?: PluginAccountAccess, write = false) =>
+  /**
+   * The account to ask the person about before this call: one it has no other account for, that
+   * asks first. An app that takes any number of accounts runs without them when several ask and
+   * the call named none, as it does when none is linked.
+   */
+  const askingAccount = (
+    app: AppId,
+    version: VersionId | undefined,
+    permission: { access: PluginAccountAccess | undefined; ask: PluginAccountAccess },
+    write: boolean,
+    tool: string,
+  ) =>
+    Effect.gen(function* () {
+      const { access, ask } = permission;
+      if (!access || !ask.length) return undefined;
+      const { userLinks } = yield* resolved(yield* get(app), version);
+      const allowed = scopedAccountLinks(userLinks, access, write, tool);
+      const asking = scopedAccountLinks(userLinks, ask, write, tool);
+      for (const [name, slot] of Object.entries(asking))
+        if (!allowed[name]?.accounts.length && slot.accounts.length === 1)
+          return slot.accounts[0]!.id;
+      return undefined;
+    });
+  const accounts = (
+    app: AppId,
+    version?: VersionId,
+    access?: PluginAccountAccess,
+    write = false,
+    tool?: string,
+    ask?: PluginAccountAccess,
+  ) =>
     Effect.gen(function* () {
       const target = yield* get(app);
       const { appLinks, userLinks } = yield* resolved(target, version);
-      const scoped = scopedAccountLinks(userLinks, access, write);
+      const scoped = scopedAccountLinks(userLinks, access, write, tool);
       // A required single account must never silently switch to another link. Empty many()
       // is valid for discovery and may coexist with an app-bound requirement.
-      if (
-        access &&
-        Object.entries(userLinks).some(
-          ([name, slot]) =>
-            slot.cardinality === "one" && slot.accounts.length && !scoped[name]?.accounts.length,
-        )
-      ) {
-        return yield* Effect.fail(
-          new PluginServiceError("forbidden", "No linked account is available for this operation."),
-        );
-      }
+      if (access)
+        for (const [name, slot] of Object.entries(userLinks)) {
+          const current = slot.accounts.at(-1);
+          if (slot.cardinality !== "one" || !current || scoped[name]?.accounts.length) continue;
+          return yield* Effect.fail(
+            new PluginServiceError(
+              "forbidden",
+              ask?.some((row) => row.accountId === current.id)
+                ? pluginAskMessage
+                : "No linked account is available for this operation.",
+            ),
+          );
+        }
       return yield* resolveLinkedAccounts({
         app,
         version: version ?? target.activeVersion,
@@ -538,7 +591,12 @@ export function engineAccounts(options: {
             );
           yield* sdk[StorageHost].write(
             table,
-            sql`insert into opensteer_account_links (app, requirement, scope, account, consent) values (${appId}, ${input.requirement}, ${input.scope}, ${accountId}, ${canonical(reviewed)}) on conflict (app, requirement, scope, account) do update set consent = excluded.consent`,
+            // A request and the review that satisfies it share the Home clock,
+            // including when the database server runs on a different machine.
+            sql`insert into opensteer_account_links (app, requirement, scope, account, consent, created_at)
+                values (${appId}, ${input.requirement}, ${input.scope}, ${accountId}, ${canonical(reviewed)}, ${new Date().toISOString()})
+                on conflict (app, requirement, scope, account) do update set
+                  consent = excluded.consent, created_at = excluded.created_at`,
           );
           for (const row of replaced) yield* syncSource(sdk, appId, row.account);
           yield* syncSource(sdk, appId, accountId);
@@ -1026,6 +1084,7 @@ export function engineAccounts(options: {
     pinConnection,
     reviewedConnection,
     accounts,
+    askingAccount,
     resolved,
     scheduleAccounts: (app: AppId, name: string) =>
       Effect.flatMap(options.scheduleAccess(app, name), (access) =>

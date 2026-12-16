@@ -1,3 +1,6 @@
+import { useAccessRequest } from "@opensteer/client/react";
+import { AccessReceipt } from "./access-receipt.js";
+import { accessCopy, accessProposal } from "@opensteer/client/access";
 import { agentAskAnswers } from "@opensteer/client/host";
 import { TranscriptImageContext, useThreadTranscript } from "@opensteer/client/react";
 import { setPhoneDisplayAccess } from "@opensteer/client/integrations";
@@ -23,6 +26,7 @@ import {
   isQuestionRequest,
   mutationIdempotencyKey,
   threadPlacementOptions,
+  requestedSignIn,
   passwordSignInAccountList,
   passwordSignInAllowRemembers,
   passwordSignInConsent,
@@ -93,6 +97,11 @@ import { useComputerAppApproval } from "../computers/computer-app-approval.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { HomeMenu } from "../screens/profile-home-menu.js";
 import { useShowTab } from "../tabs/viewer-open.js";
+import {
+  placementSignIn,
+  useAccountSignInStep,
+  type AccountSignInOutcome,
+} from "../screens/use-account-sign-in.js";
 import { color, controlFontScaleLimit, radius, space, touchTarget, type } from "../theme.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { AppText, Chip, monoFontFamily, Notice, StatusDot } from "../ui/primitives.js";
@@ -218,6 +227,39 @@ export function RequestSheetScreen(props: RequestSheetScreenProps): ReactNode {
   );
 }
 
+/** A command disappears from the live list before its result can be shown. Keep
+ * this sheet for a short access receipt, never for a second answer. */
+function useAccessSheet(pending: Request | null) {
+  const access = useRef(false);
+  useEffect(() => {
+    if (pending) access.current = !!pending.command && !!accessProposal(pending.command);
+  }, [pending]);
+  return !pending && access.current;
+}
+
+function AccessAnswerSheet(props: {
+  readonly hostClient: HostClient;
+  readonly requestId: string;
+  readonly threadId?: string;
+  readonly deploymentId: string;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { hostClient, threadId, requestId, onClose } = props;
+  const read = useScreenRead(hostClient, {
+    key: `settled:${requestId}`,
+    label: "this request",
+    read: () =>
+      threadId
+        ? hostClient.readRequest(threadId, requestId)
+        : readAskWithNoTask(hostClient, requestId),
+  });
+  return read.data && read.data.status !== "pending" ? (
+    <SettledRequest {...props} open={null} request={read.data} />
+  ) : (
+    <ReferenceReadState onClose={onClose} read={read} />
+  );
+}
+
 function SubscribedRequestSheet(props: {
   readonly deploymentId: string;
   readonly hostClient: HostClient;
@@ -258,10 +300,12 @@ function SubscribedRequestSheet(props: {
   close.current = () => {
     if (navigation.isFocused()) navigation.goBack();
   };
-  // Answered elsewhere, withdrawn or admitted: there is nothing left to decide here.
+  const showAnswer = useAccessSheet(pending);
   useEffect(() => {
-    if (!reviewing && pending === null) close.current();
-  }, [reviewing, pending === null]);
+    if (!reviewing && pending === null && !showAnswer) close.current();
+  }, [reviewing, pending === null, showAnswer]);
+  if (!reviewing && showAnswer)
+    return <AccessAnswerSheet {...props} onClose={() => close.current()} />;
   if (pending === null || snapshot.user === null)
     return reviewing ? (
       <Framed onClose={() => close.current()}>
@@ -304,9 +348,12 @@ function WaitingRequestSheet(props: {
   close.current = () => {
     if (navigation.isFocused()) navigation.goBack();
   };
+  const showAnswer = useAccessSheet(pending);
   useEffect(() => {
-    if (!reviewing && pending === null) close.current();
-  }, [reviewing, pending === null]);
+    if (!reviewing && pending === null && !showAnswer) close.current();
+  }, [reviewing, pending === null, showAnswer]);
+  if (!reviewing && showAnswer)
+    return <AccessAnswerSheet {...props} onClose={() => close.current()} />;
   if (pending === null || snapshot.user === null)
     return reviewing ? (
       <Framed onClose={() => close.current()}>
@@ -368,6 +415,7 @@ function ReferencedRequest(props: {
   if (request !== null)
     return (
       <SettledRequest
+        deploymentId={deploymentId}
         hostClient={hostClient}
         onClose={() => navigation.goBack()}
         open={{
@@ -414,6 +462,7 @@ function ReferencedAsk(props: {
     const origin = requestOrigin(request);
     return (
       <SettledRequest
+        deploymentId={deploymentId}
         hostClient={hostClient}
         onClose={() => navigation.goBack()}
         open={
@@ -481,19 +530,23 @@ const settledWords: Record<Request["status"], string> = {
  * was asked (its task, or its agent's view), if any.
  */
 function SettledRequest(props: {
+  readonly deploymentId: string;
   readonly hostClient: HostClient;
   readonly onClose: () => void;
   readonly open: { readonly label: string; readonly onPress: () => void } | null;
   readonly request: Request;
 }): ReactNode {
   const { request } = props;
+  const { card } = useAccessRequest(props.hostClient, request);
   const question = answeredQuestion(request);
   const [open, setOpen] = useState(true);
   return (
     <ScrollView stickyHeaderIndices={[0]} style={styles.referenced}>
       <SheetBar onClose={props.onClose} title={requestSheetTitle} />
       <View style={styles.settled}>
-        {question && request.resolvedAt ? (
+        {card?.result ? (
+          <AccessReceipt deploymentId={props.deploymentId} card={card} />
+        ) : question && request.resolvedAt ? (
           <TranscriptHostClientContext value={props.hostClient}>
             <TranscriptImageContext
               value={{ client: props.hostClient, threadId: request.originatingThreadId }}
@@ -552,24 +605,40 @@ function SheetForRequest(props: {
   };
   const { drafts } = useMobileClient();
   const { gate, owner } = useThreadMutation({ deploymentId, threadId, userId });
+  const [feedback, setFeedback] = useState<AccountSignInOutcome | null>(null);
+  const { signIn, step } = useAccountSignInStep(hostClient, setFeedback, {
+    onCloseSheet: props.onClose,
+    onOpenPage: openPage,
+  });
+  const signInFeedback = feedback && (
+    <AppText role="caption" tone={feedback.kind === "failed" ? "danger" : "muted"}>
+      {feedback.message}
+    </AppText>
+  );
   const archived = useHostSelector(
     hostClient,
     (snapshot) => snapshot.threads.find(({ id }) => id === threadId)?.status === "archived",
   );
   if (surface === null) return null;
-  // A question reads the same wherever it opens: its card, with the answer it
-  // was given there, and its own field because no composer stands below.
-  if (isQuestionRequest(surface.request) && surface.denied === null)
+  // Reuse the same cards as the composer. A sign-in started here replaces
+  // the sheet's contents, so there is never a second modal over the first.
+  if (step && props.canRespond && surface.denied === null) return step;
+  if ((surface.request.command || isQuestionRequest(surface.request)) && surface.denied === null)
     return (
       <ScrollView keyboardShouldPersistTaps="handled" stickyHeaderIndices={[0]}>
         <SheetBar onClose={props.onClose} title={requestSheetTitle} />
         <View style={styles.questionSheet}>
+          {signInFeedback}
           <RequestPageLink hostClient={hostClient} onOpen={openPage} request={surface.request} />
           <QuestionCard
             canRespond={props.canRespond}
             deploymentId={deploymentId}
             drafts={drafts}
             hostClient={hostClient}
+            onSignIn={(input) => {
+              setFeedback(null);
+              signIn(input);
+            }}
             surface={surface}
             userId={userId}
           />
@@ -596,7 +665,19 @@ function SheetForRequest(props: {
       onClose={props.onClose}
       onOpenPage={openPage}
       reason={props.reason}
+      signInFeedback={signInFeedback}
       onOpenAiAccounts={() => {
+        setFeedback(null);
+        const { settlement } = surface.request;
+        const { environments, harnesses } = hostClient.getSnapshot();
+        const target =
+          settlement &&
+          requestedSignIn(threadPlacementOptions(environments, harnesses), settlement);
+        // A local import needs the explicit "Use the sign-in on…" choice in Settings.
+        if (target && !target.request.useLocalSignIn) {
+          signIn({ ...placementSignIn(target.placement), request: target.request });
+          return;
+        }
         props.onClose();
         navigation.dispatch(StackActions.push("SettingsAI", { deploymentId }));
       }}
@@ -656,7 +737,8 @@ export function RequestSheetContent(props: {
   readonly machines: readonly MachineSummary[];
   readonly onClose: () => void;
   readonly reason: boolean;
-  /** Opens the AI settings screen when an AI engine needs sign-in or hits a usage limit. */
+  readonly signInFeedback?: ReactNode;
+  /** Opens sign-in for this account or Settings to choose another one. */
   readonly onOpenAiAccounts?: () => void;
   /** Opens the asking subagent's own view, where it can be answered too. */
   readonly onOpenSubagent?: (asker: RequestAsker) => void;
@@ -778,6 +860,7 @@ export function RequestSheetContent(props: {
           title is said once, whole, under it. */}
       <SheetBar onClose={close} title={askingWhy ? "Tell the agent why" : requestSheetTitle} />
       <View style={[styles.body, sides]}>
+        {props.signInFeedback}
         {presentation.kind === "choice" && presentation.risk === "high" ? <HighRisk /> : null}
         {askingWhy ? null : (
           <View accessibilityRole="header">
@@ -1881,7 +1964,7 @@ function ComputerAppAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "computer-app-allow"}
           disabled={locked}
-          label={agentAskAnswers.allow}
+          label={accessCopy.always}
           onPress={props.onAllow}
           tone="primary"
         />
@@ -1914,7 +1997,7 @@ function DeviceAccessBody(props: {
         <AnswerPill
           busy={props.pendingId === "device-access-allow"}
           disabled={locked}
-          label={agentAskAnswers.allow}
+          label={accessCopy.always}
           onPress={props.onTurnOn}
           tone="primary"
         />

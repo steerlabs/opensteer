@@ -5,8 +5,8 @@ import { SPRITE } from "./sprite.js";
 
 describe("landing page product scenes", () => {
   const markup = world();
-  it("opens ChatGPT from External agents and keeps it out of Tasks", () => {
-    expect(markup).toContain('title="External agents"');
+  it("opens ChatGPT from Connected agents and keeps it out of Tasks", () => {
+    expect(markup).toContain('title="Connected agents"');
     expect(markup).toContain('class="agent-list__row"');
     expect(markup).not.toContain('data-task="gpt"');
     const activity = markup.split('data-dk="gpt"')[1]?.split('class="ext-bar__resume"')[0];

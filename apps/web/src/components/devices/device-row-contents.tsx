@@ -32,7 +32,11 @@ type DeviceRowProps =
 
 /** The main computer can be known before its device is listed. When both are
  * present, combine the host's status and the device's capabilities in one row. */
-export function DeviceRowContents({ row, main }: DeviceRowProps) {
+export function DeviceRowContents({
+  row,
+  main,
+  summary,
+}: DeviceRowProps & { readonly summary?: string | undefined }) {
   const icon =
     main && main.symbol !== "laptop"
       ? homeIcons[main.symbol]
@@ -40,15 +44,20 @@ export function DeviceRowContents({ row, main }: DeviceRowProps) {
         ? computerIcon(computerGlyph(row.machine))
         : homeIcons.laptop;
   const tone = main ? main.tone : row.tone;
+  const name = main ? main.name : row.title;
+  const tag = main ? mainComputerWords("label") : row.main ? deviceWords("devices.tag.main") : null;
   const detail =
-    row && [computerVersionLine(row.machine), row.online?.uses].filter(Boolean).join(" · ");
+    row &&
+    [computerVersionLine(row.machine), summary ? null : row.online?.uses]
+      .filter(Boolean)
+      .join(" · ");
   const status = (
     <span className="card__row-detail devices-row__status">
       <span aria-hidden className={`status-dot status-dot--${toneDots[tone]}`} />
       {main ? main.summary : (row.online?.label ?? row.detail)}
     </span>
   );
-  const inline = tone === "attention" || tone === "waiting";
+  const inline = !!summary || tone === "attention" || tone === "waiting";
   return (
     <>
       <span aria-hidden className="devices-row__glyph">
@@ -59,12 +68,8 @@ export function DeviceRowContents({ row, main }: DeviceRowProps) {
           className="card__row-title devices-row__title"
           id={main ? "devices-main-title" : undefined}
         >
-          <span className="devices-row__name">{main ? main.name : row.title}</span>
-          {main || row.main ? (
-            <span className="devices-row__tag">
-              {main ? mainComputerWords("label") : deviceWords("devices.tag.main")}
-            </span>
-          ) : null}
+          <span className="devices-row__name">{name}</span>
+          {tag && name !== tag ? <span className="devices-row__tag">{tag}</span> : null}
           {row?.thisDevice && main?.kind !== "this-mac" ? <HerePin /> : null}
           {row?.temporary ? (
             <span className="chip devices-row__badge">
@@ -75,6 +80,7 @@ export function DeviceRowContents({ row, main }: DeviceRowProps) {
         {detail ? <span className="card__row-detail">{detail}</span> : null}
         {inline ? status : null}
       </span>
+      {summary ? <span className="rule-summary">{summary}</span> : null}
       {inline ? null : status}
       {!main || main.machineId ? (
         <Icon className="devices-row__chevron" name="chevron-right" />

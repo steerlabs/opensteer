@@ -76,11 +76,11 @@ describe("Settings over the workspace", () => {
         "/settings/general",
         "/settings/account",
         "/settings/ai",
-        "/settings/plugins",
         "/settings/sign-ins",
-        "/settings/external-agents",
         "/settings/messaging",
         "/settings/devices",
+        "/settings/plugins",
+        "/settings/external-agents",
         "/settings/setup",
       ]);
       expect(settings.match(/class="settings-navigation__group"/gu)).toHaveLength(3);
@@ -109,10 +109,10 @@ describe("Device settings placement", () => {
     expect(landing.match(/href="\/settings\/account\/[^"]*"/gu) ?? []).toEqual([
       'href="/settings/account/cloud-computer"',
     ]);
-    // External agents have their own page and load only when it opens.
-    expect(landing).not.toContain("external agents");
+    // Connected agents have their own page and load only when it opens.
+    expect(landing).not.toContain("connected agents");
     expect(renderSettings(context, "/settings/external-agents")).toContain(
-      "Loading external agents…",
+      "Loading connected agents…",
     );
   });
 
@@ -210,6 +210,7 @@ function renderSettings(overrides: Partial<ShellContext>, path: string): string 
     refreshHarnessCatalog: async () => undefined,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
+    openInterfaceReview: noOp,
     placements: [],
     rememberExecution: noOp,
     reportActionError: noOp,

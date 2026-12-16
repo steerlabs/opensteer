@@ -1995,6 +1995,9 @@ importers:
       '@opensteer/core':
         specifier: workspace:*
         version: link:../core
+      '@opensteer/integration-catalog':
+        specifier: workspace:*
+        version: link:../integration-catalog
       '@opensteer/integration-core':
         specifier: workspace:*
         version: link:../integration-core

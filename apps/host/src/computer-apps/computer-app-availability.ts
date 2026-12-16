@@ -27,9 +27,7 @@ export function phoneDeviceUnavailableDetail(phone: {
     case "driver-stopped":
       return `Agents are stopped on ${subject}. Wait until the person resumes them or continue other work.`;
     case "access-off":
-      return phone.connection
-        ? `Apps access is off on ${phone.name}. The person can turn it on in Opensteer.`
-        : `Apps access is off on ${phone.name}. Use access_request if needed.`;
+      return `Apps access is off on ${phone.name}. The person can turn it on in Opensteer.`;
     case "trust-required":
     case "developer-mode-required":
     case "setup-required":

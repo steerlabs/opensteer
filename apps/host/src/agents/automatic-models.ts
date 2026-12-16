@@ -189,6 +189,7 @@ export async function readAuthorizedModelAccounts(
       sourceId: harness.sourceId,
       isDefault: harness.isDefault,
       enabled: harness.enabled,
+      reportedSignedOut: harness.reportedSignedOut === true,
       removed: harness.removedAt !== null,
       available: runners.isAvailable(harness.environmentId),
       catalog,

@@ -15,6 +15,7 @@ import {
   settingsPlaceDetail,
   type SettingsSection,
 } from "./copy.js";
+import { useAccessRead } from "../access/editor.js";
 import { searchSettings } from "./settings-search.js";
 import type { SettingsView } from "./primitives.js";
 import { cloudComputerAccountFor } from "./sections/cloud-computer.js";
@@ -59,6 +60,7 @@ function SearchResults({ query }: { query: string }) {
   const { snapshot, desktopBridge, deploymentAccess, hostClient } = useShell();
   const pointSettings = useDesktopPointSettings(desktopBridge?.point);
   const telemetry = useDesktopTelemetry(desktopBridge?.telemetry);
+  const access = useAccessRead(hostClient);
   const places = useDesktopPlaces();
   const signedIn = deploymentAccess?.account.status === "signed-in";
   // Desktop watches the Account through its Places bridge before Settings opens.
@@ -70,19 +72,23 @@ function SearchResults({ query }: { query: string }) {
   const workspace = screen?.kind === "computer" ? screen.computer.workspace : undefined;
   const personalLinux = screen?.kind === "computer" && Boolean(screen.computer.personalLinux);
   const { connection, showSshWake } = linuxWorkspaceTools(workspace);
-  const results = searchSettings(query, {
-    quietTasks: snapshot.quietTasksAvailable === true && snapshot.quietTaskDays !== null,
-    suggestions: snapshot.searchSuggestionsAvailable === true,
-    privacy: telemetry?.available === true,
-    point: pointSettings?.available === true,
-    export: !!hostClient.exportEverything,
-    name: !!snapshot.ownerProfile,
-    linux: !!workspace && !personalLinux,
-    personalLinux: personalLinux && !!workspace && workspace.state !== "available",
-    linuxSsh: !!connection,
-    linuxSshWake: showSshWake,
-    linuxWorkers: Boolean(workspace && workerAccessView(workspace)),
-  });
+  const results = searchSettings(
+    query,
+    {
+      quietTasks: snapshot.quietTasksAvailable === true && snapshot.quietTaskDays !== null,
+      suggestions: snapshot.searchSuggestionsAvailable === true,
+      privacy: telemetry?.available === true,
+      point: pointSettings?.available === true,
+      export: !!hostClient.exportEverything,
+      name: !!snapshot.ownerProfile,
+      linux: !!workspace && !personalLinux,
+      personalLinux: personalLinux && !!workspace && workspace.state !== "available",
+      linuxSsh: !!connection,
+      linuxSshWake: showSshWake,
+      linuxWorkers: Boolean(workspace && workerAccessView(workspace)),
+    },
+    access.data,
+  );
   if (!results.length)
     return (
       <p className="settings-navigation__empty" role="status">

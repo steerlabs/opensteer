@@ -1,3 +1,4 @@
+import { accessCopy as words, deviceAccessRows, type AccessView } from "@opensteer/client/access";
 import type { AuthSessionSummary } from "@opensteer/core";
 import {
   computerGlyph,
@@ -86,10 +87,21 @@ export function deviceListSections(input: {
   readonly home: HomeKindFact;
   readonly deploymentName: string;
   readonly devicesAvailable: boolean;
+  /** Undefined for an older Home, null while reading the rules. */
+  readonly access?: AccessView | null;
   readonly otherDevices?: readonly OtherDevice[];
   readonly now?: Date;
 }): readonly DeviceListSection[] {
   const hereId = input.here.state === "member" ? input.here.runnerId : null;
+  const rules = input.access !== undefined;
+  const access = new Map(
+    input.access
+      ? deviceAccessRows(input.access, hereId).map((row) => [
+          String(row.device.deviceId),
+          row.summary,
+        ])
+      : [],
+  );
   const screen = devicesScreen({
     machines: input.machines,
     sessions: input.sessions,
@@ -103,7 +115,9 @@ export function deviceListSections(input: {
   const mainRow: DeviceListRow = {
     key: screen.main.machineId ?? "main",
     title: screen.main.title,
-    detail: screen.main.detail,
+    detail: [access.get(screen.main.machineId ?? ""), screen.main.detail]
+      .filter(Boolean)
+      .join(" · "),
     symbol:
       screen.main.symbol === "laptop"
         ? homeMachine === null
@@ -123,7 +137,15 @@ export function deviceListSections(input: {
     return {
       key: device.machine.id,
       title: device.title,
-      detail: [...tags, device.detail].filter(Boolean).join(" · "),
+      detail: [
+        ...tags,
+        access.get(device.machine.id),
+        rules && device.online && !device.machine.phoneDisplay
+          ? device.online.label
+          : device.detail,
+      ]
+        .filter(Boolean)
+        .join(" · "),
       symbol: deviceSymbol(device.machine, device.thisDevice),
       opens: { kind: "device", machineId: device.machine.id },
       ...(attention(device.tone) ? { tone: "attention" as const } : {}),
@@ -173,10 +195,10 @@ export function deviceListSections(input: {
     {
       key: "main",
       title: deviceWords("devices.section.main"),
-      footer: screen.lead,
+      footer: rules ? words.devicesNote : screen.lead,
       rows: [mainRow],
     },
-    ...(computerRows.length > 0
+    ...(!rules && computerRows.length > 0
       ? [
           {
             key: "computers" as const,
@@ -186,19 +208,26 @@ export function deviceListSections(input: {
           },
         ]
       : []),
-    phoneRows.length > 0
+    rules
       ? {
           key: "phones",
-          title: deviceWords("devices.section.phones"),
+          title: words.others,
           footer: null,
-          rows: phoneRows,
+          rows: [...phoneRows, ...computerRows],
         }
-      : {
-          key: "phones",
-          title: "",
-          footer: deviceWords("devices.phones.empty"),
-          rows: [],
-        },
+      : phoneRows.length > 0
+        ? {
+            key: "phones",
+            title: deviceWords("devices.section.phones"),
+            footer: null,
+            rows: phoneRows,
+          }
+        : {
+            key: "phones",
+            title: "",
+            footer: deviceWords("devices.phones.empty"),
+            rows: [],
+          },
     ...(signedIn.length > 0
       ? [
           {

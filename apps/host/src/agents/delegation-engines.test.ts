@@ -60,6 +60,19 @@ describe("AI account model discovery", () => {
     }));
     return { accounts, catalogs, store: { listHarnessCatalogs: vi.fn(async () => catalogs) } };
   }
+  it("does not recommend a locally ready account that the provider refused", async () => {
+    const f = fixture();
+    const discovery = await delegationEngines(
+      f.store,
+      [{ ...f.accounts[0]!, reportedSignedOut: true }],
+      {
+        input: {},
+        connected: () => true,
+        canRun: () => true,
+      },
+    );
+    expect(discovery[0]).toMatchObject({ status: "authentication-required", models: [] });
+  });
   it("preserves a delegation-ready light choice through catalog storage and the tool output", async () => {
     const f = fixture();
     const lightModel = { providerId: "openai", modelId: "model-49", options: { effort: "max" } };

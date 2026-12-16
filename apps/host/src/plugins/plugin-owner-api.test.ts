@@ -1126,14 +1126,14 @@ describe("the person's plugin API", () => {
     expect(changed).toHaveBeenCalledWith(ownerId, { pluginIds: ["p0"] });
     store.setAccess.mockResolvedValueOnce({ narrowed: true, accessChanged: false });
     await run(api, { ...command, accountAccess: [] }, "narrow");
-    expect(cancelPlugin).toHaveBeenCalledWith(ownerId, "p0");
+    expect(cancelPlugin).toHaveBeenCalledWith(ownerId, "p0", "account");
   });
 
   it("finishes stopping work when an Off switch is retried after the setting committed", async () => {
     const { api, store, cancelPlugin } = setup();
     store.setAccess.mockResolvedValueOnce({ narrowed: false, accessChanged: false });
     await run(api, { type: "plugins.access.set", pluginId: "p0", access: "off" });
-    expect(cancelPlugin).toHaveBeenCalledWith(ownerId, "p0");
+    expect(cancelPlugin).toHaveBeenCalledWith(ownerId, "p0", "off");
   });
 
   it("keeps agent access in Host settings and drives engine controls as the owner", async () => {

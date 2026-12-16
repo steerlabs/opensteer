@@ -4,10 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { AgentGrant } from "../packages/core/src/index.js";
 
 import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
-import {
-  grantAccess,
-  integrationGateway,
-} from "../apps/host/src/runtime/computer-apps.test-support.js";
+import { integrationGateway } from "../apps/host/src/runtime/computer-apps.test-support.js";
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
 import { statementsSent } from "../apps/host/src/runtime/statements.test-support.js";
 import {
@@ -85,12 +82,12 @@ integration("what a connection is shown", () => {
     );
   const states: readonly [string, (world: World) => Promise<void>][] = [
     [
-      "the device's Apps switch is off",
+      "agents can't use the device",
       async (w) => {
         await w.host.store.database
           .updateTable("devices")
           .set({
-            accessPolicy: sql`jsonb_set(access_policy, '{apps}', 'false')`,
+            accessPolicy: sql`jsonb_set(access_policy, '{use}', 'false')`,
             accessPolicyRevision: sql`access_policy_revision + 1`,
           } as never)
           .where("id", "=", w.mac as never)
@@ -109,7 +106,7 @@ integration("what a connection is shown", () => {
 
   it.each(states)(
     "lists a data app that is lent but cannot be reached (%s) with its call's reason, to a connected agent and a Run, asking no one",
-    async (_, change) => {
+    async (state, change) => {
       const w = await world();
       // A supervised connected agent holding Calendar, and a supervised Run of the person's own
       // agents whose task was given it.
@@ -121,12 +118,6 @@ integration("what a connection is shown", () => {
         ),
       );
       const first = await dispatchCallerRun(w.host, w.caller, { key: "calendar", title: "Plan" });
-      const firstGateway = keep(await integrationGateway(first.integrationTools));
-      await grantAccess(w.host, firstGateway, {
-        access: "read-write",
-        connectionId: w.calendar,
-        integration: "apple-calendar",
-      });
       await first.complete();
       await w.host.store.updateThreadAccessMode({
         threadId: first.threadId,
@@ -184,10 +175,24 @@ integration("what a connection is shown", () => {
         throw new Error(`${String(error)}: ${JSON.stringify(last)}`);
       });
       for (const { tool, connection, run } of await reasons()) {
-        expect(connection.listed, `${tool}: ${JSON.stringify(connection)}`).toEqual(
-          connection.called,
-        );
-        expect(run.listed, `${tool}: ${JSON.stringify(run)}`).toEqual(run.called);
+        for (const { listed, called } of [connection, run]) {
+          const denial =
+            state === "agents can't use the device"
+              ? {
+                  ...(listed as object),
+                  access: {
+                    because: "rule",
+                    tool,
+                    target: {
+                      kind: "plugin",
+                      pluginId: "apple-calendar",
+                      source: { kind: "device", deviceId: w.mac },
+                    },
+                  },
+                }
+              : listed;
+          expect(called, `${tool}: ${JSON.stringify({ listed, called })}`).toEqual(denial);
+        }
       }
       expect(w.helper.invocations).toEqual([]);
       expect(await w.waitingRequests()).toEqual([]);
@@ -201,11 +206,6 @@ integration("what a connection is shown", () => {
     const run = await dispatchCallerRun(w.host, w.caller, { key: "cost", title: "Plan" });
     closers.unshift(() => run.complete());
     const gateway = keep(await integrationGateway(run.integrationTools));
-    await grantAccess(w.host, gateway, {
-      access: "read-write",
-      connectionId: w.calendar,
-      integration: "apple-calendar",
-    });
     // Warm, as a Run's first listing is.
     await gateway.call("plugin_search", { query: "calendar" });
     const sent = await statements(() => gateway.call("plugin_search", { query: "calendar" }));
@@ -294,11 +294,6 @@ integration("what a connection is shown", () => {
     const run = await dispatchCallerRun(w.host, w.caller, { key: "setting", title: "Plan" });
     closers.unshift(() => run.complete());
     const gateway = keep(await integrationGateway(run.integrationTools));
-    await grantAccess(w.host, gateway, {
-      access: "read-write",
-      connectionId: w.calendar,
-      integration: "apple-calendar",
-    });
     await setPluginAccess(w, "off");
     const path = pathForms(namespaceOf(w.calendar), "create_event")[0]!;
     const off = {
@@ -531,6 +526,15 @@ integration("what a connection is shown", () => {
           }),
         );
       expect([...new Set(leaks)]).toEqual([]);
+      const catalog = await agent.call("opensteer_plugin_catalog", { search: "fixture" });
+      expect(catalog.structuredContent?.items, JSON.stringify(catalog.content)).toEqual([
+        {
+          id: "fixture",
+          name: "Catalog fixture",
+          description: "Hermetic catalog plugin",
+          accounts: [],
+        },
+      ]);
       // What it holds it still learns: the device a Mac app is on, online, its Apps switch, and
       // whether computer use is ready there.
       if (
@@ -562,12 +566,12 @@ integration("what a connection is shown", () => {
   /** Mac apps too: what the device refuses is listed as a call to the app says it. */
   const macStates: readonly [string, (world: World) => Promise<void>][] = [
     [
-      "the device's Apps switch is off",
+      "agents can't use the device",
       async (w) => {
         await w.host.store.database
           .updateTable("devices")
           .set({
-            accessPolicy: sql`jsonb_set(access_policy, '{apps}', 'false')`,
+            accessPolicy: sql`jsonb_set(access_policy, '{use}', 'false')`,
             accessPolicyRevision: sql`access_policy_revision + 1`,
           } as never)
           .where("id", "=", w.mac as never)

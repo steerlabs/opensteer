@@ -6,7 +6,14 @@ import {
   toolsFor,
 } from "@opensteer/agent-tools";
 import { discover } from "@opensteer/agent-tools/discover";
-import { agentGrantAccess, createId, OpensteerError, TabIdSchema, type Tab } from "@opensteer/core";
+import {
+  agentGrantAccess,
+  createId,
+  OpensteerError,
+  TabGroupIdSchema,
+  TabIdSchema,
+  type Tab,
+} from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import { AgentOperationFailure } from "../../agent-work/agent-work-service.js";
@@ -16,6 +23,7 @@ import { discoverHandler } from "./discover.js";
 import type { ToolCall } from "./types.js";
 
 const browserId = createId("browserProfile");
+const groupId = TabGroupIdSchema.parse("tgp_71492349-fbef-4fd5-847c-f3a9860cc031");
 const macId = createId("device");
 const phoneId = createId("device");
 const taskId = createId("thread");
@@ -53,6 +61,7 @@ function fixture(
   } as const;
   const page: Tab = {
     ...common,
+    groupId,
     usedBy: [],
     kind: "page",
     profile: { profileId: browserId, name: "Research" },
@@ -518,7 +527,7 @@ describe("discover before registration", () => {
     const { read, tabList } = fixture();
     const result = await read({ id: browserId });
     expect(result).toMatchObject({
-      items: [{ id: "tab_profile", kind: "tab" }],
+      items: [{ id: "tab_profile", kind: "tab", groupId }],
       operationId,
       status: "completed",
     });

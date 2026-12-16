@@ -13,17 +13,19 @@ Which Mac: an app or phone included with the person's message names its computer
 Otherwise use the Mac the person names. With several Macs and none named, ask: the Mac this task
 runs on is not necessarily the one in front of them.
 
-To get an app, call `access_request` with `ask: { kind: "app", app, access }`: the app's name or bundle id, `access`
-(`read` to see, `read-write` to see and control), the Mac's `computerId` unless it is the Mac this task runs on, and a one-sentence
-`reason`. A phone is asked for whole: `ask: { kind: "phone", computerId, access }`. A Mac-driven iPhone has its
-own approval: the Mac's apps being approved never covers it, so ask for the iPhone itself. An app already approved answers at
-once, and so does a new app on a Mac that approves apps automatically; otherwise the call waits
-for the person and returns the outcome. A pending request grants nothing yet. Its outcome goes to the task that opened it; if another task asked, this task can request access for its own continuation. Automation occurrences receive no continuation. A delegated task can request access within its access ceiling and use `saved_login_request` for
-already-authorized sites; see [app sign-in](sign-in.md). An app the person blocked, or one Opensteer
-never operates (password managers, terminals, automation tools), stays off limits: say so.
+Just use the app or phone. Where the person set it to Ask first, the Home asks them by itself and the same
+script carries on once they choose Always allow. Their answer is saved for next time. `access_request` is
+only for asking ahead: `ask: { kind: "app", app, access }` or `ask: { kind: "phone", computerId, access }`,
+with the Mac's `computerId` unless it is the Mac this task runs on, and a one-sentence `reason`. A Mac-driven
+iPhone is set on its own: what the Mac allows never covers it. After Not now, continue without it and don't
+ask again in this task. A pending request grants nothing yet, and its outcome goes to the task that asked.
+Automation occurrences get pending at once. A thing set to Don't allow, and an app Opensteer never operates
+(password managers, terminals, automation tools), stays off limits: no request is sent, so say so. A delegated
+task can ask within its access and use `saved_login_request` for already-authorized sites; see
+[app sign-in](sign-in.md).
 
-Device switches come before approvals. When a refusal or `computer_list` shows Apps off on an
-online phone, ask once with `access_request` (`ask: { kind: "computer", computerId, access: "apps" }`) for that
-phone. An iPhone's switches are its own: a Mac's Apps switch says nothing about the iPhone it
-drives. A disconnected or offline phone cannot be fixed by a request: tell the person what its
+In Supervised and Auto-accept edits, the person also reviews each script that makes a change, once, after
+access is settled. Observe with `readOnly: true`, which needs no review.
+
+A disconnected, asleep or offline phone cannot be fixed by asking for access: tell the person what its
 blocker says (see [phones](phones.md)) and do not ask again or poll.

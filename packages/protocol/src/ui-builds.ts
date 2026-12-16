@@ -108,6 +108,34 @@ export const UiStateSchema = z.object({
 });
 export type UiState = z.infer<typeof UiStateSchema>;
 
+/** A draft belongs to a specific selection. A previously used build can be restored. */
+export function reviewableBuild(build: UiBuild, state: UiPlatformState): boolean {
+  return (
+    build.compatible &&
+    state.active?.buildId !== build.buildId &&
+    (!build.draft || build.review?.replaces === (state.active?.buildId ?? null))
+  );
+}
+
+/** Use the same check when requesting and opening review. The switch itself
+ * still compares the selection under lock. A stale request never retargets. */
+export function interfaceReviewChoice(
+  state: Pick<UiState, "platforms">,
+  goal: { platform: UiPlatform; buildId: string | null; expectedActiveBuildId: string | null },
+) {
+  const current = state.platforms[goal.platform];
+  if (
+    !current.supportsReview ||
+    (current.active?.buildId ?? null) !== goal.expectedActiveBuildId ||
+    goal.buildId === goal.expectedActiveBuildId
+  )
+    return null;
+  const build =
+    goal.buildId === null ? null : current.builds.find((item) => item.buildId === goal.buildId);
+  if (build === undefined || (build && !reviewableBuild(build, current))) return null;
+  return { platform: goal.platform, build, expected: goal.expectedActiveBuildId };
+}
+
 export const UiBuildFileSchema = z.object({
   path: z
     .string()

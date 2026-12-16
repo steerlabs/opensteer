@@ -48,6 +48,14 @@ switch (process.argv[2]) {
       const { id, method, params } = JSON.parse(line);
       if (id === undefined) continue;
       const reply = (result) => send({ jsonrpc: "2.0", id, result });
+      // Catalog probes have no tool server. Keep those healthy and reject only a real Run.
+      if (
+        process.argv[3] === method &&
+        (method === "session/prompt" || params.mcpServers?.length)
+      ) {
+        send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Authentication required" } });
+        continue;
+      }
       switch (method) {
         case "initialize":
           reply({ protocolVersion: 1, agentCapabilities: { loadSession: true } });

@@ -45,6 +45,18 @@ describe("resolveApplicationLink", () => {
       resolveApplicationLink(buildMobileNeedsYouDeepLink(deploymentId, requestId), [deploymentId]),
     ).toEqual({ kind: "needs-you", deploymentId, requestId });
   });
+  it("opens the named Request when iOS delivers a link with an empty host", () => {
+    const url = `com.opensteer.mobile:///deployments/${deploymentId}/needs-you?requestId=${requestId}`;
+    expect(resolveApplicationLink(url, [deploymentId])).toEqual({
+      kind: "needs-you",
+      deploymentId,
+      requestId,
+    });
+    expect(resolveApplicationLink(url, [otherDeploymentId]).kind).toBe("unknown-deployment");
+    expect(resolveApplicationLink(`${url}&approve=true`, [deploymentId])).toEqual({
+      kind: "ignore",
+    });
+  });
   it("opens a thread on a deployment this phone has", () => {
     expect(resolveApplicationLink(link(), [deploymentId])).toEqual({
       deploymentId,

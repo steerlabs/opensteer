@@ -31,8 +31,12 @@ import {
   pluginAccountAccessMigrationName,
   taskArrangementMigrationName,
   taskMessageModelMigrationName,
+  harnessAuthRefusalMigrationName,
+  pluginRulesMigrationName,
+  scriptReviewMigrationName,
   guestTabTombstonesMigrationName,
 } from "./migrations.js";
+import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
 import {
   ensureMainComputerRow,
   homeWaitingReason,
@@ -260,7 +264,6 @@ async function oldEstate() {
         .values({
           ownerUserId: home.userId,
           pluginId: id,
-          access: "all",
           author: "catalog",
           versionAuthors: jsonValue({ [sandbox.deploymentId]: "catalog" }),
         })
@@ -339,6 +342,10 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskArrangementMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskMessageModelMigrationName, direction: "Up", status: "Success" },
+    { migrationName: harnessAuthRefusalMigrationName, direction: "Up", status: "Success" },
+    { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: scriptReviewMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database
@@ -400,6 +407,10 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: pluginAccountAccessMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskArrangementMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskMessageModelMigrationName, direction: "Up", status: "Success" },
+    { migrationName: harnessAuthRefusalMigrationName, direction: "Up", status: "Success" },
+    { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: scriptReviewMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   expect(
@@ -412,11 +423,11 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
   expect(
     await database
       .selectFrom("pluginAgentSettings")
-      .select("access")
+      .select("decision")
       .where("ownerUserId", "=", home.userId)
       .where("pluginId", "=", composite)
       .executeTakeFirst(),
-  ).toEqual({ access: "all" });
+  ).toEqual({ decision: "allow" });
   const stores = new PluginStore(database);
   const servers = new PluginServerStore(database);
   expect(await stores.owner(staging)).toBeNull();
@@ -549,16 +560,8 @@ it.each([
       .where("pluginId", "=", stdio)
       .execute();
   } else {
-    await database
-      .insertInto("pluginAgentSettings")
-      .values({
-        ownerUserId: home.userId,
-        pluginId: staging,
-        author: "agent",
-        access: "off",
-        versionAuthors: {},
-      })
-      .execute();
+    await sql`insert into plugin_agent_settings (owner_user_id,plugin_id,author,access,version_authors)
+      values (${home.userId},${staging},'agent','off','{}')`.execute(database);
   }
   const before = await database.selectFrom("plugins").selectAll().orderBy("id").execute();
   const versions = await database
@@ -1161,14 +1164,14 @@ it("pins a migrated package by its plugin ID while its manifest is active and en
 
   await database
     .updateTable("pluginAgentSettings")
-    .set({ access: "off" })
+    .set({ decision: "refuse" })
     .where("ownerUserId", "=", owner)
     .where("pluginId", "=", pluginId)
     .execute();
   expect(await store.packages(owner)).toEqual([]);
   await database
     .updateTable("pluginAgentSettings")
-    .set({ access: "all" })
+    .set({ decision: "allow" })
     .where("ownerUserId", "=", owner)
     .where("pluginId", "=", pluginId)
     .execute();
@@ -1208,14 +1211,14 @@ it("reads only the owner's active enabled sandbox deployment in one SQL statemen
   expect(await read(owner, appId())).toBeNull();
   await database
     .updateTable("pluginAgentSettings")
-    .set({ access: "off" })
+    .set({ decision: "refuse" })
     .where("ownerUserId", "=", owner)
     .where("pluginId", "=", pluginId)
     .execute();
   expect(await read()).toBeNull();
   await database
     .updateTable("pluginAgentSettings")
-    .set({ access: "all" })
+    .set({ decision: "allow" })
     .where("ownerUserId", "=", owner)
     .where("pluginId", "=", pluginId)
     .execute();

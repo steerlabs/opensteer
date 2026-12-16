@@ -55,6 +55,7 @@ export function lentNow(caller: AgentCaller, reader: LendingReader): Promise<Len
 export function lentDeviceIds(lent: IntegrationRequesterLent): ReadonlySet<string> {
   return new Set([
     ...lent.approvals.map(({ deviceId }) => deviceId),
+    ...(lent.grant.scope === "selected" ? (lent.grant.files ?? []) : []),
     ...(lent.grant.scope === "selected"
       ? lent.grant.resources.flatMap((resource) =>
           isAgentGrantCoveringResource(resource) ? [resource.deviceId] : [],

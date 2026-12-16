@@ -21,7 +21,7 @@ import {
   agentToolAnnotations,
   connectionInstructionsFor,
   connectionDirectTools,
-  connectionTaskCreateInput,
+  connectionCallInput,
   connectionToolDescription,
   connectionToolSchema,
   pluginResumeConnectionOutput,
@@ -160,9 +160,7 @@ function withoutRequestCounts(value: unknown): unknown {
 }
 const requestTools = new Set<string>(requestToolNames);
 function parseToolInput(tool: AgentTool, caller: AgentCaller, value: unknown) {
-  return caller.kind === "connection" && tool.name === "opensteer_task_create"
-    ? connectionTaskCreateInput.parse(value)
-    : tool.input.parse(value);
+  return (caller.kind === "connection" ? connectionCallInput(tool) : tool.input).parse(value);
 }
 
 const maximumSessions = 256;
@@ -1210,7 +1208,12 @@ export class OpensteerMcpService {
         });
         return present(held);
       }
-      if (hold && typeof result.requestId === "string") {
+      if (
+        hold &&
+        typeof result.requestId === "string" &&
+        result.onPending !== "notify" &&
+        result.onPending !== "return"
+      ) {
         const held = await hold.service.wait({
           caller: hold.caller,
           result,
@@ -1502,7 +1505,9 @@ export class OpensteerMcpService {
         checkLive: async () => {
           await liveCaller();
         },
-        ...(tool.name === "discover" ? { liveCaller } : {}),
+        ...(tool.name === "discover" || tool.name === "opensteer_request_read"
+          ? { liveCaller }
+          : {}),
         caller,
         input,
         operationKey: key,
@@ -1915,6 +1920,16 @@ function connectionNotFoundMessage(tool: string, message: string): string {
  * widens its grant under Connected agents, and the refusal says so.
  */
 function unavailableTool(caller: AgentCaller, name: string): OpensteerError {
+  if (
+    caller.kind !== "connection" &&
+    name === "browser_connect" &&
+    (caller.accessMode === "approval-required" || caller.accessMode === "auto-accept-edits")
+  )
+    return new OpensteerError({
+      code: "forbidden",
+      message: "Raw browser control cannot pause for approval.",
+      next: "Use browser_use to submit a script on one profile for review.",
+    });
   const family = agentToolFamilies[name as keyof typeof agentToolFamilies];
   if (caller.kind === "connection" && family === "widen")
     return new OpensteerError({

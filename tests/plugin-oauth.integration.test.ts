@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { pluginCommands } from "./plugin-command.test-support.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:https";
@@ -634,7 +635,10 @@ beforeAll(async () => {
     authority,
     onError: (error) => errors.push(error),
   });
+  const { tools, requests } = pluginCommands(store, () => handlers);
   handlers = new PluginToolHandlers({
+    command: (call) => tools.opensteer_command(call),
+    changed: () => void requests.actions.observePlugins().catch((error) => errors.push(error)),
     service,
     store,
     settings: records,
@@ -922,11 +926,13 @@ test("one-click completion commits a reviewed managed link, fulfils its Request 
   loseRefresh = true;
   const connected = await oauth.returned(started.attemptId, proof!, personal.userId);
   expect(connected).toMatchObject({ status: "completed", account: expect.stringMatching(/^acc_/) });
-  expect(
-    await store.requests.get(access_request.output.parse(request).requestId as RequestId),
-  ).toMatchObject({
-    status: "fulfilled",
-  });
+  await vi.waitFor(
+    async () =>
+      expect(
+        await store.requests.get(access_request.output.parse(request).requestId as RequestId),
+      ).toMatchObject({ status: "fulfilled" }),
+    { timeout: 10000 },
+  );
   const continued = Promise.withResolvers<unknown>();
   const continuations = new ContinuationService({
     requests: store.requests,

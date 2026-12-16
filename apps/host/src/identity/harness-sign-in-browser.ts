@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   OpensteerError,
+  raisedBeforeEffect,
   type BrowserProfileId,
   type EnvironmentId,
   type HarnessInstanceId,
@@ -91,21 +92,28 @@ export class HarnessSignInBrowser {
     const remaining = input.coordinator.trackAttempt(environmentId, harnessInstanceId);
     const envelope = await input.coordinator.read(input.target, input.signal);
     if (envelope.environmentStatus !== "connected" || input.runnerId === undefined)
-      throw new OpensteerError({
-        code: "conflict",
-        message: "Reconnect this work location to finish signing in",
-        retryable: true,
-      });
+      throw raisedBeforeEffect(
+        new OpensteerError({
+          code: "conflict",
+          reason: "harness-sign-in-disconnected",
+          message: "Reconnect this work location to finish signing in",
+          retryable: true,
+        }),
+      );
     const authentication = envelope.authentication;
-    if (authentication.status !== "pending" || remaining() === 0) throw signInEnded();
+    if (authentication.status !== "pending" || remaining() === 0)
+      throw raisedBeforeEffect(signInEnded());
     if (
       authentication.challenge.kind !== "browser-code" ||
       !harnessChallengeReturnsToLoopback(authentication.challenge)
     )
-      throw new OpensteerError({
-        code: "conflict",
-        message: "This sign-in finishes on your own device, not in a browser on that computer.",
-      });
+      throw raisedBeforeEffect(
+        new OpensteerError({
+          code: "conflict",
+          reason: "harness-sign-in-on-device",
+          message: "This sign-in finishes on your own device, not in a browser on that computer.",
+        }),
+      );
     return this.#openTab(
       this.#key(environmentId, harnessInstanceId),
       input.ownerId,
@@ -139,22 +147,24 @@ export class HarnessSignInBrowser {
       existing.url === url &&
       (await this.#dependencies.hasTab(ownerId, existing.tabId))
     ) {
-      if (remaining() === 0) throw signInEnded();
+      if (remaining() === 0) throw raisedBeforeEffect(signInEnded());
       return existing.tabId;
     }
-    if (remaining() === 0) throw signInEnded();
+    if (remaining() === 0) throw raisedBeforeEffect(signInEnded());
     if (existing && this.#open.get(key) === existing) {
       this.#open.delete(key);
       clearTimeout(existing.timer);
       await this.#close(existing.ownerId, existing.tabId, existing.profileKey);
     }
     if (!this.#dependencies.browserAvailable(runnerId))
-      throw new OpensteerError({
-        code: "conflict",
-        reason: "harness-sign-in-browser-unavailable",
-        message:
-          "The computer this AI engine runs on has no browser to finish this sign-in in. Open the sign-in page on this device instead.",
-      });
+      throw raisedBeforeEffect(
+        new OpensteerError({
+          code: "conflict",
+          reason: "harness-sign-in-browser-unavailable",
+          message:
+            "The computer this AI engine runs on has no browser to finish this sign-in in. Open the sign-in page on this device instead.",
+        }),
+      );
     const profileId = await this.#profile(ownerId, runnerId);
     await this.#waitForCloses(profileKey);
     if (remaining() === 0) throw signInEnded();
@@ -245,6 +255,7 @@ export class HarnessSignInBrowser {
 function signInEnded(): OpensteerError {
   return new OpensteerError({
     code: "conflict",
+    reason: "harness-sign-in-ended",
     message: "This sign-in has ended. Start it again.",
   });
 }

@@ -263,13 +263,13 @@ describe("browser_use and browser_connect targets", () => {
     expect(operations).toEqual([]);
   });
 
-  it("are for connected agents only", async () => {
+  it("refuses task scripts without a review service", async () => {
     const { handlers } = fixture();
     expect(
       await refusal(
         handlers.browser_use({
-          caller: { kind: "run" },
-          input: { code: "1" },
+          caller: { kind: "run", accessMode: "approval-required" },
+          input: { code: "1", profileId: mine },
           operationKey: "k",
         } as never),
       ),
