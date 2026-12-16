@@ -377,7 +377,43 @@
   padding: 0 14px;
   font-size: 14px;
 }
+/* The way to Enterprise. Beside the film it closes the copy tile on the caption's line, in the
+   tile's ember corner; once the tile runs full width it joins the wordmark's row, where the nav
+   keeps it after scrolling. */
+.hero__enterprise {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  color: var(--text-soft);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.012em;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 130ms;
+}
+.hero__enterprise svg {
+  width: 14px;
+  height: 14px;
+  color: var(--ember);
+  opacity: 0.75;
+  transition:
+    translate 160ms var(--ease-out),
+    opacity 130ms;
+}
+.hero__enterprise:hover {
+  color: var(--text);
+}
+.hero__enterprise:hover svg {
+  translate: 2px 0;
+  opacity: 1;
+}
 @media (min-width: 961px) {
+  .hero__enterprise {
+    align-self: flex-start;
+    margin-top: 20px;
+  }
   .hero__aside {
     margin-bottom: auto;
     max-width: 365px;
@@ -760,6 +796,13 @@
     padding: 34px;
   }
 }
+/* The copy tile's foot keeps the film player's bottom inset (2cqi of a film 71% of the row wide),
+   so the Enterprise link and the caption share one line across the gutter. */
+@media (min-width: 961px) {
+  .hero__copy {
+    padding-bottom: clamp(14px, 1.42vw - 1px, 26px);
+  }
+}
 @media (max-width: 960px) {
   :root {
     --pad: clamp(20px, 4.8vw, 40px);
@@ -776,7 +819,24 @@
     height: auto;
   }
   .hero__copy {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     padding: var(--pad);
+  }
+  .intro__title,
+  .hero__aside {
+    grid-column: 1 / -1;
+  }
+  /* A nav link at the end of the wordmark's row; the negative margin keeps its tap area from
+     growing the row. */
+  .hero__enterprise {
+    grid-area: 1 / 2;
+    margin-block: -11px;
+    padding-left: 12px;
+    font-size: 14px;
+  }
+  .hero__enterprise :is(span span, svg) {
+    display: none;
   }
   .intro__title {
     padding-top: 24px;
@@ -1173,5 +1233,10 @@
     display: inline-flex;
     min-height: 44px;
     font-size: 13px;
+  }
+}
+@media (max-width: 420px) {
+  .home .nav__link[target="_blank"] {
+    display: none;
   }
 }
