@@ -731,6 +731,36 @@ describe("MockHostClient", () => {
     }
   });
 
+  it("changes a task's session only when its next Run starts, as the Host does", async () => {
+    const client = createClient();
+    try {
+      const thread = await client.createThread(threadInput(client));
+      const session = () =>
+        client.getSnapshot().threads.find(({ id }) => id === thread.id)!.providerSessionId;
+      const before = session();
+      // Start fresh on the same AI is the task's choice until its next reply starts.
+      await client.updateThreadExecution(
+        thread.id,
+        { harnessInstanceId: thread.harnessInstanceId, modelSelection: thread.modelSelection },
+        { expectedProviderSessionId: before },
+      );
+      expect(session()).toBe(before);
+      const sent = unwrapSend(
+        await client.dispatch({
+          content: [{ type: "text", text: "Start over" }],
+          delivery: "queue",
+          idempotencyKey: "after-fresh-start",
+          threadId: thread.id,
+          type: "thread.sendMessage",
+        }),
+      );
+      expect(session()).not.toBe(before);
+      expect(sent.run?.providerSessionId).toBe(session());
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("records a fresh-context session rotation as the Host's selection marker", async () => {
     const client = createClient();
     try {

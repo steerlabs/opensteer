@@ -4050,6 +4050,7 @@ export function advertisedCapabilities(
     "voice-run-v1",
     "thread-titles-v1",
     "message-origin-v1",
+    "task-message-model-v1",
     "task-marks-v1",
     "task-family-v1",
     "transcript-deferred-work-v1",

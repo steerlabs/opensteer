@@ -413,6 +413,7 @@ import type { NativeViewerSource } from "../host/surfaces.js";
 import { threadStopTarget } from "../host/thread-activity.js";
 import {
   resolveThreadPlacement,
+  canContinueThreadOnPlacement,
   threadPlacementOptions,
   type ThreadPlacementOption,
 } from "../host/thread-placement.js";
@@ -7972,6 +7973,8 @@ class MockHostState {
   private readonly integrations = createInitialIntegrationState(mockUserId);
   readonly chrome: MockChromeSignIns;
   private readonly nextRunOrdinals = new Map<string, number>();
+  /** Tasks whose next Run starts a new session, as Start fresh asked. */
+  private readonly freshStarts = new Set<string>();
   /** Queued messages per Thread in send order; a Run's seed is never here. */
   private readonly threadInputQueues = new Map<string, PendingMockInput[]>();
   /**
@@ -10131,7 +10134,18 @@ class MockHostState {
     readonly message: Message;
     readonly run: Run;
   } {
-    if (pending.input.freshContext) {
+    const placement = resolveThreadPlacement(this.snapshot.environments, this.snapshot.harnesses, {
+      environmentId: thread.environmentId,
+      harnessInstanceId: thread.harnessInstanceId,
+    });
+    // As the Host does, the Run applies the task's choice as it starts: its session carries on
+    // unless a fresh start was asked for or the chosen account cannot continue it.
+    const startsFresh = this.freshStarts.delete(thread.id);
+    if (
+      pending.input.freshContext ||
+      startsFresh ||
+      !canContinueThreadOnPlacement(thread, placement)
+    ) {
       thread = {
         ...thread,
         providerSessionId: createId("providerSession"),
@@ -10149,10 +10163,6 @@ class MockHostState {
     };
     const runOrdinal = this.nextRunOrdinals.get(thread.id) ?? 0;
     this.nextRunOrdinals.set(thread.id, runOrdinal + 1);
-    const placement = resolveThreadPlacement(this.snapshot.environments, this.snapshot.harnesses, {
-      environmentId: thread.environmentId,
-      harnessInstanceId: thread.harnessInstanceId,
-    });
     const message: Message = MessageSchema.parse({ ...pending.message, runId: run.id });
     const input: ThreadInput = ThreadInputSchema.parse({
       ...pending.input,
@@ -14024,15 +14034,14 @@ class MockHostState {
     );
     if (incompatible && !input.continuation)
       throw new Error("Review this account change before continuing.");
+    // A confirmed end of a session that could continue is a fresh start; the session itself
+    // changes only when the next Run starts, so picking back loses nothing.
+    if (input.continuation && !incompatible) this.freshStarts.add(thread.id);
     const harness = this.snapshot.harnesses.find((item) => item.id === input.harnessInstanceId);
     const updated: ThreadSummary = {
       ...thread,
       harnessInstanceId: input.harnessInstanceId,
       harnessLabel: harness?.name ?? thread.harnessLabel,
-      providerSessionId: input.continuation
-        ? createId("providerSession")
-        : thread.providerSessionId,
-      continuationIdentity: input.continuation ? null : thread.continuationIdentity,
       modelLabel: model.displayName,
       modelSelection: storedModelSelection(input.modelSelection, model),
       updatedAt: this.now().toISOString(),

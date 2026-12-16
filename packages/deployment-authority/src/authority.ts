@@ -200,8 +200,8 @@ export const HostCapabilitySchema = z.enum([
   /** `thread.sendMessage` and `voice.start` accept the sender's `origin`. */
   "message-origin-v1",
   /**
-   * No longer advertised: waiting messages follow their task's choice, so none carries one.
-   * 0.1.942 Homes advertise it.
+   * `thread.sendMessage` accepts `taskModel`. Only 0.1.942 apps write it; later Hosts accept and
+   * ignore it, so a message one of them saved still sends. A client strips it otherwise.
    */
   "task-message-model-v1",
 
