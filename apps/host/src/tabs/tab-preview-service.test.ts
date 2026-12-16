@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { TabId, UserId } from "@opensteer/core";
 import sharp from "sharp";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DiskTabPreviewBlobStore } from "./tab-preview-store.js";
 import {
   parseWebpDimensions,
   TAB_PREVIEW_MAX_HEIGHT,
@@ -104,33 +105,43 @@ async function tempDir() {
 }
 
 describe("TabPreviewService", () => {
-  it("normalizes tall JPEG screenshots with top-crop and 512px width cap and serves owner-scoped bytes", async () => {
-    const dir = await tempDir();
-    const repo = new MemoryTabPreviewRepo();
-    repo.seed(ownerA, tab1);
-    const service = new TabPreviewService({ repository: repo, dataDirectory: dir });
+  it.each([
+    [1000, 2000, 320, 640],
+    [390, 752, 332, 640],
+    [382, 575, 382, 575],
+    [1280, 720, 512, 288],
+    [1000, 9000, 256, 640],
+  ])(
+    "fits %i × %i within the preview budget and serves owner-scoped bytes",
+    async (width, height, w, h) => {
+      const dir = await tempDir();
+      const repo = new MemoryTabPreviewRepo();
+      repo.seed(ownerA, tab1);
+      const service = new TabPreviewService({ repository: repo, dataDirectory: dir });
 
-    const jpeg = await sharp({
-      create: { width: 1000, height: 2000, channels: 3, background: { r: 30, g: 120, b: 200 } },
-    })
-      .jpeg({ quality: 85 })
-      .toBuffer();
+      const jpeg = await sharp({
+        create: { width, height, channels: 3, background: { r: 30, g: 120, b: 200 } },
+      })
+        .jpeg({ quality: 85 })
+        .toBuffer();
 
-    const preview = await service.put(ownerA, tab1, { bytes: jpeg, force: true });
-    expect(preview).not.toBeNull();
-    expect(preview!.width).toBe(TAB_PREVIEW_MAX_WIDTH);
-    expect(preview!.height).toBe(TAB_PREVIEW_MAX_HEIGHT);
+      const preview = await service.put(ownerA, tab1, { bytes: jpeg, force: true });
+      expect(preview).not.toBeNull();
+      expect(preview!.width).toBeLessThanOrEqual(TAB_PREVIEW_MAX_WIDTH);
+      expect(preview!.height).toBeLessThanOrEqual(TAB_PREVIEW_MAX_HEIGHT);
+      expect(preview).toMatchObject({ width: w, height: h });
 
-    const fetched = await service.get(ownerA, tab1, preview!.ref);
-    expect(fetched).not.toBeNull();
-    expect(parseWebpDimensions(fetched!)).toEqual({
-      width: TAB_PREVIEW_MAX_WIDTH,
-      height: TAB_PREVIEW_MAX_HEIGHT,
-    });
+      const fetched = await service.get(ownerA, tab1, preview!.ref);
+      expect(fetched).not.toBeNull();
+      expect(parseWebpDimensions(fetched!)).toEqual({
+        width: w,
+        height: h,
+      });
 
-    // Different owner cannot read the preview even with the exact ref.
-    expect(await service.get(ownerB, tab1, preview!.ref)).toBeNull();
-  });
+      // Different owner cannot read the preview even with the exact ref.
+      expect(await service.get(ownerB, tab1, preview!.ref)).toBeNull();
+    },
+  );
 
   it("uses validate-fast path for canonical WebP without re-encoding", async () => {
     const dir = await tempDir();
@@ -139,13 +150,13 @@ describe("TabPreviewService", () => {
     const service = new TabPreviewService({ repository: repo, dataDirectory: dir });
 
     const webp = await sharp({
-      create: { width: 400, height: 300, channels: 3, background: { r: 240, g: 80, b: 40 } },
+      create: { width: 320, height: 640, channels: 3, background: { r: 240, g: 80, b: 40 } },
     })
       .webp({ quality: 60 })
       .toBuffer();
 
     const preview = await service.put(ownerA, tab1, { bytes: webp, force: true });
-    expect(preview).toMatchObject({ width: 400, height: 300 });
+    expect(preview).toMatchObject({ width: 320, height: 640 });
     const fetched = await service.get(ownerA, tab1, preview!.ref);
     expect(fetched?.equals(webp)).toBe(true);
   });
@@ -206,5 +217,37 @@ describe("TabPreviewService", () => {
     repo.rows.delete(`${ownerA}:${tab2}`);
     expect(await service.sweep()).toBe(1);
     expect(await service.get(ownerA, tab1, p1!.ref)).not.toBeNull();
+  });
+
+  it("fences a replaced picture during a blob write and a protected picture during a read", async () => {
+    const repo = new MemoryTabPreviewRepo();
+    repo.seed(ownerA, tab1);
+    const blobs = new DiskTabPreviewBlobStore(await tempDir());
+    const service = new TabPreviewService({ repository: repo, blobs });
+    const bytes = await sharp({
+      create: { width: 320, height: 240, channels: 3, background: "#369" },
+    })
+      .webp()
+      .toBuffer();
+    let current = true;
+    const put = blobs.put.bind(blobs);
+    vi.spyOn(blobs, "put").mockImplementationOnce(async (...args) => {
+      await put(...args);
+      current = false;
+    });
+    expect(await service.put(ownerA, tab1, { bytes, isCurrent: () => current })).toBeNull();
+    expect(await repo.activePreviewRefs()).toEqual([]);
+    expect(await service.sweep()).toBe(0);
+
+    const saved = await service.put(ownerA, tab1, { bytes });
+    const get = blobs.get.bind(blobs);
+    vi.spyOn(blobs, "get").mockImplementationOnce(async (...args) => {
+      const data = await get(...args);
+      await service.suppress(ownerA, tab1);
+      service.unsuppress(ownerA, tab1);
+      return data;
+    });
+    expect(await service.get(ownerA, tab1, saved!.ref)).toBeNull();
+    expect(await service.put(ownerA, tab1, { bytes })).not.toBeNull();
   });
 });

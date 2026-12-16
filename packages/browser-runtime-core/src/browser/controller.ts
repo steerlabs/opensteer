@@ -27,6 +27,7 @@ import {
   BrowserClientMessageSchema,
   BrowserContextCandidateSchema,
   browserHostMethods,
+  browserTabPreviewLimits,
   BrowserSessionTabOpenCommandSchema,
   browserStateImportRuntimeTimeoutMs,
   BrowserSurfaceIdSchema,
@@ -301,6 +302,51 @@ const personSaveFieldLimit = 256;
 /** A setup offer is not backed by a broker deadline. */
 const personSaveSetupOfferMs = 2 * 60_000;
 
+/**
+ * Runs in a private world. Only a boolean leaves the renderer. A background page can
+ * have no DOM focus while a password, payment or verification field is still visible.
+ */
+function previewAllowed(token: string, before: boolean, timeout: number): boolean {
+  const state = globalThis as typeof globalThis & { previewToken?: string | null };
+  if (!before && state.previewToken !== token) return false;
+  state.previewToken = before ? token : null;
+  const signal = before ? AbortSignal.timeout(timeout) : undefined;
+  const roots: (Document | ShadowRoot)[] = [document];
+  let remaining = 50_000;
+  for (const root of roots) {
+    // Also reject a focus change that ends again before the second check.
+    if (signal)
+      root.addEventListener(
+        "focusin",
+        () => {
+          state.previewToken = null;
+        },
+        { capture: true, signal },
+      );
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (--remaining < 0) return false;
+      const element = node as Element;
+      if (element.shadowRoot) roots.push(element.shadowRoot);
+      if (element.localName === "iframe" || element.localName === "frame") {
+        if (!element.checkVisibility()) continue;
+        const frame = (element as HTMLIFrameElement).contentDocument;
+        if (!frame) return false;
+        roots.push(frame);
+      }
+      if (
+        ((element as HTMLInputElement).type === "password" ||
+          /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[^\s]+)(?:$|\s)/i.test(
+            element.getAttribute("autocomplete") ?? "",
+          )) &&
+        (element === root.activeElement || element.checkVisibility())
+      )
+        return false;
+    }
+  }
+  return true;
+}
+
 export class BrowserController {
   private readonly sessionState: BrowserControllerOptions["sessionState"];
   private readonly personAuthority: BrowserLoginAuthority | undefined;
@@ -369,6 +415,7 @@ export class BrowserController {
    * page's dialogs and changes, and the page counts as viewed. Pictures travel over the media link.
    */
   private readonly viewerSubscriptions = new Map<BrowserSurfaceId, DialogFollower>();
+  private readonly viewerReleases = new Map<BrowserSurfaceId, Promise<void>>();
   private readonly mediaStreams = new Map<number, TabStream>();
   private mediaSink: TabStreamSink | undefined;
   private readonly onStreamDiagnostic: ((diagnostic: TabStreamDiagnostic) => void) | undefined;
@@ -566,7 +613,13 @@ export class BrowserController {
   }
 
   sleepProtection(id: BrowserSurfaceId): "viewer" | "held-input" | "sign-in" | null {
-    if (this.viewerSubscriptions.has(id) || this.findMediaStream(id) !== undefined) return "viewer";
+    if (this.findMediaStream(id) !== undefined) return "viewer";
+    return this.previewProtection(id);
+  }
+
+  /** The media producer can linger after the last viewer leaves. */
+  private previewProtection(id: BrowserSurfaceId): "viewer" | "held-input" | "sign-in" | null {
+    if (this.viewerSubscriptions.has(id)) return "viewer";
     if (this.gestures.has(id) || this.keyOwners.has(id)) return "held-input";
     if (
       this.personOffers.has(id) ||
@@ -991,6 +1044,24 @@ export class BrowserController {
     if (message.type === "home.addresses")
       return this.cdpRouter.setHomeAddresses(message.homeAddresses);
     if (!isCdpRequest(message)) return this.enqueueCommand(message);
+    // A passive read must not end an edit, invalidate the clipboard or enter an input lane.
+    if (message.command.method === browserHostMethods.tabPreview) {
+      const stop = new AbortController();
+      return withTimeout(
+        this.tabPreview(message.command.parameters, stop.signal),
+        browserTabPreviewLimits.captureMs,
+        {
+          timeoutError: () => {
+            stop.abort();
+            return new Error("Tab preview timed out.");
+          },
+        },
+      )
+        .catch(() => null)
+        .then((data) =>
+          this.send({ type: "cdp.result", requestId: message.requestId, result: { data } }),
+        );
+    }
     if (message.command.method === browserHostMethods.cancelScriptCommand)
       return this.cancelScriptCommand(message);
     // An open, and a wake that waits for its page (V3), are cancellable without an attachment.
@@ -1161,7 +1232,15 @@ export class BrowserController {
       // Selecting or retaining a page cannot wait behind the input that opened
       // its dialog. Selection cancels the departing producer's pending work;
       // input admitted earlier already names its original surface.
-      return this.run(message, this.pageOf(message));
+      const dispatched = this.run(message, this.pageOf(message));
+      if (message.type !== "stream.unsubscribe" || !message.surfaceId) return dispatched;
+      // The immediately following preview can arrive in the same socket read, before
+      // dispatch has finished removing the viewer. Only that page needs to wait.
+      const id = message.surfaceId;
+      this.viewerReleases.set(id, dispatched);
+      return dispatched.finally(() => {
+        if (this.viewerReleases.get(id) === dispatched) this.viewerReleases.delete(id);
+      });
     }
     if (
       message.type === "cdp.command" &&
@@ -1502,13 +1581,14 @@ export class BrowserController {
   private async writeViewport(
     message: Extract<BrowserClientMessage, { type: "viewport.follow" | "viewport.set" }>,
   ): Promise<void> {
-    const { surfaceId, width, height } = message;
+    const { surfaceId, width, height, mobile } = message;
+    const size = { width, height, ...(mobile ? { mobile } : {}) };
     const holder = message.producerId ?? null;
     const release = () => this.prepareResize(surfaceId);
     try {
       if (message.type === "viewport.follow")
-        await this.ledger.followViewport(surfaceId, holder, { width, height }, release);
-      else await this.ledger.claimViewport(surfaceId, holder, { width, height }, release);
+        await this.ledger.followViewport(surfaceId, holder, size, release);
+      else await this.ledger.claimViewport(surfaceId, holder, size, release);
     } catch (error) {
       if (isBrowserPlacementRetry(error)) return;
       const failure = normalizeControllerError(error);
@@ -3392,6 +3472,8 @@ export class BrowserController {
   private updateTab(id: BrowserSurfaceId, closed = false): void {
     const previousIcon = this.tabRows.get(id)?.icon;
     const row = closed ? undefined : this.ledger.toRecord(id);
+    // Older Hosts parse a strict record. Only the wire copy loses the layout field.
+    if (row && this.claims.mobileViewport !== 1) delete row.mobileViewport;
     if (previousIcon !== row?.icon) {
       if (previousIcon) {
         const count = this.tabIconReferences.get(previousIcon)! - 1;
@@ -4001,6 +4083,83 @@ export class BrowserController {
       });
     this.cdpRouter.admitPageResult(capture, budget);
     return capture;
+  }
+
+  /** One small picture of an existing document. Never select, wake, resize or retain a tab. */
+  private async tabPreview(
+    parameters: CdpCommand["parameters"],
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    const id = BrowserSurfaceIdSchema.parse(parameters?.surfaceId);
+    await this.viewerReleases.get(id);
+    const binding = this.ledger.binding(id);
+    const layout = this.ledger.viewportOf(id);
+    if (!layout || !binding || !parameters?.documentId) return null;
+    const { page, surface } = binding;
+    const current = () => {
+      const now = this.ledger.binding(id);
+      return (
+        !signal.aborted &&
+        !this.closed &&
+        now?.page === page &&
+        !page.isClosed() &&
+        now.surface.documentId === parameters.documentId &&
+        now.surface.geometryRevision === surface.geometryRevision &&
+        now.surface.state === "live" &&
+        !now.surface.loading &&
+        !now.surface.navigationFailed &&
+        !now.surface.pendingUrl &&
+        now.surface.url === surface.url &&
+        page.url() === this.ledger.committedUrl(id) &&
+        !this.ledger.dialogOpen(id) &&
+        !this.ledger.wakeUnfinished(id) &&
+        !this.previewProtection(id) &&
+        !this.saveOffers.has(id)
+      );
+    };
+    if (!current() || !/^https?:\/\//u.test(surface.url)) return null;
+    // Some sessions have no editing observer. Require an affirmative answer in the
+    // same isolated world on both sides of the capture, even in those sessions.
+    const { executionContextId } = await binding.cdp.send<{ executionContextId: number }>(
+      "Page.createIsolatedWorld",
+      { frameId: binding.targetId, worldName: "opensteer-preview" },
+    );
+    if (!Number.isSafeInteger(executionContextId)) return null;
+    const token = randomUUID();
+    const allowed = async (before: boolean) => {
+      if (!current() || (await this.observers.get(id)?.observer.sensitive())) return false;
+      const { result, exceptionDetails } = await binding.cdp.send<{
+        result?: { value?: unknown };
+        exceptionDetails?: unknown;
+      }>("Runtime.evaluate", {
+        contextId: executionContextId,
+        expression: `(${previewAllowed.toString()})(${JSON.stringify(token)}, ${before}, ${browserTabPreviewLimits.captureMs})`,
+        returnByValue: true,
+        silent: true,
+      });
+      return !exceptionDetails && result?.value === true && current();
+    };
+    if (!(await allowed(true))) return null;
+    const { width, height, maxHeightRatio, maxBytes } = browserTabPreviewLimits;
+    const clipHeight = Math.min(layout.height, Math.round(layout.width * maxHeightRatio));
+    const { data } = await page.captureViewport(
+      {
+        format: "jpeg",
+        layout,
+        pageScale: 1,
+        quality: 70,
+        maxImageBytes: maxBytes,
+        clip: {
+          x: 0,
+          y: 0,
+          width: layout.width,
+          height: clipHeight,
+          scale: Math.min(1, width / layout.width, height / clipHeight),
+        },
+      },
+      signal,
+    );
+    return (await allowed(false)) ? data : null;
   }
 
   private async dispatchHostRead(

@@ -24,8 +24,8 @@ import Animated, {
   useSharedValue,
   type SharedValue,
 } from "react-native-reanimated";
-import { bottomBarHeight, bottomBarRim, tabDockInset } from "../shell/bottom-bar-metrics.js";
-import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
+import { bottomToolbarHeight, bottomBarRim, tabDockInset } from "../shell/bottom-bar-metrics.js";
+import { color, headerFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { NativeMenu, type NativeMenuSection } from "../thread/composer-menu.js";
 import { GlassSurface } from "../ui/glass.js";
 import { physicalSide } from "../ui/physical-edges.js";
@@ -177,9 +177,13 @@ export const ToolbarButton = memo(function ToolbarButton(props: {
         ) : (
           <View style={[styles.count, { borderColor: tint }]}>
             <AppText
-              maxFontSizeMultiplier={controlFontScaleLimit}
+              maxFontSizeMultiplier={headerFontScaleLimit}
               numberOfLines={1}
-              style={[styles.countText, { color: tint }]}
+              style={[
+                styles.countText,
+                count.drawn.length > 2 && styles.longCount,
+                { color: tint },
+              ]}
             >
               {count.drawn}
             </AppText>
@@ -618,7 +622,7 @@ const styles = StyleSheet.create({
   },
   // Aligned to `bottomBarHeight` so the capsule center matches `PageRail`, `TabDock` and Home's composer.
   bottom: {
-    minHeight: bottomBarHeight + space[6],
+    minHeight: bottomToolbarHeight,
     paddingBottom: 0,
     paddingTop: space[6],
   },
@@ -647,12 +651,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     borderRadius: radius.xs,
     borderWidth: 1.75,
-    height: 21,
+    minHeight: 21,
     justifyContent: "center",
     minWidth: 21,
     paddingHorizontal: 3,
   },
-  countText: { fontSize: 12, fontWeight: "700", lineHeight: 15 },
+  countText: { fontSize: 12, fontWeight: "700", lineHeight: 15, fontVariant: ["tabular-nums"] },
+  longCount: { fontSize: 10 },
   group: {
     borderColor: color.lineStrong,
     borderRadius: radius.full,

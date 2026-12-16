@@ -1,4 +1,4 @@
-import type { HostClient, StartPageResult } from "@opensteer/client/host";
+import type { HostClient } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import {
@@ -13,10 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import {
-  AccessibilityInfo,
-  ActivityIndicator,
   BackHandler,
-  FlatList,
   I18nManager,
   Keyboard,
   Platform,
@@ -36,13 +33,14 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
+import { useOpeningViewport } from "../browser/opening-viewport.js";
 import { BrowseWith } from "../omnibox/browse-with.js";
 import { OmniboxField } from "../omnibox/omnibox-field.js";
 import {
   omniboxAccessibilityHint,
   omniboxAccessibilityLabel,
 } from "../omnibox/omnibox-placeholder.js";
-import { MatchRow } from "../omnibox/omnibox-rows.js";
+import { OmniboxRows } from "../omnibox/omnibox-rows.js";
 import { useOmnibox } from "../omnibox/use-omnibox.js";
 import { bottomBarHeight, bottomBarRim, useBottomBar } from "../shell/bottom-bar.js";
 import { bottomBarGlyph } from "../shell/bottom-bar-glyph.js";
@@ -53,9 +51,9 @@ import { ActionLine } from "../ui/action-line.js";
 import { GlassSurface } from "../ui/glass.js";
 import { dockOffset, useKeyboardLift } from "../ui/keyboard-lift.js";
 import { appear, duration, enter, exit } from "../ui/motion.js";
+import { useContentInsets } from "../ui/pane.js";
 import { physicalPadding } from "../ui/physical-edges.js";
 import { AppText } from "../ui/primitives.js";
-import { ClearSearch } from "../ui/search-field.js";
 import { Symbol } from "../ui/symbol.js";
 import { estimatedCancelWidth, estimatedDoneWidth, tabsBarFit } from "./tabs-bar-fit.js";
 
@@ -123,6 +121,7 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
   const navigation = useNavigation();
   const rtl = I18nManager?.isRTL === true;
   const window = useWindowDimensions();
+  const viewport = useOpeningViewport(window, useContentInsets());
   const bottomBar = useBottomBar();
   const dockRoom = use(TabDockRoomContext);
   const inputRef = useRef<TextInputInstance>(null);
@@ -185,7 +184,7 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
   );
 
   const omnibox = useOmnibox({
-    viewport: { width: Math.round(window.width), height: Math.round(window.height) },
+    viewport,
     actionKey,
     active: engaged,
     deploymentId,
@@ -244,18 +243,6 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
     });
     return () => sub.remove();
   }, [cancel, engaged, isFocused, plusMenu, shown]);
-
-  // Announce result counts to screen readers after typing pauses briefly.
-  useEffect(() => {
-    if (!typing) return;
-    const count = omnibox.results.length;
-    const timer = setTimeout(() => {
-      AccessibilityInfo.announceForAccessibility?.(
-        count === 0 ? "No results" : count === 1 ? "1 result" : `${count} results`,
-      );
-    }, 600);
-    return () => clearTimeout(timer);
-  }, [omnibox.results.length, typing]);
 
   // Keyboard lift on UI thread: FlatList never re-lays out when the keyboard rises or falls.
   const followKeyboard = !(props.sheet === true && Platform.OS === "android");
@@ -394,21 +381,6 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
     [onNewGuestTab],
   );
 
-  const renderResult = useCallback(
-    ({ item, index }: { readonly item: StartPageResult; readonly index: number }) => (
-      <MatchRow
-        default={index === 0}
-        hostClient={hostClient}
-        onChoose={omnibox.choose}
-        opening={omnibox.openingKey === item.key}
-        profileId={omnibox.profileId}
-        result={item}
-        separated={index < omnibox.results.length - 1}
-      />
-    ),
-    [hostClient, omnibox.choose, omnibox.openingKey, omnibox.profileId, omnibox.results.length],
-  );
-
   const barPad = useMemo(
     () => physicalPadding(bottomBar.left, bottomBar.right, rtl),
     [bottomBar.left, bottomBar.right, rtl],
@@ -440,37 +412,24 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
       {/* Keep the native parent even without results. Otherwise Fabric flattens this view
           until it becomes modal, detaching the focused input on the first character. */}
       <View accessibilityViewIsModal={typing} collapsable={false} pointerEvents="box-none">
-        {typing ? (
+        {omnibox.showResults ? (
           <Animated.View
             entering={enter}
             exiting={exit}
             pointerEvents="box-none"
-            style={[styles.resultsAnchor, { bottom: resultsBottom }]}
+            style={[styles.resultsAnchor, bottomBar.column, barPad]}
           >
-            <View pointerEvents="box-none" style={[bottomBar.column, barPad]}>
-              <Animated.View
-                style={[styles.resultsCard, resultsMaxHeightStyle]}
-                testID="tabs-omnibox-results"
-              >
-                {omnibox.results.length === 0 ? (
-                  <View style={styles.emptyResults}>
-                    <AppText role="secondary" tone="muted">
-                      {emptyWords}
-                    </AppText>
-                  </View>
-                ) : (
-                  <FlatList
-                    data={omnibox.results}
-                    inverted
-                    keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-                    keyboardShouldPersistTaps="handled"
-                    keyExtractor={resultKey}
-                    renderItem={renderResult}
-                    showsVerticalScrollIndicator={false}
-                  />
-                )}
-              </Animated.View>
-            </View>
+            <OmniboxRows
+              empty={emptyWords}
+              guestPicker={omnibox.guestPicker}
+              hostClient={hostClient}
+              onChoose={omnibox.choose}
+              opening={omnibox.openingKey}
+              profileId={omnibox.profileId}
+              results={omnibox.results}
+              style={resultsMaxHeightStyle}
+              testID="tabs-omnibox-results"
+            />
           </Animated.View>
         ) : null}
 
@@ -521,7 +480,7 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
               style={[styles.plusWrap, plusStyle]}
               testID="tabs-plus-slot"
             >
-              <GlassSurface interactive shape="capsule" style={styles.round}>
+              <GlassSurface interactive shape="capsule" style={styles.round} tint={color.floatTint}>
                 <Pressable
                   accessibilityActions={[
                     { label: "Reopen closed tab", name: "reopen" },
@@ -559,15 +518,12 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
               style={[styles.searchSlot, fieldSlotStyle]}
               testID="tabs-search-slot"
             >
-              <GlassSurface shape="capsule" style={styles.search}>
-                {omnibox.openingKey !== null ? (
-                  <ActivityIndicator color={color.muted} size="small" />
-                ) : (
-                  <Symbol name="magnifyingglass" size={15} tint={color.muted} />
-                )}
+              <GlassSurface shape="capsule" style={styles.search} tint={color.floatTint}>
+                <Symbol name="magnifyingglass" size={15} tint={color.muted} />
                 <OmniboxField
                   accessibilityHint={omniboxAccessibilityHint}
                   accessibilityLabel={omniboxAccessibilityLabel(omnibox.browsing)}
+                  loading={omnibox.openingKey !== null}
                   onBlur={handleBlur}
                   onChangeText={setQuery}
                   onFocus={handleFocus}
@@ -578,9 +534,6 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
                   testID="tabs-omnibox-field"
                   value={query}
                 />
-                {Platform.OS === "ios" || query === "" ? null : (
-                  <ClearSearch onClear={() => setQuery("")} />
-                )}
               </GlassSurface>
             </Animated.View>
 
@@ -618,7 +571,12 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
               style={[styles.trailingAction, { end: trailingEnd }, cancelStyle]}
               testID="tabs-cancel-slot"
             >
-              <GlassSurface interactive shape="capsule" style={styles.cancelGlass}>
+              <GlassSurface
+                interactive
+                shape="capsule"
+                style={styles.cancelGlass}
+                tint={color.floatTint}
+              >
                 <Pressable
                   accessibilityHint="Clears the search and closes results"
                   accessibilityLabel="Cancel"
@@ -642,8 +600,6 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
     </Animated.View>
   );
 });
-
-const resultKey = (item: StartPageResult) => item.key;
 
 /** What holding `+` offers: the last closed tab back, or a blank Guest tab. */
 function PlusMenu(props: {
@@ -676,8 +632,12 @@ function PlusMenu(props: {
         ]}
         testID="tabs-plus-menu"
       >
-        <GlassSurface style={styles.popoverGlass}>
-          <ScrollView bounces={false} showsVerticalScrollIndicator={false}>
+        <GlassSurface style={styles.popoverGlass} tint={color.floatTint}>
+          <ScrollView
+            bounces={false}
+            showsVerticalScrollIndicator={false}
+            style={styles.menuScroll}
+          >
             <MenuLine icon="clock" label="Reopen closed tab" onPress={props.onReopen} />
             {props.onGuest === null ? null : (
               <MenuLine icon="person.crop.circle" label="New Guest tab" onPress={props.onGuest} />
@@ -742,7 +702,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[16],
   },
   doneText: { color: color.inkOnEmber, fontWeight: "600" },
-  emptyResults: { alignItems: "center", paddingHorizontal: space[16], paddingVertical: space[20] },
   menuLine: {
     alignItems: "center",
     flexDirection: "row",
@@ -753,18 +712,13 @@ const styles = StyleSheet.create({
   },
   menuLinePressed: { backgroundColor: color.surfacePressed },
   menuLineText: { flexShrink: 1 },
+  // Scroll only when the actions outgrow the space above the button.
+  menuScroll: { flexGrow: 0 },
   plusWrap: { height: bottomBarHeight, overflow: "hidden" },
   popover: { alignSelf: "flex-start", marginBottom: space[8] },
-  popoverGlass: { overflow: "hidden", paddingVertical: space[4] },
+  popoverGlass: { flexShrink: 1, overflow: "hidden", paddingVertical: space[4] },
   pressed: { opacity: 0.72 },
-  resultsAnchor: { alignItems: "center", left: 0, position: "absolute", right: 0 },
-  resultsCard: {
-    backgroundColor: color.surface,
-    borderColor: color.line,
-    borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: "hidden",
-  },
+  resultsAnchor: { marginBottom: space[8] },
   round: {
     borderColor: color.lineStrong,
     borderWidth: bottomBarRim,

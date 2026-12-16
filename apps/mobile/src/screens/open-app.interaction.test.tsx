@@ -15,14 +15,14 @@ import {
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { computerReasonWords } from "@opensteer/client/integrations";
-import { BrowserProfileIdSchema, WindowIdSchema, type Tab } from "@opensteer/core";
+import { BrowserProfileIdSchema, DeviceIdSchema, WindowIdSchema, type Tab } from "@opensteer/core";
 import type { PluginSummaryView } from "@opensteer/protocol";
 import { createBrowsingChoiceStorage } from "../client/browsing-choice-storage.js";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
 import { bindLocalTabs } from "../browser/local-tabs.js";
 import { FakePhoneBrowserNative } from "../phone-browser/fake-native.test-support.js";
 import { PhoneBrowserManager } from "../phone-browser/manager.js";
-import { OpenAppScreen } from "./open-app.js";
+import { OpenAppScreen, type OpenAppRoute } from "./open-app.js";
 
 vi.mock("expo-haptics", () => ({
   NotificationFeedbackType: { Error: "error", Success: "success", Warning: "warning" },
@@ -39,6 +39,7 @@ const state = vi.hoisted(() => ({
   host: null as MockHostClient | null,
   focused: true,
   blurListeners: new Set<() => void>(),
+  dismissKeyboard: vi.fn(),
   goBack: vi.fn(),
   dispatch: vi.fn(),
   setOptions: vi.fn(),
@@ -75,6 +76,7 @@ vi.mock("../ui/mobile-client-context.js", () => ({
   }),
 }));
 vi.mock("../ui/pane.js", () => ({
+  useTopBand: () => ({ under: 0 }),
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
 vi.mock("../computers/app-mark.js", () => ({ AppMark: () => null, MacAppIcon: () => null }));
@@ -88,10 +90,10 @@ vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 vi.mock("../ui/address-text.js", () => ({
   AddressText: (props: { value: string }) => <span>{props.value}</span>,
 }));
-vi.mock(
-  "react-native-keyboard-controller",
-  async () => (await import("../../test-support/tab-screen-mocks.js")).keyboardController,
-);
+vi.mock("react-native-keyboard-controller", async () => ({
+  ...(await import("../../test-support/tab-screen-mocks.js")).keyboardController,
+  KeyboardController: { dismiss: state.dismissKeyboard },
+}));
 vi.mock(
   "../ui/keyboard.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).keyboard,
@@ -165,7 +167,9 @@ vi.mock("@expo/ui/community/menu", () => ({
     </div>
   ),
 }));
-vi.mock("react-native", () => ({
+vi.mock("react-native", async () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+  FlatList: (await import("../../test-support/tab-screen-mocks.js")).reactNative.FlatList,
   I18nManager: { isRTL: false },
   Platform: {
     OS: "ios",
@@ -232,12 +236,14 @@ vi.mock("react-native", () => ({
   ),
   Image: () => <i data-favicon="" />,
   TextInput: (props: {
+    autoFocus?: boolean;
     accessibilityLabel: string;
     onChangeText: (text: string) => void;
     onSubmitEditing: () => void;
     value: string;
   }) => (
     <input
+      autoFocus={props.autoFocus}
       aria-label={props.accessibilityLabel}
       onChange={(event) => props.onChangeText(event.currentTarget.value)}
       onKeyDown={(event) => {
@@ -291,7 +297,7 @@ async function setup(options: { readonly guest?: boolean; readonly host?: MockHo
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  const render = () =>
+  const render = (fromPage?: OpenAppRoute["fromPage"]) =>
     act(async () =>
       root!.render(
         <OpenAppScreen
@@ -299,6 +305,7 @@ async function setup(options: { readonly guest?: boolean; readonly host?: MockHo
             params: {
               deploymentId: "deployment",
               ...(options.guest === true ? { guest: true } : {}),
+              ...(fromPage ? { fromPage } : {}),
             },
           }}
         />,
@@ -431,6 +438,7 @@ it("is a page with a tab's bar, whose Back leaves it having opened nothing", asy
   // No sheet's bar: Back and the field stand in the bar a tab has.
   expect(container.querySelector("h1")).toBeNull();
   const bar = container.querySelector('[data-testid="new-tab-bar"]')!;
+  expect(document.activeElement).toBe(bar.querySelector("input"));
   expect(bar.contains(button("Back"))).toBe(true);
   expect(
     bar.contains(container.querySelector('input[aria-label="Search websites, apps and devices"]')),
@@ -946,6 +954,88 @@ it.each([
   expect(container.textContent).not.toContain("The new tab can’t be shown right now.");
 });
 
+it("asks where to open Guest only when the Host needs a choice, preserving the address and opening once", async () => {
+  const w = await setup({ guest: true });
+  await w.render();
+  await type("example.org");
+  await submit();
+  expect(state.dispatch).not.toHaveBeenCalled();
+  expect(container.querySelector("input")?.value).toBe("example.org");
+  expect(container.querySelector('[data-role="action-line"]')).toBeNull();
+  expect(
+    [...container.querySelectorAll('[aria-label^="Open as Guest on "]')].map((el) =>
+      el.getAttribute("aria-label"),
+    ),
+  ).toEqual(["Open as Guest on Mac mini", "Open as Guest on Studio Mac"]);
+  await submit();
+  expect(w.open).toHaveBeenCalledOnce();
+  expect(state.dismissKeyboard).not.toHaveBeenCalled();
+  const mac = button("Open as Guest on Mac mini");
+  await act(async () => {
+    mac.click();
+    mac.click();
+  });
+  expect(w.open).toHaveBeenCalledTimes(2);
+  expect(w.open).toHaveBeenLastCalledWith(
+    {
+      computerId: w.app.machineId,
+      guest: true,
+      kind: "page",
+      url: "https://example.org/",
+      viewport: { width: 393, height: 788 },
+    },
+    { typed: true },
+  );
+  const tab = await openedTab(w.open);
+  expect(state.dismissKeyboard).toHaveBeenCalledOnce();
+  expect(state.dismissKeyboard.mock.invocationCallOrder[0]).toBeLessThan(
+    state.dispatch.mock.invocationCallOrder[0]!,
+  );
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: "REPLACE",
+    payload: {
+      name: "WorkspaceBrowser",
+      params: { arrival: "new-tab", deploymentId: "deployment", tabId: tab.tabId },
+    },
+  });
+  expect(w.host.browserPreferences.lastBrowsingChoice).toEqual({ kind: "guest" });
+});
+
+it("retires a Guest computer choice on edit, dismiss, changing profile or leaving New tab", async () => {
+  const w = await setup();
+  const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+  await w.render();
+  const choices = () => container.querySelector('[aria-label^="Open as Guest on "]');
+  await type("example.org");
+  await submit();
+  expect(choices()).not.toBeNull();
+  await type("example.net");
+  expect(choices()).toBeNull();
+  await type("example.org");
+  expect(choices()).toBeNull();
+  await submit();
+  await press("Cancel computer selection");
+  expect(choices()).toBeNull();
+  expect(container.querySelector("input")?.value).toBe("example.org");
+  await submit();
+  expect(choices()).not.toBeNull();
+  await act(async () => {
+    for (const blur of state.blurListeners) blur();
+  });
+  expect(choices()).toBeNull();
+  await submit();
+  expect(choices()).not.toBeNull();
+  await press("Work · Mac mini");
+  expect(choices()).toBeNull();
+  expect(state.dispatch).not.toHaveBeenCalled();
+  await submit();
+  expect(w.open).toHaveBeenLastCalledWith(
+    expect.objectContaining({ profileId: work.id, url: "https://example.org/" }),
+    { typed: true },
+  );
+  expect(state.dispatch).toHaveBeenCalledOnce();
+});
+
 it("opens what is typed as a site, or else as a search, with the chosen profile", async () => {
   const w = await setup();
   await w.render();
@@ -956,7 +1046,13 @@ it("opens what is typed as a site, or else as a search, with the chosen profile"
   ).toContain("Go to site · Guest");
   await submit();
   expect(w.open.mock.calls.at(-1)).toEqual([
-    { guest: true, kind: "page", url: "https://example.com/" },
+    {
+      guest: true,
+      kind: "page",
+      url: "https://example.com/",
+      viewport: { width: 393, height: 788 },
+    },
+    { typed: true },
   ]);
   await w.render();
   await type("cheap flights");
@@ -966,6 +1062,7 @@ it("opens what is typed as a site, or else as a search, with the chosen profile"
       guest: true,
       kind: "page",
       url: "https://www.google.com/search?q=cheap%20flights",
+      viewport: { width: 393, height: 788 },
     },
   ]);
 });
@@ -1057,6 +1154,53 @@ it("over a tab, shows what is chosen in that tab's own screen and fades away, ne
   );
 });
 
+it.each(["profile", "guest"])(
+  "opens a remote %s destination once, preserving the opener for Back and the original task",
+  async (kind) => {
+    state.routes = [
+      { key: "page", name: "WorkspaceBrowser" },
+      { key: "new-tab", name: "OpenApp" },
+    ];
+    const w = await setup();
+    const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+    const computerId = DeviceIdSchema.parse(work.homeRunnerId);
+    w.host.browserPreferences.lastBrowsingChoice =
+      kind === "guest" ? { kind: "profile", profileId: work.id } : { kind: "guest" };
+    await w.render({
+      browser: kind === "guest" ? { computerId } : { profileId: work.id },
+      threadId: "thread-1",
+    });
+    expect(document.activeElement).toBe(container.querySelector("input"));
+    expect(w.open).not.toHaveBeenCalled();
+    await type("example.org");
+    await submit();
+    expect(w.open).toHaveBeenCalledTimes(1);
+    expect(w.open).toHaveBeenCalledWith(
+      {
+        kind: "page",
+        ...(kind === "guest" ? { guest: true, computerId } : { profileId: work.id }),
+        url: "https://example.org/",
+        viewport: { width: 393, height: 788 },
+      },
+      { typed: true },
+    );
+    const tab = await openedTab(w.open);
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "REPLACE",
+      payload: {
+        name: "WorkspaceBrowser",
+        params: {
+          deploymentId: "deployment",
+          threadId: "thread-1",
+          tabId: tab.tabId,
+          arrival: "new-tab",
+        },
+      },
+    });
+    expect(state.goBack).not.toHaveBeenCalled();
+  },
+);
+
 it("says at the foot when an open fails, and opens nothing else meanwhile", async () => {
   const w = await setup();
   w.open.mockRejectedValueOnce(new Error("Port in use"));
@@ -1085,7 +1229,13 @@ it("remembers the profile chosen from Browse with, and opens sites with it", asy
   await type("example.com");
   await submit();
   expect(w.open.mock.calls.at(-1)).toEqual([
-    { kind: "page", profileId: work.id, url: "https://example.com/" },
+    {
+      kind: "page",
+      profileId: work.id,
+      url: "https://example.com/",
+      viewport: { width: 393, height: 788 },
+    },
+    { typed: true },
   ]);
 });
 
@@ -1124,11 +1274,21 @@ it("shows the sites of every profile among Recent, each naming and opening in it
   ]);
   await act(async () => tile("example.org, Work").click());
   expect(w.open.mock.calls.at(-1)).toEqual([
-    { kind: "page", profileId: work.id, url: "https://www.example.org/" },
+    {
+      kind: "page",
+      profileId: work.id,
+      url: "https://www.example.org/",
+      viewport: { width: 393, height: 788 },
+    },
   ]);
   await act(async () => tile("example.org, Personal").click());
   expect(w.open.mock.calls.at(-1)).toEqual([
-    { kind: "page", profileId: personal.id, url: "https://www.example.org/" },
+    {
+      kind: "page",
+      profileId: personal.id,
+      url: "https://www.example.org/",
+      viewport: { width: 393, height: 788 },
+    },
   ]);
 });
 
@@ -1357,7 +1517,7 @@ it("submits krillion.com as Guest offline before native creation settles and kee
     expect(tabId).toMatch(/^bsf_/);
     expect(creating.mock.calls[0]![0]).toMatchObject({
       url,
-      viewport: { width: 393, height: 852 },
+      viewport: { width: 393, height: 788 },
     });
     expect(w.snapshot.tabs.get(tabId)).toMatchObject({ profile: null, url, loading: true });
     expect(w.snapshot.tabs.strip.ordered).toContain(tabId);
@@ -1387,6 +1547,40 @@ it("submits krillion.com as Guest offline before native creation settles and kee
     await act(async () => detach());
     await manager.dispose();
   }
+});
+
+it("clears a new address on Android without dropping focus, the selected profile or opening a tab", async () => {
+  const { Platform } = await import("react-native");
+  const previous = Platform.OS;
+  Object.assign(Platform, { OS: "android" });
+  try {
+    const w = await setup();
+    const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+    await w.render({ browser: { profileId: work.id } });
+    const input = container.querySelector("input")!;
+    await type("example.org");
+    await press("Clear search");
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("");
+    expect(container.querySelector('[data-testid="new-tab-results"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Browse with Work"]')).not.toBeNull();
+    await submit();
+    expect(w.open).not.toHaveBeenCalled();
+  } finally {
+    Object.assign(Platform, { OS: previous });
+  }
+});
+
+it("shows and reads an untitled page's address only once when offering to switch", async () => {
+  const w = await setup();
+  const url = "https://example.org/";
+  const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+  await w.openTab({ kind: "page", profileId: BrowserProfileIdSchema.parse(work.id), url });
+  await w.render();
+  await type(url);
+  const row = container.querySelector('[data-testid="omnibox-row:tab"]')!;
+  expect(row.getAttribute("aria-label")).toBe(`${url}, Switch to tab`);
+  expect(row.textContent?.split(url)).toHaveLength(2);
 });
 
 it("switches to an already-open tab on Return when its exact address is typed", async () => {
@@ -1425,6 +1619,45 @@ it("explains at the foot when Return submits with an offline profile", async () 
     "Travel is on Studio iMac, which is offline.",
   );
 });
+
+it.each(["edit", "profile"])(
+  "keeps the latest destination after a mid-request %s",
+  async (change) => {
+    const w = await setup();
+    const first = Promise.withResolvers<Tab>();
+    const created = [...w.host.getSnapshot().tabs.rows.values()][0]!;
+    w.open.mockReturnValueOnce(first.promise);
+    await w.render();
+    await type("example.com");
+    await submit();
+    await submit();
+    expect(w.open).toHaveBeenCalledOnce();
+    expect(container.querySelectorAll('[data-role="progressbar"]')).toHaveLength(1);
+    expect(
+      container.querySelector('button[data-testid="omnibox-row:address"]:disabled'),
+    ).not.toBeNull();
+    if (change === "edit") await type("example.org");
+    else await press("Work · Mac mini");
+    expect(container.querySelector('[data-role="progressbar"]')).toBeNull();
+    const second = Promise.withResolvers<Tab>();
+    w.open.mockReturnValueOnce(second.promise);
+    await submit();
+    expect(w.open).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      if (change === "edit") first.resolve(created);
+      else first.reject(new Error("Previous browser offline"));
+    });
+    expect(container.querySelector('[data-role="action-line"]')).toBeNull();
+    expect(container.querySelectorAll('[data-role="progressbar"]')).toHaveLength(1);
+    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(state.dismissKeyboard).not.toHaveBeenCalled();
+    expect(container.querySelector("input")?.value).toBe(
+      change === "edit" ? "example.org" : "example.com",
+    );
+    await act(async () => second.resolve(created));
+    expect(state.dispatch).toHaveBeenCalledOnce();
+  },
+);
 
 it("invalidates an in-flight open on blur even if New tab regains focus before it resolves", async () => {
   const w = await setup();

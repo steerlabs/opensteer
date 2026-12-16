@@ -129,6 +129,11 @@ export interface PageSize {
   readonly width: number;
 }
 
+/** A viewer's choice of layout for one page, underneath any agent override. */
+export interface PersonViewport extends PageSize {
+  readonly mobile?: true;
+}
+
 interface NavigationBinding {
   url: string;
   documentId: string;
@@ -163,7 +168,7 @@ export interface TabRecord {
   favicon: string | null;
   id: BrowserSurfaceId;
   /** The person's size for this page: where they read it, like a window's size. */
-  ordinary: PageSize;
+  ordinary: PersonViewport;
   sizeHolder: string | null;
   /** The latest time the person's view changed this page's size. */
   pageResize?: BrowserPageResize;
@@ -287,8 +292,8 @@ interface ViewportWrite {
   readonly follow: boolean;
   /** The resulting holder, including claims still waiting for the size lock. */
   holder: string | null;
-  readonly size: PageSize | null;
-  readonly followSize?: () => PageSize | null;
+  readonly size: PersonViewport | null;
+  readonly followSize?: () => PersonViewport | null;
 }
 
 export interface BrowserViewerInput {
@@ -351,7 +356,7 @@ const tabCloseWaitMs = 10_000;
  * The pages of one Browser Session. Each page has the person's size, which
  * their view sets the way a window's size is set, and an agent may lay its
  * own device metrics over it. The first page and every page opened without a
- * size start at the size the person's view last gave this session; a popup
+ * size start at the size the last desktop view gave this session. A popup
  * starts at the size its opener shows. Nothing resizes a page except a write
  * that names it, and a write that changes nothing reaches no page.
  */
@@ -920,6 +925,7 @@ export class SurfaceLedger {
       canGoBack: record.live?.navigation?.canGoBack ?? false,
       canGoForward: record.live?.navigation?.canGoForward ?? false,
       sizedByAgent: record.agentMetrics !== null,
+      mobileViewport: mobileViewport(record),
       sizeHolder: record.sizeHolder,
       ...(record.reopenedAt ? { reopenedAt: record.reopenedAt } : {}),
     };
@@ -1115,7 +1121,7 @@ export class SurfaceLedger {
   followViewport(
     surfaceId: BrowserSurfaceId,
     holder: string | null,
-    size: PageSize | (() => PageSize | null),
+    size: PersonViewport | (() => PersonViewport | null),
     beforeResize?: BeforePageResize,
   ): Promise<PageSizeWrite> {
     if (typeof size !== "function") assertPageSize(size);
@@ -1128,7 +1134,7 @@ export class SurfaceLedger {
    */
   fitViewport(
     surfaceId: BrowserSurfaceId,
-    size: PageSize,
+    size: PersonViewport,
     beforeResize?: BeforePageResize,
   ): Promise<PageSizeWrite> {
     return this.claimViewport(surfaceId, null, size, beforeResize);
@@ -1137,7 +1143,7 @@ export class SurfaceLedger {
   claimViewport(
     surfaceId: BrowserSurfaceId,
     holder: string | null,
-    size: PageSize,
+    size: PersonViewport,
     beforeResize?: BeforePageResize,
   ): Promise<PageSizeWrite> {
     assertPageSize(size);
@@ -1987,9 +1993,11 @@ export class SurfaceLedger {
           this.nativeGone(id, gone, end),
         );
         if (!incarnation) throw new BrowserRuntimeError("not_found", "The browser page closed.");
-        const size = requestedViewport ?? this.startingSize(opener);
         const openerId = opener ? this.pageIds.get(opener) : undefined;
         const openerRecord = openerId ? this.liveRecord(openerId) : undefined;
+        const size = requestedViewport
+          ? { width: requestedViewport.width, height: requestedViewport.height }
+          : this.startingSize(openerRecord);
         // A wake of a tab this ledger put to sleep: the woken target follows the slept one, by
         // this record alone, only when the tab itself woke with its state; a page opened at its
         // address instead is a new page (run 12). A Mac restore from the state the runtime
@@ -2028,7 +2036,7 @@ export class SurfaceLedger {
             announced: false,
             favicon: null,
             id,
-            ordinary: { height: size.height, width: size.width },
+            ordinary: size,
             sizeHolder: null,
             pageResizeSequence: 0,
             sizeLock: new AsyncMutex(),
@@ -2519,29 +2527,26 @@ export class SurfaceLedger {
   }
 
   /**
-   * A popup opens at the size its opener shows; any other page at the size
-   * the person's view last gave this session.
+   * A popup inherits the layout its opener shows. An agent's override
+   * contributes only its size. Unrelated tabs start at the last desktop size.
    */
-  private startingSize(opener: BrowserPage | null): PageSize {
-    const openerId = opener ? this.pageIds.get(opener) : undefined;
-    const openerRecord = openerId ? this.liveRecord(openerId) : undefined;
-    if (!openerRecord) return { ...this.followedSize };
-    return openerRecord.live.applied
-      ? metricsSize(openerRecord.live.applied)
-      : { ...openerRecord.ordinary };
+  private startingSize(opener: SurfaceRecord | undefined): PersonViewport {
+    if (!opener) return { ...this.followedSize };
+    const { applied, appliedGeometry } = opener.live;
+    if (applied && appliedGeometry?.agent) return metricsSize(applied);
+    return { ...(appliedGeometry?.person ?? opener.ordinary) };
   }
 
   /**
    * One size write from the person's view. The page always keeps the
    * person's size; whether it shows it depends on any size an agent laid over
-   * it. Only the size a view follows is where the session's next pages start:
-   * a fit or a tab opened from a phone sizes that page alone, so a glance from
-   * a phone never narrows the pages an agent opens next.
+   * it. Only desktop follows set the session's starting size so a phone
+   * never narrows the pages an agent opens next.
    */
   private personWrite(
     surfaceId: BrowserSurfaceId,
     holder: string | null,
-    requested: PageSize | (() => PageSize | null),
+    requested: PersonViewport | (() => PersonViewport | null),
     fit: boolean,
     beforeResize: BeforePageResize | undefined,
   ): Promise<PageSizeWrite> {
@@ -2633,14 +2638,14 @@ export class SurfaceLedger {
   private async applyPersonSize(
     record: SurfaceRecord,
     waiting: ViewportWrite,
-    size: PageSize,
+    size: PersonViewport,
     rememberFollowedSize: boolean,
   ): Promise<PageSizeWrite> {
     const live = record.live;
     const agent = waiting.fit ? null : record.agentMetrics;
     const agentSizeRemoved = waiting.fit && record.agentMetrics !== null;
     const next = this.metricsFor(record, agent, size);
-    const before = live.applied ? metricsSize(live.applied) : null;
+    const before = live.applied;
     const previousGeometry = live.appliedGeometry;
     let changedHolder = false;
     let committed = false;
@@ -2649,7 +2654,7 @@ export class SurfaceLedger {
       record.sizeHolder = waiting.holder;
       record.ordinary = { ...size };
       record.agentMetrics = agent;
-      if (rememberFollowedSize) this.followedSize = record.ordinary;
+      if (rememberFollowedSize && !size.mobile) this.followedSize = record.ordinary;
       committed = true;
     };
     live.sizeApplying = waiting;
@@ -2677,11 +2682,7 @@ export class SurfaceLedger {
     }
     if (this.records.get(record.id) !== record || record.live !== live) return write;
     const after = live.applied ? metricsSize(live.applied) : null;
-    if (
-      after &&
-      before &&
-      (agentSizeRemoved || after.width !== before.width || after.height !== before.height)
-    ) {
+    if (after && before && (agentSizeRemoved || write.changed)) {
       record.pageResize = {
         at: new Date().toISOString(),
         ...after,
@@ -2726,7 +2727,7 @@ export class SurfaceLedger {
     next: CdpParameters,
     beforeResize: BeforePageResize | undefined,
     agent: CdpParameters | null = record.agentMetrics,
-    personWrite?: { size: PageSize; commit: () => void },
+    personWrite?: { size: PersonViewport; commit: () => void },
   ): Promise<PageSizeWrite> {
     const live = record.live;
     const person = personWrite?.size ?? record.ordinary;
@@ -2775,9 +2776,12 @@ export class SurfaceLedger {
     agent: CdpParameters | null,
     ordinary = record.ordinary,
   ): CdpParameters {
-    return record.live.page.applyGeometry && agent
+    const { page, cdp } = record.live;
+    if (!agent)
+      return ordinaryMetrics(ordinary, !page.applyGeometry && cdp.rasterScale !== undefined);
+    return page.applyGeometry
       ? resolveAgentSize(ordinary, agent)
-      : effectiveMetrics(ordinary, agent);
+      : headlessAgentMetrics(ordinary, agent);
   }
 
   private async remove(record: TabRecord): Promise<void> {
@@ -3037,6 +3041,7 @@ export class SurfaceLedger {
       ...(record.live?.navigationFailed ? { navigationFailed: true } : {}),
       id: record.id,
       sizedByAgent: record.agentMetrics !== null,
+      mobileViewport: mobileViewport(record),
       sizeHolder: record.sizeHolder,
       documentId: record.documentId,
       geometryRevision: record.geometryRevision,
@@ -3091,20 +3096,39 @@ function assertPageSize(size: PageSize): void {
   });
 }
 
+function mobileViewport(record: TabRecord): boolean {
+  return (record.live?.applied ?? record.agentMetrics ?? record.ordinary).mobile === true;
+}
+
 const ordinaryScreen: PageSize = { height: 1_080, width: 1_920 };
+
+// Keep even a tall phone within a 1080p frame's pixel budget. Larger panes
+// retain their CSS size at 1×. Stream rate changes never reflow the page.
+function highDensityMobile(size: PersonViewport): boolean {
+  return (
+    size.mobile === true &&
+    size.width < 600 &&
+    size.height * 2 <= 1_920 &&
+    size.width * size.height * 4 <= 1_080 * 1_920 &&
+    browserFrameFits(size.width, size.height, 2)
+  );
+}
 
 /**
  * The person's size as device metrics. Resizing a window does not resize the
  * monitor it is on, so the screen stays one ordinary monitor, grown only for
- * a page larger than it. Left unset, headless Chromium reports 800×600.
+ * a page larger than it. A mobile viewport is its own screen. Left unset,
+ * headless Chromium reports 800×600.
  */
-function ordinaryMetrics(size: PageSize): CdpParameters {
+function ordinaryMetrics(size: PersonViewport, separateRaster: boolean): CdpParameters {
+  const dense = separateRaster && highDensityMobile(size);
   return {
-    deviceScaleFactor: 1,
+    deviceScaleFactor: dense ? 2 : 1,
+    ...(dense ? { scale: 2, dontSetVisibleSize: true } : {}),
     height: size.height,
-    mobile: false,
-    screenHeight: Math.max(ordinaryScreen.height, size.height),
-    screenWidth: Math.max(ordinaryScreen.width, size.width),
+    mobile: size.mobile === true,
+    screenHeight: size.mobile ? size.height : Math.max(ordinaryScreen.height, size.height),
+    screenWidth: size.mobile ? size.width : Math.max(ordinaryScreen.width, size.width),
     width: size.width,
   };
 }
@@ -3118,8 +3142,7 @@ function resolveAgentSize(ordinary: PageSize, agent: CdpParameters): CdpParamete
 }
 
 /** Playwright keeps its emulated person viewport and screen, including DSF 0's legacy 1× scale. */
-function effectiveMetrics(ordinary: PageSize, agent: CdpParameters | null): CdpParameters {
-  if (!agent) return ordinaryMetrics(ordinary);
+function headlessAgentMetrics(ordinary: PageSize, agent: CdpParameters): CdpParameters {
   const height = agent.height === 0 ? ordinary.height : agent.height;
   const width = agent.width === 0 ? ordinary.width : agent.width;
   return {
@@ -3215,7 +3238,11 @@ function sameMetrics(left: CdpParameters, right: CdpParameters): boolean {
 
 function samePageGeometry(left: PageGeometry | null, right: PageGeometry): boolean {
   if (!left) return false;
-  if (left.person.width !== right.person.width || left.person.height !== right.person.height)
+  if (
+    left.person.width !== right.person.width ||
+    left.person.height !== right.person.height ||
+    left.person.mobile !== right.person.mobile
+  )
     return false;
   if (left.agent === null || right.agent === null) return left.agent === right.agent;
   return sameValue(left.agent, right.agent);

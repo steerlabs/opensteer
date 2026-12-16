@@ -1,5 +1,6 @@
 import { MediaHub } from "../media/media-hub.js";
 import { mediaRouter } from "../media/media-service.js";
+import { TabStills } from "./tab-stills.js";
 import sharp from "sharp";
 import { BrowserPoolGate } from "./browser-pool-gate.js";
 import type { BrowserPoolCoordinator } from "./browser-pool-coordinator.js";
@@ -118,6 +119,7 @@ const eligibleRunners = new Map<RunnerId, string>();
  */
 function runnerTarget(options: {
   readonly surfaceState?: boolean | undefined;
+  readonly mobileViewport?: 1 | undefined;
   readonly initialPageMismatch?: boolean;
   readonly handedOffReadiness?: "missing" | "mismatched";
   readonly navigationVersion?: boolean;
@@ -188,6 +190,7 @@ function runnerTarget(options: {
             personFill: options.personFill,
             cdpBoundary: true,
             surfaceState: options.surfaceState ? 1 : undefined,
+            mobileViewport: options.mobileViewport,
             tabRestoreVersion: options.tabRestoreVersion ?? false,
             sharedControl: options.sharedControl ?? true,
             editing: options.editing === true ? 1 : options.editing || undefined,
@@ -374,9 +377,12 @@ describe("BrowserService", () => {
       idempotencyKey: randomUUID(),
       identity: { kind: "guest" as const },
       url: "https://example.com/start",
+      viewport: { width: 382, height: 639 },
     };
     const opened = await service.openTab(ownerId, command);
+    expect(runtime.lastClaims()).not.toHaveProperty("mobileViewport");
     expect(runtime.lastClaims()).toMatchObject({
+      viewport: command.viewport,
       initialNavigation: {
         operationKey: createHash("sha256")
           .update(`${ownerId}:${command.idempotencyKey}`)
@@ -3012,16 +3018,19 @@ describe("BrowserService", () => {
     attachment.close();
   });
 
-  it("serves the person a still of a page from its media poster, without a runtime command", async () => {
+  it("keeps checked Guest stills only in memory and ignores browser posters, even after protection ends", async () => {
     const keys = generateKeyPairSync("ed25519");
     const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
     const ownerId = createId("user");
     const tabs = memoryTabs();
+    const onKeep = vi.fn();
+    const stills = new TabStills({ onKeep });
     const service = freshService({
       keys,
       runtime,
       repository: new MemoryBrowserRepository(ownerId),
       tabs: tabs.store,
+      tabStills: stills,
     });
     const opened = await service.openAgentSession({
       ownerId,
@@ -3029,10 +3038,18 @@ describe("BrowserService", () => {
       fresh: true,
       agentBindingId: "still",
     });
-    const page = { id: "page-1", title: "Own", documentId: "document-1", geometryRevision: 0 };
+    const page = {
+      id: "page-1",
+      title: "Own",
+      url: "https://example.test/",
+      documentId: "document-1",
+      geometryRevision: 0,
+    };
     runtime.publishTabs({ surfaces: [page] });
     await vi.waitFor(() =>
-      expect(service.pageInventory(opened.session.id)?.records.has("page-1")).toBe(true),
+      expect(service.pageInventory(opened.session.id)?.records.get("page-1")?.documentId).toBe(
+        "document-1",
+      ),
     );
     await tabs.add({
       id: "page-1",
@@ -3044,7 +3061,9 @@ describe("BrowserService", () => {
         surfaceId: "page-1",
       },
       title: "Own",
+      url: page.url,
     } as never);
+    const snapshot = vi.spyOn(tabs.store, "snapshot");
     const read = (tabId: string, have?: string) =>
       service.readTabStill(ownerId, {
         tabId: BrowserSurfaceIdSchema.parse(tabId),
@@ -3053,22 +3072,60 @@ describe("BrowserService", () => {
     // Nothing has carried a picture of it yet: there is no still, and none is captured for it.
     expect(await read("page-1")).toEqual({ still: null });
     const commands = runtime.receivedCommands().length;
-    // The media stream's poster is the tab's picture; a poster of no known document is none.
+    // No browser poster has a runtime privacy decision, even if its document matches.
     const poster = await sharp({
       create: { background: "#369", channels: 3, height: 400, width: 640 },
     })
       .jpeg()
       .toBuffer();
-    service.keepTabPoster("page-1", null, poster);
+    const media = mediaRouter(() => service);
+    const deliver = (documentId: string | null) =>
+      media.onPoster?.({
+        stream: 1,
+        targetKey: "key",
+        documentId,
+        payload: poster,
+        width: 640,
+        height: 400,
+        target: { kind: "browser", sessionId: opened.session.id, surfaceId: "page-1" },
+      });
+    const checked = (documentId: string) =>
+      stills.fill(
+        "page-1",
+        documentId,
+        {
+          ownerId,
+          generation: 1,
+          memoryOnly: true,
+          page: { sessionId: opened.session.id, url: page.url },
+        },
+        async () => poster.toString("base64"),
+        () => true,
+      );
+    deliver(null);
+    deliver("document-1");
     expect(await read("page-1")).toEqual({ still: null });
-    service.keepTabPoster("page-1", "document-1", poster);
+    await checked("document-1");
     const first = await read("page-1");
     expect(first.still).toMatchObject({ height: 320, width: 512 });
     expect(first.still?.image).toMatch(/^data:image\/jpeg;base64,/u);
     // What the reader holds is not sent again, and a tab that is not theirs has no still.
     expect(await read("page-1", first.still!.revision)).toEqual({ still: null, unchanged: true });
     expect(await read("page-2")).toEqual({ still: null });
-    // The page navigates: the poster was of another document, so it is gone.
+    expect(
+      await service.readTabStill(createId("user"), {
+        tabId: BrowserSurfaceIdSchema.parse("page-1"),
+      }),
+    ).toEqual({ still: null });
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(onKeep, "The guest picture must stay in memory").not.toHaveBeenCalled();
+    // A replacement session has no broker or document yet. It must not inherit this still.
+    const row = tabs.rows.get("page-1")!;
+    const binding = row.pageBinding!;
+    row.pageBinding = { ...binding, sessionId: createBrowserSessionId() };
+    expect(await read("page-1", first.still!.revision)).toEqual({ still: null });
+    row.pageBinding = binding;
+    // A navigation invalidates the checked still.
     runtime.publishTabs({ surfaces: [{ ...page, documentId: "document-2" }] });
     await vi.waitFor(() =>
       expect(service.pageInventory(opened.session.id)?.records.get("page-1")?.documentId).toBe(
@@ -3076,6 +3133,16 @@ describe("BrowserService", () => {
       ),
     );
     expect(await read("page-1")).toEqual({ still: null });
+    deliver("document-1");
+    expect(await read("page-1")).toEqual({ still: null });
+    service.tabMediaProtection(opened.session.id, "page-1", true);
+    deliver("document-2");
+    expect(await read("page-1")).toEqual({ still: null });
+    service.tabMediaProtection(opened.session.id, "page-1", false);
+    deliver("document-2");
+    expect(await read("page-1")).toEqual({ still: null });
+    await checked("document-2");
+    expect((await read("page-1")).still).toMatchObject({ height: 320, width: 512 });
     expect(runtime.receivedCommands().length, "Reading a still reached the runtime.").toBe(
       commands,
     );
@@ -5840,6 +5907,7 @@ it("serializes an agent attachment with Browser-off and fences it before the off
 
 function freshService(options: {
   readonly runnerId?: RunnerId;
+  readonly mobileViewport?: 1 | undefined;
   readonly requireAgentAccess?: (runnerId: RunnerId) => Promise<void>;
   readonly surfaceState?: boolean | undefined;
   readonly tabRestoreVersion?: boolean;
@@ -5861,10 +5929,12 @@ function freshService(options: {
   readonly repository: MemoryBrowserRepository;
   readonly runtime: { readonly url: URL };
   readonly tabs?: TabStore;
+  readonly tabStills?: TabStills;
 }): BrowserService {
   const media: MediaHub = new MediaHub(mediaRouter((): BrowserService => service));
   const service = new BrowserService({
     media,
+    ...(options.tabStills ? { tabStills: options.tabStills } : {}),
     ...(options.requireAgentAccess ? { requireAgentAccess: options.requireAgentAccess } : {}),
     ...(options.tabs
       ? {
@@ -5895,6 +5965,7 @@ function freshService(options: {
       url: options.runtime.url,
       ...(options.runnerId ? { runnerId: options.runnerId } : {}),
       surfaceState: options.surfaceState,
+      mobileViewport: options.mobileViewport,
       tabRestoreVersion: options.tabRestoreVersion ?? false,
       navigationAttributionVersion: options.navigationAttribution ?? options.history !== undefined,
       sharedControl: options.sharedControl ?? true,
@@ -7504,13 +7575,20 @@ it("reports viewport ownership per outlet without sending the holder token", asy
     targetedStreaming: true,
   });
   const ownerId = createId("user");
-  const service = freshService({ keys, runtime, repository: new MemoryBrowserRepository(ownerId) });
+  const service = freshService({
+    keys,
+    runtime,
+    repository: new MemoryBrowserRepository(ownerId),
+    mobileViewport: 1,
+  });
   const { session } = await service.start({ ownerId, fresh: true });
-  const attach = async (id: string) => {
+  expect(runtime.lastClaims()?.mobileViewport).toBe(1);
+  const attach = async (id: string, mobileViewport?: 1) => {
     const peer = new RecordingPeer(id);
     const socket = await service.attach(ownerId, session.id, peer, {
       ...consumerOptions(),
       popups: true,
+      mobileViewport,
     });
     const snapshot = BrowserServerMessageSchema.parse(peer.text()[0]);
     if (snapshot.type !== "browser.snapshot" || !snapshot.consumerToken)
@@ -7528,23 +7606,41 @@ it("reports viewport ownership per outlet without sending the holder token", asy
       },
     };
   };
-  const local = await attach("viewport-local");
-  const remote = await attach("viewport-remote");
+  const local = await attach("viewport-local", 1);
+  const remote = await attach("viewport-remote", 1);
+  const legacy = await attach("viewport-legacy");
   try {
     await vi.waitFor(() => {
       expect(local.surface()).toMatchObject({ surface: { sizeOwner: "none" } });
       expect(remote.surface()).toMatchObject({ surface: { sizeOwner: "none" } });
     });
+    const size = { width: 382, height: 575, surfaceId: "page-1", mobile: true };
+    // A runtime without layout metadata can only take the dimensions.
+    await local.send({ ...size, width: 386, type: "viewport.follow" });
+    await vi.waitFor(() => {
+      const command = runtime
+        .receivedCommands()
+        .findLast((item) => item.type === "viewport.follow" && item.width === 386);
+      expect(command).toBeDefined();
+      expect(command).not.toHaveProperty("mobile");
+    });
     runtime.publishTabs({ surfaces: [{ id: "page-1", active: true, sizeHolder: "native:mac" }] });
     await vi.waitFor(() =>
       expect(local.surface()).toMatchObject({ surface: { sizeOwner: "other" } }),
     );
-    runtime.publishTabs({ surfaces: [{ id: "page-1", active: true, sizeHolder: local.token }] });
-    await vi.waitFor(() => {
-      expect(local.surface()).toMatchObject({ surface: { sizeOwner: "self" } });
-      expect(remote.surface()).toMatchObject({ surface: { sizeOwner: "other" } });
+    runtime.publishTabs({
+      surfaces: [{ id: "page-1", active: true, sizeHolder: local.token, mobileViewport: true }],
     });
-    const size = { width: 912, height: 710, surfaceId: "page-1" };
+    await vi.waitFor(() => {
+      expect(local.surface()).toMatchObject({
+        surface: { sizeOwner: "self", mobileViewport: true },
+      });
+      expect(remote.surface()).toMatchObject({
+        surface: { sizeOwner: "other", mobileViewport: true },
+      });
+      expect(legacy.surface()).toMatchObject({ surface: { sizeOwner: "other" } });
+      expect(legacy.surface()).not.toHaveProperty("surface.mobileViewport");
+    });
     await local.send({ ...size, type: "viewport.follow" });
     await remote.send({ ...size, type: "viewport.set" });
     await vi.waitFor(() => {
@@ -7583,6 +7679,7 @@ it("reports viewport ownership per outlet without sending the holder token", asy
   } finally {
     local.socket.close();
     remote.socket.close();
+    legacy.socket.close();
   }
 });
 
@@ -9952,6 +10049,10 @@ function memoryTabs() {
     return { tabIds: ids, closed: ids, failed: [] };
   });
   const store = {
+    rows: async (owner: UserId, ids: readonly string[]) =>
+      [...rows.values()].filter(
+        (row) => row.ownerId === owner && !row.closedAt && ids.includes(row.id),
+      ),
     closedGuestTabs: async (_owner: UserId, ids: readonly string[]) =>
       new Set(ids.filter((id) => tombstones.has(id))),
     get: async (_owner: UserId, id: string, closed = false) => {

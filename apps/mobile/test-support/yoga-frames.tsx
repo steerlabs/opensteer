@@ -163,6 +163,32 @@ export const layoutReactNative = {
   ActivityIndicator,
   Alert: { alert: () => undefined },
   AppState: { addEventListener: () => ({ remove: () => undefined }), currentState: "active" },
+  FlatList: <T,>(props: {
+    readonly contentContainerStyle?: unknown;
+    readonly data: readonly T[];
+    readonly inverted?: boolean;
+    readonly keyExtractor: (item: T) => string;
+    readonly ListEmptyComponent?: ReactNode;
+    readonly onLayout?: unknown;
+    readonly renderItem: (info: { readonly item: T; readonly index: number }) => ReactNode;
+    readonly style?: unknown;
+    readonly testID?: string;
+  }) => {
+    const items = props.data.map((item, index) =>
+      createElement(View, { key: props.keyExtractor(item) }, props.renderItem({ index, item })),
+    );
+    if (props.inverted) items.reverse();
+    return createElement(
+      ScrollView,
+      {
+        contentContainerStyle: props.contentContainerStyle,
+        onLayout: props.onLayout,
+        style: props.style,
+        testID: props.testID,
+      },
+      props.data.length === 0 ? props.ListEmptyComponent : items,
+    );
+  },
   I18nManager: { isRTL: false },
   Image,
   Keyboard: {

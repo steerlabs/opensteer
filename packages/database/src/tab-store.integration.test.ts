@@ -806,7 +806,7 @@ integration("workspace tabs", () => {
     expect(await tabs.get(ownerId, guestTabId)).not.toBeNull();
   });
 
-  it("persists content-addressed tab preview pointers, refuses Guest tabs, and clears previews on cross-origin navigation", async () => {
+  it("persists content-addressed tab preview pointers, refuses Guest tabs, and fences old documents on navigation", async () => {
     const { tabs, database, ownerId, computerId } = await fixture();
     const profileId = createId("browserProfile");
     await database
@@ -879,36 +879,91 @@ integration("workspace tabs", () => {
     ).toEqual({ updated: false, previousRef: null });
 
     // Valid capture sets ref and is indexed for startup GC sweep & direct reads.
+    const page = { sessionId, url: "https://example.com/start" };
+    expect(await tabs.allowsPreview(ownerId, pageId, { generation: 1, page })).toBe(true);
     expect(
       await tabs.setPreview(ownerId, pageId, {
         generation: 1,
+        page,
         ref: "ref-v1",
         width: 512,
         height: 384,
       }),
     ).toEqual({ updated: true, previousRef: null });
     expect(await tabs.hasPreview(ownerId, pageId, "ref-v1")).toBe(true);
+    expect(
+      await tabs.allowsPreview(ownerId, pageId, {
+        generation: 1,
+        page: { ...page, sessionId: guestSessionId },
+      }),
+    ).toBe(false);
     expect(await tabs.activePreviewRefs()).toContainEqual({
       ownerId,
       tabId: pageId,
       ref: "ref-v1",
     });
 
-    // Same-origin navigation preserves the preview until refreshed.
+    // Neither an unbound upload nor a late result can replace a checked picture.
+    const image = { ref: "other", width: 320, height: 240, generation: 1 };
+    expect((await tabs.setPreview(ownerId, pageId, image)).updated).toBe(false);
+    expect(
+      (await tabs.setPreview(ownerId, pageId, { ...image, page, isCurrent: () => false })).updated,
+    ).toBe(false);
+    await tabs.updatePage(ownerId, pageId, 1, binding, { title: "Renamed", url: page.url });
+    expect(await tabs.hasPreview(ownerId, pageId, "ref-v1")).toBe(true);
+    await tabs.updatePage(ownerId, pageId, 1, binding, {
+      title: "Renamed",
+      url: page.url,
+      documentChanged: true,
+    });
+    expect(await tabs.hasPreview(ownerId, pageId, "ref-v1")).toBe(false);
+    expect((await tabs.setPreview(ownerId, pageId, { ...image, page })).updated).toBe(true);
+    const next = { sessionId, url: "https://example.com/next" };
     await tabs.updatePage(ownerId, pageId, 1, binding, {
       title: "Docs — Page 2",
-      url: "https://example.com/next",
+      url: next.url,
     });
-    expect(await tabs.hasPreview(ownerId, pageId, "ref-v1")).toBe(true);
+    expect(await tabs.hasPreview(ownerId, pageId, image.ref)).toBe(false);
+    expect((await tabs.setPreview(ownerId, pageId, { ...image, page })).updated).toBe(false);
+    expect((await tabs.setPreview(ownerId, pageId, { ...image, page: next })).updated).toBe(true);
 
     // Cross-origin navigation clears the preview pointer immediately.
     await tabs.updatePage(ownerId, pageId, 1, binding, {
       title: "Other site",
       url: "https://other.invalid/",
     });
-    expect(await tabs.hasPreview(ownerId, pageId, "ref-v1")).toBe(false);
+    expect(await tabs.hasPreview(ownerId, pageId, image.ref)).toBe(false);
+    // A slow preview can finish after the descriptor clears it, in the same tab generation.
+    expect(await tabs.allowsPreview(ownerId, pageId, { generation: 1, page })).toBe(false);
+    expect(
+      await tabs.setPreview(ownerId, pageId, {
+        generation: 1,
+        page,
+        ref: "late",
+        width: 512,
+        height: 384,
+      }),
+    ).toEqual({ updated: false, previousRef: null });
     const afterCross = await tabs.get(ownerId, pageId);
     expect(afterCross?.previewRef).toBeNull();
+
+    // Upgrading an existing Host must not replay unchecked pictures, even with no live browser.
+    const input = { ...image, page: { sessionId, url: "https://other.invalid/" } };
+    await tabs.setPreview(ownerId, pageId, { ...input, ref: "a".repeat(32) });
+    await tabs.clearUncheckedPagePreviews();
+    expect((await tabs.get(ownerId, pageId))?.previewRef).toBeNull();
+    const checked = "web2-" + "b".repeat(32);
+    await tabs.setPreview(ownerId, pageId, { ...input, ref: checked });
+    await tabs.clearUncheckedPagePreviews();
+    expect(await tabs.hasPreview(ownerId, pageId, checked)).toBe(true);
+    const legacy = "c".repeat(32);
+    await tabs.setPreview(ownerId, pageId, { ...input, ref: legacy });
+    await tabs.close(ownerId, [pageId], "preview-close");
+    expect((await tabs.get(ownerId, pageId, true))?.pageBinding).toBeNull();
+    await tabs.clearUncheckedPagePreviews();
+    expect(await tabs.hasPreview(ownerId, pageId, legacy)).toBe(false);
+    await tabs.reopen(ownerId, pageId, "preview-reopen");
+    expect(await tabs.allowsPreview(ownerId, pageId)).toBe(false);
   });
 
   it("hard-deletes Guest tabs on close with zero trace in personal_tabs or commands and skips Guest on reopen", async () => {
@@ -962,7 +1017,12 @@ integration("workspace tabs", () => {
     );
 
     expect(await tabs.allowsPreview(ownerId, guestId)).toBe(false);
-    expect(await tabs.allowsPreview(ownerId, savedId)).toBe(true);
+    expect(
+      await tabs.allowsPreview(ownerId, savedId, {
+        generation: 1,
+        page: { sessionId: profileSession, url: "https://saved.example/" },
+      }),
+    ).toBe(true);
 
     // Close saved tab first, then Guest tab most recently.
     await tabs.close(ownerId, [savedId], "zero-trace-close-saved");

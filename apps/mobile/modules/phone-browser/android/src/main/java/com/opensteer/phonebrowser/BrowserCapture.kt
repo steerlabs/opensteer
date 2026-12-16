@@ -11,7 +11,7 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 /** Pictures of a tab's WebView: an agent's one-off capture, local previews, and the media producer's JPEGs. One at a time. */
-internal class BrowserCapture(private val pool: PhoneBrowserPool) {
+internal class BrowserCapture(private val pool: PhoneBrowserPool, private val previewBlocked: (NativeTab) -> Boolean) {
   private val coordinator = CaptureTaskCoordinator(Executors.newSingleThreadExecutor(), pool.main::post)
 
   val idle: Boolean get() = coordinator.idle
@@ -26,6 +26,16 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool) {
       encode(tab, input.epoch, input.channelId, input.requestId, input.format, (input.quality ?: 80.0) / 100.0, input.clip, input.attachmentId)
     }
     return try { pool.await(future) } catch (error: Throwable) { future.completeExceptionally(error); throw error }
+  }
+
+  private fun previewable(tab: NativeTab, url: String?): Boolean {
+    val view = tab.view ?: return false
+    return pool.isForeground && !tab.creating && tab.live && view.isAttachedToWindow &&
+      runCatching { pool.ledger.state(tab.id) == TabState.LIVE }.getOrDefault(false) &&
+      tab.document.isDone && !tab.document.isCompletedExceptionally && !tab.failed && !tab.loading &&
+      tab.initialDestination == null && tab.navigation.pending == null && !previewBlocked(tab) &&
+      (tab.url.startsWith("https://") || tab.url.startsWith("http://")) &&
+      view.url == tab.url && (url == null || tab.url == url)
   }
 
   /**
@@ -58,12 +68,8 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool) {
       val tab = pool.tabs[input.surfaceId]
       val browser = tab?.view
       val documentId = tab?.documentId
-      val liveState = tab != null && !tab.creating && tab.live &&
-        runCatching { pool.ledger.state(tab.id) == TabState.LIVE }.getOrDefault(false)
       val previewToken = tab?.storeHandle?.let(::previewTokenFor)
-      if (tab == null || browser == null || !liveState || !tab.document.isDone ||
-        tab.document.isCompletedExceptionally || !browser.isAttachedToWindow ||
-        previewToken == null ||
+      if (tab == null || browser == null || previewToken == null || !previewable(tab, input.expectedUrl) ||
         !PreviewCapturePolicy.matches(tab.generation, documentId, expectedGeneration, input.expectedDocumentId)
       ) {
         promise.resolve(null)
@@ -80,6 +86,7 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool) {
       }
       val (targetWidth, targetHeight) = dimensions
       val generation = tab.generation
+      val url = tab.url
       val quality = PreviewCapturePolicy.clampQuality(input.quality)
       val bitmap = try {
         Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
@@ -90,7 +97,11 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool) {
       }
       try {
         val canvas = Canvas(bitmap)
-        canvas.scale(targetWidth.toFloat() / browser.width, targetHeight.toFloat() / browser.height)
+        // The bitmap clips the bottom of tall pages. Keep both axes at the same scale.
+        val scale = targetWidth.toFloat() / browser.width
+        canvas.scale(scale, scale)
+        // Drawing the view directly skips its parent's scroll transform (as in View.drawToBitmap).
+        canvas.translate(-browser.scrollX.toFloat(), -browser.scrollY.toFloat())
         browser.draw(canvas)
       } catch (_: Throwable) {
         bitmap.recycle()
@@ -113,14 +124,12 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool) {
         deliverOnMain = { base64 ->
           val stillValid = base64 != null &&
             pool.gate.epoch == epoch &&
-            pool.isForeground &&
             pool.tabs[tab.id] === tab &&
-            tab.live &&
-            runCatching { pool.ledger.state(tab.id) == TabState.LIVE }.getOrDefault(false) &&
+            tab.view === browser &&
             tab.generation == generation &&
             tab.documentId == documentId &&
             isPreviewTokenValid(tab.storeHandle, previewToken) &&
-            PreviewCapturePolicy.matches(tab.generation, tab.documentId, expectedGeneration, input.expectedDocumentId)
+            previewable(tab, url)
           if (stillValid) {
             promise.resolve(mapOf("base64" to base64, "width" to targetWidth, "height" to targetHeight))
           } else {

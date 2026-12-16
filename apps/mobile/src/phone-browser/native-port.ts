@@ -375,6 +375,7 @@ export interface PhoneBrowserNativePort {
       quality: number;
       readonly expectedGeneration?: number;
       readonly expectedDocumentId?: string;
+      readonly expectedUrl?: string;
     },
   ): Promise<{ base64: string; width: number; height: number } | null>;
   /** Checks native attachment authority; releasing the last permit disables debugging. */

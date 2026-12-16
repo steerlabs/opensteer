@@ -1593,51 +1593,69 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(sequenceOf(await viewer.reader.nextRecord())).toBe(9);
   });
 
-  it("turns JPEG keyframes into tab stills at most once a second, always ending on the newest", async () => {
-    const h = await createHarness();
-    const v1 = await h.viewer();
-    const stream = await openCold(v1, "tab_jpeg");
-    const jpeg = (sequence: number, bytes: number) =>
-      frame(stream, 1, sequence, { key: true, codec: MediaCodec.JPEG, bytes });
-
-    h.ingest(jpeg(1, 100));
-    h.advance(300);
-    h.ingest(jpeg(2, 200));
-    h.advance(300);
-    h.ingest(jpeg(3, 300));
-    expect(h.posters).toEqual([{ sessionId: "bsn_1", surfaceId: "tab_jpeg", bytes: 100 }]);
-    h.advance(399);
+  it("never samples browser frames as posters or replays posters across navigation or protection", async () => {
+    let documentId = "doc-1";
+    const h = await createHarness({
+      handlers: {
+        authorizeViewer: async () => ({
+          allowed: true,
+          targetKey: targetKeyOf("bsn_1", "poster"),
+          producerId: "runner-1:browser",
+          state: "starting",
+          documentId,
+        }),
+      },
+    });
+    const viewer = controlledViewer(h.hub);
+    const stream = await subscribeControlled(viewer, "poster");
+    const jpeg = (epoch: number, sequence: number) =>
+      frame(stream, epoch, sequence, { key: true, codec: MediaCodec.JPEG, bytes: 100 * sequence });
+    const poster = (epoch: number) =>
+      encodePosterRecord(
+        { mime: MediaPosterMime.JPEG, stream, epoch, width: 320, height: 200 },
+        new Uint8Array(40),
+      );
+    h.ingest(jpeg(2, 1));
+    h.ingest(jpeg(2, 2));
+    h.ingest(poster(2));
+    h.advance(1_000);
     h.hub.sweep();
-    expect(h.posters).toHaveLength(1);
-    h.advance(1);
-    h.hub.sweep();
-    expect(h.posters.at(-1)).toEqual({ sessionId: "bsn_1", surfaceId: "tab_jpeg", bytes: 300 });
-    h.advance(5_000);
-    h.hub.sweep();
-    expect(h.posters).toHaveLength(2);
-  });
-
-  it("never keeps a still of one document as a still of the next", async () => {
-    const h = await createHarness();
-    const v1 = await h.viewer();
-    const stream = await openCold(v1, "tab_document");
-    const jpeg = (sequence: number, bytes: number) =>
-      frame(stream, 1, sequence, { key: true, codec: MediaCodec.JPEG, bytes });
-
-    h.ingest(jpeg(1, 100));
-    h.advance(300);
-    // Held for the next second, then the tab moves on to another document.
-    h.ingest(jpeg(2, 200));
-    h.hub.setTargetDocument("bsn_1", "tab_document", "doc-2");
-    h.advance(5_000);
-    h.hub.sweep();
-    expect(h.posters).toEqual([{ sessionId: "bsn_1", surfaceId: "tab_document", bytes: 100 }]);
+    expect(h.posters.map((p) => p.bytes)).toEqual([40]);
+    documentId = "doc-2";
+    h.hub.setTargetDocument("bsn_1", "poster", documentId);
+    h.ingest(poster(1));
+    h.ingest(poster(2));
+    const late = controlledViewer(h.hub);
+    expect(await subscribeControlled(late, "poster")).toBe(stream);
+    expect(late.received.some((record) => record.type === MediaRecordType.POSTER)).toBe(false);
+    late.close();
+    h.ingest(jpeg(2, 3));
+    h.ingest(
+      encodeControlRecord({
+        type: MediaRecordType.STATE,
+        stream,
+        body: { state: "protected", epoch: 2, reason: "screen-locked" },
+      }),
+    );
+    h.ingest(poster(2));
+    h.ingest(jpeg(2, 4));
+    expect(viewer.received.at(-1)).toMatchObject({ body: { state: "protected" } });
+    expect(h.posters.map((p) => p.bytes)).toEqual([40]);
+    // Reconnecting is not proof the page can be shown. Wait for a fresh keyframe.
+    const replacement = h.hub.attachLocalProducer("runner-1:browser", {
+      send: () => {},
+      close: () => {},
+    });
+    const nextEpoch = (2 << 16) | 1;
+    replacement.ingest(poster(nextEpoch));
+    expect(h.posters.map((p) => p.bytes)).toEqual([40]);
+    replacement.ingest(jpeg(nextEpoch, 1));
+    h.hub.notifyTargetAsleep("bsn_1", "poster");
+    replacement.ingest(poster(nextEpoch));
+    expect(h.posters.map((p) => p.bytes)).toEqual([40]);
     expect(h.posterDocuments).toEqual(["doc-1"]);
-
-    // A keyframe of the new document is its still.
-    h.ingest(jpeg(3, 300));
-    expect(h.posters.at(-1)).toEqual({ sessionId: "bsn_1", surfaceId: "tab_document", bytes: 300 });
-    expect(h.posterDocuments).toEqual(["doc-1", "doc-2"]);
+    viewer.close();
+    replacement.detach();
   });
 
   it("holds the picture deadline while a dialog is open on the tab, and restarts it in full after", async () => {
@@ -2558,7 +2576,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect((await join("codec-3")).body.codec).toBe(MediaCodec.H264_ANNEX_B);
   });
 
-  it("isolates retained CONFIG, POSTER, and JPEG still copies from caller buffer reuse while forwarding H.264 frames", async () => {
+  it("isolates retained CONFIG and POSTER from buffer reuse without sampling JPEG frames", async () => {
     const posters: Uint8Array[] = [];
     const h = await createHarness({
       handlers: { onPoster: (poster) => posters.push(poster.payload) },
@@ -2594,8 +2612,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     expect(posters[0]).toEqual(posterPayload);
     await v1.reader.nextRecord(); // POSTER to v1
 
-    // JPEG still retained: Node Buffer.prototype.slice returns a shared view, so this specifically
-    // verifies `MediaHub` copies retained still bytes out of a Node Buffer slab.
+    // Live frames never replace the poster or supply unchecked thumbnails.
     const jpegPayload = new Uint8Array([0xff, 0xd8, 0x33, 0x44, 0xff, 0xd9]);
     const jpegSlab = Buffer.from(
       encodeFrameRecord(
@@ -2615,7 +2632,7 @@ describe("MediaHub + registerMediaRoutes", () => {
     );
     local.ingest(jpegSlab);
     jpegSlab.fill(0x00);
-    expect(posters[1]).toEqual(jpegPayload);
+    expect(posters).toEqual([posterPayload]);
     await v1.reader.nextRecord(); // STATE live
     await v1.reader.nextRecord(); // FRAME 1
 

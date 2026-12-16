@@ -945,6 +945,7 @@ import WebKit
     cancelDialog(tab)
     tab.captureGate.advance()
     tab.documentId = UUID().uuidString
+    tab.secureInput = false
     tab.frameDocuments.removeAll()
     tab.readiness.commit(document: tab.documentId)
     // Provisional navigation may fail or be stopped. Only retire the previous frames on commit.

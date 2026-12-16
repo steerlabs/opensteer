@@ -14,6 +14,56 @@ async function pageSession(client: MockHostClient, tabId: TabId) {
 }
 
 describe("moving mock workspace", () => {
+  it("opens a blank page from the browser menu and navigates it in its original profile", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    try {
+      await client.load();
+      const profile = [...client.getSnapshot().tabs.rows.values()].find(
+        (tab) => tab.kind === "page" && tab.profile,
+      )!.profile!;
+      const opened = await client.openTab({
+        kind: "page",
+        profileId: profile.profileId,
+        url: "about:blank",
+        viewport: { width: 382, height: 639 },
+      });
+      expect(opened).toMatchObject({
+        profile: { profileId: profile.profileId },
+        url: "about:blank",
+      });
+      const { sessionId, tabId } = await pageSession(client, opened.tabId);
+      const release = client.retainBrowserViewer(sessionId, tabId);
+      const surfaceId = BrowserSurfaceIdSchema.parse(tabId);
+      const target = { kind: "browser" as const, sessionId, surfaceId };
+      expect(client.mockMediaPicture(target)?.geometry).toMatchObject({
+        viewportWidth: 382,
+        viewportHeight: 639,
+      });
+      expect(client.browserViewerSurface(sessionId, tabId)).toMatchObject({ sizeOwner: "none" });
+      client.sendBrowserCommand(sessionId, {
+        type: "viewport.follow",
+        surfaceId,
+        width: 382,
+        height: 639,
+        mobile: true,
+      });
+      expect(client.browserViewerSurface(sessionId, tabId)).toMatchObject({
+        mobileViewport: true,
+        sizeOwner: "self",
+      });
+      client.sendBrowserCommand(sessionId, {
+        type: "navigation.go",
+        surfaceId,
+        typed: true,
+        url: "https://example.org/",
+      });
+      expect(client.getSnapshot().tabs.get(opened.tabId)?.url).toBe("https://example.org/");
+      release();
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("moves cursors independently, churns tabs and shares targeted demand", async () => {
     vi.useFakeTimers();
     const client = new MockHostClient({ latencyMs: 0, now: () => new Date(Date.now()) });

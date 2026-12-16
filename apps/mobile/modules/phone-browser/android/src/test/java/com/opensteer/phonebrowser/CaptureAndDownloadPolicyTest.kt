@@ -10,7 +10,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.abs
 
 class CaptureAndDownloadPolicyTest {
   @Test fun agentCapturesKeepTheWebViewsPixelsWithinBounds() {
@@ -18,27 +17,22 @@ class CaptureAndDownloadPolicyTest {
     assertThrows(BrowserFailure::class.java) { CaptureRaster.size(15360.0,8640.0) }
     assertThrows(BrowserFailure::class.java) { CaptureRaster.size(Double.NaN,8.0) }
   }
-  @Test fun previewCaptureDimensionsScaleAndPreserveAspectRatio() {
-    // 20:9 Android phone portrait -> exact 512px width, aspect preserved.
-    assertEquals(512 to 1138, PreviewCapturePolicy.targetDimensions(1080, 2400, 512.0))
+  @Test fun previewFitsTheViewportAndClipsOnlyVeryLongCaptures() {
+    assertEquals(288 to 640, PreviewCapturePolicy.targetDimensions(1080, 2400, 512.0))
+    assertEquals(336 to 640, PreviewCapturePolicy.targetDimensions(1080, 2057, 512.0))
+    assertEquals(256 to 640, PreviewCapturePolicy.targetDimensions(1080, 4000, 512.0))
+    assertEquals(256 to 640, PreviewCapturePolicy.targetDimensions(1080, Int.MAX_VALUE, 512.0))
+    assertEquals(512 to 512, PreviewCapturePolicy.targetDimensions(1080, 1080, 512.0))
     // Landscape -> exact 512px width, aspect preserved.
     assertEquals(512 to 230, PreviewCapturePolicy.targetDimensions(2400, 1080, 512.0))
     // Narrower than maxWidth -> never upscaled.
     assertEquals(300 to 600, PreviewCapturePolicy.targetDimensions(300, 600, 512.0))
+    assertEquals(512 to 1, PreviewCapturePolicy.targetDimensions(Int.MAX_VALUE, 1, 512.0))
     // Requested maxWidth clamps to [64, 512] and falls back to 512 on non-finite values.
-    assertEquals(512 to 1138, PreviewCapturePolicy.targetDimensions(1080, 2400, 2000.0))
+    assertEquals(288 to 640, PreviewCapturePolicy.targetDimensions(1080, 2400, 2000.0))
     assertEquals(64 to 142, PreviewCapturePolicy.targetDimensions(1080, 2400, 10.0))
-    assertEquals(512 to 1138, PreviewCapturePolicy.targetDimensions(1080, 2400, Double.NaN))
-    assertEquals(512 to 1138, PreviewCapturePolicy.targetDimensions(1080, 2400, Double.POSITIVE_INFINITY))
-    // Extreme aspect ratio shrinks proportionally within MAX_PIXELS and MAX_DIMENSION.
-    val extreme = PreviewCapturePolicy.targetDimensions(1080, 4000, 512.0)!!
-    assertTrue(extreme.first in 1..PreviewCapturePolicy.MAX_WIDTH)
-    assertTrue(extreme.second in 1..PreviewCapturePolicy.MAX_DIMENSION)
-    assertTrue(extreme.first.toLong() * extreme.second.toLong() <= PreviewCapturePolicy.MAX_PIXELS)
-    assertTrue(abs(extreme.first.toDouble() / extreme.second - 1080.0 / 4000.0) < 0.01)
-    val ultraTall = PreviewCapturePolicy.targetDimensions(400, 4000, 512.0)!!
-    assertEquals(PreviewCapturePolicy.MAX_DIMENSION, ultraTall.second)
-    assertTrue(ultraTall.first.toLong() * ultraTall.second.toLong() <= PreviewCapturePolicy.MAX_PIXELS)
+    assertEquals(288 to 640, PreviewCapturePolicy.targetDimensions(1080, 2400, Double.NaN))
+    assertEquals(288 to 640, PreviewCapturePolicy.targetDimensions(1080, 2400, Double.POSITIVE_INFINITY))
     // Zero or negative source dimensions return null.
     assertNull(PreviewCapturePolicy.targetDimensions(0, 1000, 512.0))
     assertNull(PreviewCapturePolicy.targetDimensions(1000, 0, 512.0))

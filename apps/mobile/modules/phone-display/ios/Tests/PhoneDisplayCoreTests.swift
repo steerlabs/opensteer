@@ -76,6 +76,18 @@ final class PictureLayoutTests: XCTestCase {
     XCTAssertEqual(picture.radius(in: .zero), 0)
   }
 
+  func testKeepsAPageAndItsPosterAtTheTopDuringReflow() {
+    let bounds = CGSize(width: 400, height: 600)
+    let poster = PictureLayout(width: 800, height: 600, upscale: true, cornerRadius: 0, browserPage: true)
+    XCTAssertEqual(poster.rect(in: bounds), CGRect(x: 0, y: 0, width: 400, height: 300))
+    let frame = MediaConfigBody(
+      epoch: 1, codec: 1, viewportWidth: 400, viewportHeight: 600, captureWidth: 800,
+      captureHeight: 1200, deviceScaleFactor: 2, geometryRevision: 2
+    )
+    let page = PictureLayout(width: 800, height: 1200, config: frame, upscale: true, cornerRadius: 0, browserPage: true)
+    XCTAssertEqual(page.rect(in: bounds), CGRect(origin: .zero, size: bounds))
+  }
+
   func testFitsAnUncroppedElectronViewportEvenWithADownscaledRaster() {
     let config = MediaConfigBody(
       epoch: 1, codec: 1, viewportWidth: 320, viewportHeight: 240, captureWidth: 159,
@@ -93,7 +105,7 @@ final class PictureLayoutTests: XCTestCase {
       captureHeight: 120, deviceScaleFactor: 1, geometryRevision: 3, captureRevision: 9,
       crop: MediaCropRect(x: 0, y: 0, width: 320, height: 240)
     )
-    let picture = PictureLayout(width: 159, height: 120, config: crop, upscale: true, cornerRadius: 0)
+    let picture = PictureLayout(width: 159, height: 120, config: crop, upscale: true, cornerRadius: 0, browserPage: true)
     XCTAssertFalse(picture.upscale)
     XCTAssertEqual(picture.rect(in: CGSize(width: 800, height: 600)), CGRect(x: 240, y: 180, width: 320, height: 240))
 

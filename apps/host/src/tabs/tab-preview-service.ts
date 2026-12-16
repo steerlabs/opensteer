@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { TabId, TabPreview, UserId } from "@opensteer/core";
+import { checkedPagePreviewPrefix, type TabPreviewTarget } from "@opensteer/database";
+import { browserTabPreviewLimits } from "@opensteer/protocol/browser";
 import sharp from "sharp";
 import {
   DiskTabPreviewBlobStore,
@@ -7,20 +9,20 @@ import {
   type TabPreviewBlobStore,
 } from "./tab-preview-store.js";
 
-export const TAB_PREVIEW_MAX_WIDTH = 512;
-export const TAB_PREVIEW_MAX_HEIGHT = 640;
-export const TAB_PREVIEW_MAX_ASPECT = 1.25;
+export const TAB_PREVIEW_MAX_WIDTH = browserTabPreviewLimits.width;
+export const TAB_PREVIEW_MAX_HEIGHT = browserTabPreviewLimits.height;
+export const TAB_PREVIEW_MAX_ASPECT = browserTabPreviewLimits.maxHeightRatio;
 export const TAB_PREVIEW_MAX_BYTES = 64 * 1024;
 export const TAB_PREVIEW_MAX_INPUT_BYTES = 2 * 1024 * 1024;
 export const TAB_PREVIEW_DEFAULT_THROTTLE_MS = 30_000;
 
 export interface TabPreviewRepository {
-  allowsPreview?(ownerId: UserId, tabId: TabId): Promise<boolean>;
+  allowsPreview?(ownerId: UserId, tabId: TabId, target: TabPreviewTarget): Promise<boolean>;
   setPreview(
     ownerId: UserId,
     tabId: TabId,
-    input: {
-      readonly generation?: number | undefined;
+    input: TabPreviewTarget & {
+      readonly isCurrent?: () => boolean;
       readonly ref: string;
       readonly width: number;
       readonly height: number;
@@ -33,9 +35,10 @@ export interface TabPreviewRepository {
   >;
 }
 
-export interface TabPreviewPutInput {
+export interface TabPreviewPutInput extends TabPreviewTarget {
   readonly bytes: Uint8Array;
-  readonly generation?: number | undefined;
+  /** The in-memory picture may leave the cache while the image is being processed. */
+  readonly isCurrent?: () => boolean;
   /** Bypass the per-tab throttle (used for leave, sleep, and explicit user uploads). */
   readonly force?: boolean | undefined;
 }
@@ -210,30 +213,26 @@ export class TabPreviewService {
         const sourceHeight = meta.height ?? 0;
         if (sourceWidth < 1 || sourceHeight < 1) return null;
 
-        // Top-crop tall screens to at most 1.25x width before resizing to <= 512px wide.
-        const maxCropHeight = Math.max(1, Math.round(sourceWidth * TAB_PREVIEW_MAX_ASPECT));
-        const cropHeight = Math.min(sourceHeight, maxCropHeight);
-        const targetWidth = Math.min(sourceWidth, TAB_PREVIEW_MAX_WIDTH);
-        const targetHeight = Math.max(
-          1,
-          Math.min(TAB_PREVIEW_MAX_HEIGHT, Math.round((cropHeight * targetWidth) / sourceWidth)),
-        );
-
-        let pipeline = sharp(bytes, { failOn: "error", limitInputPixels: 33_554_432 });
+        // A card and the expanding page use the same image. Keep the viewport intact
+        // and let each client crop its grid. Bound full-document captures separately.
+        const cropHeight = Math.round(sourceWidth * TAB_PREVIEW_MAX_ASPECT);
         if (cropHeight < sourceHeight) {
-          pipeline = pipeline.extract({ left: 0, top: 0, width: sourceWidth, height: cropHeight });
+          image.extract({ left: 0, top: 0, width: sourceWidth, height: cropHeight });
         }
-        pipeline = pipeline.resize({
-          width: targetWidth,
-          height: targetHeight,
-          fit: "fill",
+        image.resize({
+          width: TAB_PREVIEW_MAX_WIDTH,
+          height: TAB_PREVIEW_MAX_HEIGHT,
+          fit: "inside",
           withoutEnlargement: true,
         });
 
         for (const quality of [60, 45, 32]) {
-          const out = await pipeline.clone().webp({ quality, effort: 3 }).toBuffer();
-          if (out.byteLength <= TAB_PREVIEW_MAX_BYTES) {
-            return { bytes: out, width: targetWidth, height: targetHeight };
+          const { data, info } = await image
+            .clone()
+            .webp({ quality, effort: 3 })
+            .toBuffer({ resolveWithObject: true });
+          if (data.byteLength <= TAB_PREVIEW_MAX_BYTES) {
+            return { bytes: data, width: info.width, height: info.height };
           }
         }
         return null;
@@ -245,8 +244,12 @@ export class TabPreviewService {
 
   async put(ownerId: UserId, tabId: TabId, input: TabPreviewPutInput): Promise<TabPreview | null> {
     const key = this.#scopeKey(ownerId, tabId);
-    if (this.#suppressed.has(key)) return null;
     const epoch = this.#clearEpoch.get(key) ?? 0;
+    const current = () =>
+      !this.#suppressed.has(key) &&
+      (this.#clearEpoch.get(key) ?? 0) === epoch &&
+      (input.isCurrent?.() ?? true);
+    if (!current()) return null;
     const now = this.#now();
     if (!input.force) {
       if (this.#inFlight.has(key)) return null;
@@ -257,25 +260,25 @@ export class TabPreviewService {
     this.#inFlight.add(key);
     try {
       const normalized = await this.#normalize(input.bytes);
-      if (!normalized || this.#suppressed.has(key) || (this.#clearEpoch.get(key) ?? 0) !== epoch) {
-        return null;
-      }
-      const ref = previewRefOf(ownerId, tabId, normalized.bytes);
+      if (!normalized || !current()) return null;
+      const hash = previewRefOf(ownerId, tabId, normalized.bytes);
+      const ref = input.page ? checkedPagePreviewPrefix + hash : hash;
 
       // Serialize blob write, DB pointer commit, and previous-blob cleanup per tab so concurrent
       // uploads never delete a blob that another commit just pointed back to, and a clear/suppress
       // fences any capture that started before it.
       return await this.#serializeTab(key, async () => {
-        if (this.#suppressed.has(key) || (this.#clearEpoch.get(key) ?? 0) !== epoch) return null;
+        if (!current()) return null;
         if (
           this.#repository.allowsPreview &&
-          !(await this.#repository.allowsPreview(ownerId, tabId))
+          !(await this.#repository.allowsPreview(ownerId, tabId, input))
         ) {
           return null;
         }
 
+        if (!current()) return null;
         await this.#blobs.put(ownerId, tabId, ref, normalized.bytes);
-        if (this.#suppressed.has(key) || (this.#clearEpoch.get(key) ?? 0) !== epoch) {
+        if (!current()) {
           const stillReferenced = await this.#repository.hasPreview(ownerId, tabId, ref);
           if (!stillReferenced) await this.#blobs.delete(ownerId, tabId, ref);
           return null;
@@ -283,6 +286,8 @@ export class TabPreviewService {
 
         const result = await this.#repository.setPreview(ownerId, tabId, {
           generation: input.generation,
+          page: input.page,
+          isCurrent: current,
           ref,
           width: normalized.width,
           height: normalized.height,
@@ -310,15 +315,19 @@ export class TabPreviewService {
   }
 
   async get(ownerId: UserId, tabId: TabId, ref: string): Promise<Buffer | null> {
-    if (this.#suppressed.has(this.#scopeKey(ownerId, tabId))) return null;
+    const key = this.#scopeKey(ownerId, tabId);
+    if (this.#suppressed.has(key)) return null;
+    const epoch = this.#clearEpoch.get(key);
     const authorized = await this.#repository.hasPreview(ownerId, tabId, ref);
     if (!authorized) return null;
-    return this.#blobs.get(ownerId, tabId, ref, TAB_PREVIEW_MAX_BYTES);
+    const bytes = await this.#blobs.get(ownerId, tabId, ref, TAB_PREVIEW_MAX_BYTES);
+    return this.#clearEpoch.get(key) === epoch ? bytes : null;
   }
 
   async clear(ownerId: UserId, tabId: TabId): Promise<void> {
     const key = this.#scopeKey(ownerId, tabId);
     this.#bumpClearEpoch(key);
+    this.#lastCapturedAt.delete(key);
     await this.#serializeTab(key, async () => {
       const previous = await this.#repository.clearPreview(ownerId, tabId);
       if (previous) await this.#blobs.delete(ownerId, tabId, previous);
@@ -328,11 +337,7 @@ export class TabPreviewService {
   async suppress(ownerId: UserId, tabId: TabId): Promise<void> {
     const key = this.#scopeKey(ownerId, tabId);
     this.#suppressed.add(key);
-    this.#bumpClearEpoch(key);
-    await this.#serializeTab(key, async () => {
-      const previous = await this.#repository.clearPreview(ownerId, tabId);
-      if (previous) await this.#blobs.delete(ownerId, tabId, previous);
-    });
+    await this.clear(ownerId, tabId);
   }
 
   unsuppress(ownerId: UserId, tabId: TabId): void {

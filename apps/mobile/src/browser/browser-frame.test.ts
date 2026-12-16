@@ -24,7 +24,7 @@ function frame(overrides: Partial<BrowserFrameView["header"]> = {}): BrowserFram
 
 describe("mobileBrowserPoint", () => {
   it("maps page touches through contain scaling and excludes letterboxing or missing layout", () => {
-    const input = { frame: frame(), width: 400, height: 600, x: 200, y: 300 };
+    const input = { frame: frame(), width: 400, height: 600, x: 200, y: 150 };
     expect(mobileBrowserPoint(input)).toEqual({
       geometryRevision: 3,
       modifiers: [],
@@ -34,7 +34,10 @@ describe("mobileBrowserPoint", () => {
       viewportHeight: 600,
       surfaceId: "surface-a",
     });
-    expect(mobileBrowserPoint({ ...input, y: 10 })).toBeNull();
+    expect(mobileBrowserPoint({ ...input, y: 0 })).toMatchObject({ y: 0 });
+    expect(mobileBrowserPoint({ ...input, y: 310 })).toBeNull();
+    expect(framePlacement(input, input.frame.header)).toMatchObject({ top: 0, height: 300 });
+    expect(framePlacement(input, input.frame.header, "center")).toMatchObject({ top: 150 });
     expect(mobileBrowserPoint({ ...input, x: -1 })).toBeNull();
     expect(mobileBrowserPoint({ ...input, width: 0 })).toBeNull();
     expect(mobileBrowserPoint({ ...input, frame: null })).toBeNull();

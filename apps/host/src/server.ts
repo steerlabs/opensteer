@@ -918,6 +918,7 @@ export async function createHostServer(
       readonly editing: 1 | 2 | undefined;
       readonly basicInput: 1 | undefined;
       readonly surfaceState: 1 | undefined;
+      readonly mobileViewport: 1 | undefined;
       readonly passkeys: "native" | "notice" | undefined;
       readonly popups: boolean;
       readonly autofill: PersonFillVersion | undefined;
@@ -3836,6 +3837,7 @@ export async function createHostServer(
       popups?: string;
       basicInput?: string;
       surfaceState?: string;
+      mobileViewport?: string;
       autofill?: string;
     };
   }>(
@@ -3865,6 +3867,7 @@ export async function createHostServer(
           popups: request.query.popups === "1",
           basicInput: request.query.basicInput === "1" ? 1 : undefined,
           surfaceState: request.query.surfaceState === "1" ? 1 : undefined,
+          mobileViewport: request.query.mobileViewport === "1" ? 1 : undefined,
           autofill:
             mode !== "control"
               ? undefined
@@ -3892,6 +3895,7 @@ export async function createHostServer(
         {
           basicInput: admitted.basicInput,
           surfaceState: admitted.surfaceState,
+          mobileViewport: admitted.mobileViewport,
           autofill: admitted.autofill,
         },
         async () => {
@@ -4023,6 +4027,7 @@ function attachBrowserSocket(
   negotiation: {
     readonly basicInput: 1 | undefined;
     readonly surfaceState: 1 | undefined;
+    readonly mobileViewport: 1 | undefined;
     readonly autofill: PersonFillVersion | undefined;
   },
   signedIn: () => Promise<boolean>,

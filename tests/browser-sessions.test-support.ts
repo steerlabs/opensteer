@@ -435,6 +435,8 @@ export async function openBrowserView(
   readonly socket: WebSocket;
 }> {
   const url = new URL(`/v1/browser-sessions/${sessionId}/connect`, stack.hostOrigin);
+  // Advertise the same viewport support as the shared client.
+  url.searchParams.set("mobileViewport", "1");
   if (mode === "watch") url.searchParams.set("mode", "watch");
   const socket = new WebSocket(url, {
     headers: {
@@ -515,6 +517,12 @@ export async function sizeReportingSite(): Promise<{
     }
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end(`<!doctype html><meta charset="utf-8"><title>Sized page</title>
+${
+  url.pathname === "/responsive"
+    ? `<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>html{min-height:100%;background:linear-gradient(#e02020 0 96px,#20c040 96px 512px,#2040e0 512px)}</style>`
+    : ""
+}
 <style>html,body{margin:0}</style><p id="state">Sized page</p>
 <script>
 const report = (at) => fetch("/seen?at=" + at + "&w=" + innerWidth + "&h=" + innerHeight);

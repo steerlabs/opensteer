@@ -156,6 +156,7 @@ const anything = new Proxy({}, { get: () => "#000" });
 export const theme = {
   color: anything,
   controlFontScaleLimit: 1.6,
+  headerFontScaleLimit: 1.2,
   material: new Proxy({}, { get: () => ({}) }),
   plateFill: "#000",
   type: new Proxy({}, { get: () => ({}) }),
@@ -209,6 +210,7 @@ export const primitives = {
 };
 
 interface MenuChoice {
+  readonly selected?: boolean;
   readonly disabled?: boolean;
   readonly id: string;
   readonly label: string;
@@ -217,12 +219,18 @@ interface MenuChoice {
 export const composerMenu = {
   NativeMenu: (props: {
     readonly accessibilityLabel: string;
+    readonly accessibilityState?: { readonly selected?: boolean };
     readonly disabledReason?: string | null;
     readonly options: readonly (MenuChoice | readonly MenuChoice[])[];
   }) => (
-    <div aria-label={props.accessibilityLabel} data-menu>
+    <div
+      aria-label={props.accessibilityLabel}
+      aria-selected={props.accessibilityState?.selected}
+      data-menu
+    >
       {props.options.flat().map((option) => (
         <button
+          aria-selected={option.selected}
           disabled={option.disabled === true || (props.disabledReason ?? null) !== null}
           key={option.id}
           onClick={option.onPress}
@@ -333,8 +341,11 @@ export const reanimated = {
   Easing: {
     bezier: () => undefined,
     cubic: (value: number) => value,
+    inOut: (easing: unknown) => easing,
     out: (easing: unknown) => easing,
+    quad: (value: number) => value * value,
   },
+  cancelAnimation: () => undefined,
   Extrapolation: { CLAMP: "clamp" },
   interpolate: (
     value: number,
@@ -352,6 +363,7 @@ export const reanimated = {
   useReducedMotion: () => false,
   useSharedValue: <T,>(value: T) => ({ value }),
   withDelay: <T,>(_delay: number, value: T) => value,
+  withRepeat: <T,>(value: T) => value,
   withSpring: <T,>(value: T) => value,
   withTiming: <T,>(value: T) => value,
 };

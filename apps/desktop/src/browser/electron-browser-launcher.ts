@@ -821,6 +821,21 @@ export function nativePlacement(
     right: !!stage && layout.width > stage.width,
     bottom: !!stage && layout.height > stage.height,
   };
+  // The view keeps the display's native raster density even when its CSS
+  // screen is the size of a phone. An agent's metrics take precedence.
+  const emulation =
+    geometry.agent ??
+    (geometry.person.mobile
+      ? {
+          ...layout,
+          deviceScaleFactor: 0,
+          mobile: true,
+          screenWidth: layout.width,
+          screenHeight: layout.height,
+        }
+      : crop.right || crop.bottom
+        ? { ...layout, deviceScaleFactor: 0, mobile: false }
+        : null);
   return {
     bounds: {
       x: stage ? stage.x + Math.floor((stage.width - width) / 2) : 0,
@@ -833,11 +848,7 @@ export function nativePlacement(
     overflowParked,
     // Native bounds own visible size. Letting CDP resize the widget also caches
     // its old size, which Chromium restores on clear even after a native resize.
-    emulation: geometry.agent
-      ? { ...geometry.agent, dontSetVisibleSize: true }
-      : crop.right || crop.bottom
-        ? { ...layout, deviceScaleFactor: 0, mobile: false, dontSetVisibleSize: true }
-        : null,
+    emulation: emulation && { ...emulation, dontSetVisibleSize: true },
   };
 }
 
@@ -6145,6 +6156,7 @@ function samePageGeometry(left: PageGeometry, right: PageGeometry): boolean {
   return (
     left.person.width === right.person.width &&
     left.person.height === right.person.height &&
+    left.person.mobile === right.person.mobile &&
     sameCdpParameters(left.agent, right.agent)
   );
 }

@@ -1658,6 +1658,20 @@ export const RunnerBrowserModuleSchema = z
       .positive()
       .transform((version) => (version === 1 ? version : undefined))
       .optional(),
+    /** Can return a bounded still of an already live document without taking a viewer. */
+    tabPreview: z
+      .number()
+      .int()
+      .positive()
+      .transform((version) => (version === 1 ? (1 as const) : undefined))
+      .optional(),
+    /** Supports per-page mobile layout and reports the effective layout on tab records. */
+    mobileViewport: z
+      .number()
+      .int()
+      .positive()
+      .transform((version) => (version === 1 ? (1 as const) : undefined))
+      .optional(),
     /**
      * The editing contract (`editing.ts`): keystrokes with text, commands,
      * live compositions, verified text edits and editing context. V1 includes an

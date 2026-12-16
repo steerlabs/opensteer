@@ -1,3 +1,4 @@
+import { TabPicture, type TabPictureSource } from "../screens/tab-picture.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { browserViewState, browserWakeLine, tabWakingWords } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol/browser";
@@ -13,7 +14,6 @@ import type {
   BrowserCommand,
   BrowserFrameView,
   BrowserSessionSummary,
-  BrowserTabPicture,
   BrowserWatchState,
   HostClient,
 } from "@opensteer/client/host";
@@ -28,7 +28,6 @@ import {
 } from "react";
 import {
   AccessibilityInfo,
-  Image,
   PanResponder,
   Platform,
   Pressable,
@@ -40,7 +39,7 @@ import {
 } from "react-native";
 import { color, material, radius, space, type as textType } from "../theme.js";
 import { usePaneGeometry } from "../ui/pane.js";
-import { appear, dim, exit } from "../ui/motion.js";
+import { appear, dim, dimOnOpen } from "../ui/motion.js";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { browserCropCue } from "@opensteer/shared/browserPresentation";
@@ -95,7 +94,10 @@ export interface BrowserStreamProps {
   readonly onScroll?: () => void;
   readonly session: Pick<BrowserSessionSummary, "id" | "state">;
   /** The Home's still of the tab: its last picture while the media link has drawn none. */
-  readonly still?: BrowserTabPicture | null;
+  readonly still?: TabPictureSource | null;
+  readonly onStillError?: (cacheKey: string) => void;
+  /** The first drawable page, or a protected surface that must immediately lose its cover. */
+  readonly onPicture?: ((presentation: "ready" | "protected") => void) | undefined;
   readonly style?: StyleProp<ViewStyle>;
   /**
    * How far this phone has pinched the picture in. A drag is measured on the
@@ -136,6 +138,8 @@ function BrowserStreamView({
   hostClient,
   label,
   onPageSize,
+  onPicture,
+  onStillError,
   onPresentedGeometry,
   onScroll,
   onTap,
@@ -323,6 +327,15 @@ function BrowserStreamView({
     still !== null &&
     ready &&
     mediaState?.phase !== "protected";
+  const presented =
+    mediaState?.phase === "protected"
+      ? "protected"
+      : shownFrame !== null || hasNativePicture
+        ? "ready"
+        : null;
+  useLayoutEffect(() => {
+    if (presented) onPicture?.(presented);
+  }, [onPicture, presented]);
   const picture = mediaPictureStatus(mediaState, showsStill || hasNativePicture);
   const view = browserViewState(feed, picture, interactive ? "control" : "watch");
   useEffect(() => {
@@ -332,7 +345,10 @@ function BrowserStreamView({
   const origin = useRef({ x: 0, y: 0 });
   const [stageSize, setStageSize] = useState(size.current);
   const geometryRevision = shownFrame?.header.geometryRevision ?? null;
-  useEffect(() => onPresentedGeometry?.(geometryRevision), [geometryRevision, onPresentedGeometry]);
+  useLayoutEffect(
+    () => onPresentedGeometry?.(geometryRevision),
+    [geometryRevision, onPresentedGeometry],
+  );
   const shownWidth =
     shownFrame?.header.capture?.width ??
     shownFrame?.header.viewportWidth ??
@@ -345,7 +361,9 @@ function BrowserStreamView({
     (hasNativePicture && mediaState?.posterHeight && mediaState.posterHeight > 0
       ? mediaState.posterHeight
       : null);
-  useEffect(() => {
+  // Match the container to the decoded frame in the same commit. A passive effect
+  // briefly fits the new portrait frame inside the old landscape letterbox.
+  useLayoutEffect(() => {
     if (shownWidth !== null && shownHeight !== null)
       onPageSize?.({ height: shownHeight, width: shownWidth });
   }, [onPageSize, shownHeight, shownWidth]);
@@ -629,11 +647,13 @@ function BrowserStreamView({
   // The page as it last was, dimmed and labelled while it is not the page as it is now. A live
   // picture is never dimmed (`browserViewState`), also while its control socket reconnects.
   const waits = view.shows === "last-picture";
-  // A tap on the picture while it wakes is not sent, and the picture says so.
-  const [refused, setRefused] = useState(false);
-  useEffect(() => {
-    if (!waits) setRefused(false);
-  }, [waits]);
+  // Only refusals during this wait should bring the chip up immediately.
+  const pulse = tapped + stalePulse;
+  const lastLive = useRef({ surface: "", pulse: 0 });
+  const refused = pulse !== lastLive.current.pulse;
+  useLayoutEffect(() => {
+    if (view.shows === "picture") lastLive.current = { surface: surfaceKey, pulse };
+  }, [pulse, surfaceKey, view.shows]);
   const wakeOnPicture =
     pooled && waits
       ? browserWakeLine(sleep.browser, sleep.elapsedMs, { picture: true, refused })
@@ -647,7 +667,6 @@ function BrowserStreamView({
     if (wakeWords !== null) AccessibilityInfo.announceForAccessibility(wakeWords);
   }, [wakeWords]);
   if (!requestedActive && !kept) return null;
-  const pulse = tapped + stalePulse;
   // The same rules as the web's: Retry only where it can help, a sleeping tab waking, never failed.
   const pictureError =
     view.connection !== "failed"
@@ -671,15 +690,24 @@ function BrowserStreamView({
   const retry =
     feedError !== null || presentationError !== null || leaseError !== null || view.retry;
 
+  // Delay only the first, uneventful join. A refused touch must always get feedback.
+  const veil =
+    wakeOnPicture?.dimNow || refused || retry
+      ? "now"
+      : interactive &&
+          view.connection === "connecting" &&
+          !view.waking &&
+          !wakeOnPicture &&
+          lastLive.current.surface !== surfaceKey
+        ? "opening"
+        : "reconnecting";
+
   return (
     <View
       accessibilityLabel={label}
       onTouchStart={(event) => {
         trackContacts(event.nativeEvent.touches.length);
-        if (waits) {
-          setTapped((count) => count + 1);
-          if (pooled) setRefused(true);
-        }
+        if (waits) setTapped((count) => count + 1);
       }}
       onTouchEnd={(event) => trackContacts(event.nativeEvent.touches.length)}
       onTouchCancel={(event) => {
@@ -741,20 +769,11 @@ function BrowserStreamView({
         </View>
       ) : null}
       {showsStill ? (
-        <View
-          pointerEvents="none"
-          style={[
-            styles.frame,
-            framePlacement(stageSize, { rasterWidth: still.width, rasterHeight: still.height }),
-          ]}
-        >
-          <Image
-            accessibilityIgnoresInvertColors
-            accessibilityLabel={label}
-            fadeDuration={0}
-            resizeMode="stretch"
-            source={{ uri: still.uri }}
-            style={styles.image}
+        <View pointerEvents="none" style={[styles.image, styles.still]}>
+          <TabPicture
+            picture={still}
+            onDisplay={() => onPicture?.("ready")}
+            {...(onStillError ? { onError: onStillError } : {})}
           />
         </View>
       ) : null}
@@ -829,10 +848,12 @@ function BrowserStreamView({
           style={[styles.contact, contactStyle]}
         />
       ) : null}
+      {/* Remove the veil with the first live frame. An exit animation resets a
+          delayed entry to full opacity even if the wait ended before it appeared. */}
       {waits ? (
         <Animated.View
-          entering={wakeOnPicture?.dimNow ? appear : dim}
-          exiting={exit}
+          key={veil}
+          entering={veil === "now" ? appear : veil === "opening" ? dimOnOpen : dim}
           pointerEvents="none"
           style={styles.stale}
           testID="browser-stale-picture"
@@ -918,6 +939,8 @@ function streamLabel(
   return feedState === "synchronized" ? "Loading the page…" : "Connecting…";
 }
 
+const openingFeed: BrowserWatchState = { status: "connecting", error: null };
+
 /**
  * Targeted channels publish their own readiness, independently of the session's
  * active page. Readers see the same state until it changes, so a page does not
@@ -932,20 +955,23 @@ export function useBrowserFeedState(
     | "subscribeBrowserWatch"
     | "browserFrames"
   >,
-  sessionId: string,
+  sessionId: string | undefined,
   tabId: string,
   interactive = true,
 ): BrowserWatchState {
   const subscribe = useCallback(
     (listener: () => void) =>
-      interactive
-        ? (hostClient.subscribeBrowserViewer?.(sessionId, tabId, listener) ??
-          hostClient.browserFrames.subscribe(sessionId, listener, tabId))
-        : hostClient.subscribeBrowserWatch(sessionId, tabId, listener),
+      sessionId === undefined
+        ? () => {}
+        : interactive
+          ? (hostClient.subscribeBrowserViewer?.(sessionId, tabId, listener) ??
+            hostClient.browserFrames.subscribe(sessionId, listener, tabId))
+          : hostClient.subscribeBrowserWatch(sessionId, tabId, listener),
     [hostClient, interactive, sessionId, tabId],
   );
   const last = useRef<BrowserWatchState | null>(null);
   const get = useCallback(() => {
+    if (sessionId === undefined) return openingFeed;
     const state = interactive
       ? hostClient.browserViewerState(sessionId, tabId)
       : hostClient.browserWatchState(sessionId, tabId);
@@ -986,6 +1012,9 @@ const styles = StyleSheet.create({
     width: "100%",
   },
   image: { bottom: 0, left: 0, position: "absolute", right: 0, top: 0 },
+  // A native frame can already be visible underneath while its presentation
+  // event crosses the bridge, including in the margins of a shorter poster.
+  still: { backgroundColor: color.surfaceCode },
   frame: {
     position: "absolute",
     overflow: "hidden",

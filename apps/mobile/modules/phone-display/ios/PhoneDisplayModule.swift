@@ -874,6 +874,8 @@ final class PhoneMediaSurfaceView: ExpoView {
 
   private func placeLayers() {
     let activeConfig = displayedConfig ?? config
+    let browserPage: Bool
+    if case .browser? = target { browserPage = mode == "control" } else { browserPage = false }
     let rasterW = Int(activeConfig?.captureWidth ?? posterSize.map { Double($0.width) } ?? Double(bounds.width))
     let rasterH = Int(activeConfig?.captureHeight ?? posterSize.map { Double($0.height) } ?? Double(bounds.height))
     let layout = PictureLayout(
@@ -881,7 +883,8 @@ final class PhoneMediaSurfaceView: ExpoView {
       height: max(1, rasterH),
       config: activeConfig,
       upscale: upscale,
-      cornerRadius: cornerRadius
+      cornerRadius: cornerRadius,
+      browserPage: browserPage
     )
     guard let rect = layout.rect(in: bounds.size) else {
       if !displayLayer.isHidden { displayLayer.isHidden = true }

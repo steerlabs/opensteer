@@ -675,7 +675,12 @@ export class MockPlaceWorld {
   /** The size each targeted page was last given, and how many times it changed. */
   readonly #viewports = new Map<
     string,
-    { readonly width: number; readonly height: number; readonly revision: number }
+    {
+      readonly width: number;
+      readonly height: number;
+      readonly revision: number;
+      readonly mobile: boolean;
+    }
   >();
   /** The region a scripted page's picture shows, as a native page's stage crops it. */
   readonly #crops = new Map<
@@ -840,6 +845,7 @@ export class MockPlaceWorld {
         // as the Runtime's do, so a viewer takes them over the region before.
         const size = this.#viewports.get(key);
         this.#viewports.set(key, {
+          mobile: size?.mobile ?? false,
           width: size?.width ?? 960,
           height: size?.height ?? 600,
           revision: (size?.revision ?? 0) + 1,
@@ -962,6 +968,7 @@ export class MockPlaceWorld {
     const tab = session?.surfaces.find((t) => t.id === surfaceId);
     if (!tab || session?.state !== "ready") return undefined;
     const held = session.catalog?.tabs.find((candidate) => candidate.id === surfaceId);
+    const size = this.#viewports.get(this.#key(sessionId, surfaceId));
     return {
       // A Runtime that does not say keeps both directions offered.
       canGoBack: held?.canGoBack ?? true,
@@ -972,11 +979,12 @@ export class MockPlaceWorld {
       url: tab.url,
       // The document the page's context reads name, so a chip and its read agree.
       documentId: tab.documentId ?? held?.documentId ?? `document-${tab.id}`,
-      geometryRevision: 1,
+      geometryRevision: (size?.revision ?? 0) + 1,
       loading: tab.loading ?? false,
       navigationFailed: false,
       sizedByAgent: tab.sizedByAgent ?? false,
-      sizeOwner: this.#viewports.has(this.#key(sessionId, surfaceId)) ? "self" : "none",
+      mobileViewport: size?.mobile ?? false,
+      sizeOwner: size?.revision ? "self" : "none",
       ...(tab.reopenedAt ? { reopenedAt: tab.reopenedAt } : {}),
       favicon: tab.favicon ?? null,
     };
@@ -1045,20 +1053,23 @@ export class MockPlaceWorld {
     let tabs = session.catalog.tabs;
     let surfaces = session.surfaces;
     if (command.type === "surface.open") {
-      void this.open(
-        sessionId,
-        command.url === undefined ? {} : { url: command.url },
-        crypto.randomUUID(),
-        true,
-      );
+      void this.open(sessionId, command, crypto.randomUUID(), true);
       return;
     } else if (command.type === "viewport.follow" || command.type === "viewport.set") {
       // A page takes the size it is given; an identical size changes nothing, and a
       // new one restarts its picture at that size, as a runtime's cast does.
       const key = this.#key(sessionId, command.surfaceId);
       const held = this.#viewports.get(key);
-      if (held?.width === command.width && held.height === command.height) return;
+      const mobile = command.mobile === true;
+      if (
+        held?.revision &&
+        held.width === command.width &&
+        held.height === command.height &&
+        held.mobile === mobile
+      )
+        return;
       this.#viewports.set(key, {
+        mobile,
         width: command.width,
         height: command.height,
         revision: (held?.revision ?? 0) + 1,
@@ -1354,7 +1365,7 @@ export class MockPlaceWorld {
   }
   async open(
     sessionId: string,
-    options: { readonly url?: string | undefined; readonly typed?: boolean | undefined },
+    options: Pick<BrowserTabOpenCommand, "url" | "typed" | "viewport">,
     idempotencyKey: string,
     activate = false,
   ) {
@@ -1362,6 +1373,7 @@ export class MockPlaceWorld {
       type: "browser.tab.open",
       sessionId,
       ...(options.url === undefined ? {} : { url: options.url }),
+      ...(options.viewport ? { viewport: options.viewport } : {}),
       ...(options.typed === undefined ? {} : { typed: options.typed }),
       idempotencyKey,
     });
@@ -1373,7 +1385,12 @@ export class MockPlaceWorld {
         status: 404,
         message: "Browser session not found.",
       });
-    const fingerprint = JSON.stringify({ sessionId, url: command.url, typed: command.typed });
+    const fingerprint = JSON.stringify({
+      sessionId,
+      url: command.url,
+      typed: command.typed,
+      viewport: command.viewport,
+    });
     const previous = this.#openedTabs.get(idempotencyKey);
     if (previous) {
       if (previous.fingerprint !== fingerprint)
@@ -1455,6 +1472,13 @@ export class MockPlaceWorld {
       tabId: id,
     });
     this.#openedTabs.set(idempotencyKey, { fingerprint, result });
+    // The opening size applies before navigation. Ownership starts only with a viewer command.
+    if (command.viewport)
+      this.#viewports.set(this.#key(sessionId, id), {
+        ...command.viewport,
+        revision: 0,
+        mobile: false,
+      });
     this.#update(updated);
     if (command.url)
       this.#recordVisit(
@@ -1546,6 +1570,7 @@ export class MockPlaceWorld {
       tabs,
     };
     const ended = tabs.length === 0;
+    this.#viewports.delete(this.#key(sessionId, surfaceId));
     const updated = {
       ...snapshot,
       browserSessions: snapshot.browserSessions.map((value) =>
@@ -1710,7 +1735,7 @@ export class MockPlaceWorld {
     return BrowserTabIconResultSchema.parse({ favicon: stored ? iconData : null }).favicon;
   }
   /**
-   * As the Host serves it: a listed page or window tab's still, from a picture it already carried.
+   * A listed page or window tab's still, as served by the Host.
    * The mock has carried every one that can be shown, and none of one that cannot. A phone's
    * screen is not on the media plane, and the Home keeps no still of it.
    */

@@ -7,22 +7,21 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { memo, useCallback, useEffect, useSyncExternalStore, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { memo, useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { tabRoute } from "../browser/surface-route.js";
 import type { RootParamList } from "../navigation.js";
 import { useHereDeviceId } from "../computers/here-device.js";
-import { useTabZoom } from "../shell/tab-zoom.js";
+import { useTabZoom, type ReadCard } from "../shell/tab-zoom.js";
 import { useLastShownTab } from "../tabs/last-tab.js";
 import { tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
-import { TabList, type TabOpenVia } from "../tabs/tab-list.js";
+import type { SetTabHeader } from "../tabs/tab-heading.js";
+import { EmptyTabs, TabList, type TabOpenVia } from "../tabs/tab-list.js";
 import { useTaskTabScope } from "../tabs/use-tabs.js";
-import { space } from "../theme.js";
 import { Gated } from "../ui/connection-gate.js";
 import { useConnectionReady } from "../ui/connection-live.js";
 import { useScreenAction } from "../ui/client-feedback.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
-import { AppText, Notice, SecondaryButton } from "../ui/primitives.js";
+import { Notice, SecondaryButton } from "../ui/primitives.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { useContentInsets } from "../ui/pane.js";
 import { Screen } from "../ui/screen.js";
@@ -32,24 +31,30 @@ import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 interface TabsProps {
   readonly deploymentId: string;
   readonly originThreadId?: string;
+  readonly onHeaderChange?: SetTabHeader | undefined;
 }
 
 /** The same grid over a conversation. The native stack owns its return route. */
 export function ThreadTabsScreen(props: StaticScreenProps<RootParamList["ThreadTabs"]>): ReactNode {
-  return <TabsPlace {...props.route.params} />;
+  const { setOptions } = useNavigation();
+  const onHeaderChange = useCallback<SetTabHeader>(
+    (options) =>
+      setOptions(
+        options ?? {
+          headerTitle: "Tabs",
+          headerRight: () => null,
+          unstable_headerRightItems: () => [],
+        },
+      ),
+    [setOptions],
+  );
+  return <TabsPlace {...props.route.params} onHeaderChange={onHeaderChange} />;
 }
 
 /**
- * The person's tabs as a phone's
- * browser shows them, a grid of cards —
- * pages, Mac windows, Agent Phones and apps in the Host's one order, as web
- * and desktop list them, groups mixing any of them. A card opens exactly its
- * tab, alone, and an agent's mark on it opens that agent's task. A page's card
- * is a small still the Home already holds of it, asked for once per card and
- * never streamed: a stream per card is what a grid must not cost on cellular. The tab this phone
- * showed last is ringed, and the grid opens there, so going back to it is one tap. Its bar is New
- * tab and Search tabs, sharing their row with the tab dock; as a root it has nothing to be Done
- * with. Home keeps its grid mounted. A task opens its own grid scoped to that task.
+ * Home and task grids share the Host's tab order. A card opens its tab and the
+ * agent mark opens its task. Visible cards reuse a saved picture or ask for a
+ * still of an already loaded page without waking it or subscribing to a stream.
  */
 export const TabsPlace = memo(function TabsPlace(props: TabsProps): ReactNode {
   const { deploymentId } = props;
@@ -149,11 +154,13 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
   // card overlay so activation and first-frame load overlap with the transition (`tab-zoom.tsx`).
   // Where the card cannot grow (Reduce Motion, a card not yet measured) it pushes as any screen is.
   const zoom = useTabZoom();
+  const selectedCard = useRef<ReadCard | null>(null);
+  useEffect(() => {
+    if (focused) zoom?.revealed(selectedCard);
+  }, [focused, zoom]);
   const open = useCallback(
     (tabId: TabId, via: TabOpenVia) => {
-      const stillFocused =
-        typeof navigation.isFocused === "function" ? navigation.isFocused() : focused;
-      if (!stillFocused) return;
+      if (!navigation.isFocused()) return;
       if (via.kind === "bar") {
         navigation.dispatch(
           StackActions.push("WorkspaceBrowser", {
@@ -164,10 +171,8 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
         return;
       }
       const push = (arrival?: "card") => {
-        const currentFocused =
-          typeof navigation.isFocused === "function" ? navigation.isFocused() : focused;
         // The person went elsewhere before pushing: do not push over the new screen.
-        if (arrival === "card" && !currentFocused) {
+        if (!navigation.isFocused()) {
           zoom?.cancel();
           return;
         }
@@ -179,9 +184,9 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
         );
       };
       if (via.from === undefined || zoom === null) push();
-      else zoom.open(via.from, push);
+      else zoom.open(via.from, push, selectedCard);
     },
-    [deploymentId, focused, navigation, zoom],
+    [deploymentId, navigation, zoom],
   );
   const openAgent = useCallback(
     (owner: WorkOwner) => {
@@ -214,21 +219,15 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
           syncing ? (
             <PlaceholderRows />
           ) : (
-            <View style={styles.empty}>
-              <AppText role="bodyMedium">No tabs yet</AppText>
-              <AppText role="secondary" style={styles.centred} tone="muted">
-                Tabs you and your agents open appear here.
-              </AppText>
-              <View style={styles.emptyActions}>
-                {canOpen ? <SecondaryButton compact label="New tab" onPress={openApp} /> : null}
-                <SecondaryButton
-                  busy={reopen.running}
-                  compact
-                  label="Reopen closed tab"
-                  onPress={reopenClosed}
-                />
-              </View>
-            </View>
+            <EmptyTabs title="No tabs yet" detail="Tabs you and your agents open appear here.">
+              {canOpen ? <SecondaryButton compact label="New tab" onPress={openApp} /> : null}
+              <SecondaryButton
+                busy={reopen.running}
+                compact
+                label="Reopen closed tab"
+                onPress={reopenClosed}
+              />
+            </EmptyTabs>
           )
         }
         header={unreadable}
@@ -240,11 +239,11 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
         onOpen={open}
         onOpenAgent={openAgent}
         onNewGuestTab={browsing ? openGuest : null}
-        openFromCard
+        selectedCard={selectedCard}
         selectedTabId={lastShown}
         shown={focused}
         tabDock
-        title={noRow ? "Tabs" : null}
+        onHeaderChange={props.onHeaderChange}
         topInset={noRow ? top : 0}
       />
     </Screen>
@@ -265,14 +264,3 @@ function selectCanOpen(snapshot: HostSnapshot): boolean {
       (machine.ownership === "mine" || machine.ownership === "deployment"),
   );
 }
-
-const styles = StyleSheet.create({
-  centred: { textAlign: "center" },
-  empty: {
-    alignItems: "center",
-    gap: space[8],
-    paddingHorizontal: space[16],
-    paddingVertical: space[48],
-  },
-  emptyActions: { flexDirection: "row", gap: space[8], paddingTop: space[8] },
-});
