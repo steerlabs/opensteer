@@ -97,14 +97,33 @@ describe("device-facts", () => {
     };
     expect(areAllDeviceNeedsMet(needs, readyState)).toBe(true);
 
-    // Automatic app approval satisfies app-approval need even without explicit bundleId
+    const automatic = {
+      ...readyState,
+      appApprovalMode: "automatic" as const,
+      approvedBundleIds: new Set<string>(),
+    };
+    expect(isDeviceNeedMet(needs[2]!, automatic)).toBe(true);
     expect(
       isDeviceNeedMet(needs[2]!, {
-        ...readyState,
-        appApprovalMode: "automatic",
-        approvedBundleIds: new Set(),
+        ...automatic,
+        pausedBundleIds: new Set(["com.apple.iwork.numbers"]),
       }),
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      isDeviceNeedMet(
+        {
+          kind: "app-approval",
+          deviceId,
+          deviceName: "Mac",
+          appName: "Calendar",
+          bundleId: null,
+          definitionId: "apple-calendar",
+          offerAlwaysAllow: false,
+          settledOn: "device",
+        },
+        automatic,
+      ),
+    ).toBe(false);
 
     // Version update need
     const updateNeed: DeviceNeed = {

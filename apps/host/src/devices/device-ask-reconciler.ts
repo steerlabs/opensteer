@@ -89,17 +89,13 @@ export class DeviceAskReconciler {
     const facts = parsedFacts.success ? parsedFacts.data : null;
 
     const rules = device.accessPolicy.rules;
-    const policy = {
-      appApproval:
-        switches.apps && device.platform === "macos" && (rules?.apps ?? rules?.preset) === "allow"
-          ? ("automatic" as const)
-          : ("ask" as const),
-    };
+    const automatic =
+      switches.apps && device.platform === "macos" && (rules?.apps ?? rules?.preset) === "allow";
     const connections = await this.#options.database
       .selectFrom("integrationConnections")
-      .select(["computerAppKey", "integrationDefinitionId"])
+      .select(["computerAppKey", "integrationDefinitionId", "status"])
       .where("connectionKind", "=", "computer")
-      .where("status", "=", "connected")
+      .where("status", "in", ["connected", "paused"])
       .where((eb) =>
         runnerId
           ? eb.or([eb("deviceId", "=", deviceId), eb("runnerId", "=", runnerId)])
@@ -108,9 +104,14 @@ export class DeviceAskReconciler {
       .execute();
 
     const approvedBundleIds = new Set<string>();
+    const pausedBundleIds = new Set<string>();
     const approvedAppKeys = new Set<string>();
     const approvedDefinitionIds = new Set<string>();
     for (const connection of connections) {
+      if (connection.status === "paused") {
+        if (connection.computerAppKey) pausedBundleIds.add(connection.computerAppKey.toLowerCase());
+        continue;
+      }
       if (connection.computerAppKey) {
         approvedBundleIds.add(connection.computerAppKey.toLowerCase());
         // A Windows or Linux app is stored by its opaque `desktopAppKey`, which an ask for it
@@ -131,7 +132,8 @@ export class DeviceAskReconciler {
         asleep,
         switches,
         facts,
-        appApprovalMode: policy?.appApproval ?? "ask",
+        appApprovalMode: automatic ? "automatic" : "ask",
+        pausedBundleIds,
         approvedBundleIds,
         approvedAppKeys,
         approvedDefinitionIds,
