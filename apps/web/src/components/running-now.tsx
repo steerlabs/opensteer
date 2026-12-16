@@ -4,7 +4,7 @@ import { useRunningNow } from "@opensteer/client/react";
 import { useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
 import { SubagentStop } from "./subagent-stop.js";
-import { AgentElapsed, AgentMark, AgentPhrases, useOpenAgent } from "./subagent-rows.js";
+import { AgentElapsed, AgentPhrases, SubagentMark, useOpenAgent } from "./subagent-rows.js";
 
 /**
  * What runs in this conversation now, pinned between the transcript and the
@@ -76,7 +76,7 @@ export const RunningNow = memo(function RunningNow({
       >
         <span className="trace-line__icon">
           {model.lead ? (
-            <AgentMark card={model.lead} />
+            <SubagentMark card={model.lead} />
           ) : (
             <span className="running-now__command-glyph">
               <Icon name="terminal" />
@@ -118,7 +118,7 @@ function RunningList({ id, model }: { id: string; model: RunningNowModel }) {
             type="button"
           >
             <span className="trace-line__icon">
-              <AgentMark card={card} />
+              <SubagentMark card={card} />
             </span>
             <span className="agent-step__text">
               <span className="running-now__title">

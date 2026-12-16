@@ -1280,31 +1280,6 @@ button.card__row > .card__row-body {
   accent-color: var(--ember);
 }
 
-/* A connected agent's mark: its provider's logo when its origin is proven, its initial otherwise. */
-.settings-layout .card__row-glyph.agent-mark {
-  width: 30px;
-  height: 30px;
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-sm);
-  background: var(--sheen) var(--surface-raised);
-  box-shadow: var(--edge-plate);
-  color: var(--text);
-  font-weight: var(--weight-bold);
-}
-.agent-mark .provider-logo {
-  width: 18px;
-  height: 18px;
-}
-.settings-layout .card__row-glyph.agent-mark--large {
-  width: 44px;
-  height: 44px;
-  border-radius: var(--radius-md);
-  font-size: var(--display-sm);
-}
-.agent-mark--large .provider-logo {
-  width: 24px;
-  height: 24px;
-}
 .agent-consent__identity {
   display: flex;
   align-items: center;

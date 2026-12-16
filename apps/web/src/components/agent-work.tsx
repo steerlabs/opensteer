@@ -197,7 +197,7 @@ export function OperationRequestPanel({
       disabled={disabled}
     >
       <div className="operation-request__by">
-        <AgentMark identity={view.agent} />
+        <AgentMark identity={view.agent} size={16} />
         <strong>
           <SentenceText parts={[connectedAgentNamePart(view.agent)]} quoteNames />
         </strong>

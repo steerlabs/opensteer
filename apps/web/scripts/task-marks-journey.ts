@@ -1,9 +1,9 @@
 /**
  * Failure checklist: subject/state independence, quiet done rows without dimming
- * failures, 16/20/22px optical sizes, pending/old metadata, generated arrival,
- * icon-only edits in rows/headers/occupants/cursors without new activity,
- * default locking, keyboard/focus, reduced motion, cursor contrast and the
- * isolated glass transport.
+ * failures, 16/20/22px optical sizes, connected agents' marks at those sizes,
+ * pending/old metadata, generated arrival, icon-only edits in
+ * rows/headers/occupants/cursors without new activity, default locking,
+ * keyboard/focus, reduced motion, cursor contrast and the isolated glass transport.
  * Evidence is captured from the production build at actual 1x and 2x density.
  */
 import { execFileSync } from "node:child_process";
@@ -21,6 +21,8 @@ const directory = process.env.OPENSTEER_TASK_MARKS_EVIDENCE_DIR
 const flights = "thr_b21e07d4-9c3a-4f62-8e1d-73a5c0f4d912";
 // "Build the new architecture", which handed out "Book a table for Friday".
 const assigning = "thr_00000000-0000-4000-8000-000000000001";
+// Grok, a connected agent whose operation waits on the person (`mockAgentWorkAgents.waiting`).
+const grok = "mcn_00000000-0000-4000-8000-000000000001";
 const { checks, check, abort } = journeyChecks();
 await mkdir(directory, { recursive: true });
 const web = await openMockWeb("opensteer-task-marks");
@@ -139,12 +141,62 @@ try {
     );
     // A task that handed out work draws the task it handed out with that task's own mark.
     await page.goto(`${web.origin}/tasks/${assigning}`);
-    await page.locator(".agent-mark .task-mark").first().waitFor();
+    await page.locator(".subagent-mark .task-mark").first().waitFor();
     await capture(page, "conversation-assignment", density);
     await check(`${density}x · assignment marks`, async () => {
-      const marks = await page.locator(".agent-mark .task-mark").count();
+      const marks = await page.locator(".subagent-mark .task-mark").count();
       expectThat({ marks }, marks > 0, "assignment identity is wrong");
       return { marks };
+    });
+    // A connected agent's mark stands at a task mark's size beside one: whole inside its button
+    // on a tab's row, in its own view's head, and on what it asks.
+    await page.goto(`${web.origin}/?mock-agents&mock-agent-work`);
+    await page.locator(".side-tab .occupant-mark--agent .agent-mark").first().waitFor();
+    await capture(page, "agent-marks-sidebar", density, ".sidebar");
+    await check(`${density}x · agent marks at a task mark's sizes`, async () => {
+      const tabs = await page.locator(".side-tab .occupant-mark--agent").evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const mark = button.querySelector(".agent-mark")!.getBoundingClientRect();
+          const own = button.getBoundingClientRect();
+          const row = button.closest(".side-tab")!.getBoundingClientRect();
+          return {
+            size: [mark.width, mark.height],
+            centred:
+              Math.abs(mark.x + mark.width / 2 - (own.x + own.width / 2)) <= 0.5 &&
+              Math.abs(mark.y + mark.height / 2 - (own.y + own.height / 2)) <= 0.5,
+            inRow: mark.top >= row.top && mark.bottom <= row.bottom && mark.right <= row.right,
+          };
+        }),
+      );
+      const taskSizes = await page
+        .locator(".side-tab .occupant-mark .task-mark")
+        .evaluateAll((marks) => marks.map((mark) => mark.getBoundingClientRect().width));
+      await page.goto(
+        `${web.origin}/agents/${encodeURIComponent(grok)}?mock-agents&mock-agent-work`,
+      );
+      await page.locator(".operation-request__by .agent-mark").waitFor();
+      const sizeOf = (selector: string) =>
+        page.locator(selector).evaluate((mark) => {
+          const box = mark.getBoundingClientRect();
+          return [box.width, box.height];
+        });
+      const observed = {
+        tabs,
+        taskSizes,
+        header: await sizeOf(".conv-header__mark .agent-mark"),
+        request: await sizeOf(".operation-request__by .agent-mark"),
+      };
+      expectThat(
+        observed,
+        tabs.length > 0 &&
+          tabs.every(({ size, centred, inRow }) => size.join() === "16,16" && centred && inRow) &&
+          taskSizes.length > 0 &&
+          taskSizes.every((width) => width === 16) &&
+          observed.header.join() === "20,20" &&
+          observed.request.join() === "16,16",
+        "an agent's mark is not its task-mark size, or spills out of its button or row",
+      );
+      return observed;
     });
     await page.goto(`${web.origin}/`);
     await page.locator(".side-task[data-thread-id]").first().waitFor();

@@ -211,7 +211,7 @@ export function ConnectedAgentPage({
         onRetry={() => void agents.refresh?.()}
       >
         <div className="connected-agent__header">
-          <AgentMark identity={detail.row.identity} large />
+          <AgentMark identity={detail.row.identity} size={44} />
           <AgentName
             connection={connection}
             distinction={

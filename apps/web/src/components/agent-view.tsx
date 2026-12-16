@@ -174,7 +174,7 @@ function AgentView({
         <div className="conv-header__bar">
           {docked ? null : drawer ? <DrawerButton /> : <SidebarRestoreButton />}
           <span className="conv-header__mark">
-            <AgentMark identity={dock.agent} />
+            <AgentMark identity={dock.agent} size={20} />
           </span>
           <div className="conv-header__text">
             <h1 className="conv-header__title" tabIndex={-1}>
