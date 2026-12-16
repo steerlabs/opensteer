@@ -1,3 +1,4 @@
+import { AccessReceipt } from "./access/receipt.js";
 import {
   agentWords,
   connectedAgentDistinctions,
@@ -78,7 +79,8 @@ function AgentView({
   const { drawer, nav, work: docked } = useWorkspace();
   const minute = useMinuteClock(true);
   const today = new Date(minute);
-  const view = useAgentView(client, connectionId);
+  const focus = focusedRequest(location.state);
+  const view = useAgentView(client, connectionId, { requestId: focus });
   const { agents, connection, history, dock } = view;
   const scope = requestScope({ kind: "agent", connectionId });
   const items = useDockedRequests(
@@ -88,7 +90,6 @@ function AgentView({
     false,
   );
   const [chosen, setChosen] = useState<string | null>(null);
-  const focus = focusedRequest(location.state);
   useEffect(() => setChosen(focus), [focus, location.key]);
   const openId =
     items.find((item) => item.surface.request.id === chosen)?.surface.request.id ??
@@ -228,7 +229,7 @@ function AgentView({
                 <p className="work-trace__empty" role="status">
                   {workWords("work.activityLoading")}
                 </p>
-              ) : history.empty && items.length === 0 ? (
+              ) : history.empty && !view.receipt && items.length === 0 ? (
                 <p className="work-trace__empty">{workWords("work.activityEmpty")}</p>
               ) : null}
               {history.days.map((day, index) => {
@@ -252,6 +253,7 @@ function AgentView({
                   </section>
                 );
               })}
+              {view.receipt && <AccessReceipt card={view.receipt} />}
             </div>
           </div>
         </div>

@@ -5,14 +5,18 @@ import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   accessCopy,
+  accessRead,
   draftFromGrant,
   setupAccessDraft,
   previewAccessChange,
   type AccessView,
 } from "@opensteer/client/access";
+import { mockAccessResults } from "@opensteer/client/test-support";
 import { MockHostClient, mockCoveringDevices } from "@opensteer/client/mock";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import type { ThreadAccessMode } from "@opensteer/core";
+import { commandRequestView, type RequestView } from "@opensteer/client/host";
+import { CommandRequestPanel } from "../command-request-panel.js";
 import { ShellContext } from "../app-shell.js";
 import { AccessEditor, type Editor } from "./editor.js";
 import { DeviceRules, ComputerRules, FileRules } from "./device.js";
@@ -33,6 +37,7 @@ afterEach(() => {
   document.body.replaceChildren();
   client?.dispose();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 function start() {
   client = new MockHostClient({ accessRulesAvailable: true, latencyMs: 0 });
@@ -41,12 +46,15 @@ function start() {
 async function mount(view: ReactNode) {
   const node = document.createElement("div");
   document.body.append(node);
+  root = createRoot(node);
+  await render(view);
+}
+async function render(view: ReactNode) {
   const shell = {
     hostClient: client,
     snapshot: client.getSnapshot(),
     desktopBridge: bridge,
   } as unknown as ShellContext;
-  root = createRoot(node);
   await act(async () =>
     root.render(
       <MemoryRouter>
@@ -319,4 +327,99 @@ it("keeps the Mac off until a retried setup has replaced partially saved choices
     { kind: "device", access: "ask" },
   ]);
   expect(air(await client.getAccess()).apps).toMatchObject({ rule: "ask", own: null });
+});
+
+function review(ask: RequestView) {
+  return <CommandRequestPanel request={ask} view={commandRequestView(ask)!} disabled={false} />;
+}
+async function showAccess() {
+  const host = start();
+  await host.load();
+  await accessRead(host).refresh();
+  const ask = host
+    .getSnapshot()
+    .waitingRequests.find(
+      ({ request }) => request.command?.type === "access.set" && request.originatingThreadId,
+    )!.request;
+  vi.useFakeTimers();
+  await mount(review(ask));
+  await act(async () => {
+    vi.advanceTimersByTime(1000);
+  });
+  return { host, ask, node: document.body };
+}
+
+it.each(["Always allow", "Not now"])(
+  "sends %s once, even on a double tap, and replaces the access question",
+  async (label) => {
+    const { host, node } = await showAccess();
+    const send = vi
+      .spyOn(host, "dispatch")
+      .mockResolvedValue({ outcome: { status: "done" } } as never);
+    expect(node.textContent).toContain("Let this task use Keynote on MacBook Air?");
+    expect(node.textContent).toContain("The agent says");
+    expect(node.textContent).toContain("It also covers Codex.");
+    const action = find(label);
+    await act(async () => {
+      action.click();
+      action.click();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0].type).toBe(
+      label === "Always allow" ? "request.command.approve" : "request.respond",
+    );
+    expect(node.textContent).not.toContain("Always allow");
+    if (label === "Not now") expect(node.textContent).toContain(accessCopy.declined);
+    else {
+      expect(node.textContent).toContain("Keynote on MacBook Air is now set to Allow.");
+      expect(node.querySelector("a")?.getAttribute("href")).toContain("/apps");
+    }
+  },
+);
+it("drops the answers when settled elsewhere and keeps a broader command in full review", async () => {
+  const { ask, node } = await showAccess();
+  const results = mockAccessResults(ask);
+  for (const key of Object.keys(results) as (keyof typeof results)[]) {
+    const settled = results[key];
+    await render(review(settled));
+    expect(node.textContent).toContain(key === "saved" ? accessCopy.seeSetting : accessCopy[key]);
+    expect(node.textContent).not.toContain("Always allow");
+  }
+  const updated = { ...ask, command: { ...ask.command!, secretPaths: ["/secret"] } } as RequestView;
+  await render(review(updated));
+  expect(node.textContent).toContain("Proposed by the agent");
+  expect(node.textContent).toContain("Not now");
+  expect(node.textContent).toContain("/secret");
+});
+it("keeps the access request visible offline and never sends an approval", async () => {
+  const { host, node } = await showAccess();
+  const send = vi.spyOn(host, "dispatch");
+  vi.spyOn(host.connection, "getSnapshot").mockReturnValue({
+    ...host.connection.getSnapshot(),
+    network: "offline",
+  });
+  const label = "Always allow";
+  await act(async () => {
+    find(label).click();
+  });
+  expect(send).not.toHaveBeenCalled();
+  expect(node.textContent).toMatch(/offline/i);
+  expect(node.textContent).toContain("Not now");
+});
+
+it("follows a running approval to a failed save without showing Allow again", async () => {
+  const { host, ask, node } = await showAccess();
+  const results = mockAccessResults(ask);
+  const read = vi
+    .spyOn(host, "readRequest")
+    .mockResolvedValueOnce(results.saving)
+    .mockResolvedValue(results.saveFailed);
+  await render(review(results.saving));
+  expect(node.textContent).toContain(accessCopy.saving);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2100);
+  });
+  expect(node.textContent).toContain(accessCopy.saveFailed);
+  expect(node.textContent).not.toContain("Always allow");
+  expect(read).toHaveBeenCalledTimes(2);
 });

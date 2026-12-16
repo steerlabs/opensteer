@@ -1,3 +1,5 @@
+import { accessSteps } from "@opensteer/client/react";
+import { AccessFailure, SettledAccess } from "./access/receipt.js";
 import { useVirtualTranscript } from "./virtual-transcript.js";
 import {
   Markdown,
@@ -899,6 +901,23 @@ function sameGroup(left: TranscriptGroup, right: TranscriptGroup): boolean {
     same(a.deferredWork, b.deferredWork)
   );
 }
+function AccessLines({ turn }: { turn: Turn }) {
+  const client = useContext(TranscriptHostClientContext);
+  const { threadId } = useContext(Speakers);
+  return accessSteps(turn.work).map((entry) =>
+    entry.kind === "tool" ? (
+      <AccessFailure key={entry.id} client={client} threadId={threadId} tool={entry} />
+    ) : (
+      <SettledAccess
+        key={entry.id}
+        client={client}
+        threadId={threadId}
+        requestId={entry.requestId}
+      />
+    ),
+  );
+}
+
 function TurnView({
   turn,
   turnKey,
@@ -943,6 +962,7 @@ function TurnView({
         reveal={reveal?.id ?? null}
         live={live}
       />
+      <AccessLines turn={turn} />
       {placesShown && !placesUnderOutcome ? <ReplySurfaces turn={turn} turnKey={turnKey} /> : null}
       {renderTask?.(turn.assignments)}
       {turn.run && outcome ? <RunOutcome run={turn.run} /> : null}
@@ -1323,6 +1343,7 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
       ) : startHold !== null ? (
         <WorkingIndicator label={startHold} />
       ) : null}
+      <AccessLines turn={turn} />
       {view.reply && settled && !placesUnderOutcome ? (
         <ReplySurfaces turn={turn} turnKey={turnKey} />
       ) : null}
