@@ -323,6 +323,138 @@ describeStore("command Requests at the Home", (it) => {
     expect(await ask("raced")).toBeNull();
   });
 
+  it("decides each thing by the person's rule within what an agent was given, and an ungiven thing reads as a missing one", async ({
+    storeFixture,
+  }) => {
+    const { access, set, f } = await accessFixture(storeFixture);
+    const deviceId = createId("device");
+    await seedDevice(storeFixture.database, {
+      id: deviceId,
+      name: "Studio",
+      ownerUserId: f.userId,
+    });
+    const app = (name: string) => ({
+      bundleId: `com.example.${name}`,
+      teamId: null,
+      displayName: name,
+    });
+    const plugin = (pluginId: string, on = deviceId) =>
+      ({ kind: "plugin", pluginId, source: { kind: "device", deviceId: on } }) as const;
+    const given = { kind: "app", deviceId, app: app("Given") } as const;
+    const other = { kind: "app", deviceId, app: app("Other") } as const;
+    const unseen = { kind: "app", deviceId, app: app("Unseen") } as const;
+    const calendar = plugin("apple-calendar");
+    const contacts = plugin("apple-contacts");
+    const nowhere = createId("device");
+    const missing = [
+      { ...given, deviceId: nowhere },
+      plugin("apple-calendar", nowhere),
+      { kind: "screen", deviceId: nowhere },
+    ] as const;
+    await set({ kind: "device", deviceId, access: "ask" });
+    for (const thing of [given, other]) await set({ ...thing, rule: "ask" });
+    const rows = await storeFixture.database
+      .selectFrom("integrationConnections")
+      .select(["id", "integrationDefinitionId", "computerAppKey"])
+      .where("deviceId", "=", deviceId)
+      .execute();
+    const row = (definition: string, key: string | null = null) =>
+      rows.find((r) => r.integrationDefinitionId === definition && r.computerAppKey === key)!.id;
+    const connection = (grant: AgentGrant) =>
+      ({
+        kind: "connection",
+        key: `connection:${randomUUID()}`,
+        userId: f.userId,
+        connectionId: createId("agentConnection"),
+        accessMode: "full-access",
+        grant,
+        grantRevision: 1,
+      }) as AgentCaller;
+    const everything = connection({ scope: "everything" });
+    const selected = connection({
+      scope: "selected",
+      tasks: false,
+      resources: [
+        {
+          kind: "computer-app",
+          deviceId,
+          approvalId: row("macos-app", "com.example.given"),
+          app: { kind: "mac-app", bundleId: "com.example.given", teamId: null },
+        },
+        {
+          kind: "plugin",
+          target: { kind: "device-account", integrationConnectionId: row("apple-calendar") },
+          access: "read",
+        },
+      ],
+    });
+    const read = { name: "list_events", readOnly: true };
+    const write = { name: "create_event", readOnly: false };
+    const decide = async (
+      caller: AgentCaller,
+      target: Parameters<AccessAsk["decision"]>[1],
+      tool?: typeof read,
+    ) => {
+      const { answer, because } = await access.decision(caller, target, tool);
+      return `${answer}:${because}`;
+    };
+    for (const rule of ["allow", "ask", "refuse", "device off"] as const) {
+      if (rule === "device off") await set({ kind: "device", deviceId, access: "none" });
+      else for (const thing of [given, other, calendar, contacts]) await set({ ...thing, rule });
+      const own = rule === "device off" ? "refuse" : rule;
+      const table: [
+        AgentCaller,
+        Parameters<AccessAsk["decision"]>[1],
+        typeof read | undefined,
+        string,
+      ][] = [
+        [everything, given, undefined, `${own}:rule`],
+        [everything, other, undefined, `${own}:rule`],
+        [everything, unseen, undefined, rule === "device off" ? "refuse:rule" : "ask:rule"],
+        [everything, calendar, write, `${own}:rule`],
+        [everything, contacts, read, `${own}:rule`],
+        [selected, given, undefined, `${own}:rule`],
+        [selected, calendar, read, `${own}:rule`],
+        // What it was given limits it before the person's rule is read.
+        [selected, calendar, write, "refuse:agent-tools"],
+        [selected, other, undefined, "refuse:not-given"],
+        [selected, unseen, undefined, "refuse:not-given"],
+        [selected, contacts, read, "refuse:not-given"],
+        ...missing.flatMap((target) =>
+          [everything, selected].map(
+            (caller) => [caller, target, undefined, "refuse:not-given"] as (typeof table)[number],
+          ),
+        ),
+      ];
+      for (const [caller, target, tool, expected] of table)
+        expect(
+          await decide(caller, target, tool),
+          JSON.stringify({
+            rule,
+            grant: caller === everything ? "everything" : "selected",
+            target,
+            tool,
+          }),
+        ).toBe(expected);
+      // Asking about what it wasn't given answers exactly as asking about what isn't there.
+      const refusal = (target: Parameters<AccessAsk["ask"]>[1]) =>
+        access.ask(selected, target, { callKey: randomUUID() }).then(
+          () => null,
+          (error: { blocked?: unknown }) => error.blocked,
+        );
+      for (const [absent, ungiven] of [
+        [missing[0], [other, unseen]],
+        [missing[1], [contacts]],
+      ] as const) {
+        const answer = await refusal(absent);
+        expect(answer).toMatchObject({ code: "not_found" });
+        expect(answer).not.toHaveProperty("access");
+        for (const target of ungiven)
+          expect(await refusal(target), JSON.stringify({ rule, target })).toEqual(answer);
+      }
+    }
+  });
+
   it("closes an ask about a device that was removed", async ({ storeFixture }) => {
     const { access, caller, target, set, store, f } = await accessFixture(storeFixture);
     const deviceId = createId("device");
