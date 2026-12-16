@@ -1,4 +1,4 @@
-import { intersectResourceAccess, type ThreadAccessMode, type UserId } from "@opensteer/core";
+import { intersectResourceAccess, type UserId } from "@opensteer/core";
 import { type IntegrationConnectionId, type IntegrationInstallationId } from "./ids.js";
 import type { IntegrationAccess } from "./access.js";
 import type {
@@ -120,8 +120,4 @@ export function effectiveIntegrationAccess(
     access,
     connection?.connectionKind === "computer" ? connection.computerAccess : undefined,
   );
-}
-
-export function integrationAccessCeilingForRun(mode: ThreadAccessMode): IntegrationAccess {
-  return mode === "full-access" || mode === "auto" ? "read-write" : "read";
 }

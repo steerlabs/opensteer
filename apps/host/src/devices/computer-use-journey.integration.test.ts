@@ -629,6 +629,92 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     }
   });
 
+  it.each(["approval-required", "auto-accept-edits"] as const)(
+    "reviews a phone script once in %s and never sends a declined action",
+    async (accessMode) => {
+      const world = await createWorld(database, { phone: true });
+      try {
+        const run = await world.startRun("Change one phone");
+        const fake = await replPhone(world, await world.gateway(run));
+        await database
+          .updateTable("threads")
+          .set({ accessMode })
+          .where("id", "=", run.threadId)
+          .execute();
+        await database
+          .updateTable("runs")
+          .set({ accessMode })
+          .where("id", "=", run.runId)
+          .execute();
+        const gateway = await world.gateway(run);
+        const invoke = (code: string, operationKey: string) =>
+          gateway.call("computer_use", { code, operationKey });
+        const read = 'const p=await phone("Pixel 8"); await p.observe();';
+        const change = read + " await p.tap(1); await p.tap(2);";
+        const observed = await invoke(read, "read");
+        expect(observed, JSON.stringify(observed)).not.toHaveProperty("isError");
+        expect(JSON.stringify(observed)).not.toContain("pending");
+        const requests = () =>
+          database
+            .selectFrom("requests")
+            .selectAll()
+            .where("originatingRunId", "=", run.runId)
+            .where("kind", "=", "person.question")
+            .where("status", "=", "pending")
+            .execute();
+        expect(await requests()).toHaveLength(0);
+        for (const allow of [false, true]) {
+          const result = await invoke(change, String(allow));
+          expect(result, JSON.stringify(result)).toMatchObject({
+            status: "pending",
+          });
+          expect(fake.received("act")).toBe(0);
+          const pending = await requests();
+          expect(pending).toHaveLength(1);
+          const requestId = pending[0]!.id;
+          await world.store.requests.answerPersonQuestion({
+            requestId,
+            expectedRevision: (await world.store.requests.revision(requestId))!,
+            resolvedBy: world.owner.userId,
+            response: { kind: "form", answers: { decision: [allow ? "allow" : "deny"] } },
+          });
+          if (!allow) {
+            expect(JSON.stringify(await invoke(change, requestId))).toMatch(/declined/u);
+            expect(fake.received("act")).toBe(0);
+          } else {
+            expect(JSON.stringify(await invoke(change + " ", requestId))).toMatch(/changed/u);
+            const done = await invoke(change, requestId);
+            expect(done, JSON.stringify(done)).not.toHaveProperty("isError");
+            expect(fake.received("act")).toBe(2);
+            expect(JSON.stringify(await invoke(change, requestId))).toMatch(/changed/u);
+            expect(fake.received("act")).toBe(2);
+          }
+        }
+        if (accessMode === "auto-accept-edits") {
+          expect(await invoke(change, "before-mode-change")).toMatchObject({
+            status: "pending",
+          });
+          const requestId = (await requests())[0]!.id;
+          await world.store.requests.answerPersonQuestion({
+            requestId,
+            expectedRevision: (await world.store.requests.revision(requestId))!,
+            resolvedBy: world.owner.userId,
+            response: { kind: "form", answers: { decision: ["allow"] } },
+          });
+          await database
+            .updateTable("threads")
+            .set({ accessMode: "approval-required" })
+            .where("id", "=", run.threadId)
+            .execute();
+          expect(JSON.stringify(await invoke(change, requestId))).toMatch(/changed/u);
+          expect(fake.received("act")).toBe(2);
+        }
+      } finally {
+        await world.close();
+      }
+    },
+  );
+
   it("computer REPL read access observes and rebinds a phone tab while refusing input", async () => {
     const world = await createWorld(database, { phone: true });
     try {
@@ -1087,6 +1173,9 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       const intervals = runs.map(
         (result) => JSON.parse(text(result)) as { started: number; finished: number },
       );
+      // MCP calls can finish live authorization in any order. The fifth script admitted to
+      // the REPL must wait for one of the first four to finish.
+      intervals.sort((a, b) => a.started - b.started);
       expect(intervals[4]!.started).toBeGreaterThanOrEqual(
         Math.min(...intervals.slice(0, 4).map((interval) => interval.finished)),
       );
@@ -1261,9 +1350,29 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       expect(readOnly.isError, JSON.stringify(readOnly)).toBeUndefined();
       expect(text(readOnly)).toContain(JSON.stringify(nativeTab.id));
       expect(await world.tabStore.snapshot(world.owner.userId)).toEqual(reopenedTabs);
+      const code = "await readWindow.click(1)";
+      const review = await gateway.call("computer_use", { code });
+      expect(review, JSON.stringify(review)).toMatchObject({
+        status: "pending",
+      });
+      const requestId = (
+        await database
+          .selectFrom("requests")
+          .select("id")
+          .where("originatingRunId", "=", run.runId)
+          .where("status", "=", "pending")
+          .executeTakeFirstOrThrow()
+      ).id;
+      expect(world.fakeMac.frames.filter(({ operation }) => operation === "act")).toHaveLength(2);
+      await world.store.requests.answerPersonQuestion({
+        requestId,
+        expectedRevision: (await world.store.requests.revision(requestId))!,
+        resolvedBy: world.owner.userId,
+        response: { kind: "form", answers: { decision: ["deny"] } },
+      });
       expect(
-        (await gateway.call("computer_use", { code: "await readWindow.click(1)" })).isError,
-      ).toBe(true);
+        JSON.stringify(await gateway.call("computer_use", { code, operationKey: requestId })),
+      ).toMatch(/declined/u);
       expect(world.fakeMac.frames.filter(({ operation }) => operation === "act")).toHaveLength(2);
 
       const artifactDirectory = process.env.OPENSTEER_SHARED_SURFACES_ARTIFACT_DIR;

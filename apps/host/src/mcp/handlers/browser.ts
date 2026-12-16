@@ -25,7 +25,8 @@ import { BrowserCdpConnectionEnded, type BrowserService } from "../../browser/br
 import type { CdpAuthority } from "../../browser/standard-cdp-tickets.js";
 import type { BrowserBindingTabActor, TabServicePort } from "../../tabs/ports.js";
 import type { TabService } from "../../tabs/tab-service.js";
-import type { ConnectionCaller } from "../agent-caller.js";
+import { taskScriptReview, type ScriptReviewPorts } from "../../agent-work/task-script-review.js";
+import { callerThread, type AgentCaller, type ConnectionCaller } from "../agent-caller.js";
 import { browserEffect, endedScriptOutput, requireDirectWork, scriptFailure } from "./direct.js";
 import type { ToolCall } from "./types.js";
 
@@ -124,6 +125,7 @@ interface BrowserToolProfile {
 }
 
 export interface BrowserToolPorts {
+  readonly review?: ScriptReviewPorts;
   readonly agentWork: AgentWorkService | undefined;
   readonly tabs: Pick<TabServicePort, "list" | "open" | "connectionTab"> &
     Pick<TabService, "bindBrowserScript">;
@@ -211,11 +213,6 @@ function scriptOutput(
   };
 }
 
-/**
- * The browser for connected agents: one script with the native Page API (`browser_use`), or a
- * standard CDP endpoint for stock clients (`browser_connect`). Both act only in a browser profile
- * the grant holds, on that profile's home Device, as one reviewed operation of the agent's task.
- */
 /** The command, as an agent sends it, that makes the Home's first browser profile. */
 export const createProfileCommand = JSON.stringify({
   command: { type: "browser.profile.create", input: { name: "<a name>" } },
@@ -227,15 +224,62 @@ export class BrowserToolHandlers {
     this.#ports = ports;
   }
 
-  async browser_use({ caller, input, operationKey, hold }: ToolCall<"browser_use">) {
-    const connection = requireConnection(caller);
+  async browser_use(call: ToolCall<"browser_use">) {
+    const { caller, input, operationKey, hold } = call;
     const { code, tabId, profileId, reason } = input;
     if (code.length > requestOperationCallsMaxLength)
       throw refused(
         "bad_request",
         `Browser scripts can contain at most ${requestOperationCallsMaxLength.toLocaleString("en-US")} characters.`,
       );
-    const target = await this.#target(connection, { tabId, profileId }, "browser_use");
+    if (caller.kind !== "connection" && !this.#ports.review)
+      throw refused("forbidden", "The person cannot review a script here. Nothing ran.");
+    const target = await this.#target(caller, { tabId, profileId }, "browser_use");
+    if (caller.kind !== "connection") {
+      const script = taskScriptReview(this.#ports.review!, "browser_use", call, code);
+      const check = async () => {
+        const fresh = await this.#target(
+          caller,
+          { tabId, profileId: target.profileId },
+          "browser_use",
+        );
+        if (
+          fresh.runnerId !== target.runnerId ||
+          fresh.generation !== target.generation ||
+          fresh.operation.device?.id !== target.operation.device?.id
+        )
+          throw tabNotFound();
+        await script.authorize(
+          fresh.operation,
+          JSON.stringify([fresh.runnerId, fresh.tabId, fresh.generation]),
+          true,
+        );
+      };
+      try {
+        await check();
+      } catch (error) {
+        const result = await script.result();
+        if (result) return result;
+        throw error;
+      }
+      await check();
+      return this.#ports.confinement.run(caller.key, target.profileId, () =>
+        browserEffect(() =>
+          this.#ports.scripts.runBrowserScript({
+            authority: {
+              agentBindingId: caller.key,
+              ownerId: caller.userId,
+              script: { profileId: target.profileId, ...script.scope },
+            },
+            contextKey: target.profileId,
+            code,
+            ...(call.signal ? { signal: call.signal } : {}),
+            recheck: check,
+          }),
+        ),
+      );
+    }
+    const connection = caller;
     const pooled = await this.#pooledTarget(connection, target);
     const outcome = await requireDirectWork(this.#ports.agentWork).run({
       ownerUserId: connection.userId,
@@ -478,14 +522,18 @@ export class BrowserToolHandlers {
    * grant does not reach reads exactly like one that does not exist.
    */
   async #target(
-    caller: ConnectionCaller,
+    caller: AgentCaller,
     place: { readonly tabId?: string | undefined; readonly profileId?: string | undefined },
     tool: "browser_use" | "browser_connect",
   ): Promise<BrowserTarget> {
+    const grant =
+      caller.kind === "connection"
+        ? caller.grant
+        : (caller.agentConnection?.grant ?? { scope: "everything" as const });
     const profiles = (await this.#ports.profiles(caller.userId)).filter(
       (profile) =>
         profile.purpose !== "engine-sign-in" &&
-        agentGrantAccess(caller.grant, { kind: "browser-profile", profileId: profile.id }) ===
+        agentGrantAccess(grant, { kind: "browser-profile", profileId: profile.id }) ===
           "read-write",
     );
     let tabId: TabId | null = null;
@@ -493,10 +541,18 @@ export class BrowserToolHandlers {
     let profile: BrowserToolProfile | undefined;
     if (place.tabId !== undefined) {
       tabId = TabIdSchema.parse(place.tabId);
-      const visible = await this.#ports.tabs.list({ kind: "connection", caller }, {});
+      const actor =
+        caller.kind === "connection"
+          ? { kind: "connection" as const, caller }
+          : {
+              kind: "browser-binding" as const,
+              authority: { ownerId: caller.userId, agentBindingId: caller.key },
+              owner: { kind: "task" as const, threadId: callerThread(caller).id },
+            };
+      const visible = await this.#ports.tabs.list(actor, {});
       const tab = visible.tabs.find((entry) => entry.tabId === tabId);
       if (!tab) throw tabNotFound();
-      const row = await this.#ports.tabs.connectionTab({ kind: "connection", caller }, tabId);
+      const row = await this.#ports.tabs.connectionTab(actor, tabId);
       generation = row.generation;
       const owned = row.kind === "page" ? row.profileId : undefined;
       if (!owned)
@@ -517,7 +573,7 @@ export class BrowserToolHandlers {
       // Shared everything, and there is none: the Home has no profile yet, and the agent can make
       // one through the Home's door (the person is asked as for any change to the Home). A
       // selected grant that names none is answered as before.
-      if (caller.grant.scope === "everything")
+      if (grant.scope === "everything")
         throw refused(
           "conflict",
           "This Home has no browser profile yet.",

@@ -16,7 +16,6 @@ import {
   AcpHarnessAdapter,
   createAcpProtocolClient,
   generateContainedAcpTitle,
-  isOpensteerMcpServer,
   normalizeAcpUpdate,
   type AcpErrorContext,
   type AcpHeldAssistantContext,
@@ -378,23 +377,6 @@ function locationsWithinWritableRoots(
   return true;
 }
 
-function isOpensteerMcpRequest(request: AcpPermissionRequest): boolean {
-  const mcpMeta = record(record(request.toolCall.meta)?.mcp);
-  if (
-    typeof mcpMeta?.server === "string" &&
-    isOpensteerMcpServer(mcpMeta.server) &&
-    typeof mcpMeta.tool === "string"
-  ) {
-    return true;
-  }
-  const rawInput = record(request.toolCall.rawInput);
-  return (
-    typeof rawInput?.ServerName === "string" &&
-    isOpensteerMcpServer(rawInput.ServerName) &&
-    typeof rawInput.ToolName === "string"
-  );
-}
-
 /**
  * Antigravity 1.5 CLI rejects legacy `yolo` and `auto_edit` session modes and
  * stays in `default`, where it asks the client before acting. Answering those
@@ -412,7 +394,6 @@ export function antigravityPermissionDisposition(
   }
   const kind = request.toolCall.kind?.toLowerCase() ?? "other";
   if (kind === "read" || kind === "search" || kind === "think") return "allow";
-  if (isOpensteerMcpRequest(request)) return "allow";
   if (context.accessMode === "auto-accept-edits") {
     // Only non-destructive edits with every target path proven inside writable roots
     // are auto-approved; deletes, moves, and shell commands still ask explicitly.

@@ -41,6 +41,7 @@ import {
   taskArrangementMigrationName,
   harnessAuthRefusalMigrationName,
   pluginRulesMigrationName,
+  scriptReviewMigrationName,
 } from "./migrations.js";
 import { PluginStore } from "./plugin-store.js";
 import { PluginServerStore } from "./plugin-server-store.js";
@@ -1525,6 +1526,7 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     { migrationName: harnessAuthRefusalMigrationName, direction: "Up", status: "Success" },
     { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: scriptReviewMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
     { kind: "plugin", pluginId: id },
@@ -2014,6 +2016,7 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     { migrationName: harnessAuthRefusalMigrationName, direction: "Up", status: "Success" },
     { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
     { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: scriptReviewMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database

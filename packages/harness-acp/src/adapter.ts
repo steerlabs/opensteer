@@ -78,6 +78,8 @@ import type {
 } from "./types.js";
 import { parseElicitationForm, untitledAcpQuestionTitle } from "./elicitation-form.js";
 import {
+  acpMcpTool,
+  isOpensteerMcpServer,
   acpToolArguments,
   acpToolIdentity,
   isTerminalAcpToolCall,
@@ -1737,8 +1739,11 @@ class AcpHarnessSession implements HarnessSession {
       });
       return this.#awaitInteraction(requestId, settlement, signal);
     }
+    // Opensteer resolves and reviews each effect itself. A tool title is not proof of its server.
+    const mcp = acpMcpTool(request.toolCall);
+    const decision = this.#options.hooks.permissionDisposition?.(request, this.#context) ?? "ask";
     const disposition =
-      this.#options.hooks.permissionDisposition?.(request, this.#context) ?? "ask";
+      decision === "ask" && mcp && isOpensteerMcpServer(mcp.server) ? "allow" : decision;
     if (disposition === "allow" || disposition === "deny") {
       const selected = selectAutoPermissionOption(request.options, disposition);
       if (selected) return selected.id;

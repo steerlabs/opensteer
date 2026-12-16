@@ -368,6 +368,18 @@ export function threadAccessModeAtMost(mode: ThreadAccessMode, ceiling: ThreadAc
     ThreadAccessModeSchema.options.indexOf(mode) <= ThreadAccessModeSchema.options.indexOf(ceiling)
   );
 }
+/** A direct connection's Auto still asks about every write. A task's Auto has its own reviewer. */
+export function operationReview(
+  mode: ThreadAccessMode,
+  effect: "read" | "write",
+  actor: "direct" | "task",
+) {
+  if (effect === "read") return "structural-read";
+  if (mode === "full-access") return "full-access";
+  if (mode === "auto" && actor === "task") return "automatic";
+  return "ask";
+}
+
 export const DEFAULT_THREAD_ACCESS_MODE: ThreadAccessMode = "full-access";
 
 export const threadFolderMaxBytes = 1_024;

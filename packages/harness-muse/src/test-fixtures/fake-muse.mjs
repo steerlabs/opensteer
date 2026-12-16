@@ -351,7 +351,11 @@ function serve() {
           finishTurn();
           return;
         }
-        if (scenario === "child-approval" || scenario === "child-approval-session") {
+        if (
+          scenario === "child-approval" ||
+          scenario === "child-approval-session" ||
+          scenario === "home-tool"
+        ) {
           notification("item/started", {
             item: {
               childSessionId: "019a3333-3333-7333-8333-333333333333",
@@ -408,7 +412,7 @@ function serve() {
               },
               subject: { command: "pwd", kind: "command" },
               toolCallId: "tool-call-1",
-              toolName: "shell",
+              toolName: scenario === "home-tool" ? "mcp__opensteer__plugin_call" : "shell",
               turnId,
             },
           });
@@ -474,7 +478,11 @@ function serve() {
       // Muse can apply a decision and finish before it answers the command.
       if (scenario === "child-approval-session") setTimeout(accepted, 200);
       else accepted();
-      if (scenario === "child-approval" || scenario === "child-approval-session") {
+      if (
+        scenario === "child-approval" ||
+        scenario === "child-approval-session" ||
+        scenario === "home-tool"
+      ) {
         queueMicrotask(() =>
           notification("item/completed", {
             item: {

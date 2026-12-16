@@ -433,7 +433,7 @@ async function browserUseHome() {
     name: "Browser scripts",
     idempotencyKey: "browser-use-profile",
   });
-  await browser.createProfile({
+  const otherProfile = await browser.createProfile({
     homeRunnerId: first.runnerId,
     ownerId: first.userId,
     name: "Second saved profile",
@@ -464,6 +464,7 @@ async function browserUseHome() {
     a,
     b,
     profile,
+    otherProfile,
     run,
     text,
     contextKey,
@@ -475,6 +476,98 @@ async function browserUseHome() {
   };
 }
 
+it
+  .skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)
+  .each(["approval-required", "auto-accept-edits"] as const)(
+  "reviews one browser script in %s and keeps the answer on that profile",
+  async (accessMode) => {
+    const { store, first, database, profile, otherProfile, tabs, browser, origin } =
+      await browserUseHome();
+    await database
+      .updateTable("threads")
+      .set({ accessMode })
+      .where("id", "=", first.threadId)
+      .execute();
+    await database.updateTable("runs").set({ accessMode }).where("id", "=", first.runId).execute();
+    const thread = await store.getThreadForOwner(first.threadId, first.userId);
+    const claims = await store.runCapabilityScope(first.runId);
+    if (!thread || !claims) throw new Error("Missing Run");
+    const caller = {
+      kind: "run" as const,
+      key: `run:${first.runId}`,
+      thread,
+      userId: first.userId,
+      accessMode,
+      claims: {
+        ...claims,
+        aud: "opensteer-run-tools" as const,
+        iat: 0,
+        exp: 2_000_000_000,
+        jti: randomUUID(),
+        iss: "opensteer-host" as const,
+      },
+    };
+    const confinement = new BrowserScriptConfinement();
+    const scripts = new BrowserScriptService({ browser, store, tabs: confinement.tabs(tabs) });
+    const handlers = new BrowserToolHandlers({
+      review: { store },
+      agentWork: undefined,
+      confinement,
+      scripts,
+      tabs,
+      origin: new URL(origin),
+      profiles: async () =>
+        [profile, otherProfile].map((profile) => ({
+          ...profile,
+          purpose: "person" as const,
+          home: { runnerId: first.runnerId, name: "Device" },
+        })),
+      requireDevice: (runner) => store.requireSelfDeviceId(runner),
+      issueTicket: async () => {
+        throw new Error("No raw control");
+      },
+    });
+    const invoke = (operationKey: string, profileId = profile.id) =>
+      handlers.browser_use({
+        caller,
+        operationKey,
+        input: {
+          profileId,
+          code: `const page=await newPage("about:blank",{profileId:${JSON.stringify(profile.id)}}); print(await page.js("2+3"));`,
+        },
+      });
+    try {
+      for (const allow of [false, true]) {
+        const result = await invoke(randomUUID());
+        expect(result).toMatchObject({ structuredContent: { status: "pending" } });
+        const { id: requestId } = await database
+          .selectFrom("requests")
+          .select("id")
+          .where("originatingRunId", "=", first.runId)
+          .where("status", "=", "pending")
+          .executeTakeFirstOrThrow();
+        await store.requests.answerPersonQuestion({
+          requestId,
+          expectedRevision: (await store.requests.revision(requestId))!,
+          resolvedBy: first.userId,
+          response: { kind: "form", answers: { decision: [allow ? "allow" : "deny"] } },
+        });
+        if (!allow) await expect(invoke(requestId)).rejects.toThrow(/declined/u);
+        else {
+          await expect(invoke(requestId, otherProfile.id)).rejects.toThrow(/changed/u);
+          const done = await invoke(requestId);
+          expect(done, JSON.stringify(done)).toMatchObject({
+            content: [{ type: "text", text: expect.stringContaining("5") }],
+          });
+          await expect(invoke(requestId)).rejects.toThrow(/changed/u);
+        }
+      }
+    } finally {
+      await scripts.close();
+    }
+  },
+  60000,
+);
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
   "runs sandboxed browser scripts through Home and a Device without sharing task tabs",
   async () => {
@@ -907,7 +1000,15 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         await database
           .selectFrom("agentOperations")
           .select(["state", "contactLostAt"])
-          .where("id", "=", AgentOperationIdSchema.parse(result.structuredContent.operationId))
+          .where(
+            "id",
+            "=",
+            AgentOperationIdSchema.parse(
+              result.structuredContent && "operationId" in result.structuredContent
+                ? result.structuredContent.operationId
+                : null,
+            ),
+          )
           .executeTakeFirstOrThrow(),
       ).toEqual({ state: "failed", contactLostAt: null });
     };

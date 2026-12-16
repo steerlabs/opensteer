@@ -1,6 +1,5 @@
 import { reachesAccessTarget } from "./access-target.js";
 import { accessChangeTarget } from "@opensteer/protocol";
-import { integrationAccessCeilingForRun } from "@opensteer/integration-core/effective-grants";
 import type {
   IntegrationConnectionId,
   IntegrationInstallationId,
@@ -9,6 +8,7 @@ import { assertPersonalOwner } from "./private-resource-owner.js";
 import type { ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
 import { z } from "zod";
 import {
+  operationReview,
   AgentGrantResourceSchema,
   AgentGrantSchema,
   RunIdSchema,
@@ -2196,33 +2196,52 @@ export async function resolveResourceAccess(
   };
 }
 
+/** The script keeps the task and grant it was admitted under across waits and callbacks. */
+export interface TaskScriptScope {
+  readonly mode: ThreadAccessMode;
+  readonly connectionId: string | null;
+  readonly revision: number | null;
+}
+export function assertTaskScriptScope(scope: TaskScriptScope, execution: ExecutionAuthority) {
+  if (
+    !threadAccessModeAtMost(scope.mode, execution.mode) ||
+    (execution.taskMode && !threadAccessModeAtMost(scope.mode, execution.taskMode)) ||
+    (execution.agentConnection?.agentConnectionId ?? null) !== scope.connectionId ||
+    (execution.agentConnection?.grantRevision ?? null) !== scope.revision
+  )
+    throw new OpensteerError({
+      code: "forbidden",
+      message: "This task's mode or grant changed. The script cannot continue.",
+    });
+}
+
 /** The execution's structural read/write ceiling, with no resource implied. */
 export function executionAccess(
-  execution: Pick<ExecutionAuthority, "mode" | "subject">,
+  execution: Pick<ExecutionAuthority, "mode" | "subject"> &
+    Partial<Pick<ExecutionAuthority, "taskMode">>,
   explicitAccess: ResourceAccessLevel | null = "read-write",
 ): ResourceAccessLevel | null {
   return intersectResourceAccess(explicitAccess, executionAccessCeiling(execution));
 }
 
-/**
- * What an execution may be offered and may attempt, before its grant and the target's approval.
- *
- * A connected agent acting itself (its open work, or the connection before it has opened any) gets
- * "read-write": every effect it attempts is one operation of `AgentWorkService.run()`, which
- * admits it, asks the person when the connection's mode says so, and decides it before hand-off
- * (and its changes to the Home go through the command door, which does the same). So its mode
- * decides only whether the person is asked, never whether a write exists; what it may reach is its
- * grant's and the approval's to say. Your own agents' Runs, and work delegated by a connection,
- * act without being asked effect by effect, so their mode is their ceiling.
- */
-function executionAccessCeiling(execution: Pick<ExecutionAuthority, "mode" | "subject">) {
+/** Raw sessions have no per-write approval. Reviewed tools use the target grant directly. */
+function executionAccessCeiling(
+  execution: Pick<ExecutionAuthority, "mode" | "subject"> &
+    Partial<Pick<ExecutionAuthority, "taskMode">>,
+) {
   const { subject } = execution;
   if (
     (subject.kind === "binding" && isAgentWorkBinding(subject.bindingId)) ||
     (subject.kind === "connection" && !subject.delegated)
   )
     return "read-write";
-  return integrationAccessCeilingForRun(execution.mode);
+  return operationReview(
+    minThreadAccessMode(execution.mode, execution.taskMode ?? null),
+    "write",
+    "task",
+  ) === "ask"
+    ? "read"
+    : "read-write";
 }
 
 export type CommandAnswer = "now" | "ask" | "not_found";

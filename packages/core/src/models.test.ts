@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createId } from "./ids.js";
 import {
   AssignmentSchema,
+  operationReview,
   MessageContentSchema,
   MessageSchema,
   ProviderContinuationIdentitySchema,
@@ -11,6 +12,18 @@ import {
   type MessageAuthor,
   type MessageKind,
 } from "./models.js";
+
+it.each([
+  ["approval-required", "ask", "ask"],
+  ["auto-accept-edits", "ask", "ask"],
+  ["auto", "automatic", "ask"],
+  ["full-access", "full-access", "full-access"],
+] as const)("decides a resolved change independently of the grant in %s", (mode, task, direct) => {
+  expect(operationReview(mode, "write", "task")).toBe(task);
+  expect(operationReview(mode, "write", "direct")).toBe(direct);
+  expect(operationReview(mode, "read", "task")).toBe("structural-read");
+  expect(operationReview(mode, "read", "direct")).toBe("structural-read");
+});
 
 describe("the Runner that is its Deployment", () => {
   it("names only a Personal Deployment's own main Runner", () => {

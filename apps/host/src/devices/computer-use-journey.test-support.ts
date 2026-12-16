@@ -1631,7 +1631,14 @@ export async function createWorld(
       await allowOnMac(request);
     },
     async gateway(run: Awaited<ReturnType<typeof startRun>>, trigger = false) {
-      return openGateway(platform, owner.userId, run, trigger, definitions);
+      return openGateway(
+        platform,
+        owner.userId,
+        run,
+        trigger,
+        definitions,
+        trigger ? undefined : store,
+      );
     },
     async close() {
       tabs.dispose();
@@ -1654,6 +1661,7 @@ export async function openGateway(
   run: Awaited<ReturnType<typeof startRun>>,
   trigger: boolean,
   _definitions: readonly IntegrationDefinition[],
+  store?: OpensteerStore,
 ) {
   const runScope = run.claims;
   const triggerScope = {
@@ -1674,6 +1682,7 @@ export async function openGateway(
     await import("../mcp/integration-fixture.test-support.js");
   const service = createIntegrationMcpFixture({
     platform,
+    ...(store ? { store } : {}),
     publicUrl: new URL("https://opensteer.example.test"),
     runTokens: {
       authenticate: async () => {

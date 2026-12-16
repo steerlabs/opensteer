@@ -60,7 +60,7 @@ const pagesGuide = `Pages:
 - iPhone pages take fixed actions, without CDP or page scripts; when a site refuses script-made taps, ask the person holding the phone.`;
 
 const pagesUnavailableGuide = `Pages:
-Browser Harness needs a full-access Run, so this Run cannot drive pages; tab tools still work. Say when the work needs a full-access Run.`;
+Raw browser control cannot pause for review. When available, use \`browser_use\` for one script on one saved profile. The person reviews the script before it runs. Use the tab tools to list pages without asking.`;
 
 const computerUseGuide = `Computer use:
 - \`computer_use\` operates approved desktop app windows and phone screens (Android Agent Phones and Mac-driven iPhones); read opensteer:computer-use first. Windows and phones you acquire join the tab list, and \`tab(tabId)\` binds one exactly.

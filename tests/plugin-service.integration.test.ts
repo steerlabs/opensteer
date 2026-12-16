@@ -492,6 +492,21 @@ test("a host tool that does not declare itself read-only counts as a write", asy
   await direct();
   await execute();
   expect(calls).toBe(2);
+  for (const action of ["decline", "accept"] as const) {
+    const pending = await service.call({ calls: { path: localPath, input: { value: 5 } } }, caller);
+    expect(pending).toMatchObject({
+      state: "waiting",
+      interaction: {
+        status: "approval-required",
+        invocation: { app, tool: name, input: { value: 5 } },
+      },
+    });
+    expect(calls).toBe(2);
+    await service.answer({ execution: pending.id, response: { action } }, caller);
+    const result = await service.resume({ execution: pending.id }, caller);
+    expect(result.state).toBe("completed");
+    expect(calls).toBe(action === "accept" ? 3 : 2);
+  }
 });
 
 test("search and describe project local blockers from one inventory per answer", async (context) => {

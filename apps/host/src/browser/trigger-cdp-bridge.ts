@@ -7,7 +7,7 @@ import type { AgentCallerResolver } from "../mcp/agent-caller.js";
 import type { TabServicePort } from "../tabs/ports.js";
 import { normalizeHostError } from "../server/http-errors.js";
 import { DeviceAccessRefusal } from "../administration/device-access.js";
-import { OpensteerError } from "@opensteer/core";
+import { OpensteerError, minThreadAccessMode, operationReview } from "@opensteer/core";
 import {
   BrowserActionRequestSchema,
   BrowserActionErrorCodeSchema,
@@ -158,8 +158,15 @@ export function registerAgentPageBindingRoute(
           return reply.code(403).send({
             error: {
               code: "access_denied",
-              message: "Browser control requires full access for this Run.",
-              next: "Use a full-access Run to control browser tabs.",
+              ...(operationReview(capability.accessMode, "write", "task") === "ask"
+                ? {
+                    message: "Raw browser control cannot pause for approval.",
+                    next: "Use browser_use to submit a script on one profile for review.",
+                  }
+                : {
+                    message: "Browser control requires full access for this Run.",
+                    next: "Use a full-access Run to control browser tabs.",
+                  }),
             },
           });
         const { tabId } = PageAgentBindInputSchema.parse(request.body);
@@ -206,7 +213,7 @@ export async function runBrowserCapability(
   });
   return {
     driverKind: run.driverKind,
-    accessMode: execution.agentConnection ? execution.mode : run.accessMode,
+    accessMode: minThreadAccessMode(execution.mode, execution.taskMode, run.accessMode),
   };
 }
 

@@ -9,6 +9,7 @@ import { dataAppName } from "../../devices/access-requests.js";
 import { accessRefused, type AccessAsk } from "../../access/access-ask.js";
 import type { ComputerLookup } from "../../computer-use/computer-repl/computer-repl-service.js";
 import { computerAppIdentityKey, macAppIdentityOf } from "@opensteer/integration-core/computer-app";
+import { taskScriptReview, type ScriptReviewPorts } from "../../agent-work/task-script-review.js";
 import { createHash } from "node:crypto";
 import { immediateRequestResult, requestResult as domainRequestResult } from "../request-result.js";
 import { connectionComputerKinds } from "@opensteer/agent-tools";
@@ -76,6 +77,7 @@ type DeviceToolDevices = Pick<
  */
 export class DeviceToolHandlers {
   readonly #devices: DeviceToolDevices;
+  readonly #scripts: ScriptReviewPorts | undefined;
   readonly #access: AccessAsk;
   readonly #agentWork: AgentWorkService | undefined;
   readonly #store:
@@ -85,6 +87,7 @@ export class DeviceToolHandlers {
   readonly #longRequestHold: ((caller: RunCaller) => Promise<boolean>) | undefined;
   constructor(options: {
     readonly devices: DeviceToolDevices;
+    readonly scripts?: ScriptReviewPorts;
     readonly access: AccessAsk;
     /** The direct-work pipeline a connected agent's own `computer_use` runs through. */
     readonly agentWork?: AgentWorkService;
@@ -94,6 +97,7 @@ export class DeviceToolHandlers {
     readonly longRequestHold?: (caller: RunCaller) => Promise<boolean>;
   }) {
     this.#devices = options.devices;
+    this.#scripts = options.scripts;
     this.#access = options.access;
     this.#agentWork = options.agentWork;
     this.#store = options.store;
@@ -104,6 +108,15 @@ export class DeviceToolHandlers {
 
   async computer_use(call: ToolCall<"computer_use">) {
     if (call.caller.kind === "connection") return this.#agentComputerUse(call.caller, call);
+    if (
+      !this.#scripts &&
+      (call.caller.accessMode === "approval-required" ||
+        call.caller.accessMode === "auto-accept-edits")
+    )
+      throw refused("forbidden", "The person cannot review a script here. Nothing ran.");
+    const script =
+      this.#scripts &&
+      taskScriptReview(this.#scripts, "computer_use", call, redactPhonePasscodes(call.input.code));
     if (call.caller.kind === "program") {
       const replKey =
         `run_${createHash("sha256").update(call.caller.key).digest("hex").slice(0, 24)}` as RunId;
@@ -113,13 +126,18 @@ export class DeviceToolHandlers {
           threadId: call.caller.anchor.id,
           bindingId: call.caller.key,
           replKey,
+          script,
           ...(call.checkLive ? { recheck: call.checkLive } : {}),
           ...(callerLineage(call.caller) ? { connectionWork: true as const } : {}),
         },
         call.input.code,
         call.signal ?? AbortSignal.timeout(100_000),
       );
-      return (await this.#maybeAskOnComputerUseFailure(call, result)) ?? result;
+      return (
+        (await script?.result()) ??
+        (await this.#maybeAskOnComputerUseFailure(call, result)) ??
+        result
+      );
     }
     const run = requireRun(call.caller).claims;
     if (!(await this.#devices.computerToolEnabled(run)))
@@ -132,6 +150,7 @@ export class DeviceToolHandlers {
         {
           run,
           agentBindingId: `run:${run.runId}`,
+          script,
           ...(call.caller.kind === "run" && call.caller.agentConnection
             ? { connectionWork: true as const }
             : {}),
@@ -140,8 +159,11 @@ export class DeviceToolHandlers {
         call.signal ?? AbortSignal.timeout(100_000),
       );
     const result = await execute();
-    const askOutcome = await this.#maybeAskOnComputerUseFailure(call, result, execute);
-    return askOutcome ?? result;
+    return (
+      (await script?.result()) ??
+      (await this.#maybeAskOnComputerUseFailure(call, result, execute)) ??
+      result
+    );
   }
 
   /**

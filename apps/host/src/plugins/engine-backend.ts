@@ -4,7 +4,7 @@ import {
   localToolPath,
   pluginNamespace,
 } from "./provider-names.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { pluginDecision, pluginAskMessage } from "./plugin-permission.js";
 import { intersectToolNames, type Blocked, type RuledTool } from "@opensteer/core";
@@ -43,6 +43,7 @@ import {
   type PluginCaller,
   type PluginHostProvider,
   type PluginExecutionTarget,
+  type PluginWriteReview,
   type PluginAuthorizationResult,
   type PluginJson,
   type HostToolResult,
@@ -179,6 +180,13 @@ function engineGrantPolicy(
   };
 }
 
+/** Only this execution's own pending forms can be projected as a write approval. */
+export interface WriteReviews {
+  readonly pending: Map<string, PluginWriteReview>;
+  readonly namespaces: Map<string, string>;
+  approved?: PluginWriteReview;
+}
+
 export function compositeBackend(
   engine: PluginEngine,
   accounts: ReturnType<typeof engineAccounts>,
@@ -188,8 +196,9 @@ export function compositeBackend(
   direct = false,
   publishedOnly = false,
   recordTarget?: (target: PluginExecutionTarget) => void,
+  reviews?: WriteReviews,
 ) {
-  const namespaces = new Map<string, string>();
+  const namespaces = reviews?.namespaces ?? new Map<string, string>();
   /** What keeps each app, as this backend last listed it. */
   const appBlockers = new Map<string, Blocked>();
   const retained = new Map<string, readonly Tool[]>();
@@ -297,6 +306,58 @@ export function compositeBackend(
       const policy = grantAuthorization(engineGrantPolicy(resolved, [app], name));
       const decision = runPermission(policy, { app, tool, accounts: userAccounts });
       if (!decision || (write && decision === "query")) return yield* Effect.fail(forbidden());
+    });
+  const reviewWrite = (
+    target: PluginWriteReview["target"],
+    input: unknown,
+    elicit?: ElicitationHandler,
+    parent?: string,
+  ) =>
+    Effect.gen(function* () {
+      if (context.mode !== "ask") return;
+      const namespace = namespaces.get(parent ?? target.plugin) ?? namespaces.get(target.plugin);
+      if (!reviews || !elicit || !namespace)
+        return yield* Effect.fail(
+          new HostToolFailed({
+            explanation:
+              "This change needs the person's approval. No one can answer here, so it did not run.",
+          }),
+        );
+      const review = {
+        target,
+        path: localToolPath(namespace, target.tool),
+        input: JsonSchema.parse(input ?? null),
+      };
+      if (reviews.approved) {
+        const approved = reviews.approved;
+        delete reviews.approved;
+        if (canonicalJson(approved) !== canonicalJson(review))
+          return yield* Effect.fail(forbidden());
+        return;
+      }
+      const token = randomUUID();
+      reviews.pending.set(token, review);
+      const answer = yield* elicit(
+        {
+          mode: "form",
+          message: "Allow this change once?",
+          requestedSchema: { type: "object", properties: {} },
+          _meta: { "opensteer/review": token },
+        },
+        new AbortController().signal,
+      ).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            reviews.pending.delete(token);
+          }),
+        ),
+      );
+      if (answer.action !== "accept")
+        return yield* Effect.fail(
+          new HostToolFailed({
+            explanation: "The person declined this change. The call did not run.",
+          }),
+        );
     });
   const provider = (app: string) =>
     isLocalProviderId(app)
@@ -648,13 +709,20 @@ export function compositeBackend(
               new PluginServiceError("invalid", "Host tool call has no execution identity"),
             );
           yield* authorizeTool(input.app, input.tool, local.version, write, []);
-          recordTarget?.({
+          const target = {
             plugin: input.app,
             version: local.version,
             tool: input.tool,
             userAccounts: [],
-            write: current.readOnly !== true,
-          });
+            write,
+          };
+          recordTarget?.(target);
+          if (write && context.mode === "ask") {
+            yield* reviewWrite(target, input.input, options?.elicitation, local.componentOf);
+            if ((yield* provider(input.app))?.version !== local.version)
+              return yield* Effect.fail(forbidden());
+            yield* authorizeTool(input.app, input.tool, local.version, true, []);
+          }
           const result = yield* host
             .call(
               {
@@ -702,15 +770,39 @@ export function compositeBackend(
           write,
           userAccounts,
         );
-        if (selectedVersion)
-          recordTarget?.({
+        if (selectedVersion) {
+          const target = {
             plugin: input.app,
             version: selectedVersion,
             tool: input.tool,
             userAccounts,
             write,
             accountSelection: accountSelectionDigest(selection),
-          });
+          };
+          recordTarget?.(target);
+          if (write && context.mode === "ask") {
+            yield* reviewWrite(target, input.input, options?.elicitation);
+            const fresh = yield* permissionFor("callTool", input.app, input.tool, {
+              version: selectedVersion,
+              write,
+            });
+            if (
+              !fresh.allowed ||
+              (yield* engine.apps.get({ app: input.app, owner })).activeVersion !==
+                selectedVersion ||
+              accountSelectionDigest(
+                yield* selectionFor(
+                  { app: input.app, version: selectedVersion },
+                  fresh,
+                  write,
+                  input.tool,
+                ),
+              ) !== target.accountSelection
+            )
+              return yield* Effect.fail(forbidden());
+            yield* authorizeTool(input.app, input.tool, selectedVersion, write, userAccounts);
+          }
+        } else if (write && context.mode === "ask") return yield* Effect.fail(forbidden());
         return yield* engine.tools
           .call(
             {

@@ -32,7 +32,7 @@ it("keeps the plan stable across tasks and invalidates a warm plan when instruct
   expect(broken.toolsRevision).not.toBe(ordinary.toolsRevision);
 });
 
-it("keeps Voice navigation available in approval mode without granting browser or computer control", () => {
+it("offers reviewed browser scripts in Supervised Voice without raw control or computer access", () => {
   const accessMode = "approval-required";
   const capabilities = runToolCapabilitiesFor({
     accessMode,
@@ -49,7 +49,9 @@ it("keeps Voice navigation available in approval mode without granting browser o
   expect(plan.tools).toContain("opensteer_state");
   expect(plan.tools).toContain("show_to_person");
   expect(plan.instructions).toContain("on the calling device");
-  expect(plan.tools).not.toContain("browser_use");
+  expect(plan.tools).toContain("browser_use");
+  expect(plan.tools).not.toContain("browser_connect");
+  expect(capabilities.pages).toBe(false);
   expect(plan.tools).not.toContain("computer_use");
 });
 

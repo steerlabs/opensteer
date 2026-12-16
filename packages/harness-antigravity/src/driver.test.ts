@@ -124,15 +124,6 @@ describe("Antigravity ACP policy", () => {
       options: [{ id: "allow", kind: "allow_once", label: "Allow" }],
       toolCall: { id: "call-3", kind: "execute", rawInput: { CommandLine: "rm -rf /tmp/x" } },
     };
-    const opensteerMcp = {
-      options: [{ id: "allow", kind: "allow_once", label: "Allow" }],
-      toolCall: {
-        id: "call-4",
-        kind: "other",
-        rawInput: { ServerName: "opensteer", ToolName: "opensteer_task_read" },
-      },
-    };
-
     const deleteInside = {
       options: [{ id: "allow", kind: "allow_once", label: "Allow" }],
       toolCall: {
@@ -157,15 +148,6 @@ describe("Antigravity ACP policy", () => {
         title: "Run mcp_opensteer_task_read",
       },
     };
-    const opensteerMetaMcp = {
-      options: [{ id: "allow", kind: "allow_once", label: "Allow" }],
-      toolCall: {
-        id: "call-meta",
-        kind: "other",
-        meta: { mcp: { server: "opensteer", tool: "opensteer_task_read" } },
-      },
-    };
-
     expect(
       antigravityPermissionDisposition(executeCall, {
         accessMode: "full-access",
@@ -216,20 +198,6 @@ describe("Antigravity ACP policy", () => {
       }),
     ).toBe("ask");
     expect(
-      antigravityPermissionDisposition(opensteerMcp, {
-        accessMode: "auto-accept-edits",
-        workspacePath,
-        writableRoots: [workspacePath],
-      }),
-    ).toBe("allow");
-    expect(
-      antigravityPermissionDisposition(opensteerMetaMcp, {
-        accessMode: "auto-accept-edits",
-        workspacePath,
-        writableRoots: [workspacePath],
-      }),
-    ).toBe("allow");
-    expect(
       antigravityPermissionDisposition(editInside, {
         accessMode: "approval-required",
         workspacePath,
@@ -252,7 +220,7 @@ describe("Antigravity ACP policy", () => {
       Parameters<typeof antigravityPermissionDisposition>[1]["accessMode"],
       Parameters<typeof antigravityPermissionDisposition>[1]["accessMode"],
     ]) {
-      for (const request of [readCall, searchCall, thinkCall, opensteerMcp, opensteerMetaMcp]) {
+      for (const request of [readCall, searchCall, thinkCall]) {
         expect(
           antigravityPermissionDisposition(request, {
             accessMode: invalidMode,

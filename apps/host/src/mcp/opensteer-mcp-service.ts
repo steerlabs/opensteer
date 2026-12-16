@@ -1914,6 +1914,16 @@ function connectionNotFoundMessage(tool: string, message: string): string {
  * widens its grant under Connected agents, and the refusal says so.
  */
 function unavailableTool(caller: AgentCaller, name: string): OpensteerError {
+  if (
+    caller.kind !== "connection" &&
+    name === "browser_connect" &&
+    (caller.accessMode === "approval-required" || caller.accessMode === "auto-accept-edits")
+  )
+    return new OpensteerError({
+      code: "forbidden",
+      message: "Raw browser control cannot pause for approval.",
+      next: "Use browser_use to submit a script on one profile for review.",
+    });
   const family = agentToolFamilies[name as keyof typeof agentToolFamilies];
   if (caller.kind === "connection" && family === "widen")
     return new OpensteerError({

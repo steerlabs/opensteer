@@ -220,6 +220,14 @@ const executionTarget = z.strictObject({
 });
 export type PluginExecutionTarget = z.infer<typeof executionTarget>;
 
+// Private to the Home and its engine. Only the resolved call can be resumed after a restart.
+export const PluginWriteReviewSchema = z.strictObject({
+  target: executionTarget.required({ tool: true }),
+  path: id,
+  input: JsonSchema,
+});
+export type PluginWriteReview = z.infer<typeof PluginWriteReviewSchema>;
+
 export const ExecutionSchema = z.strictObject({
   id,
   caller: id,
@@ -251,6 +259,7 @@ export const ExecutionSchema = z.strictObject({
     .optional(),
   reason: z.string().optional(),
   targets: z.array(executionTarget).optional(),
+  review: PluginWriteReviewSchema.optional(),
 });
 export type PluginExecution = z.infer<typeof ExecutionSchema>;
 const call = z.strictObject({ path: id, input: JsonSchema });
@@ -557,6 +566,7 @@ export const operations = {
   call: {
     input: z.strictObject({
       calls: z.union([call, z.array(call).min(1)]),
+      reviewed: PluginWriteReviewSchema.optional(),
       executionId: id.optional(),
     }),
     output: ExecutionSchema,

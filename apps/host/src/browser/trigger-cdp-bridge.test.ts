@@ -810,7 +810,9 @@ it("requires full Run access before binding Browser Harness and derives authorit
   driverKind = "claude-code";
   expect((await app.inject(request)).json()).toEqual(binding);
   caller.accessMode = "approval-required";
-  expect((await app.inject(request)).statusCode).toBe(403);
+  const supervised = await app.inject(request);
+  expect(supervised.statusCode).toBe(403);
+  expect(supervised.json().error.next).toContain("browser_use");
   driverKind = "codex";
   caller.accessMode = "full-access";
   expect((await app.inject(request)).json()).toEqual(binding);

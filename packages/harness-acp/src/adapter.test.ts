@@ -2103,86 +2103,103 @@ describe("ACP prompt steering, outcome inspection, and permission disposition", 
     await f.adapter.close();
   });
 
-  it("auto-answers permission prompts via permissionDisposition without opening a user request", async () => {
-    const f = await setup("permission");
-    const chosen: (string | null)[] = [];
-    const adapter = new AcpHarnessAdapter(
-      f.context.harnessInstanceId,
-      {
-        capabilities: {
-          approvals: true,
-          attachments: true,
-          interruption: true,
-          mcpImageContent: false,
-          resume: true,
-          steering: false,
-          toolCalls: true,
-          userInput: true,
-        },
-        engineLabel: "Policy ACP",
-        hooks: {
-          classifyError: (error) =>
-            error instanceof OpensteerError
-              ? error
-              : new OpensteerError({ code: "harness_error", message: String(error) }),
-          permissionChoices: () => [],
-          permissionDisposition: () => "allow",
-        },
-        launch: ({ context }) => ({
-          args: ["-e", "process.stdin.resume()"],
-          cwd: context.workspacePath,
-          environment: context.environment,
-          executable: process.execPath,
-        }),
-        policy: {
-          accessModeIds: {
-            "approval-required": "default",
-            "auto-accept-edits": "default",
-            auto: "auto",
-            "full-access": "default",
+  it.each([
+    { source: "hook", toolCall: { id: "call-1", title: "Run command" } },
+    {
+      source: "MCP metadata",
+      toolCall: { id: "call-2", meta: { mcp: { server: "opensteer", tool: "plugin_call" } } },
+    },
+    {
+      source: "MCP dispatch",
+      toolCall: { id: "call-3", rawInput: { ServerName: "opensteer", ToolName: "computer_use" } },
+    },
+  ])(
+    "auto-answers a permission from $source without a second user request",
+    async ({ source, toolCall }) => {
+      const f = await setup("permission");
+      const chosen: (string | null)[] = [];
+      const adapter = new AcpHarnessAdapter(
+        f.context.harnessInstanceId,
+        {
+          capabilities: {
+            approvals: true,
+            attachments: true,
+            interruption: true,
+            mcpImageContent: false,
+            resume: true,
+            steering: false,
+            toolCalls: true,
+            userInput: true,
           },
-          cancel: { behavior: "wait-for-prompt" },
-          clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
-          clientInfo: { name: "opensteer_test", version: "0.0.0" },
-          eagerAuthentication: false,
-          initializeDeadlineMs: 100,
-          model: { type: "set-model" },
-          protocolVersion: 1,
-          resume: { method: "resume", suppressReplay: false },
-        },
-      },
-      {
-        createClient: ((input: { readonly handlers: AcpProtocolHandlers }) =>
-          fakeClient(
-            "permission",
-            input.handlers,
-            (choice) => chosen.push(choice),
-            {
-              child: {} as SupervisedProcess["child"],
-              exited: new Promise(() => undefined),
-              stderr: (async function* () {})(),
-              stdout: (async function* () {})(),
-              terminate: async () => undefined,
+          engineLabel: "Policy ACP",
+          hooks: {
+            classifyError: (error) =>
+              error instanceof OpensteerError
+                ? error
+                : new OpensteerError({ code: "harness_error", message: String(error) }),
+            permissionChoices: () => [],
+            permissionDisposition: () => (source === "hook" ? "allow" : "ask"),
+          },
+          launch: ({ context }) => ({
+            args: ["-e", "process.stdin.resume()"],
+            cwd: context.workspacePath,
+            environment: context.environment,
+            executable: process.execPath,
+          }),
+          policy: {
+            accessModeIds: {
+              "approval-required": "default",
+              "auto-accept-edits": "default",
+              auto: "auto",
+              "full-access": "default",
             },
-            () => undefined,
-            [],
-          )) as typeof import("./protocol.js").createAcpProtocolClient,
-      },
-    );
+            cancel: { behavior: "wait-for-prompt" },
+            clientCapabilities: { elicitation: true, fileSystem: "read-only", terminal: false },
+            clientInfo: { name: "opensteer_test", version: "0.0.0" },
+            eagerAuthentication: false,
+            initializeDeadlineMs: 100,
+            model: { type: "set-model" },
+            protocolVersion: 1,
+            resume: { method: "resume", suppressReplay: false },
+          },
+        },
+        {
+          createClient: ((input: { readonly handlers: AcpProtocolHandlers }) =>
+            fakeClient(
+              "permission",
+              {
+                ...input.handlers,
+                permission: (request, signal) =>
+                  input.handlers.permission({ ...request, toolCall }, signal),
+              },
+              (choice) => chosen.push(choice),
+              {
+                child: {} as SupervisedProcess["child"],
+                exited: new Promise(() => undefined),
+                stderr: (async function* () {})(),
+                stdout: (async function* () {})(),
+                terminate: async () => undefined,
+              },
+              () => undefined,
+              [],
+            )) as typeof import("./protocol.js").createAcpProtocolClient,
+        },
+      );
 
-    const session = await adapter.startSession(f.context);
-    const observed = observe(session.events);
-    await session.execute(f.turn("run command"));
-    expect(await session.releaseForReuse!()).toBe(true);
-    await session.stop();
-    await observed.done;
-    await adapter.close();
-    await f.adapter.close();
+      const session = await adapter.startSession(f.context);
+      const observed = observe(session.events);
+      await session.execute(f.turn("run command"));
+      expect(await session.releaseForReuse!()).toBe(true);
+      await session.stop();
+      await observed.done;
+      await adapter.close();
+      await f.adapter.close();
 
-    expect(chosen).toEqual(["allow"]);
-    expect(observed.events.some((event) => event.type === "request.opened")).toBe(false);
-    expect(observed.events.some((event) => event.type === "run.completed")).toBe(true);
-  });
+      expect(chosen).toEqual(["allow"]);
+      expect(observed.events.some((event) => event.type === "request.opened")).toBe(false);
+      expect(observed.events.some((event) => event.type === "run.completed")).toBe(true);
+    },
+  );
 
   it("reports silence, non-RPC transport errors, and post-send aborts on steer as unknown instead of delivered or refused (T1)", async () => {
     const f = await setup("replay");

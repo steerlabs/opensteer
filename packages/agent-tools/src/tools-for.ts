@@ -1,4 +1,5 @@
 import {
+  operationReview,
   agentGrantToolFamilies,
   type AgentGrant,
   type AgentGrantToolFamily,
@@ -174,6 +175,13 @@ export function toolsFor(caller: {
   return (caller.kind === "connection" ? connectedTools : agentTools).filter(
     (tool) =>
       tool.callers.some((kind) => kind === caller.kind) &&
+      (tool.name !== "browser_use" ||
+        caller.kind === "connection" ||
+        (caller.personalContext !== false &&
+          caller.capabilities?.tabs !== false &&
+          operationReview(caller.accessMode, "write", "task") === "ask" &&
+          (caller.grant?.scope !== "selected" ||
+            caller.grant.resources.some((resource) => resource.kind === "browser-profile")))) &&
       (caller.personalContext !== false || !tool.name.startsWith("opensteer_automation_")) &&
       (!("capability" in tool) ||
         !caller.capabilities ||

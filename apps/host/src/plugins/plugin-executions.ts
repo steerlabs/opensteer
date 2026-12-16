@@ -48,6 +48,7 @@ import {
   type PluginInvocationAuthority,
 } from "./plugin-authority.js";
 import {
+  PluginWriteReviewSchema,
   pluginCallerSubject,
   pluginOwnerId,
   type PluginJson,
@@ -115,6 +116,20 @@ const upstreamContext = z.object({
   tool: z.string().min(1).max(120),
   arguments: object.optional(),
 });
+
+// A waiting engine program is memory-only. Keep just the resolved, unsent write, never
+// program source or earlier calls. The Request remains the sole record of the decision.
+function pendingWrite(row: PluginExecutionRecord) {
+  if (
+    row.mode !== "ask" ||
+    !row.threadId ||
+    !row.requestId ||
+    (row.state !== "waiting" && row.state !== "answered") ||
+    row.result?.interactionId !== row.interactionId
+  )
+    return;
+  return PluginWriteReviewSchema.safeParse(row.result.review).data;
+}
 
 export class PluginExecutions {
   readonly #changes = new EventEmitter();
@@ -545,6 +560,11 @@ export class PluginExecutions {
   async #record(execution: PluginExecution, contactLost = false) {
     const row = await this.options.records.execution(execution.id);
     if (!row || row.caller !== execution.caller) return;
+    if (execution.state === "interrupted" && !contactLost && pendingWrite(row)) {
+      await this.options.records.updateLive(row.id, { handoff: true });
+      this.#changes.emit(row.id);
+      return;
+    }
     const answer = execution.result?.execution;
     const ownerCall = row.ownerCallDigest !== null;
     const ownerResult = ownerCall && execution.state === "completed";
@@ -563,12 +583,14 @@ export class PluginExecutions {
         ? { terminalEvidenceAt: now, contactLostAt: unconfirmed ? now : null }
         : undefined;
     const result =
-      execution.state === "completed" && execution.result && !unconfirmed
-        ? object.parse({
-            data: execution.result,
-            ...(execution.targets ? { targets: execution.targets } : {}),
-          })
-        : null;
+      execution.review && execution.interaction && (state === "waiting" || state === "answered")
+        ? object.parse({ review: execution.review, interactionId: execution.interaction.requestId })
+        : execution.state === "completed" && execution.result && !unconfirmed
+          ? object.parse({
+              data: execution.result,
+              ...(execution.targets ? { targets: execution.targets } : {}),
+            })
+          : null;
     const updated = terminal.has(row.state)
       ? undefined
       : await this.options.records.updateLive(execution.id, {
@@ -674,6 +696,16 @@ export class PluginExecutions {
       .execute();
     for (const row of await this.options.records.unfinished()) {
       if (this.#submissions.has(row.id) || row.scheduledRunId) continue;
+      if (pendingWrite(row)) {
+        const request = await this.options.store.requests.get(row.requestId!);
+        if (request && ["pending", "fulfilled", "declined"].includes(request.status)) {
+          await this.options.records.updateLive(row.id, {
+            handoff: true,
+            state: request.status === "pending" ? "waiting" : "answered",
+          });
+          continue;
+        }
+      }
       const updated = await this.options.records.updateLive(row.id, {
         state: "interrupted",
         reason: pluginInterruptedReason,
@@ -993,8 +1025,7 @@ export class PluginExecutions {
   async #authorizeExecution(row: PluginExecutionRecord, operation: string, plugin?: string) {
     if (
       !terminal.has(row.state) &&
-      row.mode === "automatic" &&
-      (await this.options.authority.currentMode(row.caller)) !== "automatic"
+      !(await this.options.authority.modeStillAllows(row.caller, row.admittedAccessMode))
     ) {
       await this.#end(
         row,
@@ -1215,7 +1246,8 @@ export class PluginExecutions {
         );
         return this.terminalResult(caller, row, signal);
       }
-      if (!(await this.#authorizeExecution(row, "resume")))
+      const detached = pendingWrite(row) && !this.#liveReview(row);
+      if (!detached && !(await this.#authorizeExecution(row, "resume")))
         return this.result((await this.options.records.execution(id))!);
       if (caller.kind === "run" && (await this.#answerReady(row))) {
         await this.options.store.assertActiveGrant(caller.claims);
@@ -1227,11 +1259,63 @@ export class PluginExecutions {
       return this.#resume(caller, row, signal);
     });
   }
+  #liveReview(row: PluginExecutionRecord) {
+    return this.options.service
+      .listExecutions()
+      .some(
+        (execution) =>
+          execution.id === row.id && execution.interaction?.requestId === row.interactionId,
+      );
+  }
   async #resume(caller: AgentCaller, row: PluginExecutionRecord, signal?: AbortSignal) {
     if (terminal.has(row.state)) return this.terminalResult(caller, row, signal);
+    const reviewed = pendingWrite(row);
+    if (reviewed && !this.#liveReview(row)) {
+      if (!(await this.#answerReady(row))) return this.result(row);
+      this.options.authority.restore(row, caller);
+    }
     if (!(await this.#authorizeExecution(row, "resume")))
       return this.result((await this.options.records.execution(row.id))!);
     if (!(await this.#answerReady(row))) return this.result(row);
+    if (reviewed) {
+      // Consume before either transport can send. Recovery never retries after this boundary.
+      const claimed = await this.options.store.database
+        .updateTable("pluginExecutions")
+        .set({ state: "running", result: null, updatedAt: new Date() })
+        .where("id", "=", row.id)
+        .where("state", "=", "answered")
+        .where("requestId", "=", row.requestId!)
+        .where("result", "is not", null)
+        .executeTakeFirst();
+      if (claimed.numUpdatedRows !== 1n) return this.result(await this.#owned(caller, row.id));
+      if (!this.#liveReview(row)) {
+        const request = await this.options.store.requests.get(row.requestId!);
+        if (request?.status !== "fulfilled") {
+          this.options.authority.execution(row.id, row.caller, false);
+          return this.result(
+            await this.options.records.update(row.id, {
+              state: "cancelled",
+              reason: "The person declined the change. The call did not run.",
+            }),
+          );
+        }
+        const result = await this.#invoke(caller, row.id, () =>
+          this.options.service.call(
+            {
+              calls: { path: reviewed.path, input: reviewed.input },
+              reviewed,
+              executionId: row.id,
+            },
+            this.#context(row),
+            signal,
+          ),
+        );
+        return {
+          ...result,
+          next: "After restart only the reviewed call was resumed. Check its result before continuing the task.",
+        };
+      }
+    }
     return this.#invoke(caller, row.id, () =>
       this.options.service.resume({ execution: row.id }, this.#context(row), signal),
     );
@@ -1312,6 +1396,17 @@ export class PluginExecutions {
       const row = await this.options.records.execution(id);
       if (!row || terminal.has(row.state) || row.interactionId !== request.payload.interactionId)
         throw new OpensteerError({ code: "conflict", message: "Plugin interaction has ended." });
+      if (pendingWrite(row) && !this.#liveReview(row)) {
+        const settled = await this.#settle(
+          input,
+          input.response.kind === "choice" && input.response.optionId === "accept"
+            ? "fulfilled"
+            : "declined",
+        );
+        await this.options.records.updateLive(id, { state: "answered", handoff: true });
+        this.#changes.emit(id);
+        return settled;
+      }
       if (row.scheduledRunId)
         return this.#settle(
           input,

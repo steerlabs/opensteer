@@ -21,6 +21,7 @@ import {
   type ThreadId,
   type ThreadAccessMode,
   threadAccessModeAtMost,
+  operationReview,
 } from "@opensteer/core";
 import {
   executionDate,
@@ -178,7 +179,7 @@ export function pluginCaller(caller: AgentCaller): PluginCaller {
       ...subject,
       ...(lineage ? [lineage.agentConnectionId, lineage.revision] : []),
     ])}`,
-    mode: caller.accessMode === "auto" || caller.accessMode === "full-access" ? "automatic" : "ask",
+    mode: operationReview(caller.accessMode, "write", "task") === "ask" ? "ask" : "automatic",
   };
 }
 export interface PluginDirectScope {
@@ -281,6 +282,16 @@ export class PluginAuthority {
     if (!scope) return;
     if (live) scope.execution = id;
     else this.#callers.delete(key);
+  }
+  restore(row: PluginExecutionRecord, caller: AgentCaller) {
+    if (caller.kind === "connection" || !row.threadId || this.#callers.has(row.caller)) return;
+    this.#callers.set(row.caller, {
+      context: { caller: row.caller, mode: row.mode },
+      caller,
+      execution: row.id,
+      plugins: new Set(),
+      toolDepth: 0,
+    });
   }
   transfer(key: string, caller: AgentCaller) {
     const scope = this.#callers.get(key);
@@ -470,12 +481,12 @@ export class PluginAuthority {
   direct(key: string) {
     return this.#callers.get(key)?.direct;
   }
-  async currentMode(key: string): Promise<PluginCaller["mode"]> {
+  async modeStillAllows(key: string, admitted: ThreadAccessMode | null) {
     const caller = this.caller(key);
-    if (this.direct(key)) return "automatic";
-    if (!caller || caller.kind === "connection") return "ask";
+    if (this.direct(key)) return true;
+    if (!caller || caller.kind === "connection" || !admitted) return false;
     const mode = await this.#mode(this.options.store, caller).catch(() => null);
-    return mode === "auto" || mode === "full-access" ? "automatic" : "ask";
+    return !!mode && threadAccessModeAtMost(admitted, mode);
   }
   /** The task's current mode, lowered to every mode in a connection lineage. */
   async #mode(store: OpensteerStore, caller: Exclude<AgentCaller, { kind: "connection" }>) {
@@ -922,6 +933,8 @@ export class PluginAuthority {
           execution.ownerUserId !== owner ||
           execution.caller !== input.caller ||
           execution.mode !== input.mode ||
+          (execution.admittedAccessMode &&
+            !threadAccessModeAtMost(execution.admittedAccessMode, mode)) ||
           (caller.kind === "run" && execution.runId !== caller.claims.runId) ||
           ["completed", "cancelled", "expired", "interrupted", "failed"].includes(execution.state))
       )

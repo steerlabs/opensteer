@@ -5,7 +5,7 @@ import { z } from "zod";
 import { TabIdSchema } from "@opensteer/core";
 import { StandardCdpModeSchema } from "@opensteer/protocol/standard-cdp";
 import { ComputerUseOutputSchema } from "./computer-outputs.js";
-import { directInput, directOutput } from "./tabs.js";
+import { directInput, directOutput, scriptInput } from "./tabs.js";
 
 import { OperationKeySchema } from "./inputs.js";
 import {
@@ -110,15 +110,15 @@ export const browser_use = defineAgentTool({
   name: "browser_use",
   title: "Run a browser script",
   description:
-    "Run a browser script in a granted profile. await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
+    "Run one browser script in a granted profile. In Supervised and Auto-accept edits the person reviews the script before it runs. To use a pending answer, repeat the exact call with the Request ID as operationKey. await pages() finds your tabs, openPage(tabId) binds one and newPage(url, { profileId }) opens one. Pages have goto, getByRole, locator, js(expression), cdp(method, params) and screenshot(), which captures the viewport without resizing the person's view. Await every call; print() results; handles kept on globalThis last for this task. Saved passwords and cards need saved_login_request and card_request. Look at the page before repeating an uncertain action.",
   input: z.strictObject({
     code: z.string().min(1).max(65_536),
     ...browserPlace,
-    ...directInput,
+    ...scriptInput,
   }),
   output: ComputerUseOutputSchema,
   access: "write",
-  callers: ["connection"] as const,
+  callers: ["connection", "run", "program"] as const,
   openWorld: true,
   destructive: true,
 });

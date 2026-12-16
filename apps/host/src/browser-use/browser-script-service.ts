@@ -7,6 +7,7 @@ import {
   type TabId,
 } from "@opensteer/core";
 import {
+  assertTaskScriptScope,
   executionAccess,
   executionOwner,
   isAgentWorkBinding,
@@ -59,8 +60,9 @@ function tabAccess(
       subject: { kind: "binding", bindingId: authority.agentBindingId },
     });
     signal.throwIfAborted();
+    if (authority.script) assertTaskScriptScope(authority.script, execution);
     const owner = executionOwner(execution);
-    if (!owner || executionAccess(execution) !== "read-write")
+    if (!owner || (!authority.script?.profileId && executionAccess(execution) !== "read-write"))
       throw refused("forbidden", "Browser scripts require read-write access for this task.");
     return {
       execution,
@@ -117,6 +119,7 @@ function tabAccess(
       const profiles = await browser.listAgentProfiles(authority.ownerId);
       const granted = profiles.filter(
         ({ id }) =>
+          (!authority.script?.profileId || authority.script?.profileId === id) &&
           (!requested || requested === id) &&
           (!grant ||
             agentGrantAllows(grant, { kind: "browser-profile", profileId: id }, "read-write")),
@@ -256,6 +259,7 @@ export class BrowserScriptService {
       contextKey,
       authority.environmentId,
       authority.expiresAt,
+      authority.script,
     ]);
     if (!this.#ports.has(key)) {
       if (binding.contexts.size >= 16)
