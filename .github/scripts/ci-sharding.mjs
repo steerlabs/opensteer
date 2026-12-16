@@ -17,6 +17,7 @@ export const integrationContention = {
 export const integrationRunLast = [
   "tests/browser-pool-direct-work-bounds.integration.test.ts",
   "tests/connection-shown-sweep.integration.test.ts",
+  "tests/connection-shown-sweep-approvals.integration.test.ts",
 ];
 
 /** The order a shard starts its files in (scripts/ci-sequencer.ts): run-last files after the rest, slowest first. */
