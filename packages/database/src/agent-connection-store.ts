@@ -20,6 +20,7 @@ import {
   agentGrantResourceKey,
   pluginGrantResource,
   scopedPluginGrant,
+  DeviceIdSchema,
   everythingAgentGrant,
   isAgentGrantCoveringResource,
   minThreadAccessMode,
@@ -166,18 +167,48 @@ function editedConnectionGrant(
 ): AgentGrant {
   const grant = AgentGrantSchema.parse(next);
   if (previous?.scope !== "selected" || grant.scope !== "selected") return grant;
+  const updateRequired = () =>
+    new OpensteerError({
+      code: "bad_request",
+      message: "Update Opensteer to review the current limits before increasing access.",
+    });
   return {
     ...grant,
+    ...(grant.files === undefined && previous.files ? { files: previous.files } : {}),
     resources: grant.resources.map((row) => {
       if (
-        row.kind !== "plugin" ||
-        row.target.kind !== "installed" ||
-        row.accounts ||
-        reset?.includes(row.target.pluginId)
+        row.kind === "device" &&
+        grant.files === undefined &&
+        previous.files?.includes(row.deviceId) &&
+        !previous.resources.some(
+          (resource) => resource.kind === "device" && resource.deviceId === row.deviceId,
+        )
       )
-        return row;
-      const accounts = pluginGrantResource(previous, row.target)?.accounts;
-      return accounts ? scopedPluginGrant(row.target, row.access, accounts) : row;
+        throw updateRequired();
+      if (row.kind !== "plugin") return row;
+      const prior = pluginGrantResource(previous, row.target);
+      if (!prior) return row;
+      const clear = row.target.kind === "installed" && reset?.includes(row.target.pluginId);
+      const hiddenAccounts = prior.accounts?.some(
+        (item) =>
+          item.tools &&
+          !row.accounts?.some((next) => next.accountId === item.accountId && next.tools),
+      );
+      if (
+        (((prior.tools && !row.tools) || hiddenAccounts) &&
+          prior.access === "read" &&
+          row.access !== "read") ||
+        (clear && hiddenAccounts)
+      )
+        throw updateRequired();
+      const accounts =
+        row.accounts?.map((item) => {
+          const held = prior.accounts?.find((account) => account.accountId === item.accountId);
+          if (!held || item.tools || (!held.tools && !(prior.tools && !row.tools))) return item;
+          if (held.access === "read" && item.access !== "read") throw updateRequired();
+          return held.tools ? { ...item, tools: held.tools } : item;
+        }) ?? (clear ? undefined : prior.accounts);
+      return scopedPluginGrant(row.target, row.access, accounts, row.tools ?? prior.tools);
     }),
   };
 }
@@ -1865,19 +1896,23 @@ async function assertGrantable(
     (resource): resource is AgentGrantCoveringResource =>
       isAgentGrantCoveringResource(resource) && !kept.has(agentGrantResourceKey(resource)),
   );
-  if (covering.length) {
+  const files =
+    grant.files?.filter((id) => held?.scope !== "selected" || !held.files?.includes(id)) ?? [];
+  if (covering.length || files.length) {
     const devices = await database
       .selectFrom("devices")
       .select(["id", "kind"])
-      .where(
-        "id",
-        "in",
-        covering.map(({ deviceId }) => deviceId),
-      )
+      .where("id", "in", [
+        ...covering.map(({ deviceId }) => deviceId),
+        ...files.map((id) => DeviceIdSchema.parse(id)),
+      ])
       .where("removedAt", "is", null)
       .where((eb) => eb.or([eb("ownerUserId", "=", userId), eb("ownerKind", "=", "deployment")]))
       .execute();
-    for (const resource of covering) {
+    for (const resource of [
+      ...covering,
+      ...files.map((deviceId) => ({ kind: "files", deviceId })),
+    ]) {
       const device = devices.find(({ id }) => id === resource.deviceId);
       if (!device)
         throw new OpensteerError({
@@ -1889,7 +1924,7 @@ async function assertGrantable(
         throw new OpensteerError({
           code: "bad_request",
           reason: "grant-device-kind",
-          message: "All apps and the Guest browser are given on a computer, not a phone.",
+          message: "Choose a computer for files, all apps or the Guest browser.",
         });
     }
   }
