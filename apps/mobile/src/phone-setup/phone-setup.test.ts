@@ -13,6 +13,7 @@ import {
   phoneSetupDraft,
   type PhoneSetupDraft,
 } from "./phone-setup.js";
+import { setupFailureText } from "./setup-view.js";
 
 const deploymentId = "dep_0192f4a1-1111-4000-8000-000000000001";
 
@@ -236,6 +237,50 @@ describe("Set up this phone", () => {
       }
     },
   );
+
+  it("never enrols through an attachment a sign-out ended while the setup saved its draft", async () => {
+    const privateFiles = new MemoryPrivateFilesystem();
+    const setupFile = createPhoneSetupFile({ privateFiles, filePath: "/private/phone-setup.json" });
+    let saved!: () => void;
+    const saving = new Promise<void>((resolve) => (saved = resolve));
+    const fake = createFakeIphoneApps();
+    const controller = new Controller({
+      bridge: fake.bridge,
+      setupFile: {
+        read: () => setupFile.read(),
+        write: async (next) => {
+          await saving;
+          await setupFile.write(next);
+        },
+      },
+      shownApprovals: { read: async () => [], write: async () => undefined },
+    });
+    try {
+      await controller.load();
+      const hostClient = Object.assign(host(false), { subscribe: () => () => undefined });
+      controller.attachHost({ deploymentId, hostClient });
+      const setup = new PhoneSetup(draft);
+      const running = setup.run({
+        controller,
+        deploymentId,
+        draft,
+        hostClient,
+        notifications: { choose: vi.fn(async () => "on" as const) },
+      });
+      // Signing out of the account detaches this Opensteer while the draft is being saved.
+      controller.attachHost(null);
+      saved();
+      const state = await running;
+      expect(state.phase).toEqual({ kind: "failed", failure: { kind: "failed" } });
+      expect(setupFailureText(state, "Opensteer", "iPhone")).toBe(
+        "This iPhone wasn't added. Try again.",
+      );
+      expect(fake.device.calls).not.toContain("prepare");
+      expect(controller.owner.enrolledDeploymentId()).toBeNull();
+    } finally {
+      controller.dispose();
+    }
+  });
 
   it("durably resumes the unfinished prompt after restart without repeating completed steps", async () => {
     const privateFiles = new MemoryPrivateFilesystem();

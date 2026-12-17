@@ -333,13 +333,4 @@ export function otherDevicesSettingsRows(
   });
 }
 
-/** Registration needs the Account credential, so it must be revoked first. */
-export async function signOutAccountInOrder(
-  revokeNotificationRegistration: () => Promise<void>,
-  revokeAccountCredential: () => Promise<void>,
-): Promise<void> {
-  await revokeNotificationRegistration();
-  await revokeAccountCredential();
-}
-
 /** Where a signed-in device was last seen, in words a person reads at a glance. */

@@ -2,7 +2,6 @@ import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import type { AccountSignInProvider } from "@opensteer/core";
 import { useNavigation } from "@react-navigation/native";
 import { hostsDeployment } from "@opensteer/client/computers";
-import { screenControlAttached } from "@opensteer/client/integrations";
 import type { AccountDeploymentDirectoryUnavailable } from "@opensteer/client/connections";
 import {
   memo,
@@ -84,11 +83,13 @@ import {
 import { deploymentInitial, deploymentTone, statusTone } from "./deployment-row.js";
 import { deploymentRecoveryLabel, runDeploymentRecovery } from "./deployment-recovery.js";
 import { DeploymentMenu } from "./deployment-menu.js";
-import { phoneLeaves } from "./device-page-model.js";
 import { accountBrowser, useAccountBrowser } from "../platform/account-browser.js";
-import { confirmPhoneSignOut } from "./phone-sign-out.js";
-import { isThisPhone } from "./phone-screen-model.js";
-import { signOutAccountInOrder } from "./settings-model.js";
+import {
+  confirmPhoneLeaves,
+  phoneLeaves,
+  signOutOfAccount,
+  thisPhoneThere,
+} from "./phone-sign-out.js";
 import { Welcome } from "./welcome.js";
 import { useCloudComputerIds } from "./cloud-computer-ids.js";
 import { deploymentsTitle } from "./deployments-title.js";
@@ -433,20 +434,23 @@ export function DeploymentsScreen(): ReactNode {
   const client = useMobileClient();
   const notifications = useOptionalMobileNotifications();
   const navigation = useNavigation();
-  const { account, directory, rows: everyRow, selection, signInHint } = useMobileState();
+  const {
+    account,
+    accountSignIn,
+    directory,
+    rows: everyRow,
+    selection,
+    signInHint,
+  } = useMobileState();
   const rows = useMemo(
     () => shownDeployments(everyRow, selection.deploymentId),
     [everyRow, selection.deploymentId],
   );
   const enrollment = useIphoneAppsState(useIphoneApps()).snapshot.enrollment;
-  const enrolledIn = enrollment?.deploymentId ?? null;
   const attention = useOtherComputersAttention(rows, selection.deploymentId);
   const cloudIds = useCloudComputerIds();
   const listInsets = useListContentInsets(space[32]);
   const [refreshing, setRefreshing] = useState(false);
-  const [startingAccountSignIn, setStartingAccountSignIn] = useState(false);
-  // The provider the person chose for the sign-in under way, for the browser's line.
-  const [signingInWith, setSigningInWith] = useState<AccountSignInProvider | null>(null);
   const browser = useAccountBrowser();
   const [signingOut, setSigningOut] = useState(false);
   const [failure, setFailure] = useState<ActionLineValue | null>(null);
@@ -532,7 +536,6 @@ export function DeploymentsScreen(): ReactNode {
   const openFromRow = useCallback(
     (row: DeploymentRow): void => {
       accountFlowGeneration.current += 1;
-      setStartingAccountSignIn(false);
       open(row);
     },
     [open],
@@ -551,7 +554,6 @@ export function DeploymentsScreen(): ReactNode {
   const recover = useCallback(
     (row: DeploymentRow): void => {
       accountFlowGeneration.current += 1;
-      setStartingAccountSignIn(false);
       setFailure(null);
       void runDeploymentRecovery(client, row).catch((error: unknown) => {
         if (!mounted.current || !navigation.isFocused()) return;
@@ -581,8 +583,6 @@ export function DeploymentsScreen(): ReactNode {
       const expectedSelection = client.getSnapshot().selection.deploymentId;
       const openingComputer = client.getSnapshot().pendingComputer !== null;
       setFailure(null);
-      setSigningInWith(provider ?? null);
-      setStartingAccountSignIn(true);
       void (async () => {
         await client.signInAccount(provider ? { provider } : undefined);
         if (!accountFlowIsCurrent(generation, expectedSelection)) return;
@@ -594,17 +594,11 @@ export function DeploymentsScreen(): ReactNode {
           shownDeployments(current.rows, current.selection.deploymentId),
         );
         if (singleton !== null) open(singleton);
-      })()
-        .catch((error: unknown) => {
-          if (!accountFlowIsCurrent(generation, expectedSelection)) return;
-          const message = accountSignInFailureText(error);
-          setFailure({ key: message, text: message, tone: "muted", haptic: "warning" });
-        })
-        .finally(() => {
-          if (mounted.current && accountFlowGeneration.current === generation) {
-            setStartingAccountSignIn(false);
-          }
-        });
+      })().catch((error: unknown) => {
+        if (!accountFlowIsCurrent(generation, expectedSelection)) return;
+        const message = accountSignInFailureText(error);
+        setFailure({ key: message, text: message, tone: "muted", haptic: "warning" });
+      });
     },
     [accountFlowIsCurrent, client, open],
   );
@@ -612,84 +606,78 @@ export function DeploymentsScreen(): ReactNode {
   // The person closed the browser from here: that sign-in's ending isn't news to them.
   const cancelSignIn = useCallback(() => {
     accountFlowGeneration.current += 1;
-    setStartingAccountSignIn(false);
     setFailure(null);
     accountBrowser.cancel();
   }, []);
 
-  const signOutAccount = useCallback(() => {
-    if (signingOut) return;
-    setFailure(null);
-    setSigningOut(true);
-    void signOutAccountInOrder(
-      async () => {
-        await client.clearAccountSavedViews();
-        if (notifications) await notifications.registration.signOut();
-      },
-      () => client.signOutAccount(),
-    )
-      .catch((error: unknown) => {
-        if (!mounted.current) return;
-        setFailure(
-          failedLine(error, "Sign-out didn’t finish. Try again while this phone is online."),
-        );
-      })
-      .finally(() => {
-        if (mounted.current) setSigningOut(false);
-      });
-  }, [client, notifications, signingOut]);
-
-  const switchSignIn = useCallback(
-    (provider: AccountSignInProvider) => {
+  /**
+   * Signs this phone out of the account, the one way; `next` follows a sign-out that finished. A
+   * switch to another sign-in goes on opening a computer link that is under way; any other
+   * sign-out ends it.
+   */
+  const signOutAccount = useCallback(
+    (options: { readonly next?: () => void; readonly switching?: boolean } = {}) => {
       if (signingOut) return;
-      setFailure(null);
-      setSigningOut(true);
-      void signOutAccountInOrder(
-        async () => {
-          await client.clearAccountSavedViews();
-          if (notifications) await notifications.registration.signOut();
+      signOutOfAccount(
+        { client, notifications, cloudIds, continueOpening: options.switching === true },
+        (signOut) => {
+          setFailure(null);
+          setSigningOut(true);
+          void signOut()
+            .then(() => {
+              if (!mounted.current) return;
+              setSigningOut(false);
+              options.next?.();
+            })
+            .catch((error: unknown) => {
+              if (!mounted.current) return;
+              setSigningOut(false);
+              setFailure(
+                failedLine(error, "Sign-out didn’t finish. Try again while this phone is online."),
+              );
+            });
         },
-        () => client.signOutAccount(),
-      )
-        .then(() => {
-          if (!mounted.current) return;
-          setSigningOut(false);
-          signInAccount(provider);
-        })
-        .catch((error: unknown) => {
-          if (!mounted.current) return;
-          setSigningOut(false);
-          setFailure(
-            failedLine(error, "Sign-out didn’t finish. Try again while this phone is online."),
-          );
-        });
+      );
     },
-    [client, notifications, signInAccount, signingOut],
+    [client, cloudIds, notifications, signingOut],
   );
 
-  /** What signing this phone out of `row` does to it there, read from its Home when attached. */
-  const leaves = useCallback(
-    (row: DeploymentRow): string => {
+  /**
+   * Signs out to sign in another way, going on opening a computer link that is under way, so the
+   * account signed in next opens it. With a provider, sign-in starts with it straight after.
+   */
+  const switchSignIn = useCallback(
+    (provider?: AccountSignInProvider) =>
+      signOutAccount({
+        switching: true,
+        ...(provider ? { next: () => signInAccount(provider) } : {}),
+      }),
+    [signInAccount, signOutAccount],
+  );
+
+  /** This phone in `row`'s devices, read from that Opensteer when it is the one attached. */
+  const phoneThere = useCallback(
+    (row: DeploymentRow) => {
       const selection = client.getSnapshot().selection;
-      const runnerId = enrollment?.state === "enrolled" ? enrollment.runnerId : null;
-      const here =
-        runnerId !== null && selection.deploymentId === row.deploymentId
-          ? selection.hostClient
-              ?.getSnapshot()
-              .machines.find((machine) => isThisPhone(machine, runnerId))
-          : undefined;
-      return phoneLeaves(thisPhoneNoun, row.name, here ? screenControlAttached(here) : undefined);
+      return thisPhoneThere(
+        enrollment,
+        row.deploymentId,
+        selection.deploymentId === row.deploymentId
+          ? selection.hostClient?.getSnapshot()
+          : undefined,
+      );
     },
     [client, enrollment],
   );
 
   const confirmRemove = useCallback(
     (row: DeploymentRow) => {
+      const there = phoneThere(row);
       Alert.alert(
         `Remove ${row.name}?`,
-        row.deploymentId === enrolledIn
-          ? `${leaves(row)} It also forgets your sign-in.`
-          : `This ${thisPhoneNoun} forgets your sign-in for ${row.name}.`,
+        there === null
+          ? `This ${thisPhoneNoun} forgets your sign-in for ${row.name}.`
+          : `${phoneLeaves(thisPhoneNoun, row.name, there.screen)} It also forgets your sign-in.`,
         [
           { style: "cancel", text: "Keep" },
           {
@@ -709,32 +697,31 @@ export function DeploymentsScreen(): ReactNode {
         ],
       );
     },
-    [client, enrolledIn, leaves],
+    [client, phoneThere],
   );
 
   const confirmSignOut = useCallback(
     (row: DeploymentRow) => {
-      Alert.alert(
-        `Sign out of ${row.name}?`,
-        row.deploymentId === enrolledIn
-          ? `${leaves(row)} It stays in this list.`
-          : `This ${thisPhoneNoun} ends its session there and forgets the sign-in. It stays in this list.`,
-        [
-          { style: "cancel", text: "Stay signed in" },
-          {
-            onPress: () => {
-              setFailure(null);
-              void client.signOut(row.deploymentId).catch((error: unknown) => {
-                setFailure(failedLine(error, `Couldn't sign out of ${row.name}.`));
-              });
-            },
-            style: "destructive",
-            text: "Sign out",
+      confirmPhoneLeaves(
+        {
+          name: row.name,
+          phone: phoneThere(row),
+          // The computer this Opensteer runs on: running while this phone is connected to it.
+          agents: {
+            computer: row.name,
+            cloud: cloudIds.has(row.deploymentId),
+            running: row.status === "connected",
           },
-        ],
+        },
+        () => {
+          setFailure(null);
+          void client.signOut(row.deploymentId).catch((error: unknown) => {
+            setFailure(failedLine(error, `Couldn't sign out of ${row.name}.`));
+          });
+        },
       );
     },
-    [client, enrolledIn, leaves],
+    [client, cloudIds, phoneThere],
   );
 
   const showDetails = useCallback((row: DeploymentRow): void => {
@@ -791,8 +778,9 @@ export function DeploymentsScreen(): ReactNode {
         portalOrigin={client.portalOrigin}
         signInBrowser={browser.phase === "closed" ? null : browser.phase}
         signInHint={signInHint}
-        signingIn={startingAccountSignIn || account.account.status === "authorizing"}
-        signingInWith={startingAccountSignIn ? signingInWith : null}
+        // The client's: one sign-in under way, whichever screen started it.
+        signingIn={accountSignIn !== null || account.account.status === "authorizing"}
+        signingInWith={accountSignIn?.provider ?? null}
       />
     );
   }
@@ -832,7 +820,7 @@ export function DeploymentsScreen(): ReactNode {
             ? { onCloudComputer: () => navigation.navigate("CloudComputer") }
             : {})}
           onRefresh={refresh}
-          onSignOut={signOutAccount}
+          onSignOut={() => signOutAccount()}
           onSwitchSignIn={switchSignIn}
           portalOrigin={client.portalOrigin}
           refreshing={refreshing}
@@ -879,7 +867,7 @@ export function DeploymentsScreen(): ReactNode {
           onCantWake={() => navigation.navigate("AsleepTips", { name: computer })}
           onCloudComputer={() => navigation.navigate("CloudComputer")}
           onRefresh={refresh}
-          onSignOut={() => confirmPhoneSignOut(computer, signOutAccount)}
+          onSignOut={() => signOutAccount()}
           portalOrigin={client.portalOrigin}
           refreshing={refreshing}
           signedInAs={identity ? accountIdentityLabel(identity) : null}

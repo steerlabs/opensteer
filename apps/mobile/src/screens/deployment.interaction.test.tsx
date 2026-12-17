@@ -25,14 +25,16 @@ const state = vi.hoisted(() => ({
     status: "signed-in",
   } as DesktopAccountAuthState["account"],
   alertCalls: [] as unknown[][],
-  clearSavedViews: vi.fn(async () => undefined),
   host: null as HostClient | null,
   navigated: [] as { readonly name: string; readonly params?: unknown }[],
   notificationSignOut: vi.fn(async () => undefined),
   page: null as NativeSettingsPageProps | null,
   pushed: [] as { readonly name: string; readonly params?: unknown }[],
+  removal: null as { deploymentId: string; name: string; screen?: boolean } | null,
   rows: [] as DeploymentRow[],
-  signOutAccount: vi.fn(async () => undefined),
+  signOutAccount: vi.fn(
+    async (options?: { readonly withdraw?: () => Promise<void> }) => await options?.withdraw?.(),
+  ),
   signOutDeployment: vi.fn(async () => undefined),
   support: 0,
   title: null as string | null,
@@ -73,7 +75,8 @@ vi.mock("./deployment-gate.js", () => ({
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({
-    clearAccountSavedViews: state.clearSavedViews,
+    accountSignOutRemoves: () => state.removal,
+    getSnapshot: () => ({ rows: state.rows }),
     refreshDirectory: vi.fn(async () => undefined),
     signInAccount: vi.fn(async () => undefined),
     signOut: state.signOutDeployment,
@@ -155,7 +158,7 @@ afterEach(() => {
   state.support = 0;
   state.navigated = [];
   state.alertCalls = [];
-  state.clearSavedViews.mockClear();
+  state.removal = null;
   state.notificationSignOut.mockClear();
   state.signOutAccount.mockClear();
   state.signOutDeployment.mockClear();
@@ -238,7 +241,7 @@ describe("Account screen", () => {
     expect(rowsOf("navigation").map(({ label }) => label)).toEqual(["Devices", "Settings"]);
   });
 
-  it("asks before signing this phone out, and signs out even when its computer is unreachable", async () => {
+  it("signs out at once when that takes nothing from this phone, even with its computer unreachable", async () => {
     await openAccount({ attachHost: false });
     expect(state.page).not.toBeNull();
     expect(rowsOf("person")[0]).toMatchObject({
@@ -247,6 +250,16 @@ describe("Account screen", () => {
       label: "tim",
     });
 
+    await act(async () => press("Sign out"));
+    expect(state.alertCalls).toEqual([]);
+    // One account sign-out; it withdraws notifications while the account credential holds.
+    expect(state.signOutAccount).toHaveBeenCalledOnce();
+    expect(state.notificationSignOut).toHaveBeenCalledOnce();
+  });
+
+  it("asks first when this phone leaves the account's Opensteer, and deletes in red", async () => {
+    state.removal = { deploymentId: "dep_1", name: "Tim's MacBook Pro", screen: false };
+    await openAccount({ attachHost: false });
     press("Sign out");
     expect(state.alertCalls).toHaveLength(1);
     const [title, message, buttons] = state.alertCalls[0] as [
@@ -255,18 +268,50 @@ describe("Account screen", () => {
       { onPress?: () => void; style?: string; text: string }[],
     ];
     expect(title).toBe("Sign out of Opensteer on this iPhone?");
-    // What happens to this phone, said truthfully, and that the agents go on.
     expect(message).toBe(
-      "This iPhone is removed from your devices, unless screen control is set up on it. Your agents keep running on Tim's MacBook Pro.",
+      "This iPhone is removed from Tim's MacBook Pro. Browser profiles kept on this iPhone for it are deleted. Your agents keep running on Tim's MacBook Pro.",
     );
-    expect(buttons.map((button) => button.text)).toEqual(["Cancel", "Sign out"]);
-    // Signing out deletes nothing: no red.
-    expect(buttons.some((button) => button.style === "destructive")).toBe(false);
-    const confirm = buttons.find((button) => button.text === "Sign out")!;
-    await act(async () => confirm.onPress?.());
-    expect(state.clearSavedViews).toHaveBeenCalledOnce();
+    expect(buttons.map((button) => [button.text, button.style])).toEqual([
+      ["Cancel", "cancel"],
+      ["Sign out", "destructive"],
+    ]);
+    expect(state.signOutAccount).not.toHaveBeenCalled();
+    await act(async () => buttons.find((button) => button.text === "Sign out")!.onPress?.());
     expect(state.notificationSignOut).toHaveBeenCalledOnce();
     expect(state.signOutAccount).toHaveBeenCalledOnce();
+  });
+
+  it("never says the agents keep running on a computer this phone can't reach", async () => {
+    state.rows = [{ ...primaryRow, status: "offline" } as DeploymentRow];
+    state.removal = { deploymentId: "dep_1", name: "Tim's MacBook Pro" };
+    await openAccount({ attachHost: false });
+    press("Sign out");
+    const [, message] = state.alertCalls[0] as [string, string];
+    expect(message).toBe(
+      "The Opensteer app on this iPhone signs out of Tim's MacBook Pro. If screen control is set up there, the iPhone stays with screen control only. Browser profiles kept on this iPhone for it are deleted. Your agents stay on Tim's MacBook Pro.",
+    );
+  });
+
+  it("without an account, signs this phone out of that one Opensteer in the shared words", async () => {
+    state.account = { available: true, detail: null, identity: null, status: "signed-out" };
+    await openAccount({ attachHost: false });
+    press("Sign out");
+    const [title, message, buttons] = state.alertCalls[0] as [
+      string,
+      string,
+      { onPress?: () => void; style?: string; text: string }[],
+    ];
+    expect(title).toBe("Sign out of Tim's MacBook Pro on this iPhone?");
+    expect(message).toBe(
+      "This iPhone forgets its sign-in for Tim's MacBook Pro. Your agents keep running on Tim's MacBook Pro.",
+    );
+    expect(buttons.map((button) => [button.text, button.style ?? "default"])).toEqual([
+      ["Cancel", "cancel"],
+      ["Sign out", "default"],
+    ]);
+    await act(async () => buttons.find((button) => button.text === "Sign out")!.onPress?.());
+    expect(state.signOutDeployment).toHaveBeenCalledWith("dep_1");
+    expect(state.signOutAccount).not.toHaveBeenCalled();
   });
 });
 

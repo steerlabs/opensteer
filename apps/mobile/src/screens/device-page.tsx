@@ -87,6 +87,12 @@ import {
 import { NativeSettingsPage } from "./native-settings-page.js";
 import { useOpenTask } from "./open-task.js";
 import { screenControlView } from "./phone-screen-model.js";
+import {
+  confirmPhoneLeaves,
+  phoneLeavesWords,
+  thisPhoneThere,
+  type PhoneAgents,
+} from "./phone-sign-out.js";
 import { SettingsDeviceCapabilities } from "./settings-device-capabilities.js";
 import { homeCloudComputerSection } from "./cloud-computer-entry.js";
 import {
@@ -140,7 +146,9 @@ function DevicePage(props: {
   const iphone = useIphoneAppsState(iphoneController);
   const enrollment = iphone.snapshot.enrollment;
   const thisDevice = machine !== null && isThisPhoneDevice(enrollment, props.deploymentId, machine);
-  const unifiedPhones = useHostSelector(props.hostClient, selectUnifiedPhones);
+  // Absent until this Home's capabilities are read: then what it keeps isn't known.
+  const unifiedPhonesRead = useHostSelector(props.hostClient, selectUnifiedPhones);
+  const unifiedPhones = unifiedPhonesRead === true;
   const screenMac = machine === null ? null : phoneScreenMac(machine);
   const canRespond = useHostSelector(props.hostClient, canRespondToRequests);
   const apps = useComputerUseData(props.hostClient);
@@ -356,12 +364,26 @@ function DevicePage(props: {
   const screen = screenControlView(machine, phone === null ? undefined : phone.access);
   const sessions = view?.sessions ?? (phone?.session ? [phone.session] : []);
   const sessionOwners = useComputerSessionOwners(props.hostClient, sessions);
-  const removal = deviceRemoval(machine, {
-    noun: thisPhoneNoun,
-    profiles,
-    thisDevice,
-    deploymentName,
-  });
+  // Another device is removed; this phone signs itself out of this Opensteer instead, in the
+  // words every place that does so uses.
+  const removal = thisDevice ? null : deviceRemoval(machine, { profiles, deploymentName });
+  const agentsOn: PhoneAgents = {
+    computer: machines.find(isHome)?.name ?? deploymentName,
+    cloud: homeKind === "cloud",
+    running: canRespond,
+  };
+  const leaving =
+    thisDevice && machine.kind !== "home" && machine.revocable
+      ? {
+          name: deploymentName,
+          phone:
+            thisPhoneThere(enrollment, props.deploymentId, {
+              machines,
+              unifiedPhonesAvailable: unifiedPhonesRead,
+            }) ?? {},
+          agents: agentsOn,
+        }
+      : null;
   const temporaryDetail = deviceTemporaryDetail(machine);
   const temporary = temporaryDetail ? deviceWords("devices.temporary.badge") : null;
   // A phone with the Opensteer app is as the phone is; its screen's state is its section's.
@@ -597,15 +619,28 @@ function DevicePage(props: {
               removeOtherDevice(props.hostClient, machine.id).then(() => navigation.goBack()),
             ),
         }
-      : removal === null
-        ? null
-        : {
+      : leaving !== null
+        ? {
             key: "remove",
             kind: "button",
-            label: removal.label,
+            label: phoneLeavesWords(leaving).confirm,
             destructive: true,
-            onPress: () => {
-              if (!thisDevice) {
+            onPress: () =>
+              confirmPhoneLeaves(leaving, () => {
+                void client
+                  .signOut(props.deploymentId)
+                  .then(resetToDeployments)
+                  .catch(() => setSignOutFailed(true));
+              }),
+          }
+        : removal === null
+          ? null
+          : {
+              key: "remove",
+              kind: "button",
+              label: removal.label,
+              destructive: true,
+              onPress: () =>
                 confirmRemoveOtherDevice({
                   hostClient: props.hostClient,
                   machine,
@@ -613,22 +648,8 @@ function DevicePage(props: {
                   deploymentName,
                   run,
                   onRemoved: () => navigation.goBack(),
-                });
-                return;
-              }
-              confirmDestructive({
-                title: removal.title,
-                message: removal.message,
-                confirm: removal.confirm,
-                onConfirm: () => {
-                  void client
-                    .signOut(props.deploymentId)
-                    .then(resetToDeployments)
-                    .catch(() => setSignOutFailed(true));
-                },
-              });
-            },
-          };
+                }),
+            };
     const rows: NativeSettingsRow[] = [
       ...(disconnect && singleMac
         ? [
@@ -1114,7 +1135,7 @@ interface DeviceChange {
 
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
-const selectUnifiedPhones = (snapshot: HostSnapshot) => snapshot.unifiedPhonesAvailable === true;
+const selectUnifiedPhones = (snapshot: HostSnapshot) => snapshot.unifiedPhonesAvailable;
 
 /** The Account page, where this Opensteer's sign-in lives, by the name the app uses for it. */
 const remoteAccessLabel = deviceWords("home.account");

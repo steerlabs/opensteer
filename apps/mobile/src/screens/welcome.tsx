@@ -185,7 +185,12 @@ export function Welcome(props: WelcomeProps): ReactNode {
                       ? view.switchSignIn.label
                       : welcomeCopy.signOut
                 }
-                onPress={props.onSignOut}
+                onPress={
+                  // "Use a different sign-in" is a switch, not a plain sign-out.
+                  view.switchSignIn?.kind === "different" && props.onSwitchSignIn !== undefined
+                    ? () => props.onSwitchSignIn?.()
+                    : props.onSignOut
+                }
               />
             )}
             {view.footer === null ? null : (

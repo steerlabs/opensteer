@@ -124,6 +124,7 @@ import { createThreadDraftStore, type ThreadDraftStore } from "./thread-drafts.j
 import type { SecureRecordStore } from "../platform/secure-record-store.js";
 import { createSecureAuthStore } from "../platform/secure-auth-store.js";
 import type {
+  IphoneAppsLeaving,
   IphoneAppsOwner,
   IphoneAppsStopped,
   IphoneLeaveOutcome,
@@ -143,6 +144,21 @@ export interface MobileSelection {
   readonly status: "loading" | "ready";
 }
 
+/**
+ * What signing out of the account takes from this phone: the account's Opensteer this phone is a
+ * device of. Its app leaves there, and the leave erases the browser profiles this phone keeps for
+ * it, on an iPhone and on Android alike.
+ */
+export interface AccountSignOutRemoval {
+  readonly deploymentId: DeploymentId;
+  readonly name: string;
+  /**
+   * That Opensteer keeps this phone, with screen control only; absent until its list of devices
+   * says.
+   */
+  readonly screen?: boolean;
+}
+
 export interface PendingComputer {
   readonly deploymentId: DeploymentId;
   /** `empty-account`: the signed-in account has no Opensteer at all; its own screen says so. */
@@ -153,6 +169,12 @@ export interface PendingComputer {
 export interface MobileClientState {
   readonly pendingComputer: PendingComputer | null;
   readonly account: DesktopAccountAuthState;
+  /**
+   * The account sign-in under way, whichever screen started it, with the provider the person
+   * chose (null for the page that offers every choice); null when none is. Every screen that
+   * offers a sign-in reads it, so none offers a second one meanwhile.
+   */
+  readonly accountSignIn: { readonly provider: AccountSignInProvider | null } | null;
   readonly catalog: DeploymentCatalog;
   readonly directory: MobileDirectoryState;
   readonly rows: readonly DeploymentRow[];
@@ -275,6 +297,8 @@ export class MobileClient {
   #pendingComputer: PendingComputer | null = null;
   #pendingGeneration = 0;
   #pendingAccount: string | null = null;
+  /** Account sign-outs under way; a link waits for their outcome. */
+  #accountSignOuts = 0;
   #directoryIds: readonly DeploymentId[] = [];
 
   readonly #notificationPreviews: NotificationPreviews | null;
@@ -392,9 +416,12 @@ export class MobileClient {
   #storageFailure: Error | null = null;
   #signInHint: AccountSignInProvider | null = null;
   #signInHintUpdated = false;
+  #accountSignIn: MobileClientState["accountSignIn"] = null;
+  #accountSignInAttempt = 0;
   #state: MobileClientState = {
     pendingComputer: null,
     account: signedOutAccountState(),
+    accountSignIn: null,
     catalog: emptyDeploymentCatalog(),
     directory: idleDirectoryState(),
     rows: [],
@@ -576,7 +603,12 @@ export class MobileClient {
       // Previews end with the login itself (sign-out, removal, a replaced session),
       // not when a sign-in flow starts: a cancelled flow keeps the live login.
       beforeAccountIdentityChange: (next) => this.#leaveAccountIphoneApps(next),
-      beforeAccountChange: () => this.#invalidateAccountSavedViews(),
+      // A sign-in, sign-out or expiry detaches the account's Opensteers here, before the account
+      // changes: whether its Home keeps this phone is decided first, while it can still say.
+      beforeAccountChange: () => {
+        this.#decideAccountLeave();
+        return this.#invalidateAccountSavedViews();
+      },
       beforeHostChange: (connection) =>
         this.#invalidateSavedView(connection.authority.document.deploymentId),
       accountOrigin: options.accountOrigin,
@@ -718,6 +750,12 @@ export class MobileClient {
     this.#dropPendingComputer();
   }
 
+  /** Keeps the link through an account sign-out, ending whatever it looked up under that account. */
+  #holdOpenComputer(): void {
+    this.#pendingGeneration += 1;
+    this.#pendingAccount = null;
+  }
+
   #dropPendingComputer(): void {
     this.#pendingGeneration += 1;
     this.#pendingAccount = null;
@@ -727,7 +765,7 @@ export class MobileClient {
 
   /**
    * The provider a Mac's link hinted lasts as long as that link: until it is replaced,
-   * cancelled, or opened, or the account signs out. It is kept across a relaunch meanwhile.
+   * cancelled, or opened, or an account sign-out ends it. It is kept across a relaunch meanwhile.
    */
   #setSignInHint(hint: AccountSignInProvider | null): void {
     if (this.#signInHintUpdated && this.#signInHint === hint) return;
@@ -748,6 +786,16 @@ export class MobileClient {
   async retryOpenComputer(): Promise<void> {
     const pending = this.#pendingComputer;
     if (pending === null || this.#disposed) return;
+    if (this.#accountSignOuts > 0) {
+      // The account is signing out: the link waits for that outcome, never looked up under it.
+      this.#pendingGeneration += 1;
+      this.#pendingAccount = null;
+      if (pending.status !== "finding") {
+        this.#pendingComputer = { ...pending, status: "finding" };
+        this.#publishPending();
+      }
+      return;
+    }
     const generation = ++this.#pendingGeneration;
     const epoch = this.#authorizationEpoch;
     const identity = this.oauth.accountIdentity();
@@ -1007,32 +1055,21 @@ export class MobileClient {
    * is the caller's to show: dropping the record anyway would leave a
    * credential this phone can no longer revoke and that Host still honours.
    */
-  signOut(deploymentId: DeploymentId | string): Promise<void> {
+  async signOut(deploymentId: DeploymentId | string): Promise<void> {
     const id = DeploymentIdSchema.parse(deploymentId);
     this.#authorizationEpoch += 1;
     this.cancelOpenComputer();
-    const integrationCleanup = this.#integrationAttempts.clear(id);
-    const previewCleanup = this.#notificationPreviews?.clear(id);
-    const invalidation = this.#invalidateSavedView(id);
-    const iphone = this.#stopIphoneApps(id);
-    return this.#operations.run(async () => {
-      try {
-        await integrationCleanup;
-        await previewCleanup;
-        await invalidation;
-        const leave = iphone === null ? null : await this.#tellHostIphoneStopped(id, iphone);
+    await this.#endLogin(
+      id,
+      () => this.#stopIphoneApps(id),
+      async ({ stopped }) => {
+        const leave = stopped === null ? null : await this.#tellHostIphoneStopped(id, stopped);
         await this.#signOutNow(id, {
-          revoke: leave === "removed" || iphone?.sessionBound !== true,
+          revoke: leave === "removed" || stopped?.sessionBound !== true,
           removed: leave === "removed",
         });
-      } catch (error) {
-        // A sign-out or removal that did not happen leaves the login and its live
-        // attachment in place; the saved view it erased stays erased.
-        this.#changingLogins.delete(id);
-        await this.#republish();
-        throw error;
-      }
-    });
+      },
+    );
   }
 
   /**
@@ -1392,28 +1429,52 @@ export class MobileClient {
     const chosen = AccountSignInProviderSchema.safeParse(options?.provider);
     const hinted = AccountSignInProviderSchema.safeParse(options?.providerHint);
     const loginHint = hinted.success ? hinted.data : (this.#signInHint ?? undefined);
-    const result = await this.oauth.beginAccountSignIn({
-      ...(loginHint ? { loginHint } : {}),
-      ...(chosen.success ? { provider: chosen.data } : {}),
-    });
-    if (result.account.status !== "signed-in" || result.account.identity === null) {
-      // Signed in at the account, but this phone couldn't keep it: that, in its own words.
-      throw (
-        this.oauth.accountSignInStorageFailure() ??
-        new Error(result.account.detail ?? "Opensteer account sign-in did not complete.")
-      );
+    // Under way from the first tap, before anything awaits, until it ends either way.
+    const attempt = ++this.#accountSignInAttempt;
+    this.#publishAccountSignIn({ provider: chosen.success ? chosen.data : null });
+    try {
+      const result = await this.oauth.beginAccountSignIn({
+        ...(loginHint ? { loginHint } : {}),
+        ...(chosen.success ? { provider: chosen.data } : {}),
+      });
+      if (result.account.status !== "signed-in" || result.account.identity === null) {
+        // Signed in at the account, but this phone couldn't keep it: that, in its own words.
+        throw (
+          this.oauth.accountSignInStorageFailure() ??
+          new Error(result.account.detail ?? "Opensteer account sign-in did not complete.")
+        );
+      }
+    } finally {
+      // A newer sign-in replaced this one, and that one is still under way.
+      if (attempt === this.#accountSignInAttempt) this.#publishAccountSignIn(null);
     }
   }
 
-  /** Account UI unregisters push while its credential is held; saved pixels/keys leave first. */
-  clearAccountSavedViews(): Promise<void> {
-    this.#authorizationEpoch += 1;
-    this.cancelOpenComputer();
-    this.#queueAccountIphoneLeave();
-    return this.#invalidateAccountSavedViews();
+  #publishAccountSignIn(next: MobileClientState["accountSignIn"]): void {
+    this.#accountSignIn = next;
+    this.#state = { ...this.#state, accountSignIn: next };
+    for (const listener of this.#listeners) listener();
   }
 
   readonly #accountPhoneLeaves: IphoneAppsStopped[] = [];
+  /** This iPhone's leave if the account changes, decided before the change detached its Home. */
+  #accountLeave: IphoneAppsLeaving | null = null;
+
+  /**
+   * Decides what this iPhone's leave would be if the account changes, by the rule its stop and
+   * the words follow (`owner.leaving()`), while the account's Opensteer is still attached. A
+   * decision taken attached stands while that Opensteer stays detached: an account that expired,
+   * then a sign-in to another one, leaves as the Home last said.
+   */
+  #decideAccountLeave(): void {
+    const id = this.#accountIphoneHome(null)?.authority.document.deploymentId ?? null;
+    const attached =
+      id !== null &&
+      this.#state.selection.deploymentId === id &&
+      this.#state.selection.hostClient !== null;
+    if (attached || this.#accountLeave?.deploymentId !== id)
+      this.#accountLeave = id === null ? null : (this.#iphoneApps?.leaving?.() ?? null);
+  }
 
   #queueAccountIphoneLeave(next: DeploymentConnection["source"] | null = null): void {
     const stopped = this.#stopAccountIphoneApps(next);
@@ -1427,7 +1488,8 @@ export class MobileClient {
       await this.#tellHostIphoneStopped(DeploymentIdSchema.parse(stopped.deploymentId), stopped);
   }
 
-  #stopAccountIphoneApps(next: DeploymentConnection["source"] | null): IphoneAppsStopped | null {
+  /** The Opensteer the Account lists that this phone shares with, which it leaves with the Account. */
+  #accountIphoneHome(next: DeploymentConnection["source"] | null): DeploymentConnection | null {
     const enrolled = this.#iphoneApps?.enrolledDeploymentId() ?? null;
     const account = this.#state.catalog.deployments.find(
       (connection) =>
@@ -1437,35 +1499,100 @@ export class MobileClient {
     // After expiry the login is gone, but the enrolled Home still records its owner.
     // Signing back into that same Account must not remove this phone from the Home.
     if (!account || (next && sameConnectionSource(account.source, next))) return null;
-    return this.#stopIphoneApps(account.authority.document.deploymentId);
+    return account;
   }
 
-  signOutAccount(): Promise<void> {
-    this.#authorizationEpoch += 1;
-    this.cancelOpenComputer();
-    const integrationCleanup = this.#integrationAttempts.clear();
-    const previewCleanup = this.#notificationPreviews?.clear(null);
-    const invalidation = this.#invalidateAccountSavedViews();
-    // Decided before anything awaits: only a Deployment the Account lists
-    // leaves with it, and this iPhone stops sharing with it at once.
-    this.#queueAccountIphoneLeave();
-    return this.#operations.run(async () => {
-      await integrationCleanup;
-      await previewCleanup;
-      await invalidation;
-      await this.#leaveAccountIphoneApps();
-      const selected = this.#attachedDeploymentId;
-      await this.oauth.signOutAccount();
-      const catalog = await this.catalog.load();
-      if (
-        selected !== null &&
-        !catalog.deployments.some(({ authority }) => authority.document.deploymentId === selected)
-      ) {
-        await this.#forgetRemovedSelectionNow();
-        return;
-      }
-      await this.#republish();
-    });
+  #stopAccountIphoneApps(next: DeploymentConnection["source"] | null): IphoneAppsStopped | null {
+    const account = this.#accountIphoneHome(next);
+    if (account === null) return null;
+    // The decision is used up only by a stop that happened: a leave that failed to save keeps it
+    // for the retry, while its Home stays detached.
+    const stopped = this.#stopIphoneApps(
+      account.authority.document.deploymentId,
+      this.#accountLeave,
+    );
+    this.#accountLeave = null;
+    return stopped;
+  }
+
+  /**
+   * What `signOutAccount` would take from this phone, decided as it decides, read without
+   * stopping anything. Null when nothing goes: a wrong or empty account, or a phone that was
+   * never added as a device.
+   */
+  accountSignOutRemoves(): AccountSignOutRemoval | null {
+    const account = this.#accountIphoneHome(null);
+    if (account === null) return null;
+    const deploymentId = account.authority.document.deploymentId;
+    const leaving = this.#iphoneApps?.leaving?.() ?? null;
+    if (leaving?.deploymentId !== deploymentId) return null;
+    return {
+      deploymentId,
+      name: account.name,
+      ...(leaving.screen === undefined ? {} : { screen: leaving.screen }),
+    };
+  }
+
+  /**
+   * Signs this phone out of the account, in the order every sign-out follows (`#endLogin`): this
+   * iPhone stops sharing, its saved views and the live attachment go; then `withdraw`, which still
+   * needs the account credential (notifications); then the account itself. A failure before the
+   * account signs out leaves it signed in, attached as it was.
+   *
+   * The link being opened ends with it, unless `continueOpening`: "Use a different account" signs
+   * out to go on opening that link. A link that arrives meanwhile replaces it as any link does;
+   * Cancel ends it. Whatever link is current waits for the last sign-out to finish, then goes on
+   * from where the account stands: signed out, at Sign in with its own provider hint; still signed
+   * in, looked up there. Nothing looked up under this account carries on under the next.
+   *
+   * Everything it does, from its first step, ends in the returned promise: a step that fails before
+   * anything awaits (this iPhone's leave can fail to save) rejects it, like any other failure.
+   */
+  async signOutAccount(
+    options: {
+      readonly continueOpening?: boolean;
+      readonly withdraw?: () => Promise<void>;
+    } = {},
+  ): Promise<void> {
+    this.#accountSignOuts += 1;
+    try {
+      this.#authorizationEpoch += 1;
+      if (options.continueOpening) this.#holdOpenComputer();
+      else this.cancelOpenComputer();
+      await this.#endLogin(
+        null,
+        // Only a Deployment the Account lists leaves with it, and this iPhone stops sharing at once.
+        () => this.#queueAccountIphoneLeave(),
+        async ({ changed, detach }) => {
+          if (options.withdraw) {
+            await options.withdraw();
+            // Whatever started under the account while it withdrew ends here too.
+            this.#authorizationEpoch += 1;
+            await detach();
+          }
+          await this.#leaveAccountIphoneApps();
+          const selected = this.#attachedDeploymentId;
+          await this.oauth.signOutAccount();
+          changed();
+          const catalog = await this.catalog.load();
+          if (
+            selected !== null &&
+            !catalog.deployments.some(
+              ({ authority }) => authority.document.deploymentId === selected,
+            )
+          ) {
+            await this.#forgetRemovedSelectionNow();
+            return;
+          }
+          await this.#republish();
+        },
+      );
+    } finally {
+      this.#accountSignOuts -= 1;
+      // The last sign-out settles the current link from the account as it is now, whether this
+      // one signed out or failed: with no account it waits at Sign in, else it is looked up.
+      if (this.#accountSignOuts === 0 && this.#selectionReady) void this.retryOpenComputer();
+    }
   }
 
   async signInHost(connection: DeploymentConnection): Promise<void> {
@@ -1473,29 +1600,79 @@ export class MobileClient {
   }
 
   /** Forgets a Deployment this phone added itself. */
-  remove(deploymentId: DeploymentId | string): Promise<void> {
+  async remove(deploymentId: DeploymentId | string): Promise<void> {
     const id = DeploymentIdSchema.parse(deploymentId);
     this.#authorizationEpoch += 1;
     this.cancelOpenComputer();
-    const integrationCleanup = this.#integrationAttempts.clear(id);
-    const previewCleanup = this.#notificationPreviews?.clear(id);
-    const invalidation = this.#invalidateSavedView(id);
-    const iphone = this.#stopIphoneApps(id);
-    return this.#operations.run(async () => {
-      try {
-        await integrationCleanup;
-        await previewCleanup;
-        await invalidation;
-        const leave = iphone === null ? null : await this.#tellHostIphoneStopped(id, iphone);
+    await this.#endLogin(
+      id,
+      () => this.#stopIphoneApps(id),
+      async ({ stopped }) => {
+        const leave = stopped === null ? null : await this.#tellHostIphoneStopped(id, stopped);
         await this.#removeNow(id, {
-          revoke: leave === "removed" || iphone?.sessionBound !== true,
+          revoke: leave === "removed" || stopped?.sessionBound !== true,
           removed: leave === "removed",
         });
+      },
+    );
+  }
+
+  /**
+   * The one order a sign-out or removal follows, so the three can't drift apart:
+   *
+   * 1. This iPhone stops sharing (`stop`) before anything detaches. Whether the Home it leaves
+   *    keeps the phone is decided then, with that Home still attached, by the rule the words
+   *    that asked were read with (`owner.leaving()`), and the decision goes with the stop.
+   * 2. What belongs to the login detaches before anything awaits: its integration attempts,
+   *    notification previews, saved views and keys, and with them the live attachment. `scope`
+   *    is one Opensteer's login, or (null) the account's.
+   * 3. `work` runs in turn; it calls `changed()` once the login has changed, and `detach()` to
+   *    detach again whatever started meanwhile.
+   *
+   * A failure at any step before the login changed, sync or async, gives back what was detached:
+   * the live attachment returns, though saved views erased stay erased.
+   */
+  async #endLogin<Stopped>(
+    scope: DeploymentId | null,
+    stop: () => Stopped,
+    work: (step: {
+      readonly stopped: Stopped;
+      readonly changed: () => void;
+      readonly detach: () => Promise<void>;
+    }) => Promise<void>,
+  ): Promise<void> {
+    const stopped = stop();
+    const detached = new Set<string>();
+    let changed = false;
+    const detach = (): Promise<void> => {
+      const ids = scope === null ? this.#accountDeploymentIds() : [scope];
+      for (const id of ids) detached.add(id);
+      return Promise.all(ids.map((id) => this.#invalidateSavedView(id))).then(() => undefined);
+    };
+    const giveBack = async (): Promise<void> => {
+      if (changed) return;
+      for (const id of detached) this.#changingLogins.delete(id);
+      await this.#republish();
+    };
+    const steps: (Promise<unknown> | undefined)[] = [];
+    try {
+      steps.push(this.#integrationAttempts.clear(scope ?? undefined));
+      steps.push(this.#notificationPreviews?.clear(scope));
+      steps.push(detach());
+    } catch (error) {
+      for (const step of steps) void step?.catch(noop);
+      await giveBack();
+      throw error;
+    }
+    const detaching = Promise.all(steps);
+    // Awaited in turn below; whatever fails before then is never left unhandled.
+    void detaching.catch(noop);
+    await this.#operations.run(async () => {
+      try {
+        await detaching;
+        await work({ stopped, changed: () => void (changed = true), detach });
       } catch (error) {
-        // A sign-out or removal that did not happen leaves the login and its live
-        // attachment in place; the saved view it erased stays erased.
-        this.#changingLogins.delete(id);
-        await this.#republish();
+        await giveBack();
         throw error;
       }
     });
@@ -2338,10 +2515,15 @@ export class MobileClient {
 
   #invalidateAccountSavedViews(): Promise<void> {
     return Promise.all(
-      this.#state.catalog.deployments
-        .filter(({ source }) => source.kind === "account")
-        .map(({ authority }) => this.#invalidateSavedView(authority.document.deploymentId)),
+      this.#accountDeploymentIds().map((id) => this.#invalidateSavedView(id)),
     ).then(() => undefined);
+  }
+
+  /** The Deployments this phone has through the account, which leave with it. */
+  #accountDeploymentIds(): string[] {
+    return this.#state.catalog.deployments
+      .filter(({ source }) => source.kind === "account")
+      .map(({ authority }) => authority.document.deploymentId);
   }
 
   #clearSignOutSuppression(id: DeploymentId): Promise<void> {
@@ -2722,9 +2904,10 @@ export class MobileClient {
   }
 
   /** Stops this iPhone's apps when `id` holds them; synchronous, so nothing awaits first. */
-  #stopIphoneApps(id: DeploymentId): IphoneAppsStopped | null {
+  /** `decided`: what the leave was decided to be before its Home detached (`#endLogin`). */
+  #stopIphoneApps(id: DeploymentId, decided?: IphoneAppsLeaving | null): IphoneAppsStopped | null {
     const owner = this.#iphoneApps;
-    return owner !== null && owner.enrolledDeploymentId() === id ? owner.stop() : null;
+    return owner !== null && owner.enrolledDeploymentId() === id ? owner.stop(decided) : null;
   }
 
   async #tellHostIphoneStopped(
@@ -2930,6 +3113,15 @@ export class MobileClient {
   async #publishSnapshot(): Promise<void> {
     const [catalog, account] = await Promise.all([this.catalog.load(), this.oauth.state()]);
     if (catalog.revision < this.#state.catalog.revision) return;
+    // A Deployment that left the catalog takes this iPhone's sharing with it, decided before
+    // anything below detaches it. There is no credential left to tell its Host with.
+    const enrolled = this.#iphoneApps?.enrolledDeploymentId() ?? null;
+    if (
+      enrolled !== null &&
+      !catalog.deployments.some(({ authority }) => authority.document.deploymentId === enrolled)
+    ) {
+      this.#iphoneApps?.stop();
+    }
     // Hide a removed/replaced authority before publishing its new catalog context.
     for (const previous of this.#state.catalog.deployments) {
       const id = previous.authority.document.deploymentId;
@@ -2943,15 +3135,6 @@ export class MobileClient {
         !this.#savedViewCache.isBlocked(id)
       )
         void this.#invalidateSavedView(id);
-    }
-    // A Deployment that left the catalog takes this iPhone's sharing with it.
-    // There is no credential left to tell its Host with.
-    const enrolled = this.#iphoneApps?.enrolledDeploymentId() ?? null;
-    if (
-      enrolled !== null &&
-      !catalog.deployments.some(({ authority }) => authority.document.deploymentId === enrolled)
-    ) {
-      this.#iphoneApps?.stop();
     }
     const credentials = await Promise.all(
       catalog.deployments.map(async (connection) => {
@@ -3017,6 +3200,7 @@ export class MobileClient {
     this.#state = {
       pendingComputer: this.#pendingComputer,
       account,
+      accountSignIn: this.#accountSignIn,
       catalog,
       directory: this.#directoryState,
       rows,

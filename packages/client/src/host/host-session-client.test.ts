@@ -727,6 +727,40 @@ describe("personal connection admission", () => {
     }
   });
 
+  it("says whether the Home keeps phones only once its capabilities are known", async () => {
+    const before = (capabilities: readonly "unified-phones-v1"[] | null) => {
+      const client = new HttpHostClient({ baseUrl: "http://scoped-host", capabilities });
+      try {
+        return client.getSnapshot().unifiedPhonesAvailable;
+      } finally {
+        client.dispose();
+      }
+    };
+    expect(before(null)).toBeUndefined();
+    expect(before([])).toBe(false);
+    expect(before(["unified-phones-v1"])).toBe(true);
+
+    const host = new MockPersonalHost();
+    const read = Promise.withResolvers<readonly "unified-phones-v1"[]>();
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      fetch: host.fetch,
+      capabilities: () => read.promise,
+      webSocketFactory: host.connect,
+    });
+    try {
+      const loaded = client.load();
+      // Attached, not read yet: not known, rather than a Home that doesn't keep phones.
+      expect(client.getSnapshot().unifiedPhonesAvailable).toBeUndefined();
+      read.resolve(["unified-phones-v1"]);
+      await loaded;
+      await vi.waitFor(() => expect(client.getSnapshot().unifiedPhonesAvailable).toBe(true));
+    } finally {
+      client.dispose();
+      host.dispose();
+    }
+  });
+
   it("treats a synchronous socket.send error during liveness probe as retryable instead of blocking", async () => {
     vi.useFakeTimers();
     let throwOnPing = true;

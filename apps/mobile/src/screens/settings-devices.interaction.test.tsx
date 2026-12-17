@@ -13,8 +13,28 @@ const state = vi.hoisted(() => ({
   home: null as HomeKindFact | null,
   navigated: [] as { route: string; params: unknown }[],
   settingUp: null as string | null,
+  membership: { state: "none" } as { state: string; deploymentName?: string },
+  enrollment: null as { state: string; deploymentId: string; runnerId: string } | null,
+  /** What this phone's leave takes, as the controller decides it. */
+  leaving: null as { deploymentId: string; screen?: boolean } | null,
+  rows: [{ deploymentId: "dep_fixture", name: "Opensteer" }] as {
+    deploymentId: string;
+    name: string;
+    status?: string;
+  }[],
+  sheets: [] as { title?: string; message?: string; options: string[] }[],
 }));
-vi.mock("react-native", () => ({ Platform: { OS: "ios" }, Alert: { alert: () => undefined } }));
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  Alert: { alert: () => undefined },
+  ActionSheetIOS: {
+    showActionSheetWithOptions: (options: {
+      title?: string;
+      message?: string;
+      options: string[];
+    }) => state.sheets.push(options),
+  },
+}));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({
     setOptions: () => undefined,
@@ -25,7 +45,7 @@ vi.mock("../navigation-header.js", () => ({ headerActions: () => ({}) }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({}),
   useMobileState: () => ({
-    rows: [{ deploymentId: "dep_fixture", name: "Opensteer" }],
+    rows: state.rows,
     selection: { deploymentId: "dep_fixture", hostClient: state.host },
   }),
   useHostValue: <T,>(
@@ -41,10 +61,12 @@ vi.mock("../computers/home-kind.js", () => ({
   usePhoneHome: () => ({ kind: state.home, computer: null }),
 }));
 vi.mock("../iphone-apps/context.js", () => ({
-  useIphoneApps: () => ({}),
-  useIphoneAppsState: () => ({ snapshot: { enrollment: null, deviceName: "Alex's iPhone" } }),
+  useIphoneApps: () => ({ owner: { leaving: () => state.leaving } }),
+  useIphoneAppsState: () => ({
+    snapshot: { enrollment: state.enrollment, deviceName: "Alex's iPhone" },
+  }),
 }));
-vi.mock("../phone-setup/phone-setup.js", () => ({ phoneMembership: () => ({ state: "none" }) }));
+vi.mock("../phone-setup/phone-setup.js", () => ({ phoneMembership: () => state.membership }));
 vi.mock("../phone-setup/move-phone-here.js", () => ({ movePhoneHere: async () => undefined }));
 vi.mock("./open-task.js", () => ({ useOpenTask: () => ({}) }));
 vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
@@ -75,6 +97,11 @@ afterEach(() => {
   state.home = null;
   state.navigated.length = 0;
   state.settingUp = null;
+  state.membership = { state: "none" };
+  state.enrollment = null;
+  state.leaving = null;
+  state.rows = [{ deploymentId: "dep_fixture", name: "Opensteer" }];
+  state.sheets = [];
 });
 
 async function render(home: HomeKindFact, run: () => Promise<void>, accessRulesAvailable = false) {
@@ -100,6 +127,44 @@ async function render(home: HomeKindFact, run: () => Promise<void>, accessRulesA
 const section = (key: string) => state.page!.sections.find((candidate) => candidate.key === key);
 const label = (row: NativeSettingsRow) =>
   row.kind === "button" ? `${row.label} — ${row.detail ?? ""}` : row.label;
+
+it.each([
+  {
+    known: "not known",
+    leaving: { deploymentId: "dep_studio" },
+    leaves:
+      "The Opensteer app on this iPhone signs out of Studio. If screen control is set up there, the iPhone stays with screen control only.",
+  },
+  {
+    known: "as Studio last said",
+    leaving: { deploymentId: "dep_studio", screen: true },
+    leaves: "This iPhone stays in Studio with screen control only.",
+  },
+])(
+  "asks before using this phone here, leaving the other Opensteer in the shared words: $known",
+  async ({ leaving, leaves }) => {
+    state.membership = { state: "elsewhere", deploymentName: "Studio" };
+    state.enrollment = { state: "enrolled", deploymentId: "dep_studio", runnerId: "rnr_elsewhere" };
+    state.leaving = leaving;
+    state.rows = [
+      { deploymentId: "dep_fixture", name: "Opensteer" },
+      { deploymentId: "dep_studio", name: "Studio", status: "connected" },
+    ];
+    await render({ kind: "mac", from: "exposure" }, async () => {
+      const here = state
+        .page!.sections.flatMap((candidate) => candidate.rows)
+        .find((row) => row.key === "this-phone");
+      if (here?.kind !== "button") throw new Error("This phone isn't offered here");
+      await act(async () => here.onPress());
+      expect(state.sheets.at(-1)).toMatchObject({
+        title: "Use this iPhone here instead?",
+        message: `${leaves} Browser profiles kept on this iPhone for it are deleted. Your agents keep running on Studio. Then you set it up here.`,
+        options: ["Use it here", "Cancel"],
+        destructiveButtonIndex: 0,
+      });
+    });
+  },
+);
 
 it("opens Apple Messages setup from Device data tools", async () => {
   await render({ kind: "mac", from: "exposure" }, async () => {

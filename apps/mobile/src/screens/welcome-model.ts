@@ -31,7 +31,12 @@ export interface WelcomeProps {
   readonly onCloudComputer?: () => void;
   readonly onRefresh?: () => Promise<void> | void;
   readonly onSignOut?: () => void;
-  readonly onSwitchSignIn?: (provider: AccountSignInProvider) => void;
+  /**
+   * Signs out to sign in another way, going on opening a computer link that is under way. With the
+   * provider the person chose ("Sign in with … instead"), sign-in starts with it straight after;
+   * without one ("Use a different sign-in"), the person chooses at Sign in.
+   */
+  readonly onSwitchSignIn?: (provider?: AccountSignInProvider) => void;
   readonly portalOrigin: string | null;
   readonly refreshing?: boolean;
   /** Where the sign-in's browser is while signing in: open, or back while sign-in finishes. */

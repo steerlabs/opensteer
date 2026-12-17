@@ -99,9 +99,9 @@ it("offers a phone and another computer while the account has neither, each open
   await act(async () => button("Add your phone").click());
   expect(document.querySelector(".dialog__title")?.textContent).toBe("Add a phone");
   expect(document.body.textContent).toContain(
-    "Get the Opensteer app on the phone and sign in with the same Opensteer account.",
+    "Scan this with your phone’s camera to get Opensteer and sign in.",
   );
-  await act(async () => button("Done").click());
+  await act(async () => button("Cancel").click());
   expect(document.querySelector(".dialog")).toBeNull();
 
   await act(async () => button("Add another computer").click());

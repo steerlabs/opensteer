@@ -1,6 +1,5 @@
 import { removeOtherDevice, type HostClient } from "@opensteer/client/host";
 import type { MachineSummary } from "@opensteer/protocol";
-import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { confirmDestructive } from "./confirm.js";
 import { deviceRemoval } from "./device-page-model.js";
 import { isThisPhone } from "./phone-screen-model.js";
@@ -31,10 +30,8 @@ export function confirmRemoveOtherDevice(input: {
   readonly onRemoved?: () => void;
 }): void {
   const removal = deviceRemoval(input.machine, {
-    noun: thisPhoneNoun,
     profiles: input.profiles,
     environments: input.hostClient.getSnapshot().environments,
-    thisDevice: false,
     ...(input.deploymentName ? { deploymentName: input.deploymentName } : {}),
   });
   if (!removal) return;

@@ -482,8 +482,11 @@ describe("Welcome and root states", () => {
         "Get a Cloud Computer",
         "Use a different sign-in",
       ]);
+      // A switch to another sign-in, which carries a computer link on; not a plain sign-out.
       await click("Use a different sign-in");
-      expect(signOut).toHaveBeenCalledOnce();
+      expect(switchSignIn).toHaveBeenCalledExactlyOnceWith();
+      expect(signOut).not.toHaveBeenCalled();
+      switchSignIn.mockClear();
 
       // Remembered Mac hint differs from the provider signed in with: explain it and offer direct switch.
       await act(async () =>
@@ -507,6 +510,10 @@ describe("Welcome and root states", () => {
       ]);
       await click("Sign in with Apple instead");
       expect(switchSignIn).toHaveBeenCalledExactlyOnceWith("apple");
+      // Beside the switch, Sign out is only that.
+      await click("Sign out");
+      expect(signOut).toHaveBeenCalledOnce();
+      expect(switchSignIn).toHaveBeenCalledOnce();
     } finally {
       await act(async () => root.unmount());
     }

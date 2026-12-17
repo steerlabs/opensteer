@@ -6266,7 +6266,11 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       iphoneAppsAvailable: available.has("iphone-apps-v1"),
       devicesAvailable: available.has("devices-v1"),
       multiMacScreenDriversAvailable: available.has("multi-mac-screen-drivers-v1"),
-      unifiedPhonesAvailable: available.has("unified-phones-v1"),
+      // Not known until the Home's capabilities are read: a phone can't tell yet whether that Home
+      // keeps it when its app leaves, and must not act as if it doesn't.
+      ...(capabilities === null
+        ? {}
+        : { unifiedPhonesAvailable: available.has("unified-phones-v1") }),
       voiceAvailable: available.has("voice-run-v1"),
       ownerViewWindowsAvailable: available.has("ownerViewWindows"),
     },
