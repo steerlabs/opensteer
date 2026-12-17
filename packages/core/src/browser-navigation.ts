@@ -112,7 +112,7 @@ function classifyByIosCode(code: number): BrowserNavigationErrorKind | null {
   if (code === -1001) return "timeout";
   if (code === -1004 || code === -1005) return "connection-refused";
   if ((code <= -1200 && code >= -1206) || code === -1022) return "tls";
-  if (code === 102) return "blocked";
+  if (code === 101 || (code >= 103 && code <= 106)) return "blocked";
   if (code === 2) return "crashed";
   return null;
 }
@@ -195,7 +195,6 @@ function classifyByText(text: string): BrowserNavigationErrorKind | null {
     upper.includes("ERROR_UNSAFE_RESOURCE") ||
     upper.includes("ERROR_UNSUPPORTED_SCHEME") ||
     upper.includes("BLOCKED") ||
-    upper.includes("POLICY") ||
     upper.includes("DISALLOWED")
   )
     return "blocked";

@@ -248,17 +248,21 @@ internal class PhoneBrowserPool(
     changed(tab)
   }
 
-  fun stopLoading(tab: NativeTab) {
+  private fun settleCancelledNavigation(tab: NativeTab) {
     resetProgress(tab)
     tab.initialDestination = null
     tab.navigation.stop()
     tab.restoreAnchor = null
     tab.navigationId = null
-    tab.view?.stopLoading()
     tab.loading = false
     tab.progress = null
     if (tab.documentId != null) tab.document.complete(Unit)
     changed(tab)
+  }
+
+  fun stopLoading(tab: NativeTab) {
+    tab.view?.stopLoading()
+    settleCancelledNavigation(tab)
   }
 
   private fun displayUrl(tab: NativeTab, url: String) = if (url == tab.bootstrap) "about:blank" else url
@@ -345,30 +349,38 @@ internal class PhoneBrowserPool(
     browser.setBackgroundColor(Color.WHITE)
     onConstruct?.invoke(tab, browser)
     browser.webViewClient = object : WebViewClient() {
+      override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+        if (BrowserUrlPolicy.opensInPage(request.url.toString())) return false
+        // Only settle a pre-commit redirect (before onPageStarted); once started, the page has
+        // already committed and is only awaiting first paint.
+        if (request.isForMainFrame && request.isRedirect &&
+          tabs[tab.id] === tab && tab.view === view && tab.navigation.isPendingPreCommit) {
+          settleCancelledNavigation(tab)
+        }
+        return true
+      }
       override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         if (request.isForMainFrame) { tab.downloadRequestUrl = request.url.toString(); tab.downloadRequestMethod = request.method }
         val content = if (request.url.toString() == tab.bootstrap) "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><title></title><script>window.__opensteerNativeTarget='${tab.marker}'</script>"
           else fixture?.invoke(request.url.toString()) ?: return null
         return WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(content.toByteArray()))
       }
-      private var startedAttempt = -1L
       override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
         if (tabs[tab.id] !== tab || tab.view !== view) return
         val target = displayUrl(tab, url)
         if (!tab.navigation.matches(target)) {
           // Redirects and links start a new main-frame attempt. A callback for a
           // superseded URL cannot take over a newer app-issued request.
-          if (tab.navigation.pending != null && startedAttempt != tab.navigation.attempt &&
-            view.url != url) return
+          if (tab.navigation.isPendingPreCommit && view.url != url) return
           tab.initialDestination = null
           beginNavigation(tab, target, tab.navigationId)
         }
-        startedAttempt = tab.navigation.attempt
+        tab.navigation.markStarted()
       }
       override fun onPageCommitVisible(view: WebView, url: String) {
         if (tabs[tab.id] !== tab || tab.view !== view) return
         if (tab.committedVersion == tab.navigationVersion ||
-          !tab.navigation.finish(startedAttempt, displayUrl(tab, url))) return
+          !tab.navigation.finish(tab.navigation.startedAttempt, displayUrl(tab, url))) return
         tab.committedVersion = tab.navigationVersion
         if (tab.document.isCompletedExceptionally) tab.document = CompletableFuture()
         tab.documentId = UUID.randomUUID().toString()
@@ -382,7 +394,7 @@ internal class PhoneBrowserPool(
         updateHistory(tab, view)
         changed(tab, "documentChanged")
         if (tab.initialDestination != null && url == tab.bootstrap) {
-          blankCommitted?.invoke(tab, startedAttempt)
+          blankCommitted?.invoke(tab, tab.navigation.startedAttempt)
         } else {
           val id = tab.navigationId ?: UUID.randomUUID().toString()
           tab.navigationId = null
@@ -390,6 +402,15 @@ internal class PhoneBrowserPool(
         }
       }
       override fun onPageFinished(view: WebView, url: String) {
+        // Pre-commit cancellations without onReceivedError (e.g. HTTP 204 or custom-scheme redirect).
+        if (tabs[tab.id] === tab && tab.view === view &&
+          tab.navigation.canSettlePreCommitFinish(
+            displayUrl(tab, url),
+            view.url?.let { displayUrl(tab, it) },
+          )) {
+          settleCancelledNavigation(tab)
+          return
+        }
         // Retained WebViews may finish offscreen before a frame is visible.
         // The attempt check in onPageCommitVisible also deduplicates a later frame.
         if (tab.navigation.pending != null && view.url == url) onPageCommitVisible(view, url)
@@ -417,11 +438,11 @@ internal class PhoneBrowserPool(
       }
       override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         if (!request.isForMainFrame || tab.view !== view) return
-        failed(tab, if (startedAttempt < 0) tab.navigation.attempt else startedAttempt, request.url.toString(), error.errorCode, error.description.toString())
+        failed(tab, tab.navigation.activeAttempt, request.url.toString(), error.errorCode, error.description.toString())
       }
       override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
         handler.cancel()
-        if (tab.view === view) failed(tab, if (startedAttempt < 0) tab.navigation.attempt else startedAttempt, error.url, ERROR_FAILED_SSL_HANDSHAKE, "SSL error " + error.primaryError)
+        if (tab.view === view) failed(tab, tab.navigation.activeAttempt, error.url, ERROR_FAILED_SSL_HANDSHAKE, "SSL error " + error.primaryError)
       }
       override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) { changedGeometry(tab) }
       override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -994,12 +1015,7 @@ internal class PhoneBrowserPool(
   }
 
   fun downloadStarted(tab: NativeTab) {
-    if (!tab.document.isDone && tab.documentId != null) {
-      resetProgress(tab)
-      tab.document.complete(Unit); tab.loading = false; tab.navigationId = null
-      tab.navigation.stop(); tab.progress = null
-      changed(tab)
-    }
+    if (tab.navigation.isPendingPreCommit) settleCancelledNavigation(tab)
   }
 
   fun discard(tabId: String) {

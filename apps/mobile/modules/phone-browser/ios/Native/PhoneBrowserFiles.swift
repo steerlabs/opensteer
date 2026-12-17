@@ -352,7 +352,13 @@ struct BrowserStagedSelection {
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-    decisionHandler(response.canShowMIMEType ? .allow : .download)
+    let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+    decisionHandler(
+      BrowserNavigation.shouldDownloadResponse(
+        canShowMIMEType: response.canShowMIMEType,
+        contentDisposition: disposition
+      ) ? .download : .allow
+    )
   }
   func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
     if let tab = tabs.values.first(where: { $0.webView === webView }) { files.add(download, tab: tab) }

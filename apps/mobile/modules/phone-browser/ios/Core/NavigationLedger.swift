@@ -11,6 +11,10 @@ public enum BrowserNavigation {
   }
 
   public static func failure(_ error: NSError, address: String, recovering: Bool) -> [String: String]? {
+    // A crash-recovery reload interrupted by a policy change has no committed page to fall back to.
+    if recovering, error.domain == "WebKitErrorDomain", error.code == 102 {
+      return crash(address)
+    }
     guard let kind = failureKind(error) else { return nil }
     if recovering { return crash(address) }
     return ["kind": kind, "code": String(error.code), "failedUrl": String(address.prefix(16384)),
@@ -30,8 +34,39 @@ public enum BrowserNavigation {
       }
     }
     if error.domain == "WKErrorDomain" && error.code == 2 { return "crashed" }
-    if ["WebKitErrorDomain", "WKErrorDomain"].contains(error.domain) && error.code == 102 { return "blocked" }
+    if error.domain == "WebKitErrorDomain" {
+      switch error.code {
+      // 102 (frame load interrupted by policy change: Universal Link handoff, download, redirect
+      // cancel, HTTP 204) and 204 (plug-in/media took over the load) are non-fatal cancellations.
+      case 102, 204: return nil
+      // 101 (cannot show URL), 103 (restricted port), 104-106 (content blocker/filter/restrictions).
+      case 101, 103 ... 106: return "blocked"
+      default: return "unknown"
+      }
+    }
     return "unknown"
+  }
+
+  public static func allowsInPageURL(_ url: URL) -> Bool {
+    let scheme = url.scheme?.lowercased() ?? ""
+    if ["http", "https"].contains(scheme) { return url.user == nil && url.password == nil }
+    return scheme == "about" || scheme == "blob"
+  }
+
+  /// Matches `decidePolicyFor` so popups never allocate empty tabs for schemes that will be cancelled.
+  public static func allowsPopupURL(_ url: URL?) -> Bool {
+    guard let url else { return true }
+    if (url.scheme ?? "").isEmpty { return true }
+    return allowsInPageURL(url)
+  }
+
+  /// Honors `Content-Disposition: attachment` even when WebKit can render the MIME type inline.
+  public static func shouldDownloadResponse(canShowMIMEType: Bool, contentDisposition: String?) -> Bool {
+    if !canShowMIMEType { return true }
+    guard let disposition = contentDisposition else { return false }
+    let primary = disposition.split(separator: ";", maxSplits: 1).first?
+      .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return primary == "attachment"
   }
 }
 
