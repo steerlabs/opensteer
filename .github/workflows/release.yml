@@ -567,8 +567,37 @@ jobs:
           if ($signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
             throw "TrustedSigning is signed by $($signature.SignerCertificate.Subject), not Microsoft."
           }
-          $catalogStatus = Test-FileCatalog -Path $module.ModuleBase -CatalogFilePath $catalog -FilesToSkip 'PSGetModuleInfo.xml','catalog.cat','*.nuspec','*.nupkg'
-          if ($catalogStatus -ne 'Valid') { throw "TrustedSigning's catalog verification returned $catalogStatus." }
+          # TrustedSigning 0.5.8's catalog.cat records flat basenames instead of subdirectory paths
+          # (and duplicates SHA-1/SHA-256 entries), so Test-FileCatalog always returns ValidationFailed.
+          # Pin the SHA-256 tree of all 15 module files (catalog.cat + the 14 files hashed inside that
+          # Microsoft-signed catalog), failing closed on any missing, modified, or unexpected file.
+          $expectedTreeHash = 'd9952b76523978a408e98aea229256bdb3653ace9296a8dbc057edb05d79dba0'
+          $root = (Resolve-Path -LiteralPath $module.ModuleBase).ProviderPath.TrimEnd('\') + '\'
+          $entries = New-Object 'System.Collections.Generic.List[string]'
+          foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -File -Force) {
+            $rel = $file.FullName.Substring($root.Length).Replace('\', '/').ToLowerInvariant()
+            if ($rel -eq 'psgetmoduleinfo.xml') { continue }
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($rel -eq 'trustedsigning.nuspec') {
+              if ($hash -ne '0b37286ac8425fb6e08961e82491a170307dd8b3a820edb2a73af44ac81a2d26') {
+                throw "TrustedSigning.nuspec digest mismatch: $hash"
+              }
+              continue
+            }
+            $entries.Add("$rel=$hash")
+          }
+          $sorted = $entries.ToArray()
+          [Array]::Sort($sorted, [StringComparer]::Ordinal)
+          $manifest = ($sorted -join "`n") + "`n"
+          $sha256 = [Security.Cryptography.SHA256]::Create()
+          try {
+            $treeHash = [BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($manifest))).Replace('-', '').ToLowerInvariant()
+          } finally {
+            $sha256.Dispose()
+          }
+          if ($treeHash -ne $expectedTreeHash) {
+            throw "TrustedSigning 0.5.8 content digest mismatch: got $treeHash ($($sorted -join '; '))"
+          }
       - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}

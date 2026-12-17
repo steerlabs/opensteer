@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -148,5 +149,111 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
     const logger = { info: quiet, warn: quiet, error: quiet, debug: quiet };
     expect(await verifySignature([nodeSig.subject!], process.execPath, logger)).toBeNull();
     expect(await verifySignature(["Wrong Publisher, Inc."], process.execPath, logger)).toBeTruthy();
+  });
+
+  it("verifies the release workflow's TrustedSigning SHA-256 tree check on real PowerShell 5.1", async () => {
+    const workflow = await readFile(
+      path.join(repositoryRoot, ".github", "workflows", "release.yml"),
+      "utf8",
+    );
+    const start = workflow.indexOf("          $root = (Resolve-Path -LiteralPath");
+    const endMarker = '            throw "TrustedSigning 0.5.8 content digest mismatch:';
+    const endLine = workflow.indexOf(endMarker, start);
+    expect(start).toBeGreaterThan(0);
+    expect(endLine).toBeGreaterThan(start);
+    const closingBrace = workflow.indexOf("\n          }", endLine);
+    expect(closingBrace).toBeGreaterThan(endLine);
+    const verifyBlock = workflow
+      .slice(start, closingBrace + "\n          }".length)
+      .split(/\r?\n/u)
+      .map((line) => line.replace(/^ {10}/u, ""))
+      .join("\n");
+
+    const scratch = await mkdtemp(path.join(tmpdir(), "opensteer-ts-tree-"));
+    roots.push(scratch);
+    const moduleDir = path.join(scratch, "TrustedSigning", "0.5.8");
+    const fixtures: Record<string, string> = {
+      "catalog.cat": "signed-catalog-bytes\n",
+      "TrustedSigning.psm1": "function Invoke-Example {}\r\n",
+      "FileFormat/FileFormat.psd1": "@{ RootModule = 'FileFormat.psm1' }\r\n",
+      "Metadata/Metadata.psm1": "function ConvertTo-Example {}\r\n",
+    };
+    for (const [rel, content] of Object.entries(fixtures)) {
+      const target = path.join(moduleDir, ...rel.split("/"));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, content, "utf8");
+    }
+    const psgetInfo = path.join(moduleDir, "PSGetModuleInfo.xml");
+    await writeFile(psgetInfo, "<Objs/>", "utf8");
+    const hideInfo = spawnSync("attrib", ["+h", psgetInfo], { windowsHide: true });
+    expect(hideInfo.status).toBe(0);
+
+    const manifest =
+      Object.entries(fixtures)
+        .map(
+          ([rel, content]) =>
+            `${rel.toLowerCase()}=${createHash("sha256").update(content, "utf8").digest("hex")}`,
+        )
+        .sort()
+        .join("\n") + "\n";
+    const expectedTreeHash = createHash("sha256").update(manifest, "utf8").digest("hex");
+
+    const scriptFile = path.join(scratch, "verify-tree.ps1");
+    await writeFile(
+      scriptFile,
+      [
+        "$ErrorActionPreference = 'Stop'",
+        "$module = @{ ModuleBase = $env:TEST_MODULE_BASE }",
+        "$expectedTreeHash = $env:TEST_EXPECTED_TREE_HASH",
+        verifyBlock,
+      ].join("\r\n"),
+      "utf8",
+    );
+
+    const runCheck = () =>
+      spawnSync(
+        signing.windowsPowerShellPath(),
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", scriptFile],
+        {
+          encoding: "utf8",
+          env: {
+            ...signing.windowsPowerShellEnvironment(),
+            TEST_MODULE_BASE: moduleDir,
+            TEST_EXPECTED_TREE_HASH: expectedTreeHash,
+          },
+          windowsHide: true,
+        },
+      );
+
+    expect(runCheck().status).toBe(0);
+
+    // Tampered optional nuspec fails closed.
+    const nuspec = path.join(moduleDir, "TrustedSigning.nuspec");
+    await writeFile(nuspec, "<package>tampered</package>", "utf8");
+    const badNuspec = runCheck();
+    expect(badNuspec.status).not.toBe(0);
+    expect(`${badNuspec.stdout}\n${badNuspec.stderr}`).toContain(
+      "TrustedSigning.nuspec digest mismatch",
+    );
+    await rm(nuspec);
+
+    // Unexpected hidden file fails closed.
+    const hiddenExtra = path.join(moduleDir, "Metadata", ".extra.psm1");
+    await writeFile(hiddenExtra, "evil", "utf8");
+    expect(spawnSync("attrib", ["+h", hiddenExtra], { windowsHide: true }).status).toBe(0);
+    const withHidden = runCheck();
+    expect(withHidden.status).not.toBe(0);
+    expect(`${withHidden.stdout}\n${withHidden.stderr}`).toContain(
+      "TrustedSigning 0.5.8 content digest mismatch",
+    );
+    await rm(hiddenExtra);
+
+    // Modified module file fails closed.
+    await writeFile(path.join(moduleDir, "TrustedSigning.psm1"), "tampered\r\n", "utf8");
+    const modified = runCheck();
+    expect(modified.status).not.toBe(0);
+    expect(`${modified.stdout}\n${modified.stderr}`).toContain(
+      "TrustedSigning 0.5.8 content digest mismatch",
+    );
   });
 });
