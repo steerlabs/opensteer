@@ -18,18 +18,23 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
   assertLinuxLibraryClosure,
+  assertWindowsLibraryClosure,
   bundleNodeService,
   launcherLinkerFlags,
   linuxSharedLibraries,
   parseElfDynamic,
   personalRuntimeInterpreter,
   prepareStagedPrograms,
+  signUniqueWindowsPrograms,
   stagePostgres,
   stageRuntimeTree,
   stageWorkerdWindowsLibraries,
   windowsVcRuntimeDirectories,
   type ElfDynamic,
 } from "../apps/desktop/scripts/build-personal-runtime.js";
+import { buildSyntheticPe } from "../apps/desktop/scripts/test-support/synthetic-pe.js";
+import { PE_MACHINE_AMD64, type PeImports } from "../apps/desktop/scripts/windows-pe-imports.cjs";
+import edb187Imports from "../apps/desktop/scripts/test-support/edb-postgres-18.7-imports.json" with { type: "json" };
 import type { ComputerReplResult } from "../apps/host/src/computer-use/computer-repl/computer-repl-service.js";
 import {
   readDefaultPluginSources,
@@ -297,19 +302,25 @@ it("reads what the loader needs from readelf's dynamic section, preferring RUNPA
 });
 
 /** A fixture PostgreSQL distribution: a shell file stands for each program and library. */
-async function postgresFixture(root: string, libraries: Record<string, string>): Promise<string> {
+async function postgresFixture(
+  root: string,
+  libraries: Record<string, Buffer | string>,
+): Promise<string> {
   const source = path.join(root, "postgres");
   for (const directory of ["bin", "lib/postgresql", "share/timezone", "share/doc"])
     await mkdir(path.join(source, ...directory.split("/")), { recursive: true });
   await writeFile(path.join(source, "share", "timezone", "UTC"), "zone");
   await writeFile(path.join(source, "share", "doc", "README"), "docs stay out");
-  for (const [relative, content] of Object.entries(libraries))
-    await writeFile(path.join(source, ...relative.split("/")), content);
+  for (const [relative, content] of Object.entries(libraries)) {
+    const filePath = path.join(source, ...relative.split("/"));
+    await mkdir(path.dirname(filePath), { recursive: true });
+    await writeFile(filePath, content);
+  }
   return source;
 }
 
 it.skipIf(process.platform === "win32")(
-  "signs staged Windows programs before probing the bytes that the manifest will pin",
+  "verifies pinned upstream Windows programs and signs release-owned programs before probing",
   async () => {
     const root = await mkdtemp(path.join(tmpdir(), "runtime signed & staged-"));
     try {
@@ -317,26 +328,59 @@ it.skipIf(process.platform === "win32")(
       await writeFile(signer, '#!/bin/sh\necho "# signed" >> "$1"\n', { mode: 0o755 });
       const postgres = await postgresFixture(root, {
         "bin/postgres.exe":
-          '#!/bin/sh\ngrep -q "^# signed" ./bin/libpq.dll || exit 1\necho "postgres (PostgreSQL) 18.7"\n',
-        "bin/libpq.dll": "library\n",
+          '#!/bin/sh\ngrep -q "^# signed" ./bin/vcruntime140.dll || exit 1\necho "postgres (PostgreSQL) 18.7"\n',
+        "bin/libpq.dll": "edb-upstream-library\n",
+        "bin/vcruntime140.dll": "vc-runtime\n",
         "bin/script.js": "script",
       });
+      await mkdir(path.join(root, "bin"), { recursive: true });
+      await writeFile(path.join(root, "bin", "opensteer-host.exe"), "host-launcher\n");
       await chmod(path.join(postgres, "bin/postgres.exe"), 0o755);
       vi.stubEnv("OPENSTEER_DESKTOP_RELEASE", "1");
       vi.stubEnv("OPENSTEER_WINDOWS_SIGN_COMMAND", signer);
+      const verifiedUpstream: {
+        readonly file: string;
+        readonly expectedPublisher?: string | readonly string[];
+      }[] = [];
       await prepareStagedPrograms(
         root,
         [
+          { path: "bin/opensteer-host.exe", mode: "executable" },
           { path: "postgres/bin/postgres.exe", mode: "executable" },
           { path: "postgres/bin/libpq.dll", mode: "code" },
+          { path: "postgres/bin/vcruntime140.dll", mode: "code" },
           { path: "postgres/bin/script.js", mode: "code" },
         ],
         "win32",
         "18.7.0",
+        {
+          verifyUpstreamSignatures: (specs) => {
+            verifiedUpstream.push(...specs);
+            return specs.map(() => "upstream");
+          },
+        },
       );
-      expect(await readFile(path.join(postgres, "bin/postgres.exe"), "utf8")).toMatch(
+      // Release-owned PEs (opensteer-host.exe and vcruntime140.dll) were signed before the probe.
+      expect(await readFile(path.join(root, "bin/opensteer-host.exe"), "utf8")).toMatch(
         /# signed\n$/u,
       );
+      expect(await readFile(path.join(postgres, "bin/vcruntime140.dll"), "utf8")).toMatch(
+        /# signed\n$/u,
+      );
+      // Pinned upstream EDB PostgreSQL PEs were verified, never re-signed.
+      expect(await readFile(path.join(postgres, "bin/libpq.dll"), "utf8")).toBe(
+        "edb-upstream-library\n",
+      );
+      expect(verifiedUpstream).toEqual([
+        {
+          file: path.join(postgres, "bin", "postgres.exe"),
+          expectedPublisher: ['CN="EnterpriseDB Corporation", O="EnterpriseDB Corporation", C=US'],
+        },
+        {
+          file: path.join(postgres, "bin", "libpq.dll"),
+          expectedPublisher: ['CN="EnterpriseDB Corporation", O="EnterpriseDB Corporation", C=US'],
+        },
+      ]);
       expect(await readFile(path.join(postgres, "bin/script.js"), "utf8")).toBe("script");
     } finally {
       vi.unstubAllEnvs();
@@ -428,28 +472,458 @@ it("stages a Linux PostgreSQL's libraries once under their SONAMEs and checks th
   }
 });
 
-it("stages a Windows PostgreSQL's DLLs from bin and lib where its programs load them", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "runtime-postgres-windows-"));
+it("signs byte-identical Windows PE copies once and copies the signed bytes to siblings", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "runtime-win-dedup-"));
+  try {
+    const postgresVc = path.join(root, "postgres", "bin", "msvcp140.dll");
+    const workerdVc = path.join(root, "workerd", "bin", "msvcp140.dll");
+    const uniqueExe = path.join(root, "postgres", "bin", "postgres.exe");
+    await mkdir(path.dirname(postgresVc), { recursive: true });
+    await mkdir(path.dirname(workerdVc), { recursive: true });
+    await writeFile(postgresVc, "identical-vc-runtime-bytes");
+    await writeFile(workerdVc, "identical-vc-runtime-bytes");
+    await writeFile(uniqueExe, "unique-postgres-bytes");
+
+    const signedTargets: string[] = [];
+    const summary = await signUniqueWindowsPrograms(
+      [postgresVc, workerdVc, uniqueExe],
+      async (targets) => {
+        signedTargets.push(...targets);
+        for (const target of targets) {
+          const original = await readFile(target, "utf8");
+          await writeFile(target, `${original}::signed`);
+        }
+      },
+    );
+
+    expect(summary).toEqual({ total: 3, unique: 2, reused: 1 });
+    expect(signedTargets).toEqual([path.resolve(postgresVc), path.resolve(uniqueExe)]);
+    expect(await readFile(postgresVc, "utf8")).toBe("identical-vc-runtime-bytes::signed");
+    expect(await readFile(workerdVc, "utf8")).toBe("identical-vc-runtime-bytes::signed");
+    expect(await readFile(uniqueExe, "utf8")).toBe("unique-postgres-bytes::signed");
+
+    // Empty input never invokes the signer; duplicate paths in input collapse cleanly.
+    const emptySigner = vi.fn(async () => undefined);
+    expect(await signUniqueWindowsPrograms([], emptySigner)).toEqual({
+      total: 0,
+      unique: 0,
+      reused: 0,
+    });
+    expect(emptySigner).not.toHaveBeenCalled();
+
+    const dedupPathSigner = vi.fn(async () => undefined);
+    expect(await signUniqueWindowsPrograms([uniqueExe, uniqueExe], dedupPathSigner)).toEqual({
+      total: 1,
+      unique: 1,
+      reused: 0,
+    });
+    expect(dedupPathSigner).toHaveBeenCalledTimes(1);
+
+    // Failed signing leaves duplicate siblings untouched.
+    const first = path.join(root, "fail-a.dll");
+    const second = path.join(root, "fail-b.dll");
+    await writeFile(first, "unsigned-identical");
+    await writeFile(second, "unsigned-identical");
+    await expect(
+      signUniqueWindowsPrograms([first, second], async () => {
+        throw new Error("azure refused batch");
+      }),
+    ).rejects.toThrow(/azure refused batch/u);
+    expect(await readFile(second, "utf8")).toBe("unsigned-identical");
+
+    // Symlinks are refused before any signing runs.
+    const link = path.join(root, "link.dll");
+    await symlink(uniqueExe, link);
+    await expect(signUniqueWindowsPrograms([link], emptySigner)).rejects.toThrow(
+      /real regular file/u,
+    );
+    expect(emptySigner).not.toHaveBeenCalled();
+
+    // Preserves file permissions on copied siblings (Unix mode bits).
+    if (process.platform !== "win32") {
+      const src = path.join(root, "mode-a.dll");
+      const dst = path.join(root, "mode-b.dll");
+      await writeFile(src, "same-bytes", { mode: 0o644 });
+      await writeFile(dst, "same-bytes", { mode: 0o755 });
+      await signUniqueWindowsPrograms([src, dst], async (targets) => {
+        for (const target of targets) await writeFile(target, "same-bytes::signed");
+      });
+      expect((await stat(dst)).mode & 0o777).toBe(0o755);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("stages Windows PostgreSQL from real PE32+ import closures, pruning unused DLLs, contrib extensions, and NLS locales", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "runtime-postgres-windows-pe-"));
   try {
     const source = await postgresFixture(root, {
-      "bin/postgres.exe": "postgres",
-      "bin/libpq.dll": "libpq",
-      "bin/libintl-9.dll": "intl",
-      "lib/plpgsql.dll": "plpgsql",
-      "lib/dict_snowball.dll": "snowball",
+      "bin/postgres.exe": buildSyntheticPe({
+        imports: ["libintl-9.dll", "KERNEL32.dll", "VCRUNTIME140.dll"],
+        delayImports: ["libzstd.dll"],
+      }),
+      "bin/libintl-9.dll": buildSyntheticPe({
+        imports: ["libiconv-2.dll", "KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll"],
+      }),
+      "bin/libiconv-2.dll": buildSyntheticPe({ imports: ["KERNEL32.dll"] }),
+      "bin/libzstd.dll": buildSyntheticPe({ imports: ["KERNEL32.dll"] }),
+      "bin/libpq.dll": buildSyntheticPe({ imports: ["KERNEL32.dll", "WS2_32.dll"] }),
+      "bin/vcruntime140.dll": buildSyntheticPe({
+        imports: ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll"],
+      }),
+      // Unused GUI and client DLLs stay out of the signed bundle.
+      "bin/wxbase3212u_vc_custom.dll": buildSyntheticPe({ imports: ["KERNEL32.dll"] }),
+      "bin/libcurl.dll": buildSyntheticPe({ imports: ["IPHLPAPI.DLL", "KERNEL32.dll"] }),
+      "bin/libecpg.dll": buildSyntheticPe({ imports: ["libpq.dll", "KERNEL32.dll"] }),
+      // Core server modules + BKI conversion module ship; contrib modules stay out.
+      "lib/plpgsql.dll": buildSyntheticPe({
+        imports: ["postgres.exe", "libintl-9.dll", "KERNEL32.dll"],
+      }),
+      "lib/dict_snowball.dll": buildSyntheticPe({ imports: ["postgres.exe", "KERNEL32.dll"] }),
+      "lib/libpqwalreceiver.dll": buildSyntheticPe({
+        imports: ["postgres.exe", "libpq.dll", "KERNEL32.dll"],
+      }),
+      "lib/pgoutput.dll": buildSyntheticPe({ imports: ["postgres.exe", "KERNEL32.dll"] }),
+      "lib/utf8_and_win.dll": buildSyntheticPe({ imports: ["postgres.exe", "KERNEL32.dll"] }),
+      "lib/dblink.dll": buildSyntheticPe({ imports: ["postgres.exe", "libpq.dll"] }),
+      "lib/plperl.dll": buildSyntheticPe({ imports: ["postgres.exe", "perl542.dll"] }),
       "lib/libpq.lib": "import library stays out",
+      // Share tree: postgres.bki names utf8_and_win; contrib extensions and locale catalogs drop.
+      "share/postgres.bki": "DATA(insert ( win_to_utf8 '$libdir/utf8_and_win' ));\n",
+      "share/snowball_create.sql":
+        "CREATE FUNCTION dsnowball_init(internal) AS '$libdir/dict_snowball';\n",
+      "share/extension/plpgsql.control":
+        "default_version = '1.0'\nmodule_pathname = '$libdir/plpgsql'\n",
+      "share/extension/plpgsql--1.0.sql":
+        "CREATE FUNCTION plpgsql_call_handler() LANGUAGE c AS 'MODULE_PATHNAME';\n",
+      "share/extension/dblink.control":
+        "default_version = '1.2'\nmodule_pathname = '$libdir/dblink'\n",
+      "share/extension/dblink--1.2.sql":
+        "CREATE FUNCTION dblink() LANGUAGE c AS 'MODULE_PATHNAME';\n",
+      "share/extension/intagg.control": "default_version = '1.1'\nrelocatable = true\n",
+      "share/extension/intagg--1.1.sql": "CREATE FUNCTION int_agg_state() LANGUAGE INTERNAL;\n",
+      "share/locale/fr/LC_MESSAGES/postgres-18.mo": "nls catalog stays out",
     });
-    const artifacts = await stagePostgres(source, path.join(root, "staged"), "win32", {
+
+    const staging = path.join(root, "staged");
+    const artifacts = await stagePostgres(source, staging, "win32", {
+      architecture: "amd64",
       entrypoints: ["postgres"],
       prefix: "postgres",
     });
+
     expect(artifacts.map(({ mode, path: file }) => `${mode} ${file}`).sort()).toEqual([
+      "code postgres/bin/libiconv-2.dll",
       "code postgres/bin/libintl-9.dll",
       "code postgres/bin/libpq.dll",
+      "code postgres/bin/libzstd.dll",
+      "code postgres/bin/vcruntime140.dll",
       "code postgres/lib/dict_snowball.dll",
+      "code postgres/lib/libpqwalreceiver.dll",
+      "code postgres/lib/pgoutput.dll",
       "code postgres/lib/plpgsql.dll",
+      "code postgres/lib/utf8_and_win.dll",
+      "data postgres/share/extension/plpgsql--1.0.sql",
+      "data postgres/share/extension/plpgsql.control",
+      "data postgres/share/postgres.bki",
+      "data postgres/share/snowball_create.sql",
       "data postgres/share/timezone/UTC",
       "executable postgres/bin/postgres.exe",
+    ]);
+
+    // Post-staging closure catches a binary whose dependency was not staged.
+    await expect(
+      assertWindowsLibraryClosure(staging, artifacts, "postgres", async (file) =>
+        file.endsWith(`${path.sep}postgres.exe`)
+          ? { machine: PE_MACHINE_AMD64, imports: ["missing.dll"], delayImports: [] }
+          : { machine: PE_MACHINE_AMD64, imports: ["kernel32.dll"], delayImports: [] },
+      ),
+    ).rejects.toThrow(/postgres\/bin\/postgres\.exe imports missing\.dll/u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("enforces fail-closed Windows PostgreSQL closure rules for VC runtime, host imports, system collisions, and share references", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "runtime-postgres-windows-fail-"));
+  try {
+    const baseFiles = (): Record<string, string> => ({
+      "bin/postgres.exe": "postgres",
+      "bin/vcruntime140.dll": "vcruntime140",
+      "lib/plpgsql.dll": "plpgsql",
+      "lib/dict_snowball.dll": "dict_snowball",
+      "lib/libpqwalreceiver.dll": "libpqwalreceiver",
+      "lib/pgoutput.dll": "pgoutput",
+      "share/postgres.bki": "# no extra conversions\n",
+      "share/extension/plpgsql.control": "module_pathname = '$libdir/plpgsql'\n",
+      "share/extension/plpgsql--1.0.sql": "AS 'MODULE_PATHNAME';\n",
+    });
+    const baseGraph = (): Record<string, PeImports> => ({
+      postgres: {
+        machine: PE_MACHINE_AMD64,
+        imports: ["VCRUNTIME140.DLL", "KERNEL32.dll"],
+        delayImports: [],
+      },
+      vcruntime140: {
+        machine: PE_MACHINE_AMD64,
+        imports: ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll"],
+        delayImports: [],
+      },
+      plpgsql: { machine: PE_MACHINE_AMD64, imports: ["postgres.exe"], delayImports: [] },
+      dict_snowball: { machine: PE_MACHINE_AMD64, imports: ["postgres.exe"], delayImports: [] },
+      libpqwalreceiver: { machine: PE_MACHINE_AMD64, imports: ["postgres.exe"], delayImports: [] },
+      pgoutput: { machine: PE_MACHINE_AMD64, imports: ["postgres.exe"], delayImports: [] },
+    });
+    const reader = (graph: Record<string, PeImports>) => async (file: string) =>
+      graph[await readFile(file, "utf8")]!;
+
+    // 1. Missing VC runtime DLL fails closed (never treated as a Windows system DLL).
+    const missingVcRoot = path.join(root, "missing-vc");
+    const missingVc = await postgresFixture(missingVcRoot, baseFiles());
+    await rm(path.join(missingVc, "bin", "vcruntime140.dll"));
+    await expect(
+      stagePostgres(missingVc, path.join(missingVcRoot, "staged"), "win32", {
+        entrypoints: ["postgres"],
+        prefix: "postgres",
+        readPeImports: reader(baseGraph()),
+      }),
+    ).rejects.toThrow(/postgres\/bin\/postgres\.exe imports vcruntime140\.dll/u);
+
+    // 2. A bin/ program importing postgres.exe fails closed (only lib/ modules may import the host).
+    const binHostRoot = path.join(root, "bin-host");
+    const binHost = await postgresFixture(binHostRoot, {
+      ...baseFiles(),
+      "bin/psql.exe": "psql",
+    });
+    await expect(
+      stagePostgres(binHost, path.join(binHostRoot, "staged"), "win32", {
+        entrypoints: ["postgres", "psql"],
+        prefix: "postgres",
+        readPeImports: reader({
+          ...baseGraph(),
+          psql: { machine: PE_MACHINE_AMD64, imports: ["postgres.exe"], delayImports: [] },
+        }),
+      }),
+    ).rejects.toThrow(/postgres\/bin\/psql\.exe imports postgres\.exe/u);
+
+    // 3. A bin/ DLL colliding with an allowed Windows system DLL fails closed.
+    const collisionRoot = path.join(root, "sys-collision");
+    const collision = await postgresFixture(collisionRoot, {
+      ...baseFiles(),
+      "bin/KERNEL32.dll": "shadow",
+    });
+    await expect(
+      stagePostgres(collision, path.join(collisionRoot, "staged"), "win32", {
+        entrypoints: ["postgres"],
+        prefix: "postgres",
+        readPeImports: reader(baseGraph()),
+      }),
+    ).rejects.toThrow(/KERNEL32\.dll, which collides with a Windows system DLL/u);
+
+    // 4. A staged share/ file referencing an unstaged $libdir module fails closed.
+    const danglingShareRoot = path.join(root, "dangling-share");
+    const danglingShare = await postgresFixture(danglingShareRoot, {
+      ...baseFiles(),
+      "share/custom.sql": "CREATE FUNCTION bad() AS '$libdir/unshipped_mod';\n",
+    });
+    await expect(
+      stagePostgres(danglingShare, path.join(danglingShareRoot, "staged"), "win32", {
+        entrypoints: ["postgres"],
+        prefix: "postgres",
+        readPeImports: reader(baseGraph()),
+      }),
+    ).rejects.toThrow(/references \$libdir\/unshipped_mod, which is not staged/u);
+
+    // 5. Missing delay-load DLL fails closed.
+    const missingDelayRoot = path.join(root, "missing-delay");
+    const missingDelay = await postgresFixture(missingDelayRoot, baseFiles());
+    await expect(
+      stagePostgres(missingDelay, path.join(missingDelayRoot, "staged"), "win32", {
+        entrypoints: ["postgres"],
+        prefix: "postgres",
+        readPeImports: reader({
+          ...baseGraph(),
+          postgres: {
+            machine: PE_MACHINE_AMD64,
+            imports: ["VCRUNTIME140.DLL", "KERNEL32.dll"],
+            delayImports: ["missing_delay.dll"],
+          },
+        }),
+      }),
+    ).rejects.toThrow(/postgres\/bin\/postgres\.exe imports missing_delay\.dll/u);
+
+    // 6. MODULE_PATHNAME outside share/extension/ fails closed.
+    const strayModulePathnameRoot = path.join(root, "stray-module-pathname");
+    const strayModulePathname = await postgresFixture(strayModulePathnameRoot, {
+      ...baseFiles(),
+      "share/stray.sql": "CREATE FUNCTION stray() AS 'MODULE_PATHNAME';\n",
+    });
+    await expect(
+      stagePostgres(strayModulePathname, path.join(strayModulePathnameRoot, "staged"), "win32", {
+        entrypoints: ["postgres"],
+        prefix: "postgres",
+        readPeImports: reader(baseGraph()),
+      }),
+    ).rejects.toThrow(/uses MODULE_PATHNAME outside share\/extension\//u);
+
+    // 7. Missing share/extension when initdb is staged, and missing plpgsql.control, fail closed.
+    const noExtRoot = path.join(root, "no-ext");
+    const noExtFiles: Record<string, string> = { ...baseFiles(), "bin/initdb.exe": "initdb" };
+    delete noExtFiles["share/extension/plpgsql.control"];
+    delete noExtFiles["share/extension/plpgsql--1.0.sql"];
+    const noExt = await postgresFixture(noExtRoot, noExtFiles);
+    await expect(
+      stagePostgres(noExt, path.join(noExtRoot, "staged"), "win32", {
+        entrypoints: ["initdb", "postgres"],
+        prefix: "postgres",
+        readPeImports: reader({
+          ...baseGraph(),
+          initdb: { machine: PE_MACHINE_AMD64, imports: ["KERNEL32.dll"], delayImports: [] },
+        }),
+      }),
+    ).rejects.toThrow(/missing share\/extension/u);
+
+    const noPlpgsqlControlRoot = path.join(root, "no-plpgsql-control");
+    const noPlpgsqlControlFiles: Record<string, string> = {
+      ...baseFiles(),
+      "share/extension/dblink.control": "module_pathname = '$libdir/dblink'\n",
+    };
+    delete noPlpgsqlControlFiles["share/extension/plpgsql.control"];
+    delete noPlpgsqlControlFiles["share/extension/plpgsql--1.0.sql"];
+    const noPlpgsqlControl = await postgresFixture(noPlpgsqlControlRoot, noPlpgsqlControlFiles);
+    await expect(
+      stagePostgres(noPlpgsqlControl, path.join(noPlpgsqlControlRoot, "staged"), "win32", {
+        entrypoints: ["postgres"],
+        prefix: "postgres",
+        readPeImports: reader(baseGraph()),
+      }),
+    ).rejects.toThrow(/missing a staged plpgsql\.control/u);
+
+    // 8. Nested lib/postgresql/ layout works; duplicate module in both lib/ and lib/postgresql/ fails closed.
+    const nestedRoot = path.join(root, "nested-lib");
+    const nestedFiles = { ...baseFiles() };
+    delete nestedFiles["lib/plpgsql.dll"];
+    nestedFiles["lib/postgresql/plpgsql.dll"] = "plpgsql";
+    const nested = await postgresFixture(nestedRoot, nestedFiles);
+    const nestedArtifacts = await stagePostgres(nested, path.join(nestedRoot, "staged"), "win32", {
+      entrypoints: ["postgres"],
+      prefix: "postgres",
+      readPeImports: reader(baseGraph()),
+    });
+    expect(nestedArtifacts).toContainEqual({
+      mode: "code",
+      path: "postgres/lib/postgresql/plpgsql.dll",
+    });
+
+    const dupModuleRoot = path.join(root, "dup-module");
+    const dupModule = await postgresFixture(dupModuleRoot, {
+      ...baseFiles(),
+      "lib/postgresql/plpgsql.dll": "plpgsql",
+    });
+    await expect(
+      stagePostgres(dupModule, path.join(dupModuleRoot, "staged"), "win32", {
+        entrypoints: ["postgres"],
+        prefix: "postgres",
+        readPeImports: reader(baseGraph()),
+      }),
+    ).rejects.toThrow(/exists in both lib\/ and lib\/postgresql\//u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("matches the EDB PostgreSQL 18.7 golden closure: exactly 21 bin PEs and 28 core lib modules", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "runtime-postgres-edb187-"));
+  try {
+    const fixtureFiles: Record<string, string> = {
+      "share/postgres.bki": edb187Imports.bkiModules
+        .map((module) => `DATA(insert ( conv '$libdir/${module}' ));`)
+        .join("\n"),
+      "share/snowball_create.sql": "AS '$libdir/dict_snowball';\n",
+      "share/extension/plpgsql.control": "module_pathname = '$libdir/plpgsql'\n",
+      "share/extension/plpgsql--1.0.sql": "AS 'MODULE_PATHNAME';\n",
+      "share/extension/dblink.control": "module_pathname = '$libdir/dblink'\n",
+      "share/extension/dblink--1.2.sql": "AS 'MODULE_PATHNAME';\n",
+      "share/extension/intagg.control": "relocatable = true\n",
+      "share/extension/intagg--1.1.sql": "LANGUAGE INTERNAL;\n",
+      "share/locale/de/LC_MESSAGES/postgres-18.mo": "nls",
+    };
+    for (const relative of Object.keys(edb187Imports.files)) fixtureFiles[relative] = relative;
+
+    const source = await postgresFixture(root, fixtureFiles);
+    const graph = edb187Imports.files as Record<
+      string,
+      { readonly imports: readonly string[]; readonly delayImports: readonly string[] }
+    >;
+    const artifacts = await stagePostgres(source, path.join(root, "staged"), "win32", {
+      architecture: "amd64",
+      entrypoints: ["initdb", "pg_dump", "pg_isready", "pg_restore", "postgres", "psql"],
+      prefix: "postgres",
+      readPeImports: async (file) => {
+        const key = await readFile(file, "utf8");
+        const entry = graph[key];
+        if (!entry) throw new Error(`Missing golden import graph entry for ${key}`);
+        return {
+          machine: PE_MACHINE_AMD64,
+          imports: entry.imports.map((name) => name.toLowerCase()),
+          delayImports: entry.delayImports.map((name) => name.toLowerCase()),
+        };
+      },
+    });
+
+    const binFiles = artifacts
+      .filter((artifact) => artifact.path.startsWith("postgres/bin/"))
+      .map((artifact) => artifact.path.slice("postgres/bin/".length))
+      .sort();
+    const libFiles = artifacts
+      .filter((artifact) => artifact.path.startsWith("postgres/lib/"))
+      .map((artifact) => artifact.path.slice("postgres/lib/".length))
+      .sort();
+    const shareFiles = artifacts
+      .filter((artifact) => artifact.path.startsWith("postgres/share/"))
+      .map((artifact) => artifact.path.slice("postgres/share/".length))
+      .sort();
+
+    expect(binFiles).toEqual([
+      "icudt77.dll",
+      "icuin77.dll",
+      "icuuc77.dll",
+      "initdb.exe",
+      "libcrypto-3-x64.dll",
+      "libiconv-2.dll",
+      "libintl-9.dll",
+      "liblz4.dll",
+      "libpq.dll",
+      "libssl-3-x64.dll",
+      "libxml2.dll",
+      "libzstd.dll",
+      "msvcp140.dll",
+      "pg_dump.exe",
+      "pg_isready.exe",
+      "pg_restore.exe",
+      "postgres.exe",
+      "psql.exe",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll",
+      "zlib1.dll",
+    ]);
+    expect(binFiles).toHaveLength(21);
+    expect(libFiles).toHaveLength(28);
+    expect(libFiles).toContain("plpgsql.dll");
+    expect(libFiles).toContain("dict_snowball.dll");
+    expect(libFiles).toContain("libpqwalreceiver.dll");
+    expect(libFiles).toContain("pgoutput.dll");
+    expect(libFiles).toContain("utf8_and_win.dll");
+    expect(libFiles).toContain("utf8_and_iso8859_1.dll");
+    expect(libFiles).not.toContain("dblink.dll");
+    expect(libFiles).not.toContain("plperl.dll");
+    expect(shareFiles).toEqual([
+      "extension/plpgsql--1.0.sql",
+      "extension/plpgsql.control",
+      "postgres.bki",
+      "snowball_create.sql",
+      "timezone/UTC",
     ]);
   } finally {
     await rm(root, { recursive: true, force: true });

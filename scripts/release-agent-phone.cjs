@@ -40,27 +40,40 @@ function androidBuildTools(environment = process.env) {
   const sdk = environment.ANDROID_HOME ?? path.join(homedir(), "Library/Android/sdk");
   return path.join(sdk, "build-tools", agentPhoneBuildToolsVersion);
 }
-function androidTool(command, args) {
+function androidTool(command, args, name = path.basename(command)) {
   const result = spawnSync(command, args, {
     encoding: "utf8",
     timeout: 60_000,
     maxBuffer: 4 * 1024 * 1024,
   });
   if (result.error || result.status !== 0)
-    throw new Error(`Agent Phone ${path.basename(command)} verification failed.`, {
+    throw new Error(`Agent Phone ${name} verification failed.`, {
       cause: result.error,
     });
   return result.stdout;
 }
+/**
+ * apksigner's command and arguments. On Windows the build tools ship it as `apksigner.bat`,
+ * which Node starts only through a shell, so the jar it wraps runs on the SDK's Java instead.
+ */
+function apksignerInvocation(
+  buildTools,
+  args,
+  platform = process.platform,
+  environment = process.env,
+) {
+  if (platform !== "win32") return { command: path.join(buildTools, "apksigner"), args };
+  const javaHome = environment.JAVA_HOME?.trim();
+  return {
+    command: javaHome ? path.win32.join(javaHome, "bin", "java.exe") : "java",
+    args: ["-jar", path.win32.join(buildTools, "lib", "apksigner.jar"), ...args],
+  };
+}
 
 function inspectAgentPhoneApk(apk, buildTools, buildType) {
   const bytes = readArtifactFile(apk);
-  const certificates = androidTool(path.join(buildTools, "apksigner"), [
-    "verify",
-    "--verbose",
-    "--print-certs",
-    apk,
-  ]);
+  const apksigner = apksignerInvocation(buildTools, ["verify", "--verbose", "--print-certs", apk]);
+  const certificates = androidTool(apksigner.command, apksigner.args, "apksigner");
   if (!/^Verified using v[23] scheme \(APK Signature Scheme v[23]\): true$/mu.test(certificates))
     throw new Error("Agent Phone APK must use signature scheme v2 or v3.");
   const signers = [
@@ -159,6 +172,7 @@ module.exports = {
   agentPhoneReceiptName,
   agentPhoneReleaseReceiptSchema,
   androidBuildTools,
+  apksignerInvocation,
   inspectAgentPhoneApk,
   readAgentPhoneReleaseReceipt,
   verifyAgentPhoneRelease,

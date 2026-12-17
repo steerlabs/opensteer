@@ -13,6 +13,7 @@ import {
   verifyAssets,
   publicGuard,
 } from "../desktop-public-release.js";
+import { platformsOf } from "../release-platforms.cjs";
 import { runBounded } from "../command-runner.js";
 import { compareStableVersions } from "../engines.js";
 import { certificationCases, releaseAsset, numericVersion } from "./evidence.js";
@@ -34,7 +35,7 @@ async function validateRelease(
   publicGuard("steerlabs/opensteer", manifest);
   assert.equal(manifest.privateFeed, false, "Release must use the public provider");
   assert.equal(manifest.tag, tag);
-  const names = [...assetsFor(manifest.channel), "release.json"].sort();
+  const names = [...assetsFor(manifest.channel, platformsOf(manifest)), "release.json"].sort();
   assert.deepEqual(
     (await readdir(directory)).sort(),
     names,

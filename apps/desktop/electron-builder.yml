@@ -8,7 +8,10 @@ protocols:
 directories:
   output: release
 win:
-  artifactName: opensteer-${version}-${arch}-setup.${ext}
+  # electron-updater installs each update in place, so the installer's name carries no version.
+  artifactName: Opensteer-win-${arch}-setup.${ext}
+  # The Beta track's product name would otherwise rename the program, breaking pinned shortcuts.
+  executableName: Opensteer
 linux:
   artifactName: opensteer-${version}-${arch}.${ext}
   desktop:

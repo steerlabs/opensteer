@@ -128,3 +128,103 @@ test("the passkey certificate lookup cannot omit its selected keychain", () => {
   const omitted = source.replace("...(signing.keychain ? [signing.keychain] : [])", "");
   expect(auditSigningInvocations([{ file, source: omitted }])).toHaveLength(1);
 });
+
+test("Windows signers run only through the shared Windows signing module", () => {
+  const file = "apps/desktop/scripts/windows-signing.cjs";
+  const source = readFileSync(path.join(root, file), "utf8");
+  expect(source).toMatch(/Invoke-TrustedSigning/u);
+  expect(auditSigningInvocations([{ file, source }])).toEqual([]);
+  // A copy elsewhere, or the module without its fail-closed provider selection, is unreviewed.
+  expect(
+    auditSigningInvocations([{ file: "apps/desktop/scripts/other-signing.cjs", source }]).length,
+  ).toBeGreaterThan(0);
+  expect(
+    auditSigningInvocations([
+      { file, source: source.replaceAll("function windowsSigningProvider(", "function pick(") },
+    ]).length,
+  ).toBeGreaterThan(0);
+});
+
+test.each([
+  ["scripts/release-windows.ts", 'spawnSync("signtool", ["sign", "/f", certificate, file]);'],
+  ["scripts/release-windows.ts", 'execFile("signtool.exe", ["sign", "/n", publisher, file]);'],
+  ["scripts/release-windows.ts", 'run(tool, ["sign", "/fd", "SHA256", file]); // signtool'],
+  [
+    "scripts/release-windows.ts",
+    'powershell("Invoke-TrustedSigning -Endpoint $e -Files $env:FILES");',
+  ],
+  ["scripts/release-windows.ts", 'powershell("Invoke-ArtifactSigning -Files $env:FILES");'],
+  ["scripts/release-windows.ts", "runSigner(env.OPENSTEER_WINDOWS_SIGN_COMMAND, [file]);"],
+  [".github/scripts/sign.ps1", "Set-AuthenticodeSignature -FilePath $file -Certificate $cert"],
+  [".github/scripts/sign.ps1", "& $env:OPENSTEER_WINDOWS_SIGN_COMMAND $file"],
+  [".github/workflows/release.yml", "        run: signtool sign /f cert.pfx /p $env:PASS app.exe"],
+  [".github/workflows/release.yml", "          Invoke-TrustedSigning @parameters"],
+  [
+    ".github/workflows/release.yml",
+    "          signtool verify /pa app.exe; signtool sign /a app.exe",
+  ],
+  [".github/workflows/release.yml", "      - uses: azure/trusted-signing-action@v0.5.8"],
+  [".github/workflows/release.yml", "      - uses: azure/artifact-signing-action@v2"],
+  ["scripts/release-windows.ts", 'spawnSync("AzureSignTool.exe", ["sign", file]);'],
+  ["scripts/release-windows.ts", 'execFile("osslsigncode", ["sign", "-in", file]);'],
+  ["scripts/release-windows.ts", 'execFile("java", ["-jar", "jsign.jar", file]);'],
+  ["scripts/release-windows.ts", 'exec("dotnet sign code trusted-signing " + file);'],
+  [".github/workflows/release.yml", "        run: dotnet sign code trusted-signing app.exe"],
+  ["apps/desktop/electron-builder.yml", "  azureSignOptions:"],
+  ["apps/desktop/electron-builder.yml", "    certificateSha1: ABCDEF"],
+  ["apps/desktop/electron-builder.yml", "    certificateSubjectName: TrendUp"],
+  [
+    "apps/desktop/scripts/package-desktop-installer.ts",
+    '"-c.win.signtoolOptions.certificateFile=cert.pfx"',
+  ],
+  // The auditor names the signers only as patterns; a quoted name here is a real call.
+  ["scripts/signing-invocation-guard.ts", 'spawn("signtool", ["sign", "/a", artifact]);'],
+  ["scripts/signing-invocation-guard.ts", 'run("powershell", ["Invoke-TrustedSigning -Files x"]);'],
+])("a Windows signer in %s is unreviewed: %s", (file, source) => {
+  expect(auditSigningInvocations([{ file, source }])).toEqual([
+    expect.stringMatching(
+      new RegExp(
+        `^${file.replaceAll(".", "\\.")}:1: unreviewed [\\w./\\s-]+ invocation; sign Windows`,
+        "u",
+      ),
+    ),
+  ]);
+});
+
+test.each([
+  // Verification and module installation consume no signing credential.
+  [".github/workflows/release.yml", "          signtool verify /pa /v Opensteer-win-x64-setup.exe"],
+  [".github/workflows/release.yml", '        run: & "$signtool" verify /pa /tw $installer'],
+  [
+    ".github/workflows/release.yml",
+    "          Install-Module TrustedSigning -RequiredVersion 0.5.8",
+  ],
+  [".github/workflows/release.yml", "          Get-AuthenticodeSignature -LiteralPath $installer"],
+  // A whole-line comment runs nothing.
+  ["scripts/release-windows.ts", "// windows-signing.cjs runs signtool and Invoke-TrustedSigning."],
+  [".github/scripts/sign.ps1", "# Set-AuthenticodeSignature is never used for releases."],
+  // Names that merely contain a signer's name are not that signer.
+  ["apps/desktop/electron-builder.base.yml", "  signtoolOptions:"],
+  ["scripts/release-windows.ts", "const tool = env.SIGNTOOL_PATH || getSignToolPath();"],
+  ["scripts/release-windows.ts", "const variable = /^(?:OPENSTEER_WINDOWS_SIGN_)/u;"],
+])("a credential-free Windows line in %s is allowed: %s", (file, source) => {
+  expect(auditSigningInvocations([{ file, source }])).toEqual([]);
+});
+
+test("the Windows packager's electron-builder call stays reviewed with its package name", () => {
+  const file = "apps/desktop/scripts/package-desktop-installer.ts";
+  const source = readFileSync(path.join(root, file), "utf8");
+  expect(source).toContain('"-c.extraMetadata.name=opensteer"');
+  expect(auditSigningInvocations([{ file, source }])).toEqual([]);
+  expect(
+    auditSigningInvocations([
+      {
+        file,
+        source: source.replace(
+          'operatingSystem === "win32" ? "--win" : "--linux"',
+          'operatingSystem === "win32" ? "--win" : "--mac"',
+        ),
+      },
+    ]),
+  ).toHaveLength(1);
+});

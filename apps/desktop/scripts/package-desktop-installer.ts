@@ -43,7 +43,7 @@ export async function packageDesktopInstaller(operatingSystem: "linux" | "win32"
     process.env,
   );
   const releaseEnvironment = {
-    ...process.env,
+    ...(operatingSystem === "win32" ? windowsPackagingEnvironment(process.env) : process.env),
     OPENSTEER_DESKTOP_RELEASE: unsigned ? "0" : "1",
     OPENSTEER_DESKTOP_TARGET_ARCH: architecture.manifest,
     OPENSTEER_DESKTOP_TARGET_OS: operatingSystem,
@@ -91,8 +91,14 @@ export async function packageDesktopInstaller(operatingSystem: "linux" | "win32"
     ...(unsigned ? ["--dir"] : []),
     "--config",
     "electron-builder.yml",
+    // The package name names the NSIS install directory (`%LOCALAPPDATA%\Programs\opensteer`)
+    // and its updater cache, which must match `app-update.yml`'s `opensteer-updater`; the
+    // scoped `@opensteer/desktop` would sanitize to `@opensteerdesktop`.
     ...(operatingSystem === "win32"
-      ? [unsigned ? "-c.win.signExecutable=false" : "-c.forceCodeSigning=true"]
+      ? [
+          unsigned ? "-c.win.signExecutable=false" : "-c.forceCodeSigning=true",
+          "-c.extraMetadata.name=opensteer",
+        ]
       : []),
     ...releaseMetadata.builderArguments,
     architecture.builderFlag,
@@ -105,6 +111,28 @@ export async function packageDesktopInstaller(operatingSystem: "linux" | "win32"
     version: releaseMetadata.packageVersion,
   });
   process.stdout.write(`${feed}\n`);
+}
+
+/**
+ * The Windows signing settings electron-builder or `windows-signing.cjs` act on: the
+ * certificate and its password, the external signing command and Azure Artifact Signing's.
+ */
+const windowsSigningVariable = /^(?:WIN_CSC_|OPENSTEER_WINDOWS_SIGN_|OPENSTEER_AZURE_SIGNING_)/u;
+
+/**
+ * The environment a Windows package is built in. electron-builder falls back to the Mac's
+ * `CSC_LINK` certificate when `WIN_CSC_LINK` is unset, and a workflow's unset secret arrives as
+ * an empty string that still reads as configured; neither reaches the Windows build, so the
+ * signing provider is chosen from what is really configured. Windows names are case-insensitive.
+ */
+export function windowsPackagingEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(environment).filter(([name, value]) => {
+      const key = name.toUpperCase();
+      if (key === "CSC_LINK" || key === "CSC_KEY_PASSWORD") return false;
+      return !windowsSigningVariable.test(key) || Boolean(value?.trim());
+    }),
+  );
 }
 
 function releaseArchitecture(
