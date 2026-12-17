@@ -471,6 +471,15 @@ interface ActiveTurn {
    * result, which is not a reply.
    */
   readonly contextOnly: Set<string>;
+  /**
+   * Client message UUIDs pushed during this turn whose trailing
+   * `command_lifecycle` (`state: "completed"`) receipt has not yet arrived.
+   * Claude emits that receipt right after `result`, when the turn is already
+   * terminal or `#activeTurn` has cleared; consuming only an expected receipt
+   * preserves warm reuse while keeping every other post-terminal frame fatal
+   * to reuse.
+   */
+  readonly pendingLifecycleReceipts: Set<string>;
   /** The last result said more of the person's sends wait to run as turns. */
   queuedTurns: boolean;
   /** What the Run consumed, as of its latest turn; stated once, when it ends. */
@@ -1944,6 +1953,7 @@ class ClaudeHarnessSession implements HarnessSession {
       wakePending: false,
       unanswered: new Set(),
       contextOnly: new Set(),
+      pendingLifecycleReceipts: new Set(),
       queuedTurns: false,
       childToolCalls: new Map(),
       completion: new Deferred<void>(),
@@ -2108,6 +2118,9 @@ class ClaudeHarnessSession implements HarnessSession {
         if (this.#live !== live) return;
         const active = this.#activeTurn;
         if (!active || active.terminal) {
+          if (this.#consumeExpectedTerminalCommandReceipt(message, active ?? this.#lastTurn)) {
+            continue;
+          }
           this.#reusable = false;
           continue;
         }
@@ -2141,6 +2154,28 @@ class ClaudeHarnessSession implements HarnessSession {
         this.#settled?.resolve();
       }
     }
+  }
+
+  /**
+   * Matches exactly Claude's trailing `command_lifecycle` (`state: "completed"`)
+   * receipt for a client message UUID pushed by this completed, non-interrupted
+   * turn. Every other frame arriving after terminal — including background task
+   * notifications, stray assistant output, duplicate receipts, or mismatched
+   * session IDs — still retires the query.
+   */
+  #consumeExpectedTerminalCommandReceipt(
+    message: SDKMessage,
+    turn: ActiveTurn | undefined,
+  ): boolean {
+    if (!turn || !turn.terminal || turn.interrupted) return false;
+    const frame: string = message.type;
+    if (frame !== "command_lifecycle") return false;
+    if (Reflect.get(message, "state") !== "completed") return false;
+    const sessionId: unknown = Reflect.get(message, "session_id");
+    if (sessionId !== undefined && sessionId !== this.providerSessionReference) return false;
+    const commandUuid: unknown = Reflect.get(message, "command_uuid");
+    if (typeof commandUuid !== "string") return false;
+    return turn.pendingLifecycleReceipts.delete(commandUuid);
   }
 
   async stopNode(nodeId: ExecutionNodeId): Promise<void> {
@@ -2486,6 +2521,7 @@ class ClaudeHarnessSession implements HarnessSession {
       });
     // A client uuid lets each result say which of these messages it consumed.
     const uuid = randomUUID();
+    active.pendingLifecycleReceipts.add(uuid);
     if (!options.shouldQuery) active.contextOnly.add(uuid);
     else if (options.steered) active.unanswered.add(uuid);
     active.input.push(contentToUserMessage(input, prompt, { ...options, blocks, uuid }));
@@ -2972,7 +3008,16 @@ class ClaudeHarnessSession implements HarnessSession {
     // Claude reports where each uuid-stamped message is in its queue in a frame
     // the SDK does not type. Results already say which messages a turn consumed.
     const frame: string = message.type;
-    if (frame === "command_lifecycle") return;
+    if (frame === "command_lifecycle") {
+      if (Reflect.get(message, "state") === "completed") {
+        const commandUuid: unknown = Reflect.get(message, "command_uuid");
+        if (typeof commandUuid === "string") {
+          active.pendingLifecycleReceipts.delete(commandUuid);
+          this.#lastTurn?.pendingLifecycleReceipts.delete(commandUuid);
+        }
+      }
+      return;
+    }
 
     // Mods can hold a tool call until someone interacts with a terminal pane.
     // Close the query via the failure path; interrupt may never be acknowledged.
