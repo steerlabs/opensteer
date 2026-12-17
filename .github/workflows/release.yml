@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: Insider or stable promotion
+        description: Insider, stable promotion, or draft-only preview
         type: choice
-        options: [insider, stable]
+        options: [insider, stable, preview]
         default: insider
         required: true
       insider_tag:
@@ -60,6 +60,7 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       superseded: ${{ steps.resolve.outputs.superseded }}
       windows: ${{ steps.resolve.outputs.windows }}
+      preview: ${{ steps.resolve.outputs.preview }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -104,6 +105,7 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           TAG: ${{ needs.preflight.outputs.tag }}
           WINDOWS: ${{ needs.preflight.outputs.windows }}
+          PREVIEW: ${{ needs.preflight.outputs.preview }}
         run: node .github/scripts/release-plan.mjs discover
   build:
     needs: [preflight, discover]
@@ -744,7 +746,7 @@ jobs:
   account:
     # The hosted Account service ships before the Beta that may depend on it.
     needs: preflight
-    if: needs.preflight.outputs.superseded != 'true' && needs.preflight.outputs.channel == 'beta'
+    if: needs.preflight.outputs.superseded != 'true' && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true'
     runs-on: ubuntu-latest
     environment: account
     timeout-minutes: 45
@@ -856,12 +858,19 @@ jobs:
           mv "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/prepared-mac"
           pnpm desktop:public-release merge --mac-dir "$RUNNER_TEMP/prepared-mac" \
             --windows-dir "$RUNNER_TEMP/prepared-windows" --out "$RUNNER_TEMP/prepared"
-      - env:
+      - if: needs.preflight.outputs.preview != 'true'
+        env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer
+      - name: Draft preview release
+        if: needs.preflight.outputs.preview == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PREVIEW_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer --preview "$PREVIEW_ID"
   publish-insider:
     needs: [preflight, discover, draft, account]
-    if: ${{ !cancelled() && needs.discover.result == 'success' && needs.account.result == 'success' && needs.preflight.outputs.channel == 'beta' && (github.event_name == 'workflow_run' || inputs.publish) && needs.discover.outputs.skip == 'false' && (needs.draft.result == 'success' || needs.discover.outputs.reuse == 'true') }}
+    if: ${{ !cancelled() && needs.discover.result == 'success' && needs.account.result == 'success' && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true' && (github.event_name == 'workflow_run' || inputs.publish) && needs.discover.outputs.skip == 'false' && (needs.draft.result == 'success' || needs.discover.outputs.reuse == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

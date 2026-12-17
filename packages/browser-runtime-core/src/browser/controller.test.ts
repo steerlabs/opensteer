@@ -3548,9 +3548,13 @@ describe("BrowserController", () => {
       },
     });
 
+    const cleanCoverage = { verdict: true, checked: 0, ownChecked: 0 } as const;
+    const crossCoverage = (checked = 1, ownChecked = checked) =>
+      ({ verdict: "cross-origin", checked, ownChecked }) as const;
+
     beforeEach(() => {
       page.cdpSession.responses.set("Page.createIsolatedWorld", { executionContextId: 7 });
-      page.cdpSession.responses.set("Runtime.evaluate", { result: { value: 0 } });
+      page.cdpSession.responses.set("Runtime.evaluate", { result: { value: cleanCoverage } });
       page.cdpSession.responses.set("DOM.performSearch", { searchId: "preview", resultCount: 0 });
     });
 
@@ -3632,7 +3636,9 @@ describe("BrowserController", () => {
         expect(await read()).toEqual({ data: null });
         expect(capture).not.toHaveBeenCalled();
         let eligible = true;
-        cdp.responses.set("Runtime.evaluate", () => ({ result: { value: eligible ? 0 : null } }));
+        cdp.responses.set("Runtime.evaluate", () => ({
+          result: { value: eligible ? cleanCoverage : null },
+        }));
         capture.mockImplementationOnce(() => {
           eligible = false;
           return { data: "sensitive" };
@@ -3779,6 +3785,341 @@ describe("BrowserController", () => {
         expect(await pending).toEqual({ data: null });
       } finally {
         gate.resolve({ data: "previous" });
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("inspects visible cross-origin iframes via child worlds and fails closed when any child is sensitive or unverified", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const id = activeSurfaceId();
+      const doc = ledger.toRecord(id)!.documentId;
+      const rootFrameId = await page.targetId();
+      const capture = vi.spyOn(page, "captureResult").mockReturnValue({ data: "embed-ok" });
+      try {
+        const cdp = page.cdpSession;
+        cdp.responses.set("Page.getFrameTree", {
+          frameTree: {
+            frame: { id: rootFrameId },
+            childFrames: [{ frame: { id: "child-embed" } }],
+          },
+        });
+        cdp.responses.set("Page.createIsolatedWorld", (params?: Record<string, unknown>) => ({
+          executionContextId: params?.frameId === "child-embed" ? 19 : 7,
+        }));
+        let childVerdict: boolean | "cross-origin" = true;
+        cdp.responses.set("DOM.performSearch", { searchId: "preview", resultCount: 1 });
+        cdp.responses.set("Runtime.evaluate", (params?: Record<string, unknown>) => ({
+          result: {
+            value:
+              params?.contextId === 19
+                ? childVerdict === false
+                  ? null
+                  : { verdict: childVerdict, checked: 0, ownChecked: 0 }
+                : crossCoverage(1, 1),
+          },
+        }));
+
+        // Clean cross-origin iframe (e.g. YouTube embed) succeeds after checking both frames.
+        expect(await preview(controller, id, doc)).toEqual({ data: "embed-ok" });
+        expect(capture).toHaveBeenCalledTimes(1);
+
+        // Sensitive cross-origin iframe (e.g. payment/login frame) blocks capture before pixels are read.
+        childVerdict = false;
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        expect(capture).toHaveBeenCalledTimes(1);
+
+        // Unverifiable cross-origin iframe (no child frame in frame tree) fails closed.
+        childVerdict = true;
+        cdp.responses.set("Page.getFrameTree", {
+          frameTree: { frame: { id: rootFrameId }, childFrames: [] },
+        });
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        expect(capture).toHaveBeenCalledTimes(1);
+
+        // New cross-origin iframe appearing mid-capture fails closed on the post-check.
+        cdp.responses.set("Page.getFrameTree", {
+          frameTree: {
+            frame: { id: rootFrameId },
+            childFrames: [{ frame: { id: "child-embed" } }],
+          },
+        });
+        cdp.responses.set("DOM.performSearch", { searchId: "preview", resultCount: 0 });
+        let mainChecks = 0;
+        cdp.responses.set("Runtime.evaluate", () => ({
+          result: { value: ++mainChecks === 1 ? cleanCoverage : crossCoverage(1, 1) },
+        }));
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        expect(capture).toHaveBeenCalledTimes(2);
+      } finally {
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("uses the native debugger-free capturePreview hook when the page engine provides one", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const id = activeSurfaceId();
+      const doc = ledger.toRecord(id)!.documentId;
+      const cdpCapture = vi.spyOn(page, "captureResult");
+      const nativeBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+      const nativeCapture = vi.fn(async () => ({
+        bytes: nativeBytes,
+        width: 512,
+        height: 288,
+        url: page.url(),
+      }));
+      page.capturePreview = nativeCapture;
+      try {
+        const beforeCdpCount = page.cdpSession.sent.length;
+        expect(await preview(controller, id, doc)).toEqual({
+          data: Buffer.from(nativeBytes).toString("base64"),
+        });
+        expect(nativeCapture).toHaveBeenCalledOnce();
+        expect(cdpCapture).not.toHaveBeenCalled();
+        expect(page.cdpSession.sent.length).toBe(beforeCdpCount);
+
+        // Mismatched URL from native capture is discarded.
+        nativeCapture.mockResolvedValueOnce({
+          bytes: nativeBytes,
+          width: 512,
+          height: 288,
+          url: "https://other.invalid/",
+        });
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+      } finally {
+        delete page.capturePreview;
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("blocks closed shadow-root sensitive fields, catches nested OOPIF frame drift, and never leaks listeners on attach failure", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const id = activeSurfaceId();
+      const doc = ledger.toRecord(id)!.documentId;
+      const rootFrameId = await page.targetId();
+      const capture = vi.spyOn(page, "captureResult").mockReturnValue({ data: "should-not-leak" });
+      try {
+        const cdp = page.cdpSession;
+        cdp.responses.set("Page.createIsolatedWorld", { executionContextId: 7 });
+        cdp.responses.set("Runtime.evaluate", { result: { value: cleanCoverage } });
+
+        // 1. Sensitive field inside a closed shadow root fails closed before capture via coverage mismatch.
+        cdp.responses.set("DOM.performSearch", { searchId: "closed", resultCount: 1 });
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        expect(capture).not.toHaveBeenCalled();
+
+        // 2. Repeated Target.setAutoAttach failures leak zero listeners on the root CDP session.
+        cdp.responses.set("DOM.performSearch", { searchId: "preview", resultCount: 1 });
+        cdp.responses.set("Runtime.evaluate", { result: { value: crossCoverage(1, 1) } });
+        cdp.responses.set("Target.setAutoAttach", () => {
+          throw new Error("attach refused");
+        });
+        const listenerCount = (event: string) =>
+          (cdp as unknown as { listeners: Map<string, Set<unknown>> }).listeners.get(event)?.size ??
+          0;
+        const baseAttach = listenerCount("Target.attachedToTarget");
+        const baseDetach = listenerCount("Target.detachedFromTarget");
+        const baseRecv = listenerCount("Target.receivedMessageFromTarget");
+        for (let i = 0; i < 3; i++) {
+          expect(await preview(controller, id, doc)).toEqual({ data: null });
+        }
+        expect(listenerCount("Target.attachedToTarget")).toBe(baseAttach);
+        expect(listenerCount("Target.detachedFromTarget")).toBe(baseDetach);
+        expect(listenerCount("Target.receivedMessageFromTarget")).toBe(baseRecv);
+
+        // 3. Child OOPIF with a closed shadow-root candidate fails closed before capture.
+        let childHasDescendant = false;
+        let childSearchCount = 1;
+        const childSessionId = "oopif-session-1";
+        cdp.responses.set("Page.getFrameTree", {
+          frameTree: { frame: { id: rootFrameId, loaderId: "root-l1", url: page.url() } },
+        });
+        cdp.responses.set("Target.setAutoAttach", (params?: Record<string, unknown>) => {
+          if (params?.autoAttach === true) {
+            cdp.emit("Target.attachedToTarget", {
+              sessionId: childSessionId,
+              targetInfo: { type: "iframe", targetId: "oopif-frame-1" },
+            });
+          }
+          return {};
+        });
+        cdp.responses.set("Target.sendMessageToTarget", (params?: Record<string, unknown>) => {
+          if (params?.sessionId !== childSessionId || typeof params.message !== "string") return {};
+          const msg = JSON.parse(params.message) as {
+            id: number;
+            method: string;
+            params?: Record<string, unknown>;
+          };
+          const reply = (result: unknown) =>
+            cdp.emit("Target.receivedMessageFromTarget", {
+              sessionId: childSessionId,
+              message: JSON.stringify({ id: msg.id, result }),
+            });
+          if (msg.method === "Target.setAutoAttach") {
+            reply({});
+          } else if (msg.method === "DOM.performSearch") {
+            reply({ searchId: "child-search", resultCount: childSearchCount });
+          } else if (msg.method === "Page.getFrameTree") {
+            reply({
+              frameTree: {
+                frame: {
+                  id: "oopif-frame-1",
+                  parentId: rootFrameId,
+                  loaderId: "child-l1",
+                  url: "https://embed.test/",
+                },
+                ...(childHasDescendant
+                  ? {
+                      childFrames: [
+                        {
+                          frame: {
+                            id: "oopif-grandchild",
+                            parentId: "oopif-frame-1",
+                            loaderId: "gc-l1",
+                            url: "https://pay.test/",
+                          },
+                        },
+                      ],
+                    }
+                  : {}),
+              },
+            });
+          } else if (msg.method === "Page.createIsolatedWorld") {
+            reply({ executionContextId: 42 });
+          } else if (msg.method === "Runtime.evaluate") {
+            reply({
+              result: {
+                value: childHasDescendant ? crossCoverage(1, 1) : cleanCoverage,
+              },
+            });
+          } else {
+            reply({});
+          }
+          return {};
+        });
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        expect(capture).not.toHaveBeenCalled();
+
+        // 4. Child OOPIF gaining a new cross-origin descendant during capture fails closed.
+        childSearchCount = 0;
+        capture.mockImplementationOnce(() => {
+          // Mutate the child OOPIF to acquire a brand-new cross-origin descendant mid-capture!
+          childHasDescendant = true;
+          return { data: "stale-pixels" };
+        });
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        expect(listenerCount("Target.attachedToTarget")).toBe(baseAttach);
+        expect(listenerCount("Target.detachedFromTarget")).toBe(baseDetach);
+        expect(listenerCount("Target.receivedMessageFromTarget")).toBe(baseRecv);
+
+        // 5. Exceeding the 64-OOPIF cap (65th Target.attachedToTarget) fails closed deterministically
+        // even when all 64 opened child targets respond immediately to startup commands.
+        const captureCallsBeforeOverflow = capture.mock.calls.length;
+        cdp.responses.set("Target.sendMessageToTarget", (params?: Record<string, unknown>) => {
+          const sid = typeof params?.sessionId === "string" ? params.sessionId : "";
+          if (!sid.startsWith("oopif-overflow-") || typeof params?.message !== "string") return {};
+          const msg = JSON.parse(params.message) as { id: number; method: string };
+          const reply = (result: unknown) =>
+            cdp.emit("Target.receivedMessageFromTarget", {
+              sessionId: sid,
+              message: JSON.stringify({ id: msg.id, result }),
+            });
+          if (msg.method === "Target.setAutoAttach") reply({});
+          else if (msg.method === "DOM.performSearch")
+            reply({ searchId: `search-${sid}`, resultCount: 0 });
+          else if (msg.method === "Page.getFrameTree")
+            reply({
+              frameTree: {
+                frame: {
+                  id: `frame-${sid}`,
+                  parentId: rootFrameId,
+                  loaderId: "l1",
+                  url: "https://embed.test/",
+                },
+              },
+            });
+          else if (msg.method === "Page.createIsolatedWorld") reply({ executionContextId: 99 });
+          else if (msg.method === "Runtime.evaluate") reply({ result: { value: cleanCoverage } });
+          else reply({});
+          return {};
+        });
+        cdp.responses.set("Target.setAutoAttach", (params?: Record<string, unknown>) => {
+          if (params?.autoAttach === true) {
+            for (let i = 0; i < 65; i++) {
+              cdp.emit("Target.attachedToTarget", {
+                sessionId: `oopif-overflow-${i}`,
+                targetInfo: { type: "iframe", targetId: `oopif-frame-overflow-${i}` },
+              });
+            }
+          }
+          return {};
+        });
+        expect(await preview(controller, id, doc)).toEqual({ data: null });
+        expect(capture.mock.calls.length).toBe(captureCallsBeforeOverflow);
+        expect(listenerCount("Target.attachedToTarget")).toBe(baseAttach);
+      } finally {
+        await controller.close();
+        await ledger.close();
+      }
+    });
+
+    it("shuts down a stalled multi-frame capture immediately when editing activates and defines __name in isolated eval", async () => {
+      const controller = createController(undefined, {}, profile);
+      await controller.start();
+      const id = activeSurfaceId();
+      const doc = ledger.toRecord(id)!.documentId;
+      const rootFrameId = await page.targetId();
+      const stalledCapture = Promise.withResolvers<{ data: string }>();
+      const captureStarted = Promise.withResolvers<void>();
+      vi.spyOn(page, "captureResult").mockImplementationOnce(() => {
+        captureStarted.resolve();
+        return stalledCapture.promise;
+      });
+      try {
+        const cdp = page.cdpSession;
+        cdp.responses.set("Page.createIsolatedWorld", (params?: Record<string, unknown>) => ({
+          executionContextId: params?.frameId === "child-stall" ? 21 : 7,
+        }));
+        cdp.responses.set("Page.getFrameTree", {
+          frameTree: {
+            frame: { id: rootFrameId, loaderId: "root-l1", url: page.url() },
+            childFrames: [{ frame: { id: "child-stall", loaderId: "child-l1" } }],
+          },
+        });
+        cdp.responses.set("DOM.performSearch", { searchId: "stall", resultCount: 1 });
+        cdp.responses.set("Runtime.evaluate", (params?: Record<string, unknown>) => ({
+          result: {
+            value: params?.contextId === 21 ? cleanCoverage : crossCoverage(1, 1),
+          },
+        }));
+
+        const pendingPreview = preview(controller, id, doc);
+        await captureStarted.promise;
+        // Verify isolated-world serialization includes __name shim for tsx/esbuild transforms.
+        const evalCall = cdp.sent.find(
+          (call) => call.method === "Runtime.evaluate" && call.parameters?.contextId === 7,
+        );
+        expect(String(evalCall?.parameters?.expression ?? "")).toContain("const __name =");
+
+        // Triggering editing/pointer interaction yields previewAutoAttach immediately even though
+        // stalledCapture never resolves.
+        await controller.handle({
+          type: "input.key",
+          surfaceId: id,
+          producerId: randomUUID(),
+          action: "down",
+          key: "a",
+          code: "KeyA",
+          modifiers: [],
+        });
+        expect(await pendingPreview).toEqual({ data: null });
+      } finally {
+        stalledCapture.resolve({ data: "late" });
         await controller.close();
         await ledger.close();
       }

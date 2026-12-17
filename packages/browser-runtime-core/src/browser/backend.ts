@@ -58,6 +58,14 @@ export interface PageCapturePort {
   subscribe(listener: () => void): () => void;
 }
 
+/** A privacy-checked, size-bounded JPEG preview captured directly by the browser engine. */
+export interface PagePreviewCapture {
+  readonly bytes: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+  readonly url: string;
+}
+
 export interface PageMediaConfig {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
@@ -321,6 +329,14 @@ export interface BrowserPage {
    * Chromium then resizes the view for the capture and a person watches it shrink.
    */
   captureViewport(request: ViewportCaptureRequest, signal?: AbortSignal): Promise<ViewportCapture>;
+  /**
+   * Optional debugger-free, multi-frame privacy-checked preview capture for native engines
+   * (such as Electron). Returns `null` if the page is not previewable, sensitive, or not yet painted.
+   */
+  capturePreview?(options?: {
+    readonly signal?: AbortSignal;
+    readonly expectedUrl?: string;
+  }): Promise<PagePreviewCapture | null>;
   /** Native placement uses the ledger's size holder, serialization and input release barrier. */
   bindGeometry?(
     serialize: (operation: () => Promise<void>) => Promise<void>,

@@ -1003,6 +1003,153 @@ integration("workspace tabs", () => {
     expect(await tabs.allowsPreview(ownerId, pageId)).toBe(false);
   });
 
+  it("allows URL-fenced uploads for bound phone WebView tabs, preserves them across startup sweep, and clears stale previews on local URL changes", async () => {
+    const { tabs, ownerId, computerId, database } = await fixture();
+    const phoneProfileId = createId("browserProfile");
+    await sql`insert into browser_profiles(id,owner_id,name,storage_engine) values (${phoneProfileId},${ownerId},'iPhone','wkwebview')`.execute(
+      database,
+    );
+    const phoneSession = createBrowserSessionId();
+    await sql`insert into browser_sessions(id,tab_group_id,origin,profile_id,placement_key,runner_id,runtime_id,state)
+      values (${phoneSession},${phoneSession},'person',${phoneProfileId},'phone',${computerId},'phone-browser','ready')`.execute(
+      database,
+    );
+    const boundPhoneTab = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    await tabs.open(
+      {
+        id: boundPhoneTab,
+        ownerId,
+        computerId: DeviceIdSchema.parse(computerId),
+        kind: "page",
+        title: "Phone Page",
+        url: "https://phone.example/a",
+        profileId: phoneProfileId,
+        profileName: "iPhone",
+        openedBy: "person",
+        pageBinding: { lineageId: phoneSession, sessionId: phoneSession, surfaceId: boundPhoneTab },
+      },
+      "bound-phone-preview-open",
+    );
+
+    // Missing URL, missing generation, missing documentId, stale live document, or mismatched URL is refused on a bound phone tab.
+    expect(await tabs.allowsPreview(ownerId, boundPhoneTab, { generation: 1 })).toBe(false);
+    expect(
+      await tabs.allowsPreview(ownerId, boundPhoneTab, {
+        url: "https://phone.example/a",
+        documentId: "doc-1",
+      }),
+    ).toBe(false);
+    expect(
+      await tabs.allowsPreview(ownerId, boundPhoneTab, {
+        generation: 1,
+        url: "https://phone.example/a",
+      }),
+    ).toBe(false);
+    expect(
+      await tabs.allowsPreview(ownerId, boundPhoneTab, {
+        generation: 1,
+        url: "https://phone.example/stale",
+        documentId: "doc-1",
+      }),
+    ).toBe(false);
+    // Same-URL reload: live document changed from doc-1 to doc-2 while URL and generation stayed equal -> refused!
+    expect(
+      await tabs.setPreview(ownerId, boundPhoneTab, {
+        generation: 1,
+        url: "https://phone.example/a",
+        documentId: "doc-1",
+        isBoundDocumentCurrent: (_sessionId, docId) => docId === "doc-2",
+        ref: "s".repeat(32),
+        width: 390,
+        height: 640,
+      }),
+    ).toEqual({ updated: false, previousRef: null });
+    // Exact URL + generation + current documentId succeeds even though pageBinding is non-null.
+    const phoneRef = "p".repeat(32);
+    expect(
+      await tabs.setPreview(ownerId, boundPhoneTab, {
+        generation: 1,
+        url: "https://phone.example/a",
+        documentId: "doc-2",
+        isBoundDocumentCurrent: (sessionId, docId) =>
+          sessionId === phoneSession && docId === "doc-2",
+        ref: phoneRef,
+        width: 390,
+        height: 640,
+      }),
+    ).toEqual({ updated: true, previousRef: null });
+    expect(await tabs.hasPreview(ownerId, boundPhoneTab, phoneRef)).toBe(true);
+    // Startup sweep preserves phone WebView previews on bound phone tabs.
+    const active = await tabs.preparePreviewSweep();
+    expect(active).toContainEqual({ ownerId, tabId: boundPhoneTab, ref: phoneRef });
+    expect(await tabs.hasPreview(ownerId, boundPhoneTab, phoneRef)).toBe(true);
+
+    // Unbound local tab clears stale preview on same-origin URL change but keeps it on title-only updates.
+    const localTab = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    await tabs.syncLocal(
+      {
+        ownerId,
+        computerId: DeviceIdSchema.parse(computerId),
+        tabs: [
+          {
+            tabId: localTab,
+            profileId: phoneProfileId,
+            profileName: "iPhone",
+            url: "https://phone.example/start",
+            title: "Start",
+          },
+        ],
+      },
+      "local-phone-sync-1",
+      "tab.syncLocal",
+    );
+    const localRef = "l".repeat(32);
+    expect(
+      await tabs.setPreview(ownerId, localTab, {
+        url: "https://phone.example/start",
+        ref: localRef,
+        width: 390,
+        height: 640,
+      }),
+    ).toEqual({ updated: true, previousRef: null });
+    await tabs.syncLocal(
+      {
+        ownerId,
+        computerId: DeviceIdSchema.parse(computerId),
+        tabs: [
+          {
+            tabId: localTab,
+            profileId: phoneProfileId,
+            profileName: "iPhone",
+            url: "https://phone.example/start",
+            title: "Start — Updated",
+          },
+        ],
+      },
+      "local-phone-sync-2",
+      "tab.syncLocal",
+    );
+    expect(await tabs.hasPreview(ownerId, localTab, localRef)).toBe(true);
+    await tabs.syncLocal(
+      {
+        ownerId,
+        computerId: DeviceIdSchema.parse(computerId),
+        tabs: [
+          {
+            tabId: localTab,
+            profileId: phoneProfileId,
+            profileName: "iPhone",
+            url: "https://phone.example/account",
+            title: "Account",
+          },
+        ],
+      },
+      "local-phone-sync-3",
+      "tab.syncLocal",
+    );
+    expect(await tabs.hasPreview(ownerId, localTab, localRef)).toBe(false);
+  });
+
   it("hard-deletes Guest tabs on close with zero trace in personal_tabs or commands and skips Guest on reopen", async () => {
     const { tabs, ownerId, computerId, database } = await fixture();
     const profileId = createId("browserProfile");

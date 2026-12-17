@@ -250,6 +250,7 @@ export const TabSchema = z
     pluginId: PluginIdSchema.optional(),
     iconRef: z.string().max(128).nullable().optional(),
     preview: TabPreviewSchema.nullable().optional(),
+    generation: z.number().int().min(1).optional(),
     loading: z.boolean().optional(),
     pendingUrl: z.string().max(16_384).nullable().optional(),
     progress: z.number().min(0).max(1).nullable().optional(),

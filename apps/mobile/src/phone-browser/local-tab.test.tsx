@@ -13,7 +13,11 @@ import type {
 import type { PagePresence } from "../ui/page-presence.js";
 import { LocalPhoneTab } from "./local-tab.js";
 
-const previews = vi.hoisted(() => ({ remembered: [] as unknown[], bound: [] as unknown[] }));
+const previews = vi.hoisted(() => ({
+  remembered: [] as unknown[],
+  bound: [] as unknown[],
+  withheld: [] as string[],
+}));
 
 vi.mock("@opensteer/client/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@opensteer/client/host")>()),
@@ -21,6 +25,11 @@ vi.mock("@opensteer/client/host", async (importOriginal) => ({
     previews.remembered.push({ tabId, shot }),
   bindLocalTabPreviewRef: (_client: unknown, tabId: string, preview: unknown) =>
     previews.bound.push({ tabId, preview }),
+  withholdTabPreview: (_client: unknown, tabId: string) => previews.withheld.push(tabId),
+}));
+vi.mock("@opensteer/client/react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@opensteer/client/react")>()),
+  forgetTabStill: (_client: unknown, tabId: string) => previews.withheld.push(tabId),
 }));
 vi.mock("./tab-host.js", () => ({
   PhoneBrowserTabHost: ({ admission }: { admission: PhonePresentationAdmission }) => (
@@ -208,6 +217,7 @@ beforeEach(() => {
   nativeHost.focused = true;
   previews.remembered.length = 0;
   previews.bound.length = 0;
+  previews.withheld.length = 0;
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -307,10 +317,17 @@ test("leaving the page writes its preview through: painted here at once, then se
           width: 390,
           height: 844,
           origin: "https://example.com",
+          url: "https://example.com/",
+          documentKey: "1:document",
         },
       },
     ]);
-    expect(f.uploadTabPreview).toHaveBeenCalledWith("tab", new Uint8Array([1, 2, 3]), "image/jpeg");
+    expect(f.uploadTabPreview).toHaveBeenCalledWith(
+      "tab",
+      new Uint8Array([1, 2, 3]),
+      "image/jpeg",
+      { url: "https://example.com/", documentId: "document" },
+    );
     await vi.waitFor(() =>
       expect(previews.bound).toEqual([{ tabId: "tab", preview: { previewId: "preview" } }]),
     );
@@ -338,12 +355,15 @@ test("a settled document gets one preview while mounted, independent of progress
     expect(f.captureLocalPreview).toHaveBeenCalledOnce();
     expect(f.uploadTabPreview).toHaveBeenCalledOnce();
     expect(previews.remembered).toHaveLength(1);
-    f.render(underSheet);
-    f.render(front);
-    await act(() => vi.advanceTimersByTimeAsync(20_000));
-    expect(f.captureLocalPreview).toHaveBeenCalledOnce();
+    // Returning to front within the 3000ms steady-state throttle does not recapture while mounted;
+    // leaving always re-checks protection and captures the latest frame.
     await act(async () => f.render(underSheet));
     expect(f.captureLocalPreview).toHaveBeenCalledTimes(2);
+    await act(async () => f.render(front));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(f.captureLocalPreview).toHaveBeenCalledTimes(2);
+    await act(async () => f.render(underSheet));
+    expect(f.captureLocalPreview).toHaveBeenCalledTimes(3);
   } finally {
     act(() => f.root.unmount());
   }
@@ -579,7 +599,7 @@ test("the upload carries the Host tab row's generation, captured before the pict
       "tab",
       new Uint8Array([1, 2, 3]),
       "image/jpeg",
-      { generation: 4 },
+      { generation: 4, url: "https://example.com/", documentId: "document" },
     );
   } finally {
     act(() => f.root.unmount());
@@ -620,6 +640,64 @@ test("a tab revoked while its picture uploads keeps the local picture but binds 
     f.previewCurrent.value = false;
     await act(async () => upload.resolve({ previewId: "preview" }));
     expect(previews.bound).toEqual([]);
+  } finally {
+    act(() => f.root.unmount());
+  }
+});
+
+test("serializes per-tab uploads so an older slow upload can never overtake a newer exit upload", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const firstUpload = Promise.withResolvers<{ previewId: string }>();
+  const secondUpload = Promise.withResolvers<{ previewId: string }>();
+  let uploadCalls = 0;
+  f.uploadTabPreview.mockImplementation(() =>
+    ++uploadCalls === 1 ? firstUpload.promise : secondUpload.promise,
+  );
+  f.captureLocalPreview
+    .mockResolvedValueOnce({
+      uri: "file:///shot-1.jpg",
+      bytes: new Uint8Array([1]),
+      width: 390,
+      height: 844,
+      deploymentId: "deployment",
+      generation: 1,
+      documentId: "document",
+    })
+    .mockResolvedValueOnce({
+      uri: "file:///shot-2.jpg",
+      bytes: new Uint8Array([2]),
+      width: 390,
+      height: 844,
+      deploymentId: "deployment",
+      generation: 1,
+      documentId: "document",
+    });
+  try {
+    f.render(front);
+    await act(async () => vi.advanceTimersByTimeAsync(400));
+    expect(f.uploadTabPreview).toHaveBeenCalledTimes(1);
+    expect(previews.remembered).toHaveLength(1);
+
+    // 600ms later user leaves the tab while upload #1 is still in flight.
+    await act(async () => vi.advanceTimersByTimeAsync(600));
+    await act(async () => f.render(underSheet));
+    await act(async () => Promise.resolve());
+    // Local cache updates immediately with shot-2, while upload #2 waits for upload #1 to settle.
+    expect(previews.remembered).toHaveLength(2);
+    expect(f.uploadTabPreview).toHaveBeenCalledTimes(1);
+
+    // Resolving upload #1 must NOT bind its stale ref and unlocks upload #2 in strict order.
+    await act(async () => firstUpload.resolve({ previewId: "stale-1" }));
+    expect(previews.bound).toEqual([]);
+    await act(async () => Promise.resolve());
+    expect(f.uploadTabPreview).toHaveBeenCalledTimes(2);
+    expect(f.uploadTabPreview).toHaveBeenLastCalledWith("tab", new Uint8Array([2]), "image/jpeg", {
+      url: "https://example.com/",
+      documentId: "document",
+    });
+    await act(async () => secondUpload.resolve({ previewId: "fresh-2" }));
+    expect(previews.bound).toEqual([{ tabId: "tab", preview: { previewId: "fresh-2" } }]);
   } finally {
     act(() => f.root.unmount());
   }
@@ -677,5 +755,75 @@ test("an already-ready tab host presents a replacement session it adopts without
     expect(onError).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());
+  }
+});
+
+test("protected capture immediately withholds prior preview without retrying", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.captureLocalPreview.mockResolvedValue({
+    protected: true,
+    deploymentId: "deployment",
+    generation: 1,
+    documentId: "document",
+  });
+  try {
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    expect(f.captureLocalPreview).toHaveBeenCalledTimes(1);
+    expect(previews.withheld).toEqual(["tab"]);
+    expect(previews.remembered).toHaveLength(0);
+    expect(f.uploadTabPreview).not.toHaveBeenCalled();
+    // No busy-slot 800ms retry after an explicit protected refusal.
+    await act(() => vi.advanceTimersByTimeAsync(1_200));
+    expect(f.captureLocalPreview).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => f.root.unmount());
+  }
+});
+
+test("exit skips redundant upload when settled bytes are identical and Host still holds the ref", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.uploadTabPreview.mockImplementation(async () => {
+    const preview = { ref: "ref-same", width: 390, height: 844 };
+    f.rows.tab = { ...f.rows.tab!, preview };
+    return preview as unknown as { previewId: string };
+  });
+  try {
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    expect(f.uploadTabPreview).toHaveBeenCalledTimes(1);
+    // Leave immediately (20ms later!) with identical JPEG bytes -> capture checks protection, upload deduplicated.
+    await act(() => vi.advanceTimersByTimeAsync(20));
+    await act(async () => f.render(underSheet));
+    expect(f.captureLocalPreview).toHaveBeenCalledTimes(2);
+    expect(f.uploadTabPreview).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => f.root.unmount());
+  }
+});
+
+test("rapid exit (<500ms after settled capture) still checks protection and immediately withholds", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    f.render(front);
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    expect(f.captureLocalPreview).toHaveBeenCalledTimes(1);
+    expect(previews.withheld).toEqual([]);
+    // 25ms later, page reveals a sensitive field and user rapidly exits.
+    f.captureLocalPreview.mockResolvedValueOnce({
+      protected: true,
+      deploymentId: "deployment",
+      generation: 1,
+      documentId: "document",
+    });
+    await act(() => vi.advanceTimersByTimeAsync(25));
+    await act(async () => f.render(underSheet));
+    expect(f.captureLocalPreview).toHaveBeenCalledTimes(2);
+    expect(previews.withheld).toEqual(["tab"]);
+  } finally {
+    act(() => f.root.unmount());
   }
 });

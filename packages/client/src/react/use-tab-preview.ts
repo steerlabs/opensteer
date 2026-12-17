@@ -1,5 +1,5 @@
 import type { Tab } from "@opensteer/core";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import {
   canStoreTabPreview,
@@ -43,7 +43,23 @@ export function useTabPreviewImage(
   options: PreviewOptions = {},
 ) {
   const connected = useHostSelector(hostClient, selectConnected);
+  const [authGeneration, setAuthGeneration] = useState(0);
   const [failed, setFailed] = useState<TabPreviewSource | null>(null);
+  const authRetriedKeys = useRef(new Set<string>());
+  const previousConnected = useRef(connected);
+  useEffect(() => {
+    if (!previousConnected.current && connected) {
+      authRetriedKeys.current.clear();
+    }
+    previousConnected.current = connected;
+  }, [connected]);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const deploymentId = useHostSelector(hostClient, selectDeploymentId);
   const tabId = tab && canStoreTabPreview(tab) ? tab.tabId : null;
   // A live Guest page may have a still in Host memory. Never consult a saved
@@ -78,7 +94,7 @@ export function useTabPreviewImage(
       tabId === null ? () => {} : subscribeLocalTabPreview(hostClient, tabId, listener),
     [hostClient, tabId],
   );
-  // A reconnect renews the HTTP attempt (including its headers) without
+  // A reconnect or auth refresh renews the HTTP attempt (including its headers) without
   // changing the immutable disk key. A failed attempt cannot retry itself.
   const hostSource = useMemo<TabPreviewSource | null>(() => {
     if (tabId === null || previewRef === null || previewWidth === null || previewHeight === null)
@@ -90,7 +106,18 @@ export function useTabPreviewImage(
         height: previewHeight,
       }) ?? null
     );
-  }, [connected, deploymentId, hostClient, previewHeight, previewRef, previewWidth, tabId]);
+  }, [
+    authGeneration,
+    connected,
+    deploymentId,
+    hostClient,
+    previewHeight,
+    previewRef,
+    previewWidth,
+    tabId,
+  ]);
+  const latestHostSource = useRef(hostSource);
+  latestHostSource.current = hostSource;
 
   const readPreview = useCallback(
     () =>
@@ -102,15 +129,45 @@ export function useTabPreviewImage(
   const preferred = useSyncExternalStore(subscribeLocal, readPreview, readPreview);
   const onError = useCallback(
     (key: string) => {
-      if (hostSource?.cacheKey === key) setFailed(hostSource);
+      if (hostSource?.cacheKey !== key) return;
+      const failedSource = hostSource;
+      const previousAuth =
+        failedSource.headers?.Authorization ?? failedSource.headers?.authorization ?? null;
+      // Allow at most one credential refresh per (connection lifecycle, immutable image cacheKey),
+      // regardless of credential rotation or A -> B -> A key switches during the same connection.
+      if (
+        connected &&
+        typeof hostClient.refreshTabPreviewAuth === "function" &&
+        !authRetriedKeys.current.has(key)
+      ) {
+        if (authRetriedKeys.current.size >= 64) {
+          const oldest = authRetriedKeys.current.values().next().value;
+          if (oldest !== undefined) authRetriedKeys.current.delete(oldest);
+        }
+        authRetriedKeys.current.add(key);
+        void hostClient.refreshTabPreviewAuth().then((nextAuth) => {
+          if (!mounted.current || latestHostSource.current !== failedSource) return;
+          if (nextAuth && nextAuth !== previousAuth) {
+            setAuthGeneration((value) => value + 1);
+            return;
+          }
+          setFailed(failedSource);
+        });
+        return;
+      }
+      setFailed(failedSource);
     },
-    [hostSource],
+    [connected, hostClient, hostSource],
   );
+  const withheld = preferred === "withheld";
+  const resolvedPreferred = withheld ? null : preferred;
   const needsLegacy =
-    preferred === "refresh" ||
-    (preferred === null
-      ? hostSource === null
-      : preferred === failed || (!connected && preferred.cacheKey === failed?.cacheKey));
+    !withheld &&
+    (resolvedPreferred === "refresh" ||
+      (resolvedPreferred === null
+        ? hostSource === null
+        : resolvedPreferred === failed ||
+          (!connected && resolvedPreferred.cacheKey === failed?.cacheKey)));
   // Covered cards observe the same cache. Forgetting a sensitive picture clears them too.
   const legacy = useTabStill(
     hostClient,
@@ -123,5 +180,12 @@ export function useTabPreviewImage(
       tab,
     },
   );
-  return { picture: needsLegacy ? legacy : preferred, onError };
+  const picture: TabPreviewSource | null = withheld
+    ? null
+    : needsLegacy
+      ? legacy
+      : resolvedPreferred === "refresh"
+        ? null
+        : resolvedPreferred;
+  return { picture, onError };
 }

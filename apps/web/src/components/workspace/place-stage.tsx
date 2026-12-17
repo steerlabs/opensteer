@@ -43,6 +43,7 @@ import { StartPage } from "./start-page.js";
 import { TaskAppWatchPane } from "./task-app-watch.js";
 import { useWatchPlaceWait } from "./watch-follow.js";
 import {
+  captureLocalDesktopPreview,
   destinationPlaceKey,
   localOpening,
   registerOpening,
@@ -206,6 +207,10 @@ function SelectedPlace({
   });
   const here = useHereId();
   const opening = placeKey ? localOpening(hostClient, placeKey) : undefined;
+  useLayoutEffect(() => {
+    if (!opening || !pageVisible || placeKey === null) return;
+    return () => captureLocalDesktopPreview(hostClient, placeKey);
+  }, [hostClient, opening, pageVisible, placeKey]);
   const local =
     !!opening ||
     (!!desktopBridge()?.browserPresentation &&

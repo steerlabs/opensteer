@@ -180,6 +180,7 @@ export function createNetworkHostPort(options: {
         baseUrl: origin,
         ...(onMoved ? { onMoved } : {}),
         authorizationHeader: () => authorization.cached(),
+        refreshAuthorizationHeader: () => authorization.current(),
         ...(options.browserPreferencesStorage
           ? { browserPreferencesStorage: options.browserPreferencesStorage }
           : {}),

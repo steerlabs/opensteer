@@ -1,4 +1,5 @@
 import { OpensteerError, TabIdSchema, type UserId } from "@opensteer/core";
+import { storablePageUrl } from "@opensteer/database";
 import type { FastifyInstance } from "fastify";
 import type { IncomingMessage } from "node:http";
 import { unversionedRoute } from "../server/unversioned-route.js";
@@ -88,9 +89,39 @@ export function registerTabPreviewRoutes(
           generation = parsed;
         }
 
+        const rawUrl = request.headers["x-tab-url"];
+        let url: string | undefined;
+        if (typeof rawUrl === "string" && rawUrl.trim() !== "") {
+          if (!storablePageUrl(rawUrl)) {
+            throw new OpensteerError({
+              code: "bad_request",
+              message: "Invalid tab URL header.",
+            });
+          }
+          url = rawUrl;
+        }
+
+        const rawDocumentId = request.headers["x-tab-document-id"];
+        let documentId: string | undefined;
+        if (typeof rawDocumentId === "string" && rawDocumentId.trim() !== "") {
+          const hasControlChar = [...rawDocumentId].some((ch) => {
+            const code = ch.charCodeAt(0);
+            return code < 0x20 || code === 0x7f;
+          });
+          if (rawDocumentId.length > 256 || hasControlChar) {
+            throw new OpensteerError({
+              code: "bad_request",
+              message: "Invalid tab document header.",
+            });
+          }
+          documentId = rawDocumentId;
+        }
+
         const preview = await options.tabPreviews.put(session.user.id, parsedTab.data, {
           bytes: body,
           generation,
+          url,
+          documentId,
           force: true,
         });
         if (!preview) return reply.code(204).send();

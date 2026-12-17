@@ -12,6 +12,7 @@
     "./page-policy": "./src/browser/page-policy.ts",
     "./favicon-dom": "./src/browser/favicon-dom.ts",
     "./editing-dom": "./src/browser/editing-dom.ts",
+    "./preview-dom": "./src/browser/preview-dom.ts",
     "./test-support": "./src/test-support/fakes.ts",
     "./test-support/passkey-policy": "./src/test-support/passkey-policy-scenario.ts",
     "./test-support/state-import": "./src/test-support/state-import-scenario.ts",

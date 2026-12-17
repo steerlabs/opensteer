@@ -91,6 +91,13 @@ import {
 } from "./editing-observer.js";
 import type { BrowserLoginAuthority } from "./sign-in.js";
 import type { HostSignIns } from "./host-sign-ins.js";
+import { FrameCdpSessions } from "./frame-cdp.js";
+import {
+  previewCandidateSelector,
+  previewFrameAllowed,
+  type PreviewCheckPhase,
+  type PreviewFrameCoverage,
+} from "./preview-dom.js";
 import { BrowserInputLane, inputLaneCapacity } from "./input-lane.js";
 import { keyEventParameters } from "./key-codes.js";
 import { visualViewportMetricsSchema } from "./layout-metrics.js";
@@ -302,77 +309,248 @@ const personSaveFieldLimit = 256;
 /** A setup offer is not backed by a broker deadline. */
 const personSaveSetupOfferMs = 2 * 60_000;
 
-// The isolated world and Chromium must inspect the same set of fields and frame owners.
-const previewCandidates = [
-  'input[type="password" i]',
-  '[autocomplete~="current-password" i]',
-  '[autocomplete~="new-password" i]',
-  '[autocomplete~="one-time-code" i]',
-  '[autocomplete*="cc-" i]',
-  "iframe",
-  "frame",
-].join(", ");
+const previewFrameTreeSchema = z.object({
+  frame: z.object({
+    id: z.string(),
+    parentId: z.string().optional(),
+    loaderId: z.string().optional(),
+    url: z.string().optional(),
+  }),
+  childFrames: z.array(z.unknown()).optional(),
+});
 
-/**
- * In the private world, count candidates we can account for. A background page can
- * lack focus while a sensitive field is visible. No field values leave the renderer.
- */
-function previewCoverage(
-  token: string,
-  before: boolean,
-  timeout: number,
-  selector: string,
-): number | null {
-  let checked = 0;
-  const state = globalThis as typeof globalThis & { previewToken?: string | null };
-  if (!before && state.previewToken !== token) return null;
-  state.previewToken = before ? token : null;
-  const signal = before ? AbortSignal.timeout(timeout) : undefined;
-  const roots: (Document | ShadowRoot)[] = [document];
-  let remaining = 50_000;
-  for (const root of roots) {
-    // Also reject a focus change that ends again before the second check.
-    if (signal)
-      root.addEventListener(
-        "focusin",
-        () => {
-          state.previewToken = null;
-        },
-        { capture: true, signal },
-      );
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (--remaining < 0) return null;
-      const element = node as Element;
-      if (element.shadowRoot) roots.push(element.shadowRoot);
-      if (!element.matches(selector)) continue;
-      checked++;
-      if (element.localName === "iframe" || element.localName === "frame") {
-        if (!element.checkVisibility()) continue;
-        const frame = (element as HTMLIFrameElement).contentDocument;
-        if (!frame) return null;
-        roots.push(frame);
-      } else if (element === root.activeElement || element.checkVisibility()) return null;
-    }
-  }
-  return checked;
+const maxPreviewFrames = 64;
+
+interface PreviewFrameTreeEntry {
+  readonly id: string;
+  readonly parentId: string | undefined;
+  readonly fingerprint: string;
+  readonly owner: CdpSession;
+  readonly childIds: string[];
 }
 
-/** Inspector searches also visit closed author shadow roots. Withhold the picture
- * if any field or frame escaped the walk. Never request node IDs or the DOM tree. */
-async function previewCoverageComplete(cdp: CdpSession, checked: number): Promise<boolean> {
-  await cdp.send("DOM.enable");
+function collectFrameTreeEntries(
+  node: unknown,
+  owner: CdpSession,
+  out: PreviewFrameTreeEntry[],
+): boolean {
+  const parsed = previewFrameTreeSchema.safeParse(node);
+  if (!parsed.success) return false;
+  if (out.length > maxPreviewFrames) return false;
+  const childIds: string[] = [];
+  const children = parsed.data.childFrames ?? [];
+  for (const child of children) {
+    const childParsed = previewFrameTreeSchema.safeParse(child);
+    if (!childParsed.success) return false;
+    childIds.push(childParsed.data.frame.id);
+  }
+  out.push({
+    id: parsed.data.frame.id,
+    parentId: parsed.data.frame.parentId,
+    fingerprint: `${parsed.data.frame.loaderId ?? ""}\0${parsed.data.frame.url ?? ""}`,
+    owner,
+    childIds,
+  });
+  for (const child of children) {
+    if (!collectFrameTreeEntries(child, owner, out)) return false;
+  }
+  return true;
+}
+
+function racePreviewAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error("Preview capture aborted."));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error("Preview capture aborted."));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function sameCdpSessionSet(a: ReadonlySet<CdpSession>, b: ReadonlySet<CdpSession>): boolean {
+  if (a.size !== b.size) return false;
+  for (const session of a) if (!b.has(session)) return false;
+  return true;
+}
+
+function samePreviewFrameMap(
+  a: ReadonlyMap<string, PreviewFrameTreeEntry>,
+  b: ReadonlyMap<string, PreviewFrameTreeEntry>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [id, left] of a) {
+    const right = b.get(id);
+    if (
+      !right ||
+      right.owner !== left.owner ||
+      right.fingerprint !== left.fingerprint ||
+      right.parentId !== left.parentId ||
+      right.childIds.length !== left.childIds.length
+    )
+      return false;
+    for (let i = 0; i < left.childIds.length; i++) {
+      if (left.childIds[i] !== right.childIds[i]) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Temporarily attaches all OOPIF targets recursively when no editing observer holds auto-attach.
+ * Registers every attacher before awaiting startup and disposes all listeners/sessions on failure
+ * or abort so no CDP event listeners ever leak.
+ */
+async function attachPreviewChildSessions(
+  root: CdpSession,
+  signal: AbortSignal,
+): Promise<{
+  readonly sessions: Set<CdpSession>;
+  readonly limitExceeded: () => boolean;
+  readonly close: () => Promise<void>;
+} | null> {
+  const sessions = new Set<CdpSession>();
+  const attachers: FrameCdpSessions[] = [];
+  const pending: Promise<void>[] = [];
+  let closed = false;
+  let attaching = true;
+  let limitExceeded = false;
+  let attachFailed = false;
+
+  const closeAll = async () => {
+    if (closed) return;
+    closed = true;
+    attaching = false;
+    const toClose = attachers.splice(0, attachers.length).reverse();
+    await Promise.allSettled(toClose.map((frames) => frames.close()));
+  };
+
+  const attach = (parent: CdpSession): Promise<void> => {
+    const frames = new FrameCdpSessions(
+      parent,
+      (child) => {
+        if (closed) return;
+        if (sessions.size >= maxPreviewFrames) {
+          limitExceeded = true;
+          return;
+        }
+        sessions.add(child);
+        if (!attaching) return;
+        pending.push(
+          attach(child).catch(() => {
+            attachFailed = true;
+          }),
+        );
+      },
+      (child) => {
+        sessions.delete(child);
+      },
+      () => {
+        limitExceeded = true;
+      },
+    );
+    attachers.push(frames);
+    return racePreviewAbort(frames.start(), signal).then(() => undefined);
+  };
+
   try {
-    const { searchId, resultCount } = await cdp.send<{ searchId: string; resultCount: number }>(
-      "DOM.performSearch",
-      { query: previewCandidates, includeUserAgentShadowDOM: false },
+    await attach(root);
+    while (pending.length > 0) {
+      const batch = pending.splice(0, pending.length);
+      await Promise.all(batch);
+      if (attachFailed || limitExceeded || signal.aborted) {
+        await closeAll();
+        return null;
+      }
+    }
+    attaching = false;
+    if (attachFailed || limitExceeded || signal.aborted) {
+      await closeAll();
+      return null;
+    }
+  } catch {
+    await closeAll();
+    return null;
+  }
+
+  return {
+    sessions,
+    limitExceeded: () => limitExceeded || attachFailed,
+    close: closeAll,
+  };
+}
+
+/**
+ * Inspector searches also visit closed author shadow roots without serializing DOM nodes.
+ * Withhold the picture if any sensitive field or frame owner escaped the isolated-world walk.
+ */
+async function previewCoverageComplete(
+  cdp: CdpSession,
+  checked: number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    await racePreviewAbort(cdp.send("DOM.enable"), signal);
+  } catch {
+    return false;
+  }
+  try {
+    const { searchId, resultCount } = await racePreviewAbort(
+      cdp.send<{ searchId?: string; resultCount?: number }>("DOM.performSearch", {
+        query: previewCandidateSelector,
+        includeUserAgentShadowDOM: false,
+      }),
+      signal,
     );
     if (!searchId) return false;
-    await cdp.send("DOM.discardSearchResults", { searchId });
+    await racePreviewAbort(cdp.send("DOM.discardSearchResults", { searchId }), signal);
     return resultCount === checked;
+  } catch {
+    return false;
   } finally {
-    await cdp.send("DOM.disable");
+    const disable = cdp.send("DOM.disable").catch(() => undefined);
+    if (!signal.aborted) await racePreviewAbort(disable, signal).catch(() => undefined);
   }
+}
+
+function serializePreviewFrameEval(
+  token: string,
+  phase: PreviewCheckPhase,
+  timeoutMs: number,
+): string {
+  // Match editingObserverSource: tsx / esbuild --keep-names emits __name(...) helpers inside
+  // serialized functions; define a local shim so the isolated world never throws ReferenceError.
+  return `(() => {
+  const __name = (target, value) => Object.defineProperty(target, "name", { value, configurable: true });
+  return (${previewFrameAllowed.toString()})(${JSON.stringify(token)}, ${JSON.stringify(phase)}, ${timeoutMs}, true, ${JSON.stringify(previewCandidateSelector)});
+})()`;
+}
+
+function parsePreviewFrameCoverage(value: unknown): PreviewFrameCoverage | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const verdict = record.verdict;
+  const checked = record.checked;
+  const ownChecked = record.ownChecked;
+  if (
+    (verdict !== true && verdict !== "cross-origin") ||
+    typeof checked !== "number" ||
+    !Number.isSafeInteger(checked) ||
+    checked < 0 ||
+    typeof ownChecked !== "number" ||
+    !Number.isSafeInteger(ownChecked) ||
+    ownChecked < 0 ||
+    ownChecked > checked
+  )
+    return null;
+  return { verdict, checked, ownChecked };
 }
 
 export class BrowserController {
@@ -3077,8 +3255,23 @@ export class BrowserController {
     return () => undefined;
   }
 
+  private readonly previewAutoAttach = new Map<
+    BrowserSurfaceId,
+    { readonly abort: () => void; readonly done: Promise<void> }
+  >();
+
   private async editingObserver(surfaceId: BrowserSurfaceId): Promise<PageEditingObserver> {
     let entry = this.observers.get(surfaceId);
+    if (!entry) {
+      // Yield temporary preview OOPIF auto-attach before installing the editing observer so
+      // Chromium delivers every attachedToTarget event cleanly to the new observer.
+      const activePreview = this.previewAutoAttach.get(surfaceId);
+      if (activePreview) {
+        activePreview.abort();
+        await activePreview.done;
+        entry = this.observers.get(surfaceId);
+      }
+    }
     if (!entry) {
       const binding = this.ledger.binding(surfaceId);
       if (!binding) throw new BrowserRuntimeError("not_found", "The editing surface closed.");
@@ -4124,10 +4317,12 @@ export class BrowserController {
     const layout = this.ledger.viewportOf(id);
     if (!layout || !binding || !parameters?.documentId) return null;
     const { page, surface } = binding;
+    const localAbort = new AbortController();
+    const previewSignal = AbortSignal.any([signal, localAbort.signal]);
     const current = () => {
       const now = this.ledger.binding(id);
       return (
-        !signal.aborted &&
+        !previewSignal.aborted &&
         !this.closed &&
         now?.page === page &&
         !page.isClosed() &&
@@ -4146,57 +4341,309 @@ export class BrowserController {
       );
     };
     if (!current() || !/^https?:\/\//u.test(surface.url)) return null;
-    // Some sessions have no editing observer. Require an affirmative answer in the
-    // same isolated world on both sides of the capture, even in those sessions.
-    const { executionContextId } = await binding.cdp.send<{ executionContextId: number }>(
-      "Page.createIsolatedWorld",
-      { frameId: binding.targetId, worldName: "opensteer-preview" },
+    if (page.capturePreview) {
+      if (await this.observers.get(id)?.observer.sensitive()) return null;
+      const captured = await page.capturePreview({
+        signal: previewSignal,
+        expectedUrl: surface.url,
+      });
+      if (
+        !captured ||
+        captured.url !== surface.url ||
+        !current() ||
+        (await this.observers.get(id)?.observer.sensitive())
+      )
+        return null;
+      return Buffer.from(captured.bytes).toString("base64");
+    }
+    // Some sessions have no editing observer. Require an affirmative isolated-world walk +
+    // Chromium DOM.performSearch coverage match on both sides of the capture across the main
+    // frame, closed author shadow roots, same-process subframes, and nested OOPIFs.
+    const { executionContextId } = await racePreviewAbort(
+      binding.cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", {
+        frameId: binding.targetId,
+        worldName: "opensteer-preview",
+      }),
+      previewSignal,
     );
     if (!Number.isSafeInteger(executionContextId)) return null;
     const token = randomUUID();
-    const allowed = async (before: boolean) => {
-      if (!current() || (await this.observers.get(id)?.observer.sensitive())) return false;
-      const { result, exceptionDetails } = await binding.cdp.send<{
-        result?: { value?: unknown };
-        exceptionDetails?: unknown;
-      }>("Runtime.evaluate", {
-        contextId: executionContextId,
-        expression: `(${previewCoverage.toString()})(${JSON.stringify(token)}, ${before}, ${browserTabPreviewLimits.captureMs}, ${JSON.stringify(previewCandidates)})`,
-        returnByValue: true,
-        silent: true,
-      });
-      const checked = result?.value;
-      if (
-        exceptionDetails ||
-        typeof checked !== "number" ||
-        !Number.isSafeInteger(checked) ||
-        checked < 0 ||
-        !current()
-      )
-        return false;
-      return (await previewCoverageComplete(binding.cdp, checked)) && current();
+    const installedGuards: { readonly cdp: CdpSession; readonly contextId: number }[] = [];
+    let cleanedGuards = false;
+    const evalFrame = async (
+      cdp: CdpSession,
+      contextId: number,
+      phase: PreviewCheckPhase,
+    ): Promise<PreviewFrameCoverage | null> => {
+      const { result, exceptionDetails } = await racePreviewAbort(
+        cdp.send<{
+          result?: { value?: unknown };
+          exceptionDetails?: unknown;
+        }>("Runtime.evaluate", {
+          contextId,
+          expression: serializePreviewFrameEval(token, phase, browserTabPreviewLimits.captureMs),
+          returnByValue: true,
+          silent: true,
+        }),
+        previewSignal,
+      );
+      if (exceptionDetails) return null;
+      return parsePreviewFrameCoverage(result?.value);
     };
-    if (!(await allowed(true))) return null;
-    const { width, height, maxHeightRatio, maxBytes } = browserTabPreviewLimits;
-    const clipHeight = Math.min(layout.height, Math.round(layout.width * maxHeightRatio));
-    const { data } = await page.captureViewport(
-      {
-        format: "jpeg",
-        layout,
-        pageScale: 1,
-        quality: 70,
-        maxImageBytes: maxBytes,
-        clip: {
-          x: 0,
-          y: 0,
-          width: layout.width,
-          height: clipHeight,
-          scale: Math.min(1, width / layout.width, height / clipHeight),
-        },
-      },
-      signal,
-    );
-    return (await allowed(false)) ? data : null;
+    const snapshotTargetTrees = async (
+      childSessions: ReadonlySet<CdpSession>,
+    ): Promise<Map<string, PreviewFrameTreeEntry> | null> => {
+      if (childSessions.size > maxPreviewFrames) return null;
+      const orderedTargets: CdpSession[] = [...childSessions, binding.cdp];
+      const results = await Promise.all(
+        orderedTargets.map(async (target) => ({
+          target,
+          tree: await racePreviewAbort(
+            target.send<{ frameTree?: unknown }>("Page.getFrameTree"),
+            previewSignal,
+          ).catch(() => null),
+        })),
+      );
+      const frames = new Map<string, PreviewFrameTreeEntry>();
+      for (const { target, tree } of results) {
+        if (!tree?.frameTree) return null;
+        const entries: PreviewFrameTreeEntry[] = [];
+        if (!collectFrameTreeEntries(tree.frameTree, target, entries)) return null;
+        for (const entry of entries) {
+          const existing = frames.get(entry.id);
+          if (!existing) {
+            frames.set(entry.id, entry);
+          } else {
+            // Preserve the child OOPIF target as the owning session while merging any child IDs.
+            const mergedChildren = [...existing.childIds];
+            for (const cid of entry.childIds) {
+              if (!mergedChildren.includes(cid)) mergedChildren.push(cid);
+            }
+            frames.set(entry.id, {
+              ...existing,
+              parentId: existing.parentId ?? entry.parentId,
+              childIds: mergedChildren,
+            });
+          }
+          if (frames.size > maxPreviewFrames + 1) return null;
+        }
+      }
+      return frames;
+    };
+    const currentChildSessions = (
+      attached: Awaited<ReturnType<typeof attachPreviewChildSessions>>,
+    ): Set<CdpSession> | null => {
+      if (attached) {
+        if (attached.limitExceeded()) return null;
+        return new Set(attached.sessions);
+      }
+      const observer = this.observers.get(id)?.observer;
+      if (!observer || observer.childOverflowed()) return null;
+      return new Set(observer.childCdpSessions());
+    };
+    const verifyTargetsCoverage = async (
+      childSessions: ReadonlySet<CdpSession>,
+      mainOwnChecked: number,
+      children: readonly { readonly cdp: CdpSession; readonly ownChecked: number }[],
+    ): Promise<boolean> => {
+      const expectedByTarget = new Map<CdpSession, number>([[binding.cdp, mainOwnChecked]]);
+      for (const target of childSessions) expectedByTarget.set(target, 0);
+      for (const child of children) {
+        expectedByTarget.set(child.cdp, (expectedByTarget.get(child.cdp) ?? 0) + child.ownChecked);
+      }
+      const results = await Promise.all(
+        [...expectedByTarget.entries()].map(([target, expected]) =>
+          previewCoverageComplete(target, expected, previewSignal),
+        ),
+      );
+      return results.every(Boolean);
+    };
+
+    let tempFrames: Awaited<ReturnType<typeof attachPreviewChildSessions>> = null;
+    let previewAutoAttachRelease: (() => void) | null = null;
+    try {
+      if (!current() || (await this.observers.get(id)?.observer.sensitive())) return null;
+      const mainBefore = await evalFrame(binding.cdp, executionContextId, "before");
+      if (mainBefore) installedGuards.push({ cdp: binding.cdp, contextId: executionContextId });
+      if (!mainBefore || !current()) return null;
+      const needsMultiFrame = mainBefore.verdict === "cross-origin";
+      const checkedChildren: {
+        readonly frameId: string;
+        readonly cdp: CdpSession;
+        readonly contextId: number;
+        readonly before: PreviewFrameCoverage;
+      }[] = [];
+      let beforeSessions: Set<CdpSession> | null = null;
+      let beforeFrames: Map<string, PreviewFrameTreeEntry> | null = null;
+
+      if (!needsMultiFrame) {
+        if (
+          !(await previewCoverageComplete(binding.cdp, mainBefore.checked, previewSignal)) ||
+          !current()
+        )
+          return null;
+      } else {
+        const observer = this.observers.get(id)?.observer;
+        if (!observer) {
+          if (this.previewAutoAttach.has(id)) return null;
+          const gate = Promise.withResolvers<void>();
+          const entry = { abort: () => localAbort.abort(), done: gate.promise };
+          this.previewAutoAttach.set(id, entry);
+          previewAutoAttachRelease = () => {
+            if (this.previewAutoAttach.get(id) === entry) this.previewAutoAttach.delete(id);
+            gate.resolve();
+          };
+          tempFrames = await attachPreviewChildSessions(binding.cdp, previewSignal);
+          if (!tempFrames) return null;
+        }
+        beforeSessions = currentChildSessions(tempFrames);
+        if (!beforeSessions) return null;
+        beforeFrames = await snapshotTargetTrees(beforeSessions);
+        if (!beforeFrames) return null;
+        const childFrameEntries = [...beforeFrames.values()].filter(
+          (entry) => entry.id !== binding.targetId,
+        );
+        if (childFrameEntries.length === 0 || childFrameEntries.length > maxPreviewFrames)
+          return null;
+
+        const childResults = await Promise.all(
+          childFrameEntries.map(async (entry) => {
+            if (!current()) return null;
+            const world = await racePreviewAbort(
+              entry.owner.send<{ executionContextId: number }>("Page.createIsolatedWorld", {
+                frameId: entry.id,
+                worldName: "opensteer-preview",
+              }),
+              previewSignal,
+            ).catch(() => null);
+            if (!world || !Number.isSafeInteger(world.executionContextId)) return null;
+            const coverage = await evalFrame(entry.owner, world.executionContextId, "before").catch(
+              () => null,
+            );
+            if (!coverage) return null;
+            installedGuards.push({ cdp: entry.owner, contextId: world.executionContextId });
+            return {
+              frameId: entry.id,
+              cdp: entry.owner,
+              contextId: world.executionContextId,
+              before: coverage,
+            };
+          }),
+        );
+        for (const result of childResults) {
+          if (!result) return null;
+          checkedChildren.push(result);
+        }
+        const checkedIds = new Set(checkedChildren.map((c) => c.frameId));
+        // If any child frame reported a nested cross-origin iframe, require an actual verified
+        // descendant frame (same-process childFrame or OOPIF whose parentId is this frame).
+        for (const child of checkedChildren) {
+          const entry = beforeFrames.get(child.frameId);
+          if (!entry) return null;
+          if (child.before.verdict === "cross-origin") {
+            const hasVerifiedDescendant =
+              entry.childIds.some((cid) => checkedIds.has(cid)) ||
+              [...beforeFrames.values()].some(
+                (other) =>
+                  other.id !== child.frameId &&
+                  other.parentId === child.frameId &&
+                  checkedIds.has(other.id),
+              );
+            if (!hasVerifiedDescendant) return null;
+          }
+        }
+        if (
+          !(await verifyTargetsCoverage(
+            beforeSessions,
+            mainBefore.ownChecked,
+            checkedChildren.map((child) => ({
+              cdp: child.cdp,
+              ownChecked: child.before.ownChecked,
+            })),
+          ))
+        )
+          return null;
+        const sessionsAfterSetup = currentChildSessions(tempFrames);
+        if (!sessionsAfterSetup || !sameCdpSessionSet(beforeSessions, sessionsAfterSetup))
+          return null;
+        if (!current()) return null;
+      }
+
+      const { width, height, maxHeightRatio, maxBytes } = browserTabPreviewLimits;
+      const clipHeight = Math.min(layout.height, Math.round(layout.width * maxHeightRatio));
+      // Always race captureViewport against previewSignal so a stalled backend screenshot cannot
+      // hold previewAutoAttach or block editingObserver() past abort/timeout.
+      const { data } = await racePreviewAbort(
+        page.captureViewport(
+          {
+            format: "jpeg",
+            layout,
+            pageScale: 1,
+            quality: 70,
+            maxImageBytes: maxBytes,
+            clip: {
+              x: 0,
+              y: 0,
+              width: layout.width,
+              height: clipHeight,
+              scale: Math.min(1, width / layout.width, height / clipHeight),
+            },
+          },
+          previewSignal,
+        ),
+        previewSignal,
+      );
+      if (!current() || (await this.observers.get(id)?.observer.sensitive())) return null;
+      const mainAfter = await evalFrame(binding.cdp, executionContextId, "after");
+      if (!mainAfter || !current()) return null;
+      if (!needsMultiFrame) {
+        cleanedGuards = true;
+        if (mainAfter.verdict !== true) return null;
+        return (await previewCoverageComplete(binding.cdp, mainAfter.checked, previewSignal)) &&
+          current()
+          ? data
+          : null;
+      }
+      if (!beforeSessions || !beforeFrames) return null;
+      const afterSessions = currentChildSessions(tempFrames);
+      if (!afterSessions || !sameCdpSessionSet(beforeSessions, afterSessions)) return null;
+      const afterFrames = await snapshotTargetTrees(afterSessions);
+      if (!afterFrames || !samePreviewFrameMap(beforeFrames, afterFrames)) return null;
+      const afterVerdicts = await Promise.all(
+        checkedChildren.map(async (child) => ({
+          child,
+          coverage: await evalFrame(child.cdp, child.contextId, "after").catch(() => null),
+        })),
+      );
+      cleanedGuards = true;
+      const afterChildren: { readonly cdp: CdpSession; readonly ownChecked: number }[] = [];
+      for (const { child, coverage } of afterVerdicts) {
+        if (!coverage) return null;
+        if (child.before.verdict === true && coverage.verdict === "cross-origin") return null;
+        afterChildren.push({ cdp: child.cdp, ownChecked: coverage.ownChecked });
+      }
+      if (!(await verifyTargetsCoverage(afterSessions, mainAfter.ownChecked, afterChildren)))
+        return null;
+      if (!current()) return null;
+      return data;
+    } finally {
+      // Never block previewAutoAttach release or editingObserver() on a stalled renderer:
+      // fire-and-forget cleanup RPCs (renderer timers also self-expire) before closing auto-attach.
+      if (!cleanedGuards && installedGuards.length > 0) {
+        for (const { cdp, contextId } of installedGuards) {
+          void cdp
+            .send("Runtime.evaluate", {
+              contextId,
+              expression: serializePreviewFrameEval(token, "cleanup", 0),
+              returnByValue: true,
+              silent: true,
+            })
+            .catch(() => undefined);
+        }
+      }
+      await tempFrames?.close();
+      previewAutoAttachRelease?.();
+    }
   }
 
   private async dispatchHostRead(

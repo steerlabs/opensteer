@@ -158,11 +158,15 @@ function reset(cache: ClientStillCache, still: Still): void {
  * locked, a permission missing): the Home drops that still, and a protected picture leaves every
  * screen, including a form mounted later from this cache.
  */
-export function forgetTabStill(hostClient: HostClient, tabId: string): void {
+export function forgetTabStill(
+  hostClient: HostClient,
+  tabId: string,
+  options?: { readonly untilCleanCapture?: boolean },
+): void {
   const cache = caches.get(hostClient);
   const still = cache?.stills.get(tabId);
   if (cache && still) reset(cache, still);
-  withholdTabPreview(hostClient, tabId);
+  withholdTabPreview(hostClient, tabId, options);
 }
 
 /**

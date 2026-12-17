@@ -539,7 +539,9 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     this.transportQueueBytes = 0;
     this.#pendingPicture = null;
   }
-  async capturePreview(input: Input<"capturePreview">) {
+  async capturePreview(
+    input: Input<"capturePreview">,
+  ): Promise<{ base64: string; width: number; height: number } | { protected: true } | null> {
     this.#check(input, "capturePreview");
     const tab = this.tabs.get(input.surfaceId);
     if (

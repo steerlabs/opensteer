@@ -315,12 +315,18 @@ public final class PhoneBrowserModule: Module {
     }
     browserAsyncFunction("capturePreview") { (input: BrowserPreviewInput) async throws -> [String: Any]? in
       guard #available(iOS 17, *) else { return nil }
-      guard let result = try await Self.capturePreview(input) else { return nil }
-      return [
-        "base64": result.base64,
-        "width": result.width,
-        "height": result.height,
-      ]
+      switch try await Self.capturePreview(input) {
+      case .captured(let base64, let width, let height):
+        return [
+          "base64": base64,
+          "width": width,
+          "height": height,
+        ]
+      case .protected:
+        return ["protected": true]
+      case .unavailable:
+        return nil
+      }
     }
     browserAsyncFunction("stageChunk") { (input: BrowserStageInput) async throws -> [String: Any] in
       guard #available(iOS 17, *) else { throw BrowserRefusal.unsupportedOperation }
@@ -384,7 +390,7 @@ public final class PhoneBrowserModule: Module {
     return artifact
   }
 
-  @available(iOS 17, *) @MainActor private static func capturePreview(_ input: BrowserPreviewInput) async throws -> (base64: String, width: Int, height: Int)? {
+  @available(iOS 17, *) @MainActor private static func capturePreview(_ input: BrowserPreviewInput) async throws -> PreviewCaptureOutcome {
     try await PhoneBrowserPool.shared.capture.preview(
       tabId: input.surfaceId,
       maxWidth: input.maxWidth,

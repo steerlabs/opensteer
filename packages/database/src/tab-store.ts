@@ -207,14 +207,6 @@ const restoreUrl = z
 export function storablePageUrl(value: string): boolean {
   return restoreUrl.safeParse(value).success;
 }
-function pageOrigin(value: string): string {
-  if (value === "about:blank") return "about:blank";
-  try {
-    return new URL(value).origin;
-  } catch {
-    return value;
-  }
-}
 
 /** Distinguishes checked web previews from older unverified poster and screenshot hashes. */
 export const checkedPagePreviewPrefix = "web2-";
@@ -222,7 +214,12 @@ export const checkedPagePreviewPrefix = "web2-";
 /** A remote picture belongs to the exact bound page that the runtime checked. */
 export interface TabPreviewTarget {
   readonly generation?: number | undefined;
+  readonly url?: string | undefined;
+  readonly documentId?: string | undefined;
   readonly page?: { readonly sessionId: BrowserSessionId; readonly url: string } | undefined;
+  /** Optional live-document check for bound phone uploads, invoked inside the tab lock. */
+  readonly isBoundDocumentCurrent?:
+    ((sessionId: BrowserSessionId, documentId: string) => boolean) | undefined;
 }
 
 function phoneProfiles(database: TabDatabase) {
@@ -239,10 +236,31 @@ async function allowsPreview(
 ): Promise<boolean> {
   if (row.closedAt || isGuestPageTab(row)) return false;
   if (target.generation !== undefined && row.generation !== target.generation) return false;
+  if (target.url !== undefined && row.url !== target.url) return false;
   // Generic uploads are for device-local tabs and displays. Remote browser pages must
   // pass through the runtime's checked capture, including at the locked write below.
   if (!target.page) {
-    if (row.pageBinding) return false;
+    if (row.pageBinding) {
+      // Phone WebView tabs can be bound by an agent or remote viewer while the phone still
+      // owns native WebView capture and uploads privacy-checked JPEGs fenced by exact URL,
+      // generation, and live document identity (blocking delayed uploads across same-URL reloads).
+      if (
+        row.kind !== "page" ||
+        !row.profileId ||
+        target.url === undefined ||
+        target.generation === undefined ||
+        target.documentId === undefined
+      )
+        return false;
+      if (
+        target.isBoundDocumentCurrent &&
+        !target.isBoundDocumentCurrent(row.pageBinding.sessionId, target.documentId)
+      )
+        return false;
+      return !!(await phoneProfiles(database)
+        .where("id", "=", row.profileId)
+        .executeTakeFirst(databaseOperationOptions()));
+    }
     // Only local pages can be created unbound. Closing also unbinds remote pages,
     // so a reopened page must positively identify a phone WebView before uploading.
     if (row.kind !== "page" || row.generation === 1) return true;
@@ -1355,18 +1373,15 @@ export class TabStore {
           }
           const title = outsideName(entry.title, 1024);
           const url = storablePageUrl(entry.url) ? entry.url : (existing.url ?? "about:blank");
-          const crossOrigin =
-            existing.previewRef !== null &&
-            existing.url !== null &&
-            pageOrigin(existing.url) !== pageOrigin(url);
+          const clearPreview = existing.previewRef !== null && existing.url !== url;
           if (
             existing.title !== title ||
             existing.url !== url ||
             existing.profileName !== entry.profileName ||
-            crossOrigin
+            clearPreview
           ) {
             updateValues.push(
-              sql`(${entry.tabId}, ${title}, ${url}, ${entry.profileName}::text, ${crossOrigin}::boolean)`,
+              sql`(${entry.tabId}, ${title}, ${url}, ${entry.profileName}::text, ${clearPreview}::boolean)`,
             );
             changedTabIds.add(entry.tabId);
           }
@@ -1808,11 +1823,9 @@ export class TabStore {
     const unchecked = eb.and([
       eb("kind", "=", "page"),
       sql<boolean>`preview_ref !~ ${`^${checkedPagePreviewPrefix}[A-Za-z0-9_-]{32}$`}`,
-      eb.or([
-        eb("pageBinding", "is not", null),
-        // Closed and reopened browser tabs have already released their bindings.
-        eb.and([eb("generation", ">", 1), eb("profileId", "not in", phoneProfiles(this.database))]),
-      ]),
+      // Closed and reopened browser tabs have already released their bindings.
+      eb.or([eb("pageBinding", "is not", null), eb("generation", ">", 1)]),
+      eb.or([eb("profileId", "is", null), eb("profileId", "not in", phoneProfiles(this.database))]),
     ]);
     const rows = await this.database
       .selectFrom("personalTabs")

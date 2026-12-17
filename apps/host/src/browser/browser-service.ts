@@ -1229,6 +1229,9 @@ export class BrowserService {
   readonly #runPlaces: RunPlaceRecorder;
 
   readonly #tabDescriptorTimers = new Map<BrowserSessionId, NodeJS.Timeout>();
+  /** Non-Guest surfaces an agent acted on whose preview should refresh once acting settles. */
+  readonly #previewAfterActing = new Map<BrowserSessionId, Set<string>>();
+  readonly #previewRetryTimers = new Map<string, () => void>();
   /**
    * The pages that are ending, by (session, surface). A tab's close registers its page here inside
    * the close's own commit, so a page whose tab has closed is never reused, never bound and never
@@ -2200,9 +2203,18 @@ export class BrowserService {
         onTabDocument: (surfaceId, documentId, state, url) => {
           this.#tabStills.settle(surfaceId, documentId, undefined, { url });
           this.#media?.setTargetDocument(sessionId, surfaceId, documentId);
-          if (state === "asleep") this.#media?.notifyTargetAsleep(sessionId, surfaceId);
-          else if (state === "live") this.#media?.notifyTargetAwake(sessionId, surfaceId);
-          else if (state === "removed") this.#media?.notifyTargetClosed(sessionId, surfaceId);
+          if (state === "asleep") {
+            this.#dropPendingAgentPreview(sessionId, surfaceId);
+            this.#media?.notifyTargetAsleep(sessionId, surfaceId);
+          } else if (state === "live") {
+            this.#media?.notifyTargetAwake(sessionId, surfaceId);
+            if (this.#previewAfterActing.get(sessionId)?.has(surfaceId)) {
+              this.#captureSettledAgentPreviews(sessionId, this.#activityClock.now());
+            }
+          } else if (state === "removed") {
+            this.#dropPendingAgentPreview(sessionId, surfaceId);
+            this.#media?.notifyTargetClosed(sessionId, surfaceId);
+          }
         },
         onViewerInput: (userId, surfaceId) => {
           this.#media?.markViewerInput(userId, sessionId, surfaceId);
@@ -2258,6 +2270,7 @@ export class BrowserService {
           if (this.#brokers.get(sessionId) === broker) {
             this.#media?.notifySessionEnded(sessionId);
             this.#brokers.delete(sessionId);
+            this.#clearPendingAgentPreviews(sessionId);
             this.#dropSessionHolds(sessionId);
             this.#sessionProfiles.delete(sessionId);
           }
@@ -2862,18 +2875,27 @@ export class BrowserService {
   }
 
   /** Only the runtime's bounded, privacy-checked capture can enter the web preview cache. */
-  async #capturePagePreview(sessionId: BrowserSessionId, page: BrowserTabRecord): Promise<void> {
+  async #capturePagePreview(sessionId: BrowserSessionId, page: BrowserTabRecord): Promise<boolean> {
     const broker = this.#brokers.get(sessionId);
-    const generation = broker?.pageGenerations.get(page.id);
     const ownerId = broker?.ownerId;
+    if (!broker?.tabPreview || !ownerId || page.url === "about:blank" || !storablePageUrl(page.url))
+      return false;
+    // Commit any queued URL / documentChanged descriptor update before capturing so database
+    // persistence sees the settled URL and a late 100ms descriptor flush never clears the new preview.
     if (
-      !broker?.tabPreview ||
-      !ownerId ||
-      generation === undefined ||
-      page.url === "about:blank" ||
-      !storablePageUrl(page.url)
-    )
-      return;
+      this.#workspaceTabs &&
+      (this.#tabDescriptorTimers.has(sessionId) ||
+        broker.hasTabChanges ||
+        this.#sessionOperations.has(`catalog:${sessionId}`))
+    ) {
+      try {
+        await this.#flushTabDescriptors(sessionId, broker);
+      } catch {
+        return false;
+      }
+    }
+    const generation = broker.pageGenerations.get(page.id);
+    if (generation === undefined) return false;
     const current = () => {
       const now = broker.tabRecord(page.id);
       return (
@@ -2890,14 +2912,20 @@ export class BrowserService {
         !now.pendingUrl
       );
     };
-    if (!current()) return;
+    if (!current()) return false;
+    let captured = false;
     await this.#tabStills.fill(
       page.id,
       page.documentId,
       { ownerId, generation, page: { sessionId, url: page.url }, memoryOnly: !broker.profileId },
-      () => broker.captureTabPreview(page),
+      async () => {
+        const data = await broker.captureTabPreview(page);
+        if (data) captured = true;
+        return data;
+      },
       current,
     );
+    return captured && current();
   }
 
   async readContextCandidate(
@@ -5160,6 +5188,17 @@ export class BrowserService {
     const previous = actor.surfaces.get(activity.surfaceId);
     const wasActing = previous !== undefined && at - previous.at < this.#actingWindowMs;
     actor.surfaces.set(activity.surfaceId, { ...previous, at, seq: activity.seq });
+    if (broker.tabPreview && broker.profileId !== null) {
+      const retryKey = `${sessionId}:${activity.surfaceId}`;
+      this.#previewRetryTimers.get(retryKey)?.();
+      this.#previewRetryTimers.delete(retryKey);
+      let surfaces = this.#previewAfterActing.get(sessionId);
+      if (!surfaces) {
+        surfaces = new Set();
+        this.#previewAfterActing.set(sessionId, surfaces);
+      }
+      surfaces.add(activity.surfaceId);
+    }
     // A tab an agent starts working in is slept last from now on (TS12).
     if (this.#requestPins.size || !previous) broker.refreshSessionState();
     void this.#recordActorUse(actor, activity.surfaceId);
@@ -9786,6 +9825,7 @@ export class BrowserService {
     if (!broker) return;
     this.#endPersonUse(broker.groupId);
     this.#brokers.delete(sessionId);
+    this.#clearPendingAgentPreviews(sessionId);
     this.#media?.notifySessionEnded(sessionId);
     this.#taskPageOpens.delete(sessionId);
     this.#dropSessionHolds(sessionId);
@@ -9808,6 +9848,9 @@ export class BrowserService {
     for (const actor of this.#actors.values()) this.#clearActor(actor);
     for (const timer of this.#tabDescriptorTimers.values()) clearTimeout(timer);
     this.#tabDescriptorTimers.clear();
+    for (const cancel of this.#previewRetryTimers.values()) cancel();
+    this.#previewRetryTimers.clear();
+    this.#previewAfterActing.clear();
     for (const timer of this.#activityTimers.values()) clearTimeout(timer);
     this.#activityTimers.clear();
     this.#activityPending.clear();
@@ -10357,9 +10400,18 @@ export class BrowserService {
             onTabDocument: (surfaceId, documentId, state, url) => {
               this.#tabStills.settle(surfaceId, documentId, undefined, { url });
               this.#media?.setTargetDocument(sessionId, surfaceId, documentId);
-              if (state === "asleep") this.#media?.notifyTargetAsleep(sessionId, surfaceId);
-              else if (state === "live") this.#media?.notifyTargetAwake(sessionId, surfaceId);
-              else if (state === "removed") this.#media?.notifyTargetClosed(sessionId, surfaceId);
+              if (state === "asleep") {
+                this.#dropPendingAgentPreview(sessionId, surfaceId);
+                this.#media?.notifyTargetAsleep(sessionId, surfaceId);
+              } else if (state === "live") {
+                this.#media?.notifyTargetAwake(sessionId, surfaceId);
+                if (this.#previewAfterActing.get(sessionId)?.has(surfaceId)) {
+                  this.#captureSettledAgentPreviews(sessionId, this.#activityClock.now());
+                }
+              } else if (state === "removed") {
+                this.#dropPendingAgentPreview(sessionId, surfaceId);
+                this.#media?.notifyTargetClosed(sessionId, surfaceId);
+              }
             },
             onViewerInput: (userId, surfaceId) => {
               this.#media?.markViewerInput(userId, sessionId, surfaceId);
@@ -10538,6 +10590,7 @@ export class BrowserService {
           return { session, wasExisting: false };
         } catch (error) {
           this.#brokers.delete(sessionId);
+          this.#clearPendingAgentPreviews(sessionId);
           this.#media?.notifySessionEnded(sessionId);
           this.#taskPageOpens.delete(sessionId);
           this.#dropSessionHolds(sessionId);
@@ -11212,12 +11265,161 @@ export class BrowserService {
         ].filter((at) => at > now);
         if (deadlines.length) this.#scheduleActingEnd(sessionId, Math.min(...deadlines) - now);
         if (!commands?.size) this.#agentCommands.delete(sessionId);
+        this.#captureSettledAgentPreviews(sessionId, now);
         this.#invalidatePageSessions([sessionId]);
         this.#announcePresence(sessionId);
       },
       Math.max(0, delayMs),
     );
     this.#actingTimers.set(sessionId, cancel);
+  }
+
+  #clearPendingAgentPreviews(sessionId: BrowserSessionId): void {
+    this.#previewAfterActing.delete(sessionId);
+    const prefix = `${sessionId}:`;
+    for (const [key, cancel] of this.#previewRetryTimers) {
+      if (!key.startsWith(prefix)) continue;
+      cancel();
+      this.#previewRetryTimers.delete(key);
+    }
+  }
+
+  #dropPendingAgentPreview(sessionId: BrowserSessionId, surfaceId: string): void {
+    const pending = this.#previewAfterActing.get(sessionId);
+    if (pending) {
+      pending.delete(surfaceId);
+      if (!pending.size) this.#previewAfterActing.delete(sessionId);
+    }
+    const retryKey = `${sessionId}:${surfaceId}`;
+    this.#previewRetryTimers.get(retryKey)?.();
+    this.#previewRetryTimers.delete(retryKey);
+  }
+
+  #captureSettledAgentPreviews(sessionId: BrowserSessionId, now: number): void {
+    const pending = this.#previewAfterActing.get(sessionId);
+    if (!pending?.size) return;
+    const broker = this.#brokers.get(sessionId);
+    if (!broker?.live || !broker.tabPreview || broker.profileId === null) {
+      this.#clearPendingAgentPreviews(sessionId);
+      return;
+    }
+    const stillActing = new Set<string>();
+    for (const actor of this.#actors.values()) {
+      if (actor.sessionId !== sessionId) continue;
+      for (const [surfaceId, entry] of actor.surfaces) {
+        if (now - entry.at < this.#actingWindowMs) stillActing.add(surfaceId);
+      }
+    }
+    for (const surfaceId of pending) {
+      if (stillActing.has(surfaceId)) continue;
+      const page = broker.tabRecord(surfaceId);
+      if (!page || page.state !== "live" || page.navigationFailed) {
+        this.#dropPendingAgentPreview(sessionId, surfaceId);
+        continue;
+      }
+      if (page.loading || page.pendingUrl) continue;
+      pending.delete(surfaceId);
+      if (broker.hasSubscribedViewer(surfaceId)) {
+        this.#dropPendingAgentPreview(sessionId, surfaceId);
+        continue;
+      }
+      void this.#runSettledAgentPreview(sessionId, surfaceId, 1);
+    }
+    if (!pending.size) this.#previewAfterActing.delete(sessionId);
+  }
+
+  async #runSettledAgentPreview(
+    sessionId: BrowserSessionId,
+    surfaceId: string,
+    retriesLeft: number,
+  ): Promise<void> {
+    const retryKey = `${sessionId}:${surfaceId}`;
+    this.#previewRetryTimers.get(retryKey)?.();
+    this.#previewRetryTimers.delete(retryKey);
+    const broker = this.#brokers.get(sessionId);
+    if (
+      this.#closed ||
+      !broker?.live ||
+      !broker.tabPreview ||
+      broker.profileId === null ||
+      broker.hasSubscribedViewer(surfaceId)
+    )
+      return;
+    if (
+      this.#workspaceTabs &&
+      (this.#tabDescriptorTimers.has(sessionId) ||
+        broker.hasTabChanges ||
+        this.#sessionOperations.has(`catalog:${sessionId}`))
+    ) {
+      try {
+        await this.#flushTabDescriptors(sessionId, broker);
+      } catch {
+        if (
+          retriesLeft > 0 &&
+          !this.#closed &&
+          this.#brokers.get(sessionId) === broker &&
+          broker.live
+        ) {
+          const cancel = this.#activityClock.schedule(() => {
+            this.#previewRetryTimers.delete(retryKey);
+            void this.#runSettledAgentPreview(sessionId, surfaceId, retriesLeft - 1);
+          }, 800);
+          this.#previewRetryTimers.set(retryKey, cancel);
+        }
+        return;
+      }
+    }
+    if (this.#closed || this.#brokers.get(sessionId) !== broker || !broker.live) return;
+    if (broker.hasSubscribedViewer(surfaceId)) return;
+    const now = this.#activityClock.now();
+    for (const actor of this.#actors.values()) {
+      if (actor.sessionId !== sessionId) continue;
+      const entry = actor.surfaces.get(surfaceId);
+      if (entry && now - entry.at < this.#actingWindowMs) {
+        let surfaces = this.#previewAfterActing.get(sessionId);
+        if (!surfaces) {
+          surfaces = new Set();
+          this.#previewAfterActing.set(sessionId, surfaces);
+        }
+        surfaces.add(surfaceId);
+        return;
+      }
+    }
+    const page = broker.tabRecord(surfaceId);
+    if (!page || page.state !== "live" || page.navigationFailed) return;
+    if (page.loading || page.pendingUrl) {
+      let surfaces = this.#previewAfterActing.get(sessionId);
+      if (!surfaces) {
+        surfaces = new Set();
+        this.#previewAfterActing.set(sessionId, surfaces);
+      }
+      surfaces.add(surfaceId);
+      return;
+    }
+    const captured = await this.#capturePagePreview(sessionId, page);
+    if (captured || this.#closed || this.#brokers.get(sessionId) !== broker || !broker.live) return;
+    if (broker.hasSubscribedViewer(surfaceId)) return;
+    const after = broker.tabRecord(surfaceId);
+    if (!after || after.state !== "live" || after.navigationFailed) return;
+    if (after.documentId !== page.documentId) {
+      if (after.loading || after.pendingUrl) {
+        let surfaces = this.#previewAfterActing.get(sessionId);
+        if (!surfaces) {
+          surfaces = new Set();
+          this.#previewAfterActing.set(sessionId, surfaces);
+        }
+        surfaces.add(surfaceId);
+      } else {
+        void this.#runSettledAgentPreview(sessionId, surfaceId, 1);
+      }
+      return;
+    }
+    if (retriesLeft <= 0) return;
+    const cancel = this.#activityClock.schedule(() => {
+      this.#previewRetryTimers.delete(retryKey);
+      void this.#runSettledAgentPreview(sessionId, surfaceId, retriesLeft - 1);
+    }, 800);
+    this.#previewRetryTimers.set(retryKey, cancel);
   }
 
   #noteLastHeldSession(sessionId: BrowserSessionId, agentBindingId: string): void {
@@ -11258,13 +11460,20 @@ export class BrowserService {
     }
     for (const [sessionId, commands] of this.#agentCommands) {
       if (!commands.delete(agentBindingId)) continue;
-      if (commands.size === 0) this.#forgetActing(sessionId);
+      if (commands.size === 0) {
+        this.#forgetActing(sessionId, { keepPendingPreviews: true });
+      }
+      this.#captureSettledAgentPreviews(sessionId, now);
       this.#announcePresence(sessionId);
     }
   }
 
-  #forgetActing(sessionId: BrowserSessionId): void {
+  #forgetActing(
+    sessionId: BrowserSessionId,
+    options?: { readonly keepPendingPreviews?: boolean },
+  ): void {
     this.#agentCommands.delete(sessionId);
+    if (!options?.keepPendingPreviews) this.#clearPendingAgentPreviews(sessionId);
     const timer = this.#actingTimers.get(sessionId);
     timer?.();
     this.#actingTimers.delete(sessionId);
@@ -12813,6 +13022,10 @@ export class HostedBrowserBroker {
 
   tabRecord(surfaceId: string): BrowserTabRecord | undefined {
     return this.#tabs.rows.get(surfaceId);
+  }
+
+  hasSubscribedViewer(surfaceId: string): boolean {
+    return this.#runtimeTargets.has(surfaceId);
   }
 
   async captureTabPreview(page: BrowserTabRecord): Promise<string | null> {

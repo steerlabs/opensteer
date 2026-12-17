@@ -377,7 +377,7 @@ export interface PhoneBrowserNativePort {
       readonly expectedDocumentId?: string;
       readonly expectedUrl?: string;
     },
-  ): Promise<{ base64: string; width: number; height: number } | null>;
+  ): Promise<{ base64: string; width: number; height: number } | { protected: true } | null>;
   /** Checks native attachment authority; releasing the last permit disables debugging. */
   authorizeCdp(
     input: Epoch & {
