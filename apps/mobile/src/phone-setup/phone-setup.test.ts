@@ -179,6 +179,40 @@ describe("Set up this phone", () => {
     },
   );
 
+  it("never shows an app as on that iOS wasn't asked for, if apps are turned back on", async () => {
+    const { calls, controller } = fakeController({});
+    const hostClient = host(true);
+    const setApps = async (apps: boolean) => {
+      const { access } = hostClient.getSnapshot().machines[0]!;
+      await hostClient.updateMachineAccess({
+        deviceId: "rnr_phone",
+        expectedRevision: access!.revision,
+        policy: { ...access!.policy, use: true, apps },
+      });
+    };
+    await setApps(false);
+    // Off as each of the two chosen apps comes up, then on again as Ready reads what holds.
+    const reads = vi.spyOn(hostClient, "refresh");
+    const state = await new PhoneSetup(draft).run({
+      controller,
+      deploymentId,
+      draft,
+      hostClient,
+      notifications: {
+        choose: async () => {
+          reads
+            .mockResolvedValueOnce(undefined)
+            .mockResolvedValueOnce(undefined)
+            .mockImplementationOnce(async () => setApps(true));
+          return "on" as const;
+        },
+      },
+    });
+    expect(hostClient.getSnapshot().machines[0]!.access!.policy.apps).toBe(true);
+    expect(calls.filter((call) => call.startsWith("share:"))).toEqual([]);
+    expect(Object.values(state.apps)).toEqual(["off", "off", "off"]);
+  });
+
   it("applies Notifications Off without a prompt, and reads back how it settled", async () => {
     const { controller } = fakeController({});
     const off = { ...draft, apps: {}, notifications: false };

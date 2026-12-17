@@ -18,6 +18,7 @@ import { recordDesktopTelemetry } from "../../desktop/telemetry-store.js";
 import { AccessPanel } from "../access/access-panel.js";
 import { useAccessRead } from "../access/editor.js";
 import {
+  allowsApps,
   applySetupRules,
   ChangedElsewhere,
   setupAppSource,
@@ -96,7 +97,9 @@ export function HomeSetupStep({
     );
   }, [bridge.telemetry, emitTelemetry, phase]);
 
-  if (phase === "macos")
+  const held = home && read.data ? startingDraft(read.data, home) : null;
+  // Apps turned off elsewhere meanwhile need nothing from macOS: what holds now shows instead.
+  if (phase === "macos" && (!held || allowsApps(held.devices[0]!)))
     return (
       <MacosPhase
         bridge={bridge}
@@ -109,8 +112,7 @@ export function HomeSetupStep({
       />
     );
 
-  const current =
-    home && read.data ? edits.reduce(previewAccessChange, startingDraft(read.data, home)) : null;
+  const current = held && edits.reduce(previewAccessChange, held);
   if (!current)
     return (
       <SetupFrame progress={progress} stepKey="home-access" title={title} width="wide">
@@ -124,10 +126,12 @@ export function HomeSetupStep({
   const device = current.devices[0]!;
 
   async function save(view: AccessView, drawnFrom: AccessView, runnerId: string) {
+    // Stays on this step until the save lands, even if it is what turns apps on again.
+    setPhase("choose");
     setSaving(true);
     setError(null);
     const target = view.devices[0]!;
-    const useApps = !!target.apps && target.apps.rule !== "refuse";
+    const useApps = allowsApps(target);
     try {
       await applySetupRules(hostClient, view, runnerId, drawnFrom);
       setEdits([]);

@@ -188,7 +188,10 @@ export class PhoneSetup {
       for (const app of chosen) {
         if (completed.includes(app)) continue;
         // Apps turned off on this phone from elsewhere stay off, so iOS isn't asked for one.
-        if (host.devicesAvailable === true && !(await allowed()).apps) break;
+        if (host.devicesAvailable === true && !(await allowed()).apps) {
+          this.#set({ apps: { ...this.#state.apps, [app]: "off" } });
+          continue;
+        }
         this.#set({ phase: { kind: "asking", item: app } });
         if (controller.getState().changes[app]?.phase === "unknown") {
           await controller.check({ app, hostClient });

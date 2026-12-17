@@ -322,6 +322,28 @@ it("changes nothing on a joined computer it finds already on, and says where to 
   expect(container().textContent).not.toContain("Allow Computer Use");
 });
 
+it("asks macOS for nothing in a setup picked up again after apps were turned off", async () => {
+  const setup = await attach({ remote: "connect", runnerId: null, rules: true });
+  await render(setup);
+  await waitForText("What agents can use on this computer", "the access picker");
+  await act(async () => button("Add this computer").click());
+  await waitForText("Allow Computer Use", "the macOS step");
+  act(() => root?.unmount());
+  await setup.host.setAccess({
+    kind: "apps",
+    deviceId: DeviceIdSchema.parse(joinedComputer(setup).id),
+    rule: "refuse",
+  });
+  await render(setup);
+  await waitForText("Added", "the computer already added");
+  await vi.waitFor(() =>
+    expect(container().querySelector(".join-access__summary")?.textContent).toBe("Custom"),
+  );
+  expect(container().textContent).not.toContain("macOS needs");
+  await act(async () => button("Open Opensteer").click());
+  await waitForText("Sign out and remove this computer", "the workspace");
+});
+
 it("says when it can't read what an added computer allows, and reads it again", async () => {
   const setup = await attach({ remote: "connect", runnerId: null, rules: true });
   setup.bridge.computerUsePermissionsGet = async () => ({

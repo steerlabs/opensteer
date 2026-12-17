@@ -18,7 +18,7 @@ import {
 import { AccessPanel } from "../access/access-panel.js";
 import { useAccessRead } from "../access/editor.js";
 import { accessSummary } from "../access/access-panel-model.js";
-import { setupAppSource, setupFolderPicker, useAccessDraft } from "../access/setup.js";
+import { allowsApps, setupAppSource, setupFolderPicker, useAccessDraft } from "../access/setup.js";
 import { useShell } from "../app-shell.js";
 import { computerIcon } from "../computers/device-art.js";
 import { Dialog } from "../dialog.js";
@@ -76,7 +76,17 @@ export function SetUpThisMac({
   readonly bridge: OpensteerDesktopBridge;
   readonly device: ThisDevice;
 }) {
-  if (device.step === "macos") return <MacosStep bridge={bridge} device={device} />;
+  const { hostClient } = useShell();
+  const access = useAccessRead(hostClient);
+  const held = access.data?.devices.find((entry) => entry.deviceId === device.machineId);
+  // Read as it stands now: what was chosen may have been turned off elsewhere since. Access rules
+  // ask macOS only for apps; a Home without them also asks for files.
+  const { apps, files } =
+    device.rulesAvailable === true
+      ? { apps: !held || allowsApps(held), files: false }
+      : homeAllows(device.machine);
+  if (device.step === "macos" && (apps || files))
+    return <MacosStep apps={apps} bridge={bridge} device={device} files={files} />;
   return <AddComputer bridge={bridge} device={device} />;
 }
 
@@ -111,7 +121,7 @@ function AddComputer({
   const devicesId = useId();
   const accessId = useId();
   const dialogId = useId();
-  const phase = device.step === "ready" ? "added" : device.settingUp ? "adding" : "new";
+  const phase = device.step !== "choose" ? "added" : device.settingUp ? "adding" : "new";
   // Once added, what the Home holds for this computer, never the draft: it may have been on
   // already, or changed in Devices since.
   const access = useAccessRead(hostClient);
@@ -296,18 +306,17 @@ function draftPlatform(platform: ThisDevice["platform"]): DevicePlatform {
 
 /** macOS's own permissions for what was allowed, asked once this computer is added. */
 function MacosStep({
+  apps,
   bridge,
   device,
+  files,
 }: {
+  readonly apps: boolean;
   readonly bridge: OpensteerDesktopBridge;
   readonly device: ThisDevice;
+  readonly files: boolean;
 }) {
   const { grants, reload } = useMacosGrants(bridge);
-  const rules = device.rulesAvailable === true;
-  // Access rules ask only for apps. A Home without them asks for what it lets agents use here.
-  const allowed = homeAllows(device.machine);
-  const apps = rules || allowed.apps;
-  const files = !rules && allowed.files;
   return (
     <SetupFrame
       description={

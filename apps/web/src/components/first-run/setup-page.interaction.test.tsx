@@ -912,3 +912,27 @@ it("surfaces the onboarding telemetry toggle on Step 1, acknowledges notice on l
   for (let flush = 0; flush < 3; flush += 1) await act(async () => undefined);
   expect(recorded).toEqual([]);
 });
+
+it("leaves the macOS step for what holds now when apps are turned off elsewhere", async () => {
+  const { host } = await onHomeWithRules("denied");
+  const main = (await host.getAccess()).devices.find((device) => device.main)!;
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Allow Computer Use"), loaded);
+  });
+  await act(async () => {
+    await host.setAccess({ kind: "apps", deviceId: main.deviceId, rule: "refuse" });
+  });
+  await act(async () => {
+    await vi.waitFor(
+      () => expect(container.textContent).toContain("What can agents use on this computer?"),
+      loaded,
+    );
+  });
+  expect(container.textContent).not.toContain("Allow Computer Use");
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(homeNext).toHaveBeenCalledTimes(1), loaded);
+  });
+  expect((await host.getAccess()).devices.find((device) => device.main)!.apps!.rule).toBe("refuse");
+});

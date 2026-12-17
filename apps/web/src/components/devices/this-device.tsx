@@ -1,4 +1,4 @@
-import { AlreadyOn, applySetupRules } from "../access/setup.js";
+import { allowsApps, AlreadyOn, applySetupRules } from "../access/setup.js";
 import type { AccessView } from "@opensteer/client/access";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { deviceAccess, type DeviceInitialAccess, type MachineSummary } from "@opensteer/protocol";
@@ -268,9 +268,7 @@ export function useThisDeviceLifecycle(input: {
         const allowed = homeAllows(
           hostClient.getSnapshot().machines.find((entry) => entry.id === result.runnerId),
         );
-        const apps = target
-          ? target.access !== "none" && target.apps?.rule !== "refuse"
-          : allowed.apps;
+        const apps = target ? allowsApps(target) : allowed.apps;
         const files = !target && allowed.files;
         const grants =
           localStatus?.platform === "macos" && (apps || files)
