@@ -175,9 +175,35 @@ export class GrokHarnessDriver implements HarnessDriver {
     }
 
     const environment = await grokProcessEnvironment(context.environment, context.providerState);
+    const loggedIn = /you are logged in/iu;
+    const signedOut = /not authenticated|not logged in/iu;
+    const listModels = async () => {
+      const list = () =>
+        runGrokCommand(this.#dependencies, context, ["models"], environment.values);
+      const { output } = await list();
+      if (environment.apiKey === undefined && !loggedIn.test(output) && signedOut.test(output)) {
+        return (await list()).output;
+      }
+      return output;
+    };
+    // A subscription can briefly look signed out. Keep the CLI retry before skipping ACP.
+    let listing =
+      environment.apiKey === undefined
+        ? await listModels().catch(() => {
+            context.signal.throwIfAborted();
+            return undefined;
+          })
+        : undefined;
+    if (listing !== undefined && !loggedIn.test(listing)) {
+      if (/^you are not (?:authenticated|logged in)\.?\s*$/imu.test(listing)) {
+        return grokSignInRequired(context.providerState);
+      }
+      // Unrecognized output needs the usual post-initialize check.
+      listing = undefined;
+    }
+
     const initialized = await inspectGrokAcp(
       this.#dependencies,
-
       context.workingDirectory,
       environment.values,
       context.signal,
@@ -189,42 +215,13 @@ export class GrokHarnessDriver implements HarnessDriver {
     >();
     rememberGrokEfforts(modelEfforts, initializedModels);
     this.#modelEfforts.set(context.providerState.continuationKey, modelEfforts);
-    let modelResult = await runGrokCommand(
-      this.#dependencies,
-
-      context,
-      ["models"],
-      environment.values,
-    );
-    let authenticated =
-      environment.apiKey !== undefined || /you are logged in/iu.test(modelResult.output);
-    if (!authenticated && /not authenticated|not logged in/iu.test(modelResult.output)) {
-      modelResult = await runGrokCommand(
-        this.#dependencies,
-
-        context,
-        ["models"],
-        environment.values,
-      );
-      authenticated = /you are logged in/iu.test(modelResult.output);
+    listing ??= await listModels();
+    // Only Grok's own "not logged in" blocks: wording it does not recognise is no proof, and a
+    // run on an account that is signed out after all is refused by the provider, which says so.
+    if (environment.apiKey === undefined && !loggedIn.test(listing) && signedOut.test(listing)) {
+      return grokSignInRequired(context.providerState);
     }
-    if (environment.apiKey === undefined && !authenticated) {
-      return {
-        connections: [
-          {
-            authKind: "subscription",
-            connectionSlot: grokConnectionSlot,
-            label: "Grok",
-            logoutSupported: true,
-            status: "authentication-required",
-          },
-        ],
-        detail: grokAuthenticationDetail,
-        setupMethods: grokSetupMethods(context.providerState),
-        status: "authentication-required",
-      };
-    }
-    const listedModels = parseGrokModelsOutput(modelResult.output);
+    const listedModels = parseGrokModelsOutput(listing);
     const models = completeGrokModelCatalog(initializedModels, listedModels);
     if (models.length === 0) {
       return {
@@ -378,6 +375,23 @@ function grokSetupMethods(providerState: HarnessProviderState) {
   return providerState.kind === "isolated"
     ? ([grokDeviceSetupMethod, grokApiKeySetupMethod] as const)
     : ([grokDeviceSetupMethod] as const);
+}
+
+function grokSignInRequired(providerState: HarnessProviderState): HarnessInspectionResult {
+  return {
+    connections: [
+      {
+        authKind: "subscription",
+        connectionSlot: grokConnectionSlot,
+        label: "Grok",
+        logoutSupported: true,
+        status: "authentication-required",
+      },
+    ],
+    detail: grokAuthenticationDetail,
+    setupMethods: grokSetupMethods(providerState),
+    status: "authentication-required",
+  };
 }
 
 class GrokHarnessAdapter implements HarnessAdapter {

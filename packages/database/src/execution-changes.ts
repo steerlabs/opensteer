@@ -2,7 +2,11 @@ import { projectThreadState, publishRunQueue } from "./thread-status.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
 import { utf8ByteLength, utf8Prefix, type RunId, type ThreadId } from "@opensteer/core";
 import { sql, type Insertable, type Selectable, type Kysely, type InferResult } from "kysely";
-import { type PersonalMutation, type PersonalMutationTransaction } from "./personal-mutation.js";
+import type {
+  ExecutionRunChange,
+  PersonalMutation,
+  PersonalMutationTransaction,
+} from "./personal-mutation.js";
 import { itemColumns, itemView, type NodeFacts } from "./personal-sync-store.js";
 import { runUsageFromRow } from "./thread-row-mappers.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -141,10 +145,7 @@ export async function publishTranscriptRun(
 export async function recordExecutionRunChange(
   tx: PersonalMutationTransaction,
   mutation: PersonalMutation,
-  input: Omit<
-    Extract<import("./personal-mutation.js").PersonalCommitReaction, { type: "runChanged" }>,
-    "type" | "environmentId"
-  >,
+  input: ExecutionRunChange,
 ) {
   const run = await tx
     .updateTable("runs")

@@ -5,8 +5,10 @@ import type { TranscriptEntry } from "./client.js";
 import type { ThreadPlacementOption } from "./thread-placement.js";
 import {
   createUsageNoticeDismissals,
+  pausedTaskResumeText,
   usageLimitNotice,
   usageLimitNoticeText,
+  usageLimitRecoverySelection,
   type UsageLimitNoticeInput,
 } from "./usage-notice.js";
 
@@ -297,5 +299,71 @@ describe("createUsageNoticeDismissals", () => {
     });
     broken.dismiss("episode");
     expect(broken.getSnapshot()!.has("episode")).toBe(true);
+  });
+});
+
+describe("pausedTaskResumeText", () => {
+  const time = (at: number) =>
+    new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(at);
+  // Local times, so the words read the same in every zone the suite runs in.
+  const now = new Date(2026, 8, 5, 9, 1).getTime();
+  const iso = (at: number) => new Date(at).toISOString();
+
+  it("says the time the Home stored for continuing the task", () => {
+    const at = new Date(2026, 8, 5, 15, 40, 30).getTime();
+    expect(pausedTaskResumeText(iso(at), now)).toBe(`Continues automatically at ${time(at)}.`);
+  });
+
+  it("names the day of a time that is not today", () => {
+    const at = new Date(2026, 8, 7, 2, 43, 30).getTime();
+    const day = new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(at);
+    expect(pausedTaskResumeText(iso(at), now)).toBe(
+      `Continues automatically ${day} at ${time(at)}.`,
+    );
+  });
+
+  it("says tomorrow for a time on the next day", () => {
+    const at = new Date(2026, 8, 6, 0, 35, 30).getTime();
+    expect(pausedTaskResumeText(iso(at), new Date(2026, 8, 5, 21, 0).getTime())).toBe(
+      `Continues automatically tomorrow at ${time(at)}.`,
+    );
+  });
+
+  it("says soon once the time has come, and nothing before the Home dates one", () => {
+    expect(pausedTaskResumeText(iso(now - 1_000), now)).toBe("Continues automatically soon.");
+    expect(pausedTaskResumeText(undefined, now)).toBeNull();
+    expect(pausedTaskResumeText("not a time", now)).toBeNull();
+  });
+});
+
+describe("usageLimitRecoverySelection", () => {
+  const offered = (models: readonly { modelId: string; providerId: string }[]) =>
+    ({
+      environmentId: "main",
+      harnessInstanceId: "codex-personal",
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "gpt-5.6-mini",
+        options: {},
+        providerId: "openai",
+      }),
+      models: models.map((model) => ({ displayName: model.modelId, options: [], ...model })),
+    }) as unknown as ThreadPlacementOption;
+
+  it("keeps the task's model on the other account when it offers it", () => {
+    expect(
+      usageLimitRecoverySelection(offered([{ modelId: "gpt-5.6-sol", providerId: "openai" }]), {
+        ...modelSelection,
+      }),
+    ).toMatchObject({
+      environmentId: "main",
+      harnessInstanceId: "codex-personal",
+      modelSelection: { modelId: "gpt-5.6-sol", providerId: "openai" },
+    });
+  });
+
+  it("takes the account's own model when it does not", () => {
+    expect(usageLimitRecoverySelection(offered([]), modelSelection).modelSelection).toMatchObject({
+      modelId: "gpt-5.6-mini",
+    });
   });
 });

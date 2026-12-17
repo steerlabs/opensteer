@@ -1804,7 +1804,8 @@ describe("RequestSheetScreen opened from a link", () => {
   async function open(
     requestId: string,
     refreshing = false,
-    signIn: boolean | "signed-out" = false,
+    signIn: boolean | "signed-out" | "usage-limit" = false,
+    resumesAt?: string,
   ) {
     const host = new MockHostClient({ latencyMs: 0 });
     await host.load();
@@ -1822,7 +1823,7 @@ describe("RequestSheetScreen opened from a link", () => {
       const type = "harness.authentication.begin";
       const { reviewedRevision, ...request } = (await host.readRequest(threadId, requestId))!;
       const pending =
-        signIn === "signed-out"
+        signIn === "signed-out" || signIn === "usage-limit"
           ? {
               ...request,
               kind: "person.question",
@@ -1836,7 +1837,8 @@ describe("RequestSheetScreen opened from a link", () => {
               settlement: {
                 mode: "account-link",
                 subjectKind: "home-auth",
-                authReason: "signed-out",
+                authReason: signIn,
+                ...(resumesAt ? { resumesAt } : {}),
                 harnessInstanceId: account.id,
                 externalAction: {
                   kind: "sign-in-engine",
@@ -1940,7 +1942,7 @@ describe("RequestSheetScreen opened from a link", () => {
         />,
       ),
     );
-    return { container, dispatch, goBack, target };
+    return { container, dispatch, goBack, host, target };
   }
 
   async function settledSheet() {
@@ -1955,12 +1957,68 @@ describe("RequestSheetScreen opened from a link", () => {
 
   it("starts a paused task's sign-in in the same sheet for the affected account", async () => {
     const { container, dispatch, goBack, target } = await open(settled, false, "signed-out");
-    await vi.waitFor(() => expect(container.textContent).toContain("Sign in to continue"));
-    await click("Sign in to continue");
+    await vi.waitFor(() => expect(container.textContent).toContain("Check again"));
+    // One line at most and the ways forward: never the old "run a task with this account".
+    expect(container.textContent).not.toContain("run a task with this account");
+    expect(container.textContent).toContain("Dismiss");
+    await click("Sign in");
     expect(container.textContent).toContain("Sign in to " + target!.engineName);
     expect(container.textContent).not.toContain("Nested modal");
     expect(dispatch).not.toHaveBeenCalled();
     expect(goBack).not.toHaveBeenCalled();
+  });
+
+  it("says still signed out only after a check that read the account", async () => {
+    const { container, host, target } = await open(settled, false, "signed-out");
+    await vi.waitFor(() => expect(container.textContent).toContain("Check again"));
+    // The account reads signed out here too.
+    const ready = host
+      .getSnapshot()
+      .environments.find(({ id }) => id === target!.environmentId)!
+      .harnessCatalogs.find(
+        ({ harnessInstanceId }) => harnessInstanceId === target!.harnessInstanceId,
+      )!;
+    await act(async () =>
+      host.setHarnessCatalog(target!.environmentId, {
+        connections: [],
+        detail: "Sign in required",
+        driverKind: ready.driverKind,
+        harnessInstanceId: ready.harnessInstanceId,
+        models: [],
+        setupMethods: ready.setupMethods,
+        status: "authentication-required",
+      } as unknown as typeof ready),
+    );
+    await vi.waitFor(() => expect(container.textContent).not.toContain("is signed in here"));
+    const rpc = host.rpc;
+    const refresh = vi
+      .fn(rpc["harness.catalog.refresh"])
+      .mockRejectedValueOnce(new Error("The computer is offline"));
+    // The rpc client is a proxy, so the one call is swapped in front of it.
+    Object.defineProperty(host, "rpc", {
+      value: new Proxy(rpc, {
+        get: (target, name, receiver) =>
+          name === "harness.catalog.refresh" ? refresh : Reflect.get(target, name, receiver),
+      }),
+    });
+    await click("Check again");
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(button("Check again").disabled).toBe(false));
+    expect(container.textContent).not.toContain("Still signed out.");
+    await click("Check again");
+    await vi.waitFor(() => expect(container.textContent).toContain("Still signed out."));
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("says when the Home continues a task paused by a usage limit, and offers to stop it", async () => {
+    const at = new Date(Date.now() + 3 * 60 * 60 * 1_000);
+    const { container } = await open(settled, false, "usage-limit", at.toISOString());
+    const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+    await vi.waitFor(() => expect(container.textContent).toContain("Continues automatically"));
+    expect(container.textContent).toContain(time.format(at));
+    expect(container.textContent).toContain("Don’t continue");
+    expect(container.textContent).not.toContain("Check again");
+    expect(container.textContent).not.toContain("Sign in");
   });
 
   it("opens an account request as a step of the link sheet and returns to it without presenting another modal", async () => {

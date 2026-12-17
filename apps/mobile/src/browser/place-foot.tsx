@@ -127,8 +127,8 @@ export function usePlaceBanner(
 }
 
 /**
- * The banner over a page on this phone, which runs under its controls: on the bar's own glass,
- * so its words stay legible over whatever the page shows there.
+ * The banner over a page whose bar floats over it, on this phone or streamed: on the bar's own
+ * glass, so its words stay legible over whatever the page shows there.
  */
 export function FloatingPlaceBanner(props: {
   readonly hostClient: HostClient;

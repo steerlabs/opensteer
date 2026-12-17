@@ -647,6 +647,7 @@ interface RunnerConnection {
     {
       readonly catalog: HarnessInstanceCatalog;
       readonly expiresAt: number;
+      readonly ttlMs: number;
       readonly fingerprint: string;
       readonly revision: number;
     }
@@ -692,8 +693,9 @@ const maximumHeartbeatClockSkewMs = 30_000;
  * invalidations still evict the cache immediately.
  */
 export const readyHarnessCatalogCacheTtlMs = 35 * 60 * 1_000;
-/** How long an unsettled (`error` / `unavailable`) catalog stays cached before retrying. */
+/** The first retry for a failed inspection. Repeated failures back off to 30 minutes. */
 export const unsettledHarnessCatalogCacheTtlMs = 30_000;
+const maximumHarnessCatalogRetryMs = 30 * 60_000;
 /**
  * How long a computer that reported going to sleep stays "asleep" while
  * disconnected before the Home treats it as offline again (7 days). Covers
@@ -785,7 +787,7 @@ export class RunnerRegistry {
     if (this.#connectionLeaseMs < 1 || this.#connectionLeaseMs > maximumConnectionLeaseMs) {
       throw new Error("Runner connection lease must be between 1ms and five minutes");
     }
-    this.#now = options.now ?? Date.now;
+    this.#now = options.now ?? (() => Date.now());
     this.#executionLeaseMs = options.executionLeaseMs ?? defaultExecutionLeaseMs;
   }
   async register(identity: RunnerIdentity, peer: RunnerPeer): Promise<RunnerIdentity> {
@@ -1692,6 +1694,9 @@ export class RunnerRegistry {
     const highPriority = (options?.priority ?? "interactive") === "interactive";
     return await Promise.all(
       harnesses.map(async (harness) => {
+        // A scheduled refresh bypasses the cache but continues the same retry sequence.
+        if (options?.fresh && highPriority)
+          this.resetHarnessCatalogBackoff(environmentId, harness.id);
         const cached = options?.fresh ? undefined : this.#cachedCatalog(connection, harness);
         if (cached) return cached;
         const catalogs = await this.#requestCatalogs(
@@ -1734,6 +1739,26 @@ export class RunnerRegistry {
     return this.#cachedCatalog(connection, harness);
   }
 
+  /** Convergence and dispatch share the deadline of the last actual Runner answer. */
+  harnessCatalogRetryAt(
+    environmentId: EnvironmentId,
+    catalog: HarnessInstanceCatalog,
+  ): number | undefined {
+    const cached = this.#byEnvironment
+      .get(environmentId)
+      ?.catalogCache.get(catalog.harnessInstanceId);
+    return (catalog.status === "error" || catalog.status === "unavailable") &&
+      cached?.catalog.status === catalog.status
+      ? cached.expiresAt
+      : undefined;
+  }
+
+  resetHarnessCatalogBackoff(environmentId: EnvironmentId, id: HarnessInstanceId): void {
+    const cache = this.#byEnvironment.get(environmentId)?.catalogCache;
+    const status = cache?.get(id)?.catalog.status;
+    if (status === "error" || status === "unavailable") cache?.delete(id);
+  }
+
   #cachedCatalog(
     connection: RunnerConnection,
     harness: HarnessCatalogRequestDefinitions[number],
@@ -1743,7 +1768,7 @@ export class RunnerRegistry {
       cached.catalog.status !== "preparing" &&
       // A clock cannot sign an account in. Keep that answer until an explicit
       // refresh, profile revision, authentication action or Runner invalidation.
-      (cached.catalog.status === "authentication-required" || cached.expiresAt > Date.now()) &&
+      (cached.catalog.status === "authentication-required" || cached.expiresAt > this.#now()) &&
       cached.fingerprint === catalogFingerprint([harness])
       ? cached.catalog
       : undefined;
@@ -1907,7 +1932,7 @@ export class RunnerRegistry {
           retryable: true,
         });
       }
-      const now = Date.now();
+      const now = this.#now();
       return catalogs.map((catalog) => {
         const cached = connection.catalogCache.get(catalog.harnessInstanceId);
         if (cached && cached.revision > revision) return cached.catalog;
@@ -1919,14 +1944,20 @@ export class RunnerRegistry {
         if (!definitionFingerprint) {
           throw new Error("Runner returned a catalog for an unrequested AI account");
         }
-        const expiresAt =
-          now +
-          (catalog.status === "ready"
+        const repeatedFailure =
+          (catalog.status === "error" || catalog.status === "unavailable") &&
+          cached?.catalog.status === catalog.status &&
+          cached.fingerprint === definitionFingerprint;
+        const ttlMs =
+          catalog.status === "ready"
             ? readyHarnessCatalogCacheTtlMs
-            : unsettledHarnessCatalogCacheTtlMs);
+            : repeatedFailure
+              ? Math.min(maximumHarnessCatalogRetryMs, cached.ttlMs * 2)
+              : unsettledHarnessCatalogCacheTtlMs;
         connection.catalogCache.set(catalog.harnessInstanceId, {
           catalog,
-          expiresAt,
+          expiresAt: now + ttlMs,
+          ttlMs,
           fingerprint: definitionFingerprint,
           revision,
         });

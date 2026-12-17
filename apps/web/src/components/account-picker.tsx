@@ -6,7 +6,7 @@ import { Icon } from "./icon.js";
 /** Signing an account in, or asking again whether it is signed in outside Opensteer. */
 export interface AccountFixes {
   readonly onAuthenticate?: ((placement: ThreadPlacementOption) => void) | undefined;
-  readonly onRefresh?: ((placement: ThreadPlacementOption) => Promise<void>) | undefined;
+  readonly onRefresh?: ((placement: ThreadPlacementOption) => Promise<unknown>) | undefined;
 }
 
 /**

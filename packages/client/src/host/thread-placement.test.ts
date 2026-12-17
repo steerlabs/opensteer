@@ -356,12 +356,52 @@ describe("Thread placement", () => {
       [harnesses[0]!],
     );
     expect(placement).toMatchObject({ availability: "unavailable", available: false, detail });
+    // The Home starts no sign-in for an engine whose inspection failed, whatever methods it lists.
+    const [withMethods] = threadPlacementOptions(
+      [
+        {
+          ...location,
+          harnessCatalogs: [
+            HarnessInstanceCatalogSchema.parse({
+              detail,
+              driverKind: "codex",
+              harnessInstanceId: harnesses[0]?.id,
+              models: [],
+              setupMethods: [
+                {
+                  connectionSlot: "primary",
+                  kind: "device-code",
+                  label: "Subscription",
+                  methodId: "subscription",
+                },
+              ],
+              status: "error",
+            }),
+          ],
+        },
+      ],
+      [harnesses[0]!],
+    );
+    expect(withMethods).toMatchObject({ availability: "unavailable", setupAvailable: false });
     // Before any answer arrives, it is still being checked.
     const [unanswered] = threadPlacementOptions(
       [{ ...location, harnessCatalogs: [] }],
       [harnesses[0]!],
     );
     expect(unanswered).toMatchObject({ availability: "runtime-check", available: false });
+  });
+
+  it("carries a provider's refusal of an account its computer still reads ready", () => {
+    const location = environment("environment-main", "main", "This computer", [
+      { driverKind: "codex", readiness: "runtime-check" },
+    ]);
+    const [refused] = threadPlacementOptions(
+      [location],
+      [{ ...harnesses[0]!, reportedSignedOut: true }],
+    );
+    expect(refused?.reportedSignedOut).toBe(true);
+    const [accepted] = threadPlacementOptions([location], [harnesses[0]!]);
+    expect(accepted).not.toHaveProperty("reportedSignedOut");
   });
 
   it("names a work location \u201cthis computer\u201d only by verified Runner identity", () => {

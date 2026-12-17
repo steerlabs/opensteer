@@ -1,12 +1,17 @@
-import { harnessUsageLimitFailureCode, type ModelSelection } from "@opensteer/core";
+import {
+  harnessUsageLimitFailureCode,
+  selectionForModel,
+  type ModelSelection,
+} from "@opensteer/core";
 import {
   currentConnectionUsage,
   describeConnectionReset,
   observedAccountConnection,
 } from "./connection-usage.js";
 import { placementAccountTitle, placementForSelection } from "./model-catalog.js";
-import type { ThreadPlacementOption } from "./thread-placement.js";
-import type { TranscriptEntry } from "./client.js";
+import { canContinueThreadOnPlacement, type ThreadPlacementOption } from "./thread-placement.js";
+import type { ThreadSummary, TranscriptEntry } from "./client.js";
+import type { ExecutionSelection } from "./execution-preferences.js";
 
 /**
  * The one line under a composer whose AI has run out of plan capacity: which
@@ -101,6 +106,43 @@ export function usageLimitNotice(input: UsageLimitNoticeInput): UsageLimitNotice
   };
 }
 
+/**
+ * When a task paused by its account's usage limit continues on its own, in the words its line
+ * says it: "Continues automatically at 3:40 PM". The time is the one the Home stored on the ask
+ * (`settlement.resumesAt`), so every client says what the Home will do. Null until the Home dates
+ * a reset: the task then waits for its person.
+ */
+export function pausedTaskResumeText(
+  resumesAt: string | undefined,
+  now: number = Date.now(),
+): string | null {
+  const at = resumesAt ? Date.parse(resumesAt) : Number.NaN;
+  if (Number.isNaN(at)) return null;
+  return at > now
+    ? `Continues automatically ${describeMoment(at, now)}.`
+    : "Continues automatically soon.";
+}
+
+/** "at 3:40 PM" today, "tomorrow at 12:35 AM", "Wed at 3:40 PM" this week, "Jan 15 at 3:40 PM". */
+function describeMoment(at: number, now: number): string {
+  const moment = new Date(at);
+  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(
+    moment,
+  );
+  const day = (offset: number) => {
+    const date = new Date(now);
+    date.setDate(date.getDate() + offset);
+    return date.toDateString();
+  };
+  if (moment.toDateString() === day(0)) return `at ${time}`;
+  if (moment.toDateString() === day(1)) return `tomorrow at ${time}`;
+  const named = new Intl.DateTimeFormat(
+    undefined,
+    at - now < 6 * 24 * 60 * 60 * 1_000 ? { weekday: "short" } : { day: "numeric", month: "short" },
+  ).format(moment);
+  return `${named} at ${time}`;
+}
+
 /** The line itself, the same words on every surface. */
 export function usageLimitNoticeText(notice: UsageLimitNotice): string {
   return notice.resetsAt === null
@@ -122,6 +164,63 @@ export function usageLimitReached(
   return (
     connection !== null && currentConnectionUsage(connection, now, model)?.limitReached === true
   );
+}
+
+/**
+ * The account to offer a Thread out of capacity: a profile on its own work location whose
+ * provider session the Thread can continue in place — switching to anything else would silently
+ * start a different conversation — that can enforce its access mode, and that is not itself out of
+ * capacity for the Thread's model. Nothing about the switch is left to review.
+ */
+export function usageLimitAlternative(
+  placements: readonly ThreadPlacementOption[],
+  thread: Pick<
+    ThreadSummary,
+    "accessMode" | "continuationIdentity" | "environmentId" | "harnessInstanceId" | "modelSelection"
+  >,
+  now: number = Date.now(),
+): ThreadPlacementOption | null {
+  const here = placements.filter((placement) => placement.environmentId === thread.environmentId);
+  const current = here.find(
+    (placement) => placement.harnessInstanceId === thread.harnessInstanceId,
+  );
+  if (!current) return null;
+  return (
+    here.find(
+      (placement) =>
+        placement.harnessInstanceId !== thread.harnessInstanceId &&
+        placement.available &&
+        // An account its provider refused would only fail the task again.
+        !placement.reportedSignedOut &&
+        placement.sourceId === current.sourceId &&
+        placement.models.some(
+          (model) =>
+            model.providerId === thread.modelSelection.providerId &&
+            model.modelId === thread.modelSelection.modelId,
+        ) &&
+        canContinueThreadOnPlacement(thread, placement) &&
+        // The Home keeps a Thread's access mode across a switch and refuses an engine that
+        // cannot enforce it.
+        (placement.accessModes === null || placement.accessModes.includes(thread.accessMode)) &&
+        !usageLimitReached(placement, thread.modelSelection, now),
+    ) ?? null
+  );
+}
+
+/** The switch to that account, keeping the model and its options when the account offers them. */
+export function usageLimitRecoverySelection(
+  placement: ThreadPlacementOption,
+  current: ModelSelection,
+): ExecutionSelection {
+  const model = placement.models.find(
+    (candidate) =>
+      candidate.modelId === current.modelId && candidate.providerId === current.providerId,
+  );
+  return {
+    environmentId: placement.environmentId,
+    harnessInstanceId: placement.harnessInstanceId,
+    modelSelection: model ? selectionForModel(model, current.options) : placement.modelSelection,
+  };
 }
 
 /**

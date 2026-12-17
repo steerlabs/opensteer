@@ -246,6 +246,153 @@ describe("harness catalog convergence", () => {
       status: "authentication-required" as const,
       detail: "Sign in to use this engine",
     };
+    it("uses the live retry deadline for stored and newly inspected failures, until invalidated", async () => {
+      const time = manual();
+      const stored = convergence({
+        capturedAt: new Date(time.clock.now()),
+        stored: errorCatalog(),
+      });
+      let retryAt = time.clock.now() + 60_000;
+      const reset = vi.fn(() => {
+        retryAt = time.clock.now() + harnessCatalogRetryMs;
+      });
+      stored.inspectHarnesses
+        .mockImplementationOnce(async () => {
+          retryAt = time.clock.now() + 120_000;
+          return [errorCatalog()];
+        })
+        .mockResolvedValue([errorCatalog()]);
+      const owner = createHarnessCatalogConvergence({
+        catalogs: stored.catalogs,
+        runners: {
+          connectionGenerationFor: () => 1,
+          harnessCatalogRetryAt: () => retryAt,
+          resetHarnessCatalogBackoff: reset,
+          inspectHarnesses: stored.inspectHarnesses,
+        },
+        captureTimeoutMs: 1_000,
+        connectedEnvironmentIds: async () => [harnessEnvironmentId],
+        onCommitted: vi.fn(),
+        onError: vi.fn(),
+        clock: time.clock,
+      });
+      try {
+        owner.wake();
+        await owner.settled();
+        expect(time.armed()).toEqual([60_000]);
+        time.advance(30_000);
+        owner.wake();
+        await owner.settled();
+        expect(stored.inspectHarnesses).not.toHaveBeenCalled();
+        time.advance(30_000);
+        await owner.settled();
+        expect(stored.inspectHarnesses).toHaveBeenCalledTimes(1);
+        expect(time.armed()).toEqual([120_000]);
+        owner.owe(harness.id);
+        await owner.settled();
+        expect(reset).toHaveBeenCalledExactlyOnceWith(harnessEnvironmentId, harness.id);
+        expect(stored.inspectHarnesses).toHaveBeenCalledTimes(2);
+        expect(time.armed()).toEqual([harnessCatalogRetryMs]);
+      } finally {
+        await owner.close();
+      }
+    });
+    it("re-arms a long deadline when a manual refresh starts a new failure sequence", async () => {
+      const time = manual();
+      const stored = convergence({
+        capturedAt: new Date(time.clock.now()),
+        stored: errorCatalog(),
+      });
+      const catalogs = createStartupReadyCatalogStore(stored.catalogs, {
+        onTransientErrorSuppressed: vi.fn(),
+      });
+      let retryAt = time.clock.now() + harnessCatalogMaxAgeMs;
+      const runners = {
+        connectionGenerationFor: () => 1,
+        harnessCatalogRetryAt: () => retryAt,
+        inspectHarnesses: async () => {
+          retryAt = time.clock.now() + harnessCatalogRetryMs;
+          return [errorCatalog()];
+        },
+      };
+      const owner = createHarnessCatalogConvergence({
+        catalogs,
+        runners,
+        captureTimeoutMs: 1_000,
+        connectedEnvironmentIds: async () => [harnessEnvironmentId],
+        onCommitted: vi.fn(),
+        onError: vi.fn(),
+        clock: time.clock,
+      });
+      try {
+        owner.wake();
+        await owner.settled();
+        expect(time.armed()).toEqual([harnessCatalogMaxAgeMs]);
+        await inspectAndRecordHarnessCatalogs({
+          catalogs,
+          environmentId: harnessEnvironmentId,
+          fresh: true,
+          harnesses: [harnessInspectionDefinition(harness)],
+          runners,
+          signal: AbortSignal.timeout(1_000),
+        });
+        await owner.settled();
+        expect(time.armed()).toEqual([harnessCatalogRetryMs]);
+      } finally {
+        await owner.close();
+      }
+    });
+    it("keeps a refresh's short retry that fails while a pass is reading", async () => {
+      const time = manual();
+      const stored = convergence({});
+      const listeners = new Set<
+        (environmentId: EnvironmentId, catalog: HarnessInstanceCatalog) => void
+      >();
+      let record = {
+        capturedAt: new Date(time.clock.now()),
+        catalog: readyCatalog(),
+        environmentId: harnessEnvironmentId,
+        harnessInstanceId,
+      };
+      let refreshPending = true;
+      const catalogs: HarnessCatalogConvergenceStore = {
+        ...stored.catalogs,
+        listHarnessCatalogs: async () => {
+          const read = [record];
+          if (refreshPending) {
+            // A manual refresh fails right after this pass read the account as ready.
+            refreshPending = false;
+            record = { ...record, capturedAt: new Date(time.clock.now()), catalog: errorCatalog() };
+            for (const listener of listeners) listener(harnessEnvironmentId, record.catalog);
+          }
+          return read;
+        },
+        onUnsettledCatalog: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      };
+      const owner = createHarnessCatalogConvergence({
+        catalogs,
+        runners: {
+          connectionGenerationFor: () => 1,
+          harnessCatalogRetryAt: () => time.clock.now() + harnessCatalogRetryMs,
+          inspectHarnesses: stored.inspectHarnesses,
+        },
+        captureTimeoutMs: 1_000,
+        connectedEnvironmentIds: async () => [harnessEnvironmentId],
+        onCommitted: vi.fn(),
+        onError: vi.fn(),
+        clock: time.clock,
+      });
+      try {
+        owner.wake();
+        await owner.settled();
+        expect(time.armed()).toEqual([harnessCatalogRetryMs]);
+      } finally {
+        await owner.close();
+      }
+    });
     it("owes a recapture when the invalidation fails before its discard", async () => {
       const time = manual();
       const stored = convergence({ stored: signIn });
@@ -1065,6 +1212,30 @@ describe("mutation-owned harness catalog reconciliation", () => {
       await owner.close();
     }
   });
+  it("respects the catalog retry deadline when a legacy Runner returns only errors", async () => {
+    vi.useFakeTimers();
+    const reconcileHarnesses = vi.fn(async () => [errorCatalog()]);
+    const owner = new HarnessCatalogReconciliationOwner({
+      catalogs: convergence({}).catalogs,
+      onError: vi.fn(),
+      runners: {
+        isAvailable: () => true,
+        connectionGenerationFor: () => 1,
+        harnessCatalogRetryAt: () => Date.now() + 60_000,
+        reconcileHarnesses,
+      },
+    });
+    try {
+      expect((await owner.ensureReconciled(harnessEnvironmentId)).reconciled).toBe(false);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(reconcileHarnesses).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reconcileHarnesses).toHaveBeenCalledTimes(2);
+    } finally {
+      await owner.close();
+      vi.useRealTimers();
+    }
+  });
   it("computes convergence staleAt deadlines for verification-only captures (H3)", async () => {
     const now = Date.parse("2026-04-01T12:00:00.000Z");
     for (const status of ["ready", "preparing"] as const) {
@@ -1735,14 +1906,19 @@ describe("mutation-owned harness catalog reconciliation", () => {
   });
 });
 describe("harness catalog re-inspection after a usage limit", () => {
-  it("re-reads the failing work location, because the Run just proved the stored answer wrong", async () => {
+  it("re-reads only the Run's account, even with another account of the same engine", async () => {
     const { catalogs, inspectHarnesses, recorded } = convergence({
+      harnesses: [
+        { ...harness, id: createId("harnessInstance") },
+        { ...harness, isDefault: false },
+      ],
       stored: readyCatalog(),
     });
     await inspectHarnessCatalogsAfterUsageLimit({
       catalogs,
       environmentId: harnessEnvironmentId,
       failureCode: harnessUsageLimitFailureCode,
+      harnessInstanceId,
       runners: { inspectHarnesses, connectionGenerationFor: () => 1 },
       signal: AbortSignal.timeout(1_000),
     });
@@ -1751,6 +1927,23 @@ describe("harness catalog re-inspection after a usage limit", () => {
     expect(inspectHarnesses.mock.calls[0]?.[1].map(({ id }) => id)).toEqual([harnessInstanceId]);
     expect(inspectHarnesses.mock.calls[0]?.[3]).toEqual({ fresh: true });
     expect(recorded).toEqual([[readyCatalog()]]);
+  });
+  it("skips a disabled account without falling back to a sibling", async () => {
+    const { catalogs, inspectHarnesses } = convergence({
+      harnesses: [
+        { ...harness, enabled: false },
+        { ...harness, id: createId("harnessInstance") },
+      ],
+    });
+    await inspectHarnessCatalogsAfterUsageLimit({
+      catalogs,
+      environmentId: harnessEnvironmentId,
+      failureCode: harnessUsageLimitFailureCode,
+      harnessInstanceId,
+      runners: { inspectHarnesses, connectionGenerationFor: () => 1 },
+      signal: AbortSignal.timeout(1_000),
+    });
+    expect(inspectHarnesses).not.toHaveBeenCalled();
   });
   it("leaves every other failure alone", async () => {
     const { catalogs, inspectHarnesses } = convergence({
@@ -1761,6 +1954,7 @@ describe("harness catalog re-inspection after a usage limit", () => {
         catalogs,
         environmentId: harnessEnvironmentId,
         failureCode,
+        harnessInstanceId,
         runners: { inspectHarnesses, connectionGenerationFor: () => 1 },
         signal: AbortSignal.timeout(1_000),
       });

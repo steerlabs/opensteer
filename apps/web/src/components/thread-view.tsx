@@ -26,17 +26,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
-import {
-  placeContentLabel,
-  taskComputerRemovedSentence,
-  type ModelSelection,
-  type Request,
-} from "@opensteer/core";
+import { placeContentLabel, taskComputerRemovedSentence, type Request } from "@opensteer/core";
 import {
   type AssignmentEntry,
   type ConversationActivitySelection,
   type EarlierPageState,
-  canContinueThreadOnPlacement,
   canRespondToRequests,
   conversationActivityTurn,
   conversationTurnRevealing,
@@ -47,7 +41,6 @@ import {
   placementAccountTitle,
   removedDeviceForEnvironment,
   removedDeviceLabel,
-  selectionForModel,
   showTaskComputerLabel,
   taskComputerRemoved,
   type ExecutionComputer,
@@ -59,7 +52,8 @@ import {
   threadStopTarget,
   taskOriginEndedMessage,
   taskWaitingReason,
-  usageLimitReached,
+  usageLimitAlternative,
+  usageLimitRecoverySelection,
   visibleTranscript,
   withoutOwnAssignment,
   workerAssignment,
@@ -1457,6 +1451,13 @@ const ThreadView = memo(function ThreadView({
         : dockedRequests.filter((item) => item.surface.request.originatingNodeId !== openedNode),
     [dockedRequests, openedNode],
   );
+  // A task paused by its usage limit says so, and when it continues, in its own panel above the
+  // composer; the line under the composer would only say it twice.
+  const pausedByUsage = dockItems.some(
+    ({ surface }) =>
+      surface.request.settlement?.subjectKind === "home-auth" &&
+      surface.request.settlement.authReason === "usage-limit",
+  );
   // The composer answers the question the stack shows, never one answered elsewhere.
   const shownRequest =
     dockItems.find((item) => item.surface.request.id === openRequestId) ?? dockItems[0];
@@ -1897,7 +1898,10 @@ const ThreadView = memo(function ThreadView({
                     }
                   />
                 )}
-                {readOnlyVoice || dock.composerHidden || endedOriginMessage !== null ? null : (
+                {readOnlyVoice ||
+                dock.composerHidden ||
+                endedOriginMessage !== null ||
+                pausedByUsage ? null : (
                   <UsageNotice
                     action={
                       usageAlternative ? (
@@ -1906,7 +1910,7 @@ const ThreadView = memo(function ThreadView({
                           disabled={updatingExecution || !canRespond}
                           onClick={() => {
                             void applyExecution(
-                              recoverySelection(usageAlternative, thread.modelSelection),
+                              usageLimitRecoverySelection(usageAlternative, thread.modelSelection),
                             );
                           }}
                           title={`Switch to ${placementAccountTitle(usageAlternative)}`}
@@ -1971,56 +1975,6 @@ function quoteFromMessage(message: MessageEntry): ComposerQuote {
     excerpt: text.length > 160 ? `${text.slice(0, 159)}…` : text,
     messageId: message.id,
   };
-}
-
-/** Keeps the reader on the model they chose when the target profile still offers it. */
-function recoverySelection(
-  placement: ThreadPlacementOption,
-  current: ModelSelection,
-): ExecutionSelection {
-  const model = placement.models.find(
-    (candidate) =>
-      candidate.modelId === current.modelId && candidate.providerId === current.providerId,
-  );
-  return {
-    environmentId: placement.environmentId,
-    harnessInstanceId: placement.harnessInstanceId,
-    modelSelection: model ? selectionForModel(model, current.options) : placement.modelSelection,
-  };
-}
-
-/**
- * The account to offer beside a usage-limit notice: a profile on this
- * Thread's own work location whose provider session the Thread can continue
- * in place — switching to anything else would silently start a different
- * conversation — and that is not itself out of capacity. Nothing here resends
- * the message: the reader chooses the account, then sends again.
- */
-export function usageLimitAlternative(
-  placements: readonly ThreadPlacementOption[],
-  thread: ThreadSummary,
-  now: number = Date.now(),
-): ThreadPlacementOption | null {
-  const here = placements.filter((placement) => placement.environmentId === thread.environmentId);
-  const current = here.find(
-    (placement) => placement.harnessInstanceId === thread.harnessInstanceId,
-  );
-  if (!current) return null;
-  return (
-    here.find(
-      (placement) =>
-        placement.harnessInstanceId !== thread.harnessInstanceId &&
-        placement.available &&
-        placement.sourceId === current.sourceId &&
-        placement.models.some(
-          (model) =>
-            model.providerId === thread.modelSelection.providerId &&
-            model.modelId === thread.modelSelection.modelId,
-        ) &&
-        canContinueThreadOnPlacement(thread, placement) &&
-        !usageLimitReached(placement, thread.modelSelection, now),
-    ) ?? null
-  );
 }
 
 /* ---- The conversation under a page, on a phone ---- */

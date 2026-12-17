@@ -71,6 +71,7 @@ import {
 import { scheduleOnRN } from "react-native-worklets";
 import Animated, {
   useAnimatedStyle,
+  useDerivedValue,
   useSharedValue,
   withSpring,
   withTiming,
@@ -111,7 +112,7 @@ import { useStatusBarVeil } from "../ui/status-bar-veil.js";
 import { Symbol } from "../ui/symbol.js";
 import { topBarExtent, topRowRegion } from "../ui/top-band.js";
 import { AddressCapsule, AddressEditor, AddressField, OpenTabSuggestions } from "./address-bar.js";
-import { miniPillHeight } from "./bar-collapse.js";
+import { collapseGeometry, miniPillHeight } from "./bar-collapse.js";
 import { BrowserStream, submitBrowserCommand, useBrowserFeedState } from "./browser-stream.js";
 import {
   regularWidth,
@@ -187,8 +188,13 @@ export interface PageDevice {
  * address, as Safari on iPad has it. While an agent in the tab waits on the
  * person, a banner at the page's foot says so, with Answer.
  *
- * The page keeps its aspect ratio and follows the settled space in this pane.
- * A capable stream requests mobile layout below 600 points. If another viewer
+ * Unless a Thread is beside it, the bar floats over the page, shrinks to a
+ * small pill as the person reads down and returns as they head back, whether
+ * the page runs on this phone or is streamed from elsewhere.
+ *
+ * The page keeps its aspect ratio and follows the settled space in this pane,
+ * which reaches under a floating bar; the bar moving never resizes it. A
+ * capable stream requests mobile layout below 600 points. If another viewer
  * or an agent owns the size, only an explicit Fit can take it over.
  *
  * Tapping a field the page reports opens the keyboard at once, and the page
@@ -237,8 +243,6 @@ export function BrowserPage(props: {
   const { interactive } = props.presence;
   const surfaceId = BrowserSurfaceIdSchema.parse(tabId);
   useNativeBarAway();
-  // The local WebView can scroll underneath its controls. A stream needs a measured,
-  // unobscured rectangle for both the picture and the input coordinates.
   const local =
     (props.nativeContent !== undefined && props.nativeContent !== null) ||
     props.localExpired === true;
@@ -673,7 +677,12 @@ export function BrowserPage(props: {
         : { height, width: stageWidth },
     );
   };
-  const banner = usePlaceBanner(hostClient, tabId, lifted);
+  const pair = props.pair ?? null;
+  // Every unpaired page has its bar float over it. A page on this phone scrolls under the bar; a
+  // streamed page keeps one size beneath it, the bar resting over its foot (or above its head)
+  // until the person reads down. Its question then stands on the bar's glass, never in its room.
+  const floats = barFloats({ paired: pair !== null });
+  const banner = usePlaceBanner(hostClient, floats ? null : tabId, lifted);
   // Where the page rests: its place, less the banner's room at its foot.
   const rested = useMemo(
     () => ({ height: Math.max(0, room.height - banner.height), width: room.width }),
@@ -1033,7 +1042,6 @@ export function BrowserPage(props: {
     editing.dismissMenu();
   };
 
-  const pair = props.pair ?? null;
   // The bar is over the page where it is wide, and always while a Thread is beside it.
   const top = regular || pair !== null;
   const { fontScale } = useWindowDimensions();
@@ -1041,18 +1049,27 @@ export function BrowserPage(props: {
   const edge = top ? "top" : "bottom";
   const screenReaderEnabled = useScreenReaderEnabled();
   const keyboardUp = useKeyboardVisible();
-  // A stream maps input to a specific frame. Only local pages can scroll under
-  // a moving toolbar without also changing the page's coordinate system.
-  const floats = local && barFloats({ paired: pair !== null });
+  // A streamed page's save offer stands over its foot, at the bar's resting edge.
+  const offeringSave =
+    !!passwordSave && !passwordSave.result && passwordSave.offer.offer.kind === "save";
   const floating = useFloatingBar(
     edge,
-    !floats || addressOpen || dialog !== null || signingIn || offline.cover || failed,
+    !floats ||
+      addressOpen ||
+      dialog !== null ||
+      signingIn ||
+      offline.cover ||
+      failed ||
+      typing ||
+      offeringSave,
   );
-  const shrunk = useSyncExternalStore(
-    floating.shrunk.subscribe,
-    floating.shrunk.get,
-    floating.shrunk.get,
-  );
+  // A streamed page's ends are known only where it runs: a new document arriving brings its bar
+  // back whole, as reaching the top of a page on this phone does.
+  const streamedDocument = local ? null : (catalogTab?.documentId ?? null);
+  const expandBar = floating.expand;
+  useEffect(() => {
+    if (streamedDocument !== null) expandBar();
+  }, [expandBar, streamedDocument]);
   const focused = useIsFocused();
   const paneInView = usePaneInView();
   const paneGeometry = usePaneGeometry();
@@ -1071,6 +1088,10 @@ export function BrowserPage(props: {
     !offline.cover &&
     !screenReaderEnabled &&
     foreground;
+  // Only the status-bar veil needs the page itself to hear the bar shrink: the bar, its edges and
+  // the picture follow it on the UI thread, so a page with no veil does not render again for it.
+  const veiledShrunk = () => veilEligible && floating.shrunk.get();
+  const wantVeil = useSyncExternalStore(floating.shrunk.subscribe, veiledShrunk, veiledShrunk);
   const {
     band,
     holding: veilHolding,
@@ -1080,7 +1101,7 @@ export function BrowserPage(props: {
     geometry: paneGeometry,
     liveBand,
     liveInsets,
-    wantVeil: veilEligible && shrunk,
+    wantVeil,
   });
   useStatusBarVeil(veil);
   const bottomBar = useBottomBar();
@@ -1470,23 +1491,38 @@ export function BrowserPage(props: {
       />
     );
 
+  // Where a streamed page stands. It cannot scroll beneath the status bar, nor the band a floating
+  // head stands in, so it starts below them (`streamTop`). Under a floating head it rests below
+  // the bar and rises into its room as the bar shrinks (`pageHead`); a floating foot covers the
+  // page's own foot until then (`pageFoot`). A standing bar covers nothing, and only the place's
+  // question takes room at its foot. The page's size changes with none of them.
+  const streamTop = top ? band.under : pageTop;
+  const pageHead = floats && top ? Math.max(0, headRegion - band.under) : 0;
+  const pageFoot = floats ? (keyboardOpen ? 0 : footHeight) : banner.height;
+  const clear = { height: Math.max(0, room.height - pageHead - pageFoot), width: rested.width };
+  const { progress: barProgress, reduceMotion: barReduceMotion } = floating;
+  const pictureTop = useDerivedValue(
+    () => pageHead * (1 - collapseGeometry(barProgress.value, barReduceMotion)),
+    [barProgress, barReduceMotion, pageHead],
+  );
+
   const slide = useSharedValue(0);
   const caret = editingState.context?.caret ?? null;
-  const slideTo = keyboardOpen ? slideFor(caret, picture.height, visibleHeight) : 0;
+  const slideTo = keyboardOpen ? slideFor(caret, picture.height, visibleHeight - pageHead) : 0;
   useEffect(() => {
     slide.value = withTiming(slideTo, { duration: duration.enter });
   }, [slide, slideTo]);
-  const zoom = usePageZoom(picture, keyboardOpen || addressOpen);
+  const zoom = usePageZoom(picture, pictureTop, keyboardOpen || addressOpen);
   const offer =
     ready && tab !== undefined && !autoFit && !lifted && !zoom.zoomed
-      ? fitOffer(rested, picture)
+      ? fitOffer(clear, picture)
       : null;
   // Capturing zoom itself also sends the gesture's native event handlers to the UI thread.
   const { x: zoomX, y: zoomY, scale: zoomScale } = zoom;
   const placed = useAnimatedStyle(() => ({
     transform: [
       { translateX: zoomX.value },
-      { translateY: zoomY.value + slide.value },
+      { translateY: pictureTop.value + zoomY.value + slide.value },
       { scale: zoomScale.value },
     ],
   }));
@@ -1534,13 +1570,48 @@ export function BrowserPage(props: {
       error={navigationError}
       crashed={crashed}
       ready={ready}
-      top={chrome?.barInsets?.top ?? 0}
-      bottom={chrome?.barInsets?.bottom ?? 0}
+      top={chrome?.barInsets?.top ?? pageHead}
+      bottom={chrome?.barInsets?.bottom ?? (floats ? pageFoot : 0)}
       onBack={canGoBack ? navigateBack : null}
       onRetry={retryPage}
       onSearch={searchErrorHost}
     />
   ) : null;
+  const restoreBar = () => {
+    // The pill is outside the stream. End its fling just as a touch on the picture would,
+    // or the next wheel step can immediately shrink the bar again.
+    if (!local) setInputEpoch((value) => value + 1);
+    expandBar();
+  };
+  // An unpaired page's bars float over its edges, the same over a page on this phone and a
+  // streamed one. The foot also carries what stands on the bar, and rides it as it shrinks.
+  const floatingHead =
+    floats && top ? (
+      <PageEdge
+        band={band}
+        bar={addressOpen ? topAddressField : bar}
+        edge="top"
+        floating={addressOpen ? null : floating}
+        label={expandLabel}
+        onExpand={restoreBar}
+        onHeight={onHeadHeight}
+        testID="page-head-floating"
+      />
+    ) : null;
+  const footEdge = (lead: ReactNode) => (
+    <PageEdge
+      bar={top ? null : addressOpen ? editor : bar}
+      edge="bottom"
+      floating={floats && !top && !addressOpen ? floating : null}
+      label={expandLabel}
+      lead={lead}
+      onExpand={restoreBar}
+      onHeight={onFootHeight}
+      outset={footOutset}
+      sides={sides}
+      testID="page-foot-edge"
+    />
+  );
   if (local)
     return (
       <View onLayout={onPageLayout} style={styles.page} testID="browser-page">
@@ -1596,44 +1667,24 @@ export function BrowserPage(props: {
               style={styles.dim}
             />
           ) : null}
-          {floats && top ? (
-            <PageEdge
-              band={band}
-              bar={addressOpen ? topAddressField : bar}
-              edge="top"
-              floating={addressOpen ? null : floating}
-              label={expandLabel}
-              onHeight={onHeadHeight}
-              testID="page-head-floating"
-            />
-          ) : null}
-          <PageEdge
-            bar={top ? null : addressOpen ? editor : bar}
-            edge="bottom"
-            floating={floats && !top && !addressOpen ? floating : null}
-            label={expandLabel}
-            lead={
-              <>
-                {offline.pill && !failed ? <OfflinePill /> : null}
-                {problem !== null ? (
-                  <Animated.View entering={appear} exiting={exit} style={styles.localNotice}>
-                    <Notice
-                      action={{ label: "OK", onPress: () => setProblem(null) }}
-                      detail={problem}
-                      title="That didn’t reach the page"
-                      tone="neutral"
-                    />
-                  </Animated.View>
-                ) : null}
-                <FloatingPlaceBanner hostClient={hostClient} tabId={tabId} />
-                <PlaceVoiceDock />
-              </>
-            }
-            onHeight={onFootHeight}
-            outset={footOutset}
-            sides={sides}
-            testID="page-foot-edge"
-          />
+          {floatingHead}
+          {footEdge(
+            <>
+              {offline.pill && !failed ? <OfflinePill /> : null}
+              {problem !== null ? (
+                <Animated.View entering={appear} exiting={exit} style={styles.localNotice}>
+                  <Notice
+                    action={{ label: "OK", onPress: () => setProblem(null) }}
+                    detail={problem}
+                    title="That didn’t reach the page"
+                    tone="neutral"
+                  />
+                </Animated.View>
+              ) : null}
+              <FloatingPlaceBanner hostClient={hostClient} tabId={tabId} />
+              <PlaceVoiceDock />
+            </>,
+          )}
         </View>
         {topSuggestionsOverlay}
         {railNode}
@@ -1660,7 +1711,7 @@ export function BrowserPage(props: {
           onDismiss={editing.dismissMenu}
         />
       ) : null}
-      {top ? (
+      {top && !floats ? (
         <TopBandRow
           band={band}
           gap={headBarGap}
@@ -1669,16 +1720,15 @@ export function BrowserPage(props: {
         >
           {addressOpen ? topAddressField : bar}
         </TopBandRow>
-      ) : pageTop > 0 ? (
-        <View style={{ height: pageTop }} />
+      ) : streamTop > 0 ? (
+        <View style={{ height: streamTop }} />
       ) : null}
       <View
         style={[
           styles.column,
           physicalMargin(heldInsets.left, heldInsets.right, rtl),
-          {
-            paddingBottom: footOutset,
-          },
+          // A floating bar stands over the page, which reaches the screen's foot beneath it.
+          floats ? null : { paddingBottom: footOutset },
         ]}
         testID="page-column"
       >
@@ -1730,6 +1780,7 @@ export function BrowserPage(props: {
                       clearTapReopen();
                       setMayType(false);
                     }}
+                    {...(floats ? { onTravel: floating.onTravel } : {})}
                     onTap={() => {
                       setAddressOpen(false);
                       setAddressDraft(null);
@@ -1757,13 +1808,14 @@ export function BrowserPage(props: {
                   styles.fitBand,
                   offer.place === "below"
                     ? {
-                        bottom: banner.height,
-                        height: rested.height - picture.height,
+                        bottom: pageFoot,
+                        height: clear.height - picture.height,
                         left: 0,
                         right: 0,
                       }
-                    : { bottom: banner.height, right: 0, top: 0, width: picture.left },
+                    : { bottom: pageFoot, right: 0, top: pageHead, width: picture.left },
                 ]}
+                testID="page-fit-band"
               >
                 <FitToScreenChip onPress={fit} words={offer.words} />
               </Animated.View>
@@ -1787,7 +1839,7 @@ export function BrowserPage(props: {
             !fillNotice &&
             !saveNotice &&
             !sleep.note ? null : (
-              <View pointerEvents="box-none" style={styles.stageTopStack}>
+              <View pointerEvents="box-none" style={[styles.stageTopStack, { top: pageHead }]}>
                 {props.notices === null || props.notices === undefined ? null : (
                   <View pointerEvents="box-none" testID="page-notices">
                     {props.notices}
@@ -1851,7 +1903,7 @@ export function BrowserPage(props: {
             !signingIn &&
             !keyboardOpen ? (
               <PasswordSaveBanner
-                bottom={space[12] + banner.height}
+                bottom={space[12] + pageFoot}
                 onAnswer={(save) => {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                   editing.answerPasswordSave(save);
@@ -1860,7 +1912,7 @@ export function BrowserPage(props: {
               />
             ) : null}
             {signingIn && sessionId !== undefined && signInSite !== null && tab !== undefined ? (
-              <View style={[styles.card, styles.bottom, { bottom: space[12] + banner.height }]}>
+              <View style={[styles.card, styles.bottom, { bottom: space[12] + pageFoot }]}>
                 <View style={styles.row}>
                   <View style={styles.grow}>
                     <ChromeSignInAction
@@ -1888,7 +1940,7 @@ export function BrowserPage(props: {
               <Animated.View
                 entering={appear}
                 exiting={exit}
-                style={[styles.keyboard, { bottom: space[12] + banner.height }]}
+                style={[styles.keyboard, { bottom: space[12] + pageFoot }]}
               >
                 <Pressable
                   accessibilityHint="Types into the page"
@@ -1934,16 +1986,19 @@ export function BrowserPage(props: {
             onChooseLogin={chooseLogin}
           />
         ) : null}
-        {keyboardOpen || top ? null : addressOpen ? (
-          editor
-        ) : (
-          <>
-            <PlaceVoiceDock />
-            {bar}
-          </>
-        )}
-        {top && !keyboardOpen ? <PlaceVoiceDock /> : null}
+        {/* Standing beside a Thread, the bar is at the head and a call's dock in the foot's room. */}
+        {floats || keyboardOpen ? null : <PlaceVoiceDock />}
       </View>
+      {floatingHead}
+      {/* The page's own keyboard bar takes the foot while the person types into the page. */}
+      {floats && !keyboardOpen
+        ? footEdge(
+            <>
+              <FloatingPlaceBanner hostClient={hostClient} tabId={tabId} />
+              <PlaceVoiceDock />
+            </>,
+          )
+        : null}
       {topSuggestionsOverlay}
       {railNode}
     </View>
@@ -1980,6 +2035,8 @@ function useScreenReaderEnabled(): boolean {
  */
 function usePageZoom(
   picture: { readonly height: number; readonly left: number; readonly width: number },
+  /** Where the picture's top stands in its place now: lower while a floating head rests over it. */
+  top: { readonly value: number },
   held: boolean,
 ): {
   readonly gesture: ReturnType<typeof useSimultaneousGestures>;
@@ -2017,7 +2074,7 @@ function usePageZoom(
       scheduleOnRN(setZoomed, true);
       pinchStart.value = {
         focalX: event.focalX - left,
-        focalY: event.focalY,
+        focalY: event.focalY - top.value,
         scale: scale.value,
         x: x.value,
         y: y.value,
@@ -2028,7 +2085,7 @@ function usePageZoom(
       const placed = pinched(
         pinchStart.value,
         // The fingers are measured from the page's place; the picture may be inset in it.
-        { focalX: event.focalX - left, focalY: event.focalY, scale: event.scale },
+        { focalX: event.focalX - left, focalY: event.focalY - top.value, scale: event.scale },
         { height, width },
       );
       scale.value = placed.scale;
@@ -2074,6 +2131,13 @@ function usePageZoom(
 
 const settle = { damping: 24, stiffness: 240 } as const;
 
+// Worklets capture their helpers at definition time, before later declarations are initialized.
+/** Keeps a zoomed picture covering its own place: no gap opens at either edge. */
+function clampTo(offset: number, size: number, scale: number): number {
+  "worklet";
+  return Math.min(0, Math.max(size - size * Math.max(scale, 1), offset));
+}
+
 /**
  * Where a pinch puts the picture: the point of the page that was under the
  * fingers when the pinch began stays under them as they spread and move.
@@ -2098,12 +2162,6 @@ export function pinched(
     x: clampTo(now.focalX - pageX * scale, size.width, scale),
     y: clampTo(now.focalY - pageY * scale, size.height, scale),
   };
-}
-
-/** Keeps a zoomed picture covering its own place: no gap opens at either edge. */
-function clampTo(offset: number, size: number, scale: number): number {
-  "worklet";
-  return Math.min(0, Math.max(size - size * Math.max(scale, 1), offset));
 }
 
 /**

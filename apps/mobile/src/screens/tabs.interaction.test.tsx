@@ -857,7 +857,7 @@ describe("unified omnibox", () => {
         guest: true,
         kind: "page",
         url: "https://www.google.com/search?q=weather%20in%20tokyo",
-        viewport: { width: 390, height: 754 },
+        viewport: { width: 390, height: 820 },
       },
     ]);
     expect(omniboxInput(container).value).toBe("");
@@ -878,7 +878,7 @@ describe("unified omnibox", () => {
         guest: true,
         kind: "page",
         url: "https://stripe.com/",
-        viewport: { width: 390, height: 754 },
+        viewport: { width: 390, height: 820 },
       },
       { typed: true },
     ]);
@@ -896,7 +896,7 @@ describe("unified omnibox", () => {
         guest: true,
         kind: "page",
         url: "https://www.google.com/search?q=weather%20in%20tokyo",
-        viewport: { width: 390, height: 754 },
+        viewport: { width: 390, height: 820 },
       },
     ]);
 
@@ -981,7 +981,7 @@ describe("unified omnibox", () => {
         kind: "page",
         profileId: work.id,
         url: "https://stripe.com/",
-        viewport: { width: 390, height: 754 },
+        viewport: { width: 390, height: 820 },
       },
       { typed: true },
     ]);

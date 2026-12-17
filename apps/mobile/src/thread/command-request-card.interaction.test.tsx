@@ -215,7 +215,12 @@ describe("a command an agent proposed, on the phone", () => {
     });
     expect(node.querySelector('[aria-label="Allow"]')).toBeNull();
     expect(dispatch).not.toHaveBeenCalled();
-    await press(node, `Sign in to ${target.accountName}`);
+    // A short notice: the account and computer by name, never the proposal's raw ids.
+    expect(node.textContent).toContain(`Sign in to ${target.accountName} on ${target.whereLabel}`);
+    expect(node.querySelector('[data-testid="command-rows"]')).toBeNull();
+    expect(node.textContent).not.toContain(harnessInstanceId);
+    expect(node.textContent).not.toContain(environmentId);
+    await press(node, "Sign in");
     expect(node.querySelector('[role="dialog"]')?.textContent).toContain(target.engineName);
     expect(node.querySelector('[role="dialog"]')?.getAttribute("data-browser")).toBe("true");
     await vi.waitFor(() =>

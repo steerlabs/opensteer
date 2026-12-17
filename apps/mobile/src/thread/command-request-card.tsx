@@ -10,6 +10,7 @@ import {
   commandRequestWords,
   mutationIdempotencyKey,
   requestedSignIn,
+  signInUnavailable,
   threadPlacementOptions,
   type CommandRequestView,
   type HostClient,
@@ -80,6 +81,12 @@ export function CommandRequestCard(props: {
 }): ReactNode {
   const { hostClient, request } = props;
   const { height } = useWindowDimensions();
+  const environments = useHostSelector(hostClient, (snapshot) => snapshot.environments);
+  const harnesses = useHostSelector(hostClient, (snapshot) => snapshot.harnesses);
+  const placements = useMemo(
+    () => threadPlacementOptions(environments, harnesses),
+    [environments, harnesses],
+  );
   const { identity, access, loading, offline, armed, record, view } = useCommandReview(
     hostClient,
     request,
@@ -235,6 +242,104 @@ export function CommandRequestCard(props: {
       </RequestTray>
     );
   }
+  if (view.notice) {
+    const pending = view.decline !== null;
+    const goal = view.personOnly?.action;
+    // A sign-in names its account and computer; its button then needs only the verb.
+    const place =
+      goal?.type === "harness.authentication.begin"
+        ? placements.find(
+            (entry) =>
+              entry.environmentId === goal.environmentId &&
+              entry.harnessInstanceId === goal.harnessInstanceId,
+          )
+        : undefined;
+    const title = place ? `Sign in to ${place.accountName} on ${place.whereLabel}` : view.sentence;
+    const guidance = !pending
+      ? view.line
+      : goal?.type === "harness.authentication.begin"
+        ? null
+        : view.line;
+    return (
+      <RequestTray
+        accessibilityLabel={title}
+        docked={props.docked === true}
+        highlighted={props.highlighted === true}
+      >
+        {props.lead === undefined ? null : <RequestHeader lead={props.lead} />}
+        <View style={styles.body}>
+          <View style={styles.head}>
+            <AppText role="secondary" style={styles.title}>
+              {title}
+            </AppText>
+            <AppText role="caption" tone="muted">
+              {view.asked ? `${view.askedBy} · ${view.asked}` : view.askedBy}
+            </AppText>
+          </View>
+          {view.gives ? (
+            <AppText role="caption" tone="soft">
+              {view.gives}
+            </AppText>
+          ) : null}
+          {guidance ? (
+            <AppText role="caption" tone="muted">
+              {guidance}
+            </AppText>
+          ) : null}
+          {action?.type === "harness.authentication.begin" ? (
+            props.onSignIn ? (
+              <AccountAction
+                key={identity}
+                hostClient={hostClient}
+                goal={action}
+                disabled={busy}
+                signIn={props.onSignIn}
+                verbOnly
+              />
+            ) : (
+              <AccountModal
+                key={identity}
+                deploymentId={props.deploymentId}
+                request={request}
+                hostClient={hostClient}
+                goal={action}
+                disabled={busy}
+                verbOnly
+              />
+            )
+          ) : null}
+          {action?.type === "ui.activate" ? (
+            action.platform === "mobile" ? (
+              <SidebarAction key={identity} hostClient={hostClient} goal={action} disabled={busy} />
+            ) : (
+              <AppText role="caption" tone="muted">
+                Open this request on a computer to review the desktop and web interface.
+              </AppText>
+            )
+          ) : null}
+          {action?.type === "plugins.account.link" ||
+          action?.type === "plugins.webhook.setup.complete" ? (
+            <PluginAction action={action} deploymentId={props.deploymentId} disabled={busy} />
+          ) : null}
+          {action?.type === "channel.me.link" ? (
+            <ChatAction key={identity} goal={action} disabled={busy} hostClient={hostClient} />
+          ) : null}
+          {pending ? (
+            <View style={styles.answers}>
+              <AnswerPill
+                disabled={busy}
+                fill
+                label={view.decline!.label}
+                onPress={() => void answer.run(false)}
+                tone="secondary"
+              />
+            </View>
+          ) : null}
+          {line === null ? null : <ActionLine line={line} />}
+        </View>
+      </RequestTray>
+    );
+  }
   return (
     <RequestTray
       accessibilityLabel={view.sentence}
@@ -368,31 +473,7 @@ export function CommandRequestCard(props: {
         ) : null}
         {action?.type === "plugins.account.link" ||
         action?.type === "plugins.webhook.setup.complete" ? (
-          <AnswerPill
-            label={action.type === "plugins.account.link" ? "Connect account" : "Set up webhook"}
-            disabled={busy}
-            tone="primary"
-            onPress={() => {
-              const { pluginId } = action;
-              const { deploymentId } = props;
-              void import("../navigation-ref.js").then(({ navigationRef }) => {
-                if (!navigationRef.isReady()) return;
-                if (action.type === "plugins.account.link")
-                  navigationRef.navigate("PluginConnect", {
-                    deploymentId,
-                    pluginId,
-                    requirement: action.requirement,
-                    scope: action.scope,
-                  });
-                else
-                  navigationRef.navigate("PluginDetail", {
-                    deploymentId,
-                    pluginId,
-                    webhookId: action.webhookId,
-                  });
-              });
-            }}
-          />
+          <PluginAction action={action} deploymentId={props.deploymentId} disabled={busy} />
         ) : null}
         {action?.type === "channel.me.link" ? (
           <ChatAction key={identity} goal={action} disabled={busy} hostClient={hostClient} />
@@ -454,6 +535,46 @@ export function CommandRequestCard(props: {
   );
 }
 
+function PluginAction({
+  action,
+  deploymentId,
+  disabled,
+}: {
+  readonly action: Extract<
+    PersonalCommandAction,
+    { type: "plugins.account.link" | "plugins.webhook.setup.complete" }
+  >;
+  readonly deploymentId: string;
+  readonly disabled: boolean;
+}) {
+  return (
+    <AnswerPill
+      label={action.type === "plugins.account.link" ? "Connect account" : "Set up webhook"}
+      disabled={disabled}
+      tone="primary"
+      onPress={() => {
+        const { pluginId } = action;
+        void import("../navigation-ref.js").then(({ navigationRef }) => {
+          if (!navigationRef.isReady()) return;
+          if (action.type === "plugins.account.link")
+            navigationRef.navigate("PluginConnect", {
+              deploymentId,
+              pluginId,
+              requirement: action.requirement,
+              scope: action.scope,
+            });
+          else
+            navigationRef.navigate("PluginDetail", {
+              deploymentId,
+              pluginId,
+              webhookId: action.webhookId,
+            });
+        });
+      }}
+    />
+  );
+}
+
 interface ActionProps<Type extends PersonalCommandAction["type"]> {
   readonly hostClient: HostClient;
   readonly goal: Extract<PersonalCommandAction, { type: Type }>;
@@ -492,6 +613,7 @@ function AccountModal({
 }: ActionProps<"harness.authentication.begin"> & {
   readonly deploymentId: string;
   readonly request: RequestView;
+  readonly verbOnly?: boolean;
 }) {
   const showTab = useShowTab(deploymentId, request.originatingThreadId ?? undefined);
   const [feedback, setFeedback] = useState<AccountSignInOutcome | null>(null);
@@ -520,25 +642,31 @@ function AccountAction({
   goal,
   disabled,
   signIn,
-}: ActionProps<"harness.authentication.begin"> & { readonly signIn: OpenAccountSignIn }) {
+  verbOnly = false,
+}: ActionProps<"harness.authentication.begin"> & {
+  readonly signIn: OpenAccountSignIn;
+  /** The notice above already names the account: the button says only what it does. */
+  readonly verbOnly?: boolean;
+}) {
   const environments = useHostSelector(hostClient, (snapshot) => snapshot.environments);
   const harnesses = useHostSelector(hostClient, (snapshot) => snapshot.harnesses);
-  const target = useMemo(
-    () => requestedSignIn(threadPlacementOptions(environments, harnesses), goal),
-    [environments, harnesses, goal],
+  const placements = useMemo(
+    () => threadPlacementOptions(environments, harnesses),
+    [environments, harnesses],
   );
+  const target = useMemo(() => requestedSignIn(placements, goal), [placements, goal]);
   return target ? (
     <AnswerPill
       disabled={disabled}
       tone="primary"
-      label={target.label}
+      label={verbOnly && !target.request.useLocalSignIn ? "Sign in" : target.label}
       onPress={() => {
         signIn({ ...placementSignIn(target.placement), request: target.request });
       }}
     />
   ) : (
     <AppText role="caption" tone="muted">
-      Sign-in is unavailable for this account here. Check the account in AI settings.
+      {signInUnavailable(placements, goal)}
     </AppText>
   );
 }

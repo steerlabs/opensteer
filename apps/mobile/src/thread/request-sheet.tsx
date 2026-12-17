@@ -1,7 +1,7 @@
 import { useAccessRequest } from "@opensteer/client/react";
 import { AccessReceipt } from "./access-receipt.js";
 import { accessCopy, accessProposal } from "@opensteer/client/access";
-import { agentAskAnswers } from "@opensteer/client/host";
+import { agentAskAnswers, pausedTaskDetail } from "@opensteer/client/host";
 import { TranscriptImageContext, useThreadTranscript } from "@opensteer/client/react";
 import { setPhoneDisplayAccess } from "@opensteer/client/integrations";
 import { classifyClientFailure, isMissingClientResource } from "@opensteer/client/connections";
@@ -24,7 +24,6 @@ import {
   fullAccessDeclineLabel,
   fullAccessRequestBody,
   isQuestionRequest,
-  mutationIdempotencyKey,
   threadPlacementOptions,
   requestedSignIn,
   passwordSignInAccountList,
@@ -53,7 +52,6 @@ import { PluginElicitationMessage, PluginRequestBody } from "./plugin-request-bo
 import { useScreenShowing } from "./screen-showing.js";
 import { useHostSelector, useHostSnapshot } from "@opensteer/client/react";
 import {
-  HarnessInstanceIdSchema,
   answeredQuestion,
   isPhoneDisplayDefinitionId,
   requestAgentProposedDetail,
@@ -116,7 +114,7 @@ import { TranscriptHostClientContext } from "./attachment-views.js";
 import { AnsweredQuestionView } from "./answered-question.js";
 import { requestTitle, requestTitleLine } from "./docked-requests.js";
 import { answerDeviceAccessRequest, turnOnDeviceAccess } from "@opensteer/client/computers";
-import { UnifiedRequestBody } from "./unified-request-body.js";
+import { PausedTaskBody, UnifiedRequestBody } from "./unified-request-body.js";
 import { AskerByline, useRequestAsker } from "./asker-byline.js";
 import {
   approvalMenuOptions,
@@ -771,12 +769,13 @@ export function RequestSheetContent(props: {
   // gutter stands inside it.
   const sides = { marginLeft: insets.left, marginRight: insets.right };
   // The agent's reason is labelled as the agent's in the password body below.
+  const shownDetail = pausedTaskDetail(request);
   const detail =
-    presentation.detail === undefined ||
-    presentation.detail === "" ||
+    shownDetail === undefined ||
+    shownDetail === "" ||
     request.payload.kind === "browser.password-sign-in"
       ? null
-      : presentation.detail;
+      : shownDetail;
   // While an answer is in flight the busy control already says so, and where.
   const blocked = session.pendingId === null ? props.disabledReason : null;
   // "Say why" comes from the card's menu by route, or from this sheet's own.
@@ -1170,9 +1169,46 @@ function RequestBody(props: {
         </>
       );
     case "external":
-      return request.settlement &&
-        (request.settlement.subjectKind === "device-needs" ||
-          request.settlement.subjectKind === "home-auth") ? (
+      return request.settlement?.subjectKind === "home-auth" ? (
+        <View style={styles.section}>
+          <PausedTaskBody
+            canRespond={canRespond}
+            hostClient={props.hostClient}
+            onCheckAgain={async (placement) => {
+              let read = false;
+              await responder.attempt("paused-check", { shareWithAi: false }, async () => {
+                unwrapRpcResult(
+                  await props.hostClient.rpc["harness.catalog.refresh"]({
+                    environmentId: placement.environmentId,
+                    harnessInstanceId: placement.harnessInstanceId,
+                  }),
+                );
+                await props.hostClient.refresh();
+                read = true;
+              });
+              return read;
+            }}
+            onDecline={() => decline("unified-decline")}
+            {...(props.onOpenAiAccounts ? { onSignIn: props.onOpenAiAccounts } : {})}
+            onSwitchAccount={(selection) =>
+              origin.kind !== "task"
+                ? Promise.resolve()
+                : responder.attempt("paused-switch", { shareWithAi: false }, async () => {
+                    // The Home continues the task on the new account once the switch lands.
+                    await props.hostClient.updateThreadExecution(origin.threadId, {
+                      harnessInstanceId: selection.harnessInstanceId,
+                      modelSelection: selection.modelSelection,
+                    });
+                    responder.admitted();
+                  })
+            }
+            pendingId={session.pendingId}
+            request={request}
+            settlement={request.settlement}
+          />
+          <ResponseStatus failure={session.failure} reason={reason} />
+        </View>
+      ) : request.settlement?.subjectKind === "device-needs" ? (
         <View style={styles.section}>
           <UnifiedRequestBody
             canRespond={canRespond}
@@ -1181,39 +1217,6 @@ function RequestBody(props: {
               ? { removedDevices: props.hostClient.getSnapshot().removedDevices }
               : {})}
             onDecline={() => decline("unified-decline")}
-            {...(props.onOpenAiAccounts ? { onOpenAiAccounts: props.onOpenAiAccounts } : {})}
-            // Only a task has an engine to switch.
-            {...(origin.kind !== "task"
-              ? {}
-              : {
-                  onSwitchEngine: (harnessInstanceId: string) => {
-                    const { threadId } = origin;
-                    const parsed = HarnessInstanceIdSchema.safeParse(harnessInstanceId);
-                    if (!parsed.success) return;
-                    const snap = props.hostClient.getSnapshot();
-                    const placement = threadPlacementOptions(
-                      snap.environments,
-                      snap.harnesses,
-                    ).find((entry) => entry.harnessInstanceId === parsed.data);
-                    if (!placement) return;
-                    void responder.attempt(
-                      `engine:${harnessInstanceId}`,
-                      { shareWithAi: false },
-                      async () => {
-                        await props.hostClient.dispatch({
-                          type: "thread.execution.update",
-                          idempotencyKey: mutationIdempotencyKey(
-                            `request-switch:${request.id}:${parsed.data}`,
-                          ),
-                          threadId,
-                          harnessInstanceId: parsed.data,
-                          modelSelection: placement.modelSelection,
-                        });
-                        responder.admitted();
-                      },
-                    );
-                  },
-                })}
             onTurnOnSwitch={(deviceId, capability) => {
               if (!isDevicePolicyCapability(capability)) return;
               void responder.attempt(`switch:${capability}`, { shareWithAi: false }, async () => {

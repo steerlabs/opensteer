@@ -112,6 +112,7 @@ export const reanimated = {
   LayoutAnimationConfig: (props: Children) => <>{props.children}</>,
   LinearTransition: transition,
   useAnimatedStyle: () => ({}),
+  useDerivedValue: <T,>(run: () => T) => ({ value: run() }),
   useEvent: () => () => undefined,
   useReducedMotion: () => motion.reduced,
   // One object for a component's life, as Reanimated's is: effects may depend on it.

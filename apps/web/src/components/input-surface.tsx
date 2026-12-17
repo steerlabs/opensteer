@@ -1,5 +1,5 @@
 import { RequestExtras, RequestExtrasSlot } from "./request-extras.js";
-import { commandRequestView, requestDecision } from "@opensteer/client/host";
+import { commandRequestView, pausedTaskDetail, requestDecision } from "@opensteer/client/host";
 import { clientScopeKey } from "@opensteer/client/connections";
 import { assertMessageLogin, enqueueDraftReply, hostMessageOutbox } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
@@ -63,6 +63,7 @@ import {
 } from "./thread-device-access-action.js";
 import { ThreadPasswordSignInAction } from "./thread-password-sign-in-action.js";
 import { ThreadIntegrationAction } from "./thread-integration-action.js";
+import { PausedTaskAction } from "./paused-task-action.js";
 import { UnifiedRequestAction } from "./unified-request-card.js";
 import {
   browserSiteLabel,
@@ -879,7 +880,7 @@ function RequestPanel({
           request.payload.kind === "browser.sign-in" ||
           request.payload.kind === "device.access"
         ? request.payload.reason
-        : request.presentation.detail;
+        : pausedTaskDetail(request);
   const titleParts = useAgentQuestionTitle(request);
   const title = titleParts ? isolatedPlainSentence(titleParts) : requestTitle(request);
   // An access card names the app and the reason itself, and a Chrome sign-in
@@ -993,11 +994,12 @@ function ActionBody({ disabled, surface }: { disabled: boolean; surface: Surface
   if (isPluginRequest(request)) {
     return <ThreadPluginAction disabled={disabled} request={request} />;
   }
-  if (
-    request.settlement &&
-    (request.settlement.subjectKind === "device-needs" ||
-      request.settlement.subjectKind === "home-auth")
-  ) {
+  if (request.settlement?.subjectKind === "home-auth") {
+    return (
+      <PausedTaskAction disabled={disabled} request={request} settlement={request.settlement} />
+    );
+  }
+  if (request.settlement?.subjectKind === "device-needs") {
     return (
       <UnifiedRequestAction disabled={disabled} request={request} settlement={request.settlement} />
     );
