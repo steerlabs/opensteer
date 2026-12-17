@@ -12,7 +12,12 @@ import {
   type TranscriptItem,
 } from "@opensteer/protocol/transcript";
 import { expect, it } from "vitest";
-import { conversationTurn, groupTranscriptEntries, workSummary } from "./agent-activity-model.js";
+import {
+  conversationTurn,
+  groupTranscriptEntries,
+  hasRunOutcome,
+  workSummary,
+} from "./agent-activity-model.js";
 import type { TranscriptEntry } from "./client.js";
 import { ItemTextStore } from "./item-text-store.js";
 import { nodeTranscriptCard, transcriptCard } from "./transcript-item-view.js";
@@ -629,6 +634,39 @@ it("carries a restarted Run card's attempt ordinal onto RunEntry", () => {
     view: { status: "starting" },
   });
   expect(card).toMatchObject({ kind: "run", runId, status: "starting", attempt: 2 });
+});
+
+it("reads why a Run ended from its stop cause, and from the field older Hosts send", () => {
+  const ended = (fields: Partial<Extract<TranscriptItem, { kind: "run" }>>) => {
+    const card = itemCard({
+      ...base,
+      id: `run:${runId}`,
+      kind: "run",
+      replyMessageId: null,
+      view: { status: "interrupted" },
+      ...fields,
+    });
+    if (card.kind !== "run") throw new Error("Expected a Run card");
+    return card;
+  };
+  // A Run that ended to wait on the person's answer has no outcome to show.
+  const held = ended({ stopCause: "request-hold" });
+  expect(held.interruptedCause).toBe("request-hold");
+  expect(hasRunOutcome(held)).toBe(false);
+  // A cause every app knows travels in both fields; an older Host sends only the first.
+  for (const fields of [
+    { interruptedCause: "engine-retired", stopCause: "engine-retired" },
+    { interruptedCause: "engine-retired" },
+  ] as const) {
+    const retired = ended(fields);
+    expect(retired.interruptedCause).toBe("engine-retired");
+    expect(hasRunOutcome(retired)).toBe(true);
+  }
+  // A cause from a newer Host this app does not know reads as a plain stop.
+  const unknown = ended({ stopCause: "some-later-cause" });
+  expect(unknown.interruptedCause).toBeUndefined();
+  expect(hasRunOutcome(unknown)).toBe(true);
+  expect(hasRunOutcome(ended({}))).toBe(true);
 });
 
 it("renders canonical plugin transcript items as top-level plugin groups and defaults version and title", () => {

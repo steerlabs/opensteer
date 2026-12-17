@@ -1688,6 +1688,18 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  "says nothing stopped when a Run ended to wait on the person's answer (Chat: %s)",
+  (conversation) => {
+    const view = setup(conversation);
+    view.render([{ ...run, interruptedCause: "request-hold", status: "interrupted" }, command]);
+    expect(view.container.textContent).not.toContain("This run stopped.");
+    expect(view.container.textContent).not.toContain("Stopped.");
+    view.render([{ ...run, status: "interrupted" }, command]);
+    expect(view.container.textContent).toContain(conversation ? "Stopped." : "This run stopped.");
+  },
+);
+
 it("shows Check again on an unproven stop and calls recheckThreadStop without any force-unlock action", async () => {
   const client = new MockHostClient({ latencyMs: 0 });
   const recheck = vi.spyOn(client, "recheckThreadStop").mockResolvedValue({ proven: false });

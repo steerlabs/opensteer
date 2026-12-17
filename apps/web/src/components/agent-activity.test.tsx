@@ -281,6 +281,28 @@ describe("AgentTranscript", () => {
       expect(markup).toContain("send a message to continue");
     }
   });
+
+  it("says nothing stopped when a Run ended to wait on the person's answer", () => {
+    for (const conversation of [false, true]) {
+      const markup = renderToStaticMarkup(
+        <MemoryRouter>
+          <AgentTranscript
+            conversation={conversation}
+            entries={[run({ interruptedCause: "request-hold", status: "interrupted" })]}
+          />
+        </MemoryRouter>,
+      );
+      expect(markup).not.toContain("Run stopped.");
+      expect(markup).not.toContain("Stopped.");
+    }
+    // A Run the person stopped still says so.
+    const stopped = renderToStaticMarkup(
+      <MemoryRouter>
+        <AgentTranscript entries={[run({ status: "interrupted" })]} />
+      </MemoryRouter>,
+    );
+    expect(stopped).toContain("Run stopped.");
+  });
 });
 
 function run(overrides: Partial<RunEntry> = {}): RunEntry {

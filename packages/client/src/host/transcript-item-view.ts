@@ -1,5 +1,5 @@
 import type { TranscriptItem, TranscriptItemResult } from "@opensteer/protocol/transcript";
-import type { MessageAuthor } from "@opensteer/core";
+import { readRunStopCause, type MessageAuthor } from "@opensteer/core";
 import type { NodeDetailEntry } from "./node-detail.js";
 import type { MessageEntry, TranscriptEntry, RunEntryStatus } from "./client.js";
 import { executionNodeEntry } from "./subagent-model.js";
@@ -106,13 +106,14 @@ export function transcriptCard(
         view.status === "waiting"
           ? view.status
           : "running";
+      const interruptedCause = readRunStopCause(item);
       return {
         ...base,
         kind: "run",
         error: item.failure ?? null,
         replyMessageId: item.replyMessageId ?? null,
         ...(item.endedAt ? { endedAt: item.endedAt } : {}),
-        ...(item.interruptedCause ? { interruptedCause: item.interruptedCause } : {}),
+        ...(interruptedCause ? { interruptedCause } : {}),
         ...(item.stopConfirmedAt ? { stopConfirmedAt: item.stopConfirmedAt } : {}),
         ...(item.usage ? { usage: item.usage } : {}),
         ...(item.retry ? { retry: item.retry } : {}),

@@ -34,7 +34,7 @@ import {
   MessageViewSchema,
   RunFailureViewSchema,
   RunFailureSchema,
-  RunInterruptedCauseSchema,
+  RunnerInterruptedCauseSchema,
   RunRetrySchema,
   RunRetryViewSchema,
   RunStatusSchema,
@@ -337,7 +337,7 @@ const eventDataSchemas = {
     startedAt: z.iso.datetime(),
     personWaiting: z.boolean(),
     startedBy: MessageAuthorSchema,
-    cause: RunInterruptedCauseSchema.optional(),
+    cause: RunnerInterruptedCauseSchema.optional(),
     status: z.literal("interrupted"),
   }),
   /**

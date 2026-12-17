@@ -51,7 +51,7 @@ import type { CommandRow, DatabaseSchema, RunRow } from "./schema.js";
 import { settleAssignmentAfterRun, threadOrAssignmentHasPendingWork } from "./assignment-store.js";
 import { endLiveExecutionNodes } from "./execution-nodes.js";
 import { endOpenAttempts } from "./run-attempts.js";
-import { runWasStopped } from "./run-grants.js";
+import { runStopCause, runWasStopped } from "./run-grants.js";
 import { isOfflineSettlement } from "./personal-transaction.js";
 import { completeRunReplacement } from "./run-recovery.js";
 import { pendingReplacementAttempt } from "./run-attempts.js";
@@ -614,6 +614,12 @@ async function finalizeRunOutcome(
   mutation: PersonalMutation | null,
 ): Promise<void> {
   const offline = mutation === null;
+  // What a Runner says ended its Run stands; otherwise the stops that ended it
+  // say why, as one fact every surface reads.
+  const interruptedCause =
+    input.status === "interrupted"
+      ? (input.interruptedCause ?? (await runStopCause(transaction, run.id)))
+      : undefined;
   // A person who started this from a channel never sees the Thread, so how it
   // ended has to reach them where they wrote: the Run's reply when it
   // completed, which is all they are sent of what the agent wrote, and a
@@ -641,14 +647,8 @@ async function finalizeRunOutcome(
     replyTarget?.kind === "channel" &&
     // A message whose sender stopped being "me" ends without a word to the chat.
     input.failure?.message !== senderUnlinkedFailure &&
-    (input.status !== "interrupted" ||
-      !(await transaction
-        .selectFrom("commands")
-        .select("id")
-        .where("runId", "=", run.id)
-        .where("type", "=", "run.interrupt")
-        .where(sql<string>`authority_source->>'kind'`, "=", "request-hold")
-        .executeTakeFirst()))
+    // A Run that handed its turn to the person waits on their answer, not a restart.
+    interruptedCause !== "request-hold"
   ) {
     const threadUrl = input.links.threadUrl(run.threadId);
     await enqueueChannelConversationStatus(transaction, {
@@ -658,7 +658,7 @@ async function finalizeRunOutcome(
           ? input.failure?.code === runTerminationUnprovenCode
             ? `Opensteer could not confirm this Run stopped. Something from this Run may still be running on that device. Open the task in Opensteer: ${threadUrl}`
             : `Something went wrong and the agent could not finish. ${failureSummary(input.failure)} Open the task in Opensteer: ${threadUrl}`
-          : input.interruptedCause === "engine-retired"
+          : interruptedCause === "engine-retired"
             ? `This Run was cut short: Opensteer had to end its shared engine to make sure another task had stopped; it will start again when work next needs it. What it was doing at that moment may not have finished; send a message to continue. Open the task in Opensteer: ${threadUrl}`
             : `The agent was stopped. Open the task in Opensteer: ${threadUrl}`,
     });
@@ -843,7 +843,7 @@ async function finalizeRunOutcome(
       runnerSafetyTerminal: input.source === "runner" && input.status !== "completed",
       ...(mutation ? { revision: mutation.sequence } : {}),
       failure: input.status === "failed" ? jsonValue(input.failure!) : null,
-      interruptedCause: input.status === "interrupted" ? (input.interruptedCause ?? null) : null,
+      interruptedCause: interruptedCause ?? null,
       startHoldReason: null,
       providerRetry: null,
       status: input.status,
@@ -930,8 +930,7 @@ async function finalizeRunOutcome(
     // queued follow-ups rather than silently continuing over work whose state
     // may be partial.
     if (
-      input.status === "interrupted" &&
-      input.interruptedCause === "engine-retired" &&
+      interruptedCause === "engine-retired" &&
       thread.purpose !== "voice" &&
       !thread.doneAt &&
       !thread.inputQueuePaused

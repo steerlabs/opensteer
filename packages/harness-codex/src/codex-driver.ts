@@ -3906,7 +3906,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   #publishTerminal(
     active: ActiveTurn,
     status: "completed" | "interrupted",
-    options?: { readonly cause?: import("@opensteer/core").RunInterruptedCause },
+    options?: { readonly cause?: import("@opensteer/core").RunnerInterruptedCause },
   ): void {
     active.retry.dispose();
     this.#cancelImageGenerations(active);

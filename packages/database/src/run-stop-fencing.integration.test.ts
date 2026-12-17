@@ -868,7 +868,11 @@ integration.sequential("Run stop fencing", () => {
     expect(page.kind).toBe("page");
     if (page.kind === "page") {
       const runItem = page.items.find((item) => item.kind === "run" && item.runId === run.id);
-      expect(runItem?.kind === "run" ? runItem.interruptedCause : undefined).toBe("engine-retired");
+      // Every app knows this cause, so it travels in both fields.
+      expect(runItem).toMatchObject({
+        interruptedCause: "engine-retired",
+        stopCause: "engine-retired",
+      });
       const toolItem = page.items.find((item) => item.kind === "tool");
       expect(toolItem?.view.status).toBe("stopped");
     }

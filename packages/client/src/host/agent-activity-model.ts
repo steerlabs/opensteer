@@ -516,14 +516,24 @@ function turnHasContent(turn: Turn): boolean {
 /**
  * Whether a finished Run has anything to say below its reply: a failure, a
  * stop, or that it completed without writing a reply. A Run that simply
- * answered says nothing more.
+ * answered says nothing more, and neither does one that ended to wait on the
+ * person's answer: its question says what happens next.
  */
 export function hasRunOutcome(run: RunEntry): boolean {
   return (
     run.status === "failed" ||
-    run.status === "interrupted" ||
+    (run.status === "interrupted" && !endedAtHeldRequest(run)) ||
     (run.status === "completed" && run.replyMessageId === null)
   );
+}
+
+/**
+ * Whether a Run ended because it asked the person something and Opensteer
+ * stopped holding it open for the answer. Nobody stopped it, and the answer
+ * starts the next Run.
+ */
+export function endedAtHeldRequest(run: Pick<RunEntry, "interruptedCause" | "status">): boolean {
+  return run.status === "interrupted" && run.interruptedCause === "request-hold";
 }
 
 /* ---- The turn's head ---- */
