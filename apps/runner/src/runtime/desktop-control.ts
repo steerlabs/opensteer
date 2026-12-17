@@ -3,6 +3,14 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { z } from "zod";
 
+/**
+ * Set on `/idle` and `/hold` 204 responses when the Runner positively verified
+ * that its entire Linux service cgroup contains only the Runner itself and its
+ * own clean parked warm/shared engines (no active runs, detached orphans, app
+ * servers, or stray processes).
+ */
+export const runnerCgroupIdleHeader = "x-opensteer-runner-cgroup-idle";
+
 export const DesktopRunnerReadySchema = z.strictObject({
   port: z.number().int().min(1).max(65535),
   token: z.uuid(),
@@ -17,10 +25,13 @@ export async function startDesktopRunnerControl(
   idle: () => boolean,
   earlierBootsContained = true,
   allowIdleCheck = false,
+  cgroupIdle?: () => boolean,
 ) {
   const token = randomUUID();
   let until = 0;
   const held = () => performance.now() < until;
+  const idleHeaders = () =>
+    cgroupIdle?.() === true ? { [runnerCgroupIdleHeader]: "1" } : undefined;
   const server = createServer((request, response) => {
     if (request.headers.authorization !== `Bearer ${token}` || request.method !== "POST") {
       response.writeHead(403).end();
@@ -29,7 +40,11 @@ export async function startDesktopRunnerControl(
     // An idle observation must never block work. A workspace must still
     // acquire a fresh hold before committing to a power transition.
     if (allowIdleCheck && request.url === "/idle") {
-      response.writeHead(!held() && idle() ? 204 : 409).end();
+      if (!held() && idle()) {
+        response.writeHead(204, idleHeaders()).end();
+      } else {
+        response.writeHead(409).end();
+      }
       return;
     }
     if (request.url === "/release") {
@@ -42,7 +57,7 @@ export async function startDesktopRunnerControl(
       return;
     }
     until = performance.now() + holdMs;
-    response.writeHead(204).end();
+    response.writeHead(204, idleHeaders()).end();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");

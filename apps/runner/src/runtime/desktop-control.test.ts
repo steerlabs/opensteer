@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { holdDesktopRunnerIdle, startDesktopRunnerControl } from "./desktop-control.js";
+import {
+  holdDesktopRunnerIdle,
+  runnerCgroupIdleHeader,
+  startDesktopRunnerControl,
+} from "./desktop-control.js";
 
 it("atomically grants an idle hold and releases it if an update is abandoned", async () => {
   let idle = false;
@@ -46,5 +50,43 @@ it("observes idle only on opt-in workspaces and rechecks before a hold", async (
     } finally {
       control.close();
     }
+  }
+});
+
+it("emits the runner cgroup idle header on /idle and /hold only when cgroupIdle returns true", async () => {
+  let cgroupIdle = false;
+  const control = await startDesktopRunnerControl(
+    () => true,
+    true,
+    true,
+    () => cgroupIdle,
+  );
+  const post = (path: "/idle" | "/hold" | "/release") =>
+    fetch("http://127.0.0.1:" + control.ready.port + path, {
+      method: "POST",
+      headers: { authorization: "Bearer " + control.ready.token },
+    });
+  try {
+    let response = await post("/idle");
+    expect(response.status).toBe(204);
+    expect(response.headers.get(runnerCgroupIdleHeader)).toBeNull();
+
+    cgroupIdle = true;
+    response = await post("/idle");
+    expect(response.status).toBe(204);
+    expect(response.headers.get(runnerCgroupIdleHeader)).toBe("1");
+
+    response = await post("/hold");
+    expect(response.status).toBe(204);
+    expect(response.headers.get(runnerCgroupIdleHeader)).toBe("1");
+    await post("/release");
+
+    cgroupIdle = false;
+    response = await post("/hold");
+    expect(response.status).toBe(204);
+    expect(response.headers.get(runnerCgroupIdleHeader)).toBeNull();
+    await post("/release");
+  } finally {
+    control.close();
   }
 });

@@ -3,11 +3,13 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 import {
   runningSupervisedProcesses,
   type HarnessProcessLaunch,
   type HarnessProcessLaunchWrapper,
+  type RunningSupervisedProcess,
 } from "@opensteer/harness";
 import type { LinuxExecutionCgroups } from "./execution-cgroup.js";
 
@@ -288,6 +290,13 @@ export class ExecutionContainment {
   readonly #installation: string;
   readonly #list: ProcessLister | undefined;
   readonly #probeAlive: ProcessProbe | undefined;
+  readonly #supervisorPids: () => Iterable<number>;
+  readonly #supervisedProcesses: () => readonly Pick<
+    RunningSupervisedProcess,
+    "pid" | "environment"
+  >[];
+  readonly #readProcStat: (pid: number) => string;
+  readonly #selfPid: number;
   readonly #terminationGraceMs: number;
   readonly #cgroups: LinuxExecutionCgroups | null;
   /** The shell that starts each launch at `oom_score_adj` 1000; none off Linux. */
@@ -301,6 +310,13 @@ export class ExecutionContainment {
     readonly dataDirectory: string;
     readonly listProcesses?: ProcessLister;
     readonly probeAlive?: ProcessProbe;
+    readonly supervisorPids?: () => Iterable<number>;
+    readonly supervisedProcesses?: () => readonly Pick<
+      RunningSupervisedProcess,
+      "pid" | "environment"
+    >[];
+    readonly readProcStat?: (pid: number) => string;
+    readonly selfPid?: number;
     readonly platform?: NodeJS.Platform;
     readonly terminationGraceMs?: number;
     /** Optional preconfigured cgroup manager (auto-discovered on Linux when delegated). */
@@ -320,6 +336,12 @@ export class ExecutionContainment {
       (options.listProcesses === undefined && (platform === "linux" || platform === "darwin")
         ? defaultProbeAlive
         : undefined);
+    this.#supervisorPids =
+      options.supervisorPids ?? (() => runningSupervisedProcesses().map((running) => running.pid));
+    this.#supervisedProcesses = options.supervisedProcesses ?? runningSupervisedProcesses;
+    this.#readProcStat =
+      options.readProcStat ?? ((pid) => readFileSync(`/proc/${pid}/stat`, "latin1"));
+    this.#selfPid = options.selfPid ?? process.pid;
     this.#terminationGraceMs = options.terminationGraceMs ?? terminationGraceMs;
     this.#cgroups = options.cgroups ?? null;
     const oomShell = options.oomShell ?? "/bin/sh";
@@ -404,29 +426,165 @@ export class ExecutionContainment {
   }
 
   /**
-   * How many process trees `executionId` runs: its processes whose parent is
-   * outside it. One is exactly what the Runner launched, so nothing it started
-   * lives on detached; none is an execution whose engine is shared and that
-   * left nothing behind. A warm engine is kept for the next Run only on this
-   * proof.
+   * How many process trees `executionId` runs, as used by warm-engine parking
+   * (`#keepWarmEngine`). One is the supervised launch; none is an execution
+   * whose engine is shared and that left nothing behind.
+   *
+   * On Linux, `opensteer-process-supervisor` enables `PR_SET_CHILD_SUBREAPER`,
+   * so a detached program (such as a dev server started with `nohup ... &`) is
+   * re-parented onto the supervisor and remains counted inside the supervisor's
+   * tree (`1`), preserving today's PCC behavior where the engine can park and
+   * the detached program lives until idle eviction, Stop, or retirement. Use
+   * `liveProcessRoots()` (and `serviceCgroupOnlyContains()` for sleep) whenever
+   * subreaper-adopted orphans must be counted separately.
    */
-  async liveRoots(executionId: string): Promise<number | "unverifiable"> {
+  liveRoots(executionId: string): Promise<number | "unverifiable"> {
+    return this.#countRoots(executionId, false);
+  }
+
+  /**
+   * True count of independent process trees in `executionId`, unwrapping
+   * running Linux `opensteer-process-supervisor` subreapers so a supervised
+   * engine plus any `PR_SET_CHILD_SUBREAPER`-adopted orphan counts as 2 (never
+   * 1). When a supervisor has no listed children (as on Windows, where
+   * `listSupervisedProcesses` lists supervisors only), it remains counted as 1
+   * root. Used for audits that must see detached orphans rather than warm
+   * engine parking.
+   */
+  liveProcessRoots(executionId: string): Promise<number | "unverifiable"> {
+    return this.#countRoots(executionId, true);
+  }
+
+  async #countRoots(
+    executionId: string,
+    unwrapSubreaper: boolean,
+  ): Promise<number | "unverifiable"> {
     const list = this.#list;
     if (!list) return "unverifiable";
     const scope = this.scope(executionId);
     const matches = (candidate: string) => candidate === scope;
     const scan = normalizeInventory(await list(executionScopeVariable));
     if (scan.incomplete) return "unverifiable";
-    const members = membersOf(scan.processes, matches, new Set());
+    const seeded = new Set<string>();
+    if (this.#cgroups) {
+      const cgroupPids = this.#cgroups.readProcs(this.#bootId, executionId);
+      if (cgroupPids === null) return "unverifiable";
+      if (cgroupPids.length > 0) {
+        const byPid = new Map(scan.processes.map((proc) => [proc.pid, proc]));
+        for (const pid of cgroupPids) {
+          if (pid === process.pid) continue;
+          const listed = byPid.get(pid);
+          if (!listed) return "unverifiable";
+          seeded.add(listed.identity);
+        }
+      }
+    }
+    const members = membersOf(scan.processes, matches, seeded);
     const roots = ownRootPids();
     if (
-      hasRelevantUnreadable(scan.processes, members, matches, new Set(), roots) ||
-      hasVanishedMemberCandidate(scan.vanishedPids, members, new Set(), roots)
+      hasRelevantUnreadable(scan.processes, members, matches, seeded, roots) ||
+      hasVanishedMemberCandidate(scan.vanishedPids, members, seeded, roots)
     ) {
       return "unverifiable";
     }
     const pids = new Set(members.map(({ pid }) => pid));
-    return members.filter(({ ppid }) => !pids.has(ppid)).length;
+    const unwrappedSupervisors = new Set<number>();
+    if (unwrapSubreaper) {
+      for (const supervisorPid of this.#supervisorPids()) {
+        if (
+          supervisorPid > 0 &&
+          pids.has(supervisorPid) &&
+          members.some((member) => member.ppid === supervisorPid)
+        ) {
+          unwrappedSupervisors.add(supervisorPid);
+        }
+      }
+    }
+    const parentPids = new Set(
+      members.filter(({ pid }) => !unwrappedSupervisors.has(pid)).map(({ pid }) => pid),
+    );
+    return members.filter(
+      ({ pid, ppid }) => !unwrappedSupervisors.has(pid) && !parentPids.has(ppid),
+    ).length;
+  }
+
+  /**
+   * Positively verifies that the Runner's entire delegated Linux service
+   * cgroup subtree contains ONLY the Runner itself and clean parked engines
+   * belonging to `parkedExecutionIds` (each having at most its running
+   * supervisor in the Runner leaf and a single non-zombie engine process in
+   * its own execution leaf whose `ppid` is that supervisor).
+   *
+   * Any other process anywhere under the service cgroup — a detached `nohup`
+   * program inside a leaf or re-parented to the supervisor, a process that
+   * moved itself into the service root or a sibling cgroup, an active app
+   * server, an uncontained execution, or any unreadable cgroup/stat entry —
+   * returns `false` so the guest keeps the computer awake.
+   */
+  serviceCgroupOnlyContains(parkedExecutionIds: readonly string[]): boolean {
+    if (!this.#cgroups) return false;
+    const subtree = this.#cgroups.readSubtreeProcs();
+    if (!subtree) return false;
+
+    const leafByScope = new Map<string, string>();
+    const allowedLeaves = new Set<string>();
+    for (const executionId of parkedExecutionIds) {
+      const leafDir = this.#cgroups.directoryPath(this.#bootId, executionId);
+      leafByScope.set(this.scope(executionId), leafDir);
+      allowedLeaves.add(leafDir);
+    }
+
+    const allowedSupervisors = new Set<number>();
+    const supervisorsByLeaf = new Map<string, Set<number>>();
+    for (const running of this.#supervisedProcesses()) {
+      if (running.pid <= 0) continue;
+      const scope = running.environment[executionScopeVariable];
+      if (!scope) continue;
+      const leafDir = leafByScope.get(scope);
+      if (!leafDir) continue;
+      allowedSupervisors.add(running.pid);
+      let leafSupervisors = supervisorsByLeaf.get(leafDir);
+      if (!leafSupervisors) {
+        leafSupervisors = new Set<number>();
+        supervisorsByLeaf.set(leafDir, leafSupervisors);
+      }
+      leafSupervisors.add(running.pid);
+    }
+
+    const rootDir = this.#cgroups.root;
+    const runnerDir = path.posix.join(rootDir, "runner");
+    for (const [dir, pids] of subtree) {
+      if (pids.length === 0) continue;
+      if (dir === rootDir || dir === runnerDir) {
+        for (const pid of pids) {
+          if (pid !== this.#selfPid && !allowedSupervisors.has(pid)) return false;
+        }
+        continue;
+      }
+      if (!allowedLeaves.has(dir)) return false;
+      // A clean parked warm or shared engine holds exactly its own single
+      // process inside its leaf, parented directly by its supervisor. Any
+      // extra process (a detached orphan, a background job, or a child tool)
+      // fails closed.
+      if (pids.length !== 1) return false;
+      const leafSupervisors = supervisorsByLeaf.get(dir);
+      if (!leafSupervisors || leafSupervisors.size === 0) return false;
+      const leafPid = pids[0]!;
+      let stat: string;
+      try {
+        stat = this.#readProcStat(leafPid);
+      } catch {
+        return false;
+      }
+      const close = stat.lastIndexOf(")");
+      if (close < 0) return false;
+      const fields = stat.slice(close + 2).split(" ");
+      const state = fields[0];
+      const ppid = Number(fields[1]);
+      if (!state || state === "Z" || state === "X" || !Number.isSafeInteger(ppid)) return false;
+      if (!leafSupervisors.has(ppid)) return false;
+    }
+    return true;
   }
 
   /** Reaps a stopped owner's boot without touching a replacement already running. */

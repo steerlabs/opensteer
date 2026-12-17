@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawnSupervised } from "@opensteer/harness";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { ExecutionContainment } from "./execution-containment.js";
+import { ExecutionContainment, executionScopeVariable } from "./execution-containment.js";
+import { LinuxExecutionCgroups, type ExecutionCgroupFs } from "./execution-cgroup.js";
 
 /**
  * Real process trees, each shaped like a way an engine's processes outlive the
@@ -250,6 +252,323 @@ describe("ExecutionContainment.liveRoots", () => {
     listed.push({ identity: "30@a", pid: 30, ppid: 1, scope });
     await expect(containment.liveRoots("run_1")).resolves.toBe(2);
   });
+
+  it("unwraps a running supervisor's direct children in liveProcessRoots while liveRoots preserves Linux parking behavior", async () => {
+    const listed: { identity: string; pid: number; ppid: number; scope: string | null }[] = [];
+    const containment = new ExecutionContainment({
+      bootId: "rbt_a",
+      dataDirectory: "/data",
+      listProcesses: async () => listed,
+      supervisorPids: () => [20],
+    });
+    const scope = containment.scope("run_1");
+    // Supervisor alone (as on Windows where only supervisors are listed) stays 1 root.
+    listed.push({ identity: "20@a", pid: 20, ppid: 5, scope });
+    await expect(containment.liveRoots("run_1")).resolves.toBe(1);
+    await expect(containment.liveProcessRoots("run_1")).resolves.toBe(1);
+
+    // Supervisor + engine + engine's own child is still 1 root.
+    listed.push(
+      { identity: "21@a", pid: 21, ppid: 20, scope },
+      { identity: "22@a", pid: 22, ppid: 21, scope: null },
+    );
+    await expect(containment.liveRoots("run_1")).resolves.toBe(1);
+    await expect(containment.liveProcessRoots("run_1")).resolves.toBe(1);
+
+    // Detached orphan re-parented directly to the Linux subreaper supervisor:
+    // - liveProcessRoots reports the true count (2) so containment/sleep audits see it.
+    // - liveRoots preserves today's Linux parking outcome (1) so a detached dev server
+    //   started by an engine survives until idle eviction, Stop, or retirement.
+    listed.push({ identity: "30@a", pid: 30, ppid: 20, scope: null });
+    await expect(containment.liveProcessRoots("run_1")).resolves.toBe(2);
+    await expect(containment.liveRoots("run_1")).resolves.toBe(1);
+  });
+
+  it("includes cgroup members that scrubbed their scope marker when counting liveRoots", async () => {
+    const listed: { identity: string; pid: number; ppid: number; scope: string | null }[] = [];
+    let cgroupProcs = "21\n";
+    const fakeFs: ExecutionCgroupFs = {
+      accessWritable: () => true,
+      exists: () => true,
+      mkdir: () => undefined,
+      readdir: () => [],
+      readFile: () => cgroupProcs,
+      rmdir: () => undefined,
+      writeFile: () => undefined,
+    };
+    const cgroups = new LinuxExecutionCgroups({
+      installation: "inst",
+      root: "/sys/fs/cgroup/test",
+      fs: fakeFs,
+    });
+    const containment = new ExecutionContainment({
+      bootId: "rbt_a",
+      dataDirectory: "/data",
+      listProcesses: async () => listed,
+      supervisorPids: () => [20],
+      cgroups,
+    });
+    const scope = containment.scope("run_1");
+    listed.push(
+      { identity: "20@a", pid: 20, ppid: 5, scope },
+      { identity: "21@a", pid: 21, ppid: 20, scope },
+      // Env-scrubbed orphan reparented to PID 1, still held inside the leaf cgroup.
+      { identity: "40@a", pid: 40, ppid: 1, scope: null },
+    );
+    await expect(containment.liveRoots("run_1")).resolves.toBe(1);
+
+    cgroupProcs = "21\n40\n";
+    await expect(containment.liveRoots("run_1")).resolves.toBe(2);
+
+    // A live cgroup PID missing from the /proc listing must fail closed.
+    cgroupProcs = "21\n999\n";
+    await expect(containment.liveRoots("run_1")).resolves.toBe("unverifiable");
+  });
+
+  it("serviceCgroupOnlyContains allows only Runner and clean parked engines, rejecting orphans, escaped cgroups, and app servers", () => {
+    const root = "/sys/fs/cgroup/system.slice/opensteer-pcc-runner.service";
+    const dirs = new Map<string, string>();
+    const hasDir = (target: string) => dirs.has(target);
+    const fs: ExecutionCgroupFs = {
+      accessWritable: () => true,
+      exists: (target) => {
+        if (dirs.has(target)) return true;
+        if (target.endsWith("/cgroup.procs"))
+          return hasDir(target.slice(0, -"/cgroup.procs".length));
+        return false;
+      },
+      mkdir: () => undefined,
+      readdir: (dir) => {
+        const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+        const children = new Set<string>();
+        for (const key of dirs.keys()) {
+          if (!key.startsWith(prefix)) continue;
+          const rest = key.slice(prefix.length);
+          const first = rest.split("/")[0];
+          if (first) children.add(first);
+        }
+        return [...children];
+      },
+      readFile: (target) => {
+        if (target.endsWith("/cgroup.procs")) {
+          const dir = target.slice(0, -"/cgroup.procs".length);
+          const value = dirs.get(dir);
+          if (value !== undefined) return value;
+        }
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      },
+      rmdir: () => undefined,
+      writeFile: () => undefined,
+    };
+    const cgroups = new LinuxExecutionCgroups({ installation: "inst", root, fs });
+    const stats = new Map<number, string>();
+    const supervised: { pid: number; environment: Record<string, string> }[] = [];
+    const containment = new ExecutionContainment({
+      bootId: "rbt_a",
+      dataDirectory: "/data",
+      cgroups,
+      selfPid: 100,
+      supervisedProcesses: () => supervised,
+      readProcStat: (pid) => {
+        const stat = stats.get(pid);
+        if (!stat) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        return stat;
+      },
+    });
+    const warmLeaf = cgroups.directoryPath("rbt_a", "warm-1");
+    const sharedLeaf = cgroups.directoryPath("rbt_a", "engine-hin_1");
+    const appLeaf = cgroups.directoryPath("rbt_a", "app:demo:1");
+
+    // 1. Runner alone -> clean.
+    dirs.set(root, "");
+    dirs.set(`${root}/runner`, "100\n");
+    expect(containment.serviceCgroupOnlyContains([])).toBe(true);
+
+    // 2. Runner + parked warm Claude + idle shared Codex -> clean.
+    supervised.push(
+      { pid: 200, environment: { [executionScopeVariable]: containment.scope("warm-1") } },
+      { pid: 300, environment: { [executionScopeVariable]: containment.scope("engine-hin_1") } },
+    );
+    dirs.set(`${root}/runner`, "100\n200\n300\n");
+    dirs.set(warmLeaf, "201\n");
+    dirs.set(sharedLeaf, "301\n");
+    stats.set(201, "201 (claude) S 200 200 200 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 10");
+    stats.set(301, "301 (codex) S 300 300 300 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 11");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(true);
+
+    // 3. Detached nohup orphan inside a parked leaf -> rejected.
+    dirs.set(warmLeaf, "201\n202\n");
+    stats.set(202, "202 (sleep) S 200 202 202 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 12");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    dirs.set(warmLeaf, "201\n");
+
+    // 4. Process moved itself into the service root or runner leaf -> rejected.
+    dirs.set(root, "404\n");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    dirs.set(root, "");
+    dirs.set(`${root}/runner`, "100\n200\n300\n405\n");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    dirs.set(`${root}/runner`, "100\n200\n300\n");
+
+    // 5. Process moved itself into a rogue sibling (or nested) cgroup -> rejected.
+    dirs.set(`${root}/my-daemon`, "");
+    dirs.set(`${root}/my-daemon/sub`, "406\n");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    dirs.delete(`${root}/my-daemon`);
+    dirs.delete(`${root}/my-daemon/sub`);
+
+    // 6. Active app server in another execution leaf -> rejected.
+    dirs.set(appLeaf, "501\n");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    dirs.set(appLeaf, "");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(true);
+
+    // 7. Leaf process not parented by the parked scope's supervisor -> rejected.
+    stats.set(201, "201 (sleep) S 1 201 201 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 10");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    stats.delete(201);
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+
+    // 8. Without delegated cgroups, fails closed.
+    const noCgroup = new ExecutionContainment({ bootId: "rbt_a", dataDirectory: "/data" });
+    expect(noCgroup.serviceCgroupOnlyContains([])).toBe(false);
+
+    // 9. With leaves nested under root/runs/, clean parked engines pass while a rogue PID
+    // directly inside root/runs/cgroup.procs fails closed.
+    const runsDirs = new Map<string, string>();
+    const runsFs: ExecutionCgroupFs = {
+      ...fs,
+      exists: (target) => {
+        if (runsDirs.has(target)) return true;
+        if (target.endsWith("/cgroup.procs"))
+          return runsDirs.has(target.slice(0, -"/cgroup.procs".length));
+        return false;
+      },
+      readdir: (dir) => {
+        const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+        const children = new Set<string>();
+        for (const key of runsDirs.keys()) {
+          if (!key.startsWith(prefix)) continue;
+          const first = key.slice(prefix.length).split("/")[0];
+          if (first) children.add(first);
+        }
+        return [...children];
+      },
+      readFile: (target) => {
+        if (target.endsWith("/cgroup.procs")) {
+          const val = runsDirs.get(target.slice(0, -"/cgroup.procs".length));
+          if (val !== undefined) return val;
+        }
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      },
+    };
+    const runsCgroups = new LinuxExecutionCgroups({
+      installation: "inst",
+      leafRoot: `${root}/runs`,
+      root,
+      fs: runsFs,
+    });
+    const runsContainment = new ExecutionContainment({
+      bootId: "rbt_a",
+      dataDirectory: "/data",
+      cgroups: runsCgroups,
+      selfPid: 100,
+      supervisedProcesses: () => [
+        { pid: 200, environment: { [executionScopeVariable]: runsContainment.scope("warm-1") } },
+      ],
+      readProcStat: (pid) =>
+        pid === 201
+          ? "201 (claude) S 200 200 200 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 10"
+          : (() => {
+              throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+            })(),
+    });
+    const runsWarmLeaf = runsCgroups.directoryPath("rbt_a", "warm-1");
+    expect(runsWarmLeaf.startsWith(`${root}/runs/opensteer-`)).toBe(true);
+    runsDirs.set(root, "");
+    runsDirs.set(`${root}/runner`, "100\n200\n");
+    runsDirs.set(`${root}/runs`, "");
+    runsDirs.set(runsWarmLeaf, "201\n");
+    expect(runsContainment.serviceCgroupOnlyContains(["warm-1"])).toBe(true);
+    runsDirs.set(`${root}/runs`, "999\n");
+    expect(runsContainment.serviceCgroupOnlyContains(["warm-1"])).toBe(false);
+  });
+
+  it.runIf(process.platform === "linux")(
+    "counts a detached orphan re-parented to the Linux subreaper supervisor as a second root",
+    async () => {
+      const containment = new ExecutionContainment({
+        bootId: "rbt_subreaper_roots",
+        dataDirectory: await dataDirectory(),
+        terminationGraceMs: 100,
+      });
+      const script = `
+        const { spawn } = require("node:child_process");
+        const middle = spawn(process.execPath, [
+          "-e",
+          \`
+            const { spawn } = require("node:child_process");
+            const worker = spawn(process.execPath, [
+              "-e",
+              'setInterval(() => {}, 1000);'
+            ], { detached: true, env: {}, stdio: "ignore" });
+            worker.unref();
+            process.stdout.write(String(worker.pid) + "\\\\n", () => process.exit(0));
+          \`,
+        ], { detached: true, env: {}, stdio: ["ignore", "pipe", "ignore"] });
+        let out = "";
+        middle.stdout.on("data", (chunk) => {
+          out += chunk.toString("utf8");
+          if (out.includes("\\n")) process.stdout.write(out);
+        });
+        setInterval(() => {}, 1000);
+      `;
+      const wrapped = containment.wrap(
+        "run_orphan",
+        (input) => input,
+      )({
+        args: ["-e", script],
+        cwd: tmpdir(),
+        environment: { PATH: process.env.PATH ?? "" },
+        executable: process.execPath,
+      });
+      const supervisedProc = spawnSupervised({ ...wrapped, output: "raw", stdin: "closed" });
+      const supervisorPid = supervisedProc.child.pid!;
+      const [line] = await withTimeout(
+        (async () => {
+          for await (const chunk of supervisedProc.stdout)
+            return chunk.toString("utf8").split("\n");
+          return [];
+        })(),
+        5_000,
+        { timeoutError: () => new Error("Orphan worker never reported its PID") },
+      );
+      const workerPid = Number(line);
+      expect(workerPid).toBeGreaterThan(0);
+      spawned.push(workerPid);
+
+      // Wait until the middle launcher has exited and Linux has re-parented the
+      // detached worker directly onto opensteer-process-supervisor (PR_SET_CHILD_SUBREAPER).
+      await vi.waitFor(
+        () => {
+          const stat = readFileSync(`/proc/${workerPid}/stat`, "latin1");
+          const close = stat.lastIndexOf(")");
+          const workerPpid = Number(stat.slice(close + 2).split(" ")[1]);
+          expect(workerPpid).toBe(supervisorPid);
+        },
+        { timeout: 3_000 },
+      );
+
+      try {
+        await expect(containment.liveProcessRoots("run_orphan")).resolves.toBe(2);
+        await expect(containment.liveRoots("run_orphan")).resolves.toBe(1);
+      } finally {
+        await expect(containment.terminate("run_orphan")).resolves.toBe("proven");
+        await expect(containment.liveProcessRoots("run_orphan")).resolves.toBe(0);
+        await expect(containment.liveRoots("run_orphan")).resolves.toBe(0);
+      }
+    },
+  );
 });
 
 describe("ExecutionContainment from supervised scopes, as on Windows", () => {

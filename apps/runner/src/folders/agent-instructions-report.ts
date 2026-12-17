@@ -1,9 +1,21 @@
-import { unwatchFile, watch, watchFile, type FSWatcher } from "node:fs";
-import { join } from "node:path";
+import { statSync, unwatchFile, watch, watchFile, type FSWatcher, type Stats } from "node:fs";
+import { lstat } from "node:fs/promises";
+import { basename, join } from "node:path";
 import type { RunnerAgentInstructionsReport } from "@opensteer/protocol";
 import { agentInstructionsErrorMessage, readAgentHomeInstructions } from "./agent-home.js";
 
 type Result = RunnerAgentInstructionsReport["result"];
+
+const recoveryPollIntervalMs = 2_000;
+
+function dirIdentity(dirPath: string): string | null {
+  try {
+    const stat = statSync(dirPath, { bigint: true });
+    return stat.isDirectory() ? `${stat.dev}/${stat.ino}` : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Reports the initial read and watches Agent home until the Host connection ends. */
 export function watchAgentHomeInstructions(
@@ -13,10 +25,114 @@ export function watchAgentHomeInstructions(
 ): Promise<void> {
   signal.throwIfAborted();
   let timer: NodeJS.Timeout | undefined;
+  let recoveryTimer: NodeJS.Timeout | undefined;
   let homeWatcher: FSWatcher | undefined;
+  let watchedHomeKey: string | undefined;
+  let pollingSymlink = false;
+  let polledPresent: boolean | undefined;
   let reports = Promise.resolve();
+
+  const path = join(agentHomePath, "AGENTS.md");
+  const homeBase = basename(agentHomePath);
+
+  const onSymlinkStat = (curr: Stats, prev: Stats) => {
+    if (
+      curr.ino === prev.ino &&
+      curr.size === prev.size &&
+      curr.mtimeMs === prev.mtimeMs &&
+      curr.ctimeMs === prev.ctimeMs
+    ) {
+      return;
+    }
+    schedule();
+  };
+
+  const syncSymlinkPoll = (isSymlink: boolean, isPresent: boolean) => {
+    if (signal.aborted) return;
+    if (!isSymlink) {
+      if (!pollingSymlink) return;
+      pollingSymlink = false;
+      polledPresent = undefined;
+      unwatchFile(path, onSymlinkStat);
+      return;
+    }
+    // Re-arm when presence flips so watchFile's baseline stat stays in sync if
+    // the directory watch triggered a read before the next 500 ms poll tick.
+    if (!pollingSymlink || polledPresent !== isPresent) {
+      if (pollingSymlink) unwatchFile(path, onSymlinkStat);
+      pollingSymlink = true;
+      polledPresent = isPresent;
+      watchFile(path, { persistent: false, interval: 500 }, onSymlinkStat);
+    }
+  };
+
+  const syncRecoveryTimer = () => {
+    if (signal.aborted) return;
+    if (!homeWatcher) {
+      if (!recoveryTimer) {
+        recoveryTimer = setInterval(() => {
+          if (signal.aborted) return;
+          void readAndReport();
+        }, recoveryPollIntervalMs);
+        recoveryTimer.unref();
+      }
+    } else if (recoveryTimer) {
+      clearInterval(recoveryTimer);
+      recoveryTimer = undefined;
+    }
+  };
+
+  const dropHomeWatcherIfReplaced = (): boolean => {
+    if (!homeWatcher || dirIdentity(agentHomePath) === watchedHomeKey) return false;
+    homeWatcher.close();
+    homeWatcher = undefined;
+    watchedHomeKey = undefined;
+    syncRecoveryTimer();
+    return true;
+  };
+
+  const attachHomeWatcher = () => {
+    if (signal.aborted || homeWatcher) return;
+    // The directory watch sees editors replace the entry, including replacements of a symlink.
+    const identity = dirIdentity(agentHomePath);
+    if (identity !== null) {
+      try {
+        const watcher = watch(agentHomePath, { persistent: false }, (event, name) => {
+          if (name === null || name === "AGENTS.md") {
+            dropHomeWatcherIfReplaced();
+            schedule();
+            return;
+          }
+          if ((event === "rename" || name === homeBase) && dropHomeWatcherIfReplaced()) {
+            schedule();
+          }
+        });
+        if (dirIdentity(agentHomePath) !== identity) {
+          watcher.close();
+        } else {
+          watcher.on("error", () => {
+            watcher.close();
+            if (homeWatcher === watcher) {
+              homeWatcher = undefined;
+              watchedHomeKey = undefined;
+              syncRecoveryTimer();
+            }
+          });
+          homeWatcher = watcher;
+          watchedHomeKey = identity;
+        }
+      } catch {
+        // A missing directory is covered by recovery polling until it returns.
+      }
+    }
+    syncRecoveryTimer();
+  };
+
   const readAndReport = () => {
     reports = reports.then(async () => {
+      if (signal.aborted) return;
+      if (dropHomeWatcherIfReplaced() || !homeWatcher) attachHomeWatcher();
+      const entry = await lstat(path).catch(() => null);
       if (signal.aborted) return;
       const result = await readAgentHomeInstructions(agentHomePath).then(
         (read): Result => (read ? { status: "present", text: read.text } : { status: "missing" }),
@@ -25,7 +141,9 @@ export function watchAgentHomeInstructions(
           message: agentInstructionsErrorMessage(error),
         }),
       );
-      if (!signal.aborted) await report(result).catch(() => undefined);
+      if (signal.aborted) return;
+      syncSymlinkPoll(entry?.isSymbolicLink() === true, result.status === "present");
+      await report(result).catch(() => undefined);
     });
     return reports;
   };
@@ -35,24 +153,20 @@ export function watchAgentHomeInstructions(
     timer = setTimeout(() => void readAndReport(), 200);
   };
 
-  const path = join(agentHomePath, "AGENTS.md");
-  // The directory watch sees editors replace the entry, including replacements of a symlink.
-  try {
-    homeWatcher = watch(agentHomePath, { persistent: false }, (_event, name) => {
-      if (name === null || name === "AGENTS.md") schedule();
-    });
-    homeWatcher.on("error", () => homeWatcher?.close());
-  } catch {
-    // A missing directory can still be reported and the file watch detects its return.
-  }
-  // Polling this entry's metadata also detects writes through symlinks into nested directories.
-  watchFile(path, { persistent: false, interval: 500 }, schedule);
+  attachHomeWatcher();
   signal.addEventListener(
     "abort",
     () => {
       clearTimeout(timer);
+      if (recoveryTimer) clearInterval(recoveryTimer);
       homeWatcher?.close();
-      unwatchFile(path, schedule);
+      homeWatcher = undefined;
+      watchedHomeKey = undefined;
+      if (pollingSymlink) {
+        pollingSymlink = false;
+        polledPresent = undefined;
+        unwatchFile(path, onSymlinkStat);
+      }
     },
     { once: true },
   );

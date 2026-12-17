@@ -1,8 +1,25 @@
 import { mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const lstatSpy = vi.hoisted(() => vi.fn());
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    lstat: ((...args: Parameters<typeof actual.lstat>) => {
+      lstatSpy(...args);
+      return actual.lstat(...args);
+    }) as typeof actual.lstat,
+  };
+});
+
 import { readAgentHomeSettings, watchAgentHomeSettings } from "./agent-home-settings.js";
+
+beforeEach(() => {
+  lstatSpy.mockClear();
+});
 
 const homes: string[] = [];
 afterEach(async () => {
@@ -98,6 +115,63 @@ it("notices settings.json replaced the way editors and agents write it, and noth
         timeout: 5_000,
       },
     );
+  } finally {
+    stop();
+  }
+});
+
+it("does not poll settings.json every 2 seconds while the directory watcher is active", async () => {
+  const path = await home();
+  const changed = vi.fn();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  lstatSpy.mockClear();
+  const stop = watchAgentHomeSettings(path, changed);
+  try {
+    // Allow initial version read to settle.
+    await vi.waitFor(() => expect(lstatSpy).toHaveBeenCalledTimes(1));
+    lstatSpy.mockClear();
+
+    // 10 seconds idle while directory watcher is attached must not trigger 2 s fallback polls.
+    vi.advanceTimersByTime(10_000);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(lstatSpy).toHaveBeenCalledTimes(0);
+
+    // The slow resume-safety check still runs at 30 s.
+    vi.advanceTimersByTime(20_000);
+    await vi.waitFor(() => expect(lstatSpy).toHaveBeenCalledTimes(1));
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
+it("recovers and re-attaches promptly when Agent home is moved away and replaced with a new folder", async () => {
+  const root = await home();
+  const dir = join(root, "home");
+  const movedAway = join(root, "home-old");
+  const replacement = join(root, "home-new");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "settings.json"), JSON.stringify({ theme: "old" }));
+  await mkdir(replacement, { recursive: true });
+  await writeFile(join(replacement, "settings.json"), JSON.stringify({ theme: "restored" }));
+
+  const changed = vi.fn();
+  const stop = watchAgentHomeSettings(dir, changed);
+  try {
+    // Allow initial lstat baseline to settle.
+    await vi.waitFor(() => expect(lstatSpy).toHaveBeenCalledTimes(1));
+
+    // Move Agent home away and swap in a new folder containing a new settings.json.
+    // Must fire within a few seconds (not waiting for the 30 s safety poll).
+    await rename(dir, movedAway);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+
+    await rename(replacement, dir);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2), { timeout: 4_000 });
+
+    // Subsequent edit in the new folder must also be noticed quickly via the re-attached watcher.
+    await writeFile(join(dir, "settings.json"), JSON.stringify({ theme: "edited" }));
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(3), { timeout: 2_000 });
   } finally {
     stop();
   }

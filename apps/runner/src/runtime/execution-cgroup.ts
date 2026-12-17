@@ -16,6 +16,12 @@ import type { HarnessProcessLaunch } from "@opensteer/harness";
 export const executionCgroupRootVariable = "OPENSTEER_EXECUTION_CGROUP_ROOT";
 export const executionCgroupMemoryMaxVariable = "OPENSTEER_EXECUTION_MEMORY_MAX_BYTES";
 
+const mebibyte = 1024 * 1024;
+const pageSizeBytes = 4096;
+/** Memory kept outside `runs/` for the kernel, sshd, guest agent, and Runner. */
+export const runsMemoryReserveBytes = 1_280 * mebibyte;
+const minRunsMemoryLimitBytes = 512 * mebibyte;
+
 const defaultKillSettleMs = 3_000;
 const defaultPollMs = 50;
 
@@ -55,7 +61,9 @@ const nodeExecutionCgroupFs: ExecutionCgroupFs = {
 export interface LinuxExecutionCgroupsOptions {
   readonly installation: string;
   readonly root: string;
+  readonly leafRoot?: string | undefined;
   readonly memoryMaxBytes?: number | undefined;
+  readonly oomGroupOnDedicatedLeaf?: boolean | undefined;
   readonly shell?: string | undefined;
   readonly fs?: ExecutionCgroupFs | undefined;
   readonly killPid?: ((pid: number, signal: NodeJS.Signals) => void) | undefined;
@@ -166,6 +174,51 @@ export function enableExecutionMemory(root: string, fs = nodeExecutionCgroupFs) 
 }
 
 /**
+ * Computes the `memory.max` cap for the shared `runs/` cgroup (`total - 1,280 MiB`,
+ * page-aligned), leaving headroom outside `runs/` for the kernel, sshd, guest
+ * agent, and Runner so concurrent heavy compiles cannot livelock a zero-swap VM.
+ */
+export function runsMemoryLimitBytes(totalBytes: number): number | undefined {
+  if (
+    !Number.isSafeInteger(totalBytes) ||
+    totalBytes < runsMemoryReserveBytes + minRunsMemoryLimitBytes
+  ) {
+    return undefined;
+  }
+  return Math.floor((totalBytes - runsMemoryReserveBytes) / pageSizeBytes) * pageSizeBytes;
+}
+
+/**
+ * Creates a dedicated `runs/` memory domain under the delegated service cgroup,
+ * distributes `+memory` to its per-run leaves, and sets `runs/memory.max` while
+ * keeping `runner/` outside it and uncapped.
+ */
+export function enableRunsMemoryDomain(
+  root: string,
+  memoryMaxBytes: number,
+  fs = nodeExecutionCgroupFs,
+): string | null {
+  try {
+    const runsDir = path.posix.join(root, "runs");
+    fs.mkdir(runsDir);
+    const subtreeControl = path.posix.join(runsDir, "cgroup.subtree_control");
+    const controllers = path.posix.join(runsDir, "cgroup.controllers");
+    const hasMemory = (name: string) => fs.readFile(name).split(/\s+/u).includes("memory");
+    if (!hasMemory(subtreeControl)) {
+      if (!hasMemory(controllers)) return null;
+      fs.writeFile(subtreeControl, "+memory");
+      if (!hasMemory(subtreeControl)) return null;
+    }
+    const memoryMaxPath = path.posix.join(runsDir, "memory.max");
+    if (!fs.exists(memoryMaxPath)) return null;
+    fs.writeFile(memoryMaxPath, `${memoryMaxBytes}\n`);
+    return runsDir;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Runs a one-time round-trip self-test against a candidate cgroup v2 root:
  * creates a throwaway leaf, verifies a child shell can actually move itself
  * into `cgroup.procs` (checking delegation/common-ancestor permission), and
@@ -248,7 +301,9 @@ function parseProcs(procsText: string): readonly number[] {
 export class LinuxExecutionCgroups {
   readonly #installationPrefix: string;
   readonly #root: string;
+  readonly #leafRoot: string;
   readonly #memoryMaxBytes: number | undefined;
+  readonly #oomGroupOnDedicatedLeaf: boolean;
   readonly #shell: string;
   readonly #fs: ExecutionCgroupFs;
   readonly #killPid: (pid: number, signal: NodeJS.Signals) => void;
@@ -258,7 +313,9 @@ export class LinuxExecutionCgroups {
   constructor(options: LinuxExecutionCgroupsOptions) {
     this.#installationPrefix = `opensteer-${shortHash(options.installation)}-`;
     this.#root = options.root;
+    this.#leafRoot = options.leafRoot ?? options.root;
     this.#memoryMaxBytes = options.memoryMaxBytes;
+    this.#oomGroupOnDedicatedLeaf = options.oomGroupOnDedicatedLeaf ?? false;
     this.#shell = options.shell ?? "/bin/sh";
     this.#fs = options.fs ?? nodeExecutionCgroupFs;
     this.#killPid = options.killPid ?? ((pid, signal) => process.kill(pid, signal));
@@ -266,12 +323,67 @@ export class LinuxExecutionCgroups {
     this.#pollMs = options.pollMs ?? defaultPollMs;
   }
 
+  get root(): string {
+    return this.#root;
+  }
+
+  get leafRoot(): string {
+    return this.#leafRoot;
+  }
+
   directoryName(bootId: string, executionId: string): string {
     return `${this.#installationPrefix}${shortHash(bootId)}-${shortHash(executionId)}`;
   }
 
   directoryPath(bootId: string, executionId: string): string {
-    return path.posix.join(this.#root, this.directoryName(bootId, executionId));
+    return path.posix.join(this.#leafRoot, this.directoryName(bootId, executionId));
+  }
+
+  /**
+   * Every known parent directory that may hold execution leaves: the active
+   * `leafRoot`, `<root>/runs` (even if the current boot fell back to `root`),
+   * and `<root>` itself.
+   */
+  #leafParents(): readonly string[] {
+    const parents: string[] = [];
+    const add = (dir: string) => {
+      if (!parents.includes(dir)) parents.push(dir);
+    };
+    add(this.#leafRoot);
+    add(path.posix.join(this.#root, "runs"));
+    add(this.#root);
+    return parents;
+  }
+
+  /**
+   * Lists the live PIDs currently inside the execution's cgroup leaf across
+   * both `<root>/runs` and `<root>` regardless of where new launches place
+   * leaves. Returns `[]` when no matching leaf exists, and `null` when a
+   * parent or leaf exists but cannot be read so callers fail closed.
+   */
+  readProcs(bootId: string, executionId: string): readonly number[] | null {
+    const name = this.directoryName(bootId, executionId);
+    const pids = new Set<number>();
+    for (const parent of this.#leafParents()) {
+      if (parent !== this.#root && !this.#fs.exists(parent)) continue;
+      try {
+        this.#fs.readdir(parent);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT" && parent !== this.#root) continue;
+        return null;
+      }
+      const dir = path.posix.join(parent, name);
+      if (!this.#fs.exists(dir)) continue;
+      try {
+        for (const pid of parseProcs(this.#fs.readFile(path.posix.join(dir, "cgroup.procs")))) {
+          pids.add(pid);
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+        return null;
+      }
+    }
+    return [...pids];
   }
 
   /**
@@ -290,6 +402,16 @@ export class LinuxExecutionCgroups {
             this.#fs.writeFile(memoryMaxPath, `${this.#memoryMaxBytes}\n`);
           } catch {
             // Memory controller may not be enabled in subtree_control; keep cgroup isolation.
+          }
+        }
+      }
+      if (this.#oomGroupOnDedicatedLeaf && !executionId.startsWith("engine-")) {
+        const oomGroupPath = path.posix.join(dir, "memory.oom.group");
+        if (this.#fs.exists(oomGroupPath)) {
+          try {
+            this.#fs.writeFile(oomGroupPath, "1\n");
+          } catch {
+            // Keep cgroup isolation if the kernel lacks memory.oom.group.
           }
         }
       }
@@ -319,13 +441,61 @@ export class LinuxExecutionCgroups {
     };
   }
 
+  /**
+   * Reads `cgroup.procs` across the entire delegated cgroup root and every
+   * nested child cgroup directory. Returns `null` on any read failure so
+   * callers fail closed.
+   */
+  readSubtreeProcs(): ReadonlyMap<string, readonly number[]> | null {
+    const result = new Map<string, readonly number[]>();
+    const walk = (dir: string, depth: number): boolean => {
+      if (depth > 8) return false;
+      let entries: readonly string[];
+      let procsText: string;
+      try {
+        procsText = this.#fs.readFile(path.posix.join(dir, "cgroup.procs"));
+        entries = this.#fs.readdir(dir);
+      } catch {
+        return false;
+      }
+      result.set(dir, parseProcs(procsText));
+      for (const name of entries) {
+        const child = path.posix.join(dir, name);
+        if (
+          !(depth === 0 && name === "runs") &&
+          !this.#fs.exists(path.posix.join(child, "cgroup.procs"))
+        ) {
+          continue;
+        }
+        if (!walk(child, depth + 1)) return false;
+      }
+      return true;
+    };
+    return walk(this.#root, 0) ? result : null;
+  }
+
   async killAndVerify(
     bootId: string,
     executionId: string,
   ): Promise<"proven" | "unknown" | "unavailable"> {
-    const dir = this.directoryPath(bootId, executionId);
-    if (!this.#fs.exists(dir)) return "unavailable";
-    return this.#killDirectory(dir);
+    const name = this.directoryName(bootId, executionId);
+    let found = false;
+    let outcome: "proven" | "unknown" = "proven";
+    for (const parent of this.#leafParents()) {
+      if (parent !== this.#root && !this.#fs.exists(parent)) continue;
+      try {
+        this.#fs.readdir(parent);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT" && parent !== this.#root) continue;
+        return "unknown";
+      }
+      const dir = path.posix.join(parent, name);
+      if (!this.#fs.exists(dir)) continue;
+      found = true;
+      const result = await this.#killDirectory(dir);
+      if (result === "unknown") outcome = "unknown";
+    }
+    return found ? outcome : "unavailable";
   }
 
   async reapBoot(bootId: string): Promise<"proven" | "unknown"> {
@@ -341,17 +511,24 @@ export class LinuxExecutionCgroups {
   }
 
   async #reapMatching(matches: (name: string) => boolean): Promise<"proven" | "unknown"> {
-    let entries: readonly string[];
-    try {
-      entries = this.#fs.readdir(this.#root);
-    } catch {
-      return "proven";
-    }
     let outcome: "proven" | "unknown" = "proven";
-    for (const name of entries) {
-      if (!matches(name)) continue;
-      const result = await this.#killDirectory(path.posix.join(this.#root, name));
-      if (result === "unknown") outcome = "unknown";
+    for (const parent of this.#leafParents()) {
+      if (parent !== this.#root && !this.#fs.exists(parent)) continue;
+      let entries: readonly string[];
+      try {
+        entries = this.#fs.readdir(parent);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT" && parent !== this.#root) {
+          continue;
+        }
+        outcome = "unknown";
+        continue;
+      }
+      for (const name of entries) {
+        if (!matches(name)) continue;
+        const result = await this.#killDirectory(path.posix.join(parent, name));
+        if (result === "unknown") outcome = "unknown";
+      }
     }
     return outcome;
   }
