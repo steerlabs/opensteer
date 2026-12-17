@@ -25,6 +25,8 @@ type ProjectionScope = {
   readonly inputMessageIds?: readonly MessageId[];
   readonly assignmentIds?: readonly AssignmentId[];
   readonly causalChainIds?: readonly CausalChainId[];
+  /** Caller already ran lockThreadProjectionParents for these rows in this transaction. */
+  readonly parentsLocked?: boolean;
 };
 
 function projectionInputs(transaction: Transaction<DatabaseSchema>, input: ProjectionScope) {
@@ -197,7 +199,9 @@ export async function lockRunProjectionRows(
   input: ProjectionScope,
 ): Promise<void> {
   if (!input.threadIds.length) return;
-  const runIds = await lockThreadProjectionParents(transaction, input);
+  const runIds = input.parentsLocked
+    ? [...new Set(input.runIds)]
+    : await lockThreadProjectionParents(transaction, input);
   if (runIds.length || input.commandIds?.length || input.forRemoval) {
     await transaction
       .selectFrom("commands")

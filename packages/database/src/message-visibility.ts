@@ -48,33 +48,74 @@ export async function syncTranscriptMessage(
 ): Promise<void> {
   if (isOfflineSettlement(tx)) return;
   await commitPersonalMutation(tx, async (tx, mutation) => {
-    const message = await tx
+    const row = await tx
       .selectFrom("messages")
-      .selectAll()
-      .where("id", "=", messageId)
-      .executeTakeFirstOrThrow();
-    const input = await tx
-      .selectFrom("threadInputs")
-      .select(["policy", "state", "runId", "cancelReason"])
-      .where("messageId", "=", messageId)
-      .executeTakeFirst();
-    const seed =
-      input && input.state !== "cancelled"
-        ? await tx
+      .leftJoin("threadInputs", "threadInputs.messageId", "messages.id")
+      .leftJoin("transcriptItems", "transcriptItems.id", "messages.id")
+      .leftJoinLateral(
+        (eb) =>
+          eb
             .selectFrom("runs")
-            .select(["id", "status", "assignmentId"])
-            .where("seedInputId", "=", messageId)
-            .orderBy("runOrdinal", "desc")
+            .select([
+              "runs.id as seedId",
+              "runs.status as seedStatus",
+              "runs.assignmentId as seedAssignmentId",
+            ])
+            .whereRef("runs.seedInputId", "=", "messages.id")
+            .orderBy("runs.runOrdinal", "desc")
             .limit(1)
-            .executeTakeFirst()
+            .as("seed"),
+        (join) =>
+          join.on(
+            sql<boolean>`thread_inputs.message_id is not null and thread_inputs.state <> 'cancelled'`,
+          ),
+      )
+      .selectAll("messages")
+      .select([
+        "threadInputs.messageId as inputMessageId",
+        "threadInputs.policy as inputPolicy",
+        "threadInputs.state as inputState",
+        "threadInputs.runId as inputRunId",
+        "threadInputs.cancelReason as inputCancelReason",
+        "transcriptItems.id as priorId",
+        "transcriptItems.visible as priorVisible",
+        "transcriptItems.position as priorPosition",
+        "transcriptItems.nodeId as priorNodeId",
+        "transcriptItems.isTurnStart as priorIsTurnStart",
+        "seed.seedId",
+        "seed.seedStatus",
+        "seed.seedAssignmentId",
+      ])
+      .where("messages.id", "=", messageId)
+      .executeTakeFirstOrThrow();
+    const message = row;
+    const input =
+      row.inputMessageId !== null
+        ? {
+            policy: row.inputPolicy!,
+            state: row.inputState!,
+            runId: row.inputRunId,
+            cancelReason: row.inputCancelReason,
+          }
+        : undefined;
+    const seed =
+      row.seedId !== null
+        ? {
+            id: row.seedId,
+            status: row.seedStatus!,
+            assignmentId: row.seedAssignmentId,
+          }
         : undefined;
     const prior =
       mutation.transcriptPlacement(messageId) ??
-      (await tx
-        .selectFrom("transcriptItems")
-        .select(["visible", "position", "nodeId", "isTurnStart"])
-        .where("id", "=", messageId)
-        .executeTakeFirst());
+      (row.priorId !== null
+        ? {
+            visible: row.priorVisible!,
+            position: row.priorPosition,
+            nodeId: row.priorNodeId,
+            isTurnStart: row.priorIsTurnStart!,
+          }
+        : undefined);
     const runId = placement?.runId ?? message.runId ?? input?.runId ?? seed?.id ?? null;
     const assigned =
       runId && runId !== seed?.id
