@@ -327,15 +327,23 @@ function methodsForSlot(methods: readonly HarnessSetupMethod[], slot?: string) {
   return new Set(methods.map((method) => method.connectionSlot)).size === 1 ? methods : [];
 }
 
-export const signedOutTaskHelp =
-  "Sign back in to continue. If you sign in outside Opensteer and this task stays paused, run a task with this account.";
+type SignInGoal =
+  Extract<PersonalCommandAction, { type: "harness.authentication.begin" }> | RequestSettlement;
 
-/** Resolve the exact account using the client's live catalog. Never use the default account. */
-export function requestedSignIn(
+/**
+ * The exact account's sign-in from the client's live catalog, never the default account's; or,
+ * when it cannot start here, why in one line. Null for a goal that targets no particular sign-in.
+ */
+export interface ResolvedSignIn {
+  readonly placement: ThreadPlacementOption;
+  readonly label: string;
+  readonly request: RequestedSignIn;
+}
+
+function resolveSignIn(
   placements: readonly ThreadPlacementOption[],
-  goal:
-    Extract<PersonalCommandAction, { type: "harness.authentication.begin" }> | RequestSettlement,
-) {
+  goal: SignInGoal,
+): ResolvedSignIn | { readonly unavailable: string } | null {
   // A usage limit can require choosing a different account. Only a signed-out
   // task or an explicit proposal targets a particular sign-in.
   if (!("type" in goal) && (goal.subjectKind !== "home-auth" || goal.authReason !== "signed-out"))
@@ -347,9 +355,23 @@ export function requestedSignIn(
       (!environmentId || entry.environmentId === environmentId) &&
       entry.harnessInstanceId === goal.harnessInstanceId,
   );
-  if (!placement?.harnessAuthenticationAllowed || !placement.setupAvailable) return null;
-  const methods = methodsForSlot(placement.setupMethods, connectionSlot);
-  if (!methods.length) return null;
+  if (!placement) return { unavailable: "This account is no longer set up in Opensteer." };
+  const account = placement.accountName;
+  if (!placement.harnessAuthenticationAllowed)
+    return { unavailable: `Signing in to ${account} isn’t allowed on ${placement.whereLabel}.` };
+  const methods = placement.setupAvailable
+    ? methodsForSlot(placement.setupMethods, connectionSlot)
+    : [];
+  if (!methods.length) {
+    if (placement.available) return { unavailable: `${account} is signed in.` };
+    // The engine's own reason, such as a missing install, is what the person can act on.
+    const detail = placement.detail.trim();
+    return {
+      unavailable: detail
+        ? `${account} can’t start a sign-in on ${placement.whereLabel}: ${detail.replace(/\.?$/u, ".")}`
+        : `${account} can’t start a sign-in on ${placement.whereLabel} right now.`,
+    };
+  }
   const useLocalSignIn = methods.every((method) => method.kind === "local-import");
   return {
     placement,
@@ -358,6 +380,24 @@ export function requestedSignIn(
       : `Sign in to ${placement.accountName}`,
     request: { ...(connectionSlot ? { connectionSlot } : {}), useLocalSignIn },
   };
+}
+
+/** Resolve the exact account using the client's live catalog. Never use the default account. */
+export function requestedSignIn(
+  placements: readonly ThreadPlacementOption[],
+  goal: SignInGoal,
+): ResolvedSignIn | null {
+  const resolved = resolveSignIn(placements, goal);
+  return resolved && "placement" in resolved ? resolved : null;
+}
+
+/** Why the requested sign-in cannot start from this client, in one line; null when it can. */
+export function signInUnavailable(
+  placements: readonly ThreadPlacementOption[],
+  goal: SignInGoal,
+): string | null {
+  const resolved = resolveSignIn(placements, goal);
+  return resolved && "unavailable" in resolved ? resolved.unavailable : null;
 }
 
 export type AccountSignInTarget =

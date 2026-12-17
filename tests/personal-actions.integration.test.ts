@@ -103,7 +103,9 @@ async function openDeviceCode(
         body: "<p>Verify Muse Code</p>",
       });
     });
-    await page.getByRole("button", { name: `Sign in to ${accountName}` }).click();
+    // A short notice names the account; its one action says what it does.
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    expect(await page.locator("body").innerText()).toContain(`Sign in to ${accountName}`);
     const open = page.getByText("Copy code and open browser", { exact: true });
     await open.waitFor();
     expect(await page.locator("body").innerText()).toContain(challenge.userCode);
@@ -512,7 +514,7 @@ it.each([
       });
       if (!created.ok) throw new Error(created.error.message);
       if (created.data.type !== "thread.create") throw new Error("Unexpected result");
-      const warning = await store.requests.createHomeAuthRequest({
+      const warning = (await store.requests.createHomeAuthRequest({
         originatingThreadId: created.data.thread.id,
         requestedBy: ownerId,
         harnessId: "muse",
@@ -520,7 +522,7 @@ it.each([
         harnessInstanceId,
         authReason: "signed-out",
         callId: randomUUID(),
-      });
+      }))!;
       await store.requests.answerPersonQuestion({
         requestId: warning.request.id,
         expectedRevision: (await store.requests.revision(warning.request.id))!,

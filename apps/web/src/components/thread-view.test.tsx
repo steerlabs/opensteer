@@ -6,8 +6,11 @@ import {
 } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { HarnessModelDescriptorSchema, type HarnessObservedConnection } from "@opensteer/protocol";
-import type { ThreadPlacementOption, ThreadSummary } from "@opensteer/client/host";
-import { usageLimitAlternative } from "./thread-view.js";
+import {
+  usageLimitAlternative,
+  type ThreadPlacementOption,
+  type ThreadSummary,
+} from "@opensteer/client/host";
 
 const codexContinuation = ProviderContinuationIdentitySchema.parse({
   continuationKey: `runner:v1:${"a".repeat(43)}`,
@@ -189,6 +192,36 @@ describe("usageLimitAlternative", () => {
         thread(),
         new Date("2026-09-05T04:00:00.000Z").getTime(),
       )?.harnessInstanceId,
+    ).toBe("harness-spare");
+  });
+
+  it("refuses an account its provider refused, though its computer still reads it ready", () => {
+    const refused = placement({
+      accountName: "Codex Personal",
+      harnessInstanceId: "harness-spare",
+      observedConnections: [connection("personal@example.test")],
+      reportedSignedOut: true,
+    });
+    expect(usageLimitAlternative([spent, refused], thread(), now)).toBeNull();
+    expect(
+      usageLimitAlternative([spent, { ...refused, reportedSignedOut: false }], thread(), now)
+        ?.harnessInstanceId,
+    ).toBe("harness-spare");
+  });
+
+  it("refuses an account that cannot enforce the Thread's access mode", () => {
+    const narrower = placement({
+      accessModes: ["approval-required"],
+      accountName: "Codex Personal",
+      harnessInstanceId: "harness-spare",
+      observedConnections: [connection("personal@example.test")],
+    });
+    expect(
+      usageLimitAlternative([spent, narrower], thread({ accessMode: "auto" }), now),
+    ).toBeNull();
+    expect(
+      usageLimitAlternative([spent, narrower], thread({ accessMode: "approval-required" }), now)
+        ?.harnessInstanceId,
     ).toBe("harness-spare");
   });
 

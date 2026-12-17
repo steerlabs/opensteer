@@ -2484,11 +2484,11 @@ describeStore("command Requests at the Home", (it) => {
       authReason: "usage-limit",
     });
     expect(await propose()).toMatchObject({ status: "done", output: { status: "ready" } });
-    const warning = await store.requests.createHomeAuthRequest({
+    const warning = (await store.requests.createHomeAuthRequest({
       ...ask,
       callId: randomUUID(),
       authReason: "signed-out",
-    });
+    }))!;
     const refused = await propose();
     if (refused.status !== "pending") throw new Error("Expected a waitable sign-in");
     await service.actions.observeAccounts(target.harnessInstanceId);

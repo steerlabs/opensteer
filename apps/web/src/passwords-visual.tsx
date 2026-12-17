@@ -108,7 +108,7 @@ function useShellContext(): ShellContext {
     localExecutionStatus: null,
     addHarnessAccount: null,
     openHarnessAuthentication: null,
-    refreshHarnessCatalog: async () => undefined,
+    refreshHarnessCatalog: async () => true,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
     openInterfaceReview: noOp,

@@ -1071,6 +1071,86 @@ export function accountWideLimitActive(
 }
 
 /**
+ * When a usage-limited account can run `model` again, by one reading: the latest reset among the
+ * windows that reading found exhausted for that model. Null when it found none, or when one of
+ * them has no reset — a limit nobody can date is never waited out on a guess. Read at the
+ * reading's own time, so the answer does not change as its windows pass.
+ */
+export function usageLimitLiftsAt(
+  usage: {
+    readonly limitReached: boolean;
+    readonly observedAt: string;
+    readonly windows: readonly (UsageWindowScopeLike & {
+      readonly resetsAt: string | null;
+      readonly usedPercent: number;
+    })[];
+  },
+  model: { readonly modelId: string; readonly providerId: string },
+): number | null {
+  const observedAt = Date.parse(usage.observedAt);
+  if (Number.isNaN(observedAt)) return null;
+  // The account as a whole blocked with no exhausted account-wide window to date it: no model
+  // window's reset lifts that.
+  if (
+    usage.limitReached &&
+    !usage.windows.some((window) => usageWindowIsAccountWide(window) && window.usedPercent >= 100)
+  )
+    return null;
+  const exhausted = usage.windows.filter(
+    (window) =>
+      window.usedPercent >= 100 &&
+      usageWindowAppliesToModel(window, model) &&
+      !usageWindowHasReset(window.resetsAt, observedAt),
+  );
+  if (exhausted.length === 0) return null;
+  const resets = exhausted.map((window) =>
+    window.resetsAt === null ? Number.NaN : Date.parse(window.resetsAt),
+  );
+  return resets.some(Number.isNaN) ? null : Math.max(...resets);
+}
+
+/**
+ * Whether one reading found `model` unable to run when it was taken: the account as a whole
+ * blocked, or a window that applies to the model spent and not yet reset.
+ */
+export function usageLimitBlocks(
+  usage: Parameters<typeof usageLimitLiftsAt>[0],
+  model: Parameters<typeof usageLimitLiftsAt>[1],
+): boolean {
+  const observedAt = Date.parse(usage.observedAt);
+  if (Number.isNaN(observedAt)) return false;
+  return (
+    accountWideLimitActive(usage, observedAt) ||
+    usage.windows.some(
+      (window) =>
+        window.usedPercent >= 100 &&
+        usageWindowAppliesToModel(window, model) &&
+        !usageWindowHasReset(window.resetsAt, observedAt),
+    )
+  );
+}
+
+/** Providers roll their windows over on their own clocks; a little after the stated time, the
+ * capacity is surely back. */
+export const usageResetGraceMs = 30_000;
+
+/**
+ * When a task paused by a usage limit at `pausedAt` continues on its own, by its account's reading:
+ * a grace after `usageLimitLiftsAt`. Only a reset after the pause counts, so a reading from before
+ * the refusal, or one the provider has not yet rolled over, cannot wake a task into the same limit
+ * again. Null when nothing dates the limit: the task then waits for its person. The Home arms its
+ * wake-up by this rule and every client says the same time.
+ */
+export function usageLimitResumesAt(
+  usage: Parameters<typeof usageLimitLiftsAt>[0],
+  model: Parameters<typeof usageLimitLiftsAt>[1],
+  pausedAt: number,
+): number | null {
+  const liftsAt = usageLimitLiftsAt(usage, model);
+  return liftsAt !== null && liftsAt > pausedAt ? liftsAt + usageResetGraceMs : null;
+}
+
+/**
  * Provider-neutral consumption against one connection's account. Only what a
  * reader can act on crosses the wire: how much of each window is spent, when
  * it comes back, and whether the account as a whole is out. Plan and credit

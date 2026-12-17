@@ -3,7 +3,6 @@ import { agentAskAnswers } from "@opensteer/client/host";
 import {
   DeviceIdSchema,
   DevicePermissionKeySchema,
-  HarnessInstanceIdSchema,
   RunnerIdSchema,
   desktopAppKey,
   devicePermissionLabel,
@@ -20,8 +19,6 @@ import {
   removedDeviceForId,
   removedDeviceLabel,
   requestDecision,
-  requestedSignIn,
-  signedOutTaskHelp,
 } from "@opensteer/client/host";
 import { turnOnDeviceAccess } from "@opensteer/client/computers";
 import { deviceAccess, isDevicePolicyCapability, type MachineSummary } from "@opensteer/protocol";
@@ -79,7 +76,7 @@ function needLabel(need: DeviceNeed): string {
 }
 
 /**
- * Unified Request action body driven by `request.settlement` (`device-needs` and `home-auth`).
+ * Unified Request action body driven by a `device-needs` `request.settlement`.
  * Renders live progress against `snapshot.machines`, inline controls where allowed from any
  * client, and crisp "Waiting for <Mac>" / "Finish on <Mac>" guidance for device-bound steps.
  */
@@ -92,8 +89,7 @@ export function UnifiedRequestAction({
   readonly request: Request;
   readonly settlement: RequestSettlement;
 }) {
-  const { desktopBridge, hostClient, placements, snapshot, openHarnessAuthentication } = useShell();
-  const signIn = openHarnessAuthentication ? requestedSignIn(placements, settlement) : null;
+  const { desktopBridge, hostClient, snapshot } = useShell();
   const navigate = useNavigate();
   const hereId = useHereId();
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -113,38 +109,6 @@ export function UnifiedRequestAction({
           ...requestDecision(request),
           response: { kind: "external", value: { decision: "declined" } },
           type: "request.respond",
-        }),
-    });
-    if (outcome.kind !== "confirmed") setError(outcomeWords(outcome));
-    setBusyKey(null);
-  }
-
-  async function switchEngine(harnessInstanceId: string, label: string) {
-    if (busyKey || disabled) return;
-    // Only a task runs on an engine; an ask with no task has none to switch.
-    const threadId = request.originatingThreadId;
-    if (threadId === null) return;
-    const parsedId = HarnessInstanceIdSchema.safeParse(harnessInstanceId);
-    const placement = parsedId.success
-      ? placements.find((entry) => entry.harnessInstanceId === parsedId.data)
-      : undefined;
-    if (!parsedId.success || !placement) {
-      setError(`Could not switch to ${label}.`);
-      return;
-    }
-    setBusyKey(`engine:${harnessInstanceId}`);
-    setError(null);
-    const outcome = await runAction(hostClient, {
-      label: `switch to ${label}`,
-      done: `switched to ${label}`,
-      happened: `switched to ${label}`,
-      execute: () =>
-        hostClient.dispatch({
-          type: "thread.execution.update",
-          idempotencyKey: mutationIdempotencyKey(`request-switch:${request.id}:${parsedId.data}`),
-          threadId,
-          harnessInstanceId: parsedId.data,
-          modelSelection: placement.modelSelection,
         }),
     });
     if (outcome.kind !== "confirmed") setError(outcomeWords(outcome));
@@ -196,18 +160,13 @@ export function UnifiedRequestAction({
     }
   }
 
-  function signInToEngine() {
-    if (signIn && openHarnessAuthentication)
-      openHarnessAuthentication(signIn.placement, { request: signIn.request });
-    else void navigate("/settings/ai");
-  }
-
   async function runExternalAction() {
     const action = settlement.externalAction;
     if (!action || busyKey || disabled) return;
     switch (action.kind) {
       case "sign-in-engine":
-        signInToEngine();
+        // A task's own sign-in is `PausedTaskAction`'s; a device step names no account.
+        void navigate("/settings/ai");
         return;
       case "restart-app":
         await restartApp();
@@ -227,52 +186,6 @@ export function UnifiedRequestAction({
         }
         return;
     }
-  }
-
-  if (settlement.subjectKind === "home-auth") {
-    const label = signIn?.label ?? settlement.externalAction?.label ?? "Sign in";
-    const fallbacks = settlement.fallbackHarnesses ?? [];
-    return (
-      <div className="unified-ask">
-        <ActionNote>
-          {settlement.authReason === "usage-limit"
-            ? "Your task paused because this AI account reached its usage limit. Sign in with another account or switch engines to keep going."
-            : signedOutTaskHelp}
-        </ActionNote>
-        <div className="unified-ask__actions">
-          <button
-            className="btn btn--primary"
-            disabled={disabled || busyKey !== null}
-            onClick={signInToEngine}
-            type="button"
-          >
-            {label}
-          </button>
-          {fallbacks.map((fallback) => (
-            <button
-              className="btn"
-              disabled={disabled || busyKey !== null}
-              key={fallback.harnessInstanceId}
-              onClick={() => void switchEngine(fallback.harnessInstanceId, fallback.label)}
-              type="button"
-            >
-              {busyKey === `engine:${fallback.harnessInstanceId}`
-                ? `Switching to ${fallback.label}…`
-                : `Use ${fallback.label}`}
-            </button>
-          ))}
-          <button
-            className="btn btn--ghost"
-            disabled={disabled || busyKey !== null}
-            onClick={() => void decline()}
-            type="button"
-          >
-            {busyKey === "decline" ? "Dismissing…" : "Dismiss"}
-          </button>
-        </div>
-        {error ? <ActionNote alert>{error}</ActionNote> : null}
-      </div>
-    );
   }
 
   const deviceId = settlement.deviceId ?? null;

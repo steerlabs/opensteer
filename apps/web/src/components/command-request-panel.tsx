@@ -17,6 +17,7 @@ import {
   commandRequestWords,
   mutationIdempotencyKey,
   requestedSignIn,
+  signInUnavailable,
   type CommandRequestView,
   type PersonalCommandAction,
   type RequestView,
@@ -194,6 +195,106 @@ export function CommandRequestPanel({
       : null;
   const signIn =
     action?.type === "harness.authentication.begin" ? requestedSignIn(placements, action) : null;
+  if (shown.notice) {
+    const pending = shown.decline !== null;
+    const unavailable =
+      pending && action?.type === "harness.authentication.begin" && !signIn
+        ? signInUnavailable(placements, action)
+        : null;
+    // A sign-in names its account and computer; its button then needs only the verb.
+    const signInPlace =
+      action?.type === "harness.authentication.begin"
+        ? placements.find(
+            (entry) =>
+              entry.environmentId === action.environmentId &&
+              entry.harnessInstanceId === action.harnessInstanceId,
+          )
+        : undefined;
+    const title = signInPlace
+      ? `Sign in to ${signInPlace.accountName} on ${signInPlace.whereLabel}`
+      : shown.sentence;
+    const guidance = !pending
+      ? shown.line
+      : action?.type === "harness.authentication.begin"
+        ? unavailable
+        : shown.line;
+    return (
+      <fieldset
+        aria-label={title}
+        className="action-panel command-request command-request--notice"
+        data-request-id={request.id}
+        disabled={disabled}
+      >
+        <div className="action-panel__head">
+          <p className="action-panel__title">{title}</p>
+          <RequestExtrasSlot />
+        </div>
+        <p className="operation-request__summary">
+          {shown.asked ? `${shown.askedBy} · ${shown.asked}` : shown.askedBy}
+        </p>
+        {shown.gives ? <p className="command-request__gives">{shown.gives}</p> : null}
+        {guidance ? (
+          <p className="operation-request__after" role={pending ? undefined : "status"}>
+            {guidance}
+          </p>
+        ) : null}
+        {pending ? (
+          <div className="operation-request__answers">
+            {action?.type === "harness.authentication.begin" &&
+            signIn &&
+            openHarnessAuthentication ? (
+              <button
+                className="btn btn--primary"
+                disabled={busy}
+                type="button"
+                onClick={() =>
+                  openHarnessAuthentication(signIn.placement, { request: signIn.request })
+                }
+              >
+                {signIn.request.useLocalSignIn ? signIn.label : "Sign in"}
+              </button>
+            ) : null}
+            {action?.type === "ui.activate" ? (
+              <InterfaceRequestAction key={identity} goal={action} disabled={busy} />
+            ) : null}
+            {action?.type === "browser.source.pair" ? (
+              <ChromeAction key={identity} goal={action} disabled={busy} />
+            ) : null}
+            {action?.type === "plugins.account.link" ||
+            action?.type === "plugins.webhook.setup.complete" ? (
+              <PluginAction key={identity} goal={action} disabled={busy} />
+            ) : null}
+            {action?.type === "channel.me.link" ? (
+              <ChatAction key={identity} goal={action} disabled={busy} />
+            ) : null}
+            {addMac && hereId === addMac.driverRunnerId && hostClient.iphoneSetup ? (
+              <button
+                className="btn btn--primary"
+                disabled={busy}
+                type="button"
+                onClick={() =>
+                  void navigate(deviceRoute(addMac.deviceId), {
+                    state: { addIphoneMac: { ...addMac, deploymentId: snapshot.deploymentId } },
+                  })
+                }
+              >
+                Add this Mac
+              </button>
+            ) : null}
+            <button
+              className="btn"
+              disabled={busy}
+              onClick={() => void answer.run(false)}
+              type="button"
+            >
+              {shown.decline?.label}
+            </button>
+          </div>
+        ) : null}
+        {answer.line ? <ActionLine line={answer.line} wrap /> : null}
+      </fieldset>
+    );
+  }
   const triggerId = (request.command?.command as { readonly triggerId?: unknown } | undefined)
     ?.triggerId;
   const screenPath =
@@ -298,9 +399,7 @@ export function CommandRequestPanel({
                 {signIn.label}
               </button>
             ) : (
-              <p role="status">
-                Sign-in is unavailable for this account here. Check the account in AI settings.
-              </p>
+              <p role="status">{signInUnavailable(placements, action)}</p>
             )
           ) : null}
           {action?.type === "ui.activate" ? (

@@ -220,7 +220,8 @@ export interface ShellContext {
         options?: { readonly methodId?: string; readonly request?: RequestedSignIn },
       ) => void)
     | null;
-  refreshHarnessCatalog: (placement: ThreadPlacementOption) => Promise<void>;
+  /** Reads the account again; answers whether it was read, a failure having been shown already. */
+  refreshHarnessCatalog: (placement: ThreadPlacementOption) => Promise<boolean>;
   placements: ThreadPlacementOption[];
   /** True while the Host realtime connection is connecting or reconnecting. */
   reconnecting?: boolean | undefined;
@@ -731,8 +732,10 @@ export function AppShell({
           }),
         );
         await hostClient.refresh();
+        return true;
       } catch (error) {
         reportActionError(error);
+        return false;
       }
     },
     [hostClient, reportActionError],
