@@ -586,9 +586,8 @@ jobs:
             }
             $entries.Add("$rel=$hash")
           }
-          $sorted = $entries.ToArray()
-          [Array]::Sort($sorted, [StringComparer]::Ordinal)
-          $manifest = ($sorted -join "`n") + "`n"
+          $entries.Sort([Collections.Generic.IComparer[string]][StringComparer]::Ordinal)
+          $manifest = ($entries -join "`n") + "`n"
           $sha256 = [Security.Cryptography.SHA256]::Create()
           try {
             $treeHash = [BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($manifest))).Replace('-', '').ToLowerInvariant()
@@ -596,7 +595,7 @@ jobs:
             $sha256.Dispose()
           }
           if ($treeHash -ne $expectedTreeHash) {
-            throw "TrustedSigning 0.5.8 content digest mismatch: got $treeHash ($($sorted -join '; '))"
+            throw "TrustedSigning 0.5.8 content digest mismatch: got $treeHash ($($entries -join '; '))"
           }
       - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6
         with:

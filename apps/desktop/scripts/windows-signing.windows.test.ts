@@ -152,10 +152,9 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
   });
 
   it("verifies the release workflow's TrustedSigning SHA-256 tree check on real PowerShell 5.1", async () => {
-    const workflow = await readFile(
-      path.join(repositoryRoot, ".github", "workflows", "release.yml"),
-      "utf8",
-    );
+    const workflow = (
+      await readFile(path.join(repositoryRoot, ".github", "workflows", "release.yml"), "utf8")
+    ).replace(/\r\n/gu, "\n");
     const start = workflow.indexOf("          $root = (Resolve-Path -LiteralPath");
     const endMarker = '            throw "TrustedSigning 0.5.8 content digest mismatch:';
     const endLine = workflow.indexOf(endMarker, start);
@@ -165,7 +164,7 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
     expect(closingBrace).toBeGreaterThan(endLine);
     const verifyBlock = workflow
       .slice(start, closingBrace + "\n          }".length)
-      .split(/\r?\n/u)
+      .split("\n")
       .map((line) => line.replace(/^ {10}/u, ""))
       .join("\n");
 
@@ -213,7 +212,15 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
     const runCheck = () =>
       spawnSync(
         signing.windowsPowerShellPath(),
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", scriptFile],
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          scriptFile,
+        ],
         {
           encoding: "utf8",
           env: {
@@ -225,7 +232,12 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
         },
       );
 
-    expect(runCheck().status).toBe(0);
+    const valid = runCheck();
+    expect({ status: valid.status, stdout: valid.stdout, stderr: valid.stderr }).toEqual({
+      status: 0,
+      stdout: "",
+      stderr: "",
+    });
 
     // Tampered optional nuspec fails closed.
     const nuspec = path.join(moduleDir, "TrustedSigning.nuspec");
