@@ -74,7 +74,7 @@ interface ChangeIdentity {
 }
 
 interface Change extends ChangeIdentity {
-  readonly payload: Record<string, unknown>;
+  readonly payloadJson: string;
   readonly bytes: number;
 }
 
@@ -328,6 +328,7 @@ class Mutation {
   readonly resourceKinds = new Set<DurablePersonalResourceKind>();
   readonly authorityScopes = new Set<ScopeAuthority>();
   readonly #scopes = new Map<PersonalScopeKey, Map<string, Change>>();
+  readonly #scopeByteTotals = new Map<PersonalScopeKey, number>();
   readonly #resetScopes = new Set<PersonalScopeKey>();
   readonly #reactions = new Set<() => void | Promise<unknown>>();
   readonly #ownerReactions: PersonalCommitReaction[] = [];
@@ -394,7 +395,8 @@ class Mutation {
       return;
     }
     const change = parsed.data;
-    const payload = "value" in change ? change.value : {};
+    const hasValue = "value" in change;
+    const payload = hasValue ? change.value : {};
     const viewId =
       "id" in payload
         ? payload.id
@@ -415,26 +417,40 @@ class Mutation {
       change.entityKind === "item" &&
       change.value.kind === "message" &&
       change.value.author?.kind === "human";
-    const bytes =
-      Buffer.byteLength(JSON.stringify(change)) + 1 + (humanMessage ? clientSendKeyWireReserve : 0);
+    // Serialize the payload once and derive both the wire byte budget (envelope + `,"value":` +
+    // payload) and the Postgres jsonb check from the same string, and reuse it on insert.
+    const payloadJson = hasValue ? JSON.stringify(payload) : "{}";
+    const payloadBytes = Buffer.byteLength(payloadJson);
+    const envelopeBytes = Buffer.byteLength(
+      JSON.stringify({
+        sequence: change.sequence,
+        ordinal: change.ordinal,
+        entityId: change.entityId,
+        operation: change.operation,
+        entityKind: change.entityKind,
+      }),
+    );
+    const changeBytes = envelopeBytes + (hasValue ? 9 + payloadBytes : 0);
+    const bytes = changeBytes + 1 + (humanMessage ? clientSendKeyWireReserve : 0);
     if (
       (viewId !== null && viewId !== identity.entityId) ||
       scopeMismatch ||
       "clientSendKey" in payload ||
-      Buffer.byteLength(JSON.stringify(payload)) + postgresJsonOverhead(payload) > maxChangeBytes
+      payloadBytes + postgresJsonOverhead(payload) > maxChangeBytes
     ) {
       this.resetScope(scope);
       return;
     }
     const changes = this.#scopes.get(scope) ?? new Map<string, Change>();
-    const key = JSON.stringify([identity.entityKind, identity.entityId]);
+    const key = `${identity.entityKind}\0${identity.entityId}`;
     const prior = changes.get(key);
-    changes.set(key, { ...identity, payload, bytes });
+    const deltaBytes = bytes - (prior?.bytes ?? 0);
+    changes.set(key, { ...identity, payloadJson, bytes });
     this.#scopes.set(scope, changes);
     this.#scopeChanges += prior ? 0 : 1;
-    this.#scopeBytes += bytes - (prior?.bytes ?? 0);
-    let scopeBytes = 0;
-    for (const change of changes.values()) scopeBytes += change.bytes;
+    this.#scopeBytes += deltaBytes;
+    const scopeBytes = (this.#scopeByteTotals.get(scope) ?? 0) + deltaBytes;
+    this.#scopeByteTotals.set(scope, scopeBytes);
     if (
       changes.size > maxCommitRows ||
       scopeBytes + Buffer.byteLength(scope) + scopeEnvelopeReserve > maxCommitBytes
@@ -455,17 +471,18 @@ class Mutation {
     const previous = this.#scopes.get(scope);
     if (previous) {
       this.#scopeChanges -= previous.size;
-      for (const change of previous.values()) this.#scopeBytes -= change.bytes;
+      this.#scopeBytes -= this.#scopeByteTotals.get(scope) ?? 0;
     }
     const change: Change = {
       scopeKey: scope,
       entityKind: "scope",
       entityId: "scope",
       operation: "reset",
-      payload: {},
+      payloadJson: "{}",
       bytes: 160,
     };
     this.#scopes.set(scope, new Map([["scope", change]]));
+    this.#scopeByteTotals.set(scope, change.bytes);
     this.#scopeChanges++;
     this.#scopeBytes += change.bytes;
   }
@@ -481,6 +498,7 @@ class Mutation {
     }
     this.#reset = true;
     this.#scopes.clear();
+    this.#scopeByteTotals.clear();
     this.#resetScopes.clear();
   }
 
@@ -645,7 +663,7 @@ class Mutation {
             entityKind: change.entityKind,
             entityId: change.entityId,
             operation: change.operation,
-            payload: change.payload,
+            payload: sql<Record<string, unknown>>`${change.payloadJson}::jsonb`,
             createdAt: at,
           })),
         )
