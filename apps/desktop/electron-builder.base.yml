@@ -146,6 +146,10 @@ mac:
     - /Contents/Resources/iphone-bridge/
     - /Contents/Resources/process-supervisor/
     - /Contents/Resources/runner/
+    # Chromium `.pak` locale/resource packs are non-executable data already
+    # covered by the Electron Framework code-signature seal; signing each one
+    # individually adds ~669 redundant serial `codesign` calls (~2-3 min).
+    - '\.pak$'
   target:
     - dmg
     - zip

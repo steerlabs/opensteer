@@ -181,6 +181,8 @@ jobs:
       - name: Fingerprint unsigned Swift products
         id: native-cache
         if: hashFiles('apps/desktop/scripts/release-native-cache-inputs.ts') != ''
+        env:
+          OPENSTEER_APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
         run: pnpm exec tsx apps/desktop/scripts/release-native-cache-inputs.ts
       # Main insiders seed the default-branch scope, also readable by tag runs.
       # Cache only the selected unsigned executables and their verified input proof.
