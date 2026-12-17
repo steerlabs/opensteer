@@ -214,17 +214,16 @@ export async function deleteTaskGroup(
     if (!group) return {};
     // Its tasks lock in id order, as every multi-task write locks them.
     await tx
-      .with("members", (cte) =>
-        cte
-          .selectFrom("threads")
-          .select("id")
-          .where("groupId", "=", group.id)
-          .orderBy("id")
-          .forNoKeyUpdate(),
-      )
+      .selectFrom("threads")
+      .select("id")
+      .where("groupId", "=", group.id)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+    await tx
       .updateTable("threads")
       .set({ groupId: null })
-      .where("id", "in", (eb) => eb.selectFrom("members").select("id"))
+      .where("groupId", "=", group.id)
       .execute();
     await tx.deleteFrom("taskGroups").where("id", "=", group.id).execute();
     return {};
