@@ -109,6 +109,8 @@ export class ExecutionCoordinator {
   #backoffRecords = 0;
   readonly #dispatchingIds = new Set<CommandId>();
   readonly #queuedIds = new Set<CommandId>();
+  #pollGeneration = 0;
+  readonly #claimedThroughPoll = new Map<CommandId, number>();
   readonly #activeThreads = new Set<ThreadId>();
   readonly #activeTriggerIds = new Set<TriggerId>();
   readonly #blockedTriggerIds = new Set<TriggerId>();
@@ -212,6 +214,7 @@ export class ExecutionCoordinator {
     }
     this.#queue.length = 0;
     this.#queuedIds.clear();
+    this.#claimedThroughPoll.clear();
     this.#activeTriggerIds.clear();
     this.#blockedTriggerIds.clear();
     this.#dispatchBackoff.clear();
@@ -232,7 +235,11 @@ export class ExecutionCoordinator {
       }
     }
     const recordedBefore = this.#backoffRecords;
+    const listingGeneration = ++this.#pollGeneration;
     const commands = await this.#store.listPendingCommands(this.#maxQueuedCommands);
+    for (const [id, claimedPoll] of this.#claimedThroughPoll) {
+      if (claimedPoll < listingGeneration) this.#claimedThroughPoll.delete(id);
+    }
     const signal = this.#controller?.signal;
     if (signal && !signal.aborted) this.#onPending?.(commands, signal);
     this.#readFailed = false;
@@ -248,6 +255,10 @@ export class ExecutionCoordinator {
       }
     }
     for (const command of commands) {
+      // A listing that began before claimCommand committed can still carry the
+      // pre-claim pending row; skip it so the coordinator does not re-claim it.
+      const claimedPoll = this.#claimedThroughPoll.get(command.id);
+      if (claimedPoll !== undefined && claimedPoll >= listingGeneration) continue;
       if (this.#queuedIds.has(command.id)) {
         // A queued command keeps its place, with the row as this listing read it.
         const queued = this.#queue.find((entry) => entry.command.id === command.id);
@@ -383,6 +394,14 @@ export class ExecutionCoordinator {
     }
   }
 
+  #evictQueuedCommand(commandId: CommandId): void {
+    if (!this.#queuedIds.delete(commandId)) return;
+    const index = this.#queue.findIndex((entry) => entry.command.id === commandId);
+    if (index < 0) return;
+    const [removed] = this.#queue.splice(index, 1);
+    if (removed) this.#queuedBytes -= removed.bytes;
+  }
+
   #evictQueuedTrigger(triggerId: TriggerId): void {
     for (let index = this.#queue.length - 1; index >= 0; index -= 1) {
       const queued = this.#queue[index];
@@ -423,6 +442,8 @@ export class ExecutionCoordinator {
     if (claimed.blocked) {
       return { kind: "blocked", triggerId: claimed.triggerId };
     }
+    this.#claimedThroughPoll.set(command.id, this.#pollGeneration);
+    this.#evictQueuedCommand(command.id);
 
     if (claimed.terminalFailure) {
       const failure = claimed.terminalFailure;
@@ -439,11 +460,14 @@ export class ExecutionCoordinator {
         // Waiting is not an error: nothing is logged, and no timer is set. It is listed again
         // only once what it waits for is back, and that wakes the coordinator.
         this.#dispatchBackoff.delete(command.id);
-        await this.#settle(command.id, () =>
-          dispatchError.provenNotStarted
-            ? this.#store.retryCommand(command.id, dispatchError, { provenNotStarted: true })
-            : this.#store.retryCommand(command.id, dispatchError),
-        );
+        await this.#settle(command.id, async () => {
+          if (dispatchError.provenNotStarted) {
+            await this.#store.retryCommand(command.id, dispatchError, { provenNotStarted: true });
+          } else {
+            await this.#store.retryCommand(command.id, dispatchError);
+          }
+          this.#claimedThroughPoll.delete(command.id);
+        });
         return { kind: "done" };
       }
       this.#onDispatchError?.(error, claimed.command);
@@ -458,6 +482,7 @@ export class ExecutionCoordinator {
           } else {
             await this.#store.retryCommand(command.id, dispatchError);
           }
+          this.#claimedThroughPoll.delete(command.id);
           // Recorded once the retry has committed: a listing read before then
           // misses the command, and must not take it for one that left.
           this.#backOff(command.id, command.environmentId ?? null);

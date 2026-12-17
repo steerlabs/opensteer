@@ -1138,6 +1138,145 @@ describe("ExecutionCoordinator", () => {
       { provenNotStarted: true },
     );
   });
+  it("does not re-claim a command listed again while its claim was still in flight", async () => {
+    const command = pendingCommand();
+    const clock = manualClock();
+    let pending = true;
+    const claimGate = Promise.withResolvers<void>();
+    const claimStarted = Promise.withResolvers<void>();
+    const claimCommand = vi.fn(async () => {
+      claimStarted.resolve();
+      await claimGate.promise;
+      if (!pending) return null;
+      pending = false;
+      return {
+        command: {
+          ...command,
+          status: "dispatched" as const,
+        },
+        events: [],
+      };
+    });
+    const listPendingCommands = vi
+      .fn<ExecutionCoordinatorStore["listPendingCommands"]>()
+      .mockImplementation(async () => (pending ? [command] : []));
+    const dispatch = vi.fn(async () => undefined);
+    const coordinator = new ExecutionCoordinator({
+      clock: clock.clock,
+      dispatcher: { dispatch, isAvailable: () => true },
+      dispatcherId: "test-dispatcher",
+      maxConcurrentDispatches: 2,
+      maxConcurrentTriggerPrograms: 1,
+      maxQueuedBytes: 10_000,
+      maxQueuedCommands: 10,
+      pollIntervalMs: 500,
+      store: {
+        claimCommand,
+        failCommand: vi.fn(async () => undefined),
+        listPendingCommands,
+        markSteerUnknown: vi.fn(async () => undefined),
+        retryCommand: vi.fn(async () => undefined),
+      },
+    });
+    coordinator.start();
+    await claimStarted.promise;
+    // Another commit wakes the coordinator while claimCommand is waiting on the DB lock.
+    coordinator.wake();
+    await waitFor(() => listPendingCommands.mock.calls.length === 2);
+    claimGate.resolve();
+    await waitFor(() => dispatch.mock.calls.length === 1);
+    await waitFor(() => listPendingCommands.mock.calls.length === 3);
+    // Let any microtask pump settle; a stale duplicate must not trigger a second claimCommand.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(claimCommand).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(clock.timers()).toEqual([]);
+    await coordinator.stop();
+  });
+  it("ignores a stale listing started before claim committed, while still retrying retried commands", async () => {
+    const command = pendingCommand();
+    const clock = manualClock();
+    let pending = true;
+    let firstDispatch = true;
+    const staleListingStarted = Promise.withResolvers<void>();
+    const releaseStaleListing = Promise.withResolvers<void>();
+    const claimGate = Promise.withResolvers<void>();
+    const claimStarted = Promise.withResolvers<void>();
+    let listCalls = 0;
+    const listPendingCommands = vi
+      .fn<ExecutionCoordinatorStore["listPendingCommands"]>()
+      .mockImplementation(async () => {
+        listCalls += 1;
+        if (listCalls === 2) {
+          staleListingStarted.resolve();
+          await releaseStaleListing.promise;
+          // Snapshot was captured before claimCommand committed.
+          return [command];
+        }
+        return pending ? [command] : [];
+      });
+    const claimCommand = vi.fn(async () => {
+      if (claimCommand.mock.calls.length === 1) {
+        claimStarted.resolve();
+        await claimGate.promise;
+      }
+      if (!pending) return null;
+      pending = false;
+      return {
+        command: {
+          ...command,
+          status: "dispatched" as const,
+        },
+        events: [],
+      };
+    });
+    const retryCommand = vi.fn(async () => {
+      pending = true;
+    });
+    const dispatch = vi.fn(async () => {
+      if (firstDispatch) {
+        firstDispatch = false;
+        return;
+      }
+    });
+    const coordinator = new ExecutionCoordinator({
+      clock: clock.clock,
+      dispatcher: { dispatch, isAvailable: () => true },
+      dispatcherId: "test-dispatcher",
+      maxConcurrentDispatches: 2,
+      maxConcurrentTriggerPrograms: 1,
+      maxQueuedBytes: 10_000,
+      maxQueuedCommands: 10,
+      pollIntervalMs: 500,
+      store: {
+        claimCommand,
+        failCommand: vi.fn(async () => undefined),
+        listPendingCommands,
+        markSteerUnknown: vi.fn(async () => undefined),
+        retryCommand,
+      },
+    });
+    coordinator.start();
+    await claimStarted.promise;
+    // Start a listing BEFORE claimCommand commits, and hold it until AFTER dispatch settles.
+    coordinator.wake();
+    await staleListingStarted.promise;
+    claimGate.resolve();
+    await waitFor(() => dispatch.mock.calls.length === 1);
+    // Allow .finally() to remove from #dispatchingIds and schedule another wake.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    releaseStaleListing.resolve();
+    await waitFor(() => listPendingCommands.mock.calls.length >= 3);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(claimCommand).toHaveBeenCalledTimes(1);
+    expect(clock.timers()).toEqual([]);
+    // If the command later returns to pending (e.g., retry / recovery), a fresh wake claims it.
+    pending = true;
+    coordinator.wake();
+    await waitFor(() => dispatch.mock.calls.length === 2);
+    expect(claimCommand).toHaveBeenCalledTimes(2);
+    await coordinator.stop();
+  });
 });
 function backoffStore(pending: () => readonly PendingCommandRow[]) {
   const claimCommand = vi.fn(async (id: CommandId) => {
