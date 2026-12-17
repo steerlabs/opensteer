@@ -70,7 +70,7 @@ const showing = (from: Route, index: 0 | 1) => ({
 });
 
 describe("the root in charge", () => {
-  it("is Home, or the root over it: anything the sidebar opens", () => {
+  it("is Home, or the root over it: a place the sidebar opens", () => {
     expect(topLevelIndex(stack(home))).toBe(0);
     expect(topLevelIndex(stack(onTabs))).toBe(0);
     // Tabs is Home's own place, and a root: a tab, or an agent's task opened from its card, is
@@ -80,11 +80,15 @@ describe("the root in charge", () => {
     expect(topLevelIndex(stack({ ...home, state: places(0) }, taskA))).toBe(1);
     expect(topLevelIndex(stack(home, taskA))).toBe(1);
     expect(topLevelIndex(stack(home, taskA, subagent))).toBe(1);
-    for (const name of ["AgentView", "Deployment", "DoneTasks", "TaskSearch", "Schedules"])
+    for (const name of ["AgentView", "Deployment", "DoneTasks", "Schedules"])
       expect(topLevelIndex(stack(home, { key: name, name }))).toBe(1);
-    // A tab alone over Home is drilled into, as are Settings and a task opened from Done.
-    for (const name of ["WorkspaceBrowser", "Settings"])
+    // A tab alone over Home is drilled into, as are Settings, Search and a task opened from Done.
+    for (const name of ["WorkspaceBrowser", "Settings", "TaskSearch"])
       expect(topLevelIndex(stack(home, { key: name, name }))).toBe(0);
+    // A task found by Search is drilled into from it, and Back returns to the results.
+    const search = { key: "search", name: "TaskSearch" };
+    expect(topLevelIndex(stack(home, search, taskA))).toBe(0);
+    expect(topLevelIndex(stack(home, taskA, search))).toBe(1);
     const done = { key: "done", name: "DoneTasks" };
     expect(topLevelIndex(stack(home, done, taskA))).toBe(1);
     expect(topLevelIndex(stack(home, { key: "setup", name: "SetUpPhone" }))).toBe(0);

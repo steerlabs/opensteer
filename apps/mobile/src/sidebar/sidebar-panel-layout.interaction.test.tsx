@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
 import { layoutTextSizes } from "../../test-support/layout-phones.js";
+import { touchTarget } from "../theme.js";
 import { plainTaskTextInset } from "../threads/task-row.js";
 import {
   inside,
@@ -394,6 +395,14 @@ describe("the drawer's layout", () => {
           expect(frame.x).toBeGreaterThanOrEqual(listStart - 0.5);
           expect(frame.x + frame.width).toBeLessThanOrEqual(listEnd + 0.5);
         }
+        // Every place is a full row too, as wide as a task's: a tap anywhere along it opens the
+        // place, never the ground beside its words, which closes the drawer.
+        const taskRow = frames.frame(tasks[0]!);
+        for (const place of places) {
+          const row = frames.frame(place.closest('[role="button"]')!);
+          expect(row.x, place.textContent ?? "").toBeCloseTo(taskRow.x, 0);
+          expect(row.width, place.textContent ?? "").toBeCloseTo(taskRow.width, 0);
+        }
         // One leading edge: New task's glyph, the places' glyphs, "Recent" and where a row's own
         // content starts.
         const edge = lead(frames.frame(glyph(places[0]!)));
@@ -417,6 +426,14 @@ describe("the drawer's layout", () => {
         expect(newTaskFrame.x).toBeGreaterThanOrEqual(listStart - 0.5);
         expect(newTaskFrame.x + newTaskFrame.width).toBeLessThanOrEqual(listEnd + 0.5);
         expect(lead(pencil)).toBeCloseTo(edge, 0);
+        // New task's row starts where the rows do and runs on past its words: the whole width
+        // docked, and up to the room it leaves Close in the drawer.
+        expect(lead(newTaskFrame)).toBeCloseTo(lead(taskRow), 0);
+        if (stage.docked) expect(newTaskFrame.width).toBeCloseTo(taskRow.width, 0);
+        else
+          expect(newTaskFrame.width).toBeGreaterThan(
+            frames.frame(newTaskWords).width + plainTaskTextInset + touchTarget,
+          );
 
         const search = labelled(container, /^Search tasks$/u);
         const person = labelled(container, /^Alexandra/u);

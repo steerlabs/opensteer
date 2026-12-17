@@ -110,8 +110,8 @@ export function ComposerDockRow({ children }: { readonly children: ReactNode }):
  * `avoidKeyboard` is false where a parent already keeps this pane clear of
  * the keyboard: following it here too would lift the dock twice.
  *
- * On Android a tap on the content that nothing in it takes lowers the
- * keyboard (`FieldTapAway`); a tap in the dock never does.
+ * A tap on the content that nothing in it takes lowers the keyboard, on
+ * every platform (`FieldTapAway`); a tap in the dock never does.
  *
  * On the new task and in standalone threads, ComposerDockRow keeps room for
  * the switch and takes it back when the switch hides. The row stands on
@@ -147,7 +147,7 @@ export function ComposerDockLayout(props: {
   return (
     <DockLayoutContext value={layout}>
       <View style={styles.fill}>
-        {/* A tap on the content, not the dock, lets the composer go (Android). */}
+        {/* A tap on the content, not the dock, lets the composer go. */}
         <FieldTapAway>{props.children(clearance)}</FieldTapAway>
         <OverDock>
           {/* Grow upwards in one layout. Animating this origin lets a newly inserted

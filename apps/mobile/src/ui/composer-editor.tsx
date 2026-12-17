@@ -342,8 +342,11 @@ export const ComposerEditor = memo(function ComposerEditor(props: ComposerEditor
   );
 });
 
-/** Lowers the keyboard: React Native's `Keyboard.dismiss` reaches only its own `TextInput`s. */
-/** Puts the keyboard away; settles once it is down, or soon after if it never says so. */
+/**
+ * Puts the keyboard away, whichever field holds it; settles once it is down, or soon after if it
+ * never says so. React Native's `Keyboard.dismiss` reaches only its own `TextInput`s, so the native
+ * composer is let go natively.
+ */
 export function dismissKeyboard(): Promise<void> {
   Keyboard.dismiss();
   return Promise.race([

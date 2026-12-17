@@ -16,10 +16,13 @@ export type TaskSearchScreenProps = StaticScreenProps<{ readonly deploymentId: s
  * Search: every one of the reader's tasks on this Deployment, open and done,
  * narrowed as they type.
  *
- * The sidebar's search opens it with the field ready to type into. A result
- * is pushed as its task over the list at every window size, so Back always returns
- * here with the words and the results as they were; on a wide window the
- * docked sidebar is what keeps a list beside the task. The window's shape
+ * It is somewhere the reader goes to find a task and then leaves, not a place
+ * to stay: Home's bar and the sidebar open it over the screen the reader was
+ * on (`openSearch`), with the field ready to type into, and its Cancel (the X
+ * beside the field on iOS 26), like Back, returns them there. A result is
+ * pushed as its task over the list at every window size, so Back from it
+ * returns here with the words and the results as they were; on a wide window
+ * the docked sidebar is what keeps a list beside the task. The window's shape
  * never opens or closes anything here.
  */
 export function TaskSearchScreen(props: TaskSearchScreenProps): ReactNode {
@@ -35,6 +38,12 @@ export function TaskSearchScreen(props: TaskSearchScreenProps): ReactNode {
     [deploymentId, navigation],
   );
 
+  // Done searching: back to the screen Search was opened over. Only while Search is in front,
+  // so a field that closes as a found task covers it never takes Search from under that task.
+  const leave = useCallback((): void => {
+    if (navigation.isFocused() && navigation.canGoBack()) navigation.goBack();
+  }, [navigation]);
+
   /**
    * Search lives in the navigation bar, where the platform keeps it, and stays
    * there while the list scrolls: it is what this screen is for.
@@ -48,22 +57,29 @@ export function TaskSearchScreen(props: TaskSearchScreenProps): ReactNode {
         allowToolbarIntegration: false,
         autoCapitalize: "none",
         barTintColor: color.surfaceElevated,
+        // Android's Back leaves Search at once, as it leaves any page, rather than first
+        // clearing the words and closing the field over the same list.
+        disableBackButtonOverride: true,
         headerIconColor: color.ember,
         hideWhenScrolling: false,
         hintTextColor: color.muted,
+        // The field is what this screen is for: putting it away is leaving. Its own clear
+        // button empties the words first.
+        onCancelButtonPress: leave,
         onChangeText: (event: NativeSyntheticEvent<SearchBarTextEventData>) =>
           setQuery(event.nativeEvent.text),
+        onClose: leave,
         placeholder: "Search tasks",
         ref: searchBar,
         textColor: color.text,
         tintColor: color.ember,
       },
     });
-  }, [navigation]);
+  }, [leave, navigation]);
 
-  // Opened from the sidebar's magnifying glass, so the field is what the
-  // reader came for: it takes focus once the screen has arrived, and not again
-  // when the reader comes back from a task they found.
+  // Opened from a magnifying glass, so the field is what the reader came
+  // for: it takes focus once the screen has arrived, and not again when the
+  // reader comes back from a task they found.
   const arrived = useRef(false);
   useEffect(
     () =>
