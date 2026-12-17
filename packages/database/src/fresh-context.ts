@@ -15,7 +15,6 @@ export async function freshContextBoundary(
   database: Kysely<DatabaseSchema>,
   run: { readonly threadId: ThreadId; readonly runOrdinal: number },
 ): Promise<string | null> {
-  if (run.runOrdinal === 0) return null;
   // Freezing dispatch context commits with queued -> starting, even if native startup fails.
   const boundary = await database
     .selectFrom("runs")

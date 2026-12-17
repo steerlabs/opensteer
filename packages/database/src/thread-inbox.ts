@@ -2053,7 +2053,8 @@ export async function claimRunInputBatch(
       .limit(1)
       .executeTakeFirst();
     if (!priorAccepted) {
-      const boundary = await freshContextBoundary(transaction, run);
+      // Its own seed is not fresh here, so a first Run has no boundary behind it.
+      const boundary = run.runOrdinal === 0 ? null : await freshContextBoundary(transaction, run);
       initialContext = await computeFreshSessionInitialContext(transaction, {
         threadId: run.threadId,
         seedSequence: seed.seedSequence,
