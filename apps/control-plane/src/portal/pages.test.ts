@@ -48,15 +48,40 @@ function opensteer(reach: Opensteer["reach"], kind: Opensteer["kind"] = "compute
 }
 
 it("calls it an Opensteer account on sign-in and deletion pages", () => {
-  const linked = signInBody({ hiddenFields: "", reauthorization: false, hostedOAuth: true });
+  const linked = signInBody({
+    googleSignIn: true,
+    hiddenFields: "",
+    reauthorization: false,
+    hostedOAuth: true,
+  });
   expect(linked).toContain("Sign in with the account you use in Opensteer.");
   expect(accountFrontDoorBody()).toContain(">Opensteer account</h1>");
   expect(accountDeletedBody()).toContain("Your Opensteer account is deleted");
 });
 
 describe("sign-in provider hint", () => {
+  it("ignores hints for an unavailable Google sign-in and exposes the sole email form", () => {
+    const input = {
+      googleSignIn: false,
+      hiddenFields: "",
+      providerHint: "google",
+      reauthorization: false,
+    } as const;
+    const email = signInBody({ ...input, appReviewSignIn: true });
+    expect(email).not.toContain("Google");
+    expect(email).not.toContain("<details");
+    expect(email).toContain('action="/sign-in/app-review"');
+    const apple = signInBody({ ...input, appleSignIn: true });
+    expect(apple).toContain("Continue with Apple");
+    expect(apple).not.toContain("Google");
+    const unavailable = signInBody(input);
+    expect(unavailable).not.toContain("<form");
+    expect(unavailable).toContain("Sign-in is unavailable");
+  });
+
   it("orders the hinted provider first with a single advice line and keeps both providers available", () => {
     const apple = signInBody({
+      googleSignIn: true,
       appleSignIn: true,
       hiddenFields: "",
       providerHint: "apple",
@@ -68,6 +93,7 @@ describe("sign-in provider hint", () => {
     );
 
     const google = signInBody({
+      googleSignIn: true,
       appleSignIn: true,
       hiddenFields: "",
       providerHint: "google",
@@ -79,13 +105,19 @@ describe("sign-in provider hint", () => {
     );
 
     // Without a hint or when Apple is disabled, nothing changes.
-    const plain = signInBody({ appleSignIn: true, hiddenFields: "", reauthorization: false });
+    const plain = signInBody({
+      googleSignIn: true,
+      appleSignIn: true,
+      hiddenFields: "",
+      reauthorization: false,
+    });
     expect(plain).not.toContain("like last time");
     expect(plain.indexOf('action="/sign-in/apple"')).toBeLessThan(
       plain.indexOf('action="/sign-in/google"'),
     );
 
     const noApple = signInBody({
+      googleSignIn: true,
       appleSignIn: false,
       hiddenFields: "",
       providerHint: "apple",
@@ -101,12 +133,18 @@ describe("App Review sign-in", () => {
 
   it("folds the email form under the providers only when the server offers it, including to confirm it's you", () => {
     for (const reauthorization of [false, true]) {
-      const ordinary = signInBody({ appleSignIn: true, hiddenFields, reauthorization });
+      const ordinary = signInBody({
+        googleSignIn: true,
+        appleSignIn: true,
+        hiddenFields,
+        reauthorization,
+      });
       expect(ordinary).not.toContain("/sign-in/app-review");
       expect(ordinary).not.toContain('type="password"');
       expect(ordinary).not.toContain("Sign in with email");
 
       const offered = signInBody({
+        googleSignIn: true,
         appleSignIn: true,
         appReviewSignIn: true,
         hiddenFields,
@@ -189,13 +227,28 @@ describe("the question an app's sign-in asks", () => {
 });
 
 describe("the website signed out", () => {
+  it("only links to available methods, including a single email sign-in", () => {
+    const input = { googleSignIn: false, appleSignIn: false, signInPath: "/auth/sign-in" };
+    const email = welcomeBody({ ...input, appReviewSignIn: true });
+    expect(email).toContain('href="/auth/sign-in">Sign in with email');
+    expect(email).not.toContain("provider=");
+    const apple = welcomeBody({ ...input, appleSignIn: true });
+    expect(apple).toContain("provider=apple");
+    expect(apple).not.toContain("provider=google");
+    expect(welcomeBody(input)).toContain("Sign-in is unavailable");
+  });
   it("goes straight to Apple's or Google's sign-in, offering Apple only where it's set up", () => {
-    const page = welcomeBody({ appleSignIn: true, signInPath: "/auth/sign-in" });
+    const page = welcomeBody({
+      googleSignIn: true,
+      appleSignIn: true,
+      signInPath: "/auth/sign-in",
+    });
     expect(page).toContain('href="/auth/sign-in?provider=apple"');
     expect(page).toContain('href="/auth/sign-in?provider=google"');
     expect(page).toContain("Welcome to Opensteer");
     expect(page).not.toContain("Get the app");
     const noApple = welcomeBody({
+      googleSignIn: true,
       appleSignIn: false,
       getAppHref: "https://example.com/download",
       signInPath: "/auth/sign-in",
@@ -561,8 +614,19 @@ describe("the page that deletes an account", () => {
 it("never says what the product doesn't call things", () => {
   const pages = [
     accountFrontDoorBody(),
-    signInBody({ appleSignIn: true, hiddenFields: "", hostedOAuth: true, reauthorization: true }),
-    welcomeBody({ appleSignIn: true, getAppHref: "https://x.test", signInPath: "/auth/sign-in" }),
+    signInBody({
+      googleSignIn: true,
+      appleSignIn: true,
+      hiddenFields: "",
+      hostedOAuth: true,
+      reauthorization: true,
+    }),
+    welcomeBody({
+      googleSignIn: true,
+      appleSignIn: true,
+      getAppHref: "https://x.test",
+      signInPath: "/auth/sign-in",
+    }),
     whereBody({
       account,
       checkoutHref: "/c",

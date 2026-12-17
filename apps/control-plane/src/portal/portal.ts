@@ -132,6 +132,8 @@ interface PortalDependencies {
   readonly auth: ControlPlaneAuth;
   /** True when the Account offers Sign in with Apple. */
   readonly appleSignIn?: boolean;
+  readonly googleSignIn?: boolean;
+  readonly appReviewSignIn?: boolean;
   /** Present when this Account offers Cloud Computers. */
   readonly cloudComputers?: CloudComputerStore;
   /** Where the computer app downloads from; without it no page offers a download. */
@@ -351,6 +353,8 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     return sendBrowserPage(reply, {
       body: welcomeBody({
         appleSignIn: dependencies.appleSignIn === true,
+        googleSignIn: dependencies.googleSignIn === true,
+        appReviewSignIn: dependencies.appReviewSignIn === true,
         ...(getAppHref ? { getAppHref } : {}),
         signInPath: portalSignInPath,
       }),

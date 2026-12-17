@@ -294,7 +294,11 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       email: "appreview@opensteer.com",
       password: "review-test-password-with-at-least-24-characters",
     };
-    const auth = createControlPlaneAuth(database, { ...config, appReview });
+    const auth = createControlPlaneAuth(database, {
+      ...config,
+      appReview,
+      apple: { clientId: "com.opensteer.test.web", clientSecret: "unused" },
+    });
     const server = await createControlPlaneServer({
       appReviewSignIn: true,
       appleSignIn: {
@@ -403,6 +407,87 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       }
     } finally {
       await server.close();
+    }
+  });
+
+  it("offers only email without Google and recovers a stale Google form without losing the return", async () => {
+    const appReview = { email: "reviewer@example.test", password: "test-only-reviewer-password" };
+    const auth = createControlPlaneAuth(database, {
+      publicOrigin,
+      authSecret: config.authSecret,
+      appReview,
+    });
+    const server = await createControlPlaneServer({
+      appReviewSignIn: true,
+      auth,
+      authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
+      connectLifecycle,
+      portalOrigin: config.portalOrigin,
+      portalSessions: new PortalSessionStore(database),
+      publicOrigin,
+      store,
+    });
+    const returnTo = `${publicOrigin.origin}/v1/oauth-broker/launch/hoa_${crypto.randomUUID()}?ticket=${"t".repeat(43)}`;
+    const headers = {
+      origin: publicOrigin.origin,
+      "content-type": "application/x-www-form-urlencoded",
+    };
+    try {
+      const welcome = await server.inject({
+        url: "/",
+        headers: { host: config.portalOrigin.host },
+      });
+      expect(welcome.body).toContain('href="/auth/sign-in">Sign in with email');
+      expect(welcome.body).not.toContain("provider=google");
+      const page = await server.inject({ url: "/sign-in?login_hint=google" });
+      expect(page.body).not.toContain("/sign-in/google");
+      expect(page.body).not.toContain("Continue with Google");
+      expect(page.body).toContain('action="/sign-in/app-review"');
+      const choice = await server.inject({ url: "/sign-in?provider=google&state=preserved" });
+      expect(choice.statusCode).toBe(200);
+      expect(choice.headers.location).toBeUndefined();
+      expect(choice.body).toContain(
+        'name="oauth_query" value="provider=google&amp;state=preserved"',
+      );
+      expect(choice.body).toContain('action="/sign-in/app-review"');
+      expect(choice.body).not.toContain("Google");
+      for (const method of ["google", "apple"]) {
+        const unavailable = await server.inject({ url: "/sign-in/" + method });
+        expect(unavailable.statusCode).toBe(404);
+        expect(unavailable.body).toContain("This sign-in method isn’t available");
+        expect(unavailable.body).toContain('href="/sign-in">Back to sign in');
+      }
+      const stale = {
+        method: "POST",
+        url: "/sign-in/google",
+        payload: new URLSearchParams({ return_to: returnTo, switch_account: "1" }).toString(),
+      } as const;
+      const refused = await server.inject({ ...stale, headers });
+      expect(refused.statusCode).toBe(404);
+      expect(refused.headers["content-type"]).toContain("text/html");
+      expect(refused.headers["set-cookie"]).toBeUndefined();
+      expect(refused.body).toContain("This sign-in method isn’t available");
+      const back = refused.body.match(/href="(\/sign-in\?[^"]+)">Back to sign in/u)?.[1];
+      expect(back).toBe("/sign-in?" + new URLSearchParams({ return_to: returnTo }));
+      const again = await server.inject({ url: back! });
+      expect(again.body).toContain(`name="return_to" value="${returnTo}"`);
+      expect(again.body).not.toContain("/sign-in/google");
+      const sibling = await server.inject({
+        ...stale,
+        headers: { ...headers, origin: "https://evil.browser.opensteer.com" },
+      });
+      expect(sibling.statusCode).toBe(403);
+      const signedIn = await server.inject({
+        method: "POST",
+        url: "/sign-in/app-review",
+        headers,
+        payload: new URLSearchParams({ ...appReview, return_to: returnTo }).toString(),
+      });
+      expect(signedIn.statusCode).toBe(302);
+      expect(signedIn.headers.location).toBe(returnTo);
+    } finally {
+      await server.close();
+      await database.deleteFrom("users").where("email", "=", appReview.email).execute();
     }
   });
 

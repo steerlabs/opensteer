@@ -43,6 +43,7 @@ import {
   sendBrowserPage,
   appReviewSignInBody,
   signInBody,
+  unavailableSignInBody,
 } from "../portal/pages.js";
 import { browserPlatform } from "../portal/platform.js";
 import { registerControlPlaneRoutes, toWebHeaders } from "../portal/routes.js";
@@ -218,10 +219,20 @@ export async function createControlPlaneServer(
       : {}),
     store: dependencies.store,
   });
+  // Render and accept the same methods, including on the broker's account switch.
+  const authOptions = dependencies.auth.options;
+  const methods = {
+    googleSignIn: Boolean(authOptions?.socialProviders?.google),
+    appleSignIn: Boolean(dependencies.appleSignIn && authOptions?.socialProviders?.apple),
+    appReviewSignIn: Boolean(
+      dependencies.appReviewSignIn &&
+      authOptions?.plugins?.some((plugin) => plugin.id === "app-review"),
+    ),
+  };
   const portal = dependencies.portalSessions
     ? createPortalRouter({
         accountDeletion,
-        ...(dependencies.appleSignIn ? { appleSignIn: true } : {}),
+        ...methods,
         auth: dependencies.auth,
         routeOwner: (origin) => dependencies.connectLifecycle.routeOwner(origin),
         ...(dependencies.iosAppUrl ? { iosAppUrl: dependencies.iosAppUrl } : {}),
@@ -288,7 +299,7 @@ export async function createControlPlaneServer(
   }
   if (dependencies.hostedOAuthBroker) {
     registerHostedOAuthBrokerRoutes(app, {
-      ...(dependencies.appleSignIn ? { appleSignIn: true } : {}),
+      ...methods,
       authenticator: dependencies.authenticator,
       auth: dependencies.auth,
       broker: dependencies.hostedOAuthBroker,
@@ -296,7 +307,7 @@ export async function createControlPlaneServer(
       store: dependencies.store,
     });
   }
-  registerAccountPages(app, { ...dependencies, fonts }, portal);
+  registerAccountPages(app, { ...dependencies, ...methods, fonts }, portal);
   portal?.register(app);
 
   const requireAccountHost = accountHostGuard(portal);
@@ -432,8 +443,9 @@ function accountHostGuard(portal: PortalRouter | undefined): (request: FastifyRe
 function registerAccountPages(
   app: FastifyInstance,
   dependencies: {
-    readonly appleSignIn?: AppleSignInConfig;
-    readonly appReviewSignIn?: boolean;
+    readonly googleSignIn: boolean;
+    readonly appleSignIn: boolean;
+    readonly appReviewSignIn: boolean;
     readonly auth: ControlPlaneAuth;
     readonly fonts: BrowserPageFonts;
     readonly hostedOAuthBroker?: HostedOAuthBrokerService;
@@ -443,7 +455,7 @@ function registerAccountPages(
   portal: PortalRouter | undefined,
 ): void {
   const { auth, fonts, publicOrigin, store } = dependencies;
-  const appReviewSignIn = dependencies.appReviewSignIn === true;
+  const { googleSignIn, appleSignIn, appReviewSignIn } = dependencies;
   const sendAccountPage = (reply: FastifyReply, title: string, body: string) =>
     sendBrowserPage(reply, { body, fonts, title });
   const sendAuthorizationRestartPage = (reply: FastifyReply) =>
@@ -475,7 +487,17 @@ function registerAccountPages(
     return sendAccountPage(reply, "Opensteer account", accountFrontDoorBody());
   });
 
-  app.get("/sign-in", async (request, reply) => {
+  const unavailable = (reply: FastifyReply, returnTo: URL | null, oauthQuery: string) => {
+    const query = returnTo
+      ? new URLSearchParams({ return_to: returnTo.href }).toString()
+      : oauthQuery;
+    return sendAccountPage(
+      reply.code(404),
+      "Sign in · Opensteer",
+      unavailableSignInBody(query ? `/sign-in?${query}` : "/sign-in"),
+    );
+  };
+  const signInRequest = (request: FastifyRequest) => {
     requireAccountHost(request);
     const signInUrl = new URL(request.url, publicOrigin);
     if (signInUrl.searchParams.getAll("return_to").length > 1) {
@@ -485,38 +507,34 @@ function registerAccountPages(
       signInUrl.searchParams.get("return_to"),
       publicOrigin,
     );
-    const oauthQuery = returnTo ? "" : rawQuery(request.url);
-    // The app's own "Continue with Google" or "Continue with Apple": the person already chose, so
-    // no page of choices is drawn at all; the provider's own sign-in comes next, and the provider
-    // still asks which account. A remembered `login_hint` only orders the buttons.
-    const chosen = returnTo ? null : parseSignInProvider(signInUrl.searchParams.get("provider"));
-    if (chosen && (chosen === "google" || dependencies.appleSignIn))
-      return continueWithProvider(request, reply, { provider: chosen, returnTo, oauthQuery });
     const providerHint = parseSignInProvider(signInUrl.searchParams.get("login_hint"));
-    return sendSignInPage(reply, {
+    return {
       returnTo,
-      oauthQuery,
+      oauthQuery: returnTo ? "" : rawQuery(request.url),
       ...(providerHint ? { providerHint } : {}),
-    });
+    };
+  };
+  app.get("/sign-in", async (request, reply) => {
+    const input = signInRequest(request);
+    // An explicit choice goes straight to the provider. A stale choice falls
+    // back to the available methods without changing the signed query.
+    const chosen = parseSignInProvider(new URLSearchParams(input.oauthQuery).get("provider"));
+    if (chosen && (chosen === "google" ? googleSignIn : appleSignIn))
+      return continueWithProvider(request, reply, { ...input, provider: chosen });
+    return sendSignInPage(reply, input);
   });
-  // The App Review account's form at its own address, with the request the sign-in page would
-  // carry. The sign-in page folds the same form under "Sign in with email".
-  if (appReviewSignIn)
-    app.get("/sign-in/app-review", async (request, reply) => {
-      requireAccountHost(request);
-      const signInUrl = new URL(request.url, publicOrigin);
-      if (signInUrl.searchParams.getAll("return_to").length > 1) {
-        throw new ControlPlaneError("bad_request", "Hosted OAuth sign-in return is invalid");
-      }
-      const returnTo = hostedOAuthLaunchReturnTo(
-        signInUrl.searchParams.get("return_to"),
-        publicOrigin,
-      );
-      return sendAppReviewSignInPage(reply, {
-        returnTo,
-        oauthQuery: returnTo ? "" : rawQuery(request.url),
-      });
-    });
+  const unavailablePage = async (request: FastifyRequest, reply: FastifyReply) => {
+    const { returnTo, oauthQuery } = signInRequest(request);
+    return unavailable(reply, returnTo, oauthQuery);
+  };
+  if (!googleSignIn) app.get("/sign-in/google", unavailablePage);
+  if (!appleSignIn) app.get("/sign-in/apple", unavailablePage);
+  app.get(
+    "/sign-in/app-review",
+    appReviewSignIn
+      ? async (request, reply) => sendAppReviewSignInPage(reply, signInRequest(request))
+      : unavailablePage,
+  );
   const signInHiddenFields = (returnTo: URL | null, oauthQuery: string) =>
     returnTo
       ? `<input type="hidden" name="return_to" value="${escapeHtml(returnTo.toString())}">`
@@ -550,8 +568,9 @@ function registerAccountPages(
     const body = signInBody({
       hiddenFields: signInHiddenFields(input.returnTo, input.oauthQuery),
       reauthorization,
-      ...(dependencies.appleSignIn ? { appleSignIn: true } : {}),
-      ...(appReviewSignIn ? { appReviewSignIn: true } : {}),
+      googleSignIn,
+      appleSignIn,
+      appReviewSignIn,
       ...(input.returnTo ? { hostedOAuth: true } : {}),
       ...(providerHint ? { providerHint } : {}),
     });
@@ -569,12 +588,22 @@ function registerAccountPages(
   });
 
   const signInWith =
-    (provider: "apple" | "google" | "app-review") =>
+    (provider: "apple" | "google" | "app-review", enabled: boolean) =>
     async (request: FastifyRequest, reply: FastifyReply) => {
       requireAccountHost(request);
       void reply.header("cache-control", "no-store");
       requireExactOrigin(request, publicOrigin.origin);
       const fields = parseForm(request.body);
+      // A stale switch form must never sign the current account out.
+      if (!enabled) {
+        const { return_to, oauth_query } = fields;
+        const target = UiFormSchema.parse({ return_to, oauth_query });
+        return unavailable(
+          reply,
+          hostedOAuthLaunchReturnTo(target.return_to, publicOrigin),
+          target.oauth_query ?? "",
+        );
+      }
       const form =
         provider === "app-review" ? AppReviewFormSchema.parse(fields) : UiFormSchema.parse(fields);
       const returnTo = hostedOAuthLaunchReturnTo(form.return_to, publicOrigin);
@@ -687,9 +716,9 @@ function registerAccountPages(
       ? reply.redirect(`${controlPlaneAuthPath}/oauth2/authorize?${original.toString()}`, 303)
       : sendAuthorizationRestartPage(reply);
   }
-  app.post("/sign-in/google", signInWith("google"));
-  if (dependencies.appleSignIn) app.post("/sign-in/apple", signInWith("apple"));
-  if (appReviewSignIn) app.post("/sign-in/app-review", signInWith("app-review"));
+  app.post("/sign-in/google", signInWith("google", googleSignIn));
+  app.post("/sign-in/apple", signInWith("apple", appleSignIn));
+  app.post("/sign-in/app-review", signInWith("app-review", appReviewSignIn));
 
   app.get("/consent", async (request, reply) => {
     requireAccountHost(request);
