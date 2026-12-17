@@ -1082,11 +1082,14 @@ describe("merge", () => {
     expect(previewArgs[0]).toContain("--draft");
     expect(previewArgs[0]).toContain("--prerelease");
     expect(previewArgs[0]).toContain("--latest=false");
+    let publishRunnerCalled = false;
     await expect(
       publish("steerlabs/opensteer", `preview-${manifest.tag}-98765-1`, async () => {
-        throw new Error("publish must reject preview tags before calling gh");
+        publishRunnerCalled = true;
+        return "";
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/Invalid string/u);
+    expect(publishRunnerCalled).toBe(false);
   });
 });
 
