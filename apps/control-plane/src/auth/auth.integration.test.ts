@@ -310,7 +310,7 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         });
         const result = new URL(finish.headers.location!, publicOrigin);
         expect(result.searchParams.get("error")).toBe(
-          accepted ? "provider_sign_in_failed" : "state_mismatch",
+          accepted ? "access_denied" : "state_mismatch",
         );
       }
     } finally {
