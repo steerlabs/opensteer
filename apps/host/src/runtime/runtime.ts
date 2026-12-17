@@ -1706,7 +1706,14 @@ export async function createHostRuntime(
       temporaryRunnerAdmitted: (runnerId, connectionGeneration) =>
         temporaryComputers.admitted(runnerId, connectionGeneration),
     });
-    const tabPreviews = new TabPreviewService({ repository: tabStore, dataDirectory });
+    const tabPreviews = new TabPreviewService({
+      repository: tabStore,
+      dataDirectory,
+      isBoundDocumentCurrent: (sessionId, tabId, documentId) => {
+        const record = browser.pageInventory(sessionId)?.records.get(tabId);
+        return record !== undefined && record.documentId === documentId && !record.loading;
+      },
+    });
     // Sweep before accepting pictures so it cannot race freshly written preview files.
     const activePreviews = await tabStore.preparePreviewSweep();
     await tabPreviews.sweep(activePreviews).catch(reportMutationFailure);

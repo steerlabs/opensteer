@@ -852,13 +852,18 @@ export class HttpHostClient {
     tabId: string,
     bytes: Uint8Array,
     mediaType: "image/webp" | "image/jpeg" | "image/png",
-    options?: { readonly generation?: number; readonly url?: string },
+    options?: {
+      readonly generation?: number;
+      readonly url?: string;
+      readonly documentId?: string;
+    },
   ): Promise<import("@opensteer/core").TabPreview | null> {
     if (this.#disposed || this.#snapshot.session !== "authenticated") return null;
     const url = new URL(`/v1/tabs/${encodeURIComponent(tabId)}/preview`, this.#baseUrl).toString();
     const headers: Record<string, string> = { "content-type": mediaType };
     if (options?.generation !== undefined) headers["x-tab-generation"] = String(options.generation);
     if (options?.url !== undefined) headers["x-tab-url"] = options.url;
+    if (options?.documentId !== undefined) headers["x-tab-document-id"] = options.documentId;
     const body =
       bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
         ? (bytes.buffer as ArrayBuffer)

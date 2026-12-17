@@ -101,10 +101,27 @@ export function registerTabPreviewRoutes(
           url = rawUrl;
         }
 
+        const rawDocumentId = request.headers["x-tab-document-id"];
+        let documentId: string | undefined;
+        if (typeof rawDocumentId === "string" && rawDocumentId.trim() !== "") {
+          const hasControlChar = [...rawDocumentId].some((ch) => {
+            const code = ch.charCodeAt(0);
+            return code < 0x20 || code === 0x7f;
+          });
+          if (rawDocumentId.length > 256 || hasControlChar) {
+            throw new OpensteerError({
+              code: "bad_request",
+              message: "Invalid tab document header.",
+            });
+          }
+          documentId = rawDocumentId;
+        }
+
         const preview = await options.tabPreviews.put(session.user.id, parsedTab.data, {
           bytes: body,
           generation,
           url,
+          documentId,
           force: true,
         });
         if (!preview) return reply.code(204).send();

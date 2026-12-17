@@ -215,7 +215,11 @@ export const checkedPagePreviewPrefix = "web2-";
 export interface TabPreviewTarget {
   readonly generation?: number | undefined;
   readonly url?: string | undefined;
+  readonly documentId?: string | undefined;
   readonly page?: { readonly sessionId: BrowserSessionId; readonly url: string } | undefined;
+  /** Optional live-document check for bound phone uploads, invoked inside the tab lock. */
+  readonly isBoundDocumentCurrent?:
+    ((sessionId: BrowserSessionId, documentId: string) => boolean) | undefined;
 }
 
 function phoneProfiles(database: TabDatabase) {
@@ -238,12 +242,19 @@ async function allowsPreview(
   if (!target.page) {
     if (row.pageBinding) {
       // Phone WebView tabs can be bound by an agent or remote viewer while the phone still
-      // owns native WebView capture and uploads privacy-checked JPEGs fenced by exact URL + generation.
+      // owns native WebView capture and uploads privacy-checked JPEGs fenced by exact URL,
+      // generation, and live document identity (blocking delayed uploads across same-URL reloads).
       if (
         row.kind !== "page" ||
         !row.profileId ||
         target.url === undefined ||
-        target.generation === undefined
+        target.generation === undefined ||
+        target.documentId === undefined
+      )
+        return false;
+      if (
+        target.isBoundDocumentCurrent &&
+        !target.isBoundDocumentCurrent(row.pageBinding.sessionId, target.documentId)
       )
         return false;
       return !!(await phoneProfiles(database)

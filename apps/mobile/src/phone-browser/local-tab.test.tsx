@@ -326,7 +326,7 @@ test("leaving the page writes its preview through: painted here at once, then se
       "tab",
       new Uint8Array([1, 2, 3]),
       "image/jpeg",
-      { url: "https://example.com/" },
+      { url: "https://example.com/", documentId: "document" },
     );
     await vi.waitFor(() =>
       expect(previews.bound).toEqual([{ tabId: "tab", preview: { previewId: "preview" } }]),
@@ -599,7 +599,7 @@ test("the upload carries the Host tab row's generation, captured before the pict
       "tab",
       new Uint8Array([1, 2, 3]),
       "image/jpeg",
-      { generation: 4, url: "https://example.com/" },
+      { generation: 4, url: "https://example.com/", documentId: "document" },
     );
   } finally {
     act(() => f.root.unmount());
@@ -694,6 +694,7 @@ test("serializes per-tab uploads so an older slow upload can never overtake a ne
     expect(f.uploadTabPreview).toHaveBeenCalledTimes(2);
     expect(f.uploadTabPreview).toHaveBeenLastCalledWith("tab", new Uint8Array([2]), "image/jpeg", {
       url: "https://example.com/",
+      documentId: "document",
     });
     await act(async () => secondUpload.resolve({ previewId: "fresh-2" }));
     expect(previews.bound).toEqual([{ tabId: "tab", preview: { previewId: "fresh-2" } }]);

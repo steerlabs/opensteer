@@ -1031,10 +1031,17 @@ integration("workspace tabs", () => {
       "bound-phone-preview-open",
     );
 
-    // Missing URL, missing generation, or mismatched URL is refused on a bound phone tab.
+    // Missing URL, missing generation, missing documentId, stale live document, or mismatched URL is refused on a bound phone tab.
     expect(await tabs.allowsPreview(ownerId, boundPhoneTab, { generation: 1 })).toBe(false);
     expect(
       await tabs.allowsPreview(ownerId, boundPhoneTab, {
+        url: "https://phone.example/a",
+        documentId: "doc-1",
+      }),
+    ).toBe(false);
+    expect(
+      await tabs.allowsPreview(ownerId, boundPhoneTab, {
+        generation: 1,
         url: "https://phone.example/a",
       }),
     ).toBe(false);
@@ -1042,14 +1049,30 @@ integration("workspace tabs", () => {
       await tabs.allowsPreview(ownerId, boundPhoneTab, {
         generation: 1,
         url: "https://phone.example/stale",
+        documentId: "doc-1",
       }),
     ).toBe(false);
-    // Exact URL + generation succeeds even though pageBinding is non-null.
+    // Same-URL reload: live document changed from doc-1 to doc-2 while URL and generation stayed equal -> refused!
+    expect(
+      await tabs.setPreview(ownerId, boundPhoneTab, {
+        generation: 1,
+        url: "https://phone.example/a",
+        documentId: "doc-1",
+        isBoundDocumentCurrent: (_sessionId, docId) => docId === "doc-2",
+        ref: "s".repeat(32),
+        width: 390,
+        height: 640,
+      }),
+    ).toEqual({ updated: false, previousRef: null });
+    // Exact URL + generation + current documentId succeeds even though pageBinding is non-null.
     const phoneRef = "p".repeat(32);
     expect(
       await tabs.setPreview(ownerId, boundPhoneTab, {
         generation: 1,
         url: "https://phone.example/a",
+        documentId: "doc-2",
+        isBoundDocumentCurrent: (sessionId, docId) =>
+          sessionId === phoneSession && docId === "doc-2",
         ref: phoneRef,
         width: 390,
         height: 640,

@@ -1603,7 +1603,11 @@ export interface HostClient extends TabsClient {
     tabId: string,
     bytes: Uint8Array,
     mediaType: "image/webp" | "image/jpeg" | "image/png",
-    options?: { readonly generation?: number; readonly url?: string },
+    options?: {
+      readonly generation?: number;
+      readonly url?: string;
+      readonly documentId?: string;
+    },
   ): Promise<import("@opensteer/core").TabPreview | null>;
   /**
    * Only a person's explicit Retry may reopen a terminal realtime refusal.

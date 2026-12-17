@@ -111,7 +111,7 @@ describe("tab preview HTTP routes", () => {
     });
     expect(getOther.statusCode).toBe(404);
 
-    // Valid x-tab-url header succeeds; invalid non-HTTP(S) URL is rejected with 400.
+    // Valid x-tab-url and x-tab-document-id headers succeed; invalid headers are rejected with 400.
     const putWithUrl = await app.inject({
       method: "PUT",
       url: `/v1/tabs/${tab1}/preview`,
@@ -120,6 +120,7 @@ describe("tab preview HTTP routes", () => {
         "content-type": "image/jpeg",
         "x-tab-generation": "3",
         "x-tab-url": "https://example.com/page",
+        "x-tab-document-id": "doc-abc-123",
       },
       payload: jpeg,
     });
@@ -136,6 +137,18 @@ describe("tab preview HTTP routes", () => {
       payload: jpeg,
     });
     expect(putBadUrl.statusCode).toBe(400);
+
+    const putBadDocumentId = await app.inject({
+      method: "PUT",
+      url: `/v1/tabs/${tab1}/preview`,
+      headers: {
+        authorization: "Bearer user-a",
+        "content-type": "image/jpeg",
+        "x-tab-document-id": "x".repeat(257),
+      },
+      payload: jpeg,
+    });
+    expect(putBadDocumentId.statusCode).toBe(400);
 
     await app.close();
   });

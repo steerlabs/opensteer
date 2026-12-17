@@ -321,6 +321,7 @@ export function LocalPhoneTab(props: {
           const preview = await hostClient.uploadTabPreview?.(surfaceId, shot.bytes, "image/jpeg", {
             ...(rowGeneration === undefined ? {} : { generation: rowGeneration }),
             url: rowUrl,
+            ...(shot.documentId ? { documentId: shot.documentId } : {}),
           });
           uploadedRef = preview?.ref ?? null;
           if (preview && stillCurrent() && latestTabCaptureSeq.get(uploadKey) === captureSeq) {

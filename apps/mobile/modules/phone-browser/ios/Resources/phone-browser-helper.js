@@ -400,29 +400,36 @@
         return makeResult("blocked");
       };
 
-      const roots = [document];
+      const roots = [{ node: document, hidden: false }];
       let remaining = 50000;
       let visibleCrossOriginCount = 0;
       let totalCrossOriginCount = 0;
-      for (const root of roots) {
+      for (const entry of roots) {
+        const root = entry.node;
         attachGuardRoot?.(root);
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
           if (--remaining < 0) return fail();
-          if (node.shadowRoot) roots.push(node.shadowRoot);
+          if (node.shadowRoot) roots.push({ node: node.shadowRoot, hidden: entry.hidden });
           if (isFrameElement(node)) {
+            const frameVisible = !entry.hidden && isVisible(node);
             let frameDoc = null;
             try {
               frameDoc = node.contentDocument;
             } catch {}
             if (!frameDoc) {
               totalCrossOriginCount += 1;
-              if (isVisible(node)) visibleCrossOriginCount += 1;
+              if (frameVisible) visibleCrossOriginCount += 1;
               continue;
             }
-            if (isVisible(node)) roots.push(frameDoc);
+            // Descend into accessible same-origin iframes even when hidden so totalCrossOriginCount
+            // matches tracked WKFrameInfo children and hidden subframes stay mutation-guarded.
+            roots.push({ node: frameDoc, hidden: !frameVisible });
           }
-          if (isSensitiveElement(node) && (node === root.activeElement || isVisible(node))) {
+          if (
+            isSensitiveElement(node) &&
+            (node === root.activeElement || (!entry.hidden && isVisible(node)))
+          ) {
             return fail();
           }
         }
