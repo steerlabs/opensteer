@@ -1052,22 +1052,27 @@ export async function deliverConversationInputsInTransaction(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
   onlyBackgroundAssignment = false,
+  preloaded?: { readonly run?: RunRow; readonly thread?: ThreadRow },
 ): Promise<{
   readonly revokedGrants: readonly RevokedRunGrant[];
 }> {
   const none = {
     revokedGrants: [],
   };
-  const run = await transaction
-    .selectFrom("runs")
-    .selectAll()
-    .where("id", "=", runId)
-    .executeTakeFirstOrThrow();
-  const thread = await transaction
-    .selectFrom("threads")
-    .selectAll()
-    .where("id", "=", run.threadId)
-    .executeTakeFirstOrThrow();
+  const run =
+    preloaded?.run ??
+    (await transaction
+      .selectFrom("runs")
+      .selectAll()
+      .where("id", "=", runId)
+      .executeTakeFirstOrThrow());
+  const thread =
+    preloaded?.thread ??
+    (await transaction
+      .selectFrom("threads")
+      .selectAll()
+      .where("id", "=", run.threadId)
+      .executeTakeFirstOrThrow());
   if (
     run.status !== "running" ||
     thread.inputQueuePaused ||

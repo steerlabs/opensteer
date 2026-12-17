@@ -171,8 +171,8 @@ type StatementThread = Awaited<ReturnType<typeof lockStatementThread>>;
 async function lockStatementThread(tx: Transaction<DatabaseSchema>, threadId: ThreadId) {
   return tx
     .selectFrom("threads")
+    .selectAll("threads")
     .select((eb) => [
-      "nextMessageSequence",
       eb
         .selectFrom("principals")
         .select("displayName")
@@ -180,9 +180,9 @@ async function lockStatementThread(tx: Transaction<DatabaseSchema>, threadId: Th
         .where("kind", "=", "system")
         .as("assistantName"),
     ])
-    .where("id", "=", threadId)
-    .where("removedAt", "is", null)
-    .forNoKeyUpdate()
+    .where("threads.id", "=", threadId)
+    .where("threads.removedAt", "is", null)
+    .forNoKeyUpdate("threads")
     .executeTakeFirstOrThrow(
       () => new OpensteerError({ code: "not_found", message: "Task not found" }),
     );
@@ -556,18 +556,18 @@ async function applyEventProjection(
           threadIds: [event.threadId],
           runIds: [event.runId],
         });
-      await transaction
-        .updateTable("providerSessions")
-        .set({
-          status: "running",
-          updatedAt: now,
-        })
-        .where("id", "=", (builder) =>
-          builder.selectFrom("runs").select("providerSessionId").where("id", "=", event.runId!),
-        )
-        .where("active", "=", true)
-        .where("bindingGeneration", "=", event.bindingGeneration)
-        .execute();
+      if (run.providerSessionId) {
+        await transaction
+          .updateTable("providerSessions")
+          .set({
+            status: "running",
+            updatedAt: now,
+          })
+          .where("id", "=", run.providerSessionId)
+          .where("active", "=", true)
+          .where("bindingGeneration", "=", event.bindingGeneration)
+          .execute();
+      }
       if (event.runId) {
         await transaction
           .updateTable("runs")
@@ -623,18 +623,31 @@ async function applyEventProjection(
             .where("status", "=", "pending")
             .execute();
         }
-        const deferredRestarts = await transaction
+        // Check both deferred restarts and parked standalone steers in one commands query.
+        const pendingControls = await transaction
           .selectFrom("commands")
-          .innerJoin("threadInputs", "threadInputs.steerCommandId", "commands.id")
-          .select(["commands.id", "commands.payload"])
+          .leftJoin("threadInputs", "threadInputs.steerCommandId", "commands.id")
+          .select(["commands.id", "commands.type", "commands.payload"])
           .where("commands.runId", "=", event.runId)
-          .where("commands.type", "=", "run.restart")
           .where("commands.status", "=", "pending")
-          .where("threadInputs.state", "=", "claimed")
-          .where(sqlPayloadFlag("commands", "deferred", true))
+          .where((expression) =>
+            expression.or([
+              expression.and([
+                expression("commands.type", "=", "run.restart"),
+                expression("threadInputs.state", "=", "claimed"),
+                sqlPayloadFlag("commands", "deferred", true),
+              ]),
+              expression.and([
+                expression("commands.type", "=", "run.steer"),
+                sqlPayloadFlag("commands", "batchedInExecute", false),
+              ]),
+            ]),
+          )
           .orderBy("commands.createdAt", "asc")
           .orderBy("commands.id", "asc")
           .execute();
+        const deferredRestarts = pendingControls.filter((row) => row.type === "run.restart");
+        const hasParkedSteers = pendingControls.some((row) => row.type === "run.steer");
         let activateDeferredRestart = false;
         if (
           deferredRestarts.length > 0 &&
@@ -661,8 +674,8 @@ async function applyEventProjection(
               .execute();
           }
           await wakeExecutionCommands(transaction);
-        } else {
-          await wakeParkedSteersIfAny(transaction, event.runId);
+        } else if (hasParkedSteers) {
+          await wakeExecutionCommands(transaction);
         }
         const deliveredRows =
           fixedBatch.length === 0
@@ -682,42 +695,53 @@ async function applyEventProjection(
                 .where("state", "=", "claimed")
                 .returningAll()
                 .execute();
-        if (deliveredRows.length)
+        // lockRunProjectionRows above already locked every claimed thread_inputs row and its message.
+        if (activateDeferredRestart) {
           await transaction
-            .selectFrom("messages")
+            .selectFrom("runAttempts")
             .select("id")
-            .where(
-              "id",
-              "in",
-              deliveredRows.map(({ messageId }) => messageId),
-            )
+            .where("runId", "=", event.runId)
+            .where("endedAt", "is", null)
             .orderBy("id")
             .forNoKeyUpdate()
             .execute();
-        await transaction
-          .selectFrom("runAttempts")
-          .select("id")
-          .where("runId", "=", event.runId)
-          .where("endedAt", "is", null)
-          .orderBy("id")
-          .forNoKeyUpdate()
-          .execute();
-        await markAttemptStarted(transaction, event.runId, event.bindingGeneration);
-        if (activateDeferredRestart) {
+          await markAttemptStarted(transaction, event.runId, event.bindingGeneration);
           await supersedeCurrentAttempt(transaction, event.runId);
+        } else if (attempt.firstEventAt === null) {
+          await transaction
+            .updateTable("runAttempts")
+            .set({ firstEventAt: new Date() })
+            .where("id", "=", attempt.id)
+            .where("firstEventAt", "is", null)
+            .execute();
         }
         // What the person wrote while the engine was starting is the started
         // turn's to take now.
-        const handed = await deliverConversationInputsInTransaction(transaction, event.runId);
+        const { assistantName: _assistantName, ...threadRow } = thread;
+        const handed = await deliverConversationInputsInTransaction(
+          transaction,
+          event.runId,
+          false,
+          {
+            run: {
+              ...run,
+              startHoldReason: null,
+              startedAt: run.startedAt ?? now,
+              status: "running",
+            },
+            thread: threadRow,
+          },
+        );
         const deferredRevoked = activateDeferredRestart
           ? await revokeRunGrants(transaction, [event.runId], "superseded")
           : [];
         revokedGrants = [...handed.revokedGrants, ...deferredRevoked];
         const deliveredById = new Map(deliveredRows.map((row) => [row.messageId, row]));
+        // commitRunnerEvent projects thread state immediately after applyEventProjection for run.started.
         for (const { messageId } of fixedBatch) {
           const row = deliveredById.get(messageId);
           if (!row) continue;
-          await publishExecutionInput(transaction, row);
+          await publishExecutionInput(transaction, row, { skipProject: true });
         }
       }
 
@@ -1179,10 +1203,7 @@ export async function commitRunnerEvent(
   let revokedGrants: readonly RevokedRunGrant[] = [];
   let clearHeldThreadId: ThreadId | null = null;
   const statement = { ...event, runnerId: input.runnerId, runnerBootId: input.runnerBootId };
-  const runAccept = (
-    tx: Transaction<DatabaseSchema>,
-    mutation: PersonalMutation | null,
-  ) =>
+  const runAccept = (tx: Transaction<DatabaseSchema>, mutation: PersonalMutation | null) =>
     acceptPersonalRunnerStatement(
       tx,
       mutation,
@@ -1198,7 +1219,8 @@ export async function commitRunnerEvent(
           run.failure?.code === runTerminationUnprovenCode &&
           event.type === "run.interrupted"
         ) {
-          if (!mutation) throw new Error("Late stop confirmation requires a PersonalMutation fence");
+          if (!mutation)
+            throw new Error("Late stop confirmation requires a PersonalMutation fence");
           const confirmedAt = mutation.state.now;
           clearHeldThreadId = run.threadId;
           await lockStatementThread(tx, event.threadId);
@@ -1253,8 +1275,7 @@ export async function commitRunnerEvent(
           await wakeWatches(tx, run.environmentId);
           return "applied";
         }
-        const lostExecution =
-          event.type === "run.interrupted" && event.data.cause === "lease-lost";
+        const lostExecution = event.type === "run.interrupted" && event.data.cause === "lease-lost";
         if (
           !executionBindingHolds(
             context.binding,
@@ -1300,7 +1321,8 @@ export async function commitRunnerEvent(
           if (!activeOwner) refuseExecutionBinding();
         }
         if (lostExecution) {
-          if (!mutation) throw new Error("Lost execution recovery requires a PersonalMutation fence");
+          if (!mutation)
+            throw new Error("Lost execution recovery requires a PersonalMutation fence");
           assertRunnerEventTransition(run, event);
           const recovery = await recoverLostRunTransaction(tx, {
             failure: {
@@ -1338,7 +1360,8 @@ export async function commitRunnerEvent(
             (event.type === "run.interrupted" && !(await runWasStopped(tx, run.id))))
         ) {
           if (event.type === "run.interrupted") {
-            if (!mutation) throw new Error("Superseded interrupt requires a PersonalMutation fence");
+            if (!mutation)
+              throw new Error("Superseded interrupt requires a PersonalMutation fence");
             const scope = { attemptId: attempt.id, bindingGeneration: event.bindingGeneration };
             const children = await readFinishChildren(tx, run.id, scope);
             if (children.hasMore) {
@@ -1496,7 +1519,7 @@ export async function commitRunnerEvent(
             threadId: run.threadId,
             transition,
           });
-          await assignmentActivityEventsForRun(tx, run.id);
+          if (run.assignmentId) await assignmentActivityEventsForRun(tx, run.id);
         }
         if (
           event.type === "run.context-measured" ||

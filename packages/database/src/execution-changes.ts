@@ -289,6 +289,7 @@ export async function publishExecutionInput(
     Selectable<import("./schema.js").DatabaseSchema["threadInputs"]>,
     "threadId" | "messageId"
   >,
+  options?: { readonly skipProject?: boolean },
 ) {
-  await refreshInputQueue(tx, input.threadId, input.messageId);
+  await refreshInputQueue(tx, input.threadId, input.messageId, options);
 }

@@ -10,7 +10,7 @@ import {
 } from "@opensteer/core";
 import { sql, type Selectable } from "kysely";
 import type { ExecutionBindingFacts } from "./execution-authority.js";
-import { threadExecutionAdmitted } from "./resource-access.js";
+import { executionEnvironmentAdmitted, threadExecutionAdmitted } from "./resource-access.js";
 import type { PersonalMutation, PersonalMutationTransaction } from "./personal-mutation.js";
 import { executionDate } from "./personal-transaction.js";
 import type { FinishIntent, RunnerEventReceiptTable } from "./personal-state-schema.js";
@@ -175,32 +175,318 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
   { readonly throughOrdinal: number; readonly replayed: boolean } | { readonly finishing: true }
 > {
   const statement = storableJson(input);
-  const loaded = await tx
-    .selectFrom("runs")
-    .leftJoin("runnerEventReceipts as receipt", (join) =>
-      join.onRef("receipt.runId", "=", "runs.id").on("receipt.ordinal", "=", statement.ordinal),
-    )
-    .selectAll("runs")
-    .select([
-      "receipt.runnerId as receiptRunnerId",
-      "receipt.runnerBootId as receiptRunnerBootId",
-      "receipt.bindingGeneration as receiptBindingGeneration",
-      "receipt.reportedDigest as receiptDigest",
-    ])
-    .where("runs.id", "=", statement.runId)
-    .forNoKeyUpdate("runs")
-    .executeTakeFirst();
+  const queryBoundAfterLock = (run: RunRow) =>
+    tx
+      .selectFrom("runAttempts")
+      .leftJoin("providerSessions as session", (join) =>
+        join.on("session.id", "=", run.providerSessionId),
+      )
+      .leftJoin("runners as sessionRunner", "sessionRunner.id", "session.runnerId")
+      .selectAll("runAttempts")
+      .select((eb) => [
+        "session.id as sessionId",
+        "session.active as sessionActive",
+        "session.leaseExpiresAt as sessionLeaseExpiresAt",
+        "session.runnerId as sessionRunnerId",
+        "session.runnerBootId as sessionRunnerBootId",
+        "session.bindingGeneration as sessionBindingGeneration",
+        "session.harnessInstanceId as sessionHarnessInstanceId",
+        "session.status as sessionStatus",
+        "sessionRunner.id as sessionRunnerRowId",
+        "sessionRunner.revokedAt as sessionRunnerRevokedAt",
+        eb
+          .exists(
+            eb
+              .selectFrom("threads")
+              .select(sql.lit(1).as("admitted"))
+              .where("threads.id", "=", run.threadId)
+              .where(threadExecutionAdmitted(run.requestedBy)),
+          )
+          .as("threadAdmitted"),
+      ])
+      .where("runAttempts.runId", "=", run.id)
+      .where("runAttempts.bindingGeneration", "=", statement.bindingGeneration)
+      .where("runAttempts.runnerId", "=", statement.runnerId)
+      .where("runAttempts.runnerBootId", "=", statement.runnerBootId)
+      .orderBy("runAttempts.ordinal", "desc")
+      .limit(1)
+      .executeTakeFirst();
+
+  type BoundRow = NonNullable<Awaited<ReturnType<typeof queryBoundAfterLock>>>;
+
+  let loadedRun: RunRow | undefined;
+  let receiptRunnerId: RunnerId | null = null;
+  let receiptRunnerBootId: string | null = null;
+  let receiptBindingGeneration: number | null = null;
+  let receiptDigest: Buffer | null = null;
+  let joinedBound: BoundRow | undefined;
+  let usedJoinedBound = false;
+
+  if (mutation !== null) {
+    // Under client_sync_state, join the attempt, provider session, runner and admission facts
+    // alongside the runs FOR NO KEY UPDATE lock (1 round-trip instead of 2). Only runs locks.
+    const joined = await tx
+      .selectFrom("runs")
+      .leftJoin("runnerEventReceipts as receipt", (join) =>
+        join.onRef("receipt.runId", "=", "runs.id").on("receipt.ordinal", "=", statement.ordinal),
+      )
+      .leftJoinLateral(
+        (eb) =>
+          eb
+            .selectFrom("runAttempts")
+            .select([
+              "runAttempts.connectionId as attemptConnectionId",
+              "runAttempts.admittedGrantRevision as attemptAdmittedGrantRevision",
+              "runAttempts.admittedAccessMode as attemptAdmittedAccessMode",
+              "runAttempts.terminalEvidenceAt as attemptTerminalEvidenceAt",
+              "runAttempts.contactLostAt as attemptContactLostAt",
+              "runAttempts.id as attemptId",
+              "runAttempts.runId as attemptRunId",
+              "runAttempts.ordinal as attemptOrdinal",
+              "runAttempts.reason as attemptReason",
+              "runAttempts.status as attemptStatus",
+              "runAttempts.startedAt as attemptStartedAt",
+              "runAttempts.supersededAt as attemptSupersededAt",
+              "runAttempts.supersededBy as attemptSupersededBy",
+              "runAttempts.bindingGeneration as attemptBindingGeneration",
+              "runAttempts.runnerId as attemptRunnerId",
+              "runAttempts.runnerBootId as attemptRunnerBootId",
+              "runAttempts.machineBootId as attemptMachineBootId",
+              "runAttempts.afterPlannedStop as attemptAfterPlannedStop",
+              "runAttempts.modelSelection as attemptModelSelection",
+              "runAttempts.dispatchedAt as attemptDispatchedAt",
+              "runAttempts.engineStart as attemptEngineStart",
+              "runAttempts.workingAt as attemptWorkingAt",
+              "runAttempts.firstEventAt as attemptFirstEventAt",
+              "runAttempts.endedAt as attemptEndedAt",
+              "runAttempts.outcome as attemptOutcome",
+              "runAttempts.inputTokens as attemptInputTokens",
+              "runAttempts.outputTokens as attemptOutputTokens",
+              "runAttempts.cachedInputTokens as attemptCachedInputTokens",
+              "runAttempts.cacheWriteTokens as attemptCacheWriteTokens",
+              "runAttempts.reasoningTokens as attemptReasoningTokens",
+              "runAttempts.costUsd as attemptCostUsd",
+            ])
+            .whereRef("runAttempts.runId", "=", "runs.id")
+            .where("runAttempts.bindingGeneration", "=", statement.bindingGeneration)
+            .where("runAttempts.runnerId", "=", statement.runnerId)
+            .where("runAttempts.runnerBootId", "=", statement.runnerBootId)
+            .orderBy("runAttempts.ordinal", "desc")
+            .limit(1)
+            .as("attempt"),
+        (join) => join.onTrue(),
+      )
+      .leftJoin("providerSessions as session", "session.id", "runs.providerSessionId")
+      .leftJoin("runners as sessionRunner", "sessionRunner.id", "session.runnerId")
+      .selectAll("runs")
+      .select((eb) => [
+        "receipt.runnerId as receiptRunnerId",
+        "receipt.runnerBootId as receiptRunnerBootId",
+        "receipt.bindingGeneration as receiptBindingGeneration",
+        "receipt.reportedDigest as receiptDigest",
+        "attempt.attemptConnectionId",
+        "attempt.attemptAdmittedGrantRevision",
+        "attempt.attemptAdmittedAccessMode",
+        "attempt.attemptTerminalEvidenceAt",
+        "attempt.attemptContactLostAt",
+        "attempt.attemptId",
+        "attempt.attemptRunId",
+        "attempt.attemptOrdinal",
+        "attempt.attemptReason",
+        "attempt.attemptStatus",
+        "attempt.attemptStartedAt",
+        "attempt.attemptSupersededAt",
+        "attempt.attemptSupersededBy",
+        "attempt.attemptBindingGeneration",
+        "attempt.attemptRunnerId",
+        "attempt.attemptRunnerBootId",
+        "attempt.attemptMachineBootId",
+        "attempt.attemptAfterPlannedStop",
+        "attempt.attemptModelSelection",
+        "attempt.attemptDispatchedAt",
+        "attempt.attemptEngineStart",
+        "attempt.attemptWorkingAt",
+        "attempt.attemptFirstEventAt",
+        "attempt.attemptEndedAt",
+        "attempt.attemptOutcome",
+        "attempt.attemptInputTokens",
+        "attempt.attemptOutputTokens",
+        "attempt.attemptCachedInputTokens",
+        "attempt.attemptCacheWriteTokens",
+        "attempt.attemptReasoningTokens",
+        "attempt.attemptCostUsd",
+        "session.id as sessionId",
+        "session.active as sessionActive",
+        "session.leaseExpiresAt as sessionLeaseExpiresAt",
+        "session.runnerId as sessionRunnerId",
+        "session.runnerBootId as sessionRunnerBootId",
+        "session.bindingGeneration as sessionBindingGeneration",
+        "session.harnessInstanceId as sessionHarnessInstanceId",
+        "session.status as sessionStatus",
+        "sessionRunner.id as sessionRunnerRowId",
+        "sessionRunner.revokedAt as sessionRunnerRevokedAt",
+        eb
+          .exists(
+            eb
+              .selectFrom("threads")
+              .select(sql.lit(1).as("admitted"))
+              .whereRef("threads.id", "=", "runs.threadId")
+              .where(
+                executionEnvironmentAdmitted(
+                  sql.ref("threads.environmentId"),
+                  sql.ref("runs.requestedBy"),
+                ),
+              ),
+          )
+          .as("threadAdmitted"),
+      ])
+      .where("runs.id", "=", statement.runId)
+      .forNoKeyUpdate("runs")
+      .executeTakeFirst();
+    if (joined) {
+      const {
+        receiptRunnerId: rRunnerId,
+        receiptRunnerBootId: rBootId,
+        receiptBindingGeneration: rGen,
+        receiptDigest: rDigest,
+        attemptConnectionId,
+        attemptAdmittedGrantRevision,
+        attemptAdmittedAccessMode,
+        attemptTerminalEvidenceAt,
+        attemptContactLostAt,
+        attemptId,
+        attemptRunId,
+        attemptOrdinal,
+        attemptReason,
+        attemptStatus,
+        attemptStartedAt,
+        attemptSupersededAt,
+        attemptSupersededBy,
+        attemptBindingGeneration,
+        attemptRunnerId,
+        attemptRunnerBootId,
+        attemptMachineBootId,
+        attemptAfterPlannedStop,
+        attemptModelSelection,
+        attemptDispatchedAt,
+        attemptEngineStart,
+        attemptWorkingAt,
+        attemptFirstEventAt,
+        attemptEndedAt,
+        attemptOutcome,
+        attemptInputTokens,
+        attemptOutputTokens,
+        attemptCachedInputTokens,
+        attemptCacheWriteTokens,
+        attemptReasoningTokens,
+        attemptCostUsd,
+        sessionId,
+        sessionActive,
+        sessionLeaseExpiresAt,
+        sessionRunnerId,
+        sessionRunnerBootId,
+        sessionBindingGeneration,
+        sessionHarnessInstanceId,
+        sessionStatus,
+        sessionRunnerRowId,
+        sessionRunnerRevokedAt,
+        threadAdmitted,
+        ...runRow
+      } = joined;
+      loadedRun = runRow;
+      receiptRunnerId = rRunnerId;
+      receiptRunnerBootId = rBootId;
+      receiptBindingGeneration = rGen;
+      receiptDigest = rDigest;
+      usedJoinedBound = true;
+      if (attemptId !== null) {
+        joinedBound = {
+          connectionId: attemptConnectionId,
+          admittedGrantRevision: attemptAdmittedGrantRevision,
+          admittedAccessMode: attemptAdmittedAccessMode,
+          terminalEvidenceAt: attemptTerminalEvidenceAt,
+          contactLostAt: attemptContactLostAt,
+          id: attemptId,
+          runId: attemptRunId!,
+          ordinal: attemptOrdinal!,
+          reason: attemptReason!,
+          status: attemptStatus!,
+          startedAt: attemptStartedAt!,
+          supersededAt: attemptSupersededAt,
+          supersededBy: attemptSupersededBy,
+          bindingGeneration: attemptBindingGeneration,
+          runnerId: attemptRunnerId,
+          runnerBootId: attemptRunnerBootId,
+          machineBootId: attemptMachineBootId,
+          afterPlannedStop: attemptAfterPlannedStop!,
+          modelSelection: attemptModelSelection,
+          dispatchedAt: attemptDispatchedAt,
+          engineStart: attemptEngineStart,
+          workingAt: attemptWorkingAt,
+          firstEventAt: attemptFirstEventAt,
+          endedAt: attemptEndedAt,
+          outcome: attemptOutcome,
+          inputTokens: attemptInputTokens,
+          outputTokens: attemptOutputTokens,
+          cachedInputTokens: attemptCachedInputTokens,
+          cacheWriteTokens: attemptCacheWriteTokens,
+          reasoningTokens: attemptReasoningTokens,
+          costUsd: attemptCostUsd,
+          sessionId,
+          sessionActive,
+          sessionLeaseExpiresAt,
+          sessionRunnerId,
+          sessionRunnerBootId,
+          sessionBindingGeneration,
+          sessionHarnessInstanceId,
+          sessionStatus,
+          sessionRunnerRowId,
+          sessionRunnerRevokedAt,
+          threadAdmitted,
+        };
+      }
+    }
+  } else {
+    const loaded = await tx
+      .selectFrom("runs")
+      .leftJoin("runnerEventReceipts as receipt", (join) =>
+        join.onRef("receipt.runId", "=", "runs.id").on("receipt.ordinal", "=", statement.ordinal),
+      )
+      .selectAll("runs")
+      .select([
+        "receipt.runnerId as receiptRunnerId",
+        "receipt.runnerBootId as receiptRunnerBootId",
+        "receipt.bindingGeneration as receiptBindingGeneration",
+        "receipt.reportedDigest as receiptDigest",
+      ])
+      .where("runs.id", "=", statement.runId)
+      .forNoKeyUpdate("runs")
+      .executeTakeFirst();
+    if (loaded) {
+      const {
+        receiptRunnerId: rRunnerId,
+        receiptRunnerBootId: rBootId,
+        receiptBindingGeneration: rGen,
+        receiptDigest: rDigest,
+        ...runRow
+      } = loaded;
+      loadedRun = runRow;
+      receiptRunnerId = rRunnerId;
+      receiptRunnerBootId = rBootId;
+      receiptBindingGeneration = rGen;
+      receiptDigest = rDigest;
+    }
+  }
   if (
-    !loaded ||
-    loaded.threadId !== statement.threadId ||
-    loaded.environmentId !== statement.environmentId
+    !loadedRun ||
+    loadedRun.threadId !== statement.threadId ||
+    loadedRun.environmentId !== statement.environmentId
   )
     throw new OpensteerError({
       code: "forbidden",
       message: "Runner statement does not belong to that Run",
     });
-  let { receiptRunnerId, receiptRunnerBootId, receiptBindingGeneration, receiptDigest, ...run } =
-    loaded;
+  const run = loadedRun;
   options?.onRunLoaded?.(run);
   const digest = reportedDigest(statement);
   const terminal = isTerminal(run.status);
@@ -256,54 +542,43 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
     return { finishing: true };
   }
 
-  // The attempt, the Run's provider session and the authority facts behind them; nothing locks.
-  const bound = await tx
-    .selectFrom("runAttempts")
-    .leftJoin("providerSessions as session", (join) =>
-      join.on("session.id", "=", run.providerSessionId),
-    )
-    .leftJoin("runners as sessionRunner", "sessionRunner.id", "session.runnerId")
-    .selectAll("runAttempts")
-    .select((eb) => [
-      "session.id as sessionId",
-      "session.active as sessionActive",
-      "session.leaseExpiresAt as sessionLeaseExpiresAt",
-      "session.runnerId as sessionRunnerId",
-      "session.runnerBootId as sessionRunnerBootId",
-      "session.bindingGeneration as sessionBindingGeneration",
-      "session.harnessInstanceId as sessionHarnessInstanceId",
-      "session.status as sessionStatus",
-      "sessionRunner.id as sessionRunnerRowId",
-      "sessionRunner.revokedAt as sessionRunnerRevokedAt",
-      eb
-        .exists(
-          eb
-            .selectFrom("threads")
-            .select(sql.lit(1).as("admitted"))
-            .where("threads.id", "=", run.threadId)
-            .where(threadExecutionAdmitted(run.requestedBy)),
-        )
-        .as("threadAdmitted"),
-    ])
-    .where("runAttempts.runId", "=", run.id)
-    .where("runAttempts.bindingGeneration", "=", statement.bindingGeneration)
-    .where("runAttempts.runnerId", "=", statement.runnerId)
-    .where("runAttempts.runnerBootId", "=", statement.runnerBootId)
-    .orderBy("runAttempts.ordinal", "desc")
-    .limit(1)
-    .executeTakeFirst();
-  const session =
-    bound?.sessionId &&
-    bound.sessionRunnerId === statement.runnerId &&
-    bound.sessionRunnerBootId === statement.runnerBootId &&
-    bound.sessionBindingGeneration === statement.bindingGeneration
-      ? { active: bound.sessionActive!, leaseExpiresAt: bound.sessionLeaseExpiresAt }
-      : undefined;
+  const nowMs = options?.now ?? mutation?.state.now.getTime() ?? executionDate(tx).getTime();
   const lateStopProof =
     options?.verifiedContainment !== false &&
     run.status === "failed" &&
     run.failure?.code === runTerminationUnprovenCode &&
     statement.type === "run.interrupted";
+
+  const extractSession = (candidate: BoundRow | undefined) =>
+    candidate?.sessionId &&
+    candidate.sessionRunnerId === statement.runnerId &&
+    candidate.sessionRunnerBootId === statement.runnerBootId &&
+    candidate.sessionBindingGeneration === statement.bindingGeneration
+      ? { active: candidate.sessionActive!, leaseExpiresAt: candidate.sessionLeaseExpiresAt }
+      : undefined;
+
+  const isBoundHealthy = (candidate: BoundRow | undefined) => {
+    const sess = extractSession(candidate);
+    return Boolean(
+      candidate &&
+      (lateStopProof || sess) &&
+      run.bindingGeneration === statement.bindingGeneration &&
+      (terminal ||
+        (sess?.active &&
+          sess.leaseExpiresAt &&
+          (options?.allowExpiredLease || sess.leaseExpiresAt.getTime() > nowMs) &&
+          !(candidate.status === "current" && candidate.endedAt !== null))) &&
+      candidate.threadAdmitted &&
+      candidate.sessionRunnerRowId &&
+      candidate.sessionRunnerRevokedAt === null,
+    );
+  };
+
+  // If the joined snapshot hit a miss (e.g. concurrent lease renewal under READ COMMITTED
+  // EvalPlanQual while waiting on `runs FOR NO KEY UPDATE`), re-read once after the lock.
+  const bound =
+    usedJoinedBound && isBoundHealthy(joinedBound) ? joinedBound : await queryBoundAfterLock(run);
+  const session = extractSession(bound);
   if (
     !bound ||
     (!lateStopProof && !session) ||
@@ -311,9 +586,7 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
     (!terminal &&
       (!session?.active ||
         !session.leaseExpiresAt ||
-        (!options?.allowExpiredLease &&
-          session.leaseExpiresAt.getTime() <=
-            (options?.now ?? mutation?.state.now.getTime() ?? executionDate(tx).getTime())) ||
+        (!options?.allowExpiredLease && session.leaseExpiresAt.getTime() <= nowMs) ||
         (bound.status === "current" && bound.endedAt !== null)))
   )
     throw new OpensteerError({
