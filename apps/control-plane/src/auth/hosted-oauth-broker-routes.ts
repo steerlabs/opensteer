@@ -17,10 +17,8 @@ import { randomBytes } from "node:crypto";
 import type { IntegrationAuthorizationAppHandoff } from "@opensteer/integration-core";
 import type { FastifyInstance } from "fastify";
 import {
-  appleMark,
   escapeHtml,
   frame,
-  googleMark,
   statusMark,
   statusPageBody,
   type BrowserPageFonts,
@@ -35,7 +33,7 @@ import {
 } from "./hosted-oauth-broker-service.js";
 import type { ControlPlaneStore } from "../database/store.js";
 import { toWebHeaders } from "../portal/routes.js";
-import { browserPagePolicyWithScript, sendBrowserPage } from "../portal/pages.js";
+import { signInForms, browserPagePolicyWithScript, sendBrowserPage } from "../portal/pages.js";
 
 const AttemptParamsSchema = z.strictObject({ attemptId: HostedOAuthAttemptIdSchema });
 const RefreshParamsSchema = z.strictObject({
@@ -53,6 +51,8 @@ export function registerHostedOAuthBrokerRoutes(
   app: FastifyInstance,
   dependencies: {
     readonly appleSignIn?: boolean;
+    readonly appReviewSignIn?: boolean;
+    readonly googleSignIn?: boolean;
     readonly authenticator: ControlPlaneAuthenticator;
     readonly auth?: ControlPlaneAuth;
     readonly broker: HostedOAuthBrokerService;
@@ -183,13 +183,20 @@ export function registerHostedOAuthBrokerRoutes(
           const session = await dependencies.auth?.api.getSession({
             headers: toWebHeaders(request.headers),
           });
-          const switchWith = (provider: "apple" | "google") =>
-            `<form method="post" action="/sign-in/${provider}"><input type="hidden" name="return_to" value="${escapeHtml(request.url)}"><input type="hidden" name="switch_account" value="1"><button class="btn${provider === "apple" ? " btn--apple" : ""}" type="submit">${provider === "apple" ? `${appleMark()}Continue with Apple` : `${googleMark()}Continue with Google`}</button></form>`;
+          const hiddenFields = `<input type="hidden" name="return_to" value="${escapeHtml(request.url)}"><input type="hidden" name="switch_account" value="1">`;
           const body = frame({
             art: statusMark("warn", "person"),
             title: "Switch to the account Opensteer uses",
             description: `This browser is signed in${session ? ` as ${session.user.email}` : " to another account"}. Sign in with the account Opensteer uses on that computer.`,
-            content: `<div class="providers">${dependencies.appleSignIn ? switchWith("apple") : ""}${switchWith("google")}</div>`,
+            content: signInForms({
+              hiddenFields,
+              googleSignIn: !!dependencies.googleSignIn,
+              appleSignIn: !!dependencies.appleSignIn,
+              appReviewSignIn:
+                !!dependencies.appReviewSignIn &&
+                !dependencies.googleSignIn &&
+                !dependencies.appleSignIn,
+            }),
           });
           // Its forms post back to this site, which checks their origin: under no-referrer a
           // form sends `Origin: null`.

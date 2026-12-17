@@ -322,44 +322,57 @@ describe("hosted OAuth browser launch", () => {
     },
   );
 
-  it("shows only the browser's own Account on mismatch and preserves the launch", async () => {
-    const browserAccount = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
-    const launchAuthorization = vi.fn(async () => {
-      throw new HostedOAuthBrokerRefusal(attemptId, "account-mismatch");
-    });
-    const log = vi.fn();
-    const server = Fastify({ disableRequestLogging: true });
-    servers.push(server);
-    server.addHook("onRequest", async (request) => {
-      request.log.warn = log;
-    });
-    registerHostedOAuthBrokerRoutes(server, {
-      authenticator: {
-        authenticate: vi.fn(async () => ({ accountId: browserAccount, kind: "session" })),
-      } as never,
-      auth: {
-        api: { getSession: vi.fn(async () => ({ user: { email: "browser@example.test" } })) },
-      } as never,
-      broker: {
-        inspectLaunch: vi.fn(async () => ({ status: "ready" })),
-        launchAuthorization,
-      } as never,
-      store: {} as never,
-    });
-    const response = await server.inject({ method: "GET", url: launchPath });
-    expect(response.statusCode).toBe(403);
-    expect(response.body).toContain("browser@example.test");
-    expect(response.body).toContain("Switch to the account Opensteer uses");
-    expect(response.body).toContain('action="/sign-in/google"');
-    expect(response.body).toContain('name="switch_account"');
-    expect(response.body).not.toContain("Home");
-    expect(response.body).not.toContain("loginHint");
-    expect(log.mock.calls).toEqual([
-      [{ attemptId, reason: "account-mismatch" }, "Hosted OAuth launch refused"],
-    ]);
-    expect(JSON.stringify(log.mock.calls)).not.toContain(launchTicket);
-    expect(JSON.stringify(log.mock.calls)).not.toContain("browser@example.test");
-  });
+  it.each([true, false])(
+    "limits account switches on mismatch (Google %s)",
+    async (googleSignIn) => {
+      const browserAccount = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
+      const launchAuthorization = vi.fn(async () => {
+        throw new HostedOAuthBrokerRefusal(attemptId, "account-mismatch");
+      });
+      const log = vi.fn();
+      const server = Fastify({ disableRequestLogging: true });
+      servers.push(server);
+      server.addHook("onRequest", async (request) => {
+        request.log.warn = log;
+      });
+      registerHostedOAuthBrokerRoutes(server, {
+        googleSignIn,
+        appReviewSignIn: true,
+        authenticator: {
+          authenticate: vi.fn(async () => ({ accountId: browserAccount, kind: "session" })),
+        } as never,
+        auth: {
+          api: { getSession: vi.fn(async () => ({ user: { email: "browser@example.test" } })) },
+        } as never,
+        broker: {
+          inspectLaunch: vi.fn(async () => ({ status: "ready" })),
+          launchAuthorization,
+        } as never,
+        store: {} as never,
+      });
+      const response = await server.inject({ method: "GET", url: launchPath });
+      expect(response.statusCode).toBe(403);
+      expect(response.body).toContain("browser@example.test");
+      expect(response.body).toContain("Switch to the account Opensteer uses");
+      expect(response.body).not.toContain("Home");
+      expect(response.headers["referrer-policy"]).toBe("same-origin");
+      if (googleSignIn) {
+        expect(response.body).toContain('action="/sign-in/google"');
+        expect(response.body).not.toContain("/sign-in/app-review");
+      } else {
+        expect(response.body).not.toContain("/sign-in/google");
+        expect(response.body).toContain('action="/sign-in/app-review"');
+      }
+      expect(response.body).toContain(`name="return_to" value="${launchPath}"`);
+      expect(response.body).toContain('name="switch_account"');
+      expect(response.body).not.toContain("loginHint");
+      expect(log.mock.calls).toEqual([
+        [{ attemptId, reason: "account-mismatch" }, "Hosted OAuth launch refused"],
+      ]);
+      expect(JSON.stringify(log.mock.calls)).not.toContain(launchTicket);
+      expect(JSON.stringify(log.mock.calls)).not.toContain("browser@example.test");
+    },
+  );
 
   it("switches accounts through an exact-origin POST with a preserved ticket and Google chooser", async () => {
     const authHandler = vi.fn(async (request: Request) =>
@@ -386,6 +399,7 @@ describe("hosted OAuth browser launch", () => {
           getSession: async () => ({ session: { id: "session-old" }, user: { id: signedInAs } }),
         },
         handler: authHandler,
+        options: { socialProviders: { google: {} } },
       } as never,
       authenticator: {} as never,
       connectLifecycle: {} as never,
@@ -442,6 +456,7 @@ describe("hosted OAuth browser launch", () => {
           authCookies: { sessionToken: { name: "__Host-opensteer.account" } },
         }),
         handler: authHandler,
+        options: { socialProviders: { google: {} } },
       } as never,
       authenticator: {} as never,
       connectLifecycle: {} as never,

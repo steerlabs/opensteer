@@ -101,10 +101,11 @@ export function accountFrontDoorBody(): string {
 
 function providerButtons(input: {
   readonly apple: string | null;
-  readonly google: string;
+  readonly google: string | null;
   readonly first: AccountSignInProvider | undefined;
 }): string {
-  const google = `${input.google}`;
+  if (!input.google && !input.apple) return "";
+  const google = input.google ?? "";
   const apple = input.apple ?? "";
   return `<div class="providers">${input.first === "google" ? `${google}${apple}` : `${apple}${google}`}</div>`;
 }
@@ -113,27 +114,14 @@ export function signInBody(input: {
   readonly hiddenFields: string;
   readonly reauthorization: boolean;
   readonly hostedOAuth?: boolean;
+  readonly googleSignIn: boolean;
   readonly appleSignIn?: boolean;
   /** The App Review account's email form, folded away under the providers. */
   readonly appReviewSignIn?: boolean;
   readonly providerHint?: AccountSignInProvider;
 }): string {
-  const apple = input.appleSignIn
-    ? `<form method="post" action="/sign-in/apple">${input.hiddenFields}<button class="btn btn--apple" type="submit">${appleMark()}Continue with Apple</button></form>`
-    : null;
-  const google = `<form method="post" action="/sign-in/google">${input.hiddenFields}<button class="btn" type="submit">${googleMark()}Continue with Google</button></form>`;
-  const activeHint = input.hostedOAuth
-    ? undefined
-    : input.providerHint === "apple"
-      ? input.appleSignIn
-        ? "apple"
-        : undefined
-      : input.providerHint;
-  // App Review signs in, and confirms it's them before Delete Account, through the app's own
-  // browser sheet, which has no address bar: the form has to be on this page, not only at its own.
-  const email = input.appReviewSignIn
-    ? `<details class="fold"><summary>${icon("chevron")}Sign in with email</summary>${appReviewSignInForm(input.hiddenFields, "btn btn--large")}</details>`
-    : "";
+  const hinted = input.providerHint === "apple" ? input.appleSignIn : input.googleSignIn;
+  const activeHint = hinted && !input.hostedOAuth ? input.providerHint : undefined;
   const description = input.hostedOAuth
     ? "Sign in with the account you use in Opensteer."
     : activeHint
@@ -145,7 +133,40 @@ export function signInBody(input: {
     art: brandMark("large"),
     title: input.reauthorization ? "Confirm it’s you" : "Sign in to Opensteer",
     ...(description ? { description } : {}),
-    content: `${providerButtons({ apple, google, first: activeHint })}${email}`,
+    content: signInForms(input, activeHint),
+  });
+}
+
+const noSignIn = '<p role="alert">Sign-in is unavailable right now. Try again later.</p>';
+
+export function signInForms(
+  input: {
+    readonly hiddenFields: string;
+    readonly googleSignIn?: boolean;
+    readonly appleSignIn?: boolean;
+    readonly appReviewSignIn?: boolean;
+  },
+  first?: AccountSignInProvider,
+): string {
+  const apple = input.appleSignIn
+    ? `<form method="post" action="/sign-in/apple">${input.hiddenFields}<button class="btn btn--apple" type="submit">${appleMark()}Continue with Apple</button></form>`
+    : null;
+  const google = input.googleSignIn
+    ? `<form method="post" action="/sign-in/google">${input.hiddenFields}<button class="btn" type="submit">${googleMark()}Continue with Google</button></form>`
+    : null;
+  const providers = providerButtons({ apple, google, first });
+  if (!input.appReviewSignIn) return providers || noSignIn;
+  // App Review must be reachable from a sheet without an address bar.
+  if (!providers) return appReviewSignInForm(input.hiddenFields, "btn btn--primary btn--large");
+  return `${providers}<details class="fold"><summary>${icon("chevron")}Sign in with email</summary>${appReviewSignInForm(input.hiddenFields, "btn btn--large")}</details>`;
+}
+
+export function unavailableSignInBody(back: string): string {
+  return statusPageBody({
+    title: "This sign-in method isn’t available",
+    mark: "alert",
+    tone: "warn",
+    action: { href: back, label: "Back to sign in" },
   });
 }
 
@@ -245,6 +266,8 @@ export function authorizationRestartBody(): string {
 
 /** `/` signed out: the welcome, whose buttons go straight to Apple's or Google's sign-in. */
 export function welcomeBody(input: {
+  readonly googleSignIn: boolean;
+  readonly appReviewSignIn?: boolean;
   readonly appleSignIn: boolean;
   /** Where "Get the app" points; without it there is no link. */
   readonly getAppHref?: string;
@@ -252,18 +275,26 @@ export function welcomeBody(input: {
 }): string {
   const href = (provider: AccountSignInProvider) =>
     escapeHtml(`${input.signInPath}?${new URLSearchParams({ provider })}`);
+  const providers = providerButtons({
+    apple: input.appleSignIn
+      ? `<a class="btn btn--apple" href="${href("apple")}">${appleMark()}Continue with Apple</a>`
+      : null,
+    google: input.googleSignIn
+      ? `<a class="btn" href="${href("google")}">${googleMark()}Continue with Google</a>`
+      : null,
+    first: undefined,
+  });
+  const signIn =
+    providers ||
+    (input.appReviewSignIn
+      ? `<div class="providers"><a class="btn" href="${escapeHtml(input.signInPath)}">Sign in with email</a></div>`
+      : noSignIn);
   return frame({
     step: 0,
     art: brandMark("large"),
     title: "Welcome to Opensteer",
     description: "Sign in to use your agents from this browser.",
-    content: `${providerButtons({
-      apple: input.appleSignIn
-        ? `<a class="btn btn--apple" href="${href("apple")}">${appleMark()}Continue with Apple</a>`
-        : null,
-      google: `<a class="btn" href="${href("google")}">${googleMark()}Continue with Google</a>`,
-      first: undefined,
-    })}<p class="fine">Already use Opensteer? Sign in with the same account.</p>`,
+    content: `${signIn}<p class="fine">Already use Opensteer? Sign in with the same account.</p>`,
     ...(input.getAppHref
       ? {
           foot: {
