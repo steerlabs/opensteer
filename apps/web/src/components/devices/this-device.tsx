@@ -1,4 +1,5 @@
-import { allowsApps, AlreadyOn, applySetupRules } from "../access/setup.js";
+import { allowsApps } from "../access/access-panel-model.js";
+import { AlreadyOn, applySetupRules } from "../access/setup.js";
 import type { AccessView } from "@opensteer/client/access";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { deviceAccess, type DeviceInitialAccess, type MachineSummary } from "@opensteer/protocol";
@@ -44,10 +45,10 @@ export const localEnrollmentModules = [
 /** What a Home without access rules allows on a computer that joins; the person changes it later. */
 export const homeDefaults: DeviceInitialAccess = { browser: true, apps: true, files: true };
 
-/** What such a Home lets agents use on a computer now: its defaults until it lists the computer. */
-export function homeAllows(machine: MachineSummary | null | undefined): DeviceInitialAccess {
-  const policy = machine?.access?.policy;
-  return policy ? deviceAccess(policy) : homeDefaults;
+/** What such a Home lets agents use on a computer now; null until it lists the computer. */
+export function homeAllows(machine: MachineSummary | null | undefined): DeviceInitialAccess | null {
+  if (!machine) return null;
+  return machine.access ? deviceAccess(machine.access.policy) : homeDefaults;
 }
 
 export interface DeviceSetupChoice {
@@ -268,8 +269,8 @@ export function useThisDeviceLifecycle(input: {
         const allowed = homeAllows(
           hostClient.getSnapshot().machines.find((entry) => entry.id === result.runnerId),
         );
-        const apps = target ? allowsApps(target) : allowed.apps;
-        const files = !target && allowed.files;
+        const apps = target ? allowsApps(target) : allowed?.apps === true;
+        const files = !target && allowed?.files === true;
         const grants =
           localStatus?.platform === "macos" && (apps || files)
             ? await readMacosGrants(bridge)

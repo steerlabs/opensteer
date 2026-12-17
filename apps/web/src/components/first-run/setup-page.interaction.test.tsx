@@ -936,3 +936,32 @@ it("leaves the macOS step for what holds now when apps are turned off elsewhere"
   });
   expect((await host.getAccess()).devices.find((device) => device.main)!.apps!.rule).toBe("refuse");
 });
+
+it("asks macOS only if an app is allowed, whatever Other apps is", async () => {
+  const { host } = await onHomeWithRules("denied");
+  const main = (await host.getAccess()).devices.find((device) => device.main)!;
+  // No app has a choice of its own, and every other one is Off: agents can use none.
+  await act(async () => {
+    await host.setAccess({ kind: "device", deviceId: main.deviceId, access: "allow", reset: true });
+  });
+  const other = container.querySelector<HTMLSelectElement>('select[aria-label="Other apps"]')!;
+  await act(async () => {
+    other.value = "refuse";
+    other.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(homeNext).toHaveBeenCalledTimes(1), loaded);
+  });
+  expect(container.textContent).not.toContain("Allow Computer Use");
+  // One app allowed is enough to need it.
+  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!.app;
+  await act(async () => {
+    await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack, rule: "ask" });
+  });
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Allow Computer Use"), loaded);
+  });
+  expect(homeNext).toHaveBeenCalledTimes(1);
+});

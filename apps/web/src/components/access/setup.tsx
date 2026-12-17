@@ -10,7 +10,6 @@ import {
   setupSaveOrder,
   saveAccess,
   type AccessChange,
-  type AccessDeviceView,
   type AccessView,
 } from "@opensteer/client/access";
 import { unwrapRpcResult, type HostClient } from "@opensteer/client/host";
@@ -103,11 +102,6 @@ export class ChangedElsewhere extends Refusal {
   constructor() {
     super(words.conflict);
   }
-}
-
-/** Whether agents may use any app on a computer, which is what macOS's own permissions are for. */
-export function allowsApps(device: AccessDeviceView): boolean {
-  return device.access !== "none" && !!device.apps && device.apps.rule !== "refuse";
 }
 
 /** A draft of what agents may use, changed in place until setup saves it. */

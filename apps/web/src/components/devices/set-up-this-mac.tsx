@@ -17,8 +17,8 @@ import {
 } from "@opensteer/client/computers";
 import { AccessPanel } from "../access/access-panel.js";
 import { useAccessRead } from "../access/editor.js";
-import { accessSummary } from "../access/access-panel-model.js";
-import { allowsApps, setupAppSource, setupFolderPicker, useAccessDraft } from "../access/setup.js";
+import { accessSummary, allowsApps } from "../access/access-panel-model.js";
+import { setupAppSource, setupFolderPicker, useAccessDraft } from "../access/setup.js";
 import { useShell } from "../app-shell.js";
 import { computerIcon } from "../computers/device-art.js";
 import { Dialog } from "../dialog.js";
@@ -79,14 +79,15 @@ export function SetUpThisMac({
   const { hostClient } = useShell();
   const access = useAccessRead(hostClient);
   const held = access.data?.devices.find((entry) => entry.deviceId === device.machineId);
-  // Read as it stands now: what was chosen may have been turned off elsewhere since. Access rules
-  // ask macOS only for apps; a Home without them also asks for files.
-  const { apps, files } =
+  // Read as it stands now: what was chosen may have been turned off elsewhere since. Until that is
+  // known nothing is asked of macOS, and the Added screen says it is checking or offers to try
+  // again. Access rules ask macOS only for apps; a Home without them also asks for files.
+  const allowed =
     device.rulesAvailable === true
-      ? { apps: !held || allowsApps(held), files: false }
+      ? held && { apps: allowsApps(held), files: false }
       : homeAllows(device.machine);
-  if (device.step === "macos" && (apps || files))
-    return <MacosStep apps={apps} bridge={bridge} device={device} files={files} />;
+  if (device.step === "macos" && allowed && (allowed.apps || allowed.files))
+    return <MacosStep apps={allowed.apps} bridge={bridge} device={device} files={allowed.files} />;
   return <AddComputer bridge={bridge} device={device} />;
 }
 

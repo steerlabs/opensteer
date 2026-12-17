@@ -24,7 +24,7 @@ import { turnOnDeviceAccess } from "../thread-device-access-action.js";
 import { DeviceAccessNotice, useAccessSwitch } from "./device-access-switches.js";
 import { DeviceRemovedScreen } from "./device-removed.js";
 import { FinishSetupBar, SetUpThisMac } from "./set-up-this-mac.js";
-import { useThisDeviceLifecycle } from "./this-device.js";
+import { useThisDeviceLifecycle, type ThisDevice } from "./this-device.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -342,6 +342,62 @@ it("asks macOS for nothing in a setup picked up again after apps were turned off
   expect(container().textContent).not.toContain("macOS needs");
   await act(async () => button("Open Opensteer").click());
   await waitForText("Sign out and remove this computer", "the workspace");
+});
+
+it("asks macOS for nothing when Other apps is Off and no app is allowed", async () => {
+  const setup = await attach({ remote: "connect", runnerId: null, rules: true });
+  await render(setup);
+  await waitForText("What agents can use on this computer", "the access picker");
+  await act(async () =>
+    container().querySelector<HTMLButtonElement>(".join-access__pick")!.click(),
+  );
+  const other = document.querySelector<HTMLSelectElement>('select[aria-label="Other apps"]')!;
+  await act(async () => {
+    other.value = "refuse";
+    other.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => {
+    [...document.querySelectorAll("button")].find((el) => el.textContent === "Done")!.click();
+  });
+  await act(async () => button("Add this computer").click());
+  await waitForText("Added", "the computer added in place");
+  expect(container().textContent).not.toContain("macOS needs");
+});
+
+it("offers no macOS permission until it knows what the computer allows", async () => {
+  // Setup reopened on its macOS step, where nothing has been read yet and the read fails.
+  const { bridge } = await attach({ remote: "connect", runnerId: null, rules: true });
+  const { deviceId } = (await client!.getAccess()).devices.find((device) => device.main)!;
+  const reads = vi.spyOn(client!, "getAccess").mockRejectedValue(new Error("No answer"));
+  const device = {
+    choice: null,
+    computerName: "Preview MacBook",
+    machine: null,
+    machineId: deviceId,
+    notice: null,
+    platform: "macos",
+    rulesAvailable: true,
+    settingUp: false,
+    step: "macos",
+  } as unknown as ThisDevice;
+  document.body.innerHTML = '<div id="root"></div>';
+  root = createRoot(container());
+  await act(async () =>
+    root!.render(
+      <MemoryRouter>
+        <ShellContext
+          value={{ hostClient: client, snapshot: client!.getSnapshot() } as unknown as ShellContext}
+        >
+          <SetUpThisMac bridge={bridge} device={device} />
+        </ShellContext>
+      </MemoryRouter>,
+    ),
+  );
+  await waitForText("Couldn't load access settings.", "the failed read");
+  expect(container().textContent).not.toContain("Open System Settings");
+  reads.mockRestore();
+  await act(async () => button("Try again").click());
+  await waitForText("Allow Computer Use", "the macOS step");
 });
 
 it("says when it can't read what an added computer allows, and reads it again", async () => {

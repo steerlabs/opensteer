@@ -15,10 +15,10 @@ import type {
 import { DeviceIdSchema, type DevicePlatform } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
 import { recordDesktopTelemetry } from "../../desktop/telemetry-store.js";
+import { allowsApps } from "../access/access-panel-model.js";
 import { AccessPanel } from "../access/access-panel.js";
 import { useAccessRead } from "../access/editor.js";
 import {
-  allowsApps,
   applySetupRules,
   ChangedElsewhere,
   setupAppSource,
@@ -99,7 +99,7 @@ export function HomeSetupStep({
 
   const held = home && read.data ? startingDraft(read.data, home) : null;
   // Apps turned off elsewhere meanwhile need nothing from macOS: what holds now shows instead.
-  if (phase === "macos" && (!held || allowsApps(held.devices[0]!)))
+  if (phase === "macos" && held && allowsApps(held.devices[0]!))
     return (
       <MacosPhase
         bridge={bridge}

@@ -156,6 +156,14 @@ export function appChoice(device: AccessDeviceView, identity: DesktopAppIdentity
   };
 }
 
+/** Whether agents may use any app here, which is what macOS's own permissions are for. */
+export function allowsApps(device: AccessDeviceView): boolean {
+  return (
+    (otherApps(device)?.value ?? "refuse") !== "refuse" ||
+    !!device.apps?.set.some((item) => appRow(device, item.app).decision !== "refuse")
+  );
+}
+
 const fileLabels = {
   allow: "All files and commands",
   ask: "Ask first",
