@@ -5,10 +5,15 @@ import { agentInstructionsMaxBytes, type RunnerAgentInstructionsReport } from "@
 import { beforeEach, expect, it, vi } from "vitest";
 
 const fsWatchFileSpy = vi.hoisted(() => vi.fn());
+const fsUnwatchFileSpy = vi.hoisted(() => vi.fn());
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
+    unwatchFile: ((...args: Parameters<typeof actual.unwatchFile>) => {
+      fsUnwatchFileSpy(...args);
+      return actual.unwatchFile(...args);
+    }) as typeof actual.unwatchFile,
     watchFile: ((...args: Parameters<typeof actual.watchFile>) => {
       fsWatchFileSpy(...args);
       return actual.watchFile(...args);
@@ -20,6 +25,7 @@ import { watchAgentHomeInstructions } from "./agent-instructions-report.js";
 
 beforeEach(() => {
   fsWatchFileSpy.mockClear();
+  fsUnwatchFileSpy.mockClear();
 });
 
 type Result = RunnerAgentInstructionsReport["result"];
@@ -99,7 +105,7 @@ it("watches a nested symlink target and applies the live reader's safety limits"
   }
 });
 
-it("does not start stat-polling watchFile when directory watches cover Agent home and symlink targets", async () => {
+it("uses directory watch alone for missing or regular AGENTS.md and switches watchFile on only for symlinks", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-idle-")));
   const home = join(root, "home");
   const target = join(home, "nested", "rules.md");
@@ -117,20 +123,30 @@ it("does not start stat-polling watchFile when directory watches cover Agent hom
     );
     expect(fsWatchFileSpy).not.toHaveBeenCalled();
 
+    // Switching AGENTS.md to a symlink turns on 500 ms watchFile polling.
     await rm(file);
     await writeFile(target, "# Linked rules\n");
     await symlink("nested/rules.md", file);
     await vi.waitFor(() =>
       expect(report).toHaveBeenLastCalledWith({ status: "present", text: "# Linked rules\n" }),
     );
-    expect(fsWatchFileSpy).not.toHaveBeenCalled();
+    expect(fsWatchFileSpy).toHaveBeenCalledTimes(1);
+
+    // Replacing the symlink with a regular file turns watchFile back off.
+    await rm(file);
+    await writeFile(file, "# Back to regular\n");
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenLastCalledWith({ status: "present", text: "# Back to regular\n" }),
+    );
+    expect(fsUnwatchFileSpy).toHaveBeenCalledTimes(1);
+    expect(fsWatchFileSpy).toHaveBeenCalledTimes(1);
   } finally {
     abort.abort();
     await rm(root, { force: true, recursive: true });
   }
 });
 
-it("recovers dangling in-home symlink targets (created later, deleted/recreated, missing folder, replaced link) without watching outside home", async () => {
+it("recovers symlink targets (created later, deleted/recreated, missing folder, replaced link) and rejects outside targets", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-dangling-")));
   const home = join(root, "home");
   const file = join(home, "AGENTS.md");
@@ -175,20 +191,16 @@ it("recovers dangling in-home symlink targets (created later, deleted/recreated,
     await writeFile(other, "# Second target edited\n");
     await waitForReport({ status: "present", text: "# Second target edited\n" });
 
-    // 5. Dangling symlink pointing outside Agent home stays unwatched (no watchFile polling).
-    fsWatchFileSpy.mockClear();
+    // 5. Link pointing outside Agent home never exposes outside contents when created.
     await rm(file);
     await symlink("../outside-missing.md", file);
     await waitForReport({ status: "missing" });
-    expect(fsWatchFileSpy).not.toHaveBeenCalled();
-
-    // 6. Dangling symlink traversing an in-home symlink that escapes Agent home stays unwatched.
-    await mkdir(join(root, "outside-dir"), { recursive: true });
-    await symlink("../outside-dir", join(home, "escape"));
-    await rm(file);
-    await symlink("escape/missing.md", file);
-    await waitForReport({ status: "missing" });
-    expect(fsWatchFileSpy).not.toHaveBeenCalled();
+    await writeFile(join(root, "outside-missing.md"), "Private");
+    await waitForReport({
+      status: "unusable",
+      message: "Agent home instructions must be a regular file",
+    });
+    expect(report.mock.calls).not.toContainEqual([{ status: "present", text: "Private" }]);
   } finally {
     abort.abort();
     await rm(root, { force: true, recursive: true });
