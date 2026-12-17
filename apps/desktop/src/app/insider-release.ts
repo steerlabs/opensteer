@@ -13,8 +13,39 @@ export interface InsiderFetchResponse {
 
 export type InsiderFetch = (
   url: string,
-  init?: { readonly method?: string; readonly headers?: Readonly<Record<string, string>> },
+  init?: {
+    readonly method?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly signal?: AbortSignal;
+  },
 ) => Promise<InsiderFetchResponse>;
+
+const DEFAULT_INSIDER_RESOLVE_TIMEOUT_MS = 15_000;
+
+async function readTextWithSignal(
+  response: InsiderFetchResponse,
+  signal: AbortSignal,
+): Promise<string> {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error("Request aborted.");
+  }
+  return await new Promise<string>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason instanceof Error ? signal.reason : new Error("Request aborted."));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    response.text().then(
+      (body) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(body);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
 
 export interface ResolvedInsiderRelease {
   /** Newest platform-compatible Insider version strictly greater than `currentVersion`, or null. */
@@ -89,75 +120,89 @@ export async function resolvePlatformInsiderVersion(options: {
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
   readonly maxPages?: number;
+  readonly timeoutMs?: number;
 }): Promise<ResolvedInsiderRelease> {
   const feedFile = insiderPlatformFeedFile(options.platform, options.arch);
   if (!feedFile) return { version: null, latestObservedVersion: null };
 
   const maxPages = options.maxPages ?? 3;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_INSIDER_RESOLVE_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Timed out resolving Insider release after ${timeoutMs}ms.`));
+  }, timeoutMs);
+  timer.unref?.();
+
   const host = options.updates.host ?? "github.com";
   const base = `https://${host}/${options.updates.owner}/${options.updates.repo}`;
   const probed = new Set<string>();
   let cursor: string | null = null;
   let latestObservedVersion: string | null = null;
 
-  for (let page = 0; page < maxPages; page += 1) {
-    const atomUrl =
-      cursor === null
-        ? `${base}/releases.atom`
-        : `${base}/releases.atom?after=${encodeURIComponent(cursor)}`;
-    const atomResponse = await options.fetchImpl(atomUrl, {
-      method: "GET",
-      headers: { accept: "application/atom+xml, application/xml, text/xml" },
-    });
-    if (!atomResponse.ok) {
-      throw new Error(`Failed to read releases.atom (HTTP ${atomResponse.status}).`);
-    }
-    const parsed = parseReleasesAtom(await atomResponse.text());
-
-    const pageInsiders: string[] = [];
-    for (const tag of parsed.tags) {
-      const match = INSIDER_TAG_PATTERN.exec(tag);
-      if (!match?.[1]) continue;
-      const version = match[1];
-      if (
-        latestObservedVersion === null ||
-        (options.compareSemver(version, latestObservedVersion) ?? 0) > 0
-      ) {
-        latestObservedVersion = version;
-      }
-      if (!probed.has(version)) pageInsiders.push(version);
-    }
-
-    pageInsiders.sort((left, right) => options.compareSemver(right, left) ?? 0);
-
-    let sawAtOrBelowCurrent = false;
-    for (const version of pageInsiders) {
-      const cmp = options.compareSemver(version, options.currentVersion);
-      if (cmp === null || cmp <= 0) {
-        sawAtOrBelowCurrent = true;
-        continue;
-      }
-      probed.add(version);
-      // GitHub release asset redirects sign pre-signed S3 URLs for GET (HEAD returns 403).
-      const feedUrl = `${base}/releases/download/v${version}/${feedFile}`;
-      const probe = await options.fetchImpl(feedUrl, {
+  try {
+    for (let page = 0; page < maxPages; page += 1) {
+      const atomUrl =
+        cursor === null
+          ? `${base}/releases.atom`
+          : `${base}/releases.atom?after=${encodeURIComponent(cursor)}`;
+      const atomResponse = await options.fetchImpl(atomUrl, {
         method: "GET",
-        headers: { accept: "text/yaml, text/plain, */*" },
+        headers: { accept: "application/atom+xml, application/xml, text/xml" },
+        signal: controller.signal,
       });
-      if (probe.ok) {
-        return { version, latestObservedVersion };
+      if (!atomResponse.ok) {
+        throw new Error(`Failed to read releases.atom (HTTP ${atomResponse.status}).`);
       }
-      if (probe.status === 404) {
-        continue;
+      const parsed = parseReleasesAtom(await readTextWithSignal(atomResponse, controller.signal));
+
+      const pageInsiders: string[] = [];
+      for (const tag of parsed.tags) {
+        const match = INSIDER_TAG_PATTERN.exec(tag);
+        if (!match?.[1]) continue;
+        const version = match[1];
+        if (
+          latestObservedVersion === null ||
+          (options.compareSemver(version, latestObservedVersion) ?? 0) > 0
+        ) {
+          latestObservedVersion = version;
+        }
+        if (!probed.has(version)) pageInsiders.push(version);
       }
-      throw new Error(`Failed to probe ${feedFile} for v${version} (HTTP ${probe.status}).`);
+
+      pageInsiders.sort((left, right) => options.compareSemver(right, left) ?? 0);
+
+      let sawAtOrBelowCurrent = false;
+      for (const version of pageInsiders) {
+        const cmp = options.compareSemver(version, options.currentVersion);
+        if (cmp === null || cmp <= 0) {
+          sawAtOrBelowCurrent = true;
+          continue;
+        }
+        probed.add(version);
+        // GitHub release asset redirects sign pre-signed S3 URLs for GET (HEAD returns 403).
+        const feedUrl = `${base}/releases/download/v${version}/${feedFile}`;
+        const probe = await options.fetchImpl(feedUrl, {
+          method: "GET",
+          headers: { accept: "text/yaml, text/plain, */*" },
+          signal: controller.signal,
+        });
+        if (probe.ok) {
+          return { version, latestObservedVersion };
+        }
+        if (probe.status === 404) {
+          continue;
+        }
+        throw new Error(`Failed to probe ${feedFile} for v${version} (HTTP ${probe.status}).`);
+      }
+
+      if (sawAtOrBelowCurrent || !parsed.lastTag || parsed.lastTag === cursor) {
+        break;
+      }
+      cursor = parsed.lastTag;
     }
 
-    if (sawAtOrBelowCurrent || !parsed.lastTag || parsed.lastTag === cursor) {
-      break;
-    }
-    cursor = parsed.lastTag;
+    return { version: null, latestObservedVersion };
+  } finally {
+    clearTimeout(timer);
   }
-
-  return { version: null, latestObservedVersion };
 }

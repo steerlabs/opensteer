@@ -606,6 +606,12 @@ export class DesktopUpdater {
   #installRecordRead: Promise<void> = Promise.resolve();
   /** The generic feed URL electron-updater's provider points at; null for the staged GitHub config. */
   #providerFeedUrl: string | null = null;
+  readonly #onFailure:
+    | ((failure: {
+        readonly reason: "downgrade" | "other" | "signature";
+        readonly phase: "check" | "download";
+      }) => void)
+    | undefined;
   readonly #resolveInsiderVersion: (options: {
     readonly updates: Pick<DesktopUpdates, "owner" | "repo" | "host">;
     readonly currentVersion: string;
@@ -646,6 +652,7 @@ export class DesktopUpdater {
   }) {
     this.#log = options.log;
     this.#updates = options.updates;
+    this.#onFailure = options.onFailure;
     this.#resolveInsiderVersion =
       options.resolveInsiderVersion ??
       (({ updates, currentVersion }) =>
@@ -891,16 +898,29 @@ export class DesktopUpdater {
     this.#log("desktop.update.checking", {});
     let resolvedInsiderUrl: string | null = null;
     if (!this.#pin && this.#state.channel === "beta" && this.#updates) {
-      const resolved = await this.#resolveInsiderVersion({
-        updates: this.#updates,
-        currentVersion: this.#state.currentVersion,
-      });
+      let resolved: ResolvedInsiderRelease;
+      try {
+        resolved = await this.#resolveInsiderVersion({
+          updates: this.#updates,
+          currentVersion: this.#state.currentVersion,
+        });
+      } catch (error) {
+        const reason = updateFailureReason(error);
+        this.#log("desktop.update.failed", { reason });
+        this.#onFailure?.({ reason, phase: "check" });
+        throw error;
+      }
       if (resolved.version === null) {
+        const observed = resolved.latestObservedVersion;
+        const reportedVersion =
+          observed && supersedesVersion(this.#state.currentVersion, observed)
+            ? observed
+            : this.#state.currentVersion;
         this.#checking = true;
         try {
           return {
             isUpdateAvailable: false,
-            updateInfo: { version: resolved.latestObservedVersion ?? this.#state.currentVersion },
+            updateInfo: { version: reportedVersion },
           } as Awaited<ReturnType<typeof autoUpdater.checkForUpdates>>;
         } finally {
           this.#checking = false;
@@ -908,7 +928,11 @@ export class DesktopUpdater {
       }
       resolvedInsiderUrl = desktopReleaseFeedUrl(this.#updates, resolved.version);
       if (!resolvedInsiderUrl) {
-        throw new Error(`Invalid Insider release version: ${resolved.version}`);
+        const error = new Error(`Invalid Insider release version: ${resolved.version}`);
+        const reason = updateFailureReason(error);
+        this.#log("desktop.update.failed", { reason });
+        this.#onFailure?.({ reason, phase: "check" });
+        throw error;
       }
     }
     this.#applyFeed(resolvedInsiderUrl);

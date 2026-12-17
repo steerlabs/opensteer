@@ -185,4 +185,29 @@ describe("insider-release", () => {
     expect(upToDate).toEqual({ version: null, latestObservedVersion: "0.1.970-insider" });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
+
+  it("aborts stalled Atom body reads when the bounded deadline expires", async () => {
+    let seenSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn<InsiderFetch>(async (_url, init) => {
+      seenSignal = init?.signal;
+      return {
+        ok: true,
+        status: 200,
+        text: () => new Promise<string>(() => undefined),
+      };
+    });
+
+    await expect(
+      resolvePlatformInsiderVersion({
+        updates,
+        currentVersion: "0.1.969-insider",
+        compareSemver,
+        fetchImpl,
+        platform: "win32",
+        arch: "x64",
+        timeoutMs: 25,
+      }),
+    ).rejects.toThrow(/Timed out resolving Insider release/u);
+    expect(seenSignal?.aborted).toBe(true);
+  });
 });

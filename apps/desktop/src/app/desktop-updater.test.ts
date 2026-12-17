@@ -1979,10 +1979,10 @@ describe("following the account's main computer", () => {
       availableVersion: "0.1.410-insider",
     });
 
-    // When no newer platform-compatible Insider exists, report up-to-date without calling electron-updater.
+    // When newer Insider releases exist only for other platforms, report up-to-date (not ahead).
     resolveInsiderVersion.mockResolvedValueOnce({
       version: null,
-      latestObservedVersion: "0.1.396",
+      latestObservedVersion: "0.1.999-insider",
     });
     mocks.updater.checkForUpdates.mockClear();
     await updater.check();
@@ -1993,6 +1993,22 @@ describe("following the account's main computer", () => {
       availableVersion: null,
       latestVersion: "0.1.396",
     });
+
+    // Resolver failures surface through the sanitized check-failure path.
+    const onFailure = vi.fn();
+    const log = vi.fn();
+    const failingUpdater = new DesktopUpdater({
+      updates: insider,
+      preference: { channel: "beta", save },
+      resolveInsiderVersion: vi.fn(async () => {
+        throw new Error("network down");
+      }),
+      onFailure,
+      log,
+    });
+    await failingUpdater.check();
+    expect(log).toHaveBeenCalledWith("desktop.update.failed", { reason: "other" });
+    expect(onFailure).toHaveBeenCalledWith({ reason: "other", phase: "check" });
 
     // Returning to Stable switches the provider back to GitHubProvider.
     mocks.updater.checkForUpdates.mockResolvedValueOnce(current);
