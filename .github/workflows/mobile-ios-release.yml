@@ -80,6 +80,8 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch mobile release records
+        run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version-file: package.json
@@ -129,6 +131,8 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch mobile release records
+        run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       # Use main's policy and current tags even when promoting an older beta.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -236,6 +240,8 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch mobile release records
+        run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version-file: package.json
@@ -355,6 +361,8 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch mobile release records
+        run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       # Use main's policy and current tags even when promoting an older beta.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -426,6 +434,8 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch mobile release records
+        run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       # Use main's policy and current tags even when promoting an older beta.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -508,14 +518,17 @@ jobs:
               echo "::error::Refusing to record $tag"
               exit 1
             fi
-            if gh api "repos/$REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+            if gh api "repos/$REPO/git/ref/mobile-releases/$tag" >/dev/null 2>&1 \
+              || gh api "repos/$REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
               echo "$tag already recorded"
               continue
             fi
             # A dated tag says when it shipped. A rollback publishes an older version again, so
             # ci-released-api.mjs uses publication time to identify the active update.
+            # Store under refs/mobile-releases/ rather than refs/tags/ so mobile bookkeeping
+            # does not crowd GitHub's 10-entry releases.atom feed used by desktop auto-updates.
             object="$(gh api "repos/$REPO/git/tags" -f tag="$tag" -f message="Published $tag" \
               -f object="$source_sha" -f type=commit --jq .sha)"
-            gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$object" >/dev/null
+            gh api "repos/$REPO/git/refs" -f ref="refs/mobile-releases/$tag" -f sha="$object" >/dev/null
             echo "Recorded $tag" | tee -a "$GITHUB_STEP_SUMMARY"
           done

@@ -25,6 +25,50 @@ final class NavigationLedgerTests: XCTestCase {
     XCTAssertEqual(regular?["failedUrl"], address)
     XCTAssertNil(BrowserNavigation.failure(NSError(domain: NSURLErrorDomain, code: -999),
       address: address, recovering: true))
+    XCTAssertEqual(BrowserNavigation.failure(NSError(domain: "WebKitErrorDomain", code: 102),
+      address: address, recovering: true),
+      ["kind": "crashed", "code": "WEBCONTENT_TERMINATED", "failedUrl": address])
+    XCTAssertNil(BrowserNavigation.failure(NSError(domain: "WebKitErrorDomain", code: 204),
+      address: address, recovering: true))
+  }
+
+  func testWebKitPolicyInterruptionsAreCancellationsWhileRestrictionsRemainBlocked() {
+    let address = "https://m.facebook.com/"
+    for code in [102, 204] {
+      let error = NSError(domain: "WebKitErrorDomain", code: code)
+      XCTAssertNil(BrowserNavigation.failureKind(error))
+      XCTAssertNil(BrowserNavigation.failure(error, address: address, recovering: false))
+    }
+    for code in [101, 103, 104, 105, 106] {
+      let error = NSError(domain: "WebKitErrorDomain", code: code)
+      XCTAssertEqual(BrowserNavigation.failureKind(error), "blocked")
+      XCTAssertEqual(BrowserNavigation.failure(error, address: address, recovering: false)?["kind"], "blocked")
+    }
+    XCTAssertEqual(BrowserNavigation.failureKind(NSError(domain: "WKErrorDomain", code: 2)), "crashed")
+    XCTAssertEqual(BrowserNavigation.failureKind(NSError(domain: "WKErrorDomain", code: 102)), "unknown")
+    XCTAssertEqual(BrowserNavigation.failureKind(NSError(domain: "WebKitErrorDomain", code: 100)), "unknown")
+  }
+
+  func testAllowsPopupURLMatchesInPagePolicy() {
+    XCTAssertTrue(BrowserNavigation.allowsPopupURL(nil))
+    XCTAssertTrue(BrowserNavigation.allowsPopupURL(URL(string: "https://m.facebook.com/")))
+    XCTAssertTrue(BrowserNavigation.allowsPopupURL(URL(string: "http://example.com/path")))
+    XCTAssertTrue(BrowserNavigation.allowsPopupURL(URL(string: "about:blank")))
+    XCTAssertTrue(BrowserNavigation.allowsPopupURL(URL(string: "blob:https://example.com/123")))
+    XCTAssertFalse(BrowserNavigation.allowsPopupURL(URL(string: "https://user:pass@example.com/")))
+    XCTAssertFalse(BrowserNavigation.allowsPopupURL(URL(string: "fb://profile/123")))
+    XCTAssertFalse(BrowserNavigation.allowsPopupURL(URL(string: "mailto:hello@example.com")))
+    XCTAssertFalse(BrowserNavigation.allowsPopupURL(URL(string: "tel:+15551234567")))
+    XCTAssertFalse(BrowserNavigation.allowsPopupURL(URL(string: "sms:+15551234567")))
+    XCTAssertFalse(BrowserNavigation.allowsPopupURL(URL(string: "javascript:void(0)")))
+  }
+
+  func testShouldDownloadResponseHonorsContentDispositionAttachment() {
+    XCTAssertTrue(BrowserNavigation.shouldDownloadResponse(canShowMIMEType: false, contentDisposition: nil))
+    XCTAssertFalse(BrowserNavigation.shouldDownloadResponse(canShowMIMEType: true, contentDisposition: nil))
+    XCTAssertFalse(BrowserNavigation.shouldDownloadResponse(canShowMIMEType: true, contentDisposition: "inline; filename=\"note.txt\""))
+    XCTAssertTrue(BrowserNavigation.shouldDownloadResponse(canShowMIMEType: true, contentDisposition: "attachment; filename=\"note.txt\""))
+    XCTAssertTrue(BrowserNavigation.shouldDownloadResponse(canShowMIMEType: true, contentDisposition: "  ATTACHMENT ; filename=\"report.csv\""))
   }
 
   func testFailureKindsAndBoundedHistory() {

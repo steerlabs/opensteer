@@ -82,6 +82,8 @@ jobs:
           persist-credentials: false
           # The test-lint baseline must be compared with its merge base on main.
           fetch-depth: 0
+      - name: Fetch mobile release records
+        run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       - uses: ./.github/actions/ci-setup
         with:
           go: "false"
@@ -553,7 +555,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 21.0.10+7.0.LTS
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.gradle/caches
@@ -611,6 +614,14 @@ jobs:
           const file = "android/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml";
           await verifyReleaseManifest(readFileSync(file, "utf8"));
           NODE
+      - name: Save Gradle cache on main
+        if: success() && github.ref == 'refs/heads/main' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

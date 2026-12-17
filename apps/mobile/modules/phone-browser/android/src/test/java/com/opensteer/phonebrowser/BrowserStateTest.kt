@@ -4,6 +4,54 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowserStateTest {
+  @Test fun onlyInPageSchemesOpenInsideWebView() {
+    for (allowed in listOf(
+      "http://example.com/",
+      "https://m.facebook.com/login",
+      "HTTP://EXAMPLE.COM/",
+      "HTTPS://M.FACEBOOK.COM/",
+      "about:blank",
+      "blob:https://example.com/1234",
+      "data:text/html,<h1>ok</h1>",
+    )) {
+      assertTrue(allowed, BrowserUrlPolicy.opensInPage(allowed))
+    }
+    for (blocked in listOf(
+      "fb://profile/123",
+      "intent://scan/#Intent;scheme=zxing;end",
+      "mailto:hello@example.com",
+      "tel:+15551234567",
+      "sms:+15551234567",
+      "javascript:void(0)",
+      "market://details?id=com.example",
+      "http",
+      "",
+      "://missing-scheme",
+    )) {
+      assertFalse(blocked, BrowserUrlPolicy.opensInPage(blocked))
+    }
+  }
+
+  @Test fun preCommitCancellationNeverErasesAnAlreadyStartedCommit() {
+    val navigation = BrowserNavigation()
+    val url = "https://example.org/204"
+    navigation.begin(url)
+    assertTrue(navigation.isPendingPreCommit)
+    assertTrue(navigation.canSettlePreCommitFinish(url, "https://example.org/start"))
+    assertFalse(navigation.canSettlePreCommitFinish(url, url))
+    assertFalse(navigation.canSettlePreCommitFinish("https://other.example/", "https://example.org/start"))
+
+    // Once onPageStarted fires (commit), cancellation guards must NOT erase the committed page.
+    navigation.markStarted()
+    assertFalse(navigation.isPendingPreCommit)
+    assertFalse(navigation.canSettlePreCommitFinish(url, "https://example.org/start"))
+
+    // After stop(), no pending pre-commit attempt remains.
+    navigation.stop()
+    assertFalse(navigation.isPendingPreCommit)
+    assertFalse(navigation.canSettlePreCommitFinish(url, "https://example.org/start"))
+  }
+
   @Test fun onlyBareOriginsMayGainATrailingSlash() {
     val navigation = BrowserNavigation()
     val first = navigation.begin("https://example.org")

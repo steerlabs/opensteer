@@ -10,7 +10,9 @@ import {
   configureDesktopSession,
   configureDesktopWindowNavigation,
   createElectronAppWindow,
+  desktopWindowForContents,
   ElectronWindowFactory,
+  isDesktopWindowFullScreen,
 } from "./electron-window.js";
 
 const pageLoad = vi.hoisted(() => ({ next: Promise.resolve() }));
@@ -21,11 +23,15 @@ vi.mock("electron", () => ({
   BaseWindow: class extends EventEmitter {
     contentView = { addChildView: vi.fn(), setBackgroundColor: vi.fn() };
     getContentBounds = () => ({ x: 0, y: 0, width: 800, height: 600 });
+    isDestroyed = vi.fn(() => false);
+    isFullScreen = vi.fn(() => false);
     show = vi.fn();
   },
   WebContentsView: class {
     webContents = Object.assign(new EventEmitter(), {
+      isDestroyed: vi.fn(() => false),
       loadURL: vi.fn(() => pageLoad.next),
+      send: vi.fn(),
       setWindowOpenHandler: vi.fn(),
     });
     setBackgroundColor = vi.fn();
@@ -40,6 +46,34 @@ it("paints the window ground inside the compositor beneath the transparent app v
   expect(ground).toHaveBeenCalledWith("#080808");
   expect(vi.mocked(window.appView.setBackgroundColor)).toHaveBeenCalledWith("#00000000");
   expect(ground.mock.invocationCallOrder[0]).toBeLessThan(attach.mock.invocationCallOrder[0]!);
+});
+
+it("forwards native full-screen transitions to the app view while it is alive", () => {
+  const window = createElectronAppWindow({ backgroundColor: "#080808" }, {});
+  const send = vi.mocked(window.webContents.send);
+  const isDestroyed = vi.mocked(window.webContents.isDestroyed);
+
+  window.emit("enter-full-screen");
+  window.emit("leave-full-screen");
+  expect(send).toHaveBeenNthCalledWith(1, desktopBridgeChannels.windowFullScreenChanged, true);
+  expect(send).toHaveBeenNthCalledWith(2, desktopBridgeChannels.windowFullScreenChanged, false);
+
+  isDestroyed.mockReturnValue(true);
+  window.emit("enter-full-screen");
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("resolves the owning app window and reports its native full-screen state", () => {
+  const window = createElectronAppWindow({ backgroundColor: "#080808" }, {});
+  expect(desktopWindowForContents(window.webContents)).toBe(window);
+  expect(isDesktopWindowFullScreen(desktopWindowForContents(window.webContents))).toBe(false);
+
+  vi.mocked(window.isFullScreen).mockReturnValue(true);
+  expect(isDesktopWindowFullScreen(desktopWindowForContents(window.webContents))).toBe(true);
+
+  vi.mocked(window.isDestroyed).mockReturnValue(true);
+  expect(isDesktopWindowFullScreen(desktopWindowForContents(window.webContents))).toBe(false);
+  expect(isDesktopWindowFullScreen(null)).toBe(false);
 });
 
 it("shows a foreground window before its page loads and keeps a login launch hidden", async () => {

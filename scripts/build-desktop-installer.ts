@@ -71,7 +71,7 @@ const postgresSource = {
 
 export async function buildDesktopInstaller(operatingSystem: "linux" | "win32"): Promise<void> {
   const name = operatingSystem === "win32" ? "Windows" : "Linux";
-  const usage = `Usage: pnpm desktop:build-release:${operatingSystem === "win32" ? "windows" : "linux"} --out /absolute/scratch [--unsigned] [--help]
+  const usage = `Usage: pnpm desktop:build-release:${operatingSystem === "win32" ? "windows" : "linux"} --out /absolute/scratch [--unsigned] [--installer] [--help]
 
 Build all ${name} x64 desktop package inputs (pinned Node, PostgreSQL ${postgresVersion}, cloudflared,
 native helpers) from this checkout and package Opensteer.
@@ -80,12 +80,15 @@ Options:
   --out DIR     Required. Scratch/input directory outside the checkout
   --unsigned    Keyless proof: a development package unpacked into apps/desktop/release/
                 (no signature, no updates, no production services, no Agent Phone APK)
+  --installer   Windows only, with --unsigned: emit the unsigned NSIS installer, blockmap,
+                and update feed instead of only an unpacked directory
   -h, --help    Show this help
 `;
   const { values } = parseArgs({
     options: {
       out: { type: "string" },
       unsigned: { type: "boolean" },
+      installer: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -97,6 +100,10 @@ Options:
     throw new Error("--out /absolute/dir (outside the checkout) is required. Run with --help.");
   const out = path.resolve(values.out);
   const unsigned = values.unsigned === true;
+  const installer = values.installer === true;
+  if (installer && !unsigned) throw new Error("--installer is only supported with --unsigned.");
+  if (installer && operatingSystem !== "win32")
+    throw new Error("--installer is only supported on Windows.");
   if (out === root || out.startsWith(root + path.sep))
     throw new Error("Build scratch must be outside the checkout");
   if (process.platform !== operatingSystem || process.arch !== "x64")
@@ -244,6 +251,7 @@ Options:
   await signingDesktop(
     operatingSystem === "win32" ? "package:win" : "package:linux",
     ...(unsigned ? ["--unsigned"] : []),
+    ...(installer ? ["--installer"] : []),
   );
   await writeFile(
     path.join(out, "build-inputs.json"),
@@ -252,6 +260,7 @@ Options:
         sourceRevision: sha,
         version,
         unsigned,
+        ...(installer ? { installer: true } : {}),
         supervisorSha256: await sha256File(supervisor),
         cloudflaredSha256: await sha256File(cloudflared),
       },

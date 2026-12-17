@@ -366,6 +366,13 @@ export function createElectronAppWindow(
   };
   resize();
   window.on("resize", resize);
+  const notifyFullScreen = (fullScreen: boolean) => {
+    if (!shell.webContents.isDestroyed()) {
+      shell.webContents.send(desktopBridgeChannels.windowFullScreenChanged, fullScreen);
+    }
+  };
+  window.on("enter-full-screen", () => notifyFullScreen(true));
+  window.on("leave-full-screen", () => notifyFullScreen(false));
   window.once("closed", () => {
     appWindows.delete(shell.webContents);
     if (!shell.webContents.isDestroyed()) shell.webContents.close({ waitForBeforeUnload: false });
@@ -375,4 +382,8 @@ export function createElectronAppWindow(
 
 export function desktopWindowForContents(contents: WebContents): BaseWindow | null {
   return appWindows.get(contents) ?? BrowserWindow.fromWebContents(contents);
+}
+
+export function isDesktopWindowFullScreen(window: BaseWindow | null): boolean {
+  return window !== null && !window.isDestroyed() && window.isFullScreen();
 }

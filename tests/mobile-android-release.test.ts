@@ -493,9 +493,26 @@ describe("release inputs", () => {
     ).toEqual(["record"]);
     expect(workflow.jobs.record.if).toContain("always()");
     const recorder = workflow.jobs.record.steps.at(-1).run;
+    expect(recorder).toContain('gh api "repos/$REPO/git/ref/mobile-releases/$tag"');
+    expect(recorder).toContain('gh api "repos/$REPO/git/ref/tags/$tag"');
     expect(recorder).toContain('gh api "repos/$REPO/git/tags"');
     expect(recorder).toContain('-f object="$SHA" -f type=commit');
-    expect(recorder).toContain('-f ref="refs/tags/$tag" -f sha="$object"');
+    expect(recorder).toContain('-f ref="refs/mobile-releases/$tag" -f sha="$object"');
+    for (const jobName of ["plan", "release"] as const) {
+      const jobSteps = workflow.jobs[jobName].steps as Array<{ run?: string }>;
+      const fetchIndex = jobSteps.findIndex((step) =>
+        step.run?.includes(
+          "git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'",
+        ),
+      );
+      expect(fetchIndex).toBeGreaterThan(0);
+      const scriptIndex = jobSteps.findIndex(
+        (step) =>
+          step.run?.includes("scripts/mobile-android-release.ts") ||
+          step.run?.includes('git checkout --detach "$SHA"'),
+      );
+      expect(fetchIndex).toBeLessThan(scriptIndex);
+    }
     expect(
       workflow.jobs.release.steps.find((step: { id?: string }) => step.id === "ship").env
         .ANDROID_UPLOAD_CERT_SHA256,

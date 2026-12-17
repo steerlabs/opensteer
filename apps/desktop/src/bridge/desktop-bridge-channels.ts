@@ -79,6 +79,8 @@ export const desktopBridgeChannels = {
   reportRendererFailure: "opensteer.desktop.renderer.failure",
   getLocalVisibility: "opensteer.desktop.visibility.get",
   localVisibilityChanged: "opensteer.desktop.visibility.changed",
+  getWindowFullScreen: "opensteer.desktop.window.full-screen.get",
+  windowFullScreenChanged: "opensteer.desktop.window.full-screen.changed",
   useComputerViewOnThisMac: "opensteer.desktop.computer-use.use-owner-view",
   passkeyAvailable: "opensteer.desktop.passkey.available",
   passkeyPresent: "opensteer.desktop.passkey.present",

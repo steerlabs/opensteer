@@ -100,7 +100,11 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
       lanes: ["lint"],
     },
     { name: "workflow only", files: [".github/workflows/ci.yml"], lanes: ["lint"] },
-    { name: "release workflow", files: [".github/workflows/release.yml"], lanes: ["lint"] },
+    {
+      name: "release workflow",
+      files: [".github/workflows/release.yml"],
+      lanes: ["lint", "native-windows"],
+    },
     {
       name: "CI script",
       files: [".github/scripts/ci-sharding.mjs", "scripts/ci-sequencer.ts"],
@@ -409,6 +413,7 @@ test("real Windows and Android selection follow their own sources on PRs", () =>
     "apps/runner/native-fs-helper/go.mod",
     "packages/harness/src/new-case.windows.test.ts",
     ".github/scripts/run-as-standard-user.ps1",
+    ".github/workflows/release.yml",
     "vitest.windows.config.ts",
   ])
     assert.equal(windows(file, "pull_request"), true, file);
