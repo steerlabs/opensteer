@@ -1,5 +1,6 @@
 export { computerDefinitions } from "./device-access-lock.js";
 export * from "./access-target.js";
+export { directDriverSlot } from "./device-driver-routing.js";
 export * from "./access-rule-store.js";
 export {
   prepareDeviceDefinition,

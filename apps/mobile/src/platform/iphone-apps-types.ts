@@ -65,7 +65,12 @@ export interface IphoneSessionBinding {
   readonly signature: string;
 }
 export interface IphoneAppsSnapshot {
-  readonly removedFrom?: { readonly deploymentId: string; readonly deploymentName: string } | null;
+  /** The Opensteer that removed this phone, and the phone's name there (newer builds). */
+  readonly removedFrom?: {
+    readonly deploymentId: string;
+    readonly deploymentName: string;
+    readonly name?: string;
+  } | null;
   readonly pendingLeaves?: readonly IphonePendingLeave[];
   readonly lifecycleReady?: boolean;
   readonly pendingErasure?: boolean;

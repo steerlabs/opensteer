@@ -289,42 +289,6 @@ a.devices-row:focus-visible {
   gap: var(--space-12);
 }
 
-/* Advanced, in a dialog: the same quiet label settings pages use, with the app's chevron in place
-   of the text glyph, turned a quarter when open. */
-.add-device__advanced > .add-device__advanced-summary {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  min-height: var(--control-height);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  list-style: none;
-  cursor: pointer;
-}
-
-.add-device__advanced > .add-device__advanced-summary::before {
-  content: none;
-}
-
-.add-device__advanced > .add-device__advanced-summary:hover {
-  color: var(--text-soft);
-}
-
-.add-device__advanced-chevron {
-  width: 14px;
-  height: 14px;
-  transition: transform var(--duration-fast) var(--ease-out);
-}
-
-.add-device__advanced[open] .add-device__advanced-chevron {
-  transform: rotate(90deg);
-}
-
-.add-device__advanced > .add-device__choices {
-  margin-top: var(--space-8);
-}
-
 .add-device__panel > p {
   margin: 0;
   color: var(--text-soft);
@@ -353,6 +317,47 @@ a.devices-row:focus-visible {
   gap: var(--space-8);
   color: var(--muted);
   font-size: var(--text-sm);
+}
+
+/* Whether the phone has signed in yet; it moves on by itself, so it sits under the code. */
+.add-device__waiting {
+  margin-top: var(--space-4);
+  font-size: var(--text-sm);
+}
+
+/* The one other way to add a phone, set apart from the code by a quiet rule. */
+.add-device__panel > .add-device__or {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.add-device__or::before,
+.add-device__or::after {
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+  content: "";
+}
+
+/* What a newly joined phone can do next, asked under the news that it joined. */
+.add-device__offer {
+  padding: var(--space-12) var(--space-14);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.add-device__offer > p {
+  margin: 0;
+  color: var(--text-soft);
+  line-height: 1.5;
+}
+
+.add-device__offer > .add-device__offer-title {
+  color: var(--text);
+  font-weight: var(--weight-strong);
 }
 
 .add-device__steps {
@@ -549,8 +554,9 @@ a.devices-row:focus-visible {
   height: 16px;
 }
 
+/* "{name} joined" is short: its actions stay beside it on a phone, and move under a long name. */
 .device-finish-bar__text {
-  flex: 1 1 14rem;
+  flex: 1 1 8rem;
   min-width: 0;
 }
 
@@ -699,7 +705,7 @@ a.devices-row:focus-visible {
   width: auto;
 }
 
-/* ---- Add an iPhone: the Agent Phone setup stage, plus a name and how-to steps ---- */
+/* ---- Add an iPhone: the phone setup stage, plus a name and how-to steps ---- */
 
 .iphone-setup__name {
   gap: var(--space-14);
@@ -718,8 +724,13 @@ a.devices-row:focus-visible {
 }
 
 .iphone-setup__decision,
-.iphone-setup__done {
+.phone-screen-finish {
   width: 100%;
+}
+
+/* The way to the phone's page sits apart from Done and Open screen. */
+.phone-screen-finish__page {
+  margin-right: auto;
 }
 
 .iphone-setup__choices {
@@ -734,7 +745,7 @@ a.devices-row:focus-visible {
 }
 
 /* The first approval, where setup ends: three answers, one of them chosen by the Host. */
-.iphone-setup__access {
+.phone-screen-finish__access {
   display: grid;
   gap: var(--space-8);
   min-width: 0;
@@ -744,7 +755,7 @@ a.devices-row:focus-visible {
   text-align: left;
 }
 
-.iphone-setup__access legend {
+.phone-screen-finish__access legend {
   margin-bottom: var(--space-8);
   padding: 0;
   color: var(--text);

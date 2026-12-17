@@ -19,7 +19,7 @@ import {
   type DeviceId,
   type DeviceDriverIdentity,
 } from "@opensteer/core";
-import { upsertSelfDeviceInTransaction, getSelfDeviceId } from "./device-inventory-store.js";
+import { getRunnerHomeDeviceId, upsertSelfDeviceInTransaction } from "./device-inventory-store.js";
 import { isDeepStrictEqual } from "node:util";
 import { canonicalRunnerPublicKeyPem } from "@opensteer/runner-auth";
 import { commitPersonalMutation, wakeExecutionCommands } from "./personal-mutation.js";
@@ -62,6 +62,7 @@ import {
   type RunnerModuleName,
   type RunnerModules,
   advertisedRunnerModules,
+  isAndroidScreenDescriptor,
   machineAccessPolicyDefault,
   newDeviceAccessPolicy,
   runnerDescriptorProfileRefusal,
@@ -73,8 +74,10 @@ import { revokeComputerConnectionsInTransaction } from "./integration-platform-s
 import { databaseOperationOptions } from "./operation-budget.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
-import { type DatabaseSchema } from "./schema.js";
+import { type DatabaseSchema, type RunnerEnrollmentScreenSetup } from "./schema.js";
 import { type ChannelLinks, jsonValue } from "./store-primitives.js";
+import { attachRedeemedAndroidScreenInTransaction } from "./device-driver-store.js";
+import { directDriverSlot } from "./device-driver-routing.js";
 export const configuredBootstrapEnrollmentLifetimeMs = 24 * 60 * 60 * 1_000;
 export interface RunnerAuthenticationRecord {
   readonly deviceProfile: RunnerDeviceProfile | null;
@@ -134,6 +137,7 @@ export interface RunnerInventoryRecord {
 }
 export interface RunnerEnrollmentIssuanceRecord {
   readonly deviceProfile: RunnerDeviceProfile | null;
+  readonly screenSetup: RunnerEnrollmentScreenSetup | null;
   readonly allowedModules: readonly RunnerModuleName[];
   readonly expiresAt: Date;
   readonly id: string;
@@ -955,6 +959,37 @@ export async function listRunners(
 }
 
 /**
+ * Signs out an Android screen helper while its phone's Runners, rows or driver slots are held.
+ * `revokeRunner` locks a Runner's runs, trigger occurrences, browser sessions and homed browser
+ * profiles, which rank before those. A helper offers only `integrations`, so it never has any;
+ * that is checked here, without locking, rather than taking them out of order.
+ */
+export async function revokeScreenHelperInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  links: ChannelLinks,
+  runnerId: RunnerId,
+  ownerId: UserId,
+  options: Parameters<typeof revokeRunner>[4] = {},
+) {
+  const { held } = await transaction
+    .selectNoFrom(({ exists, or, selectFrom }) =>
+      or([
+        exists(selectFrom("executionEnvironments").select("id").where("runnerId", "=", runnerId)),
+        exists(selectFrom("triggerOccurrences").select("id").where("runnerId", "=", runnerId)),
+        exists(selectFrom("browserSessions").select("id").where("runnerId", "=", runnerId)),
+        exists(selectFrom("browserProfiles").select("id").where("homeRunnerId", "=", runnerId)),
+      ]).as("held"),
+    )
+    .executeTakeFirstOrThrow();
+  if (held)
+    throw new OpensteerError({
+      code: "internal",
+      message: "A phone's screen helper holds work it cannot have",
+    });
+  return revokeRunner(transaction, links, runnerId, ownerId, options);
+}
+
+/**
  * Retires a computer and everything it was trusted to do, in one transaction.
  *
  * The tombstone and the generation bump land together: a Runner that was only
@@ -983,10 +1018,15 @@ export async function revokeRunner(
      * revoked, as `temporary-computer-returned`, and nothing is removed.
      */
     readonly temporaryExpiry?: { readonly connectionGeneration: number };
+    /** The Device being removed, which goes even while something else still drives it. */
+    readonly removeDeviceId?: DeviceId;
   } = {},
 ): Promise<{
   readonly removedDeviceIds: readonly DeviceId[];
+  /** Devices this Runner was the app of that stay, driven by something else. */
+  readonly keptDeviceIds: readonly DeviceId[];
   readonly detachedDeviceBindings: readonly DeviceDriverIdentity[];
+  readonly revokedRunnerIds: readonly RunnerId[];
   readonly endedSessionIds: readonly AuthSessionId[];
   readonly deletedBrowserProfiles: readonly {
     readonly id: BrowserProfileId;
@@ -1114,19 +1154,31 @@ export async function revokeRunner(
         throw new OpensteerError({ code: "not_found", message: "Active Runner not found" });
       const slots = await personalTransaction
         .selectFrom("deviceDrivers")
-        .selectAll()
-        .where("runnerId", "=", runnerId)
+        .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
+        .select([
+          "deviceDrivers.deviceId",
+          "deviceDrivers.role",
+          "deviceDrivers.runnerId",
+          "deviceDrivers.generation",
+          "deviceDrivers.detachedAt",
+          "devices.removedAt",
+        ])
+        .where("deviceDrivers.runnerId", "=", runnerId)
         .execute();
       return {
-        removedDeviceIds: slots.filter((slot) => slot.role === "self").map((slot) => slot.deviceId),
+        removedDeviceIds: slots.filter((slot) => slot.removedAt).map((slot) => slot.deviceId),
+        keptDeviceIds: slots
+          .filter((slot) => slot.role === "self" && !slot.removedAt)
+          .map((slot) => slot.deviceId),
         detachedDeviceBindings: slots
-          .filter((slot) => slot.role === "screen" && slot.detachedAt !== null)
+          .filter((slot) => !slot.removedAt && slot.detachedAt !== null)
           .map((slot) => ({
             deviceId: slot.deviceId,
             role: slot.role,
             runnerId: slot.runnerId,
             generation: Number(slot.generation),
           })),
+        revokedRunnerIds: [runnerId],
         endedSessionIds: [],
         deletedBrowserProfiles: [],
         cancelledRequestIds: [],
@@ -1171,7 +1223,12 @@ export async function revokeRunner(
       administrationCommand(transaction, options.administration, async () => {
         const revokedAt = new Date();
         await requireRunnerIsRevocable(transaction, runnerId);
-        const deviceEffects = await lockDeviceRemovalInTransaction(transaction, { runnerId });
+        const deviceEffects = await lockDeviceRemovalInTransaction(transaction, {
+          runnerId,
+          ...(options.removeDeviceId ? { deviceId: options.removeDeviceId } : {}),
+        });
+        // What the app held on a phone that stays goes with it, as on one removed.
+        const appDeviceIds = [...deviceEffects.removedDeviceIds, ...deviceEffects.keptDeviceIds];
         const result = await transaction
           .updateTable("runners")
           .set({
@@ -1241,7 +1298,7 @@ export async function revokeRunner(
         );
         const revokedBrowserSources = await revokeDeviceBrowserSourcesInTransaction(
           transaction,
-          deviceEffects.removedDeviceIds,
+          appDeviceIds,
           revokedAt,
         );
         if (deletedBrowserProfiles.length || revokedBrowserSources.length) {
@@ -1420,6 +1477,7 @@ export async function revokeRunner(
           {
             deviceIds: deviceEffects.removedDeviceIds,
             runnerIds: [runnerId],
+            keptDeviceIds: deviceEffects.keptDeviceIds,
             closedBrowserSessions,
             resolvedAt: revokedAt,
           },
@@ -1432,7 +1490,7 @@ export async function revokeRunner(
         );
         const revokedSiteGrantCount = await revokeDeviceBrowserSiteGrantsInTransaction(
           transaction,
-          deviceEffects.removedDeviceIds,
+          appDeviceIds,
           revokedAt,
         );
         if (revokedSiteGrantCount > 0) mutation.bumpResource("browser-profile");
@@ -1525,9 +1583,7 @@ export async function revokeRunner(
           }
           await wakeExecutionCommands(transaction);
         }
-        const sessionTargets = [
-          ...new Set([DeviceIdSchema.parse(runnerId), ...deviceEffects.removedDeviceIds]),
-        ];
+        const sessionTargets = [...new Set([DeviceIdSchema.parse(runnerId), ...appDeviceIds])];
         await transaction
           .selectFrom("authSessions")
           .select("id")
@@ -1563,6 +1619,7 @@ export async function revokeRunner(
             .execute(databaseOperationOptions());
         return {
           ...deviceEffects,
+          revokedRunnerIds: [runnerId],
           endedSessionIds: endedSessions.map((row) => row.id),
           deletedBrowserProfiles: deletedBrowserProfiles.map(({ id, ownerId }) => ({
             id,
@@ -1622,7 +1679,7 @@ export async function renameRunner(
       }
       mutation.bumpResource("machine");
       mutation.bumpResource("environment");
-      const deviceId = await getSelfDeviceId(transaction, runnerId);
+      const deviceId = await getRunnerHomeDeviceId(transaction, runnerId);
       if (deviceId)
         await transaction
           .updateTable("devices")
@@ -1763,6 +1820,23 @@ export async function ensureBootstrapRunnerEnrollment(
     });
   }
 }
+/**
+ * The phone a screen enrollment this person minted under this key was resolved to, so a retry of
+ * that mint answers with it: its proof may be stale by then, and its helper may have made the
+ * phone since.
+ */
+export async function mintedRunnerEnrollmentScreenSetup(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly createdBy: UserId; readonly idempotencyKey: string },
+): Promise<RunnerEnrollmentScreenSetup | null> {
+  const row = await database
+    .selectFrom("runnerEnrollments")
+    .select("screenSetup")
+    .where("createdBy", "=", input.createdBy)
+    .where("idempotencyKey", "=", input.idempotencyKey)
+    .executeTakeFirst(databaseOperationOptions());
+  return row?.screenSetup ?? null;
+}
 export async function createRunnerEnrollment(
   database: Kysely<DatabaseSchema>,
   input: {
@@ -1777,6 +1851,8 @@ export async function createRunnerEnrollment(
     /** Null when the deployment authored this enrollment for its own Main Runner. */
     readonly createdBy: UserId | null;
     readonly deviceProfile?: RunnerDeviceProfile;
+    /** Android screen control: the phone the helper redeeming this becomes the screen of. */
+    readonly screenSetup?: RunnerEnrollmentScreenSetup;
     readonly expiresAt: Date;
     readonly id: string;
     readonly idempotencyKey: string;
@@ -1852,6 +1928,11 @@ export async function createRunnerEnrollment(
         message: "Only a computer can be temporary",
       });
     }
+    if ((input.screenSetup !== undefined) !== (input.deviceProfile === "android-screen"))
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Only a phone's screen helper is enrolled with screen setup",
+      });
     if (input.createdBy === null && input.runnerKind === "local") {
       // A local Runner belongs to whoever enrolled it, so an enrollment with
       // nobody to own it could never produce one.
@@ -1890,6 +1971,7 @@ export async function createRunnerEnrollment(
       .selectFrom("runnerEnrollments")
       .select([
         "deviceProfile",
+        "screenSetup",
         "consumedAt",
         "allowedModules",
         "issuanceModules",
@@ -1921,6 +2003,9 @@ export async function createRunnerEnrollment(
         !isDeepStrictEqual(existing.initialAccess, input.initialAccess ?? null) ||
         !isDeepStrictEqual(existing.preparedIdentity, preparedIdentity) ||
         existing.deviceProfile !== (input.deviceProfile ?? null) ||
+        // A replay answers with the phone its first mint resolved; what was asked is in the
+        // fingerprint.
+        (existing.screenSetup === null) !== (input.screenSetup === undefined) ||
         (!keepEnrolled && existing.requestFingerprint !== input.requestFingerprint) ||
         existing.name !== name ||
         existing.runnerKind !== input.runnerKind ||
@@ -1946,6 +2031,7 @@ export async function createRunnerEnrollment(
       }
       return {
         deviceProfile: existing.deviceProfile,
+        screenSetup: existing.screenSetup,
         allowedModules: existing.allowedModules,
         expiresAt: existing.expiresAt,
         id: existing.id,
@@ -2018,6 +2104,7 @@ export async function createRunnerEnrollment(
         initialAccess: input.initialAccess ? jsonValue(input.initialAccess) : null,
         preparedIdentity: preparedIdentity ? jsonValue(preparedIdentity) : null,
         deviceProfile: input.deviceProfile ?? null,
+        screenSetup: input.screenSetup ? jsonValue(input.screenSetup) : null,
         allowedModules: jsonValue(allowedModules),
         issuanceModules: jsonValue(input.issuanceModules ?? allowedModules),
         consumedAt: null,
@@ -2038,6 +2125,7 @@ export async function createRunnerEnrollment(
     if (input.runnerKind === "local") mutation.bumpResource("machine");
     return {
       deviceProfile: input.deviceProfile ?? null,
+      screenSetup: input.screenSetup ?? null,
       allowedModules,
       expiresAt: input.expiresAt,
       id: input.id,
@@ -2103,6 +2191,7 @@ export async function retireRunnerEnrollment(
 }
 export async function enrollRunnerConnection(
   database: Kysely<DatabaseSchema>,
+  links: ChannelLinks,
   input: {
     readonly descriptor: RunnerDescriptor;
     readonly enrollmentTokenHash: string;
@@ -2155,6 +2244,7 @@ export async function enrollRunnerConnection(
       .selectFrom("runnerEnrollments")
       .select([
         "deviceProfile",
+        "screenSetup",
         "allowedModules",
         "initialAccess",
         "preparedIdentity",
@@ -2204,6 +2294,16 @@ export async function enrollRunnerConnection(
       });
     }
     assertModulesWithinGrant(input.descriptor, enrollment.allowedModules);
+    // Screen control on an Android phone: the helper is the phone's screen, never a device of its
+    // own. An older client's phone enrollment carries no profile, so the helper is known by what
+    // it says it is.
+    const deviceProfile =
+      enrollment.deviceProfile ??
+      (enrollment.runnerKind === "local" &&
+      sameStringSet(enrollment.allowedModules, phoneRunnerGrant) &&
+      isAndroidScreenDescriptor(input.descriptor)
+        ? "android-screen"
+        : null);
     const existing = enrollment.runnerId
       ? await transaction
           .selectFrom("runners")
@@ -2277,7 +2377,7 @@ export async function enrollRunnerConnection(
           allowedModules: jsonValue(enrollment.allowedModules),
           capabilities: jsonValue(input.descriptor.capabilities),
           connectionGeneration: 0,
-          deviceProfile: enrollment.deviceProfile,
+          deviceProfile,
           device: input.descriptor.device ? jsonValue(input.descriptor.device) : null,
           enrolledAt: new Date(),
           enrollmentTokenHash: input.enrollmentTokenHash,
@@ -2305,35 +2405,44 @@ export async function enrollRunnerConnection(
         .where("consumedAt", "is", null)
         .executeTakeFirstOrThrow(databaseOperationOptions());
     }
-    await upsertSelfDeviceInTransaction(
-      transaction,
-      input.descriptor.runnerId,
-      enrollment.initialAccess
-        ? {
+    const policy: MachineAccessPolicy = enrollment.initialAccess
+      ? {
+          ...machineAccessPolicyDefault,
+          // A new Mac or phone starts with "Let agents use" off unless its setup said otherwise.
+          use: enrollment.initialAccess.use ?? false,
+          browser: enrollment.initialAccess.browser,
+          apps: enrollment.initialAccess.apps,
+          ...(enrollment.initialAccess.agents === undefined
+            ? {}
+            : { agents: enrollment.initialAccess.agents }),
+          reach: enrollment.initialAccess.files ? "owner" : "nobody",
+          commands: enrollment.initialAccess.commands ?? enrollment.initialAccess.files,
+          forwarding: true,
+        }
+      : enrollment.ephemeral
+        ? // A temporary computer exists only to run the task it was added for, and adding it was
+          // the person's to approve: agents may use it from the start, as they always could.
+          {
             ...machineAccessPolicyDefault,
-            // A new Mac or phone starts with "Let agents use" off unless its setup said otherwise.
-            use: enrollment.initialAccess.use ?? false,
-            browser: enrollment.initialAccess.browser,
-            apps: enrollment.initialAccess.apps,
-            ...(enrollment.initialAccess.agents === undefined
-              ? {}
-              : { agents: enrollment.initialAccess.agents }),
-            reach: enrollment.initialAccess.files ? "owner" : "nobody",
-            commands: enrollment.initialAccess.commands ?? enrollment.initialAccess.files,
-            forwarding: true,
+            use: true,
+            reach: "owner",
+            commands: true,
+            agents: true,
           }
-        : enrollment.ephemeral
-          ? // A temporary computer exists only to run the task it was added for, and adding it was
-            // the person's to approve: agents may use it from the start, as they always could.
-            {
-              ...machineAccessPolicyDefault,
-              use: true,
-              reach: "owner",
-              commands: true,
-              agents: true,
-            }
-          : newDeviceAccessPolicy,
-    );
+        : newDeviceAccessPolicy;
+    if (deviceProfile !== "android-screen")
+      await upsertSelfDeviceInTransaction(transaction, input.descriptor.runnerId, policy);
+    else if (!existing) {
+      if (!enrollment.ownerUserId)
+        throw new OpensteerError({ code: "forbidden", message: "Runner enrollment failed" });
+      await attachRedeemedAndroidScreenInTransaction(transaction, links, {
+        runnerId: input.descriptor.runnerId,
+        ownerId: enrollment.ownerUserId,
+        name: enrollment.name,
+        setup: enrollment.screenSetup,
+        policy,
+      });
+    }
     await bindRunnerEnvironments(transaction, input.descriptor, enrollment.name);
     const connection = await activateRunnerConnection(transaction, input.descriptor);
     mutation.bumpResource("machine");
@@ -2421,9 +2530,10 @@ export async function recordDeviceFacts(
       ])
       .where("runners.id", "=", runnerId)
       .where("runners.revokedAt", "is", null)
-      .where("deviceDrivers.role", "=", "self")
+      .where(directDriverSlot())
       .where("deviceDrivers.detachedAt", "is", null)
-      .where("devices.removedAt", "is", null);
+      .where("devices.removedAt", "is", null)
+      .orderBy("deviceDrivers.role", "desc");
     if (connectionGeneration !== undefined) {
       runnerQuery = runnerQuery.where(
         "runners.connectionGeneration",
@@ -2503,9 +2613,10 @@ export async function setDeviceAsleep(
       .select(["devices.id as deviceId", "devices.asleepSince as existingAsleepSince"])
       .where("runners.id", "=", runnerId)
       .where("runners.revokedAt", "is", null)
-      .where("deviceDrivers.role", "=", "self")
+      .where(directDriverSlot())
       .where("deviceDrivers.detachedAt", "is", null)
-      .where("devices.removedAt", "is", null);
+      .where("devices.removedAt", "is", null)
+      .orderBy("deviceDrivers.role", "desc");
     if (connectionGeneration !== undefined) {
       query = query.where("runners.connectionGeneration", "=", String(connectionGeneration));
     }

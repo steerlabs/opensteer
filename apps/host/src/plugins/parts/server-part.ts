@@ -21,6 +21,7 @@ import {
   admitPluginServerCommand,
   admitServerPlacement,
   commandNotFoundMessage,
+  directDriverSlot,
   PluginServerStore,
   PluginStore,
   serverSnapshotDigest,
@@ -1461,17 +1462,17 @@ export class ServerPart {
     const primary = this.#options.tunnels.connection(runnerId);
     const mcp = this.#options.computer.mcpServerFence(runnerId);
     if (primary?.phone || mcp?.phone) throw refused("conflict", pluginServersPhoneReason);
+    // The device the Runner speaks for: its own, or the Android phone whose screen helper it is.
     const device = await this.#options.store.database
       .selectFrom("deviceDrivers")
       .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
       .select("devices.kind")
       .where("deviceDrivers.runnerId", "=", runnerId)
-      .where("deviceDrivers.role", "=", "self")
+      .where(directDriverSlot())
       .where("deviceDrivers.detachedAt", "is", null)
       .where("devices.removedAt", "is", null)
       .executeTakeFirst();
-    if (device?.kind === "phone" || device?.kind === "agent-phone")
-      throw refused("conflict", pluginServersPhoneReason);
+    if (device?.kind === "phone") throw refused("conflict", pluginServersPhoneReason);
     // Kept for 0.1.808.
     const reason =
       kind === "start"

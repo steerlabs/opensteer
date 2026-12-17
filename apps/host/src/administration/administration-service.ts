@@ -1,5 +1,6 @@
 import type { CommandProposal } from "../commands/actor.js";
-import { removeDevice } from "./device-removal.js";
+import type { PresenceWidensCheck } from "../commands/presence.js";
+import { finishDeviceRemoval, removeDevice } from "./device-removal.js";
 import { DeviceDriverService } from "./device-driver-service.js";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { createHash } from "node:crypto";
@@ -42,6 +43,8 @@ export type AdministrationCaller =
       readonly sessionId?: AuthSessionId;
       /** An approved proposal's last admission, run where the change is written (K2). */
       readonly readmit?: CommandProposal["readmit"];
+      /** The door's presence check, for a command whose handler asks it only when it widens. */
+      readonly widens?: PresenceWidensCheck;
     } & AdministrationActor);
 export type AdministrationDependencies = Pick<
   HostServerDependencies,
@@ -75,6 +78,8 @@ const coreTypes = [
   "machine.rename",
   "iphone.screen.attach",
   "iphone.screen.detach",
+  "phone.screen.attach",
+  "phone.screen.detach",
   "machine.access.session.stop",
   "browser.profile.create",
   "browser.profile.rename",
@@ -565,7 +570,9 @@ export class AdministrationService {
         };
       }
       case "iphone.screen.attach":
-      case "iphone.screen.detach": {
+      case "iphone.screen.detach":
+      case "phone.screen.attach":
+      case "phone.screen.detach": {
         if (!dependencies.deviceDrivers)
           throw new OpensteerError({
             code: "conflict",
@@ -577,15 +584,21 @@ export class AdministrationService {
         ).execute(
           { userId, sessionId: caller.kind === "person" ? (caller.sessionId ?? null) : null },
           command,
+          caller.kind === "person" ? caller.widens : undefined,
         );
-        const merged = result.type === "iphone.screen.attach" ? (result.mergedDeviceIds ?? []) : [];
+        const merged =
+          result.type === "iphone.screen.attach" || result.type === "phone.screen.attach"
+            ? (result.mergedDeviceIds ?? [])
+            : [];
         for (const mergedId of merged) dependencies.computerApps.forgetDevice(mergedId, true);
+        // The helpers an Android phone's screen let go of are signed out, as a removal does.
+        const removal = "removal" in result ? result.removal : null;
+        if (removal) await finishDeviceRemoval(dependencies, removal, afterResponse);
         await commitPersonalMutation(dependencies.store.database, async (_tx, mutation) => {
           mutation.bumpResource("machine");
-          if (merged.length) {
-            mutation.bumpResource("tab");
-            mutation.bumpResource("plugin");
-          }
+          // A phone's screen approval may have been set, folded or removed with it.
+          mutation.bumpResource("plugin");
+          if (merged.length) mutation.bumpResource("tab");
         });
         return hostApi["commands.dispatch"].success.parse(result);
       }

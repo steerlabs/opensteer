@@ -217,6 +217,12 @@ class PhoneConnectionRuntime private constructor(context: Context) {
         return Wire.fields("issuedAt" to JsonPrimitive(issuedAt),
             "signature" to JsonPrimitive(storage.sign(current, Proofs.presence(deploymentId, sessionId, command, inputDigest, issuedAt))))
     }
+    /** Which runner this app is, for the ADB shell setting up this phone's screen. Reads, never changes, the enrollment. */
+    @Synchronized fun screenProof(deploymentId: String?, nonce: String?): ScreenProofs.Answer {
+        val current = identity
+        // The Home checks freshness against its own clock, which this phone keeps once it has heard it.
+        return ScreenProofs.answer(current, deploymentId, nonce, iso(now())) { storage.sign(current!!, it) }
+    }
     @Synchronized fun disconnect(): JsonObject {
         val current = identity ?: return Wire.fields("deploymentId" to JsonNull, "runnerId" to JsonNull)
         val deploymentId = current.text("deploymentId")

@@ -5,6 +5,7 @@ import {
 } from "./administration-command.js";
 import {
   createId,
+  deviceDriverRouting,
   OpensteerError,
   type BrowserSourceId,
   type DeviceId,
@@ -13,14 +14,19 @@ import {
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
-import { compileDevicePolicy, type BrowserSessionId } from "@opensteer/protocol";
-import { sql, type Kysely, type Transaction } from "kysely";
+import {
+  compileDevicePolicy,
+  type BrowserSessionId,
+  type StoredDevicePolicy,
+} from "@opensteer/protocol";
+import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import { cancelPending } from "./request-cancellation.js";
+import { selfLessDevicePolicy } from "./device-access-compiler.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import { revokeComputerConnectionsInTransaction } from "./integration-platform-stores.js";
-import { revokeRunner } from "./runner-store.js";
-import { commitPersonalMutation } from "./personal-mutation.js";
-import type { DatabaseSchema } from "./schema.js";
+import { revokeRunner, revokeScreenHelperInTransaction } from "./runner-store.js";
+import { commitPersonalMutation, type PersonalMutation } from "./personal-mutation.js";
+import type { DatabaseSchema, DeviceTable } from "./schema.js";
 import { jsonValue, type ChannelLinks } from "./store-primitives.js";
 
 const removedDeviceAccessPolicy = compileDevicePolicy({
@@ -35,6 +41,12 @@ const removedDeviceAccessPolicy = compileDevicePolicy({
   },
 });
 
+/**
+ * Takes a Runner, a Device or both off their slots. A Device goes with them only while nothing else
+ * drives it: a phone whose app signs out keeps its screen (and the screen keeps the phone), so only
+ * the app's slot is detached and the row stays, holding what a phone without its app can. An
+ * Android phone whose last screen helper goes, with no app, goes too.
+ */
 export async function lockDeviceRemovalInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: { readonly runnerId?: RunnerId; readonly deviceId?: DeviceId },
@@ -50,14 +62,15 @@ export async function lockDeviceRemovalInTransaction(
     )
     .where("detachedAt", "is", null)
     .execute();
-  const removedDeviceIds = input.deviceId
-    ? [input.deviceId]
-    : slots.filter((s) => s.role === "self").map((s) => s.deviceId);
-  const allSlots = removedDeviceIds.length
+  const ownSlots = slots.filter((s) => s.runnerId === input.runnerId);
+  const candidateIds = [
+    ...new Set([...(input.deviceId ? [input.deviceId] : []), ...ownSlots.map((s) => s.deviceId)]),
+  ];
+  const allSlots = candidateIds.length
     ? await transaction
         .selectFrom("deviceDrivers")
         .selectAll()
-        .where("deviceId", "in", removedDeviceIds)
+        .where("deviceId", "in", candidateIds)
         .where("detachedAt", "is", null)
         .execute()
     : [];
@@ -74,9 +87,7 @@ export async function lockDeviceRemovalInTransaction(
       .orderBy("id")
       .forNoKeyUpdate()
       .execute();
-  const deviceIds = [
-    ...new Set([...slots, ...allSlots].map((s) => s.deviceId).concat(removedDeviceIds)),
-  ].sort();
+  const deviceIds = [...candidateIds].sort();
   let lockedDrivers: {
     deviceId: DeviceId;
     role: "self" | "screen";
@@ -84,14 +95,19 @@ export async function lockDeviceRemovalInTransaction(
     generation: string;
     detachedAt: Date | null;
   }[] = [];
+  const devices = new Map<
+    DeviceId,
+    { platform: string | null; accessPolicy: StoredDevicePolicy }
+  >();
   if (deviceIds.length) {
-    await transaction
+    for (const row of await transaction
       .selectFrom("devices")
-      .select("id")
+      .select(["id", "platform", "accessPolicy"])
       .where("id", "in", deviceIds)
       .orderBy("id")
       .forNoKeyUpdate()
-      .execute();
+      .execute())
+      devices.set(row.id, row);
     lockedDrivers = await transaction
       .selectFrom("deviceDrivers")
       .select(["deviceId", "role", "runnerId", "generation", "detachedAt"])
@@ -101,6 +117,17 @@ export async function lockDeviceRemovalInTransaction(
       .orderBy("runnerId")
       .forNoKeyUpdate()
       .execute();
+  }
+  const othersOn = (deviceId: DeviceId) =>
+    allSlots.some((s) => s.deviceId === deviceId && s.runnerId !== input.runnerId);
+  const removedDeviceIds = input.deviceId ? [input.deviceId] : [];
+  const keptDeviceIds: DeviceId[] = [];
+  for (const slot of ownSlots) {
+    if (removedDeviceIds.includes(slot.deviceId) || keptDeviceIds.includes(slot.deviceId)) continue;
+    if (othersOn(slot.deviceId)) {
+      if (slot.role === "self") keptDeviceIds.push(slot.deviceId);
+    } else if (deviceDriverRouting(slot.role, devices.get(slot.deviceId)?.platform) === "direct")
+      removedDeviceIds.push(slot.deviceId);
   }
   const maxGeneration = new Map<string, number>();
   for (const row of lockedDrivers) {
@@ -114,9 +141,9 @@ export async function lockDeviceRemovalInTransaction(
     return next;
   };
   const detachedDeviceBindings: DeviceDriverIdentity[] = [];
-  for (const slot of slots
-    .filter((s) => s.role === "screen" && !removedDeviceIds.includes(s.deviceId))
-    .sort((a, b) => a.deviceId.localeCompare(b.deviceId) || a.runnerId.localeCompare(b.runnerId))) {
+  for (const slot of ownSlots
+    .filter((s) => !removedDeviceIds.includes(s.deviceId))
+    .sort((a, b) => a.deviceId.localeCompare(b.deviceId) || a.role.localeCompare(b.role))) {
     const generation = bumpGeneration(slot.deviceId, slot.role);
     await transaction
       .updateTable("deviceDrivers")
@@ -132,6 +159,16 @@ export async function lockDeviceRemovalInTransaction(
       generation,
     });
   }
+  for (const id of keptDeviceIds.sort())
+    await transaction
+      .updateTable("devices")
+      .set({
+        accessPolicy: jsonValue(selfLessDevicePolicy(devices.get(id)!.accessPolicy)),
+        accessPolicyRevision: sql<number>`access_policy_revision + 1`,
+        updatedAt: new Date(),
+      })
+      .where("id", "=", id)
+      .execute();
   const removedAt = new Date();
   for (const id of removedDeviceIds.sort()) {
     await transaction
@@ -166,7 +203,7 @@ export async function lockDeviceRemovalInTransaction(
       .where("dismissedAt", "is", null)
       .execute();
   }
-  return { removedDeviceIds, detachedDeviceBindings };
+  return { removedDeviceIds, keptDeviceIds, detachedDeviceBindings };
 }
 export async function revokeDeviceBrowserSourcesInTransaction(
   transaction: Transaction<DatabaseSchema>,
@@ -265,13 +302,16 @@ export async function cancelRemovedDeviceRequestsInTransaction(
   input: {
     readonly deviceIds: readonly DeviceId[];
     readonly runnerIds: readonly RunnerId[];
+    /** Devices that stay, though a Runner of theirs that shares their id is going. */
+    readonly keptDeviceIds?: readonly DeviceId[];
     readonly closedBrowserSessions: readonly BrowserSessionId[];
     readonly resolvedAt: Date;
   },
 ): Promise<readonly RequestId[]> {
-  const machineIds = [...new Set<string>([...input.deviceIds, ...input.runnerIds])];
+  const runnerIds = [...new Set<string>([...input.deviceIds, ...input.runnerIds])];
+  const machineIds = runnerIds.filter((id) => !input.keptDeviceIds?.includes(id as DeviceId));
   const sessionIds = [...new Set<string>(input.closedBrowserSessions)];
-  if (!machineIds.length && !sessionIds.length) return [];
+  if (!runnerIds.length && !sessionIds.length) return [];
   const pending = await transaction
     .selectFrom("requests")
     .select("id")
@@ -284,11 +324,15 @@ export async function cancelRemovedDeviceRequestsInTransaction(
                 eb("kind", "in", ["device.access", "machine.full-disk-access"]),
                 eb(sql<string>`payload->>'machineId'`, "in", machineIds),
               ]),
+              accessAskAbout(machineIds),
+            ]
+          : []),
+        ...(runnerIds.length
+          ? [
               eb.and([
                 eb("kind", "=", "browser.password-sign-in"),
-                eb(sql<string>`payload->>'runnerId'`, "in", machineIds),
+                eb(sql<string>`payload->>'runnerId'`, "in", runnerIds),
               ]),
-              accessAskAbout(machineIds),
             ]
           : []),
         ...(sessionIds.length
@@ -344,79 +388,122 @@ export async function removeDevice(
         (await deviceOwnershipIn(transaction, deviceId))?.effectiveOwner !== ownerId)
     )
       throw new OpensteerError({ code: "not_found", message: "Device not found" });
-    const self = await transaction
-      .selectFrom("deviceDrivers")
-      .select("runnerId")
-      .where("deviceId", "=", deviceId)
-      .where("role", "=", "self")
-      .executeTakeFirst();
-    if (self)
-      return revokeRunner(transaction, links, self.runnerId, ownerId, {
-        ...options,
-        allowDeployment: true,
-      });
-    return administrationCommand(transaction, options.administration, async () => {
-      const effects = device.removedAt
-        ? { removedDeviceIds: [deviceId], detachedDeviceBindings: [] as DeviceDriverIdentity[] }
-        : await lockDeviceRemovalInTransaction(transaction, { deviceId });
-      if (!device.removedAt)
-        await transaction
-          .insertInto("securityAudit")
-          .values({
-            id: createId("securityAudit"),
-            action: "device.removed",
-            actorSessionId: null,
-            actorUserId: ownerId,
-            requestId: createId("command"),
-            targetType: "device",
-            targetId: deviceId,
-            metadata: jsonValue({ kind: device.kind }),
-          })
-          .execute();
-      const revokedAt = new Date();
-      const revokedBrowserSources = await revokeDeviceBrowserSourcesInTransaction(
-        transaction,
-        [deviceId],
-        revokedAt,
-      );
-      await clearRemovedDeviceStopsInTransaction(transaction, [deviceId]);
-      const revoked = await revokeComputerConnectionsInTransaction(transaction, { deviceId });
-      const cancelledRequestIds = await cancelRemovedDeviceRequestsInTransaction(transaction, {
-        deviceIds: [deviceId],
-        runnerIds: [],
-        closedBrowserSessions: [],
-        resolvedAt: revokedAt,
-      });
-      const revokedSiteGrantCount = await revokeDeviceBrowserSiteGrantsInTransaction(
-        transaction,
-        [deviceId],
-        revokedAt,
-      );
-      if (revokedBrowserSources.length || revokedSiteGrantCount > 0)
-        mutation.bumpResource("browser-profile");
+    // A phone whose app signed out keeps a detached app slot: only an attached one signs out.
+    const drivers = (
       await transaction
-        .selectFrom("authSessions")
-        .select("id")
+        .selectFrom("deviceDrivers")
+        .select(["runnerId", "role"])
         .where("deviceId", "=", deviceId)
-        .orderBy("id")
-        // FOR UPDATE: Device removal deletes only this Device's bound sessions.
-        .forUpdate()
+        .$if(!device.removedAt, (query) => query.where("detachedAt", "is", null))
+        .orderBy("runnerId")
+        .execute()
+    ).filter((driver) => deviceDriverRouting(driver.role, device.platform) === "direct");
+    const self = drivers.find((driver) => driver.role === "self");
+    const removed = self
+      ? await revokeRunner(transaction, links, self.runnerId, ownerId, {
+          ...options,
+          allowDeployment: true,
+          removeDeviceId: deviceId,
+        })
+      : await removeDriverlessDevice(transaction, mutation, device, ownerId, options);
+    // Its screen helper was enrolled for this phone alone, so it goes with it.
+    let effects = removed;
+    for (const helper of drivers.filter((driver) => driver.role === "screen"))
+      effects = mergeRemovalEffects(
+        effects,
+        await revokeScreenHelperInTransaction(transaction, links, helper.runnerId, ownerId, {
+          allowDeployment: true,
+        }),
+      );
+    return effects;
+  });
+}
+
+/** Both removals, each item once. */
+export function mergeRemovalEffects(
+  a: DeviceRemovalEffects,
+  b: DeviceRemovalEffects,
+): DeviceRemovalEffects {
+  const merged = {} as Record<string, unknown[]>;
+  for (const key of Object.keys(a) as (keyof DeviceRemovalEffects)[])
+    merged[key] = [...new Set([...a[key], ...b[key]])];
+  return merged as unknown as DeviceRemovalEffects;
+}
+
+async function removeDriverlessDevice(
+  transaction: Transaction<DatabaseSchema>,
+  mutation: PersonalMutation,
+  device: Selectable<DeviceTable>,
+  ownerId: UserId,
+  options: { readonly administration?: AdministrationCommandIdentity | undefined },
+): Promise<DeviceRemovalEffects> {
+  const deviceId = device.id;
+  return administrationCommand(transaction, options.administration, async () => {
+    const effects = device.removedAt
+      ? {
+          removedDeviceIds: [deviceId],
+          keptDeviceIds: [],
+          detachedDeviceBindings: [] as DeviceDriverIdentity[],
+        }
+      : await lockDeviceRemovalInTransaction(transaction, { deviceId });
+    if (!device.removedAt)
+      await transaction
+        .insertInto("securityAudit")
+        .values({
+          id: createId("securityAudit"),
+          action: "device.removed",
+          actorSessionId: null,
+          actorUserId: ownerId,
+          requestId: createId("command"),
+          targetType: "device",
+          targetId: deviceId,
+          metadata: jsonValue({ kind: device.kind }),
+        })
         .execute();
-      const ended = await transaction
-        .deleteFrom("authSessions")
-        .where("deviceId", "=", deviceId)
-        .returning("id")
-        .execute();
-      if (!device.removedAt) mutation.bumpResource("machine");
-      return {
-        ...effects,
-        endedSessionIds: ended.map((r) => r.id),
-        deletedBrowserProfiles: [],
-        cancelledRequestIds: [...revoked.cancelledRequestIds, ...cancelledRequestIds],
-        closedBrowserSessions: [],
-        revokedBrowserSources,
-        revokedComputerConnectionIds: revoked.connectionIds,
-      };
+    const revokedAt = new Date();
+    const revokedBrowserSources = await revokeDeviceBrowserSourcesInTransaction(
+      transaction,
+      [deviceId],
+      revokedAt,
+    );
+    await clearRemovedDeviceStopsInTransaction(transaction, [deviceId]);
+    const revoked = await revokeComputerConnectionsInTransaction(transaction, { deviceId });
+    const cancelledRequestIds = await cancelRemovedDeviceRequestsInTransaction(transaction, {
+      deviceIds: [deviceId],
+      runnerIds: [],
+      closedBrowserSessions: [],
+      resolvedAt: revokedAt,
     });
+    const revokedSiteGrantCount = await revokeDeviceBrowserSiteGrantsInTransaction(
+      transaction,
+      [deviceId],
+      revokedAt,
+    );
+    if (revokedBrowserSources.length || revokedSiteGrantCount > 0)
+      mutation.bumpResource("browser-profile");
+    await transaction
+      .selectFrom("authSessions")
+      .select("id")
+      .where("deviceId", "=", deviceId)
+      .orderBy("id")
+      // FOR UPDATE: Device removal deletes only this Device's bound sessions.
+      .forUpdate()
+      .execute();
+    const ended = await transaction
+      .deleteFrom("authSessions")
+      .where("deviceId", "=", deviceId)
+      .returning("id")
+      .execute();
+    if (!device.removedAt) mutation.bumpResource("machine");
+    return {
+      ...effects,
+      revokedRunnerIds: [],
+      endedSessionIds: ended.map((r) => r.id),
+      deletedBrowserProfiles: [],
+      cancelledRequestIds: [...revoked.cancelledRequestIds, ...cancelledRequestIds],
+      closedBrowserSessions: [],
+      revokedBrowserSources,
+      revokedComputerConnectionIds: revoked.connectionIds,
+    };
   });
 }

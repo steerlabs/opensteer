@@ -12,6 +12,13 @@ export * from "./mock-personal-host.js";
 export { mockDeviceAccessRequest } from "./mock-devices.js";
 export { mockDeviceMachine } from "./mock-device-machine.js";
 export * from "./mock-screen-devices.js";
+export {
+  mockGalaxyRunnerId,
+  mockLabPixelDeviceId,
+  mockPhone,
+  mockUnifiedPhones,
+  type MockPhone,
+} from "./mock-phones.js";
 export * from "./mock-iphone-setup.js";
 
 export { mockInputQueue } from "./mock-scoped-personal.js";

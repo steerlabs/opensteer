@@ -259,11 +259,8 @@ function mobileClient(): MobileRoot {
       ? async (leave) => {
           const host = mockHosts.get(leave.deploymentId);
           if (host === undefined) return "unreachable";
-          await host.dispatch({
-            idempotencyKey: `leave:${leave.runnerId}`,
-            machineId: leave.runnerId,
-            type: "machine.revoke",
-          });
+          // As the Home's signed leave: a phone whose screen control stays keeps its row.
+          await host.mockPhoneLeave(leave.runnerId);
           return "removed";
         }
       : networkLeaveDelivery((input, init) => mobileHostFetch(input, init)),
@@ -975,7 +972,12 @@ function DeploymentDeviceConnectedNotice(props: {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const visible = visibleDeviceConnectedNotices(notices, null).filter(
-    (entry) => !isThisPhoneDevice(enrollment, props.deploymentId, entry.deviceId),
+    (entry) =>
+      !isThisPhoneDevice(
+        enrollment,
+        props.deploymentId,
+        machines.find(({ id }) => id === entry.deviceId) ?? { id: entry.deviceId },
+      ),
   );
   const notice = visible[0] ?? null;
   if (notice === null) return null;
@@ -994,6 +996,7 @@ function DeploymentDeviceConnectedNotice(props: {
     const live = machines.find((candidate) => candidate.id === notice.deviceId);
     const target = live ?? {
       id: notice.deviceId,
+      device: null,
       kind: "computer" as const,
       name: notice.name,
       ownership: "mine" as const,

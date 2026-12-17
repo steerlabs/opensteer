@@ -35,6 +35,21 @@ describe("a phone screen as a selected grant reads it", () => {
     expect(lentPhoneDisplay(self, lent).driver).toEqual(self.driver);
   });
 
+  it("keeps an Android phone's screen helper, which is the phone's, not a Mac's", () => {
+    const android = {
+      definitionId: "android-phone",
+      driver: {
+        role: "screen",
+        runnerId: "rnr_helper",
+        runnerName: "Screen Control",
+        generation: 3,
+      },
+      control: { state: "ready" },
+      setup: { location: "android-usb" },
+    };
+    expect(lentPhoneDisplay(android, lent)).toEqual(android);
+  });
+
   it("opensteer_state's device view projects the screen the same way", () => {
     const view = lentMachineView(
       {

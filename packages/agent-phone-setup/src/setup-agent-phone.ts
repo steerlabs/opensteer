@@ -1,8 +1,15 @@
-import type { RunnerId } from "@opensteer/core";
+import {
+  phoneScreenProofAction,
+  phoneScreenProofComponent,
+  type DeploymentId,
+  type DeviceId,
+  type RunnerId,
+} from "@opensteer/core";
 import {
   AgentPhoneArtifactManifestSchema,
   AgentPhonePairingSchema,
   AgentPhoneSetupStatusSchema,
+  PhoneScreenProofSchema,
   agentPhoneAccessibilityService,
   agentPhoneMinSdk,
   agentPhonePackageName,
@@ -15,11 +22,20 @@ import {
   type AgentPhoneIssueCode,
   type AgentPhonePairing,
   type AgentPhoneSetupStatus,
+  type PhoneScreenAccess,
+  type PhoneScreenEnrollment,
+  type PhoneScreenProof,
+  type PhoneScreenTarget,
 } from "@opensteer/protocol";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { delay } from "@opensteer/shared/delay";
 import { apkSignedOnlyBy } from "./apk-signing.js";
-import type { AgentPhoneEnrollmentSlot, AgentPhoneEnrollments } from "./enrollments.js";
+import {
+  asksFor,
+  type AgentPhoneEnrollmentRequest,
+  type AgentPhoneEnrollmentSlot,
+  type AgentPhoneEnrollments,
+} from "./enrollments.js";
 
 /* ------------------------------------------------------------------------- *
  * Ports
@@ -58,26 +74,39 @@ export interface AgentPhoneEnrollment {
   readonly token: string;
 }
 
+/** The Host refused a screen for the phone it named, because the phone on the cable is another. */
+interface DifferentPhone {
+  readonly kind: "different-phone";
+  /** The Host's words, which name the phone this one is. */
+  readonly detail: string;
+}
+
 export type AgentPhoneMintResult =
   | { readonly kind: "minted"; readonly enrollment: AgentPhoneEnrollment }
   /** A Personal Deployment with remote access off has nowhere for a phone to arrive. */
-  | { readonly kind: "remote-access-off" };
+  | { readonly kind: "remote-access-off" }
+  | DifferentPhone
+  /** The Host refused for another reason, so nothing was minted; `error` says why. */
+  | { readonly kind: "refused"; readonly error: Error };
 
 export type AgentPhoneTargetResult =
   | { readonly kind: "target"; readonly target: AgentPhoneHostTarget }
   /** A Personal Deployment with remote access off has nowhere for a phone to arrive. */
   | { readonly kind: "remote-access-off" };
 
+export type AgentPhoneScreenAttachResult =
+  { readonly kind: "attached"; readonly deviceId: DeviceId } | DifferentPhone;
+
 /** The owner's own session with the Deployment the phone joins. */
 export interface AgentPhoneSetupHostPort {
   /**
    * `runner.enrollment.createPhone`. The Host answers one key with one
-   * enrollment, however often it is asked.
+   * enrollment, however often it is asked. With `screen`, the helper that
+   * redeems it becomes that phone's screen, with its access.
    */
-  mintEnrollment(input: {
-    readonly idempotencyKey: string;
-    readonly name: string;
-  }): Promise<AgentPhoneMintResult>;
+  mintEnrollment(
+    input: AgentPhoneEnrollmentRequest & { readonly idempotencyKey: string },
+  ): Promise<AgentPhoneMintResult>;
   /**
    * `runner.enrollment.retire`: makes the owner's enrollment unusable at once,
    * or says why it already was. Whichever it answers, no phone can redeem the
@@ -93,9 +122,17 @@ export interface AgentPhoneSetupHostPort {
    * brought up to date without minting.
    */
   pairingTarget(): Promise<AgentPhoneTargetResult>;
-  /** Whether the phone's `android-phone` connection exists at any access. */
+  /**
+   * `phone.screen.attach`: a helper already enrolled here becomes the screen
+   * of the phone the Host resolves `target` to, with `access`. The Host
+   * changes nothing, and asks no presence, when it already is.
+   */
+  attachScreen(
+    input: PhoneScreenEnrollment & { readonly runnerId: RunnerId },
+  ): Promise<AgentPhoneScreenAttachResult>;
+  /** An older Home: whether the phone's `android-phone` connection exists at any access. */
   phoneConnected(input: { readonly runnerId: RunnerId }): Promise<boolean>;
-  /** The owner's `integration.computer.setup.set` for initial read-write access. */
+  /** An older Home: the owner's `integration.computer.setup.set` for initial read-write access. */
   setInitialAccess(input: { readonly runnerId: RunnerId }): Promise<void>;
 }
 
@@ -143,6 +180,11 @@ type AgentPhoneSetupIssueCode =
   | "android-too-old"
   | "artifact-invalid"
   | "configure-failed"
+  /**
+   * The phone on the cable is not the phone screen setup is for: it is
+   * another phone of the Deployment's, which the detail names.
+   */
+  | "different-phone"
   | "install-failed"
   | "paired-elsewhere"
   | "pairing-timed-out"
@@ -159,13 +201,29 @@ export interface AgentPhoneSetupIssue {
 }
 
 export type AgentPhoneSetupResult =
-  | { readonly outcome: "done"; readonly runnerId: RunnerId }
+  | {
+      /**
+       * The phone whose screen the helper now is; null on an older Home, where
+       * the helper is a phone of its own.
+       */
+      readonly deviceId: DeviceId | null;
+      readonly outcome: "done";
+      readonly runnerId: RunnerId;
+    }
   | {
       readonly issue: AgentPhoneSetupIssue;
       readonly outcome: "issue";
       /** The phone's computer, once the Host has it. */
       readonly runnerId: RunnerId | null;
     };
+
+/** The screen control a person asks setup for. */
+export interface AgentPhoneScreenSetup {
+  /** A phone of the Deployment's, or a new one. */
+  readonly target: PhoneScreenTarget;
+  /** What agents may do with the screen once it is set up. */
+  readonly access: PhoneScreenAccess;
+}
 
 interface SetupAgentPhoneOptions {
   readonly adb: AgentPhoneAdb;
@@ -182,6 +240,13 @@ interface SetupAgentPhoneOptions {
   readonly host: AgentPhoneSetupHostPort;
   readonly onStep: (step: AgentPhoneSetupStep) => void;
   readonly runnerName: string;
+  /**
+   * Screen control for a phone, on a Home that serves `unified-phones-v1`: the
+   * helper becomes that phone's screen, with its access, in the step that
+   * pairs it. Omitted for an older Home, which pairs the helper as a phone of
+   * its own and gives it read-write access afterwards.
+   */
+  readonly screen?: AgentPhoneScreenSetup;
   readonly signal: AbortSignal;
 }
 
@@ -205,10 +270,21 @@ const maxEnrollmentAttempts = 3;
 const accessibilityServicesKey = "enabled_accessibility_services";
 /** Bounds reading an installed APK that may not be ours at all. */
 const maxInstalledApkBytes = 64 * 1_024 * 1_024;
+/** The Opensteer app, which says which phone it is when the shell asks its receiver. */
+const opensteerAppPackage = phoneScreenProofComponent.slice(
+  0,
+  phoneScreenProofComponent.indexOf("/"),
+);
+/** Random bytes in each proof's nonce. */
+const proofNonceBytes = 32;
+/** `Activity.RESULT_OK`, as `am broadcast` prints a receiver's result code. */
+const androidResultOk = -1;
 
 /**
- * Makes the phone on the other end of `adb` an Opensteer Computer of the
- * Deployment `host` speaks for, or says exactly why it could not.
+ * Gives Opensteer's agents the screen of the phone on the other end of `adb`
+ * — as the screen of the phone `screen` names in the Deployment `host` speaks
+ * for, or on an older Home as a phone of its own — or says exactly why it
+ * could not.
  *
  * Every step reads the phone before changing it, so running setup again — on
  * a phone that was unplugged halfway, or one already finished — continues
@@ -296,10 +372,9 @@ class PhoneSetup {
     const phone = await this.#inspect(manifest);
     await this.#install(manifest);
     await this.#configure(phone);
-    const runnerId = await this.#pair();
-    await this.#setInitialAccess(runnerId);
+    const { deviceId, runnerId } = await this.#pair();
     this.#emit({ step: "done" });
-    return { outcome: "done", runnerId };
+    return { deviceId, outcome: "done", runnerId };
   }
 
   #emit(step: AgentPhoneSetupStep): void {
@@ -329,7 +404,9 @@ class PhoneSetup {
 
   async #verifyArtifact(): Promise<AgentPhoneArtifactManifest> {
     const parsed = AgentPhoneArtifactManifestSchema.safeParse(this.#artifact.manifest);
-    if (!parsed.success) stop("artifact-invalid", "The Agent Phone manifest is not valid.");
+    if (!parsed.success) {
+      stop("artifact-invalid", "The Opensteer Screen Control manifest is not valid.");
+    }
     const manifest = parsed.data;
     const { bytes } = this.#artifact;
     if (bytes.byteLength !== manifest.apkSize) {
@@ -525,7 +602,9 @@ class PhoneSetup {
         if (!last.accessibility.connected) {
           stop("accessibility-failed", "Android has not started the app's accessibility service.");
         }
-        if (!updatesAllowed) stop("configure-failed", "Android did not allow Agent Phone updates.");
+        if (!updatesAllowed) {
+          stop("configure-failed", "Android did not allow Opensteer Screen Control updates.");
+        }
         if (!projectionAllowed)
           stop("configure-failed", "Android did not allow screen projection.");
         stop("configure-failed", "Android did not exempt the app from battery optimization.");
@@ -608,7 +687,7 @@ class PhoneSetup {
 
   /* ---- Pair -------------------------------------------------------------- */
 
-  async #pair(): Promise<RunnerId> {
+  async #pair(): Promise<{ readonly deviceId: DeviceId | null; readonly runnerId: RunnerId }> {
     this.#emit({ step: "pair" });
     // Asked first: a Deployment with no route for a phone stops setup before
     // the phone is unpaired from anywhere or handed anything.
@@ -616,6 +695,15 @@ class PhoneSetup {
     this.#signal.throwIfAborted();
     if (answer.kind === "remote-access-off") stop("remote-access-off");
     const { target } = answer;
+    const runnerId = await this.#join(target);
+    return { deviceId: await this.#grantScreen(runnerId, target.deploymentId), runnerId };
+  }
+
+  /**
+   * The phone's runner, online for this Deployment: one already enrolled
+   * here, one redeeming an earlier run's enrollment, or one redeeming a new one.
+   */
+  async #join(target: AgentPhoneHostTarget): Promise<RunnerId> {
     let status = await this.#requireStatus();
     if (status.pairing && status.pairing.deploymentId !== target.deploymentId) {
       status = await this.#unpairElsewhere(status.pairing.hostUrl);
@@ -636,7 +724,7 @@ class PhoneSetup {
       const outcome = await this.#awaitEnrollment(pairing.enrollmentId, target.hostUrl);
       if (typeof outcome === "string") return outcome;
     }
-    return this.#mintAndPair(pairing?.enrollmentId ?? null);
+    return this.#mintAndPair(pairing?.enrollmentId ?? null, target.deploymentId);
   }
 
   async #unpairElsewhere(hostUrl: string): Promise<AgentPhoneSetupStatus> {
@@ -653,10 +741,11 @@ class PhoneSetup {
   }
 
   /** `spent` is an enrollment the phone holds and has reported dead. */
-  async #mintAndPair(spent: string | null): Promise<RunnerId> {
+  async #mintAndPair(spent: string | null, deploymentId: DeploymentId): Promise<RunnerId> {
+    const request = await this.#request(deploymentId);
     let dead = spent;
     for (let attempt = 1; ; attempt += 1) {
-      const enrollment = await this.#enrollment(dead);
+      const enrollment = await this.#enrollment(dead, request);
       await this.#command(
         agentPhoneSetupActions.pair,
         AgentPhonePairingSchema.parse({
@@ -682,35 +771,48 @@ class PhoneSetup {
   /**
    * The dialog's enrollment for this phone. The current slot's is sent again —
    * however little time it has left, and minted again under its own key when
-   * that answer was lost — until the phone reports it dead or a different phone
-   * needs one. Only once the Host has retired it, or says it was already
-   * redeemed or expired, is the next slot opened, so the dialog never holds two
-   * enrollments that could be redeemed.
+   * that answer was lost — until the phone reports it dead or a different phone,
+   * name or screen needs one. Only once the Host has retired it, says it was
+   * already redeemed or expired, or refused to mint it, is the next slot
+   * opened, so the dialog never holds two enrollments that could be redeemed.
    */
-  async #enrollment(dead: string | null): Promise<AgentPhoneEnrollment> {
+  async #enrollment(
+    dead: string | null,
+    request: AgentPhoneEnrollmentRequest,
+  ): Promise<AgentPhoneEnrollment> {
     const { enrollments } = this.#options;
-    const runnerName = this.#runnerName;
-    let slot = enrollments.current(runnerName);
-    if (slot.name !== runnerName || (dead !== null && slot.enrollment?.enrollmentId === dead)) {
-      const { enrollmentId } = await this.#minted(slot);
-      await this.#host.retireEnrollment({ enrollmentId });
-      this.#signal.throwIfAborted();
-      slot = enrollments.next(slot, runnerName);
+    let slot = enrollments.current(request);
+    if (!asksFor(slot, request) || (dead !== null && slot.enrollment?.enrollmentId === dead)) {
+      const minted = await this.#minted(slot);
+      // A mint the Host refused made nothing that needs retiring.
+      if (minted.kind === "minted") {
+        await this.#host.retireEnrollment({ enrollmentId: minted.enrollment.enrollmentId });
+        this.#signal.throwIfAborted();
+      }
+      slot = enrollments.next(slot, request);
     }
-    return this.#minted(slot);
+    const minted = await this.#minted(slot);
+    if (minted.kind === "minted") return minted.enrollment;
+    if (minted.kind === "different-phone") stop("different-phone", minted.detail);
+    throw minted.error;
   }
 
-  /** The slot's enrollment, asked of the Host under the slot's own key until it answers. */
-  async #minted(slot: AgentPhoneEnrollmentSlot): Promise<AgentPhoneEnrollment> {
-    if (slot.enrollment !== null) return slot.enrollment;
-    const minted = await this.#host.mintEnrollment({
-      idempotencyKey: slot.idempotencyKey,
-      name: slot.name,
-    });
+  /**
+   * The slot's enrollment, asked of the Host under the slot's own key, with
+   * the slot's own request, until it answers. A slot the Host refused is let
+   * go: nothing was minted under its key.
+   */
+  async #minted(
+    slot: AgentPhoneEnrollmentSlot,
+  ): Promise<Exclude<AgentPhoneMintResult, { readonly kind: "remote-access-off" }>> {
+    if (slot.enrollment !== null) return { enrollment: slot.enrollment, kind: "minted" };
+    const { enrollment: _none, ...request } = slot;
+    const minted = await this.#host.mintEnrollment(request);
     this.#signal.throwIfAborted();
     if (minted.kind === "remote-access-off") stop("remote-access-off");
-    slot.enrollment = minted.enrollment;
-    return minted.enrollment;
+    if (minted.kind === "minted") slot.enrollment = minted.enrollment;
+    else this.#options.enrollments.refused(slot);
+    return minted;
   }
 
   /**
@@ -805,7 +907,92 @@ class PhoneSetup {
     );
   }
 
-  /* ---- Initial access ---------------------------------------------------- */
+  /* ---- Which phone, and its screen --------------------------------------- */
+
+  /** What a mint asks the Host for. */
+  async #request(deploymentId: DeploymentId): Promise<AgentPhoneEnrollmentRequest> {
+    const screen = await this.#screen(deploymentId);
+    return screen === undefined ? { name: this.#runnerName } : { name: this.#runnerName, screen };
+  }
+
+  /**
+   * The screen control asked for, read from the phone as it is asked: what
+   * the phone says about which phone it is — its serial, hashed for this
+   * Deployment, and the Opensteer app's signed word when the app is there to
+   * give it. Either may be missing; the Host then goes by the phone the
+   * person chose, and by the one the helper already is the screen of.
+   */
+  async #screen(deploymentId: DeploymentId): Promise<PhoneScreenEnrollment | undefined> {
+    const screen = this.#options.screen;
+    if (screen === undefined) return undefined;
+    const identityHash = await this.#identityHash(deploymentId);
+    const proof = await this.#appProof(deploymentId);
+    this.#signal.throwIfAborted();
+    return {
+      access: screen.access,
+      target: screen.target,
+      ...(identityHash === null ? {} : { identityHash }),
+      ...(proof === null ? {} : { proof }),
+    };
+  }
+
+  async #identityHash(deploymentId: DeploymentId): Promise<string | null> {
+    const serial = (await this.#adb.getProp("ro.serialno")).trim();
+    // Some builds report a placeholder that many phones share, which names none of them.
+    if (!serial || /^(?:unknown|0123456789abcdef)$/iu.test(serial)) return null;
+    return sha256Hex(new TextEncoder().encode(`${deploymentId}:android:${serial}`));
+  }
+
+  /**
+   * The Opensteer app's proof that it is this phone's app in `deploymentId`,
+   * signed for a nonce of this run's. Only the ADB shell may ask for it. An
+   * app that is missing, predates the receiver, is not enrolled there, or
+   * answers anything else gives none, and setup goes on without it.
+   */
+  async #appProof(deploymentId: DeploymentId): Promise<PhoneScreenProof | null> {
+    const installed = await this.#adb.shell(["pm", "path", opensteerAppPackage]);
+    if (installed.exitCode !== 0 || !installed.stdout.includes("package:")) return null;
+    const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(proofNonceBytes)));
+    const answer = await this.#adb.shell([
+      "am",
+      "broadcast",
+      // A force-stopped app is still this phone's app, and ordinary broadcasts skip it.
+      "--include-stopped-packages",
+      "-n",
+      phoneScreenProofComponent,
+      "-a",
+      phoneScreenProofAction,
+      "--es",
+      "deploymentId",
+      deploymentId,
+      "--es",
+      "nonce",
+      nonce,
+    ]);
+    const completed = completedLine(answer.stdout);
+    if (answer.exitCode !== 0 || completed === undefined) return null;
+    return proofFrom(completed, deploymentId, nonce);
+  }
+
+  /**
+   * Agents' access to the phone's screen. An older Home makes the helper a
+   * phone of its own and grants it read-write once, keeping whatever its
+   * owner chose since. Otherwise the helper becomes the screen of the phone
+   * setup is for, and the Host names that phone. A helper that just redeemed
+   * an enrollment carrying the same ask already is, so the Host changes
+   * nothing; a proof read now cannot have gone stale on the way.
+   */
+  async #grantScreen(runnerId: RunnerId, deploymentId: DeploymentId): Promise<DeviceId | null> {
+    const screen = await this.#screen(deploymentId);
+    if (screen === undefined) {
+      await this.#setInitialAccess(runnerId);
+      return null;
+    }
+    const result = await this.#host.attachScreen({ ...screen, runnerId });
+    this.#signal.throwIfAborted();
+    if (result.kind === "different-phone") stop("different-phone", result.detail, runnerId);
+    return result.deviceId;
+  }
 
   async #setInitialAccess(runnerId: RunnerId): Promise<void> {
     // Preserve the owner's current access, including a lowered read connection.
@@ -838,19 +1025,19 @@ class PhoneSetup {
       case agentPhoneSetupResultCodes.notEnrolled:
         return stop(
           "phone-app-refused",
-          "The Agent Phone app on the phone has no enrollment to move.",
+          "Opensteer Screen Control on the phone has no enrollment to move.",
           runnerId,
         );
       case agentPhoneSetupResultCodes.invalidPayload:
         return stop(
           "phone-app-refused",
-          `The Agent Phone app on the phone could not read ${named.payload}.`,
+          `Opensteer Screen Control on the phone could not read ${named.payload}.`,
           runnerId,
         );
       default:
         return stop(
           "phone-app-refused",
-          `The Agent Phone app answered ${named.command} with ${code}.`,
+          `Opensteer Screen Control answered ${named.command} with ${code}.`,
           runnerId,
         );
     }
@@ -869,10 +1056,7 @@ class PhoneSetup {
       action,
       ...extras,
     ]);
-    const completed = result.stdout
-      .split("\n")
-      .map((line) => line.trim())
-      .find((line) => line.startsWith("Broadcast completed: result="));
+    const completed = completedLine(result.stdout);
     if (result.exitCode !== 0 || completed === undefined) {
       stop("phone-app-unresponsive", (result.stderr || result.stdout).trim() || null);
     }
@@ -881,17 +1065,7 @@ class PhoneSetup {
 
   async #readStatus(): Promise<AgentPhoneSetupStatus | null> {
     const completed = await this.#broadcast(agentPhoneSetupActions.status);
-    // `am` prints the result data between quotes without escaping it, so the
-    // JSON runs to the line's last quote.
-    const data = /^Broadcast completed: result=-?[0-9]+, data="(.*)"$/u.exec(completed)?.[1];
-    if (data === undefined) return null;
-    let decoded: unknown;
-    try {
-      decoded = JSON.parse(data);
-    } catch {
-      return null;
-    }
-    const parsed = AgentPhoneSetupStatusSchema.safeParse(decoded);
+    const parsed = AgentPhoneSetupStatusSchema.safeParse(resultJson(completed));
     return parsed.success ? parsed.data : null;
   }
 
@@ -916,9 +1090,48 @@ class PhoneSetup {
  * What Android prints
  * ------------------------------------------------------------------------- */
 
+/** The line `am broadcast` prints once the receivers have answered. */
+function completedLine(stdout: string): string | undefined {
+  return stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line.startsWith("Broadcast completed: result="));
+}
+
 /** The receiver's answer to a command, from the line `am broadcast` prints. */
 function resultCode(completed: string): number {
   return Number(/^Broadcast completed: result=(-?[0-9]+)/u.exec(completed)?.[1]);
+}
+
+/** The receiver's result data, read as JSON; undefined when it sent none that parses. */
+function resultJson(completed: string): unknown {
+  // `am` prints the result data between quotes without escaping it, so the
+  // JSON runs to the line's last quote.
+  const data = /^Broadcast completed: result=-?[0-9]+, data="(.*)"$/u.exec(completed)?.[1];
+  if (data === undefined) return undefined;
+  try {
+    return JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The Opensteer app's proof, when its receiver answered with one for this
+ * Deployment and this nonce: `Activity.RESULT_OK` and
+ * `{"version":1,"deploymentId",...PhoneScreenProof}`.
+ */
+function proofFrom(
+  completed: string,
+  deploymentId: DeploymentId,
+  nonce: string,
+): PhoneScreenProof | null {
+  const answer = resultCode(completed) === androidResultOk ? resultJson(completed) : undefined;
+  if (typeof answer !== "object" || answer === null || Array.isArray(answer)) return null;
+  const { deploymentId: answeredFor, version, ...signed } = answer as Record<string, unknown>;
+  if (version !== 1 || answeredFor !== deploymentId) return null;
+  const proof = PhoneScreenProofSchema.safeParse(signed);
+  return proof.success && proof.data.nonce === nonce ? proof.data : null;
 }
 
 function enabledServices(value: string): string[] {

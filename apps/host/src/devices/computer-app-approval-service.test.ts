@@ -57,7 +57,7 @@ function fixture(pending = request, compatibilityReason: string | null = null) {
     connections: { assertOwner: vi.fn(async () => undefined) },
     requireDeviceSelfRunnerId: vi.fn(async () => runnerId),
     getDeviceSelfRunnerId: vi.fn(async () => runnerId),
-    requireSelfDeviceId: vi.fn(async () => deviceId),
+    requireRunnerHomeDeviceId: vi.fn(async () => deviceId),
     computerAppRunner: vi.fn(async () => null),
     requestDeviceComputerAppSetup: vi.fn(),
     requestDeviceComputerAppAccess: vi.fn(),

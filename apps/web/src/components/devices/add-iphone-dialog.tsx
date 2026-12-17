@@ -1,38 +1,30 @@
-import { AccessEditor } from "../access/editor.js";
-import { ScreenRule } from "../access/device.js";
-import { computerUseView, accessCopy } from "@opensteer/client/access";
 import { type DeploymentId } from "@opensteer/core";
-import { deviceSwitchOn } from "@opensteer/client/computers";
 import { type HostClient, type HostSnapshot, type IphoneSetupPort } from "@opensteer/client/host";
 import {
   iphoneScreenKeepAwakeTip,
   phoneScreenAttachedMacs,
   phoneScreenMac,
-  phoneUseView,
+  phoneScreenKeeps,
 } from "@opensteer/client/integrations";
 import { useHostSelector } from "@opensteer/client/react";
-import type { IphoneScreenAttachCommand, MachineSummary } from "@opensteer/protocol";
+import type { IphoneScreenAttachCommand } from "@opensteer/protocol";
 import {
   DesktopIphoneSetupReasonSchema,
   type DesktopIphoneSetupReason,
   type DesktopIphoneSetupStatus,
 } from "@opensteer/protocol/desktop";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router";
-import { act, failureWords } from "../use-action.js";
-import { useComputerAppData } from "../computer-apps/computer-apps-section.js";
 import { SetupStage, type SetupStageProps } from "../computers/setup-stage.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { OptionRow } from "../option-row.js";
-import { deviceRoute } from "./device-routes.js";
-import { setIphoneAgentAccess, type IphoneAgentAccess } from "./iphone-agent-access.js";
 import { IphoneSetupNeeds, type NeedMarks } from "./iphone-setup-needs.js";
 import {
   iphoneSetupWords,
   iphoneStageLabels,
   type IphoneSetupWords,
 } from "./iphone-setup-words.js";
+import { PhoneScreenFinishFooter, phoneScreenFinishStage } from "./phone-screen-finish.js";
 
 type Status = DesktopIphoneSetupStatus;
 type Candidate = Status["candidates"][number];
@@ -52,8 +44,9 @@ const ignore = () => undefined;
  * Adding an iPhone whose screen this Mac controls, over USB or the same Wi‑Fi.
  * Setup runs in Opensteer on this Mac and drives itself; the dialog is a view
  * of the status it pushes, and sends only the person's decisions. Closing it
- * cancels setup. With `existing`, it fixes that iPhone's setup under its own
- * name; the Host keeps its approvals, tab and Stops.
+ * cancels setup. With `existing`, it gives that iPhone its first screen, or
+ * fixes its setup under its own name; the Host keeps its approvals, tab and
+ * Stops.
  */
 export function AddIphoneDialog({
   addingMac = false,
@@ -61,6 +54,7 @@ export function AddIphoneDialog({
   deploymentId,
   deploymentName,
   existing,
+  onBack,
   onClose,
   port,
 }: {
@@ -69,6 +63,8 @@ export function AddIphoneDialog({
   readonly deploymentId: DeploymentId;
   readonly deploymentName: string;
   readonly existing?: ExistingIphoneTarget;
+  /** Back to the step that opened it, in Add a device, which it takes over from in place. */
+  readonly onBack?: () => void;
   readonly onClose: () => void;
   readonly port: IphoneSetupPort;
 }) {
@@ -98,6 +94,8 @@ export function AddIphoneDialog({
     ? (machines.find((machine) => machine.id === status.deviceId) ?? null)
     : null;
   const shownName = name ?? status?.suggestedName ?? status?.phone?.name ?? "";
+  // A new iPhone, or one's first screen, ends on what agents may now do with it.
+  const finished = status?.state === "done" && (!again || firstScreen) ? added : null;
 
   // A decision takes focus when it appears, so the keyboard lands on the answer.
   const decisionKey = status?.state === "decide" ? `${status.setupId}:${status.action}` : null;
@@ -345,7 +343,7 @@ export function AddIphoneDialog({
           detail: pairingAdditionalMac
             ? `This Mac can see its screen. ${againName} automatically uses whichever of your Macs is nearby, keeping its name, approvals and tab.`
             : again
-              ? `This Mac can see its screen. ${againName} keeps its name, approvals and tab.`
+              ? `This Mac can see its screen. ${againMachine ? phoneScreenKeeps(againMachine, againName) : `${againName} keeps its name and tab.`}`
               : "This Mac can see its screen. This is the name you and your agent will see.",
           icon: "eye",
           step,
@@ -363,36 +361,19 @@ export function AddIphoneDialog({
         const reach = status.wifiEnabled
           ? "It works while it’s plugged into this Mac or on the same Wi‑Fi."
           : "It works while it’s plugged into this Mac.";
+        if (finished)
+          return phoneScreenFinishStage({
+            client,
+            detail: reach,
+            machine: finished,
+            tip: (
+              <p className="iphone-setup__tip">
+                <Icon name="lightbulb" />
+                <span>{iphoneScreenKeepAwakeTip}</span>
+              </p>
+            ),
+          });
         return {
-          actions:
-            added && !again ? (
-              <Link className="btn btn--primary" onClick={onClose} to={deviceRoute(added.id)}>
-                Open the iPhone’s page
-              </Link>
-            ) : null,
-          body:
-            added && !again ? (
-              <div className="phone-setup__more iphone-setup__done">
-                {client.accessRulesAvailable?.() ? (
-                  <AccessEditor client={client}>
-                    {(editor) => {
-                      const device = editor.view.devices.find((d) => d.deviceId === added.id);
-                      return device ? (
-                        <ScreenRule page={computerUseView(device)} editor={editor} />
-                      ) : (
-                        <p className="settings-footnote">{accessCopy.missing}</p>
-                      );
-                    }}
-                  </AccessEditor>
-                ) : (
-                  <AgentAccessChoice client={client} machine={added} />
-                )}
-                <p className="iphone-setup__tip">
-                  <Icon name="lightbulb" />
-                  <span>{iphoneScreenKeepAwakeTip}</span>
-                </p>
-              </div>
-            ) : null,
           detail: pairingAdditionalMac
             ? `${reach} ${shown} automatically switches between your Macs when nearby.`
             : again
@@ -412,10 +393,22 @@ export function AddIphoneDialog({
   const done = status?.state === "done";
   return (
     <Dialog
+      continued={onBack !== undefined}
       footer={
-        <button className="btn" onClick={onClose} type="button">
-          {done ? "Done" : "Cancel"}
-        </button>
+        finished ? (
+          <PhoneScreenFinishFooter client={client} machine={finished} onClose={onClose} />
+        ) : (
+          <>
+            {onBack && !done ? (
+              <button className="btn btn--ghost" onClick={onBack} type="button">
+                Back
+              </button>
+            ) : null}
+            <button className="btn" onClick={onClose} type="button">
+              {done ? "Done" : "Cancel"}
+            </button>
+          </>
+        )
       }
       labelledBy="add-iphone-title"
       onClose={onClose}
@@ -423,11 +416,13 @@ export function AddIphoneDialog({
         <span id="add-iphone-title">
           {!again
             ? "Add an iPhone"
-            : pairingAdditionalMac
-              ? `Add this Mac for ${againName}`
-              : reattaching
-                ? `Set up ${againName} again`
-                : `Fix setup for ${againName}`}
+            : firstScreen
+              ? "Set up screen control"
+              : pairingAdditionalMac
+                ? `Add this Mac for ${againName}`
+                : reattaching
+                  ? `Set up ${againName} again`
+                  : `Fix setup for ${againName}`}
         </span>
       }
     >
@@ -747,88 +742,6 @@ function CandidateList({
         );
       })}
     </div>
-  );
-}
-
-const accessChoices: readonly {
-  readonly value: IphoneAgentAccess;
-  readonly title: string;
-  readonly detail: string;
-}[] = [
-  {
-    value: "read-write",
-    title: "View and control",
-    detail: "Agents can see the screen, tap, swipe, press buttons and open apps.",
-  },
-  {
-    value: "read",
-    title: "View only",
-    detail: "Agents can see the screen but can’t touch it.",
-  },
-  {
-    value: "none",
-    title: "Not yet",
-    detail: "Agents can’t use it. You can allow it on its page any time.",
-  },
-];
-
-/** The first approval, asked where setup ends; the Host's answer is what shows as chosen. */
-function AgentAccessChoice({
-  client,
-  machine,
-}: {
-  readonly client: HostClient;
-  readonly machine: MachineSummary;
-}) {
-  const revision = useHostSelector(client, (snapshot) => snapshot.machineRevision);
-  const apps = useComputerAppData(client, revision);
-  const [pending, setPending] = useState<IphoneAgentAccess | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const name = useId();
-  const view = apps.data ? phoneUseView({ ...apps.data, hostConnected: true, machine }) : null;
-  const appsOn = deviceSwitchOn(machine, "apps") !== false;
-  const current: IphoneAgentAccess = appsOn && view?.access ? view.access : "none";
-  const shown = pending ?? current;
-
-  async function choose(choice: IphoneAgentAccess) {
-    if (choice === current || pending) return;
-    setPending(choice);
-    setError(null);
-    try {
-      await act(client, { label: "change this", done: "changed" }, () =>
-        setIphoneAgentAccess(client, machine, view?.connectionId ?? null, choice),
-      );
-      await apps.reload();
-    } catch (reason) {
-      setError(failureWords(reason));
-    } finally {
-      setPending(null);
-    }
-  }
-
-  return (
-    <fieldset className="iphone-setup__access" disabled={!view}>
-      <legend>What can agents do with it?</legend>
-      {accessChoices.map((choice) => (
-        <OptionRow
-          as="radio"
-          checked={shown === choice.value}
-          detail={choice.detail}
-          disabled={!view || pending !== null}
-          framed
-          key={choice.value}
-          name={name}
-          onSelect={() => void choose(choice.value)}
-          title={choice.title}
-          value={choice.value}
-        />
-      ))}
-      {error ? (
-        <p className="notice notice--error" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </fieldset>
   );
 }
 

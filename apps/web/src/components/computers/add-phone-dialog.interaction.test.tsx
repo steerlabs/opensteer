@@ -14,8 +14,8 @@ import {
   type AgentPhoneUsbConnection,
   type AgentPhoneUsbDevice,
 } from "@opensteer/agent-phone-setup/webusb";
-import { MockHostClient } from "@opensteer/client/mock";
-import { createId } from "@opensteer/core";
+import { MockHostClient, mockAgentPhoneRunnerId } from "@opensteer/client/mock";
+import { createId, DeviceIdSchema, type RunnerId } from "@opensteer/core";
 import type { DesktopUsbDeviceChoice, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -63,7 +63,11 @@ describe("AddPhoneDialog setup lifecycle", () => {
       { deviceId: "second", name: "Pixel", serialNumber: "second-serial" },
     ],
   };
-  const done: AgentPhoneSetupResult = { outcome: "done", runnerId: createId("runner") };
+  const done: AgentPhoneSetupResult = {
+    deviceId: null,
+    outcome: "done",
+    runnerId: createId("runner"),
+  };
 
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -98,8 +102,15 @@ describe("AddPhoneDialog setup lifecycle", () => {
     };
   }
 
-  async function mount(desktopBridge: OpensteerDesktopBridge | null = null) {
-    const client = new MockHostClient({ latencyMs: 0 });
+  async function mount(
+    desktopBridge: OpensteerDesktopBridge | null = null,
+    options: {
+      readonly client?: MockHostClient;
+      readonly onBack?: () => void;
+      readonly phone?: { readonly id: string; readonly name: string };
+    } = {},
+  ) {
+    const client = options.client ?? new MockHostClient({ latencyMs: 0 });
     const refresh = vi.spyOn(client, "refresh").mockResolvedValue(undefined);
     const onClose = vi.fn();
     const container = document.createElement("div");
@@ -115,12 +126,41 @@ describe("AddPhoneDialog setup lifecycle", () => {
             desktopBridge={desktopBridge}
             homeName="Mac mini"
             onClose={onClose}
+            {...(options.onBack ? { onBack: options.onBack } : {})}
+            {...(options.phone ? { phone: options.phone } : {})}
           />
         </MemoryRouter>,
       );
     });
     // The dialog is drawn after the app, at the end of the document, not in its container.
-    return { container: document.body, onClose, refresh, root };
+    return { client, container: document.body, onClose, refresh, root };
+  }
+
+  /** Setup as the Home ends it: the helper attached as a phone's screen, with its access. */
+  async function attached(
+    client: MockHostClient,
+    target: { readonly kind: "new" } | { readonly kind: "phone"; readonly deviceId: string } = {
+      kind: "new",
+    },
+  ): Promise<AgentPhoneSetupResult> {
+    const runnerId = createId("runner") as RunnerId;
+    const result = await client.dispatch({
+      access: "read-write",
+      idempotencyKey: crypto.randomUUID(),
+      runnerId,
+      target:
+        target.kind === "new"
+          ? target
+          : { deviceId: DeviceIdSchema.parse(target.deviceId), kind: "phone" },
+      type: "phone.screen.attach",
+    });
+    if (result.type !== "phone.screen.attach") throw new Error("Expected an attach");
+    return { deviceId: result.deviceId, outcome: "done", runnerId };
+  }
+
+  /** The finished setup's title, as its live region reads it. */
+  function finished(container: HTMLElement): string {
+    return container.querySelector(".phone-setup--done .phone-setup__title")?.textContent ?? "";
   }
 
   function button(container: HTMLElement, name: string): HTMLButtonElement {
@@ -270,7 +310,7 @@ describe("AddPhoneDialog setup lifecycle", () => {
     expect(signal.aborted).toBe(true);
     await act(async () => setup.resolve(done));
     expect(page.refresh).not.toHaveBeenCalled();
-    expect(page.container.textContent).not.toContain("The phone is ready");
+    expect(page.container.querySelector(".phone-setup--done")).toBeNull();
   });
 
   it("an old connection cannot start setup after a replug starts its replacement", async () => {
@@ -292,16 +332,108 @@ describe("AddPhoneDialog setup lifecycle", () => {
     expect(setupAgentPhone).toHaveBeenCalledOnce();
   });
 
-  it("a chosen phone still completes setup and shows its page", async () => {
-    vi.mocked(setupAgentPhone).mockResolvedValue(done);
+  it("asks the Home for a new phone's screen in the step that pairs it, and ends on its truth", async () => {
     const page = await mount();
+    const dispatch = vi.spyOn(page.client, "dispatch");
+    vi.mocked(setupAgentPhone).mockImplementation(() => attached(page.client));
     await click(page.container, "Choose the phone");
-    expect(setupAgentPhone).toHaveBeenCalledOnce();
+    expect(vi.mocked(setupAgentPhone).mock.calls[0]![0].screen).toEqual({
+      access: "read-write",
+      target: { kind: "new" },
+    });
     expect(page.refresh).toHaveBeenCalledOnce();
-    expect(page.container.textContent).toContain("The phone is ready");
-    expect(page.container.querySelector("a[href]")?.getAttribute("href")).toBe(
-      `/settings/devices/${done.runnerId}`,
+    await vi.waitFor(() =>
+      expect(finished(page.container)).toBe("Agents can use Android phone’s screen"),
     );
+    expect(status(page.container)).toContain("Opensteer Screen Control is installed on it.");
+    // Setup already gave the access it shows; nothing asks for it a second time.
+    expect(
+      dispatch.mock.calls.filter(([command]) => command.type !== "phone.screen.attach"),
+    ).toEqual([]);
+    await vi.waitFor(() =>
+      expect(
+        page.container.querySelector<HTMLInputElement>(".phone-screen-finish__access input:checked")
+          ?.value,
+      ).toBe("read-write"),
+    );
+    // This window has no tabs, so Done is the way out.
+    expect(buttonNames(page.container)).toEqual(["Close", "Done"]);
+    const phone = page.client
+      .getSnapshot()
+      .machines.find((machine) => machine.name === "Android phone" && machine.phoneDisplay)!;
+    const pageLink = [...page.container.querySelectorAll<HTMLAnchorElement>("a[href]")].find(
+      (link) => link.textContent === "Open phone’s page",
+    );
+    expect(pageLink?.getAttribute("href")).toBe(`/settings/devices/${phone.id}`);
+  });
+
+  it("changes what agents may do from the finish, and its title follows the Home", async () => {
+    const page = await mount();
+    vi.mocked(setupAgentPhone).mockImplementation(() => attached(page.client));
+    await click(page.container, "Choose the phone");
+    const radio = (value: string) =>
+      page.container.querySelector<HTMLInputElement>(
+        `.phone-screen-finish__access input[value="${value}"]`,
+      )!;
+    await vi.waitFor(() => expect(radio("read").disabled).toBe(false));
+    await act(async () => radio("read").click());
+    await vi.waitFor(() =>
+      expect(finished(page.container)).toBe("Agents can see Android phone’s screen"),
+    );
+    await vi.waitFor(() => expect(radio("none").disabled).toBe(false));
+    await act(async () => radio("none").click());
+    await vi.waitFor(() =>
+      expect(finished(page.container)).toBe("Android phone’s screen control is set up"),
+    );
+  });
+
+  it("sets up screen control for the phone it was opened for, and says when another is plugged in", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    client.seedUnifiedPhones();
+    const galaxy = client.getSnapshot().machines.find(({ name }) => name === "Sam’s Galaxy")!;
+    const onBack = vi.fn();
+    const page = await mount(null, { client, onBack, phone: galaxy });
+    expect(status(page.container)).toContain("Plug Sam’s Galaxy into this computer");
+    expect(buttonNames(page.container)).toContain("Back");
+    vi.mocked(setupAgentPhone).mockResolvedValueOnce({
+      issue: {
+        code: "different-phone",
+        detail: "The phone plugged in is Pixel 7. Plug in Sam’s Galaxy to set up its screen.",
+      },
+      outcome: "issue",
+      runnerId: null,
+    });
+    await click(page.container, "Choose the phone");
+    expect(vi.mocked(setupAgentPhone).mock.calls[0]![0]).toMatchObject({
+      runnerName: "Sam’s Galaxy",
+      screen: { access: "read-write", target: { deviceId: galaxy.id, kind: "phone" } },
+    });
+    expect(status(page.container)).toBe(
+      "A different phone is plugged inThe phone plugged in is Pixel 7. Plug in Sam’s Galaxy to set up its screen. Or go back and pick the phone you plugged in.",
+    );
+    await click(page.container, "Back");
+    expect(onBack).toHaveBeenCalledOnce();
+
+    vi.mocked(setupAgentPhone).mockImplementationOnce(() =>
+      attached(client, { deviceId: galaxy.id, kind: "phone" }),
+    );
+    await click(page.container, "Try again");
+    await vi.waitFor(() =>
+      expect(finished(page.container)).toBe("Agents can use Sam’s Galaxy’s screen"),
+    );
+  });
+
+  it("leaves an older Home's phone of its own as it was, and still ends on it", async () => {
+    const client = new MockHostClient({ latencyMs: 0, unifiedPhonesAvailable: false });
+    const page = await mount(null, { client });
+    vi.mocked(setupAgentPhone).mockResolvedValue({
+      deviceId: null,
+      outcome: "done",
+      runnerId: mockAgentPhoneRunnerId,
+    });
+    await click(page.container, "Choose the phone");
+    expect(vi.mocked(setupAgentPhone).mock.calls[0]![0]).not.toHaveProperty("screen");
+    await vi.waitFor(() => expect(finished(page.container)).toContain("Pixel 7"));
   });
 
   it("an open dialog resumes the selected phone after unplugging and replugging", async () => {
@@ -313,14 +445,14 @@ describe("AddPhoneDialog setup lifecycle", () => {
     expect(status(page.container)).toBe(
       "Your turnPlug the phone back inSetup continues where it stopped.",
     );
-    vi.mocked(setupAgentPhone).mockResolvedValue(done);
+    vi.mocked(setupAgentPhone).mockImplementation(() => attached(page.client));
     await usbEvent("connect");
     expect(connectAgentPhone).toHaveBeenCalledTimes(2);
     expect(setupAgentPhone).toHaveBeenCalledTimes(2);
     const [first, resumed] = vi.mocked(setupAgentPhone).mock.calls.map(([options]) => options);
     expect(resumed!.signal.aborted).toBe(false);
     expect(resumed!.enrollments).toBe(first!.enrollments);
-    expect(page.container.textContent).toContain("The phone is ready");
+    await vi.waitFor(() => expect(finished(page.container)).toContain("Android phone"));
   });
 
   it("Try again continues the dialog's enrollments", async () => {
@@ -333,12 +465,12 @@ describe("AddPhoneDialog setup lifecycle", () => {
     await click(page.container, "Choose the phone");
     expect(status(page.container)).toContain("Setup stopped");
     expect(status(page.container)).toContain("The phone can’t reach My Opensteer.");
-    vi.mocked(setupAgentPhone).mockResolvedValueOnce(done);
+    vi.mocked(setupAgentPhone).mockImplementationOnce(() => attached(page.client));
     await click(page.container, "Try again");
     const [first, retried] = vi.mocked(setupAgentPhone).mock.calls.map(([options]) => options);
     expect(first!.enrollments).toBeInstanceOf(AgentPhoneEnrollments);
     expect(retried!.enrollments).toBe(first!.enrollments);
-    expect(page.container.textContent).toContain("The phone is ready");
+    await vi.waitFor(() => expect(finished(page.container)).toContain("Android phone"));
   });
   it("says whose turn it is, and offers nothing to press while Opensteer works", async () => {
     const opening = Promise.withResolvers<AgentPhoneUsbConnection>();
@@ -361,13 +493,15 @@ describe("AddPhoneDialog setup lifecycle", () => {
     await act(async () => onStep({ phone: { ...phone, secureLock: true }, step: "inspect" }));
     expect(status(page.container)).toBe("Checking Pixel 8");
     await act(async () => onStep({ step: "install" }));
-    expect(status(page.container)).toBe("Installing the Opensteer app");
+    expect(status(page.container)).toBe("Installing Opensteer Screen Control");
     expect(buttonNames(page.container)).toEqual(["Close", "Stop setup"]);
     // The lock advice belongs to the finished phone, not to every step on the way.
     expect(page.container.textContent).not.toContain("PIN");
 
-    await act(async () => setup.resolve(done));
-    expect(status(page.container)).toContain("Pixel 8 is ready");
+    await act(async () => setup.resolve(await attached(page.client)));
+    await vi.waitFor(() =>
+      expect(finished(page.container)).toBe("Agents can use Android phone’s screen"),
+    );
     expect(status(page.container)).toContain("after a restart, unlock it once yourself");
   });
 
@@ -381,11 +515,13 @@ describe("AddPhoneDialog setup lifecycle", () => {
     await act(async () => {
       removal = options.confirmUninstall();
     });
-    expect(status(page.container)).toContain("Your turnRemove the other Opensteer app?");
+    expect(status(page.container)).toContain(
+      "Your turnRemove the other copy of Opensteer Screen Control?",
+    );
     expect(document.activeElement?.textContent).toBe("Keep it");
     await click(page.container, "Keep it");
     await expect(removal).resolves.toBe(false);
-    expect(status(page.container)).toBe("Installing the Opensteer app");
+    expect(status(page.container)).toBe("Installing Opensteer Screen Control");
 
     await act(async () => options.onStep({ step: "pair" }));
     let unpair!: Promise<boolean>;

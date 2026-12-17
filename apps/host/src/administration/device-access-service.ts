@@ -24,6 +24,7 @@ export type DeviceAccessRequester =
 
 interface DeviceAccessServiceOptions {
   readonly store: Pick<OpensteerStore, "requests" | "getDeviceSelfRunnerId">;
+  /** Whether a phone's screen can serve this capability now (only apps), beside its own app. */
   readonly deviceOnline?: (id: import("@opensteer/core").DeviceId, capability: string) => boolean;
   readonly runners: Pick<RunnerRegistry, "isRunnerConnected">;
 }
@@ -67,10 +68,10 @@ export class DeviceAccessService {
         ...origin,
         requestedBy: input.claims.requestedBy,
       },
+      // Online when a driver that serves the capability is: the device's own app, or its screen.
       () =>
-        self !== null
-          ? this.#options.runners.isRunnerConnected(self)
-          : (this.#options.deviceOnline?.(machineId, input.access) ?? false),
+        (self !== null && this.#options.runners.isRunnerConnected(self)) ||
+        (this.#options.deviceOnline?.(machineId, input.access) ?? false),
     );
     return {
       kind: "device.access" as const,

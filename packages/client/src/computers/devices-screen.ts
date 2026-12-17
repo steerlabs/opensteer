@@ -2,7 +2,7 @@ import type { CloudComputerView } from "@opensteer/control-plane-protocol";
 import type { DeploymentShape, AuthSessionSummary, HostRuntimeHomeKind } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
 import { formatRelativeTime } from "../host/thread-list-model.js";
-import { phoneScreenMac, phoneScreenStatus } from "../integrations/phone-screen.js";
+import { phoneHasApp, phoneScreenMac, phoneScreenStatus } from "../integrations/phone-screen.js";
 import { cloudSuggestionAllowed } from "./cloud-computer.js";
 import { cloudWords } from "./cloud-computer-copy.js";
 import { computerStatus, hostsDeployment, isServiceMachine } from "./computers.js";
@@ -192,7 +192,9 @@ export function deviceScreenRow(
   // A Stop on the Device itself says more than its connection; its words are the Mac's.
   const stopped = deviceStoppedLabel(machine, options.now);
   if (stopped) return { ...base, detail: stopped, tone: "waiting" };
-  const mac = phoneScreenMac(machine);
+  // A phone of only its screen is as its screen is; one with the app is as the phone is.
+  const screenOnly = Boolean(machine.phoneDisplay) && !phoneHasApp(machine);
+  const mac = screenOnly ? phoneScreenMac(machine) : null;
   const screen = phoneScreenStatus(machine);
   if (mac && screen) {
     if (screen.tone !== "online")
@@ -210,7 +212,7 @@ export function deviceScreenRow(
     };
   }
   // A phone with its own screen controller says what that controller is doing.
-  if (machine.phoneDisplay) {
+  if (screenOnly) {
     const status = computerStatus(machine, options.now);
     return {
       ...base,

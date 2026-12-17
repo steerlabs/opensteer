@@ -267,7 +267,9 @@ it("accepts additive fields from a newer app without weakening credentials, appr
     const command = { ...commands[0], idempotencyKey: "newer-client" };
     expect((await post("commands.dispatch", { ...command, ...extra })).statusCode).toBe(200);
     expect(dispatch).toHaveBeenCalledWith(command, expect.anything());
-    // An agent proposes this without `identityHash`; an app sends it, and it must survive.
+    // An agent proposes this without `identityHash`; an app sends it, and it must survive. The
+    // attach can need the person present, so nothing of it is ever dropped: a newer app's extra
+    // field is refused, not trimmed (an app sends a new field only to a Home that knows it).
     const attach = {
       type: "iphone.screen.attach",
       driverRunnerId: createId("runner"),
@@ -275,7 +277,8 @@ it("accepts additive fields from a newer app without weakening credentials, appr
       target: { kind: "new", name: "Phone" },
       idempotencyKey: "newer-attach",
     };
-    const attached = await post("commands.dispatch", { ...attach, ...extra });
+    expect((await post("commands.dispatch", { ...attach, ...extra })).statusCode).toBe(400);
+    const attached = await post("commands.dispatch", attach);
     expect(attached.statusCode, attached.body).toBe(200);
     expect(dispatch).toHaveBeenLastCalledWith(attach, expect.anything());
     expect(

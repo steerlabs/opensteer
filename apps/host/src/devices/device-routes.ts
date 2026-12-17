@@ -66,7 +66,7 @@ export function createDeviceRpcHandlers(
           connections: await Promise.all(
             (await options.listConnections(ownerUserId)).map(async (connection) => {
               const self = connection.computer
-                ? await store.getDeviceSelfRunnerId(connection.computer.deviceId)
+                ? await store.getDeviceLegacyRunnerId(connection.computer.deviceId)
                 : null;
               if (!self || !connection.computer) return connection;
               const { deviceId: _deviceId, ...computer } = connection.computer;
@@ -142,7 +142,7 @@ export function createDeviceRpcHandlers(
         ...result,
         request: {
           ...result.request,
-          runnerId: await store.requireDeviceSelfRunnerId(result.request.deviceId),
+          runnerId: await store.requireDeviceLegacyRunnerId(result.request.deviceId),
         },
       });
     },
@@ -151,7 +151,7 @@ export function createDeviceRpcHandlers(
         requests: await Promise.all(
           (await store.listDeviceComputerAppSetupRequests(await owner(context))).map(
             async (request) => {
-              const self = await store.getDeviceSelfRunnerId(request.deviceId);
+              const self = await store.getDeviceLegacyRunnerId(request.deviceId);
               if (!self) return request;
               const { deviceId: _deviceId, ...rest } = request;
               return { ...rest, runnerId: self };
@@ -278,7 +278,7 @@ async function executeDeviceCommand(
         type: command.type,
         request: ComputerAppSetupRequestViewSchema.parse({
           ...request,
-          runnerId: await store.requireDeviceSelfRunnerId(request.deviceId),
+          runnerId: await store.requireDeviceLegacyRunnerId(request.deviceId),
         }),
       };
     }
@@ -326,7 +326,7 @@ async function executeDeviceCommand(
         ...(widens ? [{ widens }] : []),
       );
       const self = connection?.computer
-        ? await store.getDeviceSelfRunnerId(connection.computer.deviceId)
+        ? await store.getDeviceLegacyRunnerId(connection.computer.deviceId)
         : null;
       if (!self || !connection?.computer) return { connection, type: command.type };
       const { deviceId: _deviceId, ...computer } = connection.computer;

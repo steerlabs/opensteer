@@ -52,7 +52,7 @@ describe("device routes", () => {
       devices: {
         store: {
           connections: { assertOwner: async () => {} },
-          getDeviceSelfRunnerId: async (id: string) => (id === runnerId ? runnerId : null),
+          getDeviceLegacyRunnerId: async (id: string) => (id === runnerId ? runnerId : null),
         },
       },
     } as never);
@@ -86,7 +86,7 @@ describe("device routes", () => {
       devices: {
         store: {
           connections: { assertOwner: async () => {} },
-          getDeviceSelfRunnerId: async () => null,
+          getDeviceLegacyRunnerId: async () => null,
           requesterGrant: async () => null,
           requesterShown: async () => null,
           listDeviceComputerAppSetupRequests: async () => [request],
@@ -117,7 +117,7 @@ describe("device routes", () => {
       devices: {
         store: {
           connections: { assertOwner: vi.fn(async () => {}) },
-          getDeviceSelfRunnerId: vi.fn(async () => runnerId),
+          getDeviceLegacyRunnerId: vi.fn(async () => runnerId),
         },
         computerAppApprovals: { setComputerConnection },
       },

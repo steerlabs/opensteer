@@ -1,11 +1,15 @@
-import { compileDeviceAccess, deviceRules } from "./device-access-compiler.js";
+import {
+  compileDeviceAccess,
+  deviceRules,
+  phoneScreenAllowed,
+  phoneScreenLockstep,
+} from "./device-access-compiler.js";
 import { lockDeviceAccess, lockDeviceSettlement } from "./device-access-lock.js";
 import {
   legacySelfConnection,
   legacySelfSetupRequest,
   legacySelfSessionReset,
 } from "./device-legacy-store.js";
-import { getSelfDeviceId, getDeviceSelfRunnerId } from "./device-inventory-store.js";
 import {
   appApprovalModeWidened,
   deviceApprovalWidened,
@@ -15,6 +19,7 @@ import {
 import { computerAppIdentitiesEqual } from "@opensteer/integration-core";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
+import { directDriverSlot } from "./device-driver-routing.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import {
@@ -22,7 +27,10 @@ import {
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
 import { readRequestSettlementActor, requestSettlementActor } from "./request-settlement.js";
-import { runnerIntegrationsCompatibilityReason } from "@opensteer/protocol";
+import {
+  runnerIntegrationsCompatibilityReason,
+  type RunnerDeviceProfile,
+} from "@opensteer/protocol";
 import { computerAppApprovalChangedReason } from "@opensteer/integration-core/computer-app-setup";
 
 import { assertPersonalOwner } from "./private-resource-owner.js";
@@ -85,7 +93,7 @@ import {
  */
 export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
   async computerAppRunner(runnerId: RunnerId): Promise<{
-    readonly deviceProfile: "iphone" | null;
+    readonly deviceProfile: RunnerDeviceProfile | null;
     readonly publicKeyFingerprint: string;
   } | null> {
     return (
@@ -106,7 +114,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
   ) {
     return this.getDeviceComputerUsePolicy({
       ...input,
-      deviceId: await this.requireSelfDeviceId(input.runnerId),
+      deviceId: await this.requireRunnerHomeDeviceId(input.runnerId),
     });
   }
 
@@ -127,7 +135,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
   ) {
     const { appApproval, revision } = await this.setDeviceComputerUsePolicy({
       ...input,
-      deviceId: await this.requireSelfDeviceId(input.runnerId),
+      deviceId: await this.requireRunnerHomeDeviceId(input.runnerId),
     });
     return { appApproval, revision };
   }
@@ -135,7 +143,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
   async listComputerAppSetupRequests(owner: UserId) {
     const result = [];
     for (const request of await this.listDeviceComputerAppSetupRequests(owner)) {
-      if (!(await getDeviceSelfRunnerId(this.database, request.deviceId))) continue;
+      if (!(await this.getDeviceLegacyRunnerId(request.deviceId))) continue;
       result.push(await legacySelfSetupRequest(this.database, request));
     }
     return result;
@@ -147,7 +155,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
   }) {
     const request = await this.getDeviceComputerAppSetupRequest({
       setupRequestId: input.setupRequestId,
-      ...(input.runnerId ? { deviceId: await this.requireSelfDeviceId(input.runnerId) } : {}),
+      ...(input.runnerId ? { deviceId: await this.requireRunnerHomeDeviceId(input.runnerId) } : {}),
     });
     return request ? legacySelfSetupRequest(this.database, request) : null;
   }
@@ -170,7 +178,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
   ) {
     const result = await this.requestDeviceComputerAppSetup({
       ...input,
-      deviceId: await this.requireSelfDeviceId(input.runnerId),
+      deviceId: await this.requireRunnerHomeDeviceId(input.runnerId),
     });
     return { ...result, request: await legacySelfSetupRequest(this.database, result.request) };
   }
@@ -180,14 +188,17 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
   ) {
     const result = await this.cancelDeviceComputerAppSetup(input);
     const { deviceId, ...rest } = result;
-    return { ...rest, runnerId: deviceId ? await this.requireDeviceSelfRunnerId(deviceId) : null };
+    return {
+      ...rest,
+      runnerId: deviceId ? await this.requireDeviceLegacyRunnerId(deviceId) : null,
+    };
   }
 
   async expireComputerAppSetupRequests(now = new Date()) {
     const result = await this.expireDeviceComputerAppSetupRequests(now);
     const runnerIds = [];
     for (const id of result.deviceIds) {
-      const runnerId = await getDeviceSelfRunnerId(this.database, id);
+      const runnerId = await this.getDeviceLegacyRunnerId(id);
       if (runnerId) runnerIds.push(runnerId);
     }
     const { deviceIds: _deviceIds, ...rest } = result;
@@ -197,7 +208,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
   async setComputerConnection(
     input: Omit<SetComputerConnectionInput, "deviceId"> & { readonly runnerId: RunnerId },
   ) {
-    const deviceId = await getSelfDeviceId(this.database, input.runnerId);
+    const deviceId = await this.getRunnerHomeDeviceId(input.runnerId);
     if (!deviceId) {
       const runner = await this.database
         .selectFrom("runners")
@@ -224,7 +235,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
   ) {
     const result = await this.approveDeviceComputerAppAutomatically({
       ...input,
-      deviceId: await this.requireSelfDeviceId(input.runnerId),
+      deviceId: await this.requireRunnerHomeDeviceId(input.runnerId),
     });
     return {
       ...result,
@@ -238,7 +249,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
   ) {
     const result = await this.getDeviceComputerConnectionForCall(input);
     if (!result) return null;
-    const runnerId = await getDeviceSelfRunnerId(this.database, result.deviceId);
+    const runnerId = await this.getDeviceLegacyRunnerId(result.deviceId);
     if (!runnerId) return null;
     const {
       deviceId: _deviceId,
@@ -665,17 +676,29 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
       });
       const device = await transaction
         .selectFrom("devices")
-        .select(["kind", "platform"])
+        .select(["kind", "platform", "accessPolicy"])
         .where("id", "=", input.deviceId)
         .executeTakeFirstOrThrow();
-      const selfRunnerId = await getDeviceSelfRunnerId(transaction, input.deviceId);
-      const descriptor = selfRunnerId
-        ? await transaction
-            .selectFrom("runners")
-            .select(["device", "moduleDescriptors", "allowedModules", "kind"])
-            .where("id", "=", selfRunnerId)
-            .executeTakeFirst()
-        : undefined;
+      // An Android phone's screen is driven by its screen helper, the phone's direct screen.
+      const descriptor =
+        input.definitionId === "android-phone"
+          ? await transaction
+              .selectFrom("deviceDrivers")
+              .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
+              .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+              .select([
+                "runners.device",
+                "runners.moduleDescriptors",
+                "runners.allowedModules",
+                "runners.kind",
+              ])
+              .where("deviceDrivers.deviceId", "=", input.deviceId)
+              .where("deviceDrivers.role", "=", "screen")
+              .where(directDriverSlot())
+              .where("deviceDrivers.detachedAt", "is", null)
+              .where("runners.revokedAt", "is", null)
+              .executeTakeFirst()
+          : undefined;
       const phone = isPhoneDisplayDefinitionId(input.definitionId);
       if (
         phone &&
@@ -707,6 +730,28 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
           code: "forbidden",
           message: "Allow phone access from any Opensteer app.",
         });
+      // Before the approval row is locked below, as device access must be compiled before it; the
+      // phone's row, locked above, holds the approval still.
+      const lockstep = phone
+        ? phoneScreenLockstep(
+            device.accessPolicy,
+            phoneScreenAllowed(
+              await transaction
+                .selectFrom("integrationConnections")
+                .select(["computerRule", "computerAccess"])
+                .where("connectionKind", "=", "computer")
+                .where("status", "!=", "revoked")
+                .where("integrationDefinitionId", "=", input.definitionId)
+                .where(computerConnectionDeviceId, "=", input.deviceId)
+                .executeTakeFirst(),
+            ),
+            input.access,
+          )
+        : null;
+      if (lockstep) {
+        await input.widens?.(transaction);
+        await compileDeviceAccess(transaction, input.deviceId, { policy: lockstep });
+      }
       const target = await computerConnectionTargetInTransaction(transaction, input);
       // Decided against the approval row just locked: an edit racing this one cannot widen past it.
       const held =
@@ -715,6 +760,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
           : null;
       if (
         input.widens &&
+        !lockstep &&
         (deviceApprovalWidened(held?.computerAccess ?? null, input.access) ||
           (held !== null &&
             input.app !== null &&
@@ -858,7 +904,7 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
     readonly deviceName: string;
     readonly deviceAddedAt: Date;
     readonly runnerName: string;
-    readonly deviceProfile: "iphone" | null;
+    readonly deviceProfile: RunnerDeviceProfile | null;
     readonly runnerRevoked: boolean;
     readonly runnerUpdateRequired: boolean;
     /** The device's switches, read with it, so a listing reads no device again. */
@@ -902,6 +948,19 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
       .where("integrationConnections.status", "=", "connected")
       .executeTakeFirst();
     if (!row?.deviceId || !row.computerAccess) return null;
+    // An Android phone's screen is its helper's: whether that helper needs an update is the screen's.
+    const driver =
+      (row.integrationDefinitionId === "android-phone"
+        ? await this.database
+            .selectFrom("deviceDrivers")
+            .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+            .select(["runners.deviceProfile", "runners.updateRequired"])
+            .where("deviceDrivers.deviceId", "=", row.deviceId)
+            .where("deviceDrivers.role", "=", "screen")
+            .where("deviceDrivers.detachedAt", "is", null)
+            .where("runners.deviceProfile", "=", "android-screen")
+            .executeTakeFirst()
+        : undefined) ?? row;
     return {
       access: row.computerAccess,
       tools: row.computerTools,
@@ -911,9 +970,9 @@ export class ComputerConnectionStore extends IntegrationPlatformStoreBase {
       deviceName: row.runnerName,
       deviceAddedAt: row.deviceAddedAt,
       runnerName: row.runnerName,
-      deviceProfile: row.deviceProfile,
+      deviceProfile: driver.deviceProfile,
       runnerRevoked: row.runnerRevokedAt !== null,
-      runnerUpdateRequired: row.updateRequired !== null,
+      runnerUpdateRequired: driver.updateRequired !== null,
       deviceAccessPolicy: row.deviceAccessPolicy,
     };
   }

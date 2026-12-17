@@ -239,6 +239,14 @@ export function deviceNoun(machine: Pick<MachineSummary, "device" | "kind">): st
   return machine.device?.platform === "macos" ? "Mac" : "computer";
 }
 
+/** A phone's Screen entry: the screen it lends, or the iPhone screen still to set up. */
+function isPhoneScreenEntry(
+  machine: Pick<MachineSummary, "phoneDisplay">,
+  entry: DeviceCapabilityEntry,
+): boolean {
+  return entry.id === "iphone-screen" || (entry.id === "apps" && Boolean(machine.phoneDisplay));
+}
+
 /** How a Revoke takes an allowed capability away: its policy switch, or its app's approval. */
 export type DeviceRevoke =
   | { readonly kind: "policy"; readonly capability: DeviceCapability }
@@ -263,7 +271,7 @@ export interface DeviceCapabilitiesView {
   readonly allowed: readonly DeviceAllowedRow[];
   /** "Not yet: Calendar, Photos (agents ask first)", or null when nothing is left to ask for. */
   readonly notYet: string | null;
-  /** What the person still sets up on the device itself, such as an iPhone's Screen, and how. */
+  /** What the person still sets up on the device itself, and how. A phone's screen is not here. */
   readonly setUp: readonly {
     readonly id: string;
     readonly name: string;
@@ -295,7 +303,12 @@ export function deviceCapabilitiesView(machine: MachineSummary): DeviceCapabilit
       ? { ...entry, allowed: stored[entry.id], revocable: stored[entry.id] }
       : entry,
   );
-  const allowed = current
+  // A phone's screen has its own Screen control section, so its lists leave it out.
+  const listed =
+    noun === "phone" || noun === "iPhone"
+      ? current.filter((entry) => !isPhoneScreenEntry(machine, entry))
+      : current;
+  const allowed = listed
     .filter((entry) => entry.allowed)
     .map((entry): DeviceAllowedRow => ({
       id: entry.id,
@@ -315,13 +328,22 @@ export function deviceCapabilitiesView(machine: MachineSummary): DeviceCapabilit
     }));
   const needsSetUp = (entry: (typeof current)[number]) =>
     !entry.allowed && entry.reason?.kind === "setup-required";
-  const setUp = current
+  const setUp = listed
     .filter(needsSetUp)
     .map((entry) => ({ id: entry.id, name: entry.name, detail: entry.detail ?? "Not set up yet" }));
-  const notYet = current
+  const notYet = listed
     .filter((entry) => !entry.allowed && !needsSetUp(entry))
     .map((entry) => entry.name);
-  const usable = useOn ? allowed.map((row) => row.name) : [];
+  // A phone's screen is usable only while agents are approved on it (screen control turned off,
+  // or set up but not yet on, has none).
+  const usable = useOn
+    ? current
+        .filter(
+          (entry) =>
+            entry.allowed && (!isPhoneScreenEntry(machine, entry) || entry.level !== undefined),
+        )
+        .map((entry) => entry.name)
+    : [];
   return {
     use: home || !machine.access ? null : { label: `Let agents use this ${noun}`, on: useOn },
     allowed,

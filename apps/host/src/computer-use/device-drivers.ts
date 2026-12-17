@@ -1,7 +1,9 @@
 import {
   OpensteerError,
   DeviceIdSchema,
-  isPhoneDisplayDefinitionId,
+  androidPhoneDefinitionId,
+  computerUseDefinitionId,
+  deviceDriverRouting,
   iphoneScreenDefinitionId,
   type DeviceId,
   type DeviceDriverIdentity,
@@ -12,9 +14,14 @@ import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import type { RunnerAuxiliaryFrameFence } from "@opensteer/protocol";
 
+export { deviceDriverRouting };
+
 export interface DeviceDriverRoute extends DeviceDriverIdentity {
   readonly auxiliaryFence: RunnerAuxiliaryFrameFence;
+  /** A Mac relays this phone's screen: its frames name the device and the driver generation. */
+  readonly relayed: boolean;
 }
+
 interface DeviceTarget {
   readonly id: DeviceId;
   readonly removedAt: Date | null;
@@ -46,6 +53,11 @@ export class DeviceDriverResolver {
 
   constructor(options: Options) {
     this.#options = options;
+  }
+
+  /** A Mac relays this device's screen slots; an Android phone's one screen slot is direct. */
+  #relays(deviceId: DeviceId): boolean {
+    return deviceDriverRouting("screen", this.#devices.get(deviceId)?.platform) === "relayed";
   }
 
   #resolveActiveScreen(deviceId: DeviceId): DeviceDriverIdentity | undefined {
@@ -91,11 +103,13 @@ export class DeviceDriverResolver {
       const devices = await Promise.all(ids.map((id) => this.#options.store.getDevice(id)));
       if (this.#closed) return;
       const previous = this.bindings();
-      this.#screenDrivers = drivers.filter((driver) => driver.role === "screen");
       const next = new Map<DeviceId, DeviceDriverIdentity[]>();
       this.#devices.clear();
       for (const device of devices)
         if (device && !device.removedAt) this.#devices.set(device.id, device);
+      this.#screenDrivers = drivers.filter(
+        (driver) => driver.role === "screen" && this.#relays(driver.deviceId),
+      );
       for (const driver of drivers) {
         if (driver.detachedAt || !this.#devices.has(driver.deviceId)) continue;
         const entries = next.get(driver.deviceId) ?? [];
@@ -146,30 +160,61 @@ export class DeviceDriverResolver {
     });
   }
 
+  /**
+   * The driver that serves `definitionId` on a device. A phone's screen definition is served by
+   * the screen slot it names (`iphone-screen` relayed by a Mac, `android-phone` direct), and so is
+   * computer use on a phone whose screen is direct; the device's own app serves everything else.
+   * No definition means the device's own app, or the screen of a phone that has none.
+   */
   binding(deviceId: DeviceId, definitionId?: string): DeviceDriverIdentity {
     const device = this.#devices.get(deviceId);
-    const role =
-      definitionId === iphoneScreenDefinitionId ||
-      (definitionId === undefined &&
-        !this.#bindings.get(deviceId)?.some((binding) => binding.role === "self"))
-        ? "screen"
-        : "self";
-    const binding =
-      role === "screen"
-        ? this.#resolveActiveScreen(deviceId)
-        : this.#bindings.get(deviceId)?.find((binding) => binding.role === "self");
-    if (
-      this.#closed ||
-      !device ||
-      !binding ||
-      (role === "screen" && (device.platform !== "ios" || device.kind !== "phone")) ||
-      (isPhoneDisplayDefinitionId(definitionId) && role === "self" && device.platform !== "android")
-    )
+    const self = this.#bindings.get(deviceId)?.find((binding) => binding.role === "self");
+    const screen = this.#resolveActiveScreen(deviceId);
+    const binding = device ? this.#serving(definitionId, self, screen) : undefined;
+    if (this.#closed || !binding)
       throw new OpensteerError({
         code: "forbidden",
         message: "This Device has no driver for that capability.",
       });
     return binding;
+  }
+
+  #serving(
+    definitionId: string | undefined,
+    self: DeviceDriverIdentity | undefined,
+    screen: DeviceDriverIdentity | undefined,
+  ): DeviceDriverIdentity | undefined {
+    const relayed = screen !== undefined && this.relayed(screen);
+    if (definitionId === iphoneScreenDefinitionId) return relayed ? screen : undefined;
+    if (definitionId === androidPhoneDefinitionId) return relayed ? undefined : screen;
+    if (definitionId === computerUseDefinitionId && screen && !relayed) return screen;
+    return definitionId === undefined ? (self ?? screen) : self;
+  }
+
+  /** What a device's frames default to: the screen a Mac relays, or an Android phone's screen. */
+  defaultDefinitionId(deviceId: DeviceId): string | undefined {
+    const screen = this.#closed ? undefined : this.#resolveActiveScreen(deviceId);
+    return !screen
+      ? undefined
+      : this.relayed(screen)
+        ? iphoneScreenDefinitionId
+        : androidPhoneDefinitionId;
+  }
+
+  relayed(binding: DeviceDriverIdentity): boolean {
+    return (
+      deviceDriverRouting(binding.role, this.#devices.get(binding.deviceId)?.platform) === "relayed"
+    );
+  }
+
+  direct(binding: DeviceDriverIdentity): boolean {
+    return !this.relayed(binding);
+  }
+
+  /** The device a Runner speaks for directly: its own, or the Android phone whose screen it is. */
+  directDevice(runnerId: RunnerId): DeviceId | undefined {
+    return this.bindings().find((binding) => binding.runnerId === runnerId && this.direct(binding))
+      ?.deviceId;
   }
 
   async resolve(deviceId: DeviceId, definitionId?: string): Promise<DeviceDriverIdentity> {
@@ -207,18 +252,21 @@ export class DeviceDriverResolver {
     );
   }
 
+  /** The Macs relaying this device's screen. The Mac-only accessors below say nothing of Android. */
   screenBindings(deviceId: DeviceId): readonly DeviceDriverIdentity[] {
-    if (this.#closed) return [];
+    if (this.#closed || !this.#relays(deviceId)) return [];
     return this.#bindings.get(deviceId)?.filter((entry) => entry.role === "screen") ?? [];
   }
 
   allScreenBindings(): readonly DeviceDriverIdentity[] {
     if (this.#closed) return [];
-    return [...this.#bindings.values()].flat().filter((entry) => entry.role === "screen");
+    return [...this.#bindings.keys()].flatMap((id) => this.screenBindings(id));
   }
 
   activeScreenRunner(deviceId: DeviceId): RunnerId | undefined {
-    return this.#closed ? undefined : this.#resolveActiveScreen(deviceId)?.runnerId;
+    return this.#closed || !this.#relays(deviceId)
+      ? undefined
+      : this.#resolveActiveScreen(deviceId)?.runnerId;
   }
 
   setActiveScreenRunner(

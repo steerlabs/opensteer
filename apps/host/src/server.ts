@@ -34,6 +34,7 @@ import { attachPersonalSocket } from "./server/personal-socket.js";
 import { readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
 import {
+  androidPhoneDefinitionId,
   iphoneScreenDefinitionId,
   isLoopbackHostname,
   isPhoneDisplayDefinitionId,
@@ -139,6 +140,8 @@ import { createVoiceHandlers } from "./voice/voice-handlers.js";
  * A new browser-facing capability is a new rpc member, not a route added below.
  */
 import type { ComputerViewService } from "./computer-use/computer-view-service.js";
+import { deviceDriverRouting } from "./computer-use/device-drivers.js";
+import { DeviceDriverService } from "./administration/device-driver-service.js";
 
 import websocket from "@fastify/websocket";
 import {
@@ -1676,12 +1679,21 @@ export async function createHostServer(
       }),
       store.listDeviceDrivers({ includeDetached: true, ...(ids ? { deviceIds: ids } : {}) }),
     ]);
+    const platforms = new Map(devices.devices.map((device) => [device.id, device.platform]));
     const registry = await machineRegistryRows(
       ownerId,
       store,
       page && {
+        // The Runners that speak for a device directly: its own app, an Android phone's helper.
         runnerIds: [
-          ...new Set(drivers.filter(({ role }) => role === "self").map(({ runnerId }) => runnerId)),
+          ...new Set(
+            drivers
+              .filter(
+                ({ deviceId, role }) =>
+                  deviceDriverRouting(role, platforms.get(deviceId)) === "direct",
+              )
+              .map(({ runnerId }) => runnerId),
+          ),
         ],
         pendingIds: page.pendingIds,
         asOf: page.asOf,
@@ -1720,13 +1732,16 @@ export async function createHostServer(
       devices.devices.map(async (device) => {
         const bindings = drivers.filter((binding) => binding.deviceId === device.id);
         const { screenDriver, view } = projectDeviceDrivers(
-          device.id,
+          device,
           bindings,
           dependencies.computerApps,
           (id) => runnerNames.get(id),
         );
         const { selfRunnerId } = view;
-        if (!access.has(device.id))
+        const android = device.platform === "android";
+        // A phone migrated from its screen helper keeps the helper's id: the Runner's policy under
+        // that id is not the device's.
+        if (!selfRunnerId || !access.has(device.id))
           access.set(device.id, {
             activeSessions: [],
             ownerReachAvailable: true,
@@ -1766,12 +1781,14 @@ export async function createHostServer(
             !!screenDriver &&
             dependencies.runners.agentsStoppedSince(screenDriver.runnerId) !== null,
           screenStatus: dependencies.computerApps.deviceStatus(device.id),
-          screenConnected:
-            !!screenDriver &&
-            screenGeneration !== undefined &&
-            dependencies.runners.identityForRunner(screenDriver.runnerId)?.connectionGeneration ===
-              screenGeneration &&
-            dependencies.computerApps.attached(device.id, iphoneScreenDefinitionId),
+          screenConnected: android
+            ? dependencies.computerApps.attached(device.id, androidPhoneDefinitionId)
+            : !!screenDriver &&
+              screenGeneration !== undefined &&
+              dependencies.runners.identityForRunner(screenDriver.runnerId)
+                ?.connectionGeneration === screenGeneration &&
+              dependencies.computerApps.attached(device.id, iphoneScreenDefinitionId),
+          ...(android ? { screenApps: dependencies.computerApps.status(device.id) } : {}),
           phoneAccess: connection?.computer?.access ?? null,
           approvals: connections.flatMap((entry) =>
             entry.computer?.deviceId === device.id &&
@@ -2464,10 +2481,11 @@ export async function createHostServer(
         return { ...envelope, type: command.type };
       }
       case "machine.access.update": {
+        // An older client names the device by its runner: an Android screen helper names its phone.
         const deviceId =
           "deviceId" in command
             ? command.deviceId
-            : await dependencies.store.requireSelfDeviceId(command.runnerId);
+            : await dependencies.store.requireRunnerHomeDeviceId(command.runnerId);
         const ownership = (await dependencies.store.effectiveDeviceOwners([deviceId])).get(
           deviceId,
         );
@@ -2650,7 +2668,13 @@ export async function createHostServer(
     const userId = session.user.id;
     if (isAdministrationCommand(command))
       return administration.execute(
-        { kind: "person", userId, sessionId: session.id, ...(readmit ? { readmit } : {}) },
+        {
+          kind: "person",
+          userId,
+          sessionId: session.id,
+          ...(readmit ? { readmit } : {}),
+          widens: presenceFor(presence, session, command, context),
+        },
         command,
         context.afterResponse,
       );
@@ -3266,6 +3290,15 @@ export async function createHostServer(
         // minted: a token for an address no phone can use is one nobody can
         // redeem, and a Personal Deployment with remote access off has none.
         const pairing = await agentPhoneHostTarget(dependencies);
+        // Screen control names its phone now, and the helper redeeming it becomes its screen.
+        const screen = command.screen && {
+          request: command.screen,
+          setup: await deviceDriverService(dependencies).screenEnrollment(
+            userId,
+            command.idempotencyKey,
+            command.screen,
+          ),
+        };
         const enrollment = await dependencies.runnerAuthenticator.createPhoneEnrollment({
           ...(command.access ? { access: command.access } : {}),
           ...(command.preparedIdentity ? { preparedIdentity: command.preparedIdentity } : {}),
@@ -3274,6 +3307,7 @@ export async function createHostServer(
           lifetimeSeconds: 600,
           name: command.name,
           ...(command.profile ? { profile: command.profile } : {}),
+          ...(screen ? { screen } : {}),
         });
         return {
           enrollmentId: enrollment.enrollmentId,
@@ -4042,7 +4076,9 @@ export function advertisedCapabilities(
   return [
     "devices-v1",
     "access-rules-v1",
-    ...(dependencies.deviceDrivers ? ["multi-mac-screen-drivers-v1" as const] : []),
+    ...(dependencies.deviceDrivers
+      ? ["multi-mac-screen-drivers-v1" as const, "unified-phones-v1" as const]
+      : []),
     "automatic-models-v1",
     "plugin-account-access-v1",
     "model-access-v1",
@@ -4361,6 +4397,18 @@ const androidPhoneProofSchema = z.object({
     modules: z.object({ integrations: z.object({ platform: z.literal("android") }) }),
   }),
 });
+
+/** What sets up a phone's screen; refused where this Host has no device driver management. */
+function deviceDriverService(
+  dependencies: Pick<HostServerDependencies, "deviceDrivers" | "store">,
+) {
+  if (!dependencies.deviceDrivers)
+    throw new OpensteerError({
+      code: "conflict",
+      message: "Device driver management is unavailable.",
+    });
+  return new DeviceDriverService(dependencies.store, dependencies.deviceDrivers);
+}
 
 /**
  * Where an Android phone reaches this Deployment, as the Host itself knows it,

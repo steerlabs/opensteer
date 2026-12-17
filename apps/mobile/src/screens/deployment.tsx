@@ -13,6 +13,7 @@ import { useOptionalMobileNotifications } from "../ui/notifications-context.js";
 import { useAttachedHost } from "./deployment-gate.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
+import { phoneSignsOut } from "./device-page-model.js";
 import { signOutAccountInOrder } from "./settings-model.js";
 
 export type DeploymentScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
@@ -84,7 +85,7 @@ export function DeploymentScreen(props: DeploymentScreenProps): ReactNode {
   }, [client, run]);
 
   const signOut = useCallback(() => {
-    Alert.alert("Sign out?", `This ${thisPhoneNoun} will be removed from Opensteer’s devices.`, [
+    Alert.alert("Sign out?", phoneSignsOut(thisPhoneNoun), [
       { style: "cancel", text: "Cancel" },
       {
         style: "destructive",

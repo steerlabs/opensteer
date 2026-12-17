@@ -510,12 +510,103 @@ export const IphoneScreenAttachProposalSchema = z.strictObject({
     deviceId: DeviceIdSchema.describe("The existing iPhone screen’s machine ID."),
   }),
 });
+/**
+ * What agents may do with a phone's screen once it is set up: `read-write` (view and control),
+ * `read` (view only), or null (set up but off). Setup turns it on in the same step that attaches
+ * it, under the one presence proof that setup asks for.
+ */
+export const PhoneScreenAccessSchema = z.enum(["read", "read-write"]).nullable();
+export type PhoneScreenAccess = z.infer<typeof PhoneScreenAccessSchema>;
+
+/** A phone's screen identity: sha256 hex of `${deploymentId}:${platform}:${serial}`. */
+export const PhoneScreenIdentityHashSchema = z.string().regex(/^[0-9a-f]{64}$/u);
+
+/**
+ * The Opensteer app on the plugged-in Android phone saying which runner it is, read over ADB
+ * (only the ADB shell may ask it). The signature is Ed25519 by that runner's key over the
+ * canonical JSON `["opensteer-phone-screen-v1", deploymentId, runnerId, nonce, issuedAt]`.
+ */
+export const PhoneScreenProofSchema = z.strictObject({
+  runnerId: RunnerIdSchema,
+  nonce: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/u),
+  issuedAt: z.iso.datetime({ offset: true }),
+  /** Ed25519, base64url without padding, over `phoneScreenProofTranscriptBytes`. */
+  signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/u),
+});
+export type PhoneScreenProof = z.infer<typeof PhoneScreenProofSchema>;
+
+/** Which phone the screen belongs to: a new phone, or one this Home already has. */
+export const PhoneScreenTargetSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("new") }),
+  z.strictObject({ kind: z.literal("phone"), deviceId: DeviceIdSchema }),
+]);
+export type PhoneScreenTarget = z.infer<typeof PhoneScreenTargetSchema>;
+
+/**
+ * Screen control set up with a phone enrollment (Android): the helper that redeems it becomes the
+ * phone's screen driver, never a device of its own. The Host resolves the phone when minting, and
+ * checks it is still there when the helper redeems: a proof names the app's phone (it must be
+ * `target`'s when that names one); an identity hash a phone already holds names that phone; a
+ * phone holding another is refused as a different phone. A proof that is stale, or whose app is no
+ * longer one of the person's phones, names none; one its app did not sign is refused.
+ */
+export const PhoneScreenEnrollmentSchema = z.strictObject({
+  target: PhoneScreenTargetSchema,
+  access: PhoneScreenAccessSchema,
+  identityHash: PhoneScreenIdentityHashSchema.optional(),
+  proof: PhoneScreenProofSchema.optional(),
+});
+export type PhoneScreenEnrollment = z.infer<typeof PhoneScreenEnrollmentSchema>;
+
+/**
+ * An Android screen helper already enrolled in this Home (`runnerId`) becomes the screen of
+ * `target`, with `access`: setup run again on a paired helper, or a helper first paired as its
+ * own phone joining the phone its Opensteer app is. A phone it leaves with no other driver is
+ * folded into `target` (its agent grants and tabs move with it). Target `new`, for a helper that
+ * is already a phone of its own, keeps that phone.
+ */
+export const PhoneScreenAttachCommandSchema = z.strictObject({
+  type: z.literal("phone.screen.attach"),
+  idempotencyKey: idempotencyKeySchema,
+  runnerId: RunnerIdSchema,
+  target: PhoneScreenTargetSchema,
+  access: PhoneScreenAccessSchema,
+  identityHash: PhoneScreenIdentityHashSchema.optional(),
+  proof: PhoneScreenProofSchema.optional(),
+});
+export type PhoneScreenAttachCommand = z.infer<typeof PhoneScreenAttachCommandSchema>;
+export const PhoneScreenAttachResultSchema = z.object({
+  type: z.literal("phone.screen.attach"),
+  deviceId: DeviceIdSchema,
+});
+export type PhoneScreenAttachResult = z.infer<typeof PhoneScreenAttachResultSchema>;
+
+/**
+ * "Turn off screen control" on a phone whose Opensteer app stays, Android or iPhone: what drives
+ * its screen lets go of it (an Android phone's helper is signed out; each Mac lets go of an
+ * iPhone's) and its screen approval is removed. A phone with only its screen is removed instead
+ * (`machine.revoke`).
+ */
+export const PhoneScreenDetachCommandSchema = z.strictObject({
+  type: z.literal("phone.screen.detach"),
+  idempotencyKey: idempotencyKeySchema,
+  deviceId: DeviceIdSchema,
+});
+export type PhoneScreenDetachCommand = z.infer<typeof PhoneScreenDetachCommandSchema>;
+export const PhoneScreenDetachResultSchema = z.object({
+  type: z.literal("phone.screen.detach"),
+  deviceId: DeviceIdSchema,
+});
+export type PhoneScreenDetachResult = z.infer<typeof PhoneScreenDetachResultSchema>;
+
 export const IphoneScreenAttachCommandSchema = z.strictObject({
   ...IphoneScreenAttachProposalSchema.shape,
-  identityHash: z
-    .string()
-    .regex(/^[0-9a-f]{64}$/u)
-    .optional(),
+  identityHash: PhoneScreenIdentityHashSchema.optional(),
+  /**
+   * Agents' access to the screen, set with the attach in one step (the Home asks for presence
+   * when it widens). Omitted: the attach leaves access as it is.
+   */
+  screen: z.strictObject({ access: PhoneScreenAccessSchema }).optional(),
   target: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("new"), name: z.string().trim().min(1).max(120) }),
     /** This iPhone's own device (the app signed in on it): the screen becomes one of its slots. */
@@ -600,6 +691,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   AccessSetCommandSchema,
   IphoneScreenAttachCommandSchema,
   IphoneScreenDetachCommandSchema,
+  PhoneScreenAttachCommandSchema,
+  PhoneScreenDetachCommandSchema,
   ComputerViewCloseCommandSchema,
   ComputerViewRenewCommandSchema,
   z.strictObject({
@@ -1190,6 +1283,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     profile: z.literal("iphone").optional(),
     access: DeviceInitialAccessSchema.optional(),
     preparedIdentity: DevicePreparedIdentitySchema.optional(),
+    /** Android screen control: the helper that redeems this becomes a phone's screen driver. */
+    screen: PhoneScreenEnrollmentSchema.optional(),
     type: z.literal("runner.enrollment.createPhone"),
   }),
   /**
@@ -1497,6 +1592,8 @@ const commandInputSchema = z.union([
 const commandOutputSchema = z.discriminatedUnion("type", [
   IphoneScreenAttachResultSchema,
   IphoneScreenDetachResultSchema,
+  PhoneScreenAttachResultSchema,
+  PhoneScreenDetachResultSchema,
   ...TabCommandResultSchema.options,
   SettingsPluginEnableResultSchema,
   ...PluginCommandResultSchema.options,
@@ -2691,6 +2788,8 @@ export const hostFeatureCapabilities: Readonly<
   "command thread.place": "task-arrangement-v1",
   "rpc access.get": "access-rules-v1",
   "command access.set": "access-rules-v1",
+  "command phone.screen.attach": "unified-phones-v1",
+  "command phone.screen.detach": "unified-phones-v1",
 };
 
 export interface HostApiServerContext {

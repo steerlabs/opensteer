@@ -2,6 +2,7 @@ import { withPersonalTransaction } from "./personal-transaction.js";
 import { initialDevicePolicy, policyView, compileDeviceAccess } from "./device-access-compiler.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { computerConnectionDeviceId } from "./integration-connections.js";
+import { directDriverSlot } from "./device-driver-routing.js";
 import {
   administrationCommand,
   type AdministrationCommandIdentity,
@@ -284,6 +285,38 @@ export async function getSelfDeviceId(
     .executeTakeFirst();
   return row?.id ?? null;
 }
+/**
+ * The device a runner is: its own (`self`), or, for an Android screen helper, the phone whose
+ * screen it drives. Everything keyed by "this runner's device" (approvals asked by runner, facts,
+ * sleep, renames) reads it here, so the helper speaks for its phone and never for a row of its own.
+ */
+export async function getRunnerHomeDeviceId(
+  database: Kysely<DatabaseSchema>,
+  runnerId: RunnerId,
+): Promise<DeviceId | null> {
+  const row = await database
+    .selectFrom("deviceDrivers")
+    .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
+    .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+    .select("devices.id")
+    .where("deviceDrivers.runnerId", "=", runnerId)
+    .where(directDriverSlot())
+    .where("deviceDrivers.detachedAt", "is", null)
+    .where("devices.removedAt", "is", null)
+    .where("runners.revokedAt", "is", null)
+    // `self` before `screen`: a runner that is a device of its own is that device.
+    .orderBy("deviceDrivers.role", "desc")
+    .executeTakeFirst();
+  return row?.id ?? null;
+}
+export async function requireRunnerHomeDeviceId(
+  database: Kysely<DatabaseSchema>,
+  runnerId: RunnerId,
+): Promise<DeviceId> {
+  const id = await getRunnerHomeDeviceId(database, runnerId);
+  if (!id) throw new OpensteerError({ code: "not_found", message: "Active self Device not found" });
+  return id;
+}
 export async function requireSelfDeviceId(
   database: Kysely<DatabaseSchema>,
   runnerId: RunnerId,
@@ -314,6 +347,36 @@ export async function requireDeviceSelfRunnerId(
   deviceId: DeviceId,
 ): Promise<RunnerId> {
   const id = await getDeviceSelfRunnerId(database, deviceId);
+  if (!id) throw new OpensteerError({ code: "not_found", message: "Active self Runner not found" });
+  return id;
+}
+/**
+ * The Runner an older client names a device by: its app's, else the Android screen helper that is
+ * the whole of a phone without its app (those clients knew the helper as a device of its own).
+ */
+export async function getDeviceLegacyRunnerId(
+  database: Kysely<DatabaseSchema>,
+  deviceId: DeviceId,
+): Promise<RunnerId | null> {
+  const row = await database
+    .selectFrom("deviceDrivers")
+    .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
+    .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+    .select("runners.id")
+    .where("deviceDrivers.deviceId", "=", deviceId)
+    .where(directDriverSlot())
+    .where("deviceDrivers.detachedAt", "is", null)
+    .where("devices.removedAt", "is", null)
+    .where("runners.revokedAt", "is", null)
+    .orderBy("deviceDrivers.role", "desc")
+    .executeTakeFirst();
+  return row?.id ?? null;
+}
+export async function requireDeviceLegacyRunnerId(
+  database: Kysely<DatabaseSchema>,
+  deviceId: DeviceId,
+): Promise<RunnerId> {
+  const id = await getDeviceLegacyRunnerId(database, deviceId);
   if (!id) throw new OpensteerError({ code: "not_found", message: "Active self Runner not found" });
   return id;
 }
@@ -371,6 +434,8 @@ export async function upsertSelfDeviceInTransaction(
     .where("id", "=", runnerId)
     .executeTakeFirstOrThrow();
   if (runner.ownerKind === "deployment" && !runner.allowedModules.includes("agents")) return;
+  // A screen helper is never a device of its own: it is a phone's screen.
+  if (runner.deviceProfile === "android-screen") return;
   const existing = await transaction
     .selectFrom("deviceDrivers")
     .select("deviceId")

@@ -6,7 +6,7 @@ import {
   type DeviceIntegrationConnectionSummary,
 } from "@opensteer/integration-core";
 import type { DatabaseSchema } from "./schema.js";
-import { requireDeviceSelfRunnerId } from "./device-inventory-store.js";
+import { requireDeviceLegacyRunnerId } from "./device-inventory-store.js";
 
 export async function legacySelfConnection(
   database: Kysely<DatabaseSchema>,
@@ -21,7 +21,7 @@ export async function legacySelfConnection(
           app: computer.app,
           blockedAt: computer.blockedAt,
           policyRevision: computer.policyRevision,
-          runnerId: await requireDeviceSelfRunnerId(database, computer.deviceId),
+          runnerId: await requireDeviceLegacyRunnerId(database, computer.deviceId),
         }
       : null,
   });
@@ -33,7 +33,7 @@ export async function legacySelfSetupRequest(
   const { deviceId, ...rest } = request;
   return ComputerAppSetupRequestSchema.parse({
     ...rest,
-    runnerId: await requireDeviceSelfRunnerId(database, deviceId),
+    runnerId: await requireDeviceLegacyRunnerId(database, deviceId),
   });
 }
 
@@ -54,5 +54,5 @@ export async function legacySelfSessionReset(
 ) {
   if (!reset) return null;
   const { deviceId, ...rest } = reset;
-  return { ...rest, runnerId: await requireDeviceSelfRunnerId(database, deviceId) };
+  return { ...rest, runnerId: await requireDeviceLegacyRunnerId(database, deviceId) };
 }

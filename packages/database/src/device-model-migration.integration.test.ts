@@ -50,7 +50,11 @@ it("backfills visible active and revoked identities exactly, splits targets and 
       owner: "user",
       modules: ["browser", "integrations"],
       device: { platform: "android", form: "phone" },
-      expected: "agent-phone",
+      // The Android screen helper's own row: later (0216) a phone it drives as its screen, its
+      // policy trimmed to what a phone without its app holds.
+      expected: "phone",
+      role: "screen",
+      revision: 9,
       revoked: false,
     },
     {
@@ -149,7 +153,7 @@ it("backfills visible active and revoked identities exactly, splits targets and 
     }
     expect(device).toMatchObject({
       kind: entry.expected,
-      accessPolicyRevision: 8,
+      accessPolicyRevision: "revision" in entry ? entry.revision : 8,
       accessPolicy: { browser: false, apps: true, rules: { preset: "ask" } },
     });
     expect(Boolean(device?.removedAt)).toBe(entry.revoked);
@@ -159,6 +163,7 @@ it("backfills visible active and revoked identities exactly, splits targets and 
       .where("deviceId", "=", device!.id)
       .executeTakeFirstOrThrow();
     expect(driver.runnerId).toBe(ids[index]);
+    expect(driver.role).toBe("role" in entry ? entry.role : "self");
     expect(driver.generation).toBe("1");
     expect(Boolean(driver.detachedAt)).toBe(entry.revoked);
   }
@@ -170,7 +175,8 @@ it("backfills visible active and revoked identities exactly, splits targets and 
     .execute();
   expect(connections).toEqual(
     expect.arrayContaining([
-      { id: computerConnection, deviceId: ids[0], runnerId: ids[0] },
+      // A phone's screen approval is the phone's (0216).
+      { id: computerConnection, deviceId: ids[0], runnerId: null },
       { id: channelConnection, deviceId: null, runnerId: fixture.runnerId },
     ]),
   );

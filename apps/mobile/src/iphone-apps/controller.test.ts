@@ -1414,6 +1414,125 @@ describe("leaving and binding", () => {
     },
   );
 
+  /*
+   * A Home that serves unified phones keeps a phone whose screen control stays on when its app
+   * signs out; its `machine.revoke` removes the phone, screen control and all, so this phone's
+   * own leave never sends it there.
+   */
+  describe("on a Home that keeps a phone's screen control", () => {
+    /** A unified Home with this phone's session `sessionId` bound to it once attached. */
+    function keepingHost() {
+      const base = fakeHost();
+      const client = Object.assign(Object.create(base.client) as HostClient, {
+        getSnapshot: () => ({
+          machines: [],
+          devicesAvailable: true,
+          unifiedPhonesAvailable: true,
+          session: "authenticated",
+          sessionId: "ses_current",
+        }),
+        subscribe: () => () => undefined,
+        rpc: {
+          ...base.client.rpc,
+          "sessions.list": async () => ({
+            ok: true,
+            data: { sessions: [{ id: "ses_current", current: true, deviceId: null }] },
+          }),
+        },
+        bindDeviceSession: async () => undefined,
+      });
+      return { client, commands: base.commands };
+    }
+    /** A stop whose signed leave could not be kept, as on a build without one. */
+    function withoutSignedLeave(fake: FakeIphoneApps): void {
+      const leave = fake.bridge.leave;
+      fake.bridge.leave = () => {
+        const { leave: _kept, ...ids } = leave();
+        return ids;
+      };
+    }
+
+    it("signs the app out by ending its bound session, never by removing the phone", async () => {
+      const { controller, fake } = open();
+      fake.device.enrolledTo({ deploymentId, name: "Pixel 7" });
+      const host = keepingHost();
+      controller.attachHost({ deploymentId, hostClient: host.client });
+      await vi.waitFor(() => expect(controller.owner.sessionBound(deploymentId)).toBe(true), {
+        timeout: 1_000,
+      });
+      withoutSignedLeave(fake);
+      const stopped = controller.owner.stop()!;
+      expect(stopped).toMatchObject({
+        left: false,
+        keepsPhone: true,
+        boundSessionId: "ses_current",
+      });
+      await expect(controller.owner.tellHost(stopped, host.client.dispatch)).resolves.toBe(
+        "removed",
+      );
+      expect(host.commands).toEqual(["session.revoke"]);
+    });
+
+    it("tells the person when no bound session can sign the app out, and removes nothing", async () => {
+      const { controller, fake } = open();
+      fake.device.enrolledTo({ deploymentId, name: "Pixel 7" });
+      const host = keepingHost();
+      Object.assign(host.client.rpc, {
+        "sessions.list": async () => ({ ok: false, error: { code: "unavailable" } }),
+      });
+      controller.attachHost({ deploymentId, hostClient: host.client });
+      withoutSignedLeave(fake);
+      const stopped = controller.owner.stop()!;
+      expect(stopped.boundSessionId).toBeUndefined();
+      await expect(controller.owner.tellHost(stopped, host.client.dispatch)).resolves.toBe(
+        "unconfirmed",
+      );
+      expect(host.commands).toEqual([]);
+      expect(controller.getState().notice).toMatchObject({ kind: "not-told" });
+    });
+
+    it("removes a phone the Home lists without screen control, as any Home would", async () => {
+      const { controller, fake } = open();
+      fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+      const runnerId = fake.device.runnerId();
+      const host = keepingHost();
+      const snapshot = host.client.getSnapshot();
+      Object.assign(host.client, {
+        getSnapshot: () => ({
+          ...snapshot,
+          machines: [
+            { id: runnerId, selfRunnerId: runnerId, drivers: [{ role: "self", runnerId }] },
+          ],
+        }),
+      });
+      Object.assign(host.client.rpc, {
+        "sessions.list": async () => ({ ok: false, error: { code: "unavailable" } }),
+      });
+      controller.attachHost({ deploymentId, hostClient: host.client });
+      withoutSignedLeave(fake);
+      const stopped = controller.owner.stop()!;
+      expect(stopped.keepsPhone).toBeUndefined();
+      await controller.owner.tellHost(stopped, host.client.dispatch);
+      expect(host.commands).toEqual(["machine.revoke"]);
+    });
+
+    it("delivers a leave kept for its older self by signature, never by removal", async () => {
+      const delivered = vi.fn(async (): Promise<LeaveDelivery> => "missing");
+      const { controller, fake } = open({ devicesV1: false, deliverLeave: delivered });
+      fake.device.enrolledTo({ deploymentId, name: "Pixel 7" });
+      const host = keepingHost();
+      controller.attachHost({ deploymentId, hostClient: host.client });
+      const stopped = controller.owner.stop()!;
+      expect(stopped.left).toBe(true);
+      await expect(controller.owner.tellHost(stopped, host.client.dispatch)).resolves.toBe(
+        "unconfirmed",
+      );
+      expect(delivered).toHaveBeenCalled();
+      expect(host.commands).not.toContain("machine.revoke");
+      expect(fake.bridge.getSnapshot().pendingLeaves).toHaveLength(1);
+    });
+  });
+
   it("delivers a retained leave through a moved route only for the same pinned Host", async () => {
     const delivered: string[] = [];
     const { controller, fake } = open({
@@ -1722,12 +1841,20 @@ describe("leaving and binding", () => {
     fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
     fake.device.removedByHost();
     expect(removed).toEqual([deploymentId]);
-    expect(controller.getState().removedFrom).toEqual({ deploymentId, deploymentName: "Mac mini" });
+    // The phone's name as it was added titles the removed screen.
+    expect(controller.getState().removedFrom).toEqual({
+      deploymentId,
+      deploymentName: "Mac mini",
+      name: "Alex's iPhone",
+    });
     await vi.waitFor(() => expect(removedFile.stored).not.toBeNull(), { timeout: 1_000 });
 
     const restarted = open({ removedFile });
     await restarted.controller.load();
-    expect(restarted.controller.getState().removedFrom?.deploymentId).toBe(deploymentId);
+    expect(restarted.controller.getState().removedFrom).toMatchObject({
+      deploymentId,
+      name: "Alex's iPhone",
+    });
     await restarted.controller.clearRemoved();
     expect(restarted.controller.getState().removedFrom).toBeNull();
     expect(removedFile.stored).toBeNull();

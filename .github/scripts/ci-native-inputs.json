@@ -388,6 +388,7 @@
     "apps/host/src/devices/device-routes.ts",
     "apps/host/src/devices/device-service.ts",
     "apps/host/src/devices/integration-authorization-required.ts",
+    "apps/host/src/devices/phone-screen-proof.ts",
     "apps/host/src/devices/target-blocked.ts",
     "apps/host/src/identity/anonymous-client-address.ts",
     "apps/host/src/identity/anonymous-rate-limit.ts",

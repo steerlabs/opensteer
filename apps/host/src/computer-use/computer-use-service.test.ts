@@ -2092,7 +2092,7 @@ describe("display sessions on an Android phone", () => {
     await expect(observePhone(test.service, context)).rejects.toMatchObject({
       code: "outcome-unknown",
       message:
-        "That phone answered with an observation this Host cannot read. Update the Opensteer Agent Phone app there.",
+        "That phone answered with an observation this Host cannot read. Update Opensteer Screen Control there over USB.",
     });
     await test.service.shutdown();
   });
@@ -2472,6 +2472,7 @@ it("validates a no-session Stop's captured driver and retires pending acknowledg
     runnerId,
     role: "screen" as const,
     generation: 4,
+    relayed: true,
     auxiliaryFence: RunnerAuxiliaryFrameFenceSchema.parse({
       runnerId,
       module: "integrations",
@@ -2559,6 +2560,7 @@ describe("iPhone agent readiness", () => {
       runnerId,
       role: "screen" as const,
       generation: 1,
+      relayed: true,
       auxiliaryFence: RunnerAuxiliaryFrameFenceSchema.parse({
         runnerId,
         module: "integrations",
@@ -2701,6 +2703,7 @@ describe("iPhone agent readiness", () => {
       runnerId,
       role: "screen" as const,
       generation: 1,
+      relayed: true,
       auxiliaryFence: RunnerAuxiliaryFrameFenceSchema.parse({
         runnerId,
         module: "integrations",

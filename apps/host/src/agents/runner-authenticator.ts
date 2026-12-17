@@ -1,4 +1,4 @@
-import type { NativeWindowTarget } from "@opensteer/protocol";
+import type { NativeWindowTarget, PhoneScreenEnrollment } from "@opensteer/protocol";
 import { computerRunnerGrant, serviceRunnerGrant } from "./runner-enrollment-grant.js";
 import {
   createHash,
@@ -17,6 +17,7 @@ import {
   runnerAdvertisesItsEnvironmentBinding,
   runnerIdentityRevokedReason,
   type OpensteerStore,
+  type RunnerEnrollmentScreenSetup,
 } from "@opensteer/database";
 import { runnerIdentityRevokedMessage, type RunnerIdentity } from "@opensteer/orchestration";
 import {
@@ -92,7 +93,10 @@ export function runnerEnrollmentIssuance(input: {
   readonly purpose: "initial-main" | "iphone" | "phone" | "standard";
   readonly runnerKind: "main" | "local" | "managed";
   readonly ephemeral?: boolean;
+  /** Android screen control, as asked. */
+  readonly screen?: PhoneScreenEnrollment;
 }) {
+  const screen = input.screen;
   const issuanceTranscript = Buffer.from(
     JSON.stringify([
       "opensteer-runner-enrollment-issuance-v2",
@@ -114,6 +118,20 @@ export function runnerEnrollmentIssuance(input: {
       // the fingerprint its replays are checked against) is what it always was, and a replay
       // asking for the other lifecycle is a different request.
       ...(input.ephemeral ? ["ephemeral", true] : []),
+      // Likewise only for Android screen control: what was asked, not the phone it resolved to,
+      // so a retry replays it once its proof is stale or its helper has made the phone.
+      ...(screen
+        ? [
+            "screen",
+            [
+              screen.target.kind,
+              screen.target.kind === "phone" ? screen.target.deviceId : null,
+              screen.access,
+              screen.identityHash ?? null,
+              screen.proof?.runnerId ?? null,
+            ],
+          ]
+        : []),
     ]),
     "utf8",
   );
@@ -219,7 +237,9 @@ export class RunnerAuthenticator {
    * A phone's one-use enrollment, owned by the person minting it.
    * Its browser and integrations grant covers Android's screen or the iPhone's
    * data apps, without the computer reach preset. The issuance purpose isolates
-   * iPhone mint retries from Android's existing transcript.
+   * iPhone mint retries from Android's existing transcript. With `screen` (Android screen control:
+   * what was asked, and the phone it resolved to) the helper redeeming it becomes that phone's
+   * screen; a replay answers with the phone stored when it was first minted.
    */
   async createPhoneEnrollment(input: {
     readonly access?: import("@opensteer/protocol").DeviceInitialAccess;
@@ -229,11 +249,21 @@ export class RunnerAuthenticator {
     readonly lifetimeSeconds: number;
     readonly name: string;
     readonly profile?: "iphone";
+    readonly screen?: {
+      readonly request: PhoneScreenEnrollment;
+      readonly setup: RunnerEnrollmentScreenSetup;
+    };
   }): Promise<{
     readonly enrollmentId: string;
     readonly expiresAt: string;
+    readonly screenSetup: RunnerEnrollmentScreenSetup | null;
     readonly token: string;
   }> {
+    if (input.profile && input.screen)
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "Screen control is set up only for an Android phone.",
+      });
     return this.#createEnrollment({
       ...input,
       // Keep the signed issuance intent stable for enrollments minted before browser support.
@@ -361,9 +391,14 @@ export class RunnerAuthenticator {
     readonly purpose: "initial-main" | "iphone" | "phone" | "standard";
     readonly runnerKind: "main" | "local" | "managed";
     readonly ephemeral?: boolean;
+    readonly screen?: {
+      readonly request: PhoneScreenEnrollment;
+      readonly setup: RunnerEnrollmentScreenSetup;
+    };
   }): Promise<{
     readonly enrollmentId: string;
     readonly expiresAt: string;
+    readonly screenSetup: RunnerEnrollmentScreenSetup | null;
     readonly token: string;
   }> {
     if (
@@ -382,7 +417,11 @@ export class RunnerAuthenticator {
         message: "Runner enrollment idempotency key is invalid",
       });
     }
-    const { issuanceTranscript, requestFingerprint } = runnerEnrollmentIssuance(input);
+    const { screen, ...issuance } = input;
+    const { issuanceTranscript, requestFingerprint } = runnerEnrollmentIssuance({
+      ...issuance,
+      ...(screen ? { screen: screen.request } : {}),
+    });
     const token = sign(null, issuanceTranscript, this.#issuancePrivateKey).toString("base64url");
     const expiresAt = new Date(this.#now() + input.lifetimeSeconds * 1_000);
     const enrollment = await this.#store.createRunnerEnrollment({
@@ -400,6 +439,7 @@ export class RunnerAuthenticator {
       ...(input.preparedIdentity ? { preparedIdentity: input.preparedIdentity } : {}),
       createdBy: input.createdBy,
       ...(input.purpose === "iphone" ? { deviceProfile: "iphone" as const } : {}),
+      ...(screen ? { deviceProfile: "android-screen" as const, screenSetup: screen.setup } : {}),
       expiresAt,
       id: `ren_${randomUUID()}`,
       idempotencyKey: input.idempotencyKey,
@@ -413,7 +453,12 @@ export class RunnerAuthenticator {
       ...(input.ephemeral ? { ephemeral: true } : {}),
       tokenHash: hashRunnerEnrollmentToken(token),
     });
-    return { enrollmentId: enrollment.id, expiresAt: enrollment.expiresAt.toISOString(), token };
+    return {
+      enrollmentId: enrollment.id,
+      expiresAt: enrollment.expiresAt.toISOString(),
+      screenSetup: enrollment.screenSetup,
+      token,
+    };
   }
 
   issueChallenge(): RunnerChallenge {

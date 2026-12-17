@@ -21,6 +21,18 @@ export const DeviceFormSchema = z.enum(["laptop", "desktop", "compact", "server"
 export type DeviceForm = z.infer<typeof DeviceFormSchema>;
 export const DeviceDriverRoleSchema = z.enum(["self", "screen"]);
 export type DeviceDriverRole = z.infer<typeof DeviceDriverRoleSchema>;
+/**
+ * The one routing rule. DIRECT: the Runner speaks for the device itself, as its own app (`self`)
+ * or as an Android phone's on-device screen helper, and its frames name nothing. RELAYED: a Mac
+ * drives an iPhone's screen, holds it by a pushed assignment, and names the device and the driver
+ * generation on every frame.
+ */
+export function deviceDriverRouting(
+  role: DeviceDriverRole,
+  platform: string | null | undefined,
+): "direct" | "relayed" {
+  return role === "screen" && platform !== "android" ? "relayed" : "direct";
+}
 export const DeviceDriverGenerationSchema = z
   .number()
   .int()
@@ -54,6 +66,8 @@ export const DeviceRecordSchema = z
   );
 export type DeviceRecord = z.infer<typeof DeviceRecordSchema>;
 
+/** The definition computer use belongs to: a Mac's app sessions, and any device's screen work. */
+export const computerUseDefinitionId = "macos-app";
 export const androidPhoneDefinitionId = "android-phone";
 export const iphoneScreenDefinitionId = "iphone-screen";
 export const phoneDisplayDefinitionIds = [

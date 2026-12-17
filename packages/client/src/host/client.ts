@@ -1066,6 +1066,11 @@ export interface HostSnapshot {
   devicesAvailable?: boolean;
   /** The Host serves `multi-mac-screen-drivers-v1`: one iPhone can pair with multiple Macs. */
   multiMacScreenDriversAvailable?: boolean;
+  /**
+   * The Host serves `unified-phones-v1`: one phone is one device, screen control is set up with
+   * its access in one step, and an Android phone's screen can be turned off on its own.
+   */
+  unifiedPhonesAvailable?: boolean;
   ownerViewWindowsAvailable?: boolean;
   /** The Host advertises voice-run-v1: a call's agent runs as a Run with Opensteer's tools. */
   voiceAvailable?: boolean;

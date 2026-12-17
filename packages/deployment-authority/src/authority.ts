@@ -160,6 +160,12 @@ export const HostCapabilitySchema = z.enum([
    * accepts `driverRunnerId` and reports `remainingDrivers`.
    */
   "multi-mac-screen-drivers-v1",
+  /**
+   * One phone is one device: the Android screen helper is the phone's screen driver, never a
+   * device of its own. `runner.enrollment.createPhone` accepts `screen`, `iphone.screen.attach`
+   * accepts `screen`, and `phone.screen.attach` / `phone.screen.detach` exist.
+   */
+  "unified-phones-v1",
   "automatic-models-v1",
   "plugin-account-access-v1",
   /** One set of rules for what agents may use: `access.get` and `access.set`. */

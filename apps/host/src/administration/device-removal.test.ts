@@ -12,7 +12,7 @@ vi.mock("@opensteer/database/personal-mutation", () => ({
   ) => action({}, { bumpResource: (kind) => bumped.push(kind) }),
 }));
 
-function removal(failing?: "refreshDeviceDrivers") {
+function removal(failing?: "refreshDeviceDrivers", revokedRunnerIds = [createId("runner")]) {
   const ownerId = createId("user");
   const threadId = createId("thread");
   const endedSessionId = createId("authSession");
@@ -41,16 +41,18 @@ function removal(failing?: "refreshDeviceDrivers") {
   const removedLogin = login(endedSessionId);
   const survivingLogin = login(createId("authSession"));
   const profilesRemoved = vi.fn(async () => undefined);
+  const detachRunner = vi.fn();
+  const revoke = vi.fn(async () => undefined);
   const dependencies = {
     computerApps: {
       forgetDevice: () => undefined,
-      detachRunner: () => undefined,
+      detachRunner,
       refreshDeviceDrivers: async () => {
         if (failing === "refreshDeviceDrivers") throw new Error("Driver refresh failed");
       },
     },
     shellControl: { endMachineSessions: async () => undefined },
-    runners: { revoke: async () => undefined },
+    runners: { revoke },
     channels: { relay: { forget: () => undefined } },
     browser: { abandonSession: () => undefined, profilesRemoved },
     // As the runtime's identity does: each ended login's sockets close.
@@ -72,18 +74,16 @@ function removal(failing?: "refreshDeviceDrivers") {
     cancelledRequestIds: [],
     closedBrowserSessions: [],
     revokedComputerConnectionIds: [],
+    revokedRunnerIds,
     events: [],
     requestEvents: [],
   };
   return {
     finish: (afterResponse?: (effect: () => void) => void) =>
-      finishDeviceRemoval(
-        dependencies as never,
-        createId("runner"),
-        removed as never,
-        afterResponse,
-      ),
+      finishDeviceRemoval(dependencies as never, removed as never, afterResponse),
     profilesRemoved,
+    detachRunner,
+    revoke,
     notice: { type: "host.browser-usage-changed", threadIds: [threadId] },
     triggersNotice: { type: "host.triggers-changed" },
     removedLogin,
@@ -113,4 +113,17 @@ it("still ends the removed logins, refreshes browser usage and publishes trigger
   expect(bumped).toEqual([]);
   expect(device.removedLogin).toEqual([]);
   expect(device.survivingLogin).toEqual([device.notice, device.triggersNotice]);
+});
+
+it("lets go of every runner the removal signed out: a phone's app and its screen helper alike", async () => {
+  bumped.length = 0;
+  const app = createId("runner");
+  const helper = createId("runner");
+  const phone = removal(undefined, [app, helper]);
+  await phone.finish();
+  expect(phone.revoke.mock.calls).toEqual([[app], [helper]]);
+  expect(phone.detachRunner.mock.calls).toEqual([
+    [app, "revoked"],
+    [helper, "revoked"],
+  ]);
 });

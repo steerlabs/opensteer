@@ -100,8 +100,10 @@ class IdentityStore(context: Context) {
     fun pendingLeaves(): List<JsonObject> = leaves.pending()
     fun completeLeave(runnerId: String) = leaves.complete(runnerId)
     fun markRemoved(identity: JsonObject) {
-        removed.write(Wire.fields("deploymentId" to identity.getValue("deploymentId"),
-            "deploymentName" to (identity["deploymentName"] ?: JsonPrimitive("Opensteer"))).toString().toByteArray(Charsets.UTF_8))
+        // The phone's name, as it was added, titles the removed screen.
+        val name = identity["name"]?.let { mapOf("name" to it) }.orEmpty()
+        removed.write(JsonObject(Wire.fields("deploymentId" to identity.getValue("deploymentId"),
+            "deploymentName" to (identity["deploymentName"] ?: JsonPrimitive("Opensteer"))) + name).toString().toByteArray(Charsets.UTF_8))
     }
     fun removedFrom(): JsonObject? = removed.read()?.takeIf { it.isNotEmpty() }?.let { Wire.parse(Wire.decode(it), 4096) }
     fun clearRemoved() { removed.write(ByteArray(0)) }

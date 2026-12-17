@@ -9,9 +9,11 @@ import { isDeepStrictEqual } from "node:util";
 import {
   OpensteerError,
   type UserId,
+  deviceApprovalWidened,
   deviceThingDecision,
   isPhoneDisplayDefinitionId,
   type DeviceId,
+  type ResourceAccessLevel,
   type AccessDecision,
   type RuledDevice,
 } from "@opensteer/core";
@@ -30,6 +32,8 @@ import {
 } from "@opensteer/integration-core";
 import {
   compileDevicePolicy,
+  deviceAllowed,
+  deviceRulesAfterPolicyEdit,
   deviceRulesFromPolicy,
   MachineAccessPolicyViewSchema,
   type MachineAccessPolicy,
@@ -80,6 +84,63 @@ export function initialDevicePolicy(policy: MachineAccessPolicy, main = false) {
     main,
     off: policy.use === false,
     rules: deviceRulesFromPolicy(policy, false),
+  });
+}
+/** A device's policy with "Let agents use" or its apps switched, as the person switching them would. */
+export function editedDevicePolicy(
+  stored: StoredDevicePolicy,
+  edit: { readonly use?: boolean; readonly apps?: boolean },
+) {
+  const previous = deviceAllowed(stored);
+  const edited = {
+    ...policyView(stored),
+    use: edit.use ?? previous.use,
+    browser: previous.browser,
+    apps: edit.apps ?? previous.apps,
+    agents: previous.agents,
+  };
+  return compileDevicePolicy({
+    ...edited,
+    main: false,
+    ...deviceRulesAfterPolicyEdit({ ...stored, rules: deviceRules(stored) }, edited),
+  });
+}
+/** The level a phone's screen approval allows agents, or null when it allows nothing. */
+export function phoneScreenAllowed(
+  approval: Pick<ComputerRow, "computerRule" | "computerAccess"> | undefined,
+): ResourceAccessLevel | null {
+  return approval?.computerRule === "allow" ? (approval.computerAccess ?? "read") : null;
+}
+/**
+ * Allowing a phone's screen turns its apps on with it: the screen is one of them. Only a write that
+ * widens the screen's approval does, so lowering it or saving it again never turns apps back on.
+ * The device's policy with apps on, or null when it stays as it is.
+ */
+export function phoneScreenLockstep(
+  policy: StoredDevicePolicy,
+  before: ResourceAccessLevel | null,
+  after: ResourceAccessLevel | null,
+) {
+  return after !== null && deviceApprovalWidened(before, after) && !deviceAllowed(policy).apps
+    ? editedDevicePolicy(policy, { apps: true })
+    : null;
+}
+/**
+ * What a device without its own app can hold: whether agents use it, its apps and its screen. The
+ * rest ran on the app (its browser, files, tasks, local services), so it is off and stays off.
+ */
+export function selfLessDevicePolicy(policy: StoredDevicePolicy) {
+  const { files: _files, ...rules } = deviceRules(policy);
+  return compileDevicePolicy({
+    main: false,
+    off: policy.use === false,
+    shares: [],
+    rules: {
+      ...rules,
+      ...(rules.preset === "allow" ? { files: "ask" as const } : {}),
+      kept: { browser: false, runTasks: false, forwarding: false },
+    },
+    keepAwakeWhilePluggedIn: policy.keepAwakeWhilePluggedIn,
   });
 }
 export function ruledDevice(policy: StoredDevicePolicy) {
@@ -278,7 +339,10 @@ export async function compileComputerConnection(
           integrationDefinitionId: scope.definitionId,
           ownerUserId: input.ownerUserId,
           deviceId: scope.deviceId,
-          runnerId: await getDeviceSelfRunnerId(transaction, scope.deviceId),
+          // A phone's screen belongs to the phone: it outlives the app signing out.
+          runnerId: isPhoneDisplayDefinitionId(scope.definitionId)
+            ? null
+            : await getDeviceSelfRunnerId(transaction, scope.deviceId),
           transportKind: null,
         })
         .returningAll()

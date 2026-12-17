@@ -12,7 +12,7 @@ import type {
   MachineDevice,
   MachineSummary,
 } from "@opensteer/protocol";
-import { androidAccessibilityStep } from "./computer-use.js";
+import { androidAccessibilityStep } from "./phone-screen.js";
 import {
   computerTargetId,
   type ClientComputerConnection,

@@ -1,22 +1,39 @@
 import { accessAskAbout } from "./command-request-store.js";
 import { lockDeviceAccess, lockDeviceSettlement } from "./device-access-lock.js";
-import { commitPersonalMutation } from "./personal-mutation.js";
-import { initialDevicePolicy, compileDeviceAccess } from "./device-access-compiler.js";
+import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
+import {
+  compileDeviceAccess,
+  editedDevicePolicy,
+  initialDevicePolicy,
+  phoneScreenAllowed,
+  phoneScreenLockstep,
+  selfLessDevicePolicy,
+} from "./device-access-compiler.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   createId,
   deviceApprovalWidened,
+  deviceDriverRouting,
   DeviceIdSchema,
   OpensteerError,
   type AgentGrant,
   type AgentGrantResource,
   type AuthSessionId,
+  type DeploymentId,
+  type DeviceDriverIdentity,
   type DeviceId,
   type ResourceAccessLevel,
   type RunnerId,
   type UserId,
 } from "@opensteer/core";
-import { newDeviceAccessPolicy } from "@opensteer/protocol";
+import {
+  deviceAllowed,
+  newDeviceAccessPolicy,
+  type MachineAccessPolicy,
+  type PhoneScreenAccess,
+  type PhoneScreenProof,
+  type PhoneScreenTarget,
+} from "@opensteer/protocol";
 import { sql, type Kysely, type Transaction } from "kysely";
 import {
   administrationCommand,
@@ -33,9 +50,13 @@ import { revokeComputerConnectionsInTransaction } from "./integration-platform-s
 import { deviceSwitchAdmits } from "./resource-access.js";
 import {
   clearRemovedDeviceStopsInTransaction,
+  mergeRemovalEffects,
   revokeDeviceBrowserSourcesInTransaction,
+  type DeviceRemovalEffects,
 } from "./device-removal-store.js";
-import type { DatabaseSchema } from "./schema.js";
+import { revokeScreenHelperInTransaction } from "./runner-store.js";
+import type { DatabaseSchema, RunnerEnrollmentScreenSetup } from "./schema.js";
+import type { ChannelLinks } from "./store-primitives.js";
 
 export interface IphoneScreenActor {
   readonly userId: UserId;
@@ -53,6 +74,10 @@ export interface AttachIphoneScreenInput extends IphoneScreenActor {
   readonly negotiatedScreenDrivers: 1;
   /** Deployment-scoped one-way hash of the physical iPhone UDID, never exposed on client APIs. */
   readonly identityHash?: string | undefined;
+  /** Agents' access to the screen, set with the attach (a new phone, or the iPhone's own row). */
+  readonly screen?: { readonly access: PhoneScreenAccess } | undefined;
+  /** Asked before the attach gives agents more (turns the screen on). */
+  readonly widens?: ((tx: Transaction<DatabaseSchema>) => Promise<void>) | undefined;
   readonly target:
     | { readonly kind: "new"; readonly name: string }
     | { readonly kind: "phone"; readonly deviceId: DeviceId }
@@ -82,8 +107,12 @@ export interface BackfillDeviceScreenIdentityHashInput {
   readonly generation: number;
   readonly identityHash: string;
 }
+type ScreenPlatform = "ios" | "android";
+type PhoneScreenDefinitionId = "iphone-screen" | "android-phone";
+const screenDefinitionId = (platform: ScreenPlatform): PhoneScreenDefinitionId =>
+  platform === "ios" ? "iphone-screen" : "android-phone";
 const refused = () =>
-  new OpensteerError({ code: "forbidden", message: "iPhone screen driver operation refused" });
+  new OpensteerError({ code: "forbidden", message: "Phone screen driver operation refused" });
 const conflict = () =>
   new OpensteerError({
     code: "conflict",
@@ -218,7 +247,10 @@ async function requireScreenPhone(
   deviceId: DeviceId,
   userId: UserId,
   deploymentId: import("@opensteer/core").DeploymentId,
-  options: { readonly selfSlot: "none" | "required" | "any" } = { selfSlot: "none" },
+  options: {
+    readonly selfSlot: "none" | "required" | "any";
+    readonly platform?: ScreenPlatform | "any";
+  } = { selfSlot: "none" },
 ) {
   const device = await transaction
     .selectFrom("devices")
@@ -231,22 +263,22 @@ async function requireScreenPhone(
     device.deploymentId !== deploymentId ||
     device.removedAt ||
     device.kind !== "phone" ||
-    device.platform !== "ios" ||
+    !(options.platform === "any" ? ["ios", "android"] : [options.platform ?? "ios"]).includes(
+      device.platform ?? "",
+    ) ||
     (await deviceOwnershipIn(transaction, deviceId))?.effectiveOwner !== userId
   )
     throw refused();
-  // Even a detached self slot identifies an app-enrolled phone: never a screen-only row, and the
-  // iPhone's own row only while its app is signed in.
+  // A phone whose app signed out keeps its detached app slot and is a screen-only phone; the
+  // phone's own row is one only while its app is signed in.
   const self = await transaction
     .selectFrom("deviceDrivers")
     .select(["deviceId", "detachedAt"])
     .where("deviceId", "=", deviceId)
     .where("role", "=", "self")
+    .where("detachedAt", "is", null)
     .executeTakeFirst();
-  if (
-    (options.selfSlot === "none" && self) ||
-    (options.selfSlot === "required" && (!self || self.detachedAt !== null))
-  )
+  if ((options.selfSlot === "none" && self) || (options.selfSlot === "required" && !self))
     throw refused();
   return device;
 }
@@ -295,7 +327,7 @@ async function iphoneScreenJoin(
   const fold = rows
     .filter(
       (row) =>
-        !row.hasSelf &&
+        !(row.hasSelf && row.selfDetachedAt === null) &&
         row.id !== phoneId &&
         ((target.kind === "existing" && row.id === target.deviceId) ||
           (identityHash !== undefined && row.screenIdentityHash === identityHash)),
@@ -312,7 +344,12 @@ async function iphoneScreenJoin(
  */
 async function foldScreenPhoneInTransaction(
   transaction: Transaction<DatabaseSchema>,
-  input: { readonly from: DeviceId; readonly into: DeviceId; readonly ownerId: UserId },
+  input: {
+    readonly from: DeviceId;
+    readonly into: DeviceId;
+    readonly ownerId: UserId;
+    readonly definitionId: PhoneScreenDefinitionId;
+  },
 ) {
   const now = new Date();
   const policies = new Map(
@@ -351,7 +388,7 @@ async function foldScreenPhoneInTransaction(
     .select(["id", "deviceId", "status", "computerRule", "computerAccess"])
     .where("connectionKind", "=", "computer")
     .where("status", "!=", "revoked")
-    .where("integrationDefinitionId", "=", "iphone-screen")
+    .where("integrationDefinitionId", "=", input.definitionId)
     .where(computerConnectionDeviceId, "in", [input.from, input.into])
     .orderBy("id")
     .forNoKeyUpdate()
@@ -402,7 +439,7 @@ async function foldScreenPhoneInTransaction(
     await compileDeviceAccess(transaction, input.into, {
       edits: [
         {
-          definitionId: "iphone-screen",
+          definitionId: input.definitionId,
           app: null,
           rule,
           access:
@@ -478,7 +515,12 @@ async function lockScreenGrantHoldersInTransaction(
  */
 async function moveScreenGrantsInTransaction(
   transaction: Transaction<DatabaseSchema>,
-  input: { readonly from: DeviceId; readonly into: DeviceId; readonly ownerId: UserId },
+  input: {
+    readonly from: DeviceId;
+    readonly into: DeviceId;
+    readonly ownerId: UserId;
+    readonly definitionId: PhoneScreenDefinitionId;
+  },
   approvalId: string,
   intoApprovalId: string | null,
 ): Promise<void> {
@@ -507,7 +549,7 @@ async function moveScreenGrantsInTransaction(
               kind: "computer-app",
               approvalId: intoApprovalId,
               deviceId: input.into,
-              app: { kind: "phone-screen", definitionId: "iphone-screen" },
+              app: { kind: "phone-screen", definitionId: input.definitionId },
             },
           ];
     });
@@ -568,9 +610,11 @@ async function moveScreenTabsInTransaction(
       .execute();
 }
 
-export async function iphoneDeviceIds(
+/** The person's phones of one platform: those a screen setup could join or fold. */
+export async function phoneDeviceIds(
   database: Kysely<DatabaseSchema>,
   userId: UserId,
+  platform: ScreenPlatform,
 ): Promise<readonly DeviceId[]> {
   const rows = await database
     .selectFrom("devices")
@@ -578,7 +622,7 @@ export async function iphoneDeviceIds(
     .where("ownerUserId", "=", userId)
     .where("removedAt", "is", null)
     .where("kind", "=", "phone")
-    .where("platform", "=", "ios")
+    .where("platform", "=", platform)
     .orderBy("id")
     .execute();
   return rows.map(({ id }) => id);
@@ -604,6 +648,7 @@ export async function attachIphoneScreen(
       command(input, "iphone.screen.attach", {
         driverRunnerId: input.driverRunnerId,
         target,
+        ...(input.screen ? { screen: input.screen } : {}),
       }),
       async () => {
         const join = await iphoneScreenJoin(transaction, input.userId, target, input.identityHash);
@@ -672,30 +717,14 @@ export async function attachIphoneScreen(
         )
           throw refused();
         if (target.kind === "new" && !join.phoneId)
-          await transaction
-            .insertInto("devices")
-            .values({
-              id: deviceId,
-              deploymentId,
-              ownerKind: "user",
-              ownerUserId: input.userId,
-              name: outsideName(target.name, 120) || "Device",
-              kind: "phone",
-              platform: "ios",
-              form: "phone",
-              accessPolicy: jsonValue(
-                initialDevicePolicy({
-                  ...newDeviceAccessPolicy,
-                  browser: false,
-                  apps: false,
-                  reach: "nobody",
-                }),
-              ),
-              accessPolicyRevision: 1,
-              screenIdentityHash: input.identityHash ?? null,
-              removedAt: null,
-            })
-            .execute();
+          await insertScreenPhoneInTransaction(transaction, {
+            deviceId,
+            deploymentId,
+            ownerId: input.userId,
+            name: target.name,
+            platform: "ios",
+            identityHash: input.identityHash ?? null,
+          });
         const phone = join.phoneId
           ? await requireScreenPhone(transaction, join.phoneId, input.userId, deploymentId, {
               selfSlot: "required",
@@ -799,6 +828,7 @@ export async function attachIphoneScreen(
             from,
             into: deviceId,
             ownerId: input.userId,
+            definitionId: "iphone-screen",
           });
           await audit(transaction, input, "device.screen.merged", from, null, { into: deviceId });
         }
@@ -822,7 +852,16 @@ export async function attachIphoneScreen(
             }),
           )
           .execute();
-        await compileDeviceAccess(transaction, deviceId);
+        // Setting up a screen turns it on in the same step; "Set up again" leaves it as it was.
+        const turnedOn =
+          input.screen !== undefined &&
+          target.kind !== "existing" &&
+          (await turnOnPhoneScreenInTransaction(transaction, {
+            deviceId,
+            access: input.screen.access,
+            widens: input.widens,
+          }));
+        if (!turnedOn) await compileDeviceAccess(transaction, deviceId);
         await audit(transaction, input, "device.screen.attached", deviceId, generation);
         return { deviceId, generation, ...(fold.length ? { mergedDeviceIds: fold } : {}) };
       },
@@ -954,3 +993,683 @@ async function audit(
     })
     .execute();
 }
+
+/**
+ * A phone that joins by its screen: a row of its own, holding what a phone without its app can,
+ * and the person hears that it joined, as with a phone that joins by its app.
+ */
+async function insertScreenPhoneInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  input: {
+    readonly deviceId: DeviceId;
+    readonly deploymentId: DeploymentId;
+    readonly ownerId: UserId;
+    readonly name: string;
+    readonly platform: ScreenPlatform;
+    readonly identityHash: string | null;
+    readonly policy?: MachineAccessPolicy;
+  },
+) {
+  const name = outsideName(input.name, 120) || "Device";
+  await transaction
+    .insertInto("devices")
+    .values({
+      id: input.deviceId,
+      deploymentId: input.deploymentId,
+      ownerKind: "user",
+      ownerUserId: input.ownerId,
+      name,
+      kind: "phone",
+      platform: input.platform,
+      form: "phone",
+      accessPolicy: jsonValue(
+        selfLessDevicePolicy(initialDevicePolicy(input.policy ?? newDeviceAccessPolicy)),
+      ),
+      accessPolicyRevision: 1,
+      screenIdentityHash: input.identityHash,
+      removedAt: null,
+    })
+    .execute();
+  await transaction
+    .insertInto("deviceConnectedNotices")
+    .values({
+      deviceId: input.deviceId,
+      ownerUserId: input.ownerId,
+      deviceName: name,
+      connectedAt: new Date(),
+      dismissedAt: null,
+    })
+    .execute();
+  activePersonalMutation(transaction)?.react({
+    type: "deviceConnected",
+    deviceId: input.deviceId,
+    ownerUserId: input.ownerId,
+  });
+}
+
+/**
+ * Turns a phone's screen on as setup does: "Let agents use" on, and the screen allowed at `access`,
+ * with its apps when that raises it. A screen allowed already is never lowered, and null leaves it
+ * as it is. Every change here gives agents more, so `widens` is asked before any; with nothing to
+ * change, nothing is asked. The caller holds the phone's row.
+ */
+async function turnOnPhoneScreenInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  input: {
+    readonly deviceId: DeviceId;
+    readonly access: PhoneScreenAccess;
+    readonly widens?: ((tx: Transaction<DatabaseSchema>) => Promise<void>) | undefined;
+  },
+): Promise<boolean> {
+  const device = await transaction
+    .selectFrom("devices")
+    .select(["accessPolicy", "platform"])
+    .where("id", "=", input.deviceId)
+    .executeTakeFirstOrThrow();
+  const definitionId = screenDefinitionId(device.platform === "ios" ? "ios" : "android");
+  const approval = await transaction
+    .selectFrom("integrationConnections")
+    .select(["computerRule", "computerAccess"])
+    .where("connectionKind", "=", "computer")
+    .where("status", "!=", "revoked")
+    .where("integrationDefinitionId", "=", definitionId)
+    .where(computerConnectionDeviceId, "=", input.deviceId)
+    .executeTakeFirst();
+  const allowed = phoneScreenAllowed(approval);
+  const access = input.access === null || allowed === "read-write" ? allowed : input.access;
+  const raises = access !== null && access !== allowed;
+  if (deviceAllowed(device.accessPolicy).use && !raises) return false;
+  await input.widens?.(transaction);
+  const lockstep = phoneScreenLockstep(device.accessPolicy, allowed, access);
+  await compileDeviceAccess(transaction, input.deviceId, {
+    policy: editedDevicePolicy(lockstep ?? device.accessPolicy, { use: true }),
+    edits: raises ? [{ definitionId, app: null, rule: "allow", access, names: null }] : [],
+  });
+  return true;
+}
+
+export interface AndroidScreenPhoneInput {
+  readonly ownerId: UserId;
+  readonly target: PhoneScreenTarget;
+  readonly identityHash?: string | null | undefined;
+  /** The phone the Opensteer app on the plugged-in phone proved it is, as the Host checked it. */
+  readonly proofDeviceId?: DeviceId | undefined;
+  /**
+   * The phone the helper being set up is already the screen of, beside another driver. The helper
+   * runs on the phone plugged in, so without a proof that phone is the plugged-in one.
+   */
+  readonly screenOf?: DeviceId | undefined;
+}
+const differentAndroidPhone = (name: string, cable: string | null) =>
+  new OpensteerError({
+    code: "conflict",
+    reason: "different-phone",
+    message: cable
+      ? `The phone plugged in is ${cable}. Plug in ${name} to set up its screen.`
+      : `A different Android phone is plugged in. Plug in ${name} to set up its screen.`,
+  });
+
+/**
+ * Which of the person's Android phones a screen belongs to, or null for a new one. The plugged-in
+ * phone is the one its app proved, else the one its helper already drives beside another driver,
+ * else the one already holding its identity; nothing else names it, so a screen with none of
+ * these is never guessed onto a phone. A phone chosen that is not the
+ * plugged-in one, or that holds another phone's identity, is refused as a different phone.
+ */
+export async function resolveAndroidScreenPhone(
+  database: Kysely<DatabaseSchema>,
+  input: AndroidScreenPhoneInput,
+): Promise<DeviceId | null> {
+  const phones = await database
+    .selectFrom("devices")
+    .select(["id", "name", "screenIdentityHash"])
+    .where("ownerUserId", "=", input.ownerId)
+    .where("removedAt", "is", null)
+    .where("kind", "=", "phone")
+    .where("platform", "=", "android")
+    .orderBy("id")
+    .execute();
+  const named = (id: DeviceId) => phones.find((phone) => phone.id === id);
+  const holder = input.identityHash
+    ? phones.find((phone) => phone.screenIdentityHash === input.identityHash)
+    : undefined;
+  const chosen = input.target.kind === "phone" ? named(input.target.deviceId) : undefined;
+  if (input.target.kind === "phone" && !chosen)
+    throw new OpensteerError({ code: "not_found", message: "Phone not found" });
+  // A phone proved that is no longer one of the person's is no proof.
+  const proved = input.proofDeviceId ? named(input.proofDeviceId) : undefined;
+  const cable = proved ?? (input.screenOf ? named(input.screenOf) : undefined) ?? holder;
+  const phone = chosen ?? cable;
+  if (!phone) return null;
+  if (cable && cable.id !== phone.id) throw differentAndroidPhone(phone.name, cable.name);
+  if (
+    input.identityHash &&
+    phone.screenIdentityHash !== null &&
+    phone.screenIdentityHash !== input.identityHash
+  )
+    throw differentAndroidPhone(phone.name, holder?.name ?? null);
+  return phone.id;
+}
+
+/**
+ * The key a Runner signs a screen proof with, and the phone it names: the one it is the signed-in
+ * app of, when that is one of this person's Android phones (null otherwise). Null for a Runner
+ * this Host does not know, whose signature cannot be checked.
+ */
+export async function phoneScreenProofSigner(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly runnerId: RunnerId; readonly ownerId: UserId },
+): Promise<{ readonly deviceId: DeviceId | null; readonly publicKeyPem: string } | null> {
+  const runner = await database
+    .selectFrom("runners")
+    .select(["publicKeyPem", "revokedAt"])
+    .where("id", "=", input.runnerId)
+    .executeTakeFirst();
+  if (!runner) return null;
+  const phone = runner.revokedAt
+    ? undefined
+    : await database
+        .selectFrom("deviceDrivers")
+        .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
+        .select("devices.id")
+        .where("deviceDrivers.runnerId", "=", input.runnerId)
+        .where("deviceDrivers.role", "=", "self")
+        .where("deviceDrivers.detachedAt", "is", null)
+        .where("devices.removedAt", "is", null)
+        .where("devices.kind", "=", "phone")
+        .where("devices.platform", "=", "android")
+        .where("devices.ownerUserId", "=", input.ownerId)
+        .executeTakeFirst();
+  return { deviceId: phone?.id ?? null, publicKeyPem: runner.publicKeyPem };
+}
+
+/** Locks the Runners, then the rows, then the driver slots of these phones, in lock order. */
+async function lockPhoneScreensInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  deviceIds: readonly DeviceId[],
+  runnerIds: readonly RunnerId[],
+) {
+  const ids = [...new Set(deviceIds)].sort();
+  const drivers = ids.length
+    ? await transaction
+        .selectFrom("deviceDrivers")
+        .select("runnerId")
+        .where("deviceId", "in", ids)
+        .execute()
+    : [];
+  await transaction
+    .selectFrom("runners")
+    .select("id")
+    .where(
+      "id",
+      "in",
+      [...new Set([...runnerIds, ...drivers.map(({ runnerId }) => runnerId)])].sort(),
+    )
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  if (!ids.length) return [];
+  await transaction
+    .selectFrom("devices")
+    .select("id")
+    .where("id", "in", ids)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  return transaction
+    .selectFrom("deviceDrivers")
+    .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+    .select([
+      "deviceDrivers.deviceId",
+      "deviceDrivers.role",
+      "deviceDrivers.runnerId",
+      "deviceDrivers.generation",
+      "deviceDrivers.detachedAt",
+      "runners.deviceProfile",
+    ])
+    .where("deviceDrivers.deviceId", "in", ids)
+    .orderBy("deviceDrivers.deviceId")
+    .orderBy("deviceDrivers.role")
+    .orderBy("deviceDrivers.runnerId")
+    .forNoKeyUpdate("deviceDrivers")
+    .execute();
+}
+type LockedSlot = Awaited<ReturnType<typeof lockPhoneScreensInTransaction>>[number];
+
+/** Takes a helper off a phone's screen, fencing its slot with the next generation. */
+async function detachScreenSlotInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  slots: LockedSlot[],
+  slot: Pick<LockedSlot, "deviceId" | "runnerId">,
+): Promise<DeviceDriverIdentity> {
+  const generation = nextScreenGeneration(slots, slot.deviceId);
+  const now = new Date();
+  await transaction
+    .updateTable("deviceDrivers")
+    .set({ generation, detachedAt: now, updatedAt: now })
+    .where("deviceId", "=", slot.deviceId)
+    .where("role", "=", "screen")
+    .where("runnerId", "=", slot.runnerId)
+    .execute();
+  for (const held of slots)
+    if (
+      held.deviceId === slot.deviceId &&
+      held.role === "screen" &&
+      held.runnerId === slot.runnerId
+    )
+      Object.assign(held, { generation: String(generation), detachedAt: now });
+  return { deviceId: slot.deviceId, role: "screen", runnerId: slot.runnerId, generation };
+}
+function nextScreenGeneration(slots: readonly LockedSlot[], deviceId: DeviceId) {
+  return (
+    slots
+      .filter((slot) => slot.deviceId === deviceId && slot.role === "screen")
+      .reduce((max, slot) => Math.max(max, Number(slot.generation)), 0) + 1
+  );
+}
+/** Makes a helper a phone's screen: a slot of the next generation, or its old slot attached again. */
+async function attachScreenSlotInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  slots: LockedSlot[],
+  deviceId: DeviceId,
+  runnerId: RunnerId,
+) {
+  const generation = nextScreenGeneration(slots, deviceId);
+  await transaction
+    .insertInto("deviceDrivers")
+    .values({ deviceId, role: "screen", runnerId, generation, detachedAt: null })
+    .onConflict((c) =>
+      c
+        .columns(["deviceId", "role", "runnerId"])
+        .doUpdateSet({ generation, detachedAt: null, updatedAt: new Date() }),
+    )
+    .execute();
+  return generation;
+}
+
+/**
+ * The Android screen helper redeeming its enrollment becomes a phone's screen, in the
+ * redemption's transaction: the phone the enrollment was made for (`setup.deviceId`, checked
+ * again under the locks), or a new phone named as the enrollment was. Setup turns the screen on
+ * (`access`) and stores the phone's identity. Without `setup` (an older client) the helper is a new
+ * phone of its own, and its access is set afterwards as it always was. A screen-only row carrying
+ * the same identity is not folded here, where its tabs and grants can no longer be locked in order:
+ * `phone.screen.attach`, which setup sends next, folds it.
+ */
+export async function attachRedeemedAndroidScreenInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  links: ChannelLinks,
+  input: {
+    readonly runnerId: RunnerId;
+    readonly ownerId: UserId;
+    readonly name: string;
+    readonly setup: RunnerEnrollmentScreenSetup | null;
+    readonly policy: MachineAccessPolicy;
+  },
+): Promise<DeviceId> {
+  const deployment = await transaction
+    .selectFrom("deployments")
+    .select("id")
+    .where("singletonKey", "=", "primary")
+    .executeTakeFirstOrThrow();
+  const { deviceId } = await attachAndroidScreenInTransaction(transaction, links, {
+    runnerId: input.runnerId,
+    ownerId: input.ownerId,
+    deploymentId: deployment.id,
+    phoneId: input.setup?.deviceId ?? null,
+    name: input.name,
+    identityHash: input.setup?.identityHash ?? null,
+    fold: [],
+    ...(input.setup ? { access: input.setup.access } : { policy: input.policy }),
+  });
+  return deviceId;
+}
+
+/**
+ * Makes an Android screen helper the screen of `phoneId`, or of a new phone named `name`, under
+ * the locks it takes: the phone must still be one of the owner's Android phones holding no other
+ * phone's identity, and each of `fold` a screen-only row of it. The rows fold into it, the helper
+ * leaves `current`, every other helper on the phone is replaced and signed out, the phone keeps
+ * the helper's identity and `access` turns it on. The caller has locked what ranks before the
+ * phones' Runners: the grants and tabs of the rows folding.
+ */
+async function attachAndroidScreenInTransaction(
+  transaction: Transaction<DatabaseSchema>,
+  links: ChannelLinks,
+  input: {
+    readonly runnerId: RunnerId;
+    readonly ownerId: UserId;
+    readonly deploymentId: DeploymentId;
+    readonly phoneId: DeviceId | null;
+    readonly name: string;
+    readonly identityHash: string | null;
+    /** The phone the helper is the screen of now, if any. */
+    readonly current?: DeviceId | undefined;
+    readonly fold: readonly DeviceId[];
+    /** Agents' access to the screen; left as it is when absent. */
+    readonly access?: PhoneScreenAccess | undefined;
+    /** A new phone's policy, when no `access` sets it. */
+    readonly policy?: MachineAccessPolicy | undefined;
+    readonly widens?: ((tx: Transaction<DatabaseSchema>) => Promise<void>) | undefined;
+    /** The person acting, recorded in the audit; a redemption is the helper's own act. */
+    readonly actor?: IphoneScreenActor | undefined;
+  },
+): Promise<PhoneScreenChange> {
+  const { current, fold, identityHash, phoneId } = input;
+  const deviceId = phoneId ?? DeviceIdSchema.parse(createId("device"));
+  const slots = await lockPhoneScreensInTransaction(
+    transaction,
+    [...(phoneId ? [phoneId] : []), ...(current ? [current] : []), ...fold],
+    [input.runnerId],
+  );
+  const screenPhone = (id: DeviceId, selfSlot: "none" | "any") =>
+    requireScreenPhone(transaction, id, input.ownerId, input.deploymentId, {
+      selfSlot,
+      platform: "android",
+    });
+  if (phoneId) {
+    const phone = await screenPhone(phoneId, "any");
+    if (
+      identityHash &&
+      phone.screenIdentityHash !== null &&
+      phone.screenIdentityHash !== identityHash
+    )
+      throw differentAndroidPhone(phone.name, null);
+  }
+  // A row folding in is removed, so it must carry this helper's identity or none.
+  for (const id of fold) {
+    const row = await screenPhone(id, "none");
+    if (row.screenIdentityHash !== null && row.screenIdentityHash !== identityHash)
+      throw differentAndroidPhone(row.name, null);
+  }
+  if (!phoneId)
+    await insertScreenPhoneInTransaction(transaction, {
+      deviceId,
+      deploymentId: input.deploymentId,
+      ownerId: input.ownerId,
+      name: input.name,
+      platform: "android",
+      identityHash,
+      ...(input.policy ? { policy: input.policy } : {}),
+    });
+  // One helper drives a phone's screen: every other on this phone, or on a row folding into it, is
+  // replaced.
+  const replaced = slots.filter(
+    (slot) =>
+      slot.role === "screen" &&
+      slot.detachedAt === null &&
+      slot.deviceProfile === "android-screen" &&
+      slot.runnerId !== input.runnerId &&
+      (slot.deviceId === deviceId || fold.includes(slot.deviceId)),
+  );
+  for (const slot of replaced.filter(({ deviceId: id }) => id === deviceId))
+    await detachScreenSlotInTransaction(transaction, slots, slot);
+  if (fold.length) {
+    await lockDeviceAccess(transaction, [deviceId, ...fold]);
+    await lockDeviceSettlement(transaction, [deviceId, ...fold]);
+  }
+  for (const from of fold) {
+    await foldScreenPhoneInTransaction(transaction, {
+      from,
+      into: deviceId,
+      ownerId: input.ownerId,
+      definitionId: "android-phone",
+    });
+    if (input.actor)
+      await audit(transaction, input.actor, "device.screen.merged", from, null, { into: deviceId });
+  }
+  if (current && current !== deviceId && !fold.includes(current))
+    await detachScreenSlotInTransaction(transaction, slots, {
+      deviceId: current,
+      runnerId: input.runnerId,
+    });
+  if (current !== deviceId) {
+    const generation = await attachScreenSlotInTransaction(
+      transaction,
+      slots,
+      deviceId,
+      input.runnerId,
+    );
+    if (input.actor)
+      await audit(transaction, input.actor, "device.screen.attached", deviceId, generation);
+  }
+  if (phoneId && identityHash)
+    await transaction
+      .updateTable("devices")
+      .set({ screenIdentityHash: identityHash, updatedAt: new Date() })
+      .where("id", "=", phoneId)
+      .where("screenIdentityHash", "is", null)
+      .execute();
+  let removal: DeviceRemovalEffects | null = null;
+  for (const runnerId of [...new Set(replaced.map((slot) => slot.runnerId))].sort()) {
+    const revoked = await revokeScreenHelperInTransaction(
+      transaction,
+      links,
+      runnerId,
+      input.ownerId,
+      { allowDeployment: true, allowOtherOwners: true },
+    );
+    removal = removal ? mergeRemovalEffects(removal, revoked) : revoked;
+  }
+  if (input.access !== undefined)
+    await turnOnPhoneScreenInTransaction(transaction, {
+      deviceId,
+      access: input.access,
+      widens: input.widens,
+    });
+  return { deviceId, mergedDeviceIds: [...fold], removal };
+}
+
+export interface AttachPhoneScreenInput extends IphoneScreenActor {
+  /** The Android screen helper, already enrolled here. */
+  readonly runnerId: RunnerId;
+  readonly target: PhoneScreenTarget;
+  readonly access: PhoneScreenAccess;
+  readonly identityHash?: string | undefined;
+  /** The proof as the command carried it, which a retry repeats even once it is stale. */
+  readonly proof?: PhoneScreenProof | undefined;
+  /** The phone that proof names now, as the Host checked it. */
+  readonly proofDeviceId?: DeviceId | undefined;
+  readonly widens?: ((tx: Transaction<DatabaseSchema>) => Promise<void>) | undefined;
+}
+export interface PhoneScreenChange {
+  readonly deviceId: DeviceId;
+  /** Screen-only rows of this same phone folded into it (removed). */
+  readonly mergedDeviceIds: readonly DeviceId[];
+  /** What signing out the helpers this replaced or removed took with them. */
+  readonly removal: DeviceRemovalEffects | null;
+}
+
+/**
+ * An Android screen helper becomes the screen of the phone it is, with `access`: setup run again
+ * on a paired helper, or a helper first paired as its own phone joining the phone its app is.
+ * The row it leaves, when nothing else drives it, is the same phone and folds into this one (its
+ * screen approval, the agents' grants of it and its tab move); rows carrying its identity fold
+ * too. Two rules keep the phone a helper is on: a new phone, for a helper that is a phone of its
+ * own already, is that phone; and a helper that drives a phone beside another driver stays that
+ * phone's screen unless the app proves it is another. With nothing to change it writes nothing
+ * and asks no presence.
+ */
+export async function attachPhoneScreen(
+  database: Kysely<DatabaseSchema>,
+  links: ChannelLinks,
+  input: AttachPhoneScreenInput,
+): Promise<PhoneScreenChange> {
+  return commitPersonalMutation(database, async (transaction) => {
+    const deploymentId = await requirePerson(transaction, input);
+    const result = await administrationCommand(
+      transaction,
+      command(input, "phone.screen.attach", {
+        runnerId: input.runnerId,
+        target: input.target,
+        access: input.access,
+        ...(input.identityHash ? { identityHash: input.identityHash } : {}),
+        ...(input.proof ? { proof: input.proof } : {}),
+      }),
+      async (): Promise<PhoneScreenChange> => {
+        const helper = await transaction
+          .selectFrom("runners")
+          .select(["name", "deviceProfile", "revokedAt"])
+          .where("id", "=", input.runnerId)
+          .executeTakeFirst();
+        if (
+          !helper ||
+          helper.revokedAt ||
+          helper.deviceProfile !== "android-screen" ||
+          (await machineOwnershipIn(transaction, input.runnerId))?.effectiveOwner !== input.userId
+        )
+          throw refused();
+        const current = (
+          await transaction
+            .selectFrom("deviceDrivers")
+            .select("deviceId")
+            .where("runnerId", "=", input.runnerId)
+            .where("role", "=", "screen")
+            .where("detachedAt", "is", null)
+            .executeTakeFirst()
+        )?.deviceId;
+        const currentAlone =
+          current !== undefined &&
+          !(await transaction
+            .selectFrom("deviceDrivers")
+            .select("runnerId")
+            .where("deviceId", "=", current)
+            .where("detachedAt", "is", null)
+            .where("runnerId", "!=", input.runnerId)
+            .executeTakeFirst());
+        const resolved = await resolveAndroidScreenPhone(transaction, {
+          ownerId: input.userId,
+          target: input.target,
+          identityHash: input.identityHash,
+          proofDeviceId: input.proofDeviceId,
+          ...(current && !currentAlone ? { screenOf: current } : {}),
+        });
+        const phoneId = resolved ?? (currentAlone ? current : null);
+        // With no phone resolved, no row carries the identity: one would have been resolved.
+        const carrying =
+          input.identityHash && phoneId
+            ? await transaction
+                .selectFrom("devices")
+                .select("id")
+                .where("ownerUserId", "=", input.userId)
+                .where("removedAt", "is", null)
+                .where("kind", "=", "phone")
+                .where("platform", "=", "android")
+                .where("screenIdentityHash", "=", input.identityHash)
+                .where("id", "!=", phoneId)
+                .execute()
+            : [];
+        const fold = [
+          ...new Set([
+            ...(currentAlone && current !== phoneId ? [current] : []),
+            ...carrying.map(({ id }) => id),
+          ]),
+        ].sort();
+        if (phoneId) {
+          await lockScreenGrantHoldersInTransaction(transaction, input.userId, fold);
+          await moveScreenTabsInTransaction(transaction, {
+            from: fold,
+            into: phoneId,
+            ownerId: input.userId,
+          });
+        }
+        return attachAndroidScreenInTransaction(transaction, links, {
+          runnerId: input.runnerId,
+          ownerId: input.userId,
+          deploymentId,
+          phoneId,
+          name: helper.name,
+          identityHash: input.identityHash ?? null,
+          current,
+          fold,
+          access: input.access,
+          widens: input.widens,
+          actor: input,
+        });
+      },
+    );
+    await requestSettlementActor(transaction, input.userId, input.sessionId ?? undefined);
+    return result;
+  });
+}
+
+/**
+ * "Turn off screen control" on a phone whose app stays: what drives its screen lets go of it and
+ * the screen's approval is removed. On an Android phone its helper is signed out; on an iPhone each
+ * Mac's slot is detached, as `iphone.screen.detach` detaches one. The phone, its app, its apps
+ * switch and the agents' grants of the phone stay. A phone that is only its screen is removed
+ * instead.
+ */
+export async function detachPhoneScreen(
+  database: Kysely<DatabaseSchema>,
+  links: ChannelLinks,
+  input: IphoneScreenActor & { readonly deviceId: DeviceId },
+): Promise<PhoneScreenChange> {
+  return commitPersonalMutation(database, async (transaction) => {
+    const deploymentId = await requirePerson(transaction, input);
+    const result = await administrationCommand(
+      transaction,
+      command(input, "phone.screen.detach", { deviceId: input.deviceId }),
+      async (): Promise<PhoneScreenChange> => {
+        const slots = await lockPhoneScreensInTransaction(transaction, [input.deviceId], []);
+        const phone = await requireScreenPhone(
+          transaction,
+          input.deviceId,
+          input.userId,
+          deploymentId,
+          { selfSlot: "any", platform: "any" },
+        );
+        if (!slots.some((slot) => slot.role === "self" && slot.detachedAt === null))
+          throw new OpensteerError({
+            code: "conflict",
+            message: "This phone is only its screen. Remove the phone instead.",
+          });
+        const platform = phone.platform === "ios" ? "ios" : "android";
+        let removal: DeviceRemovalEffects | null = null;
+        for (const slot of slots.filter(
+          (slot) => slot.role === "screen" && slot.detachedAt === null,
+        )) {
+          if (deviceDriverRouting("screen", platform) === "direct") {
+            const revoked = await revokeScreenHelperInTransaction(
+              transaction,
+              links,
+              slot.runnerId,
+              input.userId,
+              { allowDeployment: true, allowOtherOwners: true },
+            );
+            removal = removal ? mergeRemovalEffects(removal, revoked) : revoked;
+            await audit(transaction, input, "device.screen.detached", input.deviceId, null);
+          } else {
+            const { generation } = await detachScreenSlotInTransaction(transaction, slots, slot);
+            await audit(transaction, input, "device.screen.detached", input.deviceId, generation);
+          }
+        }
+        const screen = await revokeComputerConnectionsInTransaction(transaction, {
+          deviceId: input.deviceId,
+          definitionId: screenDefinitionId(platform),
+        });
+        if (screen.connectionIds.length)
+          removal = mergeRemovalEffects(removal ?? noRemoval, {
+            ...noRemoval,
+            cancelledRequestIds: screen.cancelledRequestIds,
+            revokedComputerConnectionIds: screen.connectionIds,
+          });
+        return { deviceId: input.deviceId, mergedDeviceIds: [], removal };
+      },
+    );
+    await requestSettlementActor(transaction, input.userId, input.sessionId ?? undefined);
+    return result;
+  });
+}
+const noRemoval: DeviceRemovalEffects = {
+  removedDeviceIds: [],
+  keptDeviceIds: [],
+  detachedDeviceBindings: [],
+  revokedRunnerIds: [],
+  endedSessionIds: [],
+  deletedBrowserProfiles: [],
+  cancelledRequestIds: [],
+  closedBrowserSessions: [],
+  revokedBrowserSources: [],
+  revokedComputerConnectionIds: [],
+};

@@ -70,6 +70,8 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "machine.notice.dismiss": "Dismiss a new device notice",
   "iphone.screen.attach": "Add a Mac to an existing iPhone screen",
   "iphone.screen.detach": "Disconnect an iPhone screen",
+  "phone.screen.attach": "Add screen control to a phone",
+  "phone.screen.detach": "Turn off screen control on a phone",
   "computer.view.close": "Close a live view",
   "computer.view.renew": "Keep a live view open",
   "runner.enrollment.createLocal": "Add a computer",
@@ -204,6 +206,8 @@ const noEditor = new Set<CommandType>([
   "plugins.webhook.removal.confirm",
   "runner.enrollment.retire",
   "iphone.screen.detach",
+  "phone.screen.attach",
+  "phone.screen.detach",
 ]);
 const screenFor: Partial<Record<CommandType, CommandEditor>> = {
   "browser.source.pair": { screen: "chrome" },
@@ -470,6 +474,8 @@ export function commandGives(
       return "Opensteer will recognize the chat account that sends the code as yours.";
     case "iphone.screen.attach":
       return "This Mac could connect to your iPhone screen.";
+    case "phone.screen.attach":
+      return "Agents could use this phone's screen.";
     case "plugins.webhook.setup.complete":
       return "This plugin could receive events from the provider.";
     case "ui.activate":

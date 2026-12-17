@@ -40,6 +40,7 @@
     "test:computer-windows": "tsx scripts/computer-windows-journey.ts",
     "test:browser-sleep": "tsx scripts/browser-sleep-journey.ts",
     "test:connection-consent-scroll": "tsx scripts/connection-consent-scroll-journey.ts",
+    "test:phone-setup": "tsx scripts/phone-setup-journey.ts",
     "test:journeys": "tsx scripts/run-journeys.ts"
   },
   "dependencies": {

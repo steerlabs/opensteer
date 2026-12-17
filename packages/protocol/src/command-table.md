@@ -65,7 +65,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `harness.authentication.browse` | sign-in opened as a tab | secret | nf | nf | nf | nf | Only the sign-in client can open a live challenge. Agents use harness.authentication.begin. |
 | `harness.authentication.logout` | engine sign-in | narrow | now | ask | now | nf | ambient CLI rule stays (`server.ts:2313`) |
 
-## Devices (14)
+## Devices (16)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -78,6 +78,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `machine.notice.dismiss` | dismisses a connected-device notice ← `machineId` | person-view | nf | nf | nf | nf | person-only notice dismissal (`server.ts`) |
 | `iphone.screen.attach` | an existing iPhone screen and Mac ← `target.deviceId`, `driverRunnerId` | identity | ask | ask | ask | nf | the person completes Add this Mac in Desktop; the agent proposes only an existing screen and Mac |
 | `iphone.screen.detach` | same | narrow | now | ask | now | nf | ends what the screen driver could do; needs no session |
+| `phone.screen.attach` | a phone ← `target.deviceId` and the screen helper `runnerId` | identity | ask | ask | ask | nf | the person sets up screen control by cable; raising the screen's access asks for presence |
+| `phone.screen.detach` | a phone ← `deviceId` | narrow | now | ask | now | nf | turns off what drives the phone's screen, on Android or iPhone; the phone and its Opensteer app stay |
 | `computer.view.close` | the person's live view | person-view | nf | nf | nf | nf |  |
 | `computer.view.renew` | same | person-view | nf | nf | nf | nf |  |
 | `runner.enrollment.createLocal` | a new device; returns a one-use token | widen-other + secret | nf | nf | nf | nf | The new device must consume its own one-use enrollment material. |

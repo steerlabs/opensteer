@@ -20,7 +20,11 @@ import {
   DeviceIdSchema,
   type ExecutionPreferencesViewSchema,
 } from "@opensteer/core";
-import { iphoneScreenDefinitionId, isPhoneDisplayDefinitionId } from "@opensteer/core";
+import {
+  androidPhoneDefinitionId,
+  iphoneScreenDefinitionId,
+  isPhoneDisplayDefinitionId,
+} from "@opensteer/core";
 import { runnerMaxAsleepDurationMs } from "@opensteer/orchestration";
 import { deviceAccess, RunnerModuleNameSchema } from "@opensteer/protocol";
 import { AdministrationService } from "../../administration/administration-service.js";
@@ -188,12 +192,13 @@ export class AdministrationToolHandlers {
       devices: scoped.devices.map((device) => {
         const deviceBindings = drivers.filter((binding) => binding.deviceId === device.id);
         const { screenDriver, view } = projectDeviceDrivers(
-          device.id,
+          device,
           deviceBindings,
           hub,
           (id) => byRunner.get(id)?.name,
         );
         const screenRunner = screenDriver && byRunner.get(screenDriver.runnerId);
+        const android = device.platform === "android";
         return {
           device,
           ...view,
@@ -205,13 +210,15 @@ export class AdministrationToolHandlers {
             !!screenRunner &&
             !screenRunner.revokedAt &&
             runners.agentsStoppedSince(screenRunner.id) !== null,
-          screenConnected:
-            !!screenRunner &&
-            !screenRunner.revokedAt &&
-            runners.identityForRunner(screenRunner.id)?.connectionGeneration ===
-              screenRunner.connectionGeneration &&
-            hub.attached(device.id, iphoneScreenDefinitionId),
+          screenConnected: android
+            ? hub.attached(device.id, androidPhoneDefinitionId)
+            : !!screenRunner &&
+              !screenRunner.revokedAt &&
+              runners.identityForRunner(screenRunner.id)?.connectionGeneration ===
+                screenRunner.connectionGeneration &&
+              hub.attached(device.id, iphoneScreenDefinitionId),
           screenStatus: hub.deviceStatus(device.id),
+          ...(android ? { screenApps: hub.status(device.id) } : {}),
           phoneAccess:
             connections.find(
               (entry) =>

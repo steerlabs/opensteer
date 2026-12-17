@@ -74,12 +74,16 @@ import {
   DeviceIdSchema,
   harnessRuntimeVersion,
   isPhoneDisplayDefinitionId,
+  type DeviceId,
   type WorkOwner,
 } from "@opensteer/core";
 import {
   DeviceMachineAccessUpdateCommandSchema,
   type IphoneScreenAttachCommand,
   type IphoneScreenDetachCommand,
+  type PhoneScreenAccess,
+  type PhoneScreenEnrollment,
+  type PhoneScreenTarget,
 } from "@opensteer/protocol";
 import {
   NeedsYouPageSchema,
@@ -103,6 +107,14 @@ import { TranscriptFileController } from "../host/transcript-files.js";
 import { openWaitingMessageEditor } from "../host/waiting-message-editor.js";
 import { deviceAccess } from "@opensteer/protocol";
 import { hostsDeployment } from "../computers/computers.js";
+import { isPhoneMachine } from "../computers/devices-screen.js";
+import {
+  hasAndroidScreen,
+  phoneHasApp,
+  phoneScreenAttachedMacs,
+  phoneScreenMaxGeneration,
+} from "../integrations/phone-screen.js";
+import { mockPhone, mockUnifiedPhones } from "./mock-phones.js";
 import {
   heldThread,
   listedRowThreadId,
@@ -1989,6 +2001,8 @@ export interface MockHostClientOptions {
   automaticModelsAvailable?: boolean;
   /** true opens the permissions scene. Other preview scenes keep their own devices and agents. */
   accessRulesAvailable?: boolean;
+  /** false: a Home from before one phone was one device. */
+  unifiedPhonesAvailable?: boolean;
   pluginAccountAccessAvailable?: boolean;
   modelAccessAvailable?: boolean;
   places?: "seeded" | "absent";
@@ -3591,6 +3605,20 @@ async function executeMockCommand(
       return rpcSuccess(client.attachIphoneScreen(command));
     case "iphone.screen.detach":
       return rpcSuccess(client.detachIphoneScreen(command));
+    case "phone.screen.attach":
+      return rpcSuccess({
+        type: command.type,
+        deviceId: client.attachPhoneScreen({
+          runnerId: command.runnerId,
+          target: command.target,
+          access: command.access,
+        }),
+      });
+    case "phone.screen.detach":
+      return rpcSuccess({
+        type: command.type,
+        deviceId: client.detachPhoneScreen(command.deviceId),
+      });
     case "access.set":
       if (!client.access) return unsupportedMockRpc();
       return rpcSuccess(client.saveAccess(command));
@@ -3754,6 +3782,7 @@ async function executeMockCommand(
           command.profile,
           command.idempotencyKey,
           command.access,
+          command.screen,
         )),
         type: command.type,
       });
@@ -5614,6 +5643,27 @@ export class MockHostClient implements HostClient {
   /** The phone stopped reaching this Host, as a closed or cut-off app does. */
   mockPhoneAway(runnerId: string): void {
     this.#state.mockPhoneAway(runnerId);
+  }
+
+  /**
+   * The phone's Opensteer app signs out, as its signed leave does: a phone whose screen control
+   * stays keeps its row, screen approval and grants; any other phone is removed.
+   */
+  async mockPhoneLeave(runnerId: string): Promise<void> {
+    await this.#state.mockPhoneLeave(runnerId);
+  }
+
+  /** Every kind of phone at once: app and screen, app only, screen only, and an iPhone's. */
+  seedUnifiedPhones(): void {
+    this.#state.seedUnifiedPhones();
+  }
+
+  /** A new phone signs in to the Opensteer app, as from the Add a phone code. */
+  mockPhoneSignIn(input: {
+    readonly name: string;
+    readonly platform: "android" | "ios";
+  }): DeviceId {
+    return this.#state.mockPhoneSignIn(input);
   }
 
   /** A running subagent reports a new step, as the Host relays its progress line. */
@@ -7958,6 +8008,7 @@ class MockHostState {
       readonly name: string;
       readonly profile: "iphone" | null;
       readonly access: import("@opensteer/protocol").DeviceInitialAccess | undefined;
+      readonly screen: PhoneScreenEnrollment | undefined;
       readonly result: {
         readonly enrollmentId: string;
         readonly expiresAt: string;
@@ -8229,6 +8280,9 @@ class MockHostState {
       };
     const firstRun = options.world === "first-run";
     this.snapshot = firstRun ? firstRunWorld(initial) : initial;
+    // An older Home, whose Android screen control is a phone of its own.
+    if (options.unifiedPhonesAvailable === false)
+      this.snapshot = { ...this.snapshot, unifiedPhonesAvailable: false };
     this.applyAutomaticEligibility();
     for (const thread of this.snapshot.threads) {
       if (thread.icon === null && thread.purpose === "task") this.#provisionalIcons.add(thread.id);
@@ -8649,14 +8703,15 @@ class MockHostState {
       const machine = this.snapshot.machines.find(({ id }) => id === deviceId);
       if (!machine) throw mockNotFound("Device not found.");
       const selfRunnerId = mockDeviceMachine(machine).selfRunnerId;
-      if (
-        !selfRunnerId &&
-        (input.definitionId !== machine.phoneDisplay?.definitionId || input.app !== null)
-      )
+      const screen =
+        input.definitionId === machine.phoneDisplay?.definitionId && input.app === null;
+      if (!selfRunnerId && !screen)
         throw mockBadRequest("That is not this Device’s phone display.");
-      const connection = selfRunnerId
-        ? await this.setComputerAppConnection({ ...input, runnerId: selfRunnerId })
-        : this.setScreenAccess(deviceId, input.access);
+      // A screen a separate driver holds is approved on the phone, whatever app is signed in.
+      const connection =
+        screen && machine.phoneDisplay?.driver?.role === "screen"
+          ? this.setScreenAccess(deviceId, input.access)
+          : await this.setComputerAppConnection({ ...input, runnerId: selfRunnerId! });
       return rpcSuccess({ type: command.type, connection } as RpcData<"commands.dispatch">);
     }
     if (
@@ -11039,20 +11094,41 @@ class MockHostState {
   }
 
   readonly #screenConnections = new Map<string, DeviceIntegrationConnectionSummary>();
+  /**
+   * The phone's screen approval. Allowing it turns the phone's apps switch on with it, as the Home
+   * does, except where a preview scene sets the switch itself.
+   */
   setScreenAccess(
     deviceId: string,
     access: "read" | "read-write",
+    withApps = true,
   ): DeviceIntegrationConnectionSummary {
     const machine = this.snapshot.machines.find(({ id }) => id === deviceId);
-    if (!machine || machine.phoneDisplay?.definitionId !== "iphone-screen")
+    const display = machine?.phoneDisplay;
+    // A phone's screen approval is the phone's own once a screen driver, not the phone, holds it.
+    if (!machine || !display || display.driver?.role !== "screen")
       throw mockNotFound("Screen Device not found.");
-    const template = this.integrations.connections.find(({ computer }) => computer?.app === null)!;
+    const definitionId = display.definitionId;
+    const held =
+      machine.access && withApps && !deviceAllowed(machine.access.policy).apps
+        ? {
+            ...machine.access,
+            policy: { ...machine.access.policy, apps: true },
+            revision: machine.access.revision + 1,
+          }
+        : machine.access;
     const existing = this.#screenConnections.get(deviceId);
+    const at = this.now().toISOString();
     const connection = DeviceIntegrationConnectionSummarySchema.parse({
-      ...template,
+      accountIdentifier: null,
+      connectionMethod: "computer",
+      createdAt: existing?.createdAt ?? at,
+      externalIdentityId: null,
+      externalTenantId: null,
+      updatedAt: at,
       id: existing?.id ?? createIntegrationId("connection"),
-      definitionId: "iphone-screen",
-      provider: "iphone-screen",
+      definitionId,
+      provider: definitionId,
       displayName: machine.name,
       status: "connected",
       statusDetail: null,
@@ -11061,47 +11137,60 @@ class MockHostState {
     });
     this.#screenConnections.set(deviceId, connection);
     const view =
-      machine.phoneDisplay.view.reason?.kind === "approval-required"
+      display.view.reason?.kind === "approval-required"
         ? { state: "ready" as const, reason: null }
-        : machine.phoneDisplay.view;
+        : display.view;
     const control =
-      machine.phoneDisplay.control.reason?.kind === "approval-required"
-        ? view
-        : machine.phoneDisplay.control;
-    if (machine.phoneDisplay)
-      this.update({
-        ...this.snapshot,
-        machines: this.snapshot.machines.map((entry) =>
-          entry !== machine
-            ? entry
-            : {
-                ...entry,
-                phoneDisplay: {
-                  ...entry.phoneDisplay!,
-                  view,
-                  control,
-                  input:
-                    access === "read"
-                      ? { state: "disabled", reason: { kind: "approval-required" } }
-                      : view,
-                },
-                computerUse: entry.computerUse
+      held && !deviceAccess(held.policy).apps
+        ? { state: "disabled" as const, reason: { kind: "access-off" as const } }
+        : display.control.reason?.kind === "approval-required" ||
+            display.control.reason?.kind === "access-off"
+          ? view
+          : display.control;
+    this.update({
+      ...this.snapshot,
+      machines: this.snapshot.machines.map((entry) =>
+        entry !== machine
+          ? entry
+          : {
+              ...entry,
+              access: held,
+              capabilities: withMockCapability(entry.capabilities, "apps", {
+                ...(held
                   ? {
-                      ...entry.computerUse,
-                      sessions:
-                        access === "read" && existing?.computer?.access === "read-write"
-                          ? []
-                          : entry.computerUse.sessions,
+                      allowed: deviceAllowed(held.policy).apps,
+                      revocable: deviceAllowed(held.policy).apps,
                     }
-                  : null,
+                  : {}),
+                level: access,
+                ...control,
+              }),
+              phoneDisplay: {
+                ...display,
+                view,
+                control,
+                input:
+                  access === "read"
+                    ? { state: "disabled", reason: { kind: "approval-required" } }
+                    : view,
               },
-        ),
-      });
+              computerUse: entry.computerUse
+                ? {
+                    ...entry.computerUse,
+                    sessions:
+                      access === "read" && existing?.computer?.access === "read-write"
+                        ? []
+                        : entry.computerUse.sessions,
+                  }
+                : null,
+            },
+      ),
+    });
     for (const request of this.computerAppSetupRequests.values()) {
       if (
         request.kind === "app" &&
         request.deviceId === deviceId &&
-        request.definitionId === "iphone-screen" &&
+        request.definitionId === definitionId &&
         (access === "read-write" || request.access === "read")
       ) {
         this.computerAppSetupRequests.delete(request.id);
@@ -11160,7 +11249,7 @@ class MockHostState {
       ...this.snapshot,
       machines: [...this.snapshot.machines.filter(({ id }) => id !== fixture.id), phone],
     });
-    this.setScreenAccess(fixture.id, state === "read-only" ? "read" : "read-write");
+    this.setScreenAccess(fixture.id, state === "read-only" ? "read" : "read-write", false);
   }
   #screenReplay(command: IphoneScreenAttachCommand | IphoneScreenDetachCommand) {
     const held = this.#screenReplays.get(command.idempotencyKey);
@@ -11298,13 +11387,21 @@ class MockHostState {
         availability: fixture.phoneDisplay!.control,
       },
     ].sort((a, b) => Number(b.active) - Number(a.active) || a.generation - b.generation);
+    // The Opensteer app signed in on the iPhone stays its own driver beside the Mac's screen.
+    const own = prior ? mockDeviceMachine(prior) : null;
+    const app = own?.drivers?.find(({ role }) => role === "self") ?? null;
     const phone = {
       ...fixture,
       ...prior,
       id: deviceId,
       name: target.kind === "new" ? target.name : prior!.name,
       ...(prior?.kind === "phone" ? { kind: prior.kind } : {}),
-      drivers: [primaryDriver],
+      selfRunnerId: app?.runnerId ?? null,
+      drivers: app ? [app, primaryDriver] : [primaryDriver],
+      capabilities: [
+        ...(own?.capabilities ?? []).filter(({ id }) => id !== "apps" && id !== "iphone-screen"),
+        ...fixture.capabilities!,
+      ],
       computerUse:
         keepExistingActive && prior?.computerUse
           ? prior.computerUse
@@ -11322,6 +11419,10 @@ class MockHostState {
     };
     if (!prior && phone.access)
       phone.access = { ...phone.access, policy: { ...phone.access.policy, apps: false } };
+    // Setup's own access choice comes with the attach, and turns the phone on for agents.
+    const screen = target.kind === "existing" ? undefined : command.screen;
+    if (screen && phone.access)
+      phone.access = { ...phone.access, policy: { ...phone.access.policy, use: true } };
     const enabled = phone.access ? deviceAccess(phone.access.policy).apps : false;
     const control = enabled
       ? phone.phoneDisplay.control
@@ -11336,6 +11437,7 @@ class MockHostState {
       ...this.snapshot,
       machines: [...this.snapshot.machines.filter(({ id }) => id !== deviceId), phone],
     });
+    if (screen?.access) this.setScreenAccess(deviceId, screen.access);
     const result = { type: command.type, deviceId, generation };
     this.#screenReplays.set(command.idempotencyKey, {
       fingerprint: JSON.stringify(command),
@@ -11352,11 +11454,8 @@ class MockHostState {
       return replay;
     }
     const phone = this.snapshot.machines.find(({ id }) => id === command.deviceId);
-    if (
-      !phone ||
-      phone.selfRunnerId !== null ||
-      phone.phoneDisplay?.definitionId !== "iphone-screen"
-    )
+    // An iPhone's screen goes through its Macs, whether or not the Opensteer app is on it.
+    if (!phone || phone.phoneDisplay?.definitionId !== "iphone-screen")
       throw mockNotFound("Screen Device not found.");
     const allDrivers =
       phone.phoneDisplay.drivers ??
@@ -11436,6 +11535,8 @@ class MockHostState {
         : entry,
     );
     const remainingAttached = allDrivers.filter((entry) => entry.attached);
+    // The phone's own Opensteer app, if it has one, stays signed in whatever its Macs do.
+    const own = (machine.drivers ?? []).filter(({ role }) => role !== "screen");
     if (remainingAttached.length > 0) {
       const nextPrimary = remainingAttached.find((entry) => entry.active) ?? remainingAttached[0]!;
       const updatedDrivers = allDrivers
@@ -11450,7 +11551,7 @@ class MockHostState {
       };
       return {
         ...machine,
-        drivers: [driver],
+        drivers: [...own, driver],
         phoneDisplay: {
           ...display,
           driver,
@@ -11484,8 +11585,8 @@ class MockHostState {
     };
     return {
       ...machine,
-      status: "offline",
-      drivers: [driver],
+      status: own.length > 0 ? machine.status : "offline",
+      drivers: [...own, driver],
       capabilities: withMockCapability(machine.capabilities, "apps", availability),
       phoneDisplay: {
         ...display,
@@ -11683,6 +11784,12 @@ class MockHostState {
             ? machine
             : {
                 ...machine,
+                // The Screen entry keeps its switch, and loses the level the approval gave it.
+                capabilities: machine.capabilities?.map((entry) => {
+                  if (entry.id !== "apps") return entry;
+                  const { level: _level, ...kept } = entry;
+                  return { ...kept, ...unavailable };
+                }),
                 phoneDisplay: {
                   ...machine.phoneDisplay,
                   view:
@@ -12793,7 +12900,7 @@ class MockHostState {
       ),
     });
     const updatedMachine = this.snapshot.machines.find(({ id }) => id === machineId);
-    if (updatedMachine?.phoneDisplay?.definitionId === "iphone-screen") {
+    if (updatedMachine?.phoneDisplay?.driver?.role === "screen") {
       const enabled = deviceAccess(updatedMachine.access!.policy).apps;
       const availability = enabled
         ? updatedMachine.phoneDisplay.control.reason?.kind === "access-off"
@@ -12817,7 +12924,11 @@ class MockHostState {
                       ? { state: "disabled", reason: { kind: "approval-required" } }
                       : machine.phoneDisplay!.view,
                 },
-                computerUse: { ...machine.computerUse!, sessions: [] },
+                // Agents lose a screen they may no longer use, and the task holding it.
+                computerUse:
+                  enabled || !machine.computerUse
+                    ? machine.computerUse
+                    : { ...machine.computerUse, sessions: [] },
               },
         ),
       });
@@ -12890,6 +13001,7 @@ class MockHostState {
     profile: "iphone" | undefined,
     idempotencyKey: string,
     access?: import("@opensteer/protocol").DeviceInitialAccess,
+    screen?: PhoneScreenEnrollment,
   ) {
     const cleanedName = outsideName(name, 120) || "Computer";
     const existing = this.phoneEnrollments.get(idempotencyKey);
@@ -12897,7 +13009,8 @@ class MockHostState {
       if (
         existing.name !== cleanedName ||
         existing.profile !== (profile ?? null) ||
-        JSON.stringify(existing.access) !== JSON.stringify(access)
+        JSON.stringify(existing.access) !== JSON.stringify(access) ||
+        JSON.stringify(existing.screen) !== JSON.stringify(screen)
       )
         throw mockConflict(
           "Idempotency key is already bound to a different Runner enrollment request",
@@ -12906,6 +13019,24 @@ class MockHostState {
     }
     const expiresAt = new Date(this.now().getTime() + 10 * 60_000).toISOString();
     const enrollmentId = `ren_${crypto.randomUUID()}`;
+    // Screen control joins a phone, never lists itself: nothing waits on the Devices page.
+    if (screen) {
+      if (screen.target.kind === "phone") this.androidPhone(screen.target.deviceId);
+      const result = {
+        enrollmentId,
+        expiresAt,
+        pairing: mockAgentPhonePairingTarget,
+        token: `mock-phone-runner-enrollment-token-${enrollmentId}`,
+      };
+      this.phoneEnrollments.set(idempotencyKey, {
+        name: cleanedName,
+        profile: profile ?? null,
+        result,
+        access,
+        screen,
+      });
+      return result;
+    }
     this.update({
       ...this.snapshot,
       machines: [
@@ -12962,8 +13093,198 @@ class MockHostState {
       profile: profile ?? null,
       result,
       access,
+      screen: undefined,
     });
     return result;
+  }
+
+  /** A phone that can take Android screen control: one of the person's, not an iPhone. */
+  private androidPhone(deviceId: string): MachineSummary {
+    const phone = this.snapshot.machines.find(({ id }) => id === deviceId);
+    if (
+      !phone ||
+      phone.ownership !== "mine" ||
+      !isPhoneMachine(mockDeviceMachine(phone)) ||
+      phone.device?.platform === "ios"
+    )
+      throw mockNotFound("Phone not found.");
+    return phone;
+  }
+
+  /**
+   * Android screen control becomes `target`'s screen, as the Home attaches it when its app
+   * redeems a screen enrollment or `phone.screen.attach` names it: with `access`, the phone on for
+   * agents, and a phone the app was alone on folded into it.
+   */
+  attachPhoneScreen(input: {
+    readonly runnerId: string;
+    readonly target: PhoneScreenTarget;
+    readonly access: PhoneScreenAccess;
+    readonly name?: string;
+  }): DeviceId {
+    const runnerId = RunnerIdSchema.parse(input.runnerId);
+    const target = input.target.kind === "phone" ? this.androidPhone(input.target.deviceId) : null;
+    const before = this.snapshot.machines.find(
+      (machine) => machine.id !== target?.id && machine.phoneDisplay?.driver?.runnerId === runnerId,
+    );
+    const folded = before && !phoneHasApp(mockDeviceMachine(before)) ? before : null;
+    const name = target?.name ?? folded?.name ?? input.name ?? "Android phone";
+    const deviceId = DeviceIdSchema.parse(target?.id ?? `dev_${crypto.randomUUID()}`);
+    const built = mockPhone({
+      id: deviceId,
+      name,
+      platform: "android",
+      app: null,
+      screen: { runnerId, runnerName: name, access: input.access },
+    });
+    const own = target ? mockDeviceMachine(target) : null;
+    const screen = built.drivers!.find(({ role }) => role === "screen")!;
+    const phone: MachineSummary = own
+      ? {
+          ...own,
+          kind: "phone",
+          device: { ...own.device, form: "phone", platform: "android" },
+          drivers: [...(own.drivers ?? []).filter(({ role }) => role === "self"), screen],
+          capabilities: [
+            ...(own.capabilities ?? []).filter(({ id }) => id !== "apps"),
+            ...built.capabilities!.filter(({ id }) => id === "apps"),
+          ],
+          phoneDisplay: built.phoneDisplay,
+          apps: built.apps,
+          computerUse: built.computerUse,
+          allowedModules: [...new Set([...own.allowedModules, ...built.allowedModules])],
+          modules: { ...own.modules, ...built.modules },
+          access: own.access && {
+            ...own.access,
+            revision: own.access.revision + 1,
+            policy: { ...own.access.policy, use: true },
+          },
+        }
+      : built;
+    if (folded) this.#screenConnections.delete(folded.id);
+    this.update({
+      ...this.snapshot,
+      machines: [
+        ...this.snapshot.machines.filter(({ id }) => id !== deviceId && id !== folded?.id),
+        phone,
+      ],
+    });
+    if (input.access) this.setScreenAccess(deviceId, input.access);
+    return deviceId;
+  }
+
+  /**
+   * "Turn off screen control" on a phone that keeps its Opensteer app: an Android phone's screen
+   * app is signed out and its approval removed; an iPhone lets go of every Mac, keeping its
+   * approval for when it is set up again. A phone of only its screen is removed instead.
+   */
+  detachPhoneScreen(deviceId: string): DeviceId {
+    const phone = this.snapshot.machines.find(({ id }) => id === deviceId);
+    if (!phone?.phoneDisplay) throw mockNotFound("Phone not found.");
+    if (!phoneHasApp(mockDeviceMachine(phone))) throw mockConflict("Remove the phone instead.");
+    // As on the Home: turning screen control off removes its approval on every phone.
+    this.#screenConnections.delete(deviceId);
+    const kept = this.integrations.connections.filter(
+      ({ computer, definitionId }) =>
+        !isPhoneDisplayDefinitionId(definitionId) || computerTargetId(computer) !== deviceId,
+    );
+    this.integrations.connections.splice(0, this.integrations.connections.length, ...kept);
+    let off: MachineSummary = phone;
+    if (hasAndroidScreen(phone))
+      off = {
+        ...phone,
+        drivers: phone.drivers?.filter(({ role }) => role !== "screen"),
+        capabilities: phone.capabilities?.filter(({ id }) => id !== "apps"),
+        phoneDisplay: null,
+        apps: null,
+        computerUse: null,
+      };
+    else {
+      for (const mac of phoneScreenAttachedMacs(phone))
+        off = this.detachedScreen(off, phoneScreenMaxGeneration(off) + 1, mac.runnerId);
+      off = {
+        ...off,
+        capabilities: off.capabilities?.map((capability) => {
+          if (capability.id !== "apps") return capability;
+          const { level: _level, ...unapproved } = capability;
+          return unapproved;
+        }),
+      };
+    }
+    this.update({
+      ...this.snapshot,
+      machines: this.snapshot.machines.map((machine) => (machine === phone ? off : machine)),
+    });
+    return DeviceIdSchema.parse(deviceId);
+  }
+
+  /** Replaces the preview's phones with one of every kind a Home serving unified phones lists. */
+  seedUnifiedPhones(): void {
+    const ids = new Set<string>(mockUnifiedPhones.map(({ id }) => id));
+    // Their screens are approved on the phone now, no longer on the app that drives one.
+    const kept = this.integrations.connections.filter(
+      ({ computer, definitionId }) =>
+        !isPhoneDisplayDefinitionId(definitionId) || !ids.has(computerTargetId(computer) ?? ""),
+    );
+    this.integrations.connections.splice(0, this.integrations.connections.length, ...kept);
+    const prior = new Map(this.snapshot.machines.map((machine) => [machine.id, machine]));
+    const phones = mockUnifiedPhones.map((phone) => {
+      const built = mockPhone({
+        ...phone,
+        screen: phone.screen && { ...phone.screen, access: null },
+      });
+      const sessions = prior.get(phone.id)?.computerUse?.sessions;
+      return sessions && built.computerUse
+        ? { ...built, computerUse: { ...built.computerUse, sessions } }
+        : built;
+    });
+    this.update({
+      ...this.snapshot,
+      machines: [...this.snapshot.machines.filter(({ id }) => !ids.has(id)), ...phones],
+    });
+    for (const phone of mockUnifiedPhones)
+      if (phone.screen?.access) this.setScreenAccess(phone.id, phone.screen.access);
+  }
+
+  /** A phone signs in to the Opensteer app, as one does from the Add a phone code. */
+  mockPhoneSignIn(input: {
+    readonly name: string;
+    readonly platform: "android" | "ios";
+  }): DeviceId {
+    const runnerId = RunnerIdSchema.parse(`rnr_${crypto.randomUUID()}`);
+    // A new phone starts with agents off; the person turns them on.
+    const phone = mockPhone({ ...input, id: runnerId, app: runnerId, screen: null, use: false });
+    this.update({ ...this.snapshot, machines: [...this.snapshot.machines, phone] });
+    this.recordDeviceConnectedNotice({ deviceId: runnerId, name: input.name });
+    return DeviceIdSchema.parse(runnerId);
+  }
+
+  async mockPhoneLeave(runnerId: string): Promise<void> {
+    const phone = this.snapshot.machines.find(
+      (machine) => machine.selfRunnerId === runnerId || machine.id === runnerId,
+    );
+    if (!phone) return;
+    if (!phone.phoneDisplay) {
+      await this.revokeMachine(phone.id);
+      return;
+    }
+    this.update({
+      ...this.snapshot,
+      machines: this.snapshot.machines.map((machine) =>
+        machine !== phone
+          ? machine
+          : {
+              ...machine,
+              // What only the app brought goes with it: a Device without a self Runner has none.
+              selfRunnerId: null,
+              drivers: machine.drivers?.filter(({ role }) => role !== "self"),
+              allowedModules: [],
+              modules: {},
+              runtimeVersion: null,
+              fullDiskAccess: null,
+            },
+      ),
+    });
   }
 
   mockPhoneAway(runnerId: string): void {
@@ -17118,6 +17439,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     iphoneAppsAvailable: true,
     devicesAvailable: true,
     multiMacScreenDriversAvailable: true,
+    unifiedPhonesAvailable: true,
     ownerViewWindowsAvailable: true,
     voiceAvailable: true,
 

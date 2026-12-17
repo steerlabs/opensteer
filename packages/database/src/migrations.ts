@@ -144,6 +144,8 @@ export { deviceAccessRulesMigrationName };
 export const scriptReviewMigrationName = "0214_script_review";
 export const harnessAuthRefusalMigrationName = "0211_harness_auth_refusal";
 export const taskStartsFreshMigrationName = "0215_task_starts_fresh";
+import { applyUnifiedPhones, unifiedPhonesMigrationName } from "./unified-phones-migration.js";
+export { unifiedPhonesMigrationName } from "./unified-phones-migration.js";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
@@ -1671,6 +1673,7 @@ export function migrationProvider(options?: {
                   );
                 },
               },
+              [unifiedPhonesMigrationName]: { up: applyUnifiedPhones },
             }
           : {}),
       };

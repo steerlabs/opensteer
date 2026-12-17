@@ -252,7 +252,7 @@ function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): 
 
 /**
  * Whether there is anything to open: a browser to start a tab in, or a Mac or
- * Agent Phone of their own, which they own or is their Personal deployment's
+ * phone screen of their own, which they own or is their Personal deployment's
  * Main computer.
  */
 function selectCanOpen(snapshot: HostSnapshot): boolean {
