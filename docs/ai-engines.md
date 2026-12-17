@@ -41,20 +41,37 @@ previous setting again and nothing is lost.
 ## Keeping engines current
 
 In **Settings → AI**, choose the computer that runs your tasks. Each installed
-engine shows its version and any available update. Choose **Install** or
-**Update** when offered. Finish active tasks and sign-ins for that engine first.
-An update changes the CLI that other apps and your terminal may also use.
-Opensteer checks the version again after installation. If the version is wrong,
-the engine shows a failure and a command you can copy when one is available.
+engine shows its accounts and one status line: its version, its state and at
+most one step.
 
-- **Update automatically** is off by default. The switch appears for supported
-  package managers that can install an exact release. The computer waits until
-  it has seen the same release for 24 hours and Opensteer is idle. If updating
-  fails, it tries once more after a day. Offline checks preserve the wait and
-  retry count. You can still update manually.
+- **Update available** shows the new version with **Update**. Finish active
+  tasks and sign-ins for that engine first. An update changes the CLI that other
+  apps and your terminal may also use.
+- **Check for updates** appears for an engine that has no release to compare
+  with, such as Cursor. The engine's own updater does the check.
+- **How to update** appears for a copy that another tool installed, such as
+  Homebrew. It shows the command to run on that computer.
+- Opensteer checks the version again after an update. If the version is wrong,
+  the engine shows **Update failed** with **Try again** and, when one is
+  available, a command you can copy.
 - **Included with Opensteer** identifies the bundled copies of Codex, OpenCode
-  and Pi. Update Opensteer to refresh them. If Codex also shows **Installed CLI**,
-  the Update button changes the copy used by your terminal and its sign-in.
+  and Pi. Update Opensteer to refresh them. If you also installed Codex yourself,
+  the status line shows your copy, and **Update** changes the copy your terminal
+  uses.
+
+Engines that the computer could run but doesn't have yet are listed together
+after the installed ones. Choose **Install** or **How to install**.
+
+**Update engines automatically** is one switch for the whole computer. It covers
+each engine that Opensteer can keep current there: copies from package managers
+that can install an exact release. The switch is off by default. When it is on,
+the computer waits until it has seen the same release for 24 hours and no agent
+is working. If an update fails, it tries once more after a day. Offline checks
+keep the wait and the retry count. You can still update manually. The switch
+appears only after that computer and your Home run a version of Opensteer with
+this setting. Earlier versions had a switch for each engine, and those settings
+don't carry over, so turn the new switch on again if you used them.
+
 - Opensteer downloads Antigravity when you add the first account on a computer
   and checks for updates daily.
   It verifies the download and starts the new version to check its ACP connection

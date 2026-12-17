@@ -21,10 +21,16 @@ test("every CI job is classified as release-gating or not, exactly once", () => 
     assert.match(reason, /\S/);
 });
 
-test("a job for a platform no release publishes does not gate", () => {
-  assert.deepEqual(notGating, ["native-windows"]);
-  // Publishing a Windows artifact means moving native-windows to releaseGating.
-  assert.doesNotMatch(release, /windows|win32|\.exe\b|\.msi\b|nsis|appx/i);
+test("every platform a release publishes gates it, Windows included", () => {
+  assert.deepEqual(notGating, []);
+  // release.yml builds and publishes the Windows installer, so its native lane gates Stable.
+  assert.ok(gating.includes("native-windows"));
+  const workflow = parse(release);
+  assert.equal(workflow.jobs["build-windows"]["runs-on"], "windows-2025");
+  assert.equal(ci.jobs["native-windows"]["runs-on"], "windows-2025");
+  assert.match(release, /Opensteer-win-x64-setup\.exe/);
+  // No other Windows packaging (MSI, AppX) ships without its own gate.
+  assert.doesNotMatch(release, /\.msi\b|appx/i);
 });
 
 test("Check verifies the gating jobs in a named step, then every job", () => {

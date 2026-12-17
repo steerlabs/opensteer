@@ -3,6 +3,7 @@ import {
   type GrantId,
   type ModelSelection,
   type RunId,
+  type RunInterruptedCause,
   type RunnerId,
 } from "@opensteer/core";
 import { sql, type Transaction } from "kysely";
@@ -123,23 +124,52 @@ export async function runHasActiveGrant(
   );
 }
 
+/**
+ * A Run's stops that still count: a stop fenced to an earlier binding was
+ * aimed at an attempt the Run has since replaced.
+ */
+function runStops(transaction: Transaction<DatabaseSchema>, runId: RunId) {
+  return transaction
+    .selectFrom("commands")
+    .innerJoin("runs", "runs.id", "commands.runId")
+    .where("commands.runId", "=", runId)
+    .where("commands.type", "=", "run.interrupt")
+    .where(
+      sql<boolean>`commands.payload->'stop' is null or
+        commands.payload->>'expectedBindingGeneration' = runs.binding_generation::text`,
+    );
+}
+
 /** Whether someone asked this Run to stop: the person, or a cancelled Assignment. */
 export async function runWasStopped(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
 ): Promise<boolean> {
   return (
-    (await transaction
-      .selectFrom("commands")
-      .innerJoin("runs", "runs.id", "commands.runId")
-      .select("commands.id")
-      .where("commands.runId", "=", runId)
-      .where("commands.type", "=", "run.interrupt")
-      .where(
-        sql<boolean>`commands.payload->'stop' is null or
-        commands.payload->>'expectedBindingGeneration' = runs.binding_generation::text`,
-      )
-      .limit(1)
-      .executeTakeFirst()) !== undefined
+    (await runStops(transaction, runId).select("commands.id").limit(1).executeTakeFirst()) !==
+    undefined
   );
+}
+
+/** The cause a stop by this authority gives the Run it ends; none for a stop someone asked for. */
+export function stopCause(authorityKind: unknown): RunInterruptedCause | undefined {
+  return authorityKind === "request-hold" ? "request-hold" : undefined;
+}
+
+/**
+ * Why a Run's stops ended it, when they all agree. A stop someone asked for
+ * has no cause, so a Run a person also stopped reads as stopped.
+ */
+export async function runStopCause(
+  transaction: Transaction<DatabaseSchema>,
+  runId: RunId,
+): Promise<RunInterruptedCause | undefined> {
+  const causes = new Set(
+    (
+      await runStops(transaction, runId)
+        .select(sql<unknown>`commands.authority_source->>'kind'`.as("kind"))
+        .execute()
+    ).map((stop) => stopCause(stop.kind)),
+  );
+  return causes.size === 1 ? [...causes][0] : undefined;
 }

@@ -16,12 +16,24 @@ export function desktopUpdateFeedName(
   return operatingSystem === "linux" ? `${channel}-linux.yml` : `${channel}.yml`;
 }
 
+/**
+ * The Windows installer every feed and download names. electron-updater installs each update in
+ * place, so the name carries no version, as `electron-builder.yml`'s `win.artifactName` says.
+ */
+export const windowsUpdateInstaller = "Opensteer-win-x64-setup.exe";
+
 /** The installers a feed lists: the NSIS setup, or both the AppImage and the `.deb`. */
 export function desktopUpdateInstallers(
   operatingSystem: "linux" | "win32",
   names: readonly string[],
 ): readonly string[] {
-  const extensions = operatingSystem === "linux" ? [".AppImage", ".deb"] : [".exe"];
+  if (operatingSystem === "win32") {
+    const installers = names.filter((name) => name.toLowerCase().endsWith(".exe"));
+    if (installers.length !== 1 || installers[0] !== windowsUpdateInstaller)
+      throw new Error(`A win32 release needs exactly one installer, ${windowsUpdateInstaller}.`);
+    return installers;
+  }
+  const extensions = [".AppImage", ".deb"];
   const installers = extensions.map((extension) => {
     const matches = names.filter((name) => name.endsWith(extension));
     if (matches.length !== 1)

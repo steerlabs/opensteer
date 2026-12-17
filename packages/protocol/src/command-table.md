@@ -47,12 +47,13 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `settings.idleCompaction.set` | Claude idle compaction policy | preference | now | ask | now | nf | the shared settings read returns the policy after the write |
 | `notification.preview.register` | this client's notification key ← `installationId`,`keyId` + session | person-view | nf | nf | nf | nf | device key of the person's own client |
 
-## Engines (13)
+## Engines (14)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `harness.create` | engine account ← `environmentId`, source | widen-self / widen-other | now/ask | ask | now/ask | nf | `server.ts:2085`; sign-in that follows is its own secret command; lead decision 2: an endpoint elsewhere sends what tasks say to that server (`packages/harness/src/compatible-endpoint.ts:20-35`, `packages/harness-antigravity/src/config.ts:6-9`) |
-| `harness.update` | engine ← `driverKind` | preference | now | ask | now | nf | Updates the engine once or changes its automatic update setting on the selected computer. |
+| `harness.update` | engine ← `driverKind` | preference | now | ask | now | nf | Updates the engine once. An app from before automatic-engine-updates-v1 sends `automaticUpdates` from one engine's switch; it changes the computer's automatic updates instead. |
+| `harness.automaticUpdates.set` | automatic updates for every engine on the selected computer | preference | now | ask | now | nf | One preference per computer; it never runs an installer, so a Run in progress does not hold it. |
 | `harness.install` | engine ← `driverKind` | identity | ask | ask | ask | nf | always asks the person before running the vendor's official installer on the work location's Runner |
 | `harness.delete` | engine account ← `harnessInstanceId` | destroy | now | ask | now | nf | ambient CLI: only its Mac's owner (`server.ts:1001-1014`) — stays ask |
 | `harness.model.configure` | model limits ← `harnessInstanceId`,`nativeModelId` | preference | now | ask | now | nf | `admin-svc:413`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |

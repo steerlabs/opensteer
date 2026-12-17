@@ -437,11 +437,29 @@ const SteerExecutionSchema = runnerCommandBase.extend({
 });
 
 const UpdateHarnessSchema = runnerCommandBase.extend({
-  /** When present this changes the installation's preference only. */
+  /**
+   * From a Home before `automaticEngineUpdatesCapability`, for one engine's
+   * switch: it sets the computer's one preference and updates nothing.
+   */
   automaticUpdates: z.boolean().optional(),
   driverKind: HarnessIdSchema,
   environmentId: EnvironmentIdSchema,
   type: z.literal("harness.update"),
+});
+
+/**
+ * The Runner keeps one automatic-updates preference for every engine on its
+ * computer that it can update by itself, and takes
+ * `harness.automatic-updates.set`. An older Runner's strict command parser
+ * refuses that command, so a Home sends it only where this is advertised.
+ */
+export const automaticEngineUpdatesCapability = "automatic-engine-updates-v1" as const;
+
+/** This computer's one automatic-updates preference. */
+const SetAutomaticEngineUpdatesSchema = runnerCommandBase.extend({
+  enabled: z.boolean(),
+  environmentId: EnvironmentIdSchema,
+  type: z.literal("harness.automatic-updates.set"),
 });
 
 const InstallHarnessSchema = runnerCommandBase.extend({
@@ -463,6 +481,7 @@ export const RunnerCommandSchema = z
     ResolveRequestSchema,
     SteerExecutionSchema,
     UpdateHarnessSchema,
+    SetAutomaticEngineUpdatesSchema,
     InstallHarnessSchema,
   ])
   .refine(
@@ -620,7 +639,12 @@ export const HarnessSourceDescriptorSchema = z.object({
 export type HarnessSourceDescriptor = z.infer<typeof HarnessSourceDescriptorSchema>;
 
 export const HarnessInstallationSchema = z.object({
-  /** Present only for CLI installations that can target a specific version. */
+  /**
+   * Present only where Opensteer can keep this installation current by itself:
+   * a CLI whose package manager installs an exact version. From a Runner with
+   * `automaticEngineUpdatesCapability` it is the computer's one preference,
+   * the same on every such installation.
+   */
   automaticUpdates: z.boolean().optional(),
   modelUpdateHint: z.string().trim().min(1).max(500).optional(),
   detail: z.string().trim().min(1).max(2_000).optional(),

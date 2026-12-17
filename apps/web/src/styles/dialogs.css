@@ -104,23 +104,6 @@ button.agent-row:hover,
   flex: none;
 }
 
-.agent-row .agent-row__mark > .agent-mark.card__row-glyph {
-  width: 36px;
-  height: 36px;
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-full);
-  background: var(--sheen) var(--surface-raised);
-  box-shadow: var(--edge-plate);
-  color: var(--text-soft);
-  font-size: var(--text-md);
-  font-weight: var(--weight-strong);
-}
-
-.agent-row__mark .provider-logo {
-  width: 18px;
-  height: 18px;
-}
-
 .agent-row__text {
   display: grid;
   flex: 1;

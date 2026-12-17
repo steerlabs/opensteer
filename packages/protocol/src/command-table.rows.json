@@ -844,10 +844,33 @@
           }
         }
       ],
-      "note": "Updates the engine once or changes its automatic update setting on the selected computer.",
+      "note": "Updates the engine once. An app from before automatic-engine-updates-v1 sends `automaticUpdates` from one engine's switch; it changes the computer's automatic updates instead.",
       "effect": {
         "where": "outside",
         "why": "server.ts:2398 dispatches to the Runner, which starts the update or saves the preference (runtime.ts:2582)",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "harness.automaticUpdates.set",
+      "family": "engines",
+      "governs": "automatic updates for every engine on the selected computer",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "One preference per computer; it never runs an installer, so a Run in progress does not hold it.",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2410 dispatches to the Runner, which saves the computer's preference (runtime.ts:2702)",
         "ongoing": false
       }
     },
@@ -1123,12 +1146,22 @@
         {
           "when": "neither the saved nor the effective rule lets an agent do or ask for more",
           "class": "narrow",
-          "answers": { "a": "now", "b": "ask", "c": "now", "d": "now" }
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now"
+          }
         },
         {
           "when": "it lets an agent do or ask for more, or that can't be ruled out",
           "class": "approve",
-          "answers": { "a": "ask", "b": "ask", "c": "ask", "d": "ask" }
+          "answers": {
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "ask"
+          }
         }
       ],
       "note": "the store compares both under the row lock",
@@ -4324,7 +4357,8 @@
     "request.respond expectedRevision": "same class; omitted: refused as 'Review the current Request' (server.ts:1957-1963)",
     "harness.create config": "face: a baseUrl not on this device's loopback, or a gcpProject, widen-other; omitted: the engine's own endpoint, widen-self (lead decision 2)",
     "harness.create stateKind": "same class",
-    "harness.update automaticUpdates": "same class (preference) for the same engine on the selected computer. Either boolean sets the preference. Omitting it requests a one-time update.",
+    "harness.update automaticUpdates": "same class (preference) for the same computer. Either boolean sets the computer's automatic updates, from an older app's per-engine switch. Omitting it requests a one-time update.",
+    "harness.automaticUpdates.set enabled": "same class (preference) for the same computer either way. Either boolean sets its automatic updates.",
     "harness.model.configure settings.maxOutputTokens": "same class; omitted: the model's own limit",
     "harness.enabled.set enabled": "face: false narrow, true widen-self",
     "harness.authentication.begin connectionSlot": "same class (secret); omitted: the account's own slot",

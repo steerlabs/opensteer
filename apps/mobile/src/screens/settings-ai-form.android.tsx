@@ -4,6 +4,7 @@ import {
   idleCompactionHelp,
 } from "@opensteer/client/host";
 import { Text, TextButton } from "@expo/ui/jetpack-compose";
+import { semantics } from "@expo/ui/jetpack-compose/modifiers";
 import {
   backgroundModelRows,
   backgroundModelsFileError,
@@ -29,8 +30,7 @@ import {
 import type {
   AiAccountRow,
   AiAccountsForm,
-  AiEngineAccounts,
-  AiEngineInstallation,
+  AiEngineStatus,
   BackgroundModelsForm,
   SettingsFormProps,
 } from "./settings-form.types.js";
@@ -116,9 +116,7 @@ function Accounts({
       )}
       {form.groups.map((group) => (
         <Section key={group.driverKind} title={group.name}>
-          {group.installation ? (
-            <InstallationRows form={form} group={group} installation={group.installation} />
-          ) : null}
+          <EngineStatusRows driverKind={group.driverKind} form={form} status={group.status} />
           {group.rows.map((row) => (
             <AccountRowView
               form={form}
@@ -130,69 +128,94 @@ function Accounts({
           {group.empty === null ? null : <NoteRow text={group.empty} />}
           {group.addable ? (
             <ActionRow
-              disabled={form.busyId !== null || group.installation?.busy === true}
+              disabled={form.busyId !== null || group.status.busy}
               label="Add account"
               onPress={() => form.onAdd(group.driverKind)}
             />
           ) : null}
-          {group.installation?.automatic ? (
-            <ToggleRow
-              detail={group.installation.automatic.description}
-              disabled={!group.installation.automatic.changeable || form.busyId !== null}
-              onChange={(enabled) => form.onAutomaticUpdates(group.driverKind, enabled)}
-              title="Update automatically"
-              value={group.installation.automatic.enabled}
-            />
-          ) : null}
         </Section>
       ))}
+      {form.installable.length === 0 ? null : (
+        <Section title="Engines you can install">
+          {form.installable.map((engine) => (
+            <EngineStatusRows
+              driverKind={engine.driverKind}
+              form={form}
+              key={engine.driverKind}
+              status={engine.status}
+            />
+          ))}
+        </Section>
+      )}
+      {form.automaticUpdates ? (
+        <Section>
+          <ToggleRow
+            detail={form.automaticUpdates.description}
+            disabled={!form.automaticUpdates.changeable || form.busyId !== null}
+            onChange={form.onAutomaticUpdates}
+            title={form.automaticUpdates.title}
+            value={form.automaticUpdates.enabled}
+          />
+        </Section>
+      ) : null}
     </>
   );
 }
 
 /**
- * The engine's version and its state with the one action that moves it on,
- * then why updating matters for its models and the command to run by hand.
+ * An engine's version over its state, with the one step that moves it on;
+ * then why updating matters for its models and how to do it by hand.
  */
-function InstallationRows(props: {
+function EngineStatusRows(props: {
+  readonly driverKind: string;
   readonly form: AiAccountsForm;
-  readonly group: AiEngineAccounts;
-  readonly installation: AiEngineInstallation;
+  readonly status: AiEngineStatus;
 }): ReactNode {
-  const { form, group, installation } = props;
-  const { action, manualCommand } = installation;
+  const { driverKind, form, status } = props;
+  const { action, manual } = status;
   const blocked = form.busyId !== null;
   return (
     <>
       <LinkRow
-        detail={installation.detail || null}
-        detailTone={installation.tone === "bad" ? "attention" : undefined}
-        title={installation.title}
+        detail={status.detail}
+        detailTone={status.tone === "bad" ? "attention" : undefined}
+        title={status.title}
         trailing={
           action ? (
             <TextButton
               enabled={!blocked}
-              onClick={() => form.onEngineAction(group.driverKind, action.kind)}
+              modifiers={[semantics({ contentDescription: action.accessibilityLabel })]}
+              onClick={() => form.onEngineAction(driverKind, action.kind)}
             >
-              <Text color={installation.tone === "bad" ? color.red : color.ember}>
-                {action.label}
-              </Text>
+              <Text color={status.tone === "bad" ? color.red : color.ember}>{action.label}</Text>
             </TextButton>
           ) : null
         }
       />
-      {installation.modelHint === null ? null : <NoteRow text={installation.modelHint} />}
-      {manualCommand === null ? null : (
+      {status.modelHint === null ? null : <NoteRow text={status.modelHint} />}
+      {manual?.command ? (
         <LinkRow
-          detail={manualCommand.command}
-          title={manualCommand.lead}
+          detail={manual.command}
+          title={manual.lead}
           trailing={
-            <TextButton onClick={() => form.onCopyCommand(manualCommand.command)}>
+            <TextButton
+              modifiers={[semantics({ contentDescription: "Copy command" })]}
+              onClick={() => manual.command && form.onCopyCommand(manual.command)}
+            >
               <Text color={color.ember}>Copy</Text>
             </TextButton>
           }
         />
-      )}
+      ) : manual?.url ? (
+        <LinkRow
+          detail={manual.lead}
+          onPress={() => manual.url && form.onOpenGuide(manual.url)}
+          title={manual.title}
+        />
+      ) : manual ? (
+        // Only the tool that installed it can update it, and this says which.
+        <NoteRow text={manual.lead} />
+      ) : null}
     </>
   );
 }

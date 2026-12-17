@@ -15,6 +15,7 @@ export const ownerCoreTypes = [
   "node.stop",
   "harness.create",
   "harness.update",
+  "harness.automaticUpdates.set",
   "harness.delete",
   "harness.authentication.cancel",
   "harness.authentication.logout",

@@ -50,6 +50,7 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "notification.preview.register": "Register this device's notification key",
   "harness.create": "Add an AI engine account",
   "harness.update": "Update an AI engine",
+  "harness.automaticUpdates.set": "Change automatic updates for AI engines",
   "harness.install": "Install an AI engine",
   "harness.delete": "Remove an AI engine account",
   "harness.model.configure": "Change a model's settings",
@@ -243,7 +244,9 @@ export function commandSentence(
   name: (resource: CommandResource) => string | null,
 ): string {
   const title =
-    command.type === "harness.update" ? chosenTitle(command) : commandTitles[command.type];
+    command.type === "harness.update" || command.type === "harness.automaticUpdates.set"
+      ? chosenTitle(command)
+      : commandTitles[command.type];
   const resource = (commandTable[command.type].governs as (c: Command) => CommandResource)(command);
   const named = name(resource);
   return named ? `${title}: ${named}` : title;
@@ -348,6 +351,10 @@ function chosenTitle(command: CommandWordsInput): string {
       return typeof command.automaticUpdates === "boolean"
         ? `Turn ${command.automaticUpdates ? "on" : "off"} automatic updates for an AI engine`
         : commandTitles[command.type];
+    case "harness.automaticUpdates.set":
+      return input.enabled === false
+        ? "Turn off automatic updates for AI engines"
+        : "Turn on automatic updates for AI engines";
     case "harness.enabled.set":
       return input.enabled === false
         ? "Turn off an AI engine account"

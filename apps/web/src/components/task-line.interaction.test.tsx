@@ -204,10 +204,10 @@ describe("a task's row in the conversation that handed it out", () => {
     const [line] = lines(node);
     expect(lines(node)).toHaveLength(1);
     expect(line!.dataset.tone).toBe(tone);
-    expect(line!.querySelector<HTMLElement>(".agent-mark")?.dataset.dot).toBe(dot);
+    expect(line!.querySelector<HTMLElement>(".subagent-mark")?.dataset.dot).toBe(dot);
     // A lone row says what it is, and the row is the task's own mark and title.
     expect(line!.querySelector(".agent-step__noun")?.textContent).toBe("Task");
-    expect(line!.querySelector(".agent-mark .task-mark")).not.toBeNull();
+    expect(line!.querySelector(".subagent-mark .task-mark")).not.toBeNull();
     if (tone === "failed")
       expect(line!.querySelector('[data-tone="failed"]')?.textContent).toContain("Couldn't finish");
     const open = line!.querySelector<HTMLAnchorElement>("a.agent-step__head")!;

@@ -50,7 +50,7 @@ it("backfills visible active and revoked identities exactly, splits targets and 
       owner: "user",
       modules: ["browser", "integrations"],
       device: { platform: "android", form: "phone" },
-      // The Android screen helper's own row: later (0216) a phone it drives as its screen, its
+      // The Android screen helper's own row: later (0217) a phone it drives as its screen, its
       // policy trimmed to what a phone without its app holds.
       expected: "phone",
       role: "screen",
@@ -175,7 +175,7 @@ it("backfills visible active and revoked identities exactly, splits targets and 
     .execute();
   expect(connections).toEqual(
     expect.arrayContaining([
-      // A phone's screen approval is the phone's (0216).
+      // A phone's screen approval is the phone's (0217).
       { id: computerConnection, deviceId: ids[0], runnerId: null },
       { id: channelConnection, deviceId: null, runnerId: fixture.runnerId },
     ]),

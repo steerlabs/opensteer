@@ -15,20 +15,10 @@ import type {
   TranscriptEntry,
 } from "../host/client.js";
 import { withToolStep } from "./mock-tool-step.js";
+import { mockSubagentScenes, type MockSubagentScene } from "./scenes.js";
 
 /** The subagent states a person can meet, one conversation each, for mock mode and captures. */
-export const mockSubagentScenes = [
-  "one",
-  "three",
-  "needs",
-  "finished",
-  "folded-one-running",
-  "workflow",
-  "nested",
-  "thirty",
-  "thirty-running",
-] as const;
-export type MockSubagentScene = (typeof mockSubagentScenes)[number];
+export { mockSubagentScenes, type MockSubagentScene };
 
 type Status = "working" | "needs" | "finished" | "failed" | "stopped";
 interface Spec {

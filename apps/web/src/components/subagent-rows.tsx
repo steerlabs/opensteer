@@ -159,11 +159,11 @@ function isOffscreen(element: HTMLElement): boolean {
 
 /* ---- The mark: the engine's glyph, quiet like every trace icon, with one status dot ---- */
 
-export function AgentMark({ card }: { card: AgentCard }) {
+export function SubagentMark({ card }: { card: AgentCard }) {
   const engine = useContext(AgentEngine);
   const dot = agentDot(card);
   return (
-    <span aria-hidden className="agent-mark" data-dot={dot ?? undefined}>
+    <span aria-hidden className="subagent-mark" data-dot={dot ?? undefined}>
       {card.task ? (
         <TaskMark size={16} mark={card.task.mark} />
       ) : card.workflow ? (
@@ -173,7 +173,7 @@ export function AgentMark({ card }: { card: AgentCard }) {
       ) : (
         <Icon name="sparkles" />
       )}
-      {dot ? <span className="agent-mark__dot" /> : null}
+      {dot ? <span className="subagent-mark__dot" /> : null}
     </span>
   );
 }
@@ -182,9 +182,9 @@ export function AgentMark({ card }: { card: AgentCard }) {
 export function EngineDotMark({ dot }: { dot: AgentDot }) {
   const engine = useContext(AgentEngine);
   return (
-    <span aria-hidden className="agent-mark" data-dot={dot}>
+    <span aria-hidden className="subagent-mark" data-dot={dot}>
       {engine ? <EngineMark driverKind={engine} /> : <Icon name="sparkles" />}
-      <span className="agent-mark__dot" />
+      <span className="subagent-mark__dot" />
     </span>
   );
 }
@@ -283,7 +283,7 @@ export const AgentRow = memo(function AgentRow({
           to={taskPath}
         >
           <span className="trace-line__icon">
-            <AgentMark card={card} />
+            <SubagentMark card={card} />
           </span>
           {compact ? (
             <span className="agent-step__text agent-step__text--one">
@@ -480,7 +480,7 @@ export const AgentGroupRow = memo(function AgentGroupRow({ group }: { group: Age
     <FoldRow
       detail={group.detail}
       label={group.label}
-      mark={<AgentMark card={group.lead} />}
+      mark={<SubagentMark card={group.lead} />}
       members={group.cards.map((card) => card.key).join(" ")}
       name={`${group.name}. ${open ? "Hide" : "Show"} ${nouns}`}
       onToggle={() => setOpen(!open)}
@@ -514,7 +514,7 @@ export const WorkflowRow = memo(function WorkflowRow({ card }: { card: AgentCard
     <FoldRow
       detail={card.detail}
       label={card.title}
-      mark={<AgentMark card={card} />}
+      mark={<SubagentMark card={card} />}
       members={workflow.phases.flatMap((phase) => phase.members.map((m) => m.key)).join(" ")}
       name={`${agentCardLabel(card, Date.now())}. ${open ? "Hide" : "Show"} phases`}
       noun="Workflow"

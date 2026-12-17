@@ -9,6 +9,9 @@ import {
   runnerRunsItsDeployment,
   messageContentMaxSerializedBytes,
   messageAuthorCanWriteKind,
+  readRunStopCause,
+  runStopCauseFields,
+  RunnerInterruptedCauseSchema,
   type MessageAuthor,
   type MessageKind,
 } from "./models.js";
@@ -168,5 +171,27 @@ describe("Assignment result receipts", () => {
       AssignmentSchema.safeParse({ ...finished, status: "failed", returnStatus: "pending" })
         .success,
     ).toBe(false);
+  });
+});
+
+describe("why a Run ended", () => {
+  it("sends a cause only newer apps know as stopCause alone", () => {
+    expect(runStopCauseFields("request-hold")).toEqual({ stopCause: "request-hold" });
+    expect(runStopCauseFields("engine-retired")).toEqual({
+      stopCause: "engine-retired",
+      interruptedCause: "engine-retired",
+    });
+  });
+
+  it("reads stopCause first, the older field next, and no cause it does not know", () => {
+    expect(readRunStopCause({ stopCause: "request-hold" })).toBe("request-hold");
+    expect(readRunStopCause({ interruptedCause: "lease-lost" })).toBe("lease-lost");
+    expect(readRunStopCause({ stopCause: "some-later-cause" })).toBeUndefined();
+    expect(readRunStopCause({ interruptedCause: null })).toBeUndefined();
+  });
+
+  it("never lets a Runner claim the Host's own cause", () => {
+    expect(RunnerInterruptedCauseSchema.safeParse("request-hold").success).toBe(false);
+    expect(RunnerInterruptedCauseSchema.safeParse("engine-retired").success).toBe(true);
   });
 });

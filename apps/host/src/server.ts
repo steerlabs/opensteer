@@ -223,6 +223,7 @@ import {
   ShellModuleToHostMessageSchema,
   agentPhoneOutdatedReason,
   agentToolPayloadMaxSerializedBytes,
+  automaticEngineUpdatesCapability,
   browserViewerCloseCodes,
   clientMacOwnerViewVersion,
   computerAppMaxFrameBytes,
@@ -2423,6 +2424,42 @@ export async function createHostServer(
           type: command.type,
         };
       }
+      case "harness.automaticUpdates.set": {
+        const environment = await admitHarnessManagement(userId, command.environmentId);
+        const runner = dependencies.runners.identityForEnvironment(environment.id);
+        if (!runner) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Reconnect this work location before changing its automatic updates",
+            retryable: true,
+          });
+        }
+        // An older Runner's strict commands would refuse this one.
+        if (!runner.capabilities.includes(automaticEngineUpdatesCapability)) {
+          throw new OpensteerError({
+            code: "conflict",
+            message: "Update Opensteer on that computer before changing its automatic updates",
+          });
+        }
+        const commandId = harnessUpdateCommandId(
+          userId,
+          environment.id,
+          "automatic-updates",
+          String(command.enabled),
+          command.idempotencyKey,
+        );
+        await dependencies.runners.dispatch(
+          {
+            commandId: CommandIdSchema.parse(commandId),
+            correlationId: CorrelationIdSchema.parse(commandId),
+            enabled: command.enabled,
+            environmentId: environment.id,
+            type: "harness.automatic-updates.set",
+          },
+          AbortSignal.timeout(30_000),
+        );
+        return { enabled: command.enabled, type: command.type };
+      }
       case "harness.delete": {
         const environment = await admitHarnessManagement(userId, command.environmentId);
         const current = await dependencies.store.getHarnessInstance(command.harnessInstanceId);
@@ -4096,6 +4133,7 @@ export function advertisedCapabilities(
     "quiet-tasks-v1",
     "task-arrangement-v1",
     "harness-update-v1",
+    "automatic-engine-updates-v1",
     "iphone-apps-v1",
     "ownerViewWindows",
     "browser-target-control-v1",

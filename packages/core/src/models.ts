@@ -219,6 +219,9 @@ export const RunnerCapabilitySchema = z.enum([
   // naming a plugin ID). Removal order: this value, and the Runner's advert, stay until no supported
   // Home gates on it; the Home's gates go first, once no supported Runner lacks it.
   "plugin-servers-v1",
+  // Keeps one automatic-updates preference for its computer's engines and accepts
+  // `harness.automatic-updates.set`, which an older Runner's strict commands refuse.
+  "automatic-engine-updates-v1",
 ]);
 export type RunnerCapability = z.infer<typeof RunnerCapabilitySchema>;
 
@@ -949,9 +952,51 @@ export const harnessUsageLimitFailureCode = "harness_usage_limit";
 /** A Run whose engine the kernel killed for lack of memory (the Runner saw its cgroup count it). */
 export const runOutOfMemoryCode = "run_out_of_memory";
 
-/** Why a Run was interrupted without a person asking to stop it. */
-export const RunInterruptedCauseSchema = z.enum(["lease-lost", "engine-retired"]);
+/**
+ * Why a Run was interrupted without a person asking to stop it: a Runner's cause, or
+ * `request-hold`, the Host's own. A tool call the Host held for a person ends its Run when its
+ * time runs out, the person writes meanwhile, or the answer needs a fresh Run. That Run handed
+ * its turn to the person instead of stopping: its Request stays open and the answer continues
+ * the task, so no surface says it stopped.
+ */
+export const RunInterruptedCauseSchema = z.enum(["lease-lost", "engine-retired", "request-hold"]);
 export type RunInterruptedCause = z.infer<typeof RunInterruptedCauseSchema>;
+
+/** Why a Runner ended a Run no person stopped, as its `run.interrupted` event says. */
+export const RunnerInterruptedCauseSchema = RunInterruptedCauseSchema.exclude(["request-hold"]);
+export type RunnerInterruptedCause = z.infer<typeof RunnerInterruptedCauseSchema>;
+
+/**
+ * A Run's `interruptedCause` as every app since it shipped reads it, refusing any other value.
+ * Frozen: a later cause reaches readers only as `stopCause`.
+ */
+export const LegacyRunInterruptedCauseSchema = z.enum(["lease-lost", "engine-retired"]);
+type LegacyRunInterruptedCause = z.infer<typeof LegacyRunInterruptedCauseSchema>;
+
+/**
+ * A Run's cause by name, any a newer Home adds included: a reader acts on the causes it
+ * knows and reads any other as a plain stop.
+ */
+export const RunStopCauseSchema = z.string().min(1).max(64);
+
+/** A cause as a Run's view carries it: always as `stopCause`, and as `interruptedCause` when every app knows it. */
+export function runStopCauseFields(cause: RunInterruptedCause): {
+  readonly stopCause: RunInterruptedCause;
+  readonly interruptedCause?: LegacyRunInterruptedCause;
+} {
+  const legacy = LegacyRunInterruptedCauseSchema.safeParse(cause);
+  return { stopCause: cause, ...(legacy.success ? { interruptedCause: legacy.data } : {}) };
+}
+
+/** The cause a reader acts on: `stopCause` when this release knows it, else a Home's from before it. */
+export function readRunStopCause(view: {
+  readonly stopCause?: string | undefined;
+  readonly interruptedCause?: LegacyRunInterruptedCause | null | undefined;
+}): RunInterruptedCause | undefined {
+  return (
+    RunInterruptedCauseSchema.safeParse(view.stopCause).data ?? view.interruptedCause ?? undefined
+  );
+}
 
 /** Why a queued Run is being held back from starting on its device. */
 /**
@@ -1044,7 +1089,7 @@ const runShape = {
   failure: RunFailureSchema.nullable(),
   harnessInstanceId: HarnessInstanceIdSchema,
   id: RunIdSchema,
-  interruptedCause: RunInterruptedCauseSchema.nullable().optional(),
+  interruptedCause: LegacyRunInterruptedCauseSchema.nullable().optional(),
   modelSelection: ModelSelectionSchema,
   replyTarget: ReplyTargetSchema.nullable(),
   providerSessionId: ProviderSessionIdSchema.nullable(),
@@ -1053,6 +1098,7 @@ const runShape = {
   runOrdinal: z.number().int().nonnegative(),
   startedAt: IsoDateTimeSchema.nullable(),
   status: RunStatusSchema,
+  stopCause: RunStopCauseSchema.optional(),
   stopConfirmedAt: IsoDateTimeSchema.nullable().optional(),
   threadId: ThreadIdSchema,
   seedInputId: MessageIdSchema,

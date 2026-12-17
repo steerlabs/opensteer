@@ -43,6 +43,11 @@ export const HostBootstrapEnvironmentSchema = z.object({
     executeTasks: z.boolean(),
     /** The owner can ask this Home to wake this computer if it went idle. */
     wakeWorkspace: z.literal(true).optional(),
+    /**
+     * The computer keeps one automatic-updates preference for its engines,
+     * which `harness.automaticUpdates.set` changes.
+     */
+    automaticEngineUpdates: z.literal(true).optional(),
   }),
   /** When the person stopped agents on this environment's computer, while that holds. */
   agentsStoppedSince: z.string().nullable().optional(),

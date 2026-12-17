@@ -3,6 +3,7 @@ import {
   MessageOriginSchema,
   MessageSchema,
   RunSchema,
+  runStopCauseFields,
   ThreadInputSchema,
   ThreadRunQueueEntrySchema,
   ThreadSchema,
@@ -278,7 +279,11 @@ export function runFromRow(row: {
     createdAt: row.createdAt.toISOString(),
     environmentId: row.environmentId,
     failure: row.failure,
-    ...(row.interruptedCause !== undefined ? { interruptedCause: row.interruptedCause } : {}),
+    ...(row.interruptedCause
+      ? runStopCauseFields(row.interruptedCause)
+      : row.interruptedCause === null
+        ? { interruptedCause: null }
+        : {}),
     ...(row.stopConfirmedAt !== undefined
       ? { stopConfirmedAt: row.stopConfirmedAt?.toISOString() ?? null }
       : {}),

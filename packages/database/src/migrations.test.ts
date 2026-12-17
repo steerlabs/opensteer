@@ -52,6 +52,7 @@ import {
   pluginRulesMigrationName,
   scriptReviewMigrationName,
   taskStartsFreshMigrationName,
+  heldRequestStopCauseMigrationName,
   unifiedPhonesMigrationName,
   runsWithoutACountMigrationName,
   tasksOnEveryComputerMigrationName,
@@ -244,6 +245,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     pluginRulesMigrationName,
     scriptReviewMigrationName,
     taskStartsFreshMigrationName,
+    heldRequestStopCauseMigrationName,
     unifiedPhonesMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).

@@ -26,6 +26,13 @@ export const agentPhoneReleaseReceiptSchema: z.ZodType<AgentPhoneReleaseReceipt>
 export function androidBuildTools(
   environment?: Readonly<Record<string, string | undefined>>,
 ): string;
+/** apksigner, or on Windows the jar its `apksigner.bat` wraps, run on the SDK's Java. */
+export function apksignerInvocation(
+  buildTools: string,
+  args: readonly string[],
+  platform?: NodeJS.Platform,
+  environment?: Readonly<Record<string, string | undefined>>,
+): { readonly command: string; readonly args: readonly string[] };
 export function inspectAgentPhoneApk(
   apk: string,
   buildTools: string,

@@ -59,6 +59,7 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       tag: ${{ steps.resolve.outputs.tag }}
       superseded: ${{ steps.resolve.outputs.superseded }}
+      windows: ${{ steps.resolve.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -102,6 +103,7 @@ jobs:
           CHANNEL: ${{ needs.preflight.outputs.channel }}
           VERSION: ${{ needs.preflight.outputs.version }}
           TAG: ${{ needs.preflight.outputs.tag }}
+          WINDOWS: ${{ needs.preflight.outputs.windows }}
         run: node .github/scripts/release-plan.mjs discover
   build:
     needs: [preflight, discover]
@@ -329,6 +331,326 @@ jobs:
           trap 'rm -rf "$RUNNER_TEMP/release-keys"' EXIT
           if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
           rm -rf "$RUNNER_TEMP/release-keys"
+  # The signed Agent Phone APK the Windows app bundles, built once on Linux with the same
+  # keystore custody as the Mac build. Its receipt digest travels as a job output, apart from
+  # the artifact, so the Windows build trusts only the bytes this job produced.
+  agent-phone:
+    needs: [preflight, discover]
+    if: needs.discover.outputs.skip == 'false' && needs.discover.outputs.reuse == 'false' && needs.preflight.outputs.windows == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      receipt_sha256: ${{ steps.stage.outputs.receipt_sha256 }}
+    env:
+      OPENSTEER_RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+      OPENSTEER_SOURCE_REVISION: ${{ needs.preflight.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@035682743ab223ec9c6169af09811dff8247e520
+      - name: Install the Android platform and build tools
+        run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+      - run: |
+          pnpm install --frozen-lockfile
+          node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.OPENSTEER_SOURCE_REVISION, process.env.OPENSTEER_RELEASE_VERSION)'
+      - name: Fingerprint release cache inputs
+        id: release-cache
+        run: |
+          java -version 2> "$RUNNER_TEMP/release-java"
+          echo "java=$(sha256sum "$RUNNER_TEMP/release-java" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      # No restore prefixes: PR caches and other toolchains cannot supply release products.
+      - name: Cache Gradle dependencies for releases
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: release-only-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.release-cache.outputs.java }}-${{ hashFiles('apps/agent-phone/**', 'scripts/build-agent-phone.ts', '.github/workflows/release.yml') }}
+      - name: Build signed Agent Phone
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OPENSTEER_AGENT_PHONE_KEYSTORE_BASE64 }}
+          OPENSTEER_AGENT_PHONE_KEYSTORE_PASSWORD: ${{ secrets.OPENSTEER_AGENT_PHONE_KEYSTORE_PASSWORD }}
+          OPENSTEER_AGENT_PHONE_KEY_PASSWORD: ${{ secrets.OPENSTEER_AGENT_PHONE_KEYSTORE_PASSWORD }}
+          OPENSTEER_AGENT_PHONE_KEY_ALIAS: ${{ vars.OPENSTEER_AGENT_PHONE_KEY_ALIAS }}
+          OPENSTEER_AGENT_PHONE_KEYSTORE: ${{ runner.temp }}/release-keys/phone.keystore
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/release-keys"
+          trap 'rm -f "$OPENSTEER_AGENT_PHONE_KEYSTORE"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$OPENSTEER_AGENT_PHONE_KEYSTORE"
+          pnpm build:agent-phone --release
+      - name: Stage the signed Agent Phone
+        id: stage
+        run: |
+          set -euo pipefail
+          desktop=apps/desktop/generated-resources/agent-phone
+          web=apps/web/public/agent-phone
+          # Both copies carry the same APK, manifest and receipt.
+          cmp "$desktop/agent-phone-release.json" "$web/agent-phone-release.json"
+          mkdir "$RUNNER_TEMP/agent-phone"
+          cp -R "$desktop" "$RUNNER_TEMP/agent-phone/desktop"
+          cp -R "$web" "$RUNNER_TEMP/agent-phone/web"
+          echo "receipt_sha256=$(sha256sum "$desktop/agent-phone-release.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: agent-phone-${{ needs.preflight.outputs.channel }}
+          path: ${{ runner.temp }}/agent-phone/
+          if-no-files-found: error
+  # The Windows x64 installer: built and signed through Azure Artifact Signing with the
+  # release environment's federated identity (no secret), launched as a standard user, then
+  # frozen with what proves it. The draft job folds it into the Mac release.
+  build-windows:
+    needs: [preflight, discover, agent-phone]
+    if: needs.discover.outputs.skip == 'false' && needs.discover.outputs.reuse == 'false' && needs.preflight.outputs.windows == 'true'
+    runs-on: windows-2025
+    environment: release
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      OPENSTEER_RELEASE_TRACK: ${{ needs.preflight.outputs.channel }}
+      OPENSTEER_DESKTOP_TARGET_ARCH: amd64
+      OPENSTEER_RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+      OPENSTEER_SOURCE_REVISION: ${{ needs.preflight.outputs.sha }}
+      OPENSTEER_AZURE_SIGNING_ENDPOINT: ${{ vars.OPENSTEER_AZURE_SIGNING_ENDPOINT }}
+      OPENSTEER_AZURE_SIGNING_ACCOUNT: ${{ vars.OPENSTEER_AZURE_SIGNING_ACCOUNT }}
+      OPENSTEER_AZURE_SIGNING_PROFILE: ${{ vars.OPENSTEER_AZURE_SIGNING_PROFILE }}
+      OPENSTEER_WINDOWS_PUBLISHER_NAME: ${{ vars.OPENSTEER_WINDOWS_PUBLISHER_NAME }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+    steps:
+      # The runner context is unavailable in job env, so the path is set from a step.
+      - name: Locate release phase timings
+        run: |
+          echo "OPENSTEER_RELEASE_TIMING_FILE=$RUNNER_TEMP/release-timing.jsonl" >> "$GITHUB_ENV"
+      - name: Validate Windows signing environment
+        env:
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          missing=()
+          for name in \
+            AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID \
+            OPENSTEER_AZURE_SIGNING_ENDPOINT OPENSTEER_AZURE_SIGNING_ACCOUNT \
+            OPENSTEER_AZURE_SIGNING_PROFILE OPENSTEER_WINDOWS_PUBLISHER_NAME; do
+            if [[ -z "${!name:-}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "Configure these variables in the GitHub 'release' environment: ${missing[*]}" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: apps/runner/native-fs-helper/go.mod
+          cache-dependency-path: |
+            apps/runner/native-fs-helper/go.mod
+            apps/runner/native-fs-helper/go.sum
+            apps/desktop/process-supervisor/go.mod
+            apps/desktop/process-supervisor/go.sum
+            apps/desktop/iphone-bridge/go.mod
+            apps/desktop/iphone-bridge/go.sum
+            apps/desktop/iphone-bridge/third_party/go-ios/go.mod
+            apps/desktop/chrome-native-host/go.mod
+            apps/desktop/native/passkeys-win/go.mod
+            apps/desktop/native/passkeys-win/go.sum
+            apps/desktop/iphone-bridge/third_party/go-ios/go.sum
+            apps/desktop/personal-runtime-launcher/go.mod
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@035682743ab223ec9c6169af09811dff8247e520
+      # apksigner and aapt2 verify the Agent Phone APK the app bundles.
+      - name: Install the Android build tools
+        shell: pwsh
+        run: |
+          sdkmanager "build-tools;36.0.0"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # The Windows computer use driver is Rust (apps/desktop/native/computer-use-rs), which
+      # the package build compiles and stages. A release must ship it.
+      - name: Rust toolchain for the computer use driver
+        run: |
+          workspace=apps/desktop/native/computer-use-rs
+          if [ ! -f "$workspace/Cargo.toml" ]; then
+            echo "A Windows release ships the computer use driver, but $workspace has no Cargo.toml." >&2
+            exit 1
+          fi
+          cd "$workspace"
+          if [ -f rust-toolchain.toml ] || [ -f rust-toolchain ]; then
+            rustup toolchain install
+          else
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+          fi
+          cargo --version
+      - run: |
+          test "$(node -p process.arch)" = x64
+          pnpm install --frozen-lockfile
+          node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.OPENSTEER_SOURCE_REVISION, process.env.OPENSTEER_RELEASE_VERSION)'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: agent-phone-${{ needs.preflight.outputs.channel }}
+          path: ${{ runner.temp }}/agent-phone
+      # Each copy must carry the receipt the Agent Phone job produced for this source.
+      - name: Stage the signed Agent Phone
+        shell: pwsh
+        env:
+          OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: ${{ needs.agent-phone.outputs.receipt_sha256 }}
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP agent-phone
+          $targets = [ordered]@{
+            desktop = 'apps\desktop\generated-resources\agent-phone'
+            web = 'apps\web\public\agent-phone'
+          }
+          foreach ($part in $targets.Keys) {
+            $destination = $targets[$part]
+            New-Item -ItemType Directory -Force -Path $destination | Out-Null
+            Copy-Item -Path (Join-Path $source "$part\*") -Destination $destination -Recurse -Force
+            node scripts/release-agent-phone.cjs $destination (Join-Path $destination agent-phone-release.json)
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Checkout launch tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.preflight.outputs.tooling_sha }}
+          path: launch-tooling
+          persist-credentials: false
+      - name: Install launch tooling
+        shell: pwsh
+        run: |
+          $tooling = Join-Path $env:RUNNER_TEMP launch-tooling
+          Move-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE launch-tooling) -Destination $tooling
+          Set-Location $tooling
+          pnpm install --frozen-lockfile --prefer-offline
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Invoke-TrustedSigning runs in Windows PowerShell, which reads its own module path.
+      - name: Install TrustedSigning module
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
+          Install-Module -Name TrustedSigning -RequiredVersion 0.5.8 -Repository PSGallery -Scope CurrentUser -Force
+          $module = Get-Module -ListAvailable -Name TrustedSigning | Where-Object { $_.Version -eq [version]'0.5.8' } | Select-Object -First 1
+          if ($null -eq $module) { throw 'TrustedSigning 0.5.8 is not installed.' }
+          $catalog = Join-Path $module.ModuleBase 'catalog.cat'
+          $signature = Get-AuthenticodeSignature -LiteralPath $catalog
+          if ($signature.Status -ne 'Valid') { throw "TrustedSigning's catalog signature is $($signature.Status)." }
+          if ($signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+            throw "TrustedSigning is signed by $($signature.SignerCertificate.Subject), not Microsoft."
+          }
+          $catalogStatus = Test-FileCatalog -Path $module.ModuleBase -CatalogFilePath $catalog -FilesToSkip 'PSGetModuleInfo.xml','catalog.cat','*.nuspec','*.nupkg'
+          if ($catalogStatus -ne 'Valid') { throw "TrustedSigning's catalog verification returned $catalogStatus." }
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Check Azure Artifact Signing access
+        shell: pwsh
+        run: |
+          az account get-access-token --resource https://codesigning.azure.net --output none
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build and sign Windows desktop
+        shell: pwsh
+        env:
+          OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: ${{ needs.agent-phone.outputs.receipt_sha256 }}
+        run: |
+          pnpm desktop:build-release:windows --out (Join-Path $env:RUNNER_TEMP windows-build)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Clear Azure signing session before verification
+        if: always()
+        shell: pwsh
+        run: |
+          # No session (a failed login) is the state this step ensures.
+          try { az logout *> $null } catch { }
+          $config = if ($env:AZURE_CONFIG_DIR) { $env:AZURE_CONFIG_DIR } else { Join-Path $HOME '.azure' }
+          Remove-Item -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue
+          if (Test-Path -LiteralPath $config) { throw "Azure CLI state remains in $config." }
+          $global:LASTEXITCODE = 0
+      # Hosted runners run steps as an administrator, and PostgreSQL refuses one. The task
+      # gets only the listed variables: no Azure or OIDC request variables reach the app.
+      - name: Launch check as a standard user
+        timeout-minutes: 25
+        shell: pwsh
+        run: |
+          $launch = Join-Path $env:RUNNER_TEMP launch
+          New-Item -ItemType Directory -Path $launch | Out-Null
+          $env:OPENSTEER_WINDOWS_SMOKE_INSTALLER = "$env:GITHUB_WORKSPACE\apps\desktop\release\Opensteer-win-x64-setup.exe"
+          Set-Location (Join-Path $env:RUNNER_TEMP launch-tooling)
+          ./.github/scripts/run-as-standard-user.ps1 `
+            -Script .github/scripts/ci-desktop-smoke-windows.mjs `
+            -Writable "$env:RUNNER_TEMP\launch" `
+            -Variables PATH,CI,RUNNER_TEMP,OPENSTEER_WINDOWS_SMOKE_INSTALLER `
+            -TimeoutMinutes 23
+      - name: Prepare checked Windows release bytes
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP launch-tooling)
+          $feedName = if ($env:OPENSTEER_RELEASE_TRACK -eq 'beta') { 'insider.yml' } else { 'latest.yml' }
+          pnpm desktop:public-release prepare-windows --channel "$env:OPENSTEER_RELEASE_TRACK" `
+            --version "$env:OPENSTEER_RELEASE_VERSION" --source-sha "$env:OPENSTEER_SOURCE_REVISION" `
+            --installer "$env:GITHUB_WORKSPACE\apps\desktop\release\Opensteer-win-x64-setup.exe" `
+            --feed "$env:GITHUB_WORKSPACE\apps\desktop\release\$feedName" `
+            --out "$env:RUNNER_TEMP\prepared-windows" --launch-check-passed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Launch failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-launch-${{ needs.preflight.outputs.channel }}
+          path: ${{ runner.temp }}/launch/launch-check/
+          if-no-files-found: ignore
+      - name: Release phase timings
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-timings-${{ needs.preflight.outputs.channel }}
+          path: ${{ runner.temp }}/release-timing.jsonl
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-${{ needs.preflight.outputs.channel }}
+          path: ${{ runner.temp }}/prepared-windows/
+          if-no-files-found: error
+      - name: Clear Azure signing session
+        if: always()
+        shell: pwsh
+        run: |
+          # No session (a failed login) is the state this step ensures.
+          try { az logout *> $null } catch { }
+          $config = if ($env:AZURE_CONFIG_DIR) { $env:AZURE_CONFIG_DIR } else { Join-Path $HOME '.azure' }
+          Remove-Item -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue
+          if (Test-Path -LiteralPath $config) { throw "Azure CLI state remains in $config." }
+          $global:LASTEXITCODE = 0
   account:
     # The hosted Account service ships before the Beta that may depend on it.
     needs: preflight
@@ -408,8 +730,9 @@ jobs:
           ACCOUNT_EXTENSION_CONFIG: ${{ secrets.ACCOUNT_EXTENSION_CONFIG }}
         run: bash .github/scripts/deploy-account.sh --release "$SHA"
   draft:
-    needs: [preflight, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [preflight, build, build-windows]
+    # Every release preflight says ships Windows needs its Windows part; a Mac-only one never has one.
+    if: ${{ !cancelled() && needs.build.result == 'success' && ((needs.preflight.outputs.windows == 'true' && needs['build-windows'].result == 'success') || (needs.preflight.outputs.windows != 'true' && needs['build-windows'].result == 'skipped')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -431,6 +754,18 @@ jobs:
         with:
           name: desktop-${{ needs.preflight.outputs.channel }}
           path: ${{ runner.temp }}/prepared
+      - if: needs.preflight.outputs.windows == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: desktop-windows-${{ needs.preflight.outputs.channel }}
+          path: ${{ runner.temp }}/prepared-windows
+      # The checked Mac and Windows parts become one release directory, drafted as before.
+      - name: Merge the Mac and Windows release bytes
+        if: needs.preflight.outputs.windows == 'true'
+        run: |
+          mv "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/prepared-mac"
+          pnpm desktop:public-release merge --mac-dir "$RUNNER_TEMP/prepared-mac" \
+            --windows-dir "$RUNNER_TEMP/prepared-windows" --out "$RUNNER_TEMP/prepared"
       - env:
           GITHUB_TOKEN: ${{ github.token }}
         run: pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer

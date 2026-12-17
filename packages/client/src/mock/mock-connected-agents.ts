@@ -17,6 +17,7 @@ import type {
   AgentConnectionIdentityPresentation,
 } from "@opensteer/protocol";
 import { channelProviderCatalog, type ChannelDashboard } from "@opensteer/channel-core";
+import { mockConnectedAgentScenes, type MockConnectedAgentScene } from "./scenes.js";
 
 /**
  * Connected agents a preview opens on (`?mock-agents`): one per state the list and an
@@ -33,20 +34,7 @@ import { channelProviderCatalog, type ChannelDashboard } from "@opensteer/channe
  * (`mockCoveringDevices`): everything on the Mac mini beside a profile it also names, all apps on
  * the MacBook Pro and its Guest browser, and everything on a device since removed.
  */
-export const mockConnectedAgentScenes = [
-  "seeded",
-  "expired",
-  "verified",
-  "pair",
-  "local",
-  "long",
-  "changed",
-  "chats",
-  "chats-empty",
-  "chats-unreadable",
-  "covering",
-] as const;
-export type MockConnectedAgentScene = (typeof mockConnectedAgentScenes)[number];
+export { mockConnectedAgentScenes, type MockConnectedAgentScene };
 
 export const mockConsentRequestId = "mockconsentrequest0000000000000000000000000";
 const mockUserId = UserIdSchema.parse("usr_0192f4a1-0000-4000-8000-000000000001");

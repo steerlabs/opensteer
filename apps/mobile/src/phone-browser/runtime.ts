@@ -4,7 +4,7 @@ import { AppState } from "react-native";
 import { randomUUID } from "expo-crypto";
 import { useSyncExternalStore } from "react";
 import type { PhoneBrowserPlatform } from "./platform.js";
-import { PhoneBrowserManager } from "./manager.js";
+import type { PhoneBrowserManager } from "./manager.js";
 
 let manager: PhoneBrowserManager | null = null;
 let started = false;
@@ -103,7 +103,10 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
     void (async () => {
       await stopped;
       if (revision !== generation || !active) return;
-      const native = await platform.loadNativePort();
+      const [native, { PhoneBrowserManager }] = await Promise.all([
+        platform.loadNativePort(),
+        import("./manager.js"),
+      ]);
       if (revision !== generation || !active) return;
       const candidate = new PhoneBrowserManager({
         native,

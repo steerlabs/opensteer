@@ -27,7 +27,6 @@ import {
   setPhoneScreenAccess,
 } from "@opensteer/client/integrations";
 import { TabTargetSchema } from "@opensteer/core";
-import type { MachineSummary } from "@opensteer/protocol";
 import {
   computerStatus,
   deviceBrowser,
@@ -75,6 +74,7 @@ import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js"
 import { wantsAlerts } from "../notifications/push-registration.js";
 import { useMobileNotifications, usePushRegistration } from "../ui/notifications-context.js";
 import { confirmDestructive } from "./confirm.js";
+import { confirmRemoveOtherDevice, isThisPhoneDevice } from "./device-removal.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import {
   deviceAsleepDetail,
@@ -86,7 +86,7 @@ import {
 } from "./device-page-model.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import { useOpenTask } from "./open-task.js";
-import { isThisPhone, screenControlView } from "./phone-screen-model.js";
+import { screenControlView } from "./phone-screen-model.js";
 import { SettingsDeviceCapabilities } from "./settings-device-capabilities.js";
 import { homeCloudComputerSection } from "./cloud-computer-entry.js";
 import {
@@ -117,50 +117,6 @@ export function DevicePageScreen({ route }: Props): ReactNode {
       machineId={route.params.machineId}
     />
   );
-}
-
-export function isThisPhoneDevice(
-  enrollment:
-    | { readonly state: string; readonly deploymentId: string; readonly runnerId?: string }
-    | null
-    | undefined,
-  deploymentId: string,
-  machine: Pick<MachineSummary, "id" | "selfRunnerId">,
-): boolean {
-  return (
-    enrollment?.state === "enrolled" &&
-    enrollment.runnerId !== undefined &&
-    isThisPhone(machine, enrollment.runnerId) &&
-    enrollment.deploymentId === deploymentId
-  );
-}
-
-/** Shared remove confirmation + command for removing another device on mobile. */
-export function confirmRemoveOtherDevice(input: {
-  readonly hostClient: HostClient;
-  readonly machine: Parameters<typeof deviceRemoval>[0];
-  readonly profiles: Parameters<typeof deviceRemoval>[1]["profiles"];
-  readonly deploymentName?: string;
-  readonly run: (work: () => Promise<unknown>) => void;
-  readonly onRemoved?: () => void;
-}): void {
-  const removal = deviceRemoval(input.machine, {
-    noun: thisPhoneNoun,
-    profiles: input.profiles,
-    environments: input.hostClient.getSnapshot().environments,
-    thisDevice: false,
-    ...(input.deploymentName ? { deploymentName: input.deploymentName } : {}),
-  });
-  if (!removal) return;
-  confirmDestructive({
-    title: removal.title,
-    message: removal.message,
-    confirm: removal.confirm,
-    onConfirm: () =>
-      input.run(() =>
-        removeOtherDevice(input.hostClient, input.machine.id).then(() => input.onRemoved?.()),
-      ),
-  });
 }
 
 function DevicePage(props: {

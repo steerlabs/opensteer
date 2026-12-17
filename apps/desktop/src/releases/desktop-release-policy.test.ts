@@ -48,6 +48,8 @@ const verifyWindowsInstaller = require("../../scripts/after-all-artifact-build.c
   readonly artifactPaths: readonly string[];
   readonly platformToTargets: ReadonlyMap<{ readonly name: string }, ReadonlySet<string>>;
 }) => Promise<readonly string[]>;
+const windowsSigning =
+  require("../../scripts/windows-signing.cjs") as typeof import("../../scripts/windows-signing.cjs");
 const temporaryDirectories: string[] = [];
 
 interface MacosReleaseIdentity {
@@ -301,6 +303,55 @@ describe("Desktop release policy", () => {
     } finally {
       if (originalRelease === undefined) delete process.env.OPENSTEER_DESKTOP_RELEASE;
       else process.env.OPENSTEER_DESKTOP_RELEASE = originalRelease;
+    }
+  });
+
+  it("accepts only the unversioned installer, its blockmap and the release publisher", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "opensteer-windows-installer-"));
+    temporaryDirectories.push(root);
+    const installer = path.join(root, "Opensteer-win-x64-setup.exe");
+    const blockmap = `${installer}.blockmap`;
+    const versioned = path.join(root, "opensteer-1.2.3-x64-setup.exe");
+    for (const file of [installer, blockmap, versioned]) await writeFile(file, "artifact");
+    const verify = vi
+      .spyOn(windowsSigning, "verifyWindowsSignatures")
+      .mockReturnValue(["subject=CN=SteerLabs|issuer=CN=CA"]);
+    const build = (artifactPaths: readonly string[]) =>
+      verifyWindowsInstaller({
+        artifactPaths,
+        platformToTargets: new Map([[{ name: "windows" }, new Set(["nsis"])]]),
+      });
+    vi.stubEnv("OPENSTEER_DESKTOP_RELEASE", "1");
+    vi.stubEnv("OPENSTEER_WINDOWS_PUBLISHER_NAME", " SteerLabs, Inc. ");
+    try {
+      await expect(build([installer, blockmap])).resolves.toEqual([]);
+      expect(verify).toHaveBeenCalledWith([installer], { expectedPublisher: "SteerLabs, Inc." });
+      // electron-updater replaces the app in place, so no versioned name, and only one.
+      for (const artifacts of [
+        [versioned, `${versioned}.blockmap`],
+        [installer, blockmap, versioned],
+        [blockmap],
+      ])
+        await expect(build(artifacts)).rejects.toThrow(
+          /exactly one signed NSIS installer, Opensteer-win-x64-setup\.exe/u,
+        );
+      await expect(build([installer])).rejects.toThrow(/Opensteer-win-x64-setup\.exe\.blockmap/u);
+      await rm(blockmap);
+      await expect(build([installer, blockmap])).rejects.toThrow(/must be a real regular file/u);
+      await writeFile(blockmap, "blockmap");
+      // Any valid signature is not enough: it must name the release's publisher.
+      vi.stubEnv("OPENSTEER_WINDOWS_PUBLISHER_NAME", " ");
+      await expect(build([installer, blockmap])).rejects.toThrow(
+        /OPENSTEER_WINDOWS_PUBLISHER_NAME is required/u,
+      );
+      vi.stubEnv("OPENSTEER_WINDOWS_PUBLISHER_NAME", "SteerLabs, Inc.");
+      verify.mockImplementation(() => {
+        throw new Error("signed by CN=Someone Else, not the Windows publisher SteerLabs, Inc.");
+      });
+      await expect(build([installer, blockmap])).rejects.toThrow(/not the Windows publisher/u);
+      expect(verify).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

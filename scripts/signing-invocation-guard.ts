@@ -266,11 +266,13 @@ function reviewed(file: string, tool: string, span: string, source: string): boo
 export function auditSigningInvocations(files: readonly SigningSource[]): string[] {
   return files
     .filter(({ file }) => isAuditedSigningSource(file))
-    .filter(({ source }) =>
-      /codesign|find-identity|notarytool|productsign|electron-builder|notarize/u.test(source),
+    .filter(
+      ({ source }) =>
+        /codesign|find-identity|notarytool|productsign|electron-builder|notarize/u.test(source) ||
+        windowsSigningPrefilter.test(source),
     )
-    .flatMap(({ file, source }) =>
-      invocations(
+    .flatMap(({ file, source }) => [
+      ...invocations(
         source,
         /\.(?:sh|bash|zsh|command)$/u.test(file) || !file.split("/").at(-1)!.includes("."),
         file.endsWith(".json"),
@@ -280,5 +282,55 @@ export function auditSigningInvocations(files: readonly SigningSource[]): string
           ({ tool, line }) =>
             `${file}:${line}: unreviewed ${tool} invocation; route through the shared keychain helper or review its explicit routing`,
         ),
-    );
+      ...windowsSigningInvocations(source)
+        .filter(({ tool, span }) => !reviewedWindowsSigner(file, tool, span, source))
+        .map(
+          ({ tool, line }) =>
+            `${file}:${line}: unreviewed ${tool} invocation; sign Windows programs only through apps/desktop/scripts/windows-signing.cjs`,
+        ),
+    ]);
+}
+// Windows signers: SignTool, the Azure Artifact Signing cmdlets/actions, third-party PE
+// signers, electron-builder's direct Windows signing options, PowerShell's own signer and
+// the release's external signing command. PowerShell and workflow steps reach them from any
+// string, so every non-comment line is scanned, not only literal tokens. (Kept last: this
+// file audits its own source, and its lexer's view of the rules above must not shift.)
+const windowsSigningPrefilter =
+  /signtool|azuresigntool|osslsigncode|jsign|dotnet\s+sign\s+code|invoke-trustedsigning|invoke-artifactsigning|set-authenticodesignature|opensteer_windows_sign_command|trusted-signing-action|artifact-signing-action|azuresignoptions|signtooloptions\.certificatefile|certificatesha1|certificatesubjectname/i;
+const windowsSigningTool =
+  /(?<![\w-])(signtool(?:\.exe)?|AzureSignTool(?:\.exe)?|osslsigncode|jsign(?:\.jar)?|dotnet\s+sign\s+code|Invoke-TrustedSigning|Invoke-ArtifactSigning|Set-AuthenticodeSignature|OPENSTEER_WINDOWS_SIGN_COMMAND|azure\/(?:trusted|artifact)-signing-action|azureSignOptions|signtoolOptions\.certificateFile|certificateSha1|certificateSubjectName)(?![\w-])/giu;
+function windowsSigningInvocations(
+  source: string,
+): Array<{ tool: string; span: string; line: number }> {
+  const lines = source.split("\n");
+  const found = new Map<string, { tool: string; span: string; line: number }>();
+  for (const match of source.matchAll(windowsSigningTool)) {
+    const line = source.slice(0, match.index).split("\n").length;
+    const span = lines[line - 1]!;
+    // A whole-line comment runs nothing; a comment after code is still scanned with it.
+    if (/^\s*(?:\/\/|\/\*|\*|#|<#|rem\s|::)/iu.test(span)) continue;
+    const tool = match[1]!.toLowerCase().replace(/\.exe$/u, "");
+    // The whole line is the span, so each signer is reported once per line.
+    found.set(`${line}:${tool}`, { tool, span, line });
+  }
+  return [...found.values()];
+}
+// SignTool's credential-free verification, alone on its line.
+const signtoolVerification = /^\s*(?:(?:-|&|run:)\s*)*\S*signtool(?:\.exe)?\S*\s+verify\s/iu;
+function reviewedWindowsSigner(file: string, tool: string, span: string, source: string): boolean {
+  // The one shared module, which selects exactly one configured provider and fails closed.
+  if (
+    file === "apps/desktop/scripts/windows-signing.cjs" &&
+    source.includes("function windowsSigningProvider(")
+  )
+    return true;
+  // This auditor names the signers only as patterns; running one would need its name in a
+  // string, so any quoted name here is still rejected.
+  if (file === "scripts/signing-invocation-guard.ts" && !/[\x22\x27\x60]/u.test(span)) return true;
+  // Verification consumes no signing credential; a signer on the same line still fails.
+  return (
+    /^signtool$/u.test(tool) &&
+    signtoolVerification.test(span) &&
+    !/(?:^|\s)sign(?:\s|$)/iu.test(span)
+  );
 }

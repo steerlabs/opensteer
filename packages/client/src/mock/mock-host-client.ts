@@ -3575,15 +3575,22 @@ async function executeMockCommand(
       await client.deleteHarnessInstance(command.environmentId, command.harnessInstanceId);
       return rpcSuccess({ type: command.type });
     case "harness.update": {
-      const installation = client.updateHarnessInstallation(
-        command.environmentId,
-        command.driverKind,
-        command.automaticUpdates,
-      );
+      // An app from before the one preference sends one engine's switch here.
+      const installation =
+        command.automaticUpdates === undefined
+          ? client.updateHarnessInstallation(command.environmentId, command.driverKind)
+          : client.setAutomaticEngineUpdates(
+              command.environmentId,
+              command.automaticUpdates,
+              command.driverKind,
+            );
       return rpcSuccess(
         hostApi["commands.dispatch"].success.parse({ installation, type: command.type }),
       );
     }
+    case "harness.automaticUpdates.set":
+      client.setAutomaticEngineUpdates(command.environmentId, command.enabled);
+      return rpcSuccess({ enabled: command.enabled, type: command.type });
     case "harness.authentication.begin":
       return rpcSuccess({
         ...(await client.beginHarnessAuthentication(command)),
@@ -8874,7 +8881,7 @@ class MockHostState {
     this.update(snapshot);
   }
 
-  updateHarnessInstallation(environmentId: string, driverKind: string, automaticUpdates?: boolean) {
+  updateHarnessInstallation(environmentId: string, driverKind: string) {
     let installation: HarnessInstallation | undefined;
     this.update({
       ...this.snapshot,
@@ -8885,17 +8892,13 @@ class MockHostState {
               ...environment,
               harnessDrivers: environment.harnessDrivers.map((driver) => {
                 if (driver.driverKind !== driverKind || !driver.installation) return driver;
-                installation =
-                  automaticUpdates !== undefined
-                    ? { ...driver.installation, automaticUpdates }
-                    : {
-                        ...driver.installation,
-                        detail: "Update finished.",
-                        version: driver.installation.latestVersion ?? driver.installation.version,
-                        latestVersion:
-                          driver.installation.latestVersion ?? driver.installation.version,
-                        update: "succeeded",
-                      };
+                installation = {
+                  ...driver.installation,
+                  detail: "Update finished.",
+                  version: driver.installation.latestVersion ?? driver.installation.version,
+                  latestVersion: driver.installation.latestVersion ?? driver.installation.version,
+                  update: "succeeded",
+                };
                 return { ...driver, installation };
               }),
             },
@@ -8903,6 +8906,37 @@ class MockHostState {
     });
     if (!installation) throw new Error("Installed AI engine not found.");
     return installation;
+  }
+
+  /**
+   * As a current Runner reports it: on every installation the computer's
+   * preference covers. Returns `driverKind`'s installation, which a legacy
+   * per-engine switch answers with.
+   */
+  setAutomaticEngineUpdates(environmentId: string, enabled: boolean, driverKind?: string) {
+    const target = this.snapshot.environments.find(
+      (environment) => environment.id === environmentId,
+    );
+    if (!target?.can.automaticEngineUpdates)
+      throw new Error("Update Opensteer on that computer before changing its automatic updates");
+    let named: HarnessInstallation | undefined;
+    this.update({
+      ...this.snapshot,
+      environments: this.snapshot.environments.map((environment) =>
+        environment !== target
+          ? environment
+          : {
+              ...environment,
+              harnessDrivers: environment.harnessDrivers.map((driver) => {
+                if (driver.installation?.automaticUpdates === undefined) return driver;
+                const installation = { ...driver.installation, automaticUpdates: enabled };
+                if (driver.driverKind === driverKind) named = installation;
+                return { ...driver, installation };
+              }),
+            },
+      ),
+    });
+    return named;
   }
   readonly getSnapshot = (): HostSnapshot => this.snapshot;
 
@@ -17155,7 +17189,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     needsYou: null,
     environments: [
       {
-        can: { executeTasks: true },
+        can: { automaticEngineUpdates: true, executeTasks: true },
         capabilities: ["filesystem", "container", "network-egress"],
         connected: true,
         harnessAuthenticationAllowed: true,
@@ -17169,21 +17203,34 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
           mockCursorCatalog,
         ],
         harnessDrivers: [
+          // The person's own Codex CLI, which their sign-in runs, is behind;
+          // Opensteer's copy serves its private accounts.
           {
             accessModes: [...mockEveryAccessMode],
             driverKind: "codex",
             installation: {
               latestVersion: "0.166.0",
+              manualCommand: "npm install --global @openai/codex@0.166.0",
               scope: "ambient",
               update: "available",
+              automaticUpdates: false,
               version: "0.163.0",
             },
+            managedRuntime: { kind: "bundled", version: harnessRuntimeVersion("codex") },
             readiness: "runtime-check",
             sources: [...mockCodexSources],
           },
           {
             accessModes: [...mockEveryAccessMode],
             driverKind: "claude",
+            installation: {
+              latestVersion: "2.1.350",
+              manualCommand: "npm install --global @anthropic-ai/claude-code@2.1.350",
+              scope: "all",
+              update: "current",
+              automaticUpdates: false,
+              version: "2.1.350",
+            },
             readiness: "runtime-check",
             sources: [...mockClaudeSources],
           },
@@ -17205,11 +17252,34 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
             readiness: "runtime-check",
             sources: [...mockPiSources],
           },
+          // Cursor's own installer keeps it current and publishes no release to compare with.
           {
             accessModes: [...mockThreeAccessModes],
             driverKind: "cursor",
+            installation: {
+              latestVersion: null,
+              manualCommand: "agent update",
+              scope: "all",
+              update: "unknown",
+              version: "2026.09.15-d2fe57e",
+            },
             readiness: "runtime-check",
             sources: [...mockCursorSources],
+          },
+          // Engines this Mac could run once their makers' CLIs are installed.
+          {
+            driverKind: "grok",
+            install: { detail: "Install Grok from its website.", status: "manual" },
+            readiness: "unavailable",
+            reason:
+              "Grok's CLI is not installed on this computer. Install it from https://x.ai/cli. Opensteer finds it within a minute; if it doesn't, restart Opensteer.",
+          },
+          {
+            driverKind: "kiro",
+            install: { detail: "Install Kiro CLI from its website.", status: "manual" },
+            readiness: "unavailable",
+            reason:
+              "Kiro's CLI is not installed on this computer. Install it from https://kiro.dev/docs/cli/. Opensteer finds it within a minute; if it doesn't, restart Opensteer.",
           },
         ],
         id: "env_00000000-0000-4000-8000-000000000001",

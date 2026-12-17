@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { sha256File } from "@opensteer/shared/fileDigest";
 import { assetsFor } from "../scripts/desktop-public-release.js";
+import { COMBINED_PLATFORMS } from "../scripts/release-platforms.cjs";
 import type { runBounded } from "../scripts/command-runner.js";
 import {
   validateDraft,
@@ -93,6 +94,77 @@ test("draft intake binds exact public manifest, API draft, expectations and both
     write();
     writeFileSync(path.join(dir, "Opensteer-mac-arm64.zip"), "tamper");
     await expect(validateDraft(dir, release, expected)).rejects.toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("draft intake takes a release that ships Windows only with every Mac and Windows asset", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "opensteer-draft-"));
+  const hash = (b: string) => createHash("sha256").update(b).digest("hex");
+  const write = (manifest: object) =>
+    writeFileSync(path.join(dir, "release.json"), JSON.stringify(manifest));
+  const assets: Record<string, string> = {};
+  for (const name of assetsFor("beta", COMBINED_PLATFORMS).filter((n) => n !== "SHA256SUMS")) {
+    writeFileSync(path.join(dir, name), name);
+    assets[name] = hash(name);
+  }
+  const sums = Object.entries(assets)
+    .map(([name, h]) => `${h}  ${name}\n`)
+    .join("");
+  writeFileSync(path.join(dir, "SHA256SUMS"), sums);
+  assets.SHA256SUMS = hash(sums);
+  const manifest = {
+    channel: "beta",
+    prerelease: true,
+    tag: "v1.2.3-insider",
+    title: "Opensteer 1.2.3",
+    notes: "notes",
+    version: "1.2.3",
+    sourceSha: "a".repeat(40),
+    platforms: ["mac-arm64", "win-x64"],
+    assets,
+    feedURL: "https://github.com/steerlabs/opensteer#insider",
+    launchCheck: "passed",
+    privateFeed: false,
+  };
+  const release = {
+    id: 1,
+    draft: true,
+    prerelease: true,
+    tag_name: manifest.tag,
+    target_commitish: manifest.sourceSha,
+    name: manifest.title,
+    body: manifest.notes,
+    assets: [...Object.keys(assets), "release.json"].map((name) => ({ name })),
+  };
+  const expected = { tag: manifest.tag, version: manifest.version, sourceSha: manifest.sourceSha };
+  write(manifest);
+  try {
+    expect((await validateDraft(dir, release, expected)).platforms).toEqual(COMBINED_PLATFORMS);
+    for (const name of ["Opensteer-win-x64-setup.exe", "insider.yml"]) {
+      // GitHub's listing must hold every Windows asset...
+      await expect(
+        validateDraft(
+          dir,
+          { ...release, assets: release.assets.filter((asset) => asset.name !== name) },
+          expected,
+        ),
+      ).rejects.toThrow();
+      // ...and so must the download, byte for byte.
+      writeFileSync(path.join(dir, name), "tampered");
+      await expect(validateDraft(dir, release, expected)).rejects.toThrow(/Asset differs/u);
+      writeFileSync(path.join(dir, name), name);
+    }
+    // A Mac-only manifest cannot vouch for Windows bytes, nor claim Windows without them.
+    const { platforms: _platforms, ...macOnly } = manifest;
+    write(macOnly);
+    await expect(validateDraft(dir, release, expected)).rejects.toThrow(/assets disagree/u);
+    write({ ...manifest, platforms: ["mac-arm64"] });
+    await expect(validateDraft(dir, release, expected)).rejects.toThrow();
+    write(manifest);
+    rmSync(path.join(dir, "Opensteer-win-x64-setup.exe.blockmap"));
+    await expect(validateDraft(dir, release, expected)).rejects.toThrow(/Unexpected\/missing/u);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -11,31 +11,14 @@ import type {
   DesktopCloudComputerReadResult,
 } from "@opensteer/protocol/desktop";
 import type { CloudComputerAccount } from "../connections/account-cloud-computers.js";
+import { mockCloudComputerScenes, type MockCloudComputerScene } from "./scenes.js";
 
 /**
  * Cloud Computer states a preview opens on (`?mock-cloud=` on web,
  * `EXPO_PUBLIC_OPENSTEER_MOCK_CLOUD` on the phone). `checkout` starts with none and,
  * as the app reads again after checkout, prepares and then becomes ready.
  */
-export const mockCloudComputerScenes = [
-  "none",
-  "checkout",
-  "preparing",
-  "ready",
-  "attention",
-  "suspended",
-  /** Suspended because its payment failed: deleted on a date unless billing recovers. */
-  "lapsed",
-  "refused",
-  "signed-out",
-  "unreachable",
-  "unavailable",
-  /** None, and checkout isn't selling one yet: the Account's offer is null. */
-  "not-for-sale",
-  /** Bought for this Opensteer and waiting for it to move there. */
-  "waiting",
-] as const;
-export type MockCloudComputerScene = (typeof mockCloudComputerScenes)[number];
+export { mockCloudComputerScenes, type MockCloudComputerScene };
 
 export const mockCloudComputerId = CloudComputerIdSchema.parse(
   "cc_00000000-0000-4000-8000-0000000000c1",

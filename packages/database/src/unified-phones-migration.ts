@@ -1,7 +1,7 @@
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 
-export const unifiedPhonesMigrationName = "0216_unified_phones";
+export const unifiedPhonesMigrationName = "0217_unified_phones";
 
 /**
  * One phone is one device. The Android screen helper was the `self` driver of an `agent-phone`

@@ -1,4 +1,3 @@
-import AuthorizationExecuteShim
 import Darwin
 import Foundation
 import LockedUseCore
@@ -241,16 +240,6 @@ private func supportedOS() -> Bool {
   return version.majorVersion > 14 || (version.majorVersion == 14 && version.minorVersion >= 4)
 }
 
-private func bundleVersion(_ url: URL) -> String? {
-  guard
-    let values = NSDictionary(
-      contentsOf: url.appendingPathComponent("Contents/Info.plist")),
-    let version = values["CFBundleVersion"] as? String,
-    version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil
-  else { return nil }
-  return version
-}
-
 private func inspect(resourceDirectory: String) -> Status {
   do {
     guard supportedOS() else {
@@ -265,8 +254,9 @@ private func inspect(resourceDirectory: String) -> Status {
     let pluginValid = pluginExists && validatesPlugin(installedPlugin, team: team)
     let source = try pluginSource(resourceDirectory: resourceDirectory)
     let sourceValid = validatesPlugin(source, team: team)
-    let sourceVersion = sourceValid ? bundleVersion(source) : nil
-    let installedVersion = pluginValid ? bundleVersion(installedPlugin) : nil
+    let sourceRevision = sourceValid ? LockedUsePluginRevision.read(bundleAt: source) : nil
+    let installedRevision =
+      pluginValid ? LockedUsePluginRevision.read(bundleAt: installedPlugin) : nil
     if references == 0, branch == nil, !pluginExists {
       return Status(
         state: sourceValid ? "disabled" : "unavailable",
@@ -274,35 +264,43 @@ private func inspect(resourceDirectory: String) -> Status {
           ? "Locked Use is off."
           : "This build does not contain a valid Locked Use mechanism.")
     }
-    if references == 1, branchValid, pluginValid, sourceValid, sourceVersion != nil,
-      installedVersion == sourceVersion
-    {
-      do {
-        _ = try LockedUseAuthorizationRule.installing(
-          before: fallbackMechanism, in: right.branches)
-        return Status(state: "enabled", detail: "Locked Use is on.")
-      } catch {
-        return Status(
-          state: "repair-required",
-          detail: "Locked Use is installed in an unexpected authorization-rule position.")
-      }
+    guard references == 1, branchValid, pluginValid, sourceValid, sourceRevision != nil else {
+      return Status(
+        state: "repair-required",
+        detail: "Locked Use is only partly installed. Repair or remove it on this Mac.")
     }
-    return Status(
-      state: "repair-required",
-      detail: "Locked Use is only partly installed. Turn it off and on again from this Mac.")
+    guard installedRevision == sourceRevision else {
+      return Status(
+        state: "repair-required",
+        detail: "This version of Opensteer updates Locked Use. Repair it to keep using it.")
+    }
+    do {
+      _ = try LockedUseAuthorizationRule.installing(
+        before: fallbackMechanism, in: right.branches)
+      return Status(state: "enabled", detail: "Locked Use is on.")
+    } catch {
+      return Status(
+        state: "repair-required",
+        detail: "Locked Use is installed in an unexpected authorization-rule position.")
+    }
   } catch {
     return Status(state: "repair-required", detail: String(describing: error))
   }
 }
 
-private func privilegedAuthorization() throws -> AuthorizationRef {
+/// The person's one administrator approval is what launched this tool as root.
+/// An authorization created by root satisfies `is-root` in `config.modify.` and
+/// `config.remove.`, so authd changes the rights database without asking again.
+/// The installer's reference would not: authd judges a reference by the process
+/// that created it, and admin approval for those rights is never reused, so each
+/// rule write would show another prompt.
+private func rootAuthorization() throws -> AuthorizationRef {
   guard geteuid() == 0 else {
     throw ToolError.message("Locked Use installation requires administrator authorization.")
   }
   var reference: AuthorizationRef?
-  guard OpensteerAuthorizationCopyPrivilegedReference(&reference) == errAuthorizationSuccess,
-    let reference
-  else { throw ToolError.message("The administrator authorization could not be verified.") }
+  guard AuthorizationCreate(nil, nil, [], &reference) == errAuthorizationSuccess, let reference
+  else { throw ToolError.message("macOS could not start the Locked Use authorization.") }
   return reference
 }
 
@@ -380,7 +378,7 @@ private func installPlugin(from source: URL, team: String) throws {
 
 private func install(resourceDirectory: String) throws -> Status {
   guard supportedOS() else { throw ToolError.message("Locked Use requires macOS 14.4 or later.") }
-  let authorization = try privilegedAuthorization()
+  let authorization = try rootAuthorization()
   defer { AuthorizationFree(authorization, []) }
   let team = try ownTeam()
   let original = try AuthorizationRight()
@@ -425,7 +423,7 @@ private func install(resourceDirectory: String) throws -> Status {
 
 private func uninstall(resourceDirectory: String) throws -> Status {
   guard supportedOS() else { throw ToolError.message("Locked Use requires macOS 14.4 or later.") }
-  let authorization = try privilegedAuthorization()
+  let authorization = try rootAuthorization()
   defer { AuthorizationFree(authorization, []) }
   let team = try ownTeam()
   var right = try AuthorizationRight()

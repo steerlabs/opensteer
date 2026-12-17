@@ -17,3 +17,13 @@ const selectAskedRequest = ({ ask }: VoiceSnapshot) =>
 export function useVoiceAskedRequest(): string | null {
   return useVoiceValue(selectAskedRequest);
 }
+
+const selectShowing = ({ notice, phase }: VoiceSnapshot) => phase !== "idle" || notice !== null;
+
+/** Whether the active call bar or a voice notice should be rendered. */
+export function useVoiceShowing(): boolean {
+  return useVoiceValue(selectShowing);
+}
+
+/** The call bar and the Voice Thread's start bar, so one takes the other's place exactly. */
+export const voiceBarHeight = 56;

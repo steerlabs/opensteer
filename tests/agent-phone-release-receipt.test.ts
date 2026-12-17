@@ -64,3 +64,24 @@ it("producer receipt binds inspected release bytes, signer, manifest and source"
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it("runs apksigner's jar on Java on Windows, where it is a batch file Node cannot start", () => {
+  const args = ["verify", "--verbose", "--print-certs", "C:\\phone\\app.apk"];
+  expect(phone.apksignerInvocation("/sdk/build-tools/36.0.0", args, "darwin", {})).toEqual({
+    command: path.join("/sdk/build-tools/36.0.0", "apksigner"),
+    args,
+  });
+  expect(phone.apksignerInvocation("/sdk/build-tools/36.0.0", args, "linux", {})).toEqual({
+    command: path.join("/sdk/build-tools/36.0.0", "apksigner"),
+    args,
+  });
+  const buildTools = "C:\\Android\\build-tools\\36.0.0";
+  const jar = ["-jar", "C:\\Android\\build-tools\\36.0.0\\lib\\apksigner.jar", ...args];
+  expect(
+    phone.apksignerInvocation(buildTools, args, "win32", { JAVA_HOME: "C:\\Java\\jdk-21 " }),
+  ).toEqual({ command: "C:\\Java\\jdk-21\\bin\\java.exe", args: jar });
+  expect(phone.apksignerInvocation(buildTools, args, "win32", {})).toEqual({
+    command: "java",
+    args: jar,
+  });
+});

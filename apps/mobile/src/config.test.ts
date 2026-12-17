@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@opensteer/client/mock", () => {
+  throw new Error("Mobile configuration must not load the mock Host implementation.");
+});
+
 import { readMobileConfiguration } from "./config.js";
 
 const distribution = { development: false };
@@ -65,6 +70,24 @@ describe("readMobileConfiguration", () => {
     expect(() =>
       readMobileConfiguration({ EXPO_PUBLIC_OPENSTEER_BUILD_PROFILE: "staging" }, distribution),
     ).toThrow();
+  });
+
+  it("validates mock preview scene flags without importing the mock Host", () => {
+    const configuration = readMobileConfiguration(
+      {
+        EXPO_PUBLIC_OPENSTEER_MOCK: "1",
+        EXPO_PUBLIC_OPENSTEER_MOCK_AGENTS: "seeded",
+        EXPO_PUBLIC_OPENSTEER_MOCK_CLOUD: "ready",
+        EXPO_PUBLIC_OPENSTEER_MOCK_PLUGINS: "many",
+        EXPO_PUBLIC_OPENSTEER_MOCK_SUBAGENTS: "three",
+      },
+      developmentBundle,
+    );
+
+    expect(configuration.mockAgents).toBe("seeded");
+    expect(configuration.mockCloud).toBe("ready");
+    expect(configuration.mockPlugins).toBe("many");
+    expect(configuration.mockSubagents).toBe("three");
   });
 });
 

@@ -3,19 +3,18 @@ import {
   aiEngineAccountRow,
   aiEngineActions,
   aiSettingsEnvironment,
+  automaticUpdatesRequest,
+  automaticUpdatesView,
   cloudAiOffline,
-  automaticUpdatesDescription,
   engineGroups,
   engineInstallRequest,
-  engineInstallView,
+  engineInstalled,
+  engineStatus,
   engineUpdateRequest,
-  engineUpdatesAllowed,
-  engineVersionView,
   mutationIdempotencyKey,
   unwrapRpcResult,
   type AiEngineAction,
-  type EngineGroup,
-  type EnvironmentSummary,
+  type EngineStatus,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
@@ -23,13 +22,9 @@ import { useHostSelector, useUnreadableResources } from "@opensteer/client/react
 import type { TabId } from "@opensteer/core";
 import * as Clipboard from "expo-clipboard";
 import { useState, type ReactNode } from "react";
-import { Alert } from "react-native";
+import { Alert, Linking } from "react-native";
 import { notDone, settingsFooter, useScreenAction } from "../ui/client-feedback.js";
-import type {
-  AiAccountAction,
-  AiAccountsForm,
-  AiEngineInstallation,
-} from "./settings-form.types.js";
+import type { AiAccountAction, AiAccountsForm, AiEngineStatus } from "./settings-form.types.js";
 import { useAccountSignIn } from "./use-account-sign-in.js";
 
 interface AccountInput {
@@ -60,87 +55,55 @@ const sameAccounts = (left: Accounts, right: Accounts) =>
   left.harnesses === right.harnesses &&
   left.harnessUpdateAvailable === right.harnessUpdateAvailable;
 
+type CopyResult = { readonly command: string; readonly copied: boolean };
+
 /**
- * An engine's install as a phone shows it: the version and its state on one
- * row with the one action, the Runner's detail under it, and the command to
- * run by hand where Opensteer can't or didn't.
+ * An engine's status as a phone shows it: its version over its state, the one
+ * step that moves it on, then how to do it by hand with whether copying the
+ * command worked. An engine that isn't installed is titled with its name.
  */
-export function engineInstallationForm({
-  copyResult,
-  engine,
-  environment,
-  hostTakesUpdates,
-  pending,
+export function engineStatusForm({
+  copyResult = null,
+  name,
+  status,
 }: {
-  readonly copyResult?: { readonly command: string; readonly copied: boolean } | null;
-  readonly engine: EngineGroup;
-  readonly environment: EnvironmentSummary;
-  readonly hostTakesUpdates: boolean;
-  /** What this screen sent that the snapshot has not caught up with. */
-  readonly pending: { readonly automatic?: boolean; readonly kind?: "install" | "update" };
-}): AiEngineInstallation | null {
+  readonly copyResult?: CopyResult | null;
+  /** The engine's name, for one that isn't installed. */
+  readonly name?: string;
+  readonly status: EngineStatus;
+}): AiEngineStatus {
   const lines = (...parts: readonly (string | null)[]) =>
-    parts.filter((part): part is string => part !== null && part !== "").join("\n");
-  const manualCommand = (command: string | null, lead: string) => {
-    if (!command) return null;
-    if (copyResult?.command !== command) return { command, lead };
-    return { command, lead: copyResult.copied ? "Command copied." : "Couldn’t copy. Try again." };
-  };
-  const managed = engine.managedRuntime;
-  if (engine.installation) {
-    const view = engineVersionView({
-      allowed: engineUpdatesAllowed(environment, hostTakesUpdates),
-      installation: engine.installation,
-      pending: pending.kind === "update",
-    });
-    return {
-      action: view.update ? { kind: "update", label: view.update.label } : null,
-      automatic: view.automatic
-        ? {
-            changeable: view.automatic.changeable,
-            description: automaticUpdatesDescription(engine.engineName),
-            enabled: pending.automatic ?? view.automatic.enabled,
-          }
-        : null,
-      busy: view.updating,
-      detail: lines(
-        view.state,
-        view.detail,
-        managed ? `${managed.label} · ${managed.version}` : null,
-      ),
-      manualCommand: manualCommand(view.manualCommand, "To update it yourself, run"),
-      modelHint: view.modelHint,
-      title: managed ? `Installed CLI ${view.version}` : `Version ${view.version}`,
-      tone: view.tone,
-    };
-  }
-  if (managed)
-    return {
-      action: null,
-      automatic: null,
-      busy: false,
-      detail: managed.label,
-      manualCommand: null,
-      modelHint: null,
-      title: `Version ${managed.version}`,
-      tone: "quiet",
-    };
-  if (!engine.install) return null;
-  const view = engineInstallView({
-    allowed: environment.connected && environment.harnessAuthenticationAllowed,
-    install: engine.install,
-    pending: pending.kind === "install",
-    unavailableReason: engine.unavailableReason,
-  });
+    parts.filter((part): part is string => part !== null && part !== "").join("\n") || null;
+  const { action, label, manual, version } = status;
+  // "0.166.0 available" under "Version 0.163.0": the version in use stays the title.
+  const state = version?.next ? `${version.next} available` : label;
+  const copied =
+    manual?.command && copyResult?.command === manual.command
+      ? copyResult.copied
+        ? "Command copied."
+        : "Couldn’t copy. Try again."
+      : null;
   return {
-    action: view.install ? { kind: "install", label: view.install.label } : null,
-    automatic: null,
-    busy: view.installing,
-    detail: lines(view.detail),
-    manualCommand: manualCommand(view.manualCommand, "To install it yourself, run"),
-    modelHint: null,
-    title: view.state,
-    tone: view.tone,
+    action: action
+      ? { accessibilityLabel: action.accessibleLabel, kind: action.kind, label: action.label }
+      : null,
+    busy: status.working,
+    // The section says an engine here isn't installed; its state says only what changed.
+    detail:
+      name !== undefined
+        ? lines(label === "Not installed" ? null : label, status.detail)
+        : lines(version ? state : null, status.detail),
+    manual: manual
+      ? {
+          command: manual.command,
+          lead: copied ?? manual.lead,
+          title: manual.label,
+          url: manual.url,
+        }
+      : null,
+    modelHint: status.modelHint,
+    title: name ?? (version ? `Version ${version.current}` : (label ?? "")),
+    tone: status.tone,
   };
 }
 
@@ -280,28 +243,36 @@ export function useAiAccounts(
     label: "change automatic updates",
     done: "changed",
     happened: "automatic updates changed",
-    execute: async (input: EngineInput & { readonly automaticUpdates: boolean }) => {
-      const result = await host.dispatch(engineUpdateRequest(input));
-      if (result.type !== "harness.update") throw new Error("AI engine update command mismatch.");
+    execute: async (input: { readonly enabled: boolean; readonly environmentId: string }) => {
+      const result = await host.dispatch(automaticUpdatesRequest(input));
+      if (result.type !== "harness.automaticUpdates.set")
+        throw new Error("Automatic updates command mismatch.");
       void host.refresh().catch(() => undefined);
     },
+    // Every engine the computer's preference covers reports it.
     reconcile: async (input) => {
-      const driver = engineDriver(input);
-      const installation = driver && "installation" in driver ? driver.installation : undefined;
-      if (!installation) return null;
-      return installation.automaticUpdates === input.automaticUpdates
+      const covered = (
+        host.getSnapshot().environments.find((candidate) => candidate.id === input.environmentId)
+          ?.harnessDrivers ?? []
+      ).flatMap((driver) =>
+        driver.installation?.automaticUpdates === undefined
+          ? []
+          : [driver.installation.automaticUpdates],
+      );
+      if (covered.length === 0) return null;
+      return covered.every((enabled) => enabled === input.enabled)
         ? { kind: "confirmed", value: undefined }
         : notDone("changed");
     },
   });
-  // The engine, and what this screen sent for it, until the snapshot catches up.
+  // What this screen sent and the snapshot has not caught up with, on the computer it was for.
   const [enginePending, setEnginePending] = useState<
-    | (EngineInput & {
-        readonly automatic?: boolean;
-        readonly kind?: "install" | "update";
-      })
-    | null
+    (EngineInput & { readonly kind: "install" | "update" }) | null
   >(null);
+  const [automaticPending, setAutomaticPending] = useState<{
+    readonly enabled: boolean;
+    readonly environmentId: string;
+  } | null>(null);
   const actionLine =
     refreshModels.line ??
     makeDefault.line ??
@@ -313,50 +284,66 @@ export function useAiAccounts(
     ? { text: signInFailure, tone: "danger" as const }
     : (settingsFooter(actionLine) ?? null);
   const environment = aiSettingsEnvironment(environments, requestedEnvironment);
-  const groups = environment
+  const engines = environment
     ? engineGroups(
         environment,
         harnesses.filter((harness) => harness.environmentId === environment.id),
-      ).map((engine) => ({
-        engine,
-        installation: engineInstallationForm({
-          copyResult,
-          engine,
-          environment,
-          hostTakesUpdates: harnessUpdateAvailable,
-          pending:
-            enginePending?.environmentId === environment.id &&
-            enginePending.driverKind === engine.driverKind
-              ? enginePending
-              : {},
-        }),
-        accounts: engine.profiles.map((profile) => {
-          const catalog = environment.harnessCatalogs.find(
-            (candidate) => candidate.harnessInstanceId === profile.id,
-          );
-          const source = accountSource(environment, profile);
-          return {
-            actions: aiEngineActions({
-              catalog,
-              environment,
-              profile,
-              setupOpenable: true,
-              source,
-            }),
-            profile,
-            row: aiEngineAccountRow({
-              catalog,
-              engineName: engine.engineName,
-              environment,
-              profile,
-              source,
-              unavailableReason: engine.unavailableReason,
-            }),
-            source,
-          };
-        }),
-      }))
+      )
     : [];
+  const statusOf = (engine: (typeof engines)[number]) =>
+    engineStatus({
+      engine,
+      environment: environment!,
+      hostTakesUpdates: harnessUpdateAvailable,
+      pending:
+        enginePending?.environmentId === environment?.id &&
+        enginePending?.driverKind === engine.driverKind
+          ? enginePending.kind
+          : null,
+    });
+  const groups = engines.filter(engineInstalled).map((engine) => ({
+    engine,
+    status: engineStatusForm({ copyResult, status: statusOf(engine) }),
+    accounts: engine.profiles.map((profile) => {
+      const catalog = environment!.harnessCatalogs.find(
+        (candidate) => candidate.harnessInstanceId === profile.id,
+      );
+      const source = accountSource(environment!, profile);
+      return {
+        actions: aiEngineActions({
+          catalog,
+          environment: environment!,
+          profile,
+          setupOpenable: true,
+          source,
+        }),
+        profile,
+        row: aiEngineAccountRow({
+          catalog,
+          engineName: engine.engineName,
+          environment: environment!,
+          profile,
+          source,
+          unavailableReason: engine.unavailableReason,
+        }),
+        source,
+      };
+    }),
+  }));
+  const installable = engines
+    .filter((engine) => !engineInstalled(engine))
+    .map((engine) => ({
+      driverKind: engine.driverKind,
+      status: engineStatusForm({ copyResult, name: engine.engineName, status: statusOf(engine) }),
+    }));
+  const automatic = environment
+    ? automaticUpdatesView({
+        engines,
+        environment,
+        pending:
+          automaticPending?.environmentId === environment.id ? automaticPending.enabled : null,
+      })
+    : null;
 
   const run = (
     id: string,
@@ -380,21 +367,17 @@ export function useAiAccounts(
     automaticUpdates.dismiss();
   }
 
-  /** Runs one engine-wide action, with every other action waiting for it. */
-  const runEngine = (
-    pending: NonNullable<typeof enginePending>,
-    operation: () => Promise<unknown>,
-  ): void => {
+  /** Runs one engine or computer action, with every other action waiting for it. */
+  const runEngine = (id: string, operation: () => Promise<unknown>, settle: () => void): void => {
     if (busyId !== null) return;
-    setBusyId(`engine:${pending.driverKind}`);
-    setEnginePending(pending);
+    setBusyId(id);
     setCopyResult(null);
     setConfirmation(null);
     setSignInFailure(null);
     dismissAll();
     void operation().finally(() => {
       setBusyId(null);
-      setEnginePending(null);
+      settle();
     });
   };
 
@@ -467,16 +450,14 @@ export function useAiAccounts(
             : null)),
       // Held accounts stay with their controls, so whatever is too large can be removed.
       groups: (accountsRead.unreadable && !accountsRead.held ? [] : groups).map(
-        ({ accounts, engine, installation }) => ({
+        ({ accounts, engine, status }) => ({
           addable: engine.addable,
           driverKind: engine.driverKind,
-          // An engine with no account says why once, unless Add account or its
-          // install already does.
+          // An engine with no account says why once, unless Add account already does.
           empty:
-            accounts.length > 0 || engine.addable || installation !== null
+            accounts.length > 0 || engine.addable
               ? null
               : (engine.unavailableReason ?? `No ${engine.engineName} account on this computer.`),
-          installation,
           name: engine.engineName,
           rows: accounts.map(({ actions, profile, row }) => ({
             attention: row.status?.tone === "bad" ? "bad" : row.status ? "warn" : null,
@@ -487,8 +468,11 @@ export function useAiAccounts(
             name: row.name,
             primary: primaryAction(actions.primary),
           })),
+          status,
         }),
       ),
+      installable,
+      automaticUpdates: automatic,
       locationId: environment?.id ?? null,
       locations:
         environments.length > 1
@@ -498,13 +482,15 @@ export function useAiAccounts(
             }))
           : [],
       onAction,
-      onAutomaticUpdates: (driverKind, enabled) => {
-        const group = groups.find(({ engine }) => engine.driverKind === driverKind);
-        // Sent only where the installation advertises the switch and updates are allowed.
-        if (!environment || !group?.installation?.automatic?.changeable) return;
-        const input = { driverKind, environmentId: environment.id };
-        runEngine({ ...input, automatic: enabled }, () =>
-          automaticUpdates.run({ ...input, automaticUpdates: enabled }),
+      onAutomaticUpdates: (enabled) => {
+        // Sent only where the computer keeps the preference and this person may change it.
+        if (!environment || !automatic?.changeable) return;
+        const input = { enabled, environmentId: environment.id };
+        setAutomaticPending(input);
+        runEngine(
+          "automatic-updates",
+          () => automaticUpdates.run(input),
+          () => setAutomaticPending(null),
         );
       },
       onCopyCommand: (command) => {
@@ -513,12 +499,19 @@ export function useAiAccounts(
           .then((copied) => setCopyResult({ command, copied }));
       },
       onEngineAction: (driverKind, kind) => {
-        const group = groups.find(({ engine }) => engine.driverKind === driverKind);
-        if (!environment || group?.installation?.action?.kind !== kind) return;
+        const engine = engines.find((candidate) => candidate.driverKind === driverKind);
+        // Only the step the engine offers here, which says whether it's allowed.
+        if (!environment || !engine || statusOf(engine).action?.kind !== kind) return;
         const input = { driverKind, environmentId: environment.id };
-        runEngine({ ...input, kind }, () =>
-          kind === "install" ? engineInstall.run(input) : engineUpdate.run(input),
+        setEnginePending({ ...input, kind });
+        runEngine(
+          `engine:${driverKind}`,
+          () => (kind === "install" ? engineInstall.run(input) : engineUpdate.run(input)),
+          () => setEnginePending(null),
         );
+      },
+      onOpenGuide: (url) => {
+        void Linking.openURL(url).catch(() => undefined);
       },
       onAdd: (driverKind) => {
         const engine = groups.find((group) => group.engine.driverKind === driverKind)?.engine;
