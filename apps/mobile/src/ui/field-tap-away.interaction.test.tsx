@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FieldTapAway } from "./field-tap-away.js";
 import {
   focusedNativeField,
@@ -66,7 +66,6 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
-  device.os = "android";
   device.keyboard = true;
   device.height = 300;
   device.layer = null;
@@ -117,130 +116,122 @@ function tap(
   layer.onTouchEnd?.(to);
 }
 
-it("lets the focused composer go for a tap on content nothing takes, without taking the touch", () => {
-  const editor = field(composer);
-  nativeFieldFocused(editor);
-  const layer = render();
+// One rule on every platform: React Native's own tap-away never reaches the native composer
+// on either, and iOS's interactive dismissal needs a drag, not a tap.
+describe.each(["android", "ios"] as const)("on %s", (os) => {
+  beforeEach(() => {
+    device.os = os;
+  });
 
-  tap(layer, touch(100, 200, 1_000, { touches: 1 }));
+  it("lets the focused composer go for a tap on content nothing takes, without taking the touch", () => {
+    const editor = field(composer);
+    nativeFieldFocused(editor);
+    const layer = render();
 
-  expect(editor.release).toHaveBeenCalledTimes(1);
-});
+    tap(layer, touch(100, 200, 1_000, { touches: 1 }));
 
-it("keeps focus for a tap a row or button takes", () => {
-  const editor = field(composer);
-  nativeFieldFocused(editor);
-  const layer = render();
+    expect(editor.release).toHaveBeenCalledTimes(1);
+  });
 
-  // A press below claimed the touch, so React Native never asked the layer.
-  layer.onTouchEnd?.(touch(100, 200, 1_050));
+  it("keeps focus for a tap a row or button takes", () => {
+    const editor = field(composer);
+    nativeFieldFocused(editor);
+    const layer = render();
 
-  expect(editor.release).not.toHaveBeenCalled();
-});
+    // A press below claimed the touch, so React Native never asked the layer.
+    layer.onTouchEnd?.(touch(100, 200, 1_050));
 
-it("keeps focus for a tap on the field itself", () => {
-  const editor = field(composer);
-  nativeFieldFocused(editor);
-  const layer = render();
+    expect(editor.release).not.toHaveBeenCalled();
+  });
 
-  tap(layer, touch(100, 700, 1_000, { target: composer, touches: 1 }));
+  it("keeps focus for a tap on the field itself", () => {
+    const editor = field(composer);
+    nativeFieldFocused(editor);
+    const layer = render();
 
-  expect(editor.release).not.toHaveBeenCalled();
-});
+    tap(layer, touch(100, 700, 1_000, { target: composer, touches: 1 }));
 
-it("keeps focus through a scroll, a drag, a long press and a second finger", () => {
-  const editor = field(composer);
-  nativeFieldFocused(editor);
-  const layer = render();
+    expect(editor.release).not.toHaveBeenCalled();
+  });
 
-  // The scroll view took the touch back as it started to scroll.
-  expect(layer.onStartShouldSetResponder?.(touch(100, 200, 1_000, { touches: 1 }))).toBe(false);
-  layer.onTouchCancel?.(touch(100, 260, 1_080));
-  layer.onTouchEnd?.(touch(100, 400, 1_200));
+  it("keeps focus through a scroll, a drag, a long press and a second finger", () => {
+    const editor = field(composer);
+    nativeFieldFocused(editor);
+    const layer = render();
 
-  // Moved past the slop without a scroll view taking it.
-  tap(layer, touch(100, 200, 2_000, { touches: 1 }), touch(100, 240, 2_100));
+    // The scroll view took the touch back as it started to scroll.
+    expect(layer.onStartShouldSetResponder?.(touch(100, 200, 1_000, { touches: 1 }))).toBe(false);
+    layer.onTouchCancel?.(touch(100, 260, 1_080));
+    layer.onTouchEnd?.(touch(100, 400, 1_200));
 
-  // Held long enough to select text.
-  tap(layer, touch(100, 200, 3_000, { touches: 1 }), touch(100, 200, 3_600));
+    // Moved past the slop without a scroll view taking it.
+    tap(layer, touch(100, 200, 2_000, { touches: 1 }), touch(100, 240, 2_100));
 
-  // A pinch.
-  tap(layer, touch(100, 200, 4_000, { touches: 2 }), touch(100, 200, 4_100, { touches: 1 }));
+    // Held long enough to select text.
+    tap(layer, touch(100, 200, 3_000, { touches: 1 }), touch(100, 200, 3_600));
 
-  expect(editor.release).not.toHaveBeenCalled();
-});
+    // A pinch.
+    tap(layer, touch(100, 200, 4_000, { touches: 2 }), touch(100, 200, 4_100, { touches: 1 }));
 
-it("keeps focus for a drag that comes back where it started, on content that does not scroll", () => {
-  const editor = field(composer);
-  nativeFieldFocused(editor);
-  const layer = render();
+    expect(editor.release).not.toHaveBeenCalled();
+  });
 
-  expect(layer.onStartShouldSetResponder?.(touch(100, 200, 1_000, { touches: 1 }))).toBe(false);
-  layer.onTouchMove?.(touch(100, 260, 1_050, { touches: 1 }));
-  layer.onTouchMove?.(touch(100, 202, 1_100, { touches: 1 }));
-  layer.onTouchEnd?.(touch(100, 202, 1_150));
+  it("keeps focus for a drag that comes back where it started, on content that does not scroll", () => {
+    const editor = field(composer);
+    nativeFieldFocused(editor);
+    const layer = render();
 
-  // A second finger joins and lifts first, leaving the first to end alone.
-  expect(layer.onStartShouldSetResponder?.(touch(100, 200, 2_000, { touches: 1 }))).toBe(false);
-  layer.onTouchMove?.(touch(100, 200, 2_050, { touches: 2 }));
-  layer.onTouchEnd?.(touch(100, 200, 2_100));
+    expect(layer.onStartShouldSetResponder?.(touch(100, 200, 1_000, { touches: 1 }))).toBe(false);
+    layer.onTouchMove?.(touch(100, 260, 1_050, { touches: 1 }));
+    layer.onTouchMove?.(touch(100, 202, 1_100, { touches: 1 }));
+    layer.onTouchEnd?.(touch(100, 202, 1_150));
 
-  // A finger that wavers within the slop still taps.
-  expect(layer.onStartShouldSetResponder?.(touch(100, 200, 3_000, { touches: 1 }))).toBe(false);
-  layer.onTouchMove?.(touch(104, 206, 3_050, { touches: 1 }));
-  layer.onTouchEnd?.(touch(103, 204, 3_100));
+    // A second finger joins and lifts first, leaving the first to end alone.
+    expect(layer.onStartShouldSetResponder?.(touch(100, 200, 2_000, { touches: 1 }))).toBe(false);
+    layer.onTouchMove?.(touch(100, 200, 2_050, { touches: 2 }));
+    layer.onTouchEnd?.(touch(100, 200, 2_100));
 
-  expect(editor.release).toHaveBeenCalledTimes(1);
-});
+    // A finger that wavers within the slop still taps.
+    expect(layer.onStartShouldSetResponder?.(touch(100, 200, 3_000, { touches: 1 }))).toBe(false);
+    layer.onTouchMove?.(touch(104, 206, 3_050, { touches: 1 }));
+    layer.onTouchEnd?.(touch(103, 204, 3_100));
 
-it("does nothing without a software keyboard or a focused native field", () => {
-  const editor = field(composer);
-  const layer = render();
+    expect(editor.release).toHaveBeenCalledTimes(1);
+  });
 
-  // A React Native TextInput, or nothing, holds focus: its scroll view's own rules apply.
-  tap(layer, touch(100, 200, 1_000, { touches: 1 }));
+  it("does nothing without a software keyboard or a focused native field", () => {
+    const editor = field(composer);
+    const layer = render();
 
-  nativeFieldFocused(editor);
-  device.keyboard = false;
-  tap(layer, touch(100, 200, 2_000, { touches: 1 }));
+    // A React Native TextInput, or nothing, holds focus: its scroll view's own rules apply.
+    tap(layer, touch(100, 200, 1_000, { touches: 1 }));
 
-  // A hardware keyboard, or one floating free of the window, covers nothing.
-  device.keyboard = true;
-  device.height = 0;
-  tap(layer, touch(100, 200, 3_000, { touches: 1 }));
+    nativeFieldFocused(editor);
+    device.keyboard = false;
+    tap(layer, touch(100, 200, 2_000, { touches: 1 }));
 
-  expect(editor.release).not.toHaveBeenCalled();
-});
+    // A hardware keyboard, or one floating free of the window, covers nothing.
+    device.keyboard = true;
+    device.height = 0;
+    tap(layer, touch(100, 200, 3_000, { touches: 1 }));
 
-it("leaves a field alone once focus has moved on during the tap", () => {
-  const editor = field(composer);
-  const next = field({ kind: "other composer" });
-  nativeFieldFocused(editor);
-  const layer = render();
+    expect(editor.release).not.toHaveBeenCalled();
+  });
 
-  expect(layer.onStartShouldSetResponder?.(touch(100, 200, 1_000, { touches: 1 }))).toBe(false);
-  nativeFieldFocused(next);
-  nativeFieldBlurred(editor);
-  layer.onTouchEnd?.(touch(100, 200, 1_100));
+  it("leaves a field alone once focus has moved on during the tap", () => {
+    const editor = field(composer);
+    const next = field({ kind: "other composer" });
+    nativeFieldFocused(editor);
+    const layer = render();
 
-  expect(editor.release).not.toHaveBeenCalled();
-  expect(next.release).not.toHaveBeenCalled();
-});
+    expect(layer.onStartShouldSetResponder?.(touch(100, 200, 1_000, { touches: 1 }))).toBe(false);
+    nativeFieldFocused(next);
+    nativeFieldBlurred(editor);
+    layer.onTouchEnd?.(touch(100, 200, 1_100));
 
-it("renders iOS content as it was, with no layer", () => {
-  device.os = "ios";
-  const editor = field(composer);
-  nativeFieldFocused(editor);
-  act(() =>
-    root.render(
-      <FieldTapAway>
-        <p>Transcript</p>
-      </FieldTapAway>,
-    ),
-  );
-
-  expect(device.layer).toBeNull();
-  expect(container.innerHTML).toBe("<p>Transcript</p>");
+    expect(editor.release).not.toHaveBeenCalled();
+    expect(next.release).not.toHaveBeenCalled();
+  });
 });
 
 it("keeps the field that focus moved to when the one it left reports late", () => {

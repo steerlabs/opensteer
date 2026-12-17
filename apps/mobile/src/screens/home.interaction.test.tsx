@@ -34,7 +34,7 @@ const harness = vi.hoisted(() => ({
   saved: "pending" as "pending" | "saved" | "live",
   top: 0,
   verticalBar: false,
-  dispatched: [] as { name: string; params: object }[],
+  dispatched: [] as { name: string; params: object; type?: string }[],
   root: null as null | { scrollRef: unknown },
   /** Every prop NewTaskPane was last drawn with, to show it is handed no list. */
   pane: null as null | Record<string, unknown>,
@@ -87,6 +87,11 @@ vi.mock("../top-level.js", () => ({
     navigation.dispatch(target);
     return true;
   },
+  openSearch: (deploymentId: string) => ({
+    name: "TaskSearch",
+    params: { deploymentId },
+    type: "NAVIGATE",
+  }),
 }));
 vi.mock("../navigation-header.js", () => ({
   searchHeaderOptions: (onPress: () => void) => ({
@@ -266,12 +271,15 @@ describe("Home", () => {
     expect(harness.dockScroll).toEqual(expect.any(Function));
   });
 
-  it("ends its bar with Search, which enters Search as the sidebar does", () => {
+  it("ends its bar with Search, which opens over the new task as the sidebar's does", () => {
     Object.assign(harness, { attached: true, readyRevision: 1, saved: "live" });
     home();
     const options = harness.options.at(-1) as { headerRight: () => void };
     act(() => options.headerRight());
-    expect(harness.dispatched).toEqual([{ name: "TaskSearch", params: { deploymentId: "dep_1" } }]);
+    // Over the new task, not in its place: Search's Cancel and Back return here.
+    expect(harness.dispatched).toEqual([
+      { name: "TaskSearch", params: { deploymentId: "dep_1" }, type: "NAVIGATE" },
+    ]);
   });
 
   it("keeps its row under the Menu and clears nothing the stack already cleared", () => {

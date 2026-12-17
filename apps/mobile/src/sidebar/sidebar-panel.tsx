@@ -944,7 +944,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               progress={progress}
               // Clear of Close and any top-band status cluster standing level with it.
               style={[
-                styles.newTaskRow,
                 headStartExtra > 0 && { paddingStart: headStartExtra },
                 !docked && !rail && { paddingEnd: closeClearance },
               ]}
@@ -1347,10 +1346,12 @@ const AgentsRow = memo(function AgentsRow(props: {
 });
 
 /**
- * One place to go: a large glyph and label, nothing around them, as wide as its words. The one in
- * front is drawn at full strength and announced as selected; the others step back to the soft
- * ink. Its label is large already, so it grows only as far as a title does and then takes a
- * second line between its words rather than cutting them.
+ * One place to go: a large glyph and label, nothing around them, and the row's whole width to
+ * tap, as every row of the list has, so a tap beside the words opens the place rather than
+ * landing on the ground that closes the drawer. The one in front is drawn at full strength and
+ * announced as selected; the others step back to the soft ink. Its label is large already, so it
+ * grows only as far as a title does and then takes a second line between its words rather than
+ * cutting them.
  */
 function DestinationRow(props: {
   readonly accessibilityHint: string;
@@ -1496,8 +1497,6 @@ const styles = StyleSheet.create({
   },
   movedPressed: { backgroundColor: color.emberLine },
   movedText: { color: color.ember, fontVariant: ["tabular-nums"], fontWeight: "600" },
-  // The first place, ahead of the rest; its end keeps clear of Close.
-  newTaskRow: { alignItems: "flex-start" },
   // No ground of its own: it stands on the glass over the screen.
   panel: { flex: 1, overflow: "hidden" },
   // On the face's lower trailing edge, ringed in the capsule's glass so it reads apart from it.
@@ -1511,12 +1510,10 @@ const styles = StyleSheet.create({
   },
   place: {
     alignItems: "center",
-    alignSelf: "flex-start",
     borderRadius: radius.md,
     cursor: "pointer",
     flexDirection: "row",
     gap: space[14],
-    maxWidth: "100%",
     paddingEnd: space[12],
     paddingStart: plainTaskTextInset,
     paddingVertical: space[6],
