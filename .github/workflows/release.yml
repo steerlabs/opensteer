@@ -435,6 +435,8 @@ jobs:
       OPENSTEER_WINDOWS_PUBLISHER_NAME: ${{ vars.OPENSTEER_WINDOWS_PUBLISHER_NAME }}
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      # Prevent Azure CLI from spawning detached telemetry uploaders that hold handles inside AZURE_CONFIG_DIR.
+      AZURE_CORE_COLLECT_TELEMETRY: "false"
     steps:
       # The runner context is unavailable in job env, so the path is set from a step.
       - name: Locate release phase timings
@@ -631,10 +633,22 @@ jobs:
         shell: pwsh
         run: |
           # No session (a failed login) is the state this step ensures.
+          $env:AZURE_CORE_COLLECT_TELEMETRY = 'false'
           try { az logout *> $null } catch { }
           $config = if ($env:AZURE_CONFIG_DIR) { $env:AZURE_CONFIG_DIR } else { Join-Path $HOME '.azure' }
-          Remove-Item -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue
-          if (Test-Path -LiteralPath $config) { throw "Azure CLI state remains in $config." }
+          for ($attempt = 0; $attempt -lt 15 -and (Test-Path -LiteralPath $config); $attempt++) {
+            if ($attempt -eq 1) {
+              Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.ExecutablePath -like '*Azure\CLI2*' -or $_.CommandLine -like '*azure.cli*' } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            }
+            Remove-Item -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $config) { Start-Sleep -Seconds 1 }
+          }
+          if (Test-Path -LiteralPath $config) {
+            $remaining = @(Get-ChildItem -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName) -join ', '
+            throw "Azure CLI state remains in $config ($remaining)."
+          }
           $global:LASTEXITCODE = 0
       # Hosted runners run steps as an administrator, and PostgreSQL refuses one. The task
       # gets only the listed variables: no Azure or OIDC request variables reach the app.
@@ -686,10 +700,22 @@ jobs:
         shell: pwsh
         run: |
           # No session (a failed login) is the state this step ensures.
+          $env:AZURE_CORE_COLLECT_TELEMETRY = 'false'
           try { az logout *> $null } catch { }
           $config = if ($env:AZURE_CONFIG_DIR) { $env:AZURE_CONFIG_DIR } else { Join-Path $HOME '.azure' }
-          Remove-Item -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue
-          if (Test-Path -LiteralPath $config) { throw "Azure CLI state remains in $config." }
+          for ($attempt = 0; $attempt -lt 15 -and (Test-Path -LiteralPath $config); $attempt++) {
+            if ($attempt -eq 1) {
+              Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.ExecutablePath -like '*Azure\CLI2*' -or $_.CommandLine -like '*azure.cli*' } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            }
+            Remove-Item -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $config) { Start-Sleep -Seconds 1 }
+          }
+          if (Test-Path -LiteralPath $config) {
+            $remaining = @(Get-ChildItem -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName) -join ', '
+            throw "Azure CLI state remains in $config ($remaining)."
+          }
           $global:LASTEXITCODE = 0
   account:
     # The hosted Account service ships before the Beta that may depend on it.
