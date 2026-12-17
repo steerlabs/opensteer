@@ -1218,6 +1218,31 @@ describe("session authentication and post-handler revalidation equivalence matri
     30_000,
   );
 
+  it("ends a browser's plugin pages with the website sign-in behind its session", async () => {
+    let holds = true;
+    const home = await createHomeHarness({
+      origin: httpsOrigin,
+      routeOrigin: httpsRoute,
+      secret: secretA,
+      accountGrantHolds: async () => holds,
+    });
+    closers.push(() => home.close());
+    const browser = await home.issueRemote("cookie", 1, httpsRoute, "website-grant");
+    const app = await home.issueRemote("header");
+    // What the plugin page gateway asks on every request of a page.
+    const pageAdmits = (sessionId: string) =>
+      home.identity.isSessionCurrent(sessionId as never, home.ownerId as never);
+    expect(await pageAdmits(browser.sessionId)).toBe(true);
+    expect(await pageAdmits(app.sessionId)).toBe(true);
+    expect(await pageAdmits(home.ownerSessionId)).toBe(true);
+
+    holds = false;
+    expect(await pageAdmits(browser.sessionId)).toBe(false);
+    // An app's session and the Home's own came from no website sign-in.
+    expect(await pageAdmits(app.sessionId)).toBe(true);
+    expect(await pageAdmits(home.ownerSessionId)).toBe(true);
+  }, 30_000);
+
   it("verifies a Better-Auth-issued cookie on the fast path and preserves dont_remember during sliding refresh", async () => {
     const httpsHome = await createHomeHarness({
       origin: httpsOrigin,

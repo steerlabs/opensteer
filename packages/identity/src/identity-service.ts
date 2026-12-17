@@ -875,23 +875,13 @@ export class IdentityService {
       .where("authSessions.absoluteExpiresAt", ">", now)
       .executeTakeFirst();
     if (!row) return false;
-    if (expected?.remote === false) return row.remoteSessionId === null;
-    if (expected?.remote === true) {
-      if (row.remoteSessionId === null) return false;
-      if (expected.delivery !== undefined && row.remoteDelivery !== expected.delivery) return false;
-      return (
-        personalRemoteRouteIntact(
-          {
-            routeKind: row.routeKind,
-            routeGeneration: row.routeGeneration,
-            routeOrigin: row.sessionOrigin,
-          },
-          { mode: row.mode, generation: row.generation, routeOrigin: row.currentOrigin },
-        ) && (await this.#accountGrantHolds(sessionId, row))
-      );
-    }
+    const remote = row.remoteSessionId !== null;
+    if (expected?.remote !== undefined && expected.remote !== remote) return false;
+    if (!remote) return true;
+    if (expected?.delivery !== undefined && row.remoteDelivery !== expected.delivery) return false;
+    // A browser's session stands only while its route does and the Account sign-in behind it
+    // holds, whoever asks.
     return (
-      row.remoteSessionId === null ||
       personalRemoteRouteIntact(
         {
           routeKind: row.routeKind,
@@ -899,7 +889,7 @@ export class IdentityService {
           routeOrigin: row.sessionOrigin,
         },
         { mode: row.mode, generation: row.generation, routeOrigin: row.currentOrigin },
-      )
+      ) && (await this.#accountGrantHolds(sessionId, row))
     );
   }
 
