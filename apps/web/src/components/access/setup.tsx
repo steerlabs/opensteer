@@ -37,14 +37,16 @@ export async function applySetupRules(
   if (!target) throw new Refusal("This computer isn’t ready yet. Try again.");
   // Every change setup makes is to this computer, so its revision covers them all.
   const drawn = drawnFrom?.devices.find((d) => d.deviceId === runnerId);
-  if (drawnFrom && drawn?.revision !== target.revision) throw new Refusal(words.conflict);
+  if (drawnFrom && drawn?.revision !== target.revision) throw new ChangedElsewhere();
   let latest = current;
   const id = target.deviceId;
   const chosen = setupAccessChanges(draft, choice, id);
   // The draft is the whole answer, so choices the Home holds and the draft doesn't are cleared:
   // all at once while the computer is off, before anything turns it on; one at a time on one that
   // is on (the one the tasks run on, or one a lost reply left on), where a reset would open
-  // everything under it until the draft's choices were saved again.
+  // everything under it until the draft's choices were saved again. A computer that is off is
+  // its setup's until setup turns it on: no agent can use it, and what the person confirms on its
+  // own screen replaces what it holds, from an earlier attempt or from elsewhere.
   const off = target.access === "none";
   const changes = setupSaveOrder(
     current,
@@ -74,12 +76,19 @@ export async function applySetupRules(
       throw error;
     });
     if (result === null) return;
-    if (result.message) throw new Refusal(result.message);
+    if (result.outcome === "conflict") throw new ChangedElsewhere();
     if (change !== changes.at(-1)) {
       latest = await client.getAccess();
       if (result.revision !== accessRevision(latest, accessChangeTarget(change)))
-        throw new Refusal(words.conflict);
+        throw new ChangedElsewhere();
     }
+  }
+}
+
+/** This computer's access changed elsewhere since the person chose, or while setup saved. */
+export class ChangedElsewhere extends Refusal {
+  constructor() {
+    super(words.conflict);
   }
 }
 

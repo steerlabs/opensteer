@@ -17,7 +17,12 @@ import type { MachineSummary } from "@opensteer/protocol";
 import { recordDesktopTelemetry } from "../../desktop/telemetry-store.js";
 import { AccessPanel } from "../access/access-panel.js";
 import { useAccessRead } from "../access/editor.js";
-import { applySetupRules, setupAppSource, setupFolderPicker } from "../access/setup.js";
+import {
+  applySetupRules,
+  ChangedElsewhere,
+  setupAppSource,
+  setupFolderPicker,
+} from "../access/setup.js";
 import { failureWords } from "../use-action.js";
 import { useShell } from "../app-shell.js";
 import { SetupFooter, SetupFrame, type SetupProgress } from "../first-run/setup-frame.js";
@@ -57,9 +62,11 @@ export function HomeSetupStep({
   const deploymentId = snapshot.deploymentId;
   const read = useAccessRead(hostClient);
   const [phase, setPhase] = useState<"choose" | "macos">("choose");
-  // The person's changes, held here so Back from macOS returns to them. They are drawn over what
-  // the Home holds now, so a change made elsewhere meanwhile shows here and is kept on save.
+  // The person's changes, held here so Back from macOS returns to them, drawn over what the Home
+  // holds now; and the access they were first made over. A change made elsewhere since stops
+  // setup before anything saves, and the choices start again from what holds now.
   const [edits, setEdits] = useState<readonly AccessChange[]>([]);
+  const [over, setOver] = useState<AccessView | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const apps = useMemo(
@@ -136,10 +143,12 @@ export function HomeSetupStep({
       else onNext();
     } catch (reason) {
       record("permissions_choose", "failed", "save_failed");
-      // What stopped it may be a change made elsewhere: the screen shows what holds now.
+      if (reason instanceof ChangedElsewhere) setEdits([]);
       read.refresh();
       setError(failureWords(reason) ?? "Couldn’t save your choices. Try again.");
     } finally {
+      // What setup saved moved the revision too: the next choices are made over what shows then.
+      setOver(null);
       setSaving(false);
     }
   }
@@ -154,7 +163,7 @@ export function HomeSetupStep({
               className="btn btn--primary"
               disabled={saving || !home}
               onClick={() => {
-                if (home && read.data) void save(current, read.data, home.id);
+                if (home && read.data) void save(current, over ?? read.data, home.id);
               }}
               type="button"
             >
@@ -173,7 +182,10 @@ export function HomeSetupStep({
         apps={apps}
         device={device}
         disabled={saving}
-        onChange={(changes: readonly AccessChange[]) => setEdits((prior) => [...prior, ...changes])}
+        onChange={(changes: readonly AccessChange[]) => {
+          setOver((prior) => prior ?? read.data ?? null);
+          setEdits((prior) => [...prior, ...changes]);
+        }}
         pickFolder={setupFolderPicker(bridge)}
       />
       <ErrorNotice message={error} />

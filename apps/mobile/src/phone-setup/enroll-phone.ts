@@ -63,7 +63,9 @@ export async function enrollPhone(input: {
     await controller.savePhoneSetup(deploymentId, null);
     return "This " + noun + " is already enabled. Check its settings in Devices.";
   }
-  // A retry can carry fewer exceptions than the interrupted attempt.
+  // A retry can carry fewer exceptions than the interrupted attempt. A phone that is off is its
+  // setup's until setup turns it on: no agent can use it, and what the person confirms on it
+  // replaces what it holds, from an earlier attempt or from elsewhere.
   if (current.changed)
     changes.unshift({ kind: "device", deviceId: id, access: "none", reset: true });
   for (const change of changes) {

@@ -584,30 +584,38 @@ it("asks what agents can use here in one wide step, and saves it on Continue", a
   expect(bridge.testNotification).toHaveBeenCalledTimes(1);
 });
 
-it("keeps a change made on another device while the person chooses here", async () => {
+it("stops when access here changes elsewhere after the person chose, and starts from it", async () => {
   const { host } = await onHomeWithRules("granted");
   const main = (await host.getAccess()).devices.find((device) => device.main)!;
+  const shown = (label: string) =>
+    container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)?.value;
+  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!;
+  expect(slack.rule).toBe("ask");
+  await act(async () => preset("Ask first").click());
+  // Meanwhile Slack is turned off for agents from another device. Ask first replaces every
+  // choice under it, so the screen alone would never show that.
+  const save = vi.spyOn(host, "setAccess");
+  await act(async () => {
+    await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack.app, rule: "refuse" });
+  });
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(
+      () => expect(container.textContent).toContain("This setting changed on another device"),
+      loaded,
+    );
+  });
+  // Nothing of the person's saved, and the choices start again from what holds now.
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(homeNext).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.waitFor(() => expect(shown("Slack")).toBe("refuse"), loaded);
+  });
   const other = container.querySelector<HTMLSelectElement>('select[aria-label="Other apps"]')!;
   await act(async () => {
     other.value = "ask";
     other.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  // Meanwhile Slack, which asked first, is turned off for agents from another device.
-  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!;
-  expect(slack.rule).toBe("ask");
-  await act(async () => {
-    await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack.app, rule: "refuse" });
-  });
-  await act(async () => {
-    await vi.waitFor(
-      () =>
-        expect(
-          container.querySelector<HTMLSelectElement>('select[aria-label="Slack"]')?.value,
-        ).toBe("refuse"),
-      loaded,
-    );
-  });
-  expect(other.value).toBe("ask");
   await act(async () => button("Continue").click());
   await act(async () => {
     await vi.waitFor(() => expect(homeNext).toHaveBeenCalledTimes(1), loaded);
