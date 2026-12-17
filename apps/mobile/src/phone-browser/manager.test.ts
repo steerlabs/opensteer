@@ -3815,7 +3815,9 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     expect(f.presentation().url).toBe(committed.url);
 
     // Old-epoch navigationCommitted must NOT broadcast navigation.committed on a newer connection.
-    const commitsBefore = f.server().filter((message) => message.type === "navigation.committed").length;
+    const commitsBefore = f
+      .server()
+      .filter((message) => message.type === "navigation.committed").length;
     await f.native.emit({
       ...before,
       type: "navigationCommitted",
