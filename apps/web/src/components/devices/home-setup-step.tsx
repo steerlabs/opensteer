@@ -5,6 +5,7 @@ import {
   previewAccessChange,
   setupAccessDraft,
   type AccessChange,
+  type AccessDeviceView,
   type AccessView,
 } from "@opensteer/client/access";
 import { hostsDeployment } from "@opensteer/client/computers";
@@ -15,7 +16,7 @@ import type {
 import { DeviceIdSchema, type DevicePlatform } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
 import { recordDesktopTelemetry } from "../../desktop/telemetry-store.js";
-import { allowsApps } from "../access/access-panel-model.js";
+import { allowsApps, pluginsCustomized } from "../access/access-panel-model.js";
 import { AccessPanel } from "../access/access-panel.js";
 import { useAccessRead } from "../access/editor.js";
 import {
@@ -97,9 +98,9 @@ export function HomeSetupStep({
     );
   }, [bridge.telemetry, emitTelemetry, phase]);
 
-  const held = home && read.data ? startingDraft(read.data, home) : null;
+  const held = read.data?.devices.find((device) => device.deviceId === home?.id);
   // Apps turned off elsewhere meanwhile need nothing from macOS: what holds now shows instead.
-  if (phase === "macos" && held && allowsApps(held.devices[0]!))
+  if (phase === "macos" && held && allowsApps(held))
     return (
       <MacosPhase
         bridge={bridge}
@@ -112,7 +113,8 @@ export function HomeSetupStep({
       />
     );
 
-  const current = held && edits.reduce(previewAccessChange, held);
+  const current =
+    home && read.data ? edits.reduce(previewAccessChange, startingDraft(held, home)) : null;
   if (!current)
     return (
       <SetupFrame progress={progress} stepKey="home-access" title={title} width="wide">
@@ -190,6 +192,7 @@ export function HomeSetupStep({
         apps={apps}
         device={device}
         disabled={saving}
+        keepsPlugins={!!read.data && pluginsCustomized(read.data, device.deviceId)}
         onChange={(changes: readonly AccessChange[]) => {
           setOver((prior) => prior ?? read.data ?? null);
           setEdits((prior) => [...prior, ...changes]);
@@ -203,11 +206,11 @@ export function HomeSetupStep({
 
 /**
  * What this computer allows now, as the Home holds it, so setting up again starts from the truth.
- * A Home that doesn't list it yet starts from Full access.
+ * A Home that doesn't list it yet starts from Full access. Its plugins' choices aren't shown here,
+ * so they stay out of the draft and setup can't change them.
  */
-function startingDraft(view: AccessView, home: MachineSummary): AccessView {
-  const listed = view.devices.find((device) => device.deviceId === home.id);
-  if (listed) return { devices: [listed], plugins: view.plugins };
+function startingDraft(held: AccessDeviceView | undefined, home: MachineSummary): AccessView {
+  if (held) return { devices: [held], plugins: [] };
   return setupAccessDraft({
     deviceId: DeviceIdSchema.parse(home.id),
     main: true,

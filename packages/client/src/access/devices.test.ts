@@ -311,13 +311,13 @@ describe("Setup", () => {
       rule: null,
     });
     const changes = setupAccessChanges(draft, draft.devices[0]!, studio.deviceId);
-    // The refusals and plugin rules the draft keeps are set by its own changes, never cleared.
+    // The refusals the draft keeps are set by its own changes, never cleared.
     expect(setupClears(view, changes, studio.deviceId)).toEqual([
       { kind: "app", deviceId: studio.deviceId, app: slack, rule: null },
     ]);
     expect(setupClears(view, changes, "rnr_unknown" as typeof deviceId)).toEqual([]);
   });
-  it("clears each kind of choice to follow what is above it, on that device only", () => {
+  it("clears app and file choices to follow what is above them, and never a plugin's", () => {
     const folders = [{ path: "/Users/tim/Taxes", mode: "read" as const }];
     const held: AccessChange[] = [
       { kind: "apps", deviceId, rule: "selected" },
@@ -330,7 +330,6 @@ describe("Setup", () => {
         rule: "refuse",
         tools: { kind: "selected", names: ["find_events"] },
       },
-      { kind: "screen", deviceId: phone.deviceId, rule: "refuse" },
     ];
     const current = held.reduce<AccessView>(previewAccessChange, view);
     // A draft that sets none of them.
@@ -339,23 +338,20 @@ describe("Setup", () => {
       { kind: "apps", deviceId, rule: null },
       { kind: "app", deviceId, app, rule: null },
       { kind: "files", deviceId, rule: null, folders: [] },
-      {
-        kind: "plugin",
-        pluginId: "apple-calendar",
-        source: { kind: "device", deviceId },
-        rule: null,
-        tools: { kind: "all" },
-      },
     ]);
     for (const change of clears)
       AccessSetCommandSchema.parse({ type: "access.set", change, idempotencyKey: "test" });
     const cleared = clears.reduce<AccessView>(previewAccessChange, current);
-    expect(cleared.devices.find((d) => d.deviceId === deviceId)?.changed).toBe(0);
-    // Another device's choices stay.
-    expect(cleared.devices.find((d) => d.deviceId === phone.deviceId)?.screen?.own).toBe("refuse");
-    expect(setupClears(current, [], phone.deviceId)).toEqual([
-      { kind: "screen", deviceId: phone.deviceId, rule: null },
-    ]);
+    expect(cleared.devices.find((d) => d.deviceId === deviceId)).toMatchObject({
+      apps: { own: null, set: [] },
+      files: { own: null, folders: [] },
+      changed: 1,
+    });
+    // Its plugins' choices and every other device's stay.
+    expect(cleared.plugins).toEqual(current.plugins);
+    expect(cleared.devices.find((d) => d.deviceId === studio.deviceId)).toEqual(
+      current.devices.find((d) => d.deviceId === studio.deviceId),
+    );
   });
   it("never clears the files of a computer whose files are always on", () => {
     const folders = [{ path: "/Users/tim/Taxes", mode: "read" as const }];
@@ -415,16 +411,12 @@ describe("Setup saved one choice at a time", () => {
       ],
     ],
     [
-      "refusals dropped as the device narrows",
+      "a refusal dropped as the device narrows",
       studio.deviceId,
-      [
-        { kind: "app", deviceId: studio.deviceId, app: messages, rule: "refuse" },
-        calendar(studio.deviceId, "refuse"),
-      ],
+      [{ kind: "app", deviceId: studio.deviceId, app: messages, rule: "refuse" }],
       [
         { kind: "device", deviceId: studio.deviceId, access: "ask" },
         { kind: "app", deviceId: studio.deviceId, app: messages, rule: null },
-        calendar(studio.deviceId, null),
       ],
     ],
     [

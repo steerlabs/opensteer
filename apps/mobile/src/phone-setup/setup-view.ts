@@ -54,6 +54,8 @@ export function setupSwitches(input: {
   readonly state: PhoneSetupState;
   readonly busy: boolean;
   readonly devicesAvailable: boolean;
+  /** What this phone allows, if it is already on: setup never turns anything back on there. */
+  readonly held: { readonly apps: boolean; readonly browser: boolean } | null;
   readonly noun: string;
 }): {
   readonly agent: readonly SetupSwitch[];
@@ -75,28 +77,37 @@ export function setupSwitches(input: {
     value: chosen && outcome !== "denied",
     disabled: input.busy || locked,
   });
-  const apps = (Object.keys(input.draft.apps) as IphoneAppId[]).map((app) =>
-    one(
+  const keptOff = (row: SetupSwitch): SetupSwitch => ({
+    ...row,
+    detail: `Off on this ${input.noun}. Turn it on in Devices.`,
+    denied: false,
+    disabled: true,
+    value: false,
+  });
+  const apps = (Object.keys(input.draft.apps) as IphoneAppId[]).map((app) => {
+    const row = one(
       app,
       appCopy[app].title,
       appCopy[app].detail,
       input.draft.apps[app] === true,
       input.state.apps[app],
-    ),
+    );
+    return input.held?.apps === false ? keptOff(row) : row;
+  });
+  // An older Host stores no switches, so its Browser stays as it always was.
+  const browser = one(
+    "browser",
+    "Browser",
+    input.devicesAvailable
+      ? `Open and use tabs on this ${input.noun}`
+      : "Update Opensteer on your Mac to choose",
+    input.draft.browser || !input.devicesAvailable,
+    input.state.browser,
+    !input.devicesAvailable,
   );
   return {
     agent: [
-      // An older Host stores no switches, so its Browser stays as it always was.
-      one(
-        "browser",
-        "Browser",
-        input.devicesAvailable
-          ? `Open and use tabs on this ${input.noun}`
-          : "Update Opensteer on your Mac to choose",
-        input.draft.browser || !input.devicesAvailable,
-        input.state.browser,
-        !input.devicesAvailable,
-      ),
+      input.held?.browser === false ? keptOff(browser) : browser,
       ...apps.filter(({ key }) => key !== "iphone-photos"),
     ],
     photos: apps.find(({ key }) => key === "iphone-photos") ?? null,

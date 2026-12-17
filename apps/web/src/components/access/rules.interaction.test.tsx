@@ -213,30 +213,34 @@ it("preserves an existing Auto until the person picks a new mode", async () => {
   expect(document.querySelector('[data-value="auto"]')).toBeNull();
   expect(find("Ask me").getAttribute("aria-checked")).toBe("true");
 });
-it("sets up the computer the tasks run on again from a clean slate, one choice at a time", async () => {
+it("clears app choices one at a time on the computer the tasks run on, and keeps its plugins'", async () => {
   start();
   await client.setAccess({ kind: "device", deviceId: macMini, access: "ask" });
   await client.setAccess({ kind: "apps", deviceId: macMini, rule: "selected" });
   const save = vi.spyOn(client, "setAccess");
   const draft = setupAccessDraft({ deviceId: macMini, main: true, platform: "macos", name: "Mac" });
-  await applySetupRules(client, draft, macMini, await client.getAccess());
+  const before = await client.getAccess();
+  await applySetupRules(client, draft, macMini, before);
   // Never reset: that computer is on, and a reset would open everything under it at once. Each
   // choice is cleared on its own, and what opens the computer up comes last, from the bottom.
   expect(save.mock.calls.map(([change]) => change)).toMatchObject([
     { kind: "app", app: { displayName: "Slack" }, rule: null },
     { kind: "app", app: { displayName: "Messages" }, rule: null },
-    { kind: "plugin", pluginId: "apple-calendar", rule: null },
-    { kind: "plugin", pluginId: "apple-messages", rule: null },
     { kind: "apps", rule: null },
     { kind: "device", access: "allow" },
   ]);
-  const main = (await client.getAccess()).devices.find((d) => d.deviceId === macMini)!;
-  expect(main).toMatchObject({ access: "allow", changed: 0 });
+  const after = await client.getAccess();
+  expect(mainOf(after)).toMatchObject({ access: "allow", apps: { own: null, set: [] } });
+  // Setup doesn't show its plugins' choices, so it keeps them.
+  const own = (view: AccessView) =>
+    view.plugins.map((plugin) => plugin.sources.map(({ own, tools }) => ({ own, tools })));
+  expect(own(after)).toEqual(own(before));
+  expect(mainOf(after).changed).toBe(2);
 });
 it("keeps a refusal the draft keeps on the computer the tasks run on at every step", async () => {
   start();
   const current = await client.getAccess();
-  const draft = { devices: [mainOf(current)], plugins: current.plugins };
+  const draft = { devices: [mainOf(current)], plugins: [] };
   const { saved, states } = recordSaves();
   await applySetupRules(client, draft, macMini, await client.getAccess());
   expect(saved).not.toContainEqual(expect.objectContaining({ reset: true }));
@@ -248,24 +252,16 @@ it("clears a choice the person dropped from the draft for the computer the tasks
   start();
   const current = await client.getAccess();
   const slack = mainOf(current).apps!.set.find((row) => row.app.displayName === "Slack")!.app;
-  const dropped: AccessChange[] = [
-    { kind: "app", deviceId: macMini, app: slack, rule: null },
-    {
-      kind: "plugin",
-      pluginId: "apple-calendar",
-      source: { kind: "device", deviceId: macMini },
-      rule: null,
-    },
-  ];
+  const dropped: AccessChange[] = [{ kind: "app", deviceId: macMini, app: slack, rule: null }];
   const draft = dropped.reduce<AccessView>(previewAccessChange, {
     devices: [mainOf(current)],
-    plugins: current.plugins,
+    plugins: [],
   });
   await applySetupRules(client, draft, macMini, await client.getAccess());
   expect(opened(await client.getAccess())).toEqual({
     device: "allow",
     app: { Slack: "allow", Messages: "refuse" },
-    plugin: { calendar: "allow", messages: "refuse" },
+    plugin: { calendar: "ask", messages: "refuse" },
   });
   expect(mainOf(await client.getAccess()).apps!.set.map((row) => row.app.displayName)).toEqual([
     "Messages",
@@ -275,20 +271,14 @@ it("never leaves the computer the tasks run on more open than both before and as
   start();
   const before = await client.getAccess();
   const messages = mainOf(before).apps!.set.find((row) => row.app.displayName === "Messages")!.app;
-  // Narrower now: Ask first, with its Messages refusals dropped to follow that.
+  // Narrower now: Ask first, with its Messages app's refusal dropped to follow that.
   const narrower: AccessChange[] = [
     { kind: "device", deviceId: macMini, access: "ask" },
     { kind: "app", deviceId: macMini, app: messages, rule: null },
-    {
-      kind: "plugin",
-      pluginId: "apple-messages",
-      source: { kind: "device", deviceId: macMini },
-      rule: null,
-    },
   ];
   const draft = narrower.reduce<AccessView>(previewAccessChange, {
     devices: [mainOf(before)],
-    plugins: before.plugins,
+    plugins: [],
   });
   const { saved, states } = recordSaves();
   await applySetupRules(client, draft, macMini, await client.getAccess());
@@ -296,7 +286,7 @@ it("never leaves the computer the tasks run on more open than both before and as
   expect(chosen).toEqual({
     device: "ask",
     app: { Slack: "ask", Messages: "ask" },
-    plugin: { calendar: "ask", messages: "ask" },
+    plugin: { calendar: "ask", messages: "refuse" },
   });
   const bound = opened(before);
   const within = (state: Opened) => {
@@ -417,12 +407,14 @@ it("keeps the Mac off until a retried setup has replaced partially saved choices
     { kind: "device", deviceId: macBook, access: "ask" },
   );
   await applySetupRules(client, draft, macBook);
+  // What turns it on comes last, after everything the earlier attempt left is replaced.
   expect(save.mock.calls.map(([change]) => change)).toMatchObject([
-    { kind: "device", access: "none", reset: true },
+    { kind: "app", app: { displayName: "Keynote" }, rule: null },
     { kind: "files" },
+    { kind: "apps", rule: null },
     { kind: "device", access: "ask" },
   ]);
-  expect(air(await client.getAccess()).apps).toMatchObject({ rule: "ask", own: null });
+  expect(air(await client.getAccess()).apps).toMatchObject({ rule: "ask", own: null, set: [] });
 });
 
 it("finishes setup when the reply to turning the Mac on is lost but it was turned on", async () => {

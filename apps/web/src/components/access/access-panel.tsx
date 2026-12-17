@@ -44,6 +44,7 @@ export function AccessPanel({
   apps,
   device,
   disabled = false,
+  keepsPlugins = false,
   onChange,
   pickFolder,
 }: {
@@ -51,6 +52,8 @@ export function AccessPanel({
   readonly apps: AppSource | null;
   readonly device: AccessDeviceView;
   readonly disabled?: boolean;
+  /** Its plugins have choices of their own: nothing here changes them, so the panel says so. */
+  readonly keepsPlugins?: boolean;
   readonly onChange: (changes: readonly AccessChange[]) => void;
   /** The system's folder picker, on the computer being set up. */
   readonly pickFolder: () => Promise<string | null>;
@@ -165,6 +168,11 @@ export function AccessPanel({
         {device.files?.alwaysOn ? (
           <p className="access-panel__note">
             Files and commands are always on here, because your tasks run here.
+          </p>
+        ) : null}
+        {keepsPlugins ? (
+          <p className="access-panel__note">
+            What you chose for this computer’s plugins stays as it is. Change it in Plugins.
           </p>
         ) : null}
       </div>

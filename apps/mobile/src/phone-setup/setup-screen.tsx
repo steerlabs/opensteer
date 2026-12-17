@@ -1,6 +1,7 @@
 import { AccessPhoneSetup } from "./access-phone-setup.js";
 import { hostsDeployment, isServiceMachine } from "@opensteer/client/computers";
 import type { HostClient } from "@opensteer/client/host";
+import { deviceAccess } from "@opensteer/protocol";
 import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Linking, Platform } from "react-native";
@@ -77,7 +78,22 @@ function SetUpPhone(props: { readonly deploymentId: string; readonly hostClient:
   const failed = state.phase.kind === "failed";
   const canDefer = !busy && (failed || progress !== undefined);
   usePreventRemove(!canDefer && state.phase.kind !== "ready", () => undefined);
-  const switches = setupSwitches({ busy, devicesAvailable, draft, noun: thisPhoneNoun, state });
+  const policy = useHostValue(
+    props.hostClient,
+    (snapshot) =>
+      snapshot.machines.find((machine) => machine.id === progress?.runnerId)?.access?.policy ??
+      null,
+    null,
+  );
+  const access = devicesAvailable && !busy && policy ? deviceAccess(policy) : null;
+  const switches = setupSwitches({
+    busy,
+    devicesAvailable,
+    draft,
+    held: access?.use ? access : null,
+    noun: thisPhoneNoun,
+    state,
+  });
   const opensteer = opensteerOn(
     rows.find((row) => row.deploymentId === props.deploymentId)?.name ?? "Opensteer",
   );

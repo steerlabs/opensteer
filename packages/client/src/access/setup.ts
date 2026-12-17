@@ -288,10 +288,10 @@ export function setupAccessChanges(
 }
 
 /**
- * What the Home holds on a device set up again that the draft's `changes` don't set, each cleared
- * to follow what is above it: the draft is the whole answer. One change per choice, so a device
- * that can't be off is never reset, which would open everything under it until the draft's
- * choices were saved again.
+ * The app and file choices the Home holds on a computer set up again that the draft's `changes`
+ * don't set, each cleared to follow what is above it: for those the draft is the whole answer. Its
+ * plugins' choices stay, as setup doesn't show them. One change per choice, never a reset, which
+ * would open everything under a computer that is on until the draft's choices were saved again.
  */
 export function setupClears(
   current: AccessView,
@@ -301,29 +301,11 @@ export function setupClears(
   const device = current.devices.find((d) => d.deviceId === deviceId);
   if (!device) return [];
   const clears: AccessChange[] = [];
-  const { apps, screen, files } = device;
+  const { apps, files } = device;
   if (apps?.own) clears.push({ kind: "apps", deviceId, rule: null });
   for (const { app } of apps?.set ?? []) clears.push({ kind: "app", deviceId, app, rule: null });
-  if (screen?.own) clears.push({ kind: "screen", deviceId, rule: null });
   if (files && !files.alwaysOn && (files.own || files.folders.length))
     clears.push({ kind: "files", deviceId, rule: null, folders: [] });
-  for (const plugin of current.plugins) {
-    for (const item of plugin.sources) {
-      if (
-        item.source.kind !== "device" ||
-        item.source.deviceId !== deviceId ||
-        (item.own === null && item.tools.kind === "all")
-      )
-        continue;
-      clears.push({
-        kind: "plugin",
-        pluginId: plugin.pluginId,
-        source: { kind: "device", deviceId },
-        rule: null,
-        tools: allTools,
-      });
-    }
-  }
   const set = new Set(changes.map((change) => accessTargetKey(accessChangeTarget(change))));
   return clears.filter((clear) => !set.has(accessTargetKey(accessChangeTarget(clear))));
 }

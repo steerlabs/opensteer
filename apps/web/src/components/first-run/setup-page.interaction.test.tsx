@@ -3,6 +3,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { accessRead } from "@opensteer/client/access";
 import type { ThreadPlacementOption } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { AddHarnessAccount } from "../account-sign-in-dialog.js";
@@ -579,7 +580,7 @@ it("asks what agents can use here in one wide step, and saves it on Continue", a
   expect(save.mock.calls.at(0)?.[0]).toMatchObject({ kind: "device", access: "ask" });
   expect((await host.getAccess()).devices.find((device) => device.main)).toMatchObject({
     access: "ask",
-    changed: 0,
+    apps: { own: null, set: [] },
   });
   expect(bridge.testNotification).toHaveBeenCalledTimes(1);
 });
@@ -935,6 +936,59 @@ it("leaves the macOS step for what holds now when apps are turned off elsewhere"
     await vi.waitFor(() => expect(homeNext).toHaveBeenCalledTimes(1), loaded);
   });
   expect((await host.getAccess()).devices.find((device) => device.main)!.apps!.rule).toBe("refuse");
+});
+
+it("keeps what was chosen for this computer's plugins whichever preset is picked, and says so", async () => {
+  const { host } = await onHomeWithRules("granted");
+  const main = (await host.getAccess()).devices.find((device) => device.main)!;
+  const own = async () =>
+    (await host.getAccess()).plugins.flatMap((plugin) =>
+      plugin.sources
+        .filter(({ source }) => source.kind === "device" && source.deviceId === main.deviceId)
+        .map(({ own, tools }) => ({ id: plugin.pluginId, own, tools })),
+    );
+  const before = await own();
+  expect(before).toContainEqual(expect.objectContaining({ id: "apple-messages", own: "refuse" }));
+  expect(container.textContent).toContain(
+    "What you chose for this computer’s plugins stays as it is. Change it in Plugins.",
+  );
+  for (const label of ["Ask first", "Full access"]) {
+    homeNext.mockClear();
+    await act(async () => preset(label).click());
+    // The pick shows as chosen: what isn't on this screen doesn't turn it into Custom.
+    expect(preset(label).checked).toBe(true);
+    await act(async () => button("Continue").click());
+    await act(async () => {
+      await vi.waitFor(() => expect(homeNext).toHaveBeenCalledTimes(1), loaded);
+    });
+    expect(await own()).toEqual(before);
+    expect(preset(label).checked).toBe(true);
+  }
+  expect((await host.getAccess()).devices.find((device) => device.main)).toMatchObject({
+    access: "allow",
+    apps: { own: null, set: [] },
+  });
+});
+
+it("offers no macOS permission once the Home stops listing this computer", async () => {
+  const { host } = await onHomeWithRules("denied");
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Allow Computer Use"), loaded);
+  });
+  const view = await host.getAccess();
+  vi.spyOn(host, "getAccess").mockResolvedValue({
+    ...view,
+    devices: view.devices.filter((device) => !device.main),
+  });
+  await act(async () => accessRead(host).refresh());
+  await act(async () => {
+    await vi.waitFor(
+      () => expect(container.textContent).not.toContain("Open System Settings"),
+      loaded,
+    );
+  });
+  expect(container.textContent).toContain("What can agents use on this computer?");
 });
 
 it("asks macOS only if an app is allowed, whatever Other apps is", async () => {

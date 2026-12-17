@@ -43,20 +43,11 @@ export async function applySetupRules(
   let latest = current;
   const id = target.deviceId;
   const chosen = setupAccessChanges(draft, choice, id);
-  // The draft is the whole answer, so choices the Home holds and the draft doesn't are cleared:
-  // all at once while the computer is off, before anything turns it on; one at a time on one that
-  // is on (the one the tasks run on, or one a lost reply left on), where a reset would open
-  // everything under it until the draft's choices were saved again. A computer that is off is
-  // its setup's until setup turns it on: no agent can use it, and what the person confirms on its
-  // own screen replaces what it holds, from an earlier attempt or from elsewhere.
-  const off = target.access === "none";
-  const changes = setupSaveOrder(
-    current,
-    off ? chosen : [...chosen, ...setupClears(current, chosen, id)],
-    id,
-  );
-  if (off && target.changed)
-    changes.unshift({ kind: "device", deviceId: id, access: "none", reset: true });
+  // The draft is the whole answer for apps and files, so choices the Home holds there and the draft
+  // doesn't are cleared. A computer that is off is its setup's until setup turns it on: no agent can
+  // use it, and what the person confirms on its own screen replaces what it holds there, from an
+  // earlier attempt or from elsewhere.
+  const changes = setupSaveOrder(current, [...chosen, ...setupClears(current, chosen, id)], id);
   for (const change of changes) {
     const result = await act(
       client,

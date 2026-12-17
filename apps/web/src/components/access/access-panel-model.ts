@@ -6,6 +6,7 @@ import {
   type AccessChange,
   type AccessDecision,
   type AccessDeviceView,
+  type AccessView,
 } from "@opensteer/client/access";
 import type { DesktopAppIdentity } from "@opensteer/core";
 
@@ -27,18 +28,18 @@ export interface PresetChoice {
   readonly change: AccessChange | null;
 }
 
-/** Whether the person set anything apart from the preset. No access keeps choices, but wins. */
-export function accessCustomized(device: AccessDeviceView): boolean {
-  return device.access !== "none" && device.changed > 0;
-}
-
-/** "Full access", "Ask first", "No access" or "Custom": the picker's one word. */
+/**
+ * "Full access", "Ask first", "No access" or "Custom": a computer's access in one word, with
+ * everything set apart from the preset counted. No access keeps choices, but wins.
+ */
 export function accessSummary(device: AccessDeviceView): string {
-  return accessCustomized(device) ? "Custom" : words.preset[device.access];
+  return device.access !== "none" && device.changed > 0 ? "Custom" : words.preset[device.access];
 }
 
 export function presetChoices(device: AccessDeviceView): readonly PresetChoice[] {
-  const custom = accessCustomized(device);
+  // Only what this panel shows counts: its plugins' choices are kept, whichever preset is picked.
+  const parts = changedParts(device);
+  const custom = device.access !== "none" && (parts.apps || parts.files);
   const files = !!device.files && !device.files.alwaysOn;
   const notes = {
     // Where apps share the person's pointer each one is asked about, whatever the preset.
@@ -55,7 +56,7 @@ export function presetChoices(device: AccessDeviceView): readonly PresetChoice[]
     note: notes[value],
     recommended: value === "allow",
     checked: !custom && device.access === value,
-    // A preset replaces every choice under it: that is what makes it the whole answer.
+    // A preset replaces every choice in the draft, which holds only what this panel shows.
     change: {
       kind: "device",
       deviceId: device.deviceId,
@@ -154,6 +155,18 @@ export function appChoice(device: AccessDeviceView, identity: DesktopAppIdentity
       return [...opened, appRow(after.devices[0]!, identity).change(next)];
     },
   };
+}
+
+/** Whether a computer's plugins have choices of their own, which setup keeps as they are. */
+export function pluginsCustomized(view: AccessView, deviceId: string): boolean {
+  return view.plugins.some((plugin) =>
+    plugin.sources.some(
+      ({ own, source, tools }) =>
+        source.kind === "device" &&
+        source.deviceId === deviceId &&
+        (own !== null || tools.kind !== "all"),
+    ),
+  );
 }
 
 /** Whether agents may use any app here, which is what macOS's own permissions are for. */
