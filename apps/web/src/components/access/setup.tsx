@@ -14,7 +14,7 @@ import {
 } from "@opensteer/client/access";
 import { unwrapRpcResult, type HostClient } from "@opensteer/client/host";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
-import { act, localSession, Refusal } from "../use-action.js";
+import { act, ActionNotDone, localSession, Refusal } from "../use-action.js";
 import type { AppSource } from "./access-panel.js";
 
 /**
@@ -47,7 +47,21 @@ export async function applySetupRules(client: HostClient, draft: AccessView, run
       client,
       { label: "save access", done: "saved", happened: "access changed" },
       () => saveAccess(client, latest, change),
-    );
+    ).catch(async (error: unknown) => {
+      // The last save sets the computer's own access, so finding it set after a reply that never
+      // came means every choice was saved: setup finished, and a retry would find nothing to do.
+      if (
+        change === changes.at(-1) &&
+        change.kind === "device" &&
+        error instanceof ActionNotDone &&
+        error.outcome.kind === "unconfirmed"
+      ) {
+        const now = await client.getAccess().catch(() => null);
+        if (now?.devices.find((d) => d.deviceId === id)?.access === change.access) return null;
+      }
+      throw error;
+    });
+    if (result === null) return;
     if (result.message) throw new Refusal(result.message);
     if (change !== changes.at(-1)) {
       latest = await client.getAccess();

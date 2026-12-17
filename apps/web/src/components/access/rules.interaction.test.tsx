@@ -23,6 +23,7 @@ import {
   type ThreadAccessMode,
 } from "@opensteer/core";
 import { commandRequestView, type RequestView } from "@opensteer/client/host";
+import { HostTransportError } from "@opensteer/client/connections";
 import { CommandRequestPanel } from "../command-request-panel.js";
 import { ShellContext } from "../app-shell.js";
 import { AccessEditor, type Editor } from "./editor.js";
@@ -419,6 +420,29 @@ it("keeps the Mac off until a retried setup has replaced partially saved choices
     { kind: "device", access: "ask" },
   ]);
   expect(air(await client.getAccess()).apps).toMatchObject({ rule: "ask", own: null });
+});
+
+it("finishes setup when the reply to turning the Mac on is lost but it was turned on", async () => {
+  for (const lands of [true, false]) {
+    client?.dispose();
+    start();
+    await client.setAccess({ kind: "device", deviceId: macBook, access: "none" });
+    const save = client.setAccess;
+    vi.spyOn(client, "setAccess").mockImplementation(async (change, revision) => {
+      if (change.kind !== "device" || change.access !== "ask") return save(change, revision);
+      if (lands) await save(change, revision);
+      throw new HostTransportError("unreachable", { outcomeUnknown: true });
+    });
+    const draft = previewAccessChange(
+      setupAccessDraft({ deviceId: macBook, main: false, platform: "macos", name: "Mac" }),
+      { kind: "device", deviceId: macBook, access: "ask" },
+    );
+    const setup = applySetupRules(client, draft, macBook);
+    // Turned on, every choice was saved: nothing is left for a retry to do.
+    if (lands) await expect(setup).resolves.toBeUndefined();
+    else await expect(setup).rejects.toThrow();
+    expect(air(await client.getAccess()).access).toBe(lands ? "ask" : "none");
+  }
 });
 
 it("clears what an earlier setup saved on a Mac a lost reply left on", async () => {
