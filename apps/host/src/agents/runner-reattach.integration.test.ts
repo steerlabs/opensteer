@@ -1660,13 +1660,18 @@ await import(${JSON.stringify(fakeCodexAppServer)});`,
       );
       reopened.terminate();
 
-      expect(await run(active, first)).toMatchObject({
-        status: "failed",
-        failure: {
-          code: "computer_stopped",
-          message: expect.stringMatching(/^Stopped on .+\.$/u),
-        },
-      });
+      // The Home ends the Run once the stopped Runner, connected again, has attached.
+      await vi.waitFor(
+        async () =>
+          expect(await run(active, first)).toMatchObject({
+            status: "failed",
+            failure: {
+              code: "computer_stopped",
+              message: expect.stringMatching(/^Stopped on .+\.$/u),
+            },
+          }),
+        { timeout: 5_000, interval: 100 },
+      );
       expect(() => process.kill(enginePid!, 0)).toThrow(/ESRCH/);
       const machines = await active.api["machines.list"]({});
       if (!machines.ok) throw new Error(machines.error.message);

@@ -98,66 +98,71 @@ function spyRegistry() {
 }
 
 describeStore("the door with the Home's own admission", (it) => {
-  it("never runs a person's handler for any agent, and answers exactly what admitCommand does", async ({
-    storeFixture,
-  }) => {
-    const f = await storeFixture.startRunFixture(`door-${randomUUID().slice(0, 8)}`);
-    const { database } = storeFixture;
-    const connections = new AgentConnectionStore(database);
-    const connect = async (grant: AgentGrant) => {
-      const connection = await connections.create({
-        userId: f.userId,
-        label: "Agent",
-        clientName: "Agent",
-        accessMode: "full-access",
-        resource: "http://localhost/mcp",
-        expiresAt: new Date(Date.now() + 60_000),
-        grant,
-      });
-      await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-      return connection;
-    };
-    await database
-      .updateTable("threads")
-      .set({ accessMode: "full-access" })
-      .where("id", "=", f.threadId)
-      .execute();
-    await database
-      .updateTable("runs")
-      .set({ accessMode: "full-access" })
-      .where("id", "=", f.run.id)
-      .execute();
-    const everything = await connect({ scope: "everything" });
-    const selected = await connect({ scope: "selected", tasks: true, resources: [] });
-    const occurrence = await storeFixture.startTriggerOccurrence(f, `door-${randomUUID()}`);
-    const grants = new Map<string, AgentGrant>([
-      [`connection:${everything.id}`, { scope: "everything" }],
-      [`connection:${selected.id}`, { scope: "selected", tasks: true, resources: [] }],
-    ]);
-    const caller = (key: string, kind: AgentCaller["kind"]): AgentCaller =>
-      ({
-        kind,
-        key,
-        userId: f.userId as UserId,
-        accessMode: "full-access",
-        ...(grants.has(key) ? { grant: grants.get(key), connectionId: key.slice(11) } : {}),
-      }) as AgentCaller;
-    const callers = [
-      caller(`run:${f.run.id}`, "run"),
-      caller(`trigger:${occurrence.event.id}`, "program"),
-      caller(`connection:${everything.id}`, "connection"),
-      caller(`connection:${selected.id}`, "connection"),
-    ];
-    const { registry, calls } = spyRegistry();
-    const door = {
-      registry,
-      admit: agentCommandAdmission(database),
-      scope: agentCommandScope(database),
-      pluginBindingWidens: agentPluginBindingWidens(database),
-      secretDigestKey: Buffer.alloc(32, 0x33),
-    };
-    // Each caller's commands at once: the Home's pool runs them side by side.
-    for (const agent of callers)
+  // Every command there is, for one caller at a time: each has the test's whole time to itself.
+  it.for([
+    "a task's Run",
+    "an automation's program",
+    "a connection to everything",
+    "a connection to tasks",
+  ] as const)(
+    "never runs a person's handler for %s, and answers exactly what admitCommand does",
+    async (who, { storeFixture }) => {
+      const f = await storeFixture.startRunFixture(`door-${randomUUID().slice(0, 8)}`);
+      const { database } = storeFixture;
+      const connections = new AgentConnectionStore(database);
+      const connect = async (grant: AgentGrant) => {
+        const connection = await connections.create({
+          userId: f.userId,
+          label: "Agent",
+          clientName: "Agent",
+          accessMode: "full-access",
+          resource: "http://localhost/mcp",
+          expiresAt: new Date(Date.now() + 60_000),
+          grant,
+        });
+        await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
+        return connection;
+      };
+      await database
+        .updateTable("threads")
+        .set({ accessMode: "full-access" })
+        .where("id", "=", f.threadId)
+        .execute();
+      await database
+        .updateTable("runs")
+        .set({ accessMode: "full-access" })
+        .where("id", "=", f.run.id)
+        .execute();
+      const everything = await connect({ scope: "everything" });
+      const selected = await connect({ scope: "selected", tasks: true, resources: [] });
+      const occurrence = await storeFixture.startTriggerOccurrence(f, `door-${randomUUID()}`);
+      const grants = new Map<string, AgentGrant>([
+        [`connection:${everything.id}`, { scope: "everything" }],
+        [`connection:${selected.id}`, { scope: "selected", tasks: true, resources: [] }],
+      ]);
+      const caller = (key: string, kind: AgentCaller["kind"]): AgentCaller =>
+        ({
+          kind,
+          key,
+          userId: f.userId as UserId,
+          accessMode: "full-access",
+          ...(grants.has(key) ? { grant: grants.get(key), connectionId: key.slice(11) } : {}),
+        }) as AgentCaller;
+      const agent = {
+        "a task's Run": caller(`run:${f.run.id}`, "run"),
+        "an automation's program": caller(`trigger:${occurrence.event.id}`, "program"),
+        "a connection to everything": caller(`connection:${everything.id}`, "connection"),
+        "a connection to tasks": caller(`connection:${selected.id}`, "connection"),
+      }[who];
+      const { registry, calls } = spyRegistry();
+      const door = {
+        registry,
+        admit: agentCommandAdmission(database),
+        scope: agentCommandScope(database),
+        pluginBindingWidens: agentPluginBindingWidens(database),
+        secretDigestKey: Buffer.alloc(32, 0x33),
+      };
+      // The caller's commands at once: the Home's pool runs them side by side.
       await Promise.all(
         types.map(async (type) => {
           const command = sample(type, f.threadId);
@@ -203,8 +208,9 @@ describeStore("the door with the Home's own admission", (it) => {
             await expect(outcome, `${agent.key} ${type}`).resolves.toMatchObject({ status: "ask" });
         }),
       );
-    expect(calls).toEqual([]);
-  });
+      expect(calls).toEqual([]);
+    },
+  );
 
   it("points an agent's answer to a Request the person has at that Request (D6)", async ({
     storeFixture,
