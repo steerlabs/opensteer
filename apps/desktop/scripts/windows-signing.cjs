@@ -294,8 +294,8 @@ async function signWindowsProgram(file, env = process.env) {
 
 function azureSignerMode(env = process.env) {
   const raw = env.OPENSTEER_WINDOWS_SIGNER?.trim() ?? "";
-  if (!raw || raw === "trusted-signing") return "trusted-signing";
-  if (raw === "pinned-jar") return "pinned-jar";
+  if (!raw || raw === "pinned-jar") return "pinned-jar";
+  if (raw === "trusted-signing") return "trusted-signing";
   throw new Error(`Unsupported OPENSTEER_WINDOWS_SIGNER value: ${raw}`);
 }
 
