@@ -47,6 +47,7 @@ import {
   type PageGeometry,
   type PageMediaPort,
   type PageNavigationPort,
+  type PagePreviewCapture,
   type Viewport,
   type ViewportCapture,
   type ViewportCaptureRequest,
@@ -55,6 +56,7 @@ import {
   browserPageDisabledBlinkFeatures,
   browserPagePolicyScriptFor,
 } from "@opensteer/browser-runtime-core/page-policy";
+import { previewDomTreeAllows } from "@opensteer/browser-runtime-core/preview-dom";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ThisHomeAddressSet, noHomeAddresses } from "@opensteer/shared/homeAddress";
 import {
@@ -76,7 +78,11 @@ import {
 } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { createLocalTabId } from "@opensteer/core";
-import type { BrowserSurfaceId, LocalProfileBinding } from "@opensteer/protocol/browser";
+import {
+  browserTabPreviewLimits,
+  type BrowserSurfaceId,
+  type LocalProfileBinding,
+} from "@opensteer/protocol/browser";
 import type { DesktopLocalPageOpen } from "@opensteer/protocol/desktop";
 import { LocalDesktopPage } from "./local-desktop-page.js";
 import { EventEmitter } from "node:events";
@@ -475,7 +481,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       }
     };
     const track = (tabId: BrowserSurfaceId, page: ElectronBrowserPage) => {
-      const local = new LocalDesktopPage(tabId, page, runtime);
+      const local = new LocalDesktopPage(tabId, page, runtime, binding?.profileId ?? null);
       page.localTab = local;
       pages++;
       if (guest) guest.tabs++;
@@ -1583,8 +1589,11 @@ class ElectronBrowserContext implements BrowserContext {
       focusOnNavigation: false,
       navigateOnDragDrop: false,
       nodeIntegration: false,
-      // Sandboxed frame preload runs in main frames and every OOPIF.
-      nodeIntegrationInSubFrames: false,
+      // Sandboxed frame preload runs in main frames and every subframe/OOPIF. With
+      // `sandbox: true`, `nodeIntegration: false`, and `contextIsolation: true`, enabling
+      // `nodeIntegrationInSubFrames` exposes zero Node APIs to page scripts while allowing
+      // the registered `type: "frame"` preload to execute and exchange IPC in subframes.
+      nodeIntegrationInSubFrames: true,
       nodeIntegrationInWorker: false,
       offscreen: false,
       safeDialogs: true,
@@ -1789,6 +1798,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #metricsSurfaceRevision = 0;
   #renderingDemand = false;
   #placementDemand = 0;
+  #previewDemand = 0;
   #hidden = false;
   #awaitingRendererMetrics = false;
   #activeSurfaceCopies = 0;
@@ -3198,6 +3208,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     const demanded =
       this.#renderingDemand ||
       this.#placementDemand > 0 ||
+      this.#previewDemand > 0 ||
       this.#paintWaiters.size > 0 ||
       this.#activeMediaSessions > 0;
     const attached = Boolean(this.#mount?.attached);
@@ -3264,6 +3275,127 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       };
     } finally {
       release?.();
+    }
+  }
+
+  /**
+   * Debugger-free, multi-frame privacy-checked JPEG preview capture directly from the native
+   * compositor surface. Used for both bound Host previews (`Opensteer.tabPreview`) and local
+   * Desktop tabs without attaching CDP or waking/flashing hidden windows.
+   */
+  async capturePreview(options?: {
+    readonly signal?: AbortSignal;
+    readonly expectedUrl?: string;
+  }): Promise<PagePreviewCapture | null> {
+    const timeoutMs = browserTabPreviewLimits.captureMs;
+    const captureSignal = options?.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
+    const deadlineMs = Date.now() + timeoutMs;
+    if (captureSignal.aborted) return null;
+    const readEligibleUrl = (): string | null => {
+      if (
+        captureSignal.aborted ||
+        this.isClosed() ||
+        this.#webContents.isDestroyed() ||
+        this.#dialog !== null
+      )
+        return null;
+      const doc = this.nativeSurface.currentDocument();
+      if (doc.loading || doc.pendingUrl || doc.navigationError) return null;
+      if (!/^https?:\/\//u.test(doc.url)) return null;
+      if (options?.expectedUrl !== undefined && doc.url !== options.expectedUrl) return null;
+      if (this.#webContents.getURL() !== doc.url) return null;
+      return doc.url;
+    };
+    const checkAttachedDebuggerDom = async (includeChildTargets: boolean): Promise<boolean> => {
+      // Never attach webContents.debugger for previews. When a debugger is already attached
+      // (for example, an active agent session), use DOM.getDocument(pierce: true) on the root
+      // target (and any OOPIF child targets when cross-origin frames are present) to reject
+      // author closed shadow roots without adding attachments or main-world JS.
+      if (!this.#webContents.debugger?.isAttached()) return true;
+      return this.#hub.inspectAttachedPreviewDom(includeChildTargets, captureSignal);
+    };
+    const url = readEligibleUrl();
+    if (!url) return null;
+    const token = randomUUID();
+    let checked: Awaited<ReturnType<ElectronPageBridge["checkPreviewAllowed"]>> = null;
+    this.#previewDemand += 1;
+    this.#syncRenderingDemand();
+    try {
+      checked = await this.#pageBridge.checkPreviewAllowed(
+        this.#webContents,
+        token,
+        true,
+        timeoutMs,
+        {
+          signal: captureSignal,
+          deadlineMs,
+        },
+      );
+      if (!checked || readEligibleUrl() !== url) return null;
+      const domBeforeOk = await checkAttachedDebuggerDom(checked.frames.size > 0);
+      if (!domBeforeOk || readEligibleUrl() !== url) return null;
+      // Require a freshly painted compositor frame within the guarded interval so capturePage
+      // cannot return stale pixels predating the "before" DOM privacy check.
+      const painted = await this.#pageBridge.waitPreviewPaint(this.#webContents, checked, {
+        signal: captureSignal,
+        deadlineMs,
+      });
+      if (!painted || readEligibleUrl() !== url) return null;
+      let image: NativeImage;
+      try {
+        image = await this.#surfaceImage(captureSignal);
+      } catch {
+        return null;
+      }
+      if (readEligibleUrl() !== url) return null;
+      const size = image.getSize();
+      if (size.width < 1 || size.height < 1) return null;
+      const {
+        width: maxWidth,
+        height: maxHeight,
+        maxHeightRatio,
+        maxBytes,
+      } = browserTabPreviewLimits;
+      const cropHeight = Math.min(size.height, Math.round(size.width * maxHeightRatio));
+      const scale = Math.min(1, maxWidth / size.width, maxHeight / cropHeight);
+      const targetWidth = Math.max(1, Math.round(size.width * scale));
+      const targetHeight = Math.max(1, Math.round(cropHeight * scale));
+      const cropped =
+        cropHeight < size.height
+          ? image.crop({ x: 0, y: 0, width: size.width, height: cropHeight })
+          : image;
+      const picture =
+        targetWidth !== size.width || targetHeight !== cropHeight
+          ? cropped.resize({ width: targetWidth, height: targetHeight, quality: "better" })
+          : cropped;
+      const bytes = picture.toJPEG(70);
+      if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) return null;
+      const [stillAllowed, domAfterOk] = await Promise.all([
+        this.#pageBridge.checkPreviewAllowed(this.#webContents, token, false, timeoutMs, {
+          previous: checked,
+          signal: captureSignal,
+          deadlineMs,
+        }),
+        checkAttachedDebuggerDom(checked.frames.size > 0),
+      ]);
+      if (!stillAllowed || !domAfterOk || readEligibleUrl() !== url) return null;
+      return {
+        bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+        width: targetWidth,
+        height: targetHeight,
+        url,
+      };
+    } finally {
+      this.#previewDemand = Math.max(0, this.#previewDemand - 1);
+      this.#syncRenderingDemand();
+      // Unconditionally dispatch token-gated cleanup so any child frame skipped on an early
+      // post-check rejection immediately releases its renderer MutationObserver (frames whose
+      // post-check already ran ignore the matching token as a no-op).
+      if (checked) {
+        this.#pageBridge.releasePreviewGuard(this.#webContents, token, checked);
+      }
     }
   }
 
@@ -5316,6 +5448,109 @@ class ElectronDebuggerHub {
       return;
     }
     this.#pageEvent(method, record);
+  }
+
+  /**
+   * Inspects already-attached CDP DOM trees (root + optional OOPIF children via an isolated own
+   * session) to fail closed on author closed shadow roots without attaching the debugger or
+   * leaking events to active agent channels.
+   */
+  async inspectAttachedPreviewDom(
+    includeChildTargets: boolean,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (this.#webContents.isDestroyed() || !this.#debugger.isAttached()) return true;
+    const inspectDom = async (sessionId?: string): Promise<boolean> => {
+      try {
+        const doc = (await raceAbort(
+          sessionId
+            ? this.#debugger.sendCommand("DOM.getDocument", { depth: -1, pierce: true }, sessionId)
+            : this.#debugger.sendCommand("DOM.getDocument", { depth: -1, pierce: true }),
+          signal,
+        )) as { root?: unknown } | null;
+        return previewDomTreeAllows(doc?.root);
+      } catch {
+        return false;
+      }
+    };
+    if (!(await inspectDom())) return false;
+    if (!includeChildTargets) return true;
+    let ownSessionId: string | null = null;
+    let finished = false;
+    const session = this.#session;
+    const childSessionIds = new Set<string>();
+    const seenChildSessionIds = new Set<string>();
+    const pendingNested: Promise<void>[] = [];
+    let overflowed = false;
+    let attachFailed = false;
+    const enableAutoAttach = (parentSessionId: string): Promise<void> =>
+      raceAbort(
+        this.#debugger.sendCommand(
+          "Target.setAutoAttach",
+          {
+            autoAttach: true,
+            waitForDebuggerOnStart: false,
+            flatten: true,
+            filter: [{ type: "iframe", exclude: false }],
+          },
+          parentSessionId,
+        ),
+        signal,
+      )
+        .then(() => undefined)
+        .catch(() => {
+          attachFailed = true;
+        });
+    try {
+      const attachPromise = this.#attachOwn();
+      void attachPromise.then(
+        (lateSessionId) => {
+          if (finished && lateSessionId !== ownSessionId) {
+            void this.#detachOwn(lateSessionId);
+          }
+        },
+        () => undefined,
+      );
+      ownSessionId = await raceAbort(attachPromise, signal);
+      const rootOwnSessionId = ownSessionId;
+      const onOwnEvent = (method: string, params: Record<string, unknown>) => {
+        if (method !== "Target.attachedToTarget") return;
+        const childId = typeof params.sessionId === "string" ? params.sessionId : null;
+        if (!childId || seenChildSessionIds.has(childId)) return;
+        seenChildSessionIds.add(childId);
+        session.ownSessionsSeen.add(childId);
+        if (childSessionIds.size >= 64) {
+          overflowed = true;
+          return;
+        }
+        childSessionIds.add(childId);
+        this.#profileInspections.set(childId, onOwnEvent);
+        pendingNested.push(enableAutoAttach(childId));
+      };
+      this.#profileInspections.set(rootOwnSessionId, onOwnEvent);
+      await enableAutoAttach(rootOwnSessionId);
+      while (pendingNested.length > 0 && !overflowed && !attachFailed && !signal.aborted) {
+        const batch = pendingNested.splice(0);
+        await Promise.all(batch);
+      }
+      if (overflowed || attachFailed || signal.aborted) return false;
+      const verdicts = await Promise.all([...childSessionIds].map((id) => inspectDom(id)));
+      return verdicts.every(Boolean);
+    } catch {
+      return false;
+    } finally {
+      finished = true;
+      for (const childId of childSessionIds) {
+        this.#profileInspections.delete(childId);
+      }
+      if (ownSessionId) {
+        this.#profileInspections.delete(ownSessionId);
+        await this.#detachOwn(ownSessionId);
+      }
+      for (const childId of seenChildSessionIds) {
+        session.ownSessionsSeen.delete(childId);
+      }
+    }
   }
 
   /**

@@ -16,7 +16,11 @@ import {
   type NativePresentationSource,
   type PresentedSurface,
 } from "@opensteer/browser-runtime-core";
-import type { BrowserSessionId, BrowserSurfaceId } from "@opensteer/protocol/browser";
+import {
+  browserTabPreviewLimits,
+  type BrowserSessionId,
+  type BrowserSurfaceId,
+} from "@opensteer/protocol/browser";
 import {
   DesktopBrowserPresentationIdSchema,
   type DesktopBrowserAutofillInput,
@@ -703,12 +707,39 @@ export class DesktopBrowserPresentationManager {
         this.isLocal(command.sessionId)
       ) {
         const page = entry.local.page;
+        if (command.type === "capturePreview") {
+          if (
+            entry.local.profileId === null ||
+            entry.local.attachedSession !== undefined ||
+            entry.local.borrowed ||
+            !page.capturePreview
+          )
+            return { revision: 0, preview: null };
+          const captured = await page
+            .capturePreview({
+              expectedUrl: command.url,
+              signal: AbortSignal.timeout(browserTabPreviewLimits.captureMs),
+            })
+            .catch(() => null);
+          if (!captured || entry.local.attachedSession !== undefined || entry.local.borrowed)
+            return { revision: 0, preview: null };
+          return {
+            revision: 0,
+            preview: {
+              base64: Buffer.from(captured.bytes).toString("base64"),
+              width: captured.width,
+              height: captured.height,
+              url: captured.url,
+            },
+          };
+        }
         if (command.type === "discard") {
           await page.close();
           return { revision: 0, closed: true };
         }
         return { revision: 0, closed: (await page.requestHumanClose?.()) ?? false };
       }
+      if (command.type === "capturePreview") return { revision: 0, preview: null };
       // A tab-strip close can target a previously shown Host-created native
       // page after its placement was released. Never close a replacement page.
       const owner = this.#owner(sender);

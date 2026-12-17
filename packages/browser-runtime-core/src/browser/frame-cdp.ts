@@ -18,26 +18,39 @@ export class FrameCdpSessions {
   readonly #children = new Map<string, FrameCdpSession>();
   readonly #opened: (session: CdpSession) => void;
   readonly #ended: (session: CdpSession) => void;
+  readonly #onOverflow: (() => void) | undefined;
+  #overflowed = false;
   #closed = false;
   constructor(
     parent: CdpSession,
     opened: (session: CdpSession) => void,
     ended: (session: CdpSession) => void,
+    onOverflow?: () => void,
   ) {
     this.#parent = parent;
     this.#opened = opened;
     this.#ended = ended;
+    this.#onOverflow = onOverflow;
     parent.on("Target.attachedToTarget", this.#attached);
     parent.on("Target.detachedFromTarget", this.#detached);
     parent.on("Target.receivedMessageFromTarget", this.#received);
   }
+  get overflowed(): boolean {
+    return this.#overflowed;
+  }
   start(): Promise<unknown> {
-    return this.#parent.send("Target.setAutoAttach", {
-      autoAttach: true,
-      waitForDebuggerOnStart: false,
-      flatten: false,
-      filter: [{ type: "iframe", exclude: false }, { exclude: true }],
-    });
+    if (this.#closed) return Promise.reject(new Error("Frame CDP sessions already closed."));
+    return this.#parent
+      .send("Target.setAutoAttach", {
+        autoAttach: true,
+        waitForDebuggerOnStart: false,
+        flatten: false,
+        filter: [{ type: "iframe", exclude: false }, { exclude: true }],
+      })
+      .catch((error) => {
+        this.#disposeLocal();
+        throw error;
+      });
   }
   #attached = (value: unknown): void => {
     const event = attached.safeParse(value);
@@ -49,6 +62,8 @@ export class FrameCdpSessions {
     )
       return;
     if (this.#children.size >= 64) {
+      this.#overflowed = true;
+      this.#onOverflow?.();
       void this.#parent
         .send("Target.detachFromTarget", { sessionId: event.data.sessionId })
         .catch(() => undefined);
@@ -72,7 +87,7 @@ export class FrameCdpSessions {
     if (!event.success) return;
     this.#children.get(event.data.sessionId)?.receive(event.data.message);
   };
-  async close(): Promise<void> {
+  #disposeLocal(): void {
     if (this.#closed) return;
     this.#closed = true;
     this.#parent.off("Target.attachedToTarget", this.#attached);
@@ -83,6 +98,10 @@ export class FrameCdpSessions {
       this.#ended(child);
     }
     this.#children.clear();
+  }
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#disposeLocal();
     void this.#parent
       .send("Target.setAutoAttach", {
         autoAttach: false,

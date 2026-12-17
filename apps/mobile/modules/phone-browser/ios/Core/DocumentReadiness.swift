@@ -16,6 +16,10 @@ public struct DocumentReadiness: Sendable {
     if navigating || document == nil { pending[frame] = token }
     else { ready[frame] = token }
   }
+  public mutating func remove(frame: String) {
+    ready.removeValue(forKey: frame)
+    pending.removeValue(forKey: frame)
+  }
   public mutating func invalidate() {
     document = nil
     navigating = false

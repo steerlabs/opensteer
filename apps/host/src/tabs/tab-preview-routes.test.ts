@@ -111,6 +111,32 @@ describe("tab preview HTTP routes", () => {
     });
     expect(getOther.statusCode).toBe(404);
 
+    // Valid x-tab-url header succeeds; invalid non-HTTP(S) URL is rejected with 400.
+    const putWithUrl = await app.inject({
+      method: "PUT",
+      url: `/v1/tabs/${tab1}/preview`,
+      headers: {
+        authorization: "Bearer user-a",
+        "content-type": "image/jpeg",
+        "x-tab-generation": "3",
+        "x-tab-url": "https://example.com/page",
+      },
+      payload: jpeg,
+    });
+    expect(putWithUrl.statusCode).toBe(200);
+
+    const putBadUrl = await app.inject({
+      method: "PUT",
+      url: `/v1/tabs/${tab1}/preview`,
+      headers: {
+        authorization: "Bearer user-a",
+        "content-type": "image/jpeg",
+        "x-tab-url": "javascript:alert(1)",
+      },
+      payload: jpeg,
+    });
+    expect(putBadUrl.statusCode).toBe(400);
+
     await app.close();
   });
 });

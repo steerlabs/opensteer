@@ -192,6 +192,7 @@ export function publishLocalTab(
     security: tab.security,
     history: tab.history ?? undefined,
     residency: tab.residency,
+    ...(existing && existing.url !== url ? { preview: null } : {}),
   };
   if (existing) {
     // Mount, dialog, progress, and geometry notifications don't change the tab list.

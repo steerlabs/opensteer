@@ -283,6 +283,7 @@ export class TabPreviewService {
 
         const result = await this.#repository.setPreview(ownerId, tabId, {
           generation: input.generation,
+          url: input.url,
           page: input.page,
           isCurrent: current,
           ref,

@@ -15,6 +15,7 @@ import {
   BrowserSessionTabOpenCommandSchema,
   browserBasicInputAllows,
   browserHostMethods,
+  browserTabPreviewLimits,
   type BrowserActionBindingSchema,
   type BrowserActionResult,
   type BrowserAttachTicketClaims,
@@ -37,6 +38,7 @@ import {
 import { z } from "zod";
 import { decodeBase64Url } from "@opensteer/shared/base64url";
 import { safeMessage } from "@opensteer/shared/safeMessage";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { ProtocolError } from "@opensteer/protocol";
 import { pageBrowserTabs } from "@opensteer/protocol/browser-actions";
 import { PhoneCdpSession } from "./cdp.js";
@@ -481,15 +483,24 @@ export class PhoneBrowserManager {
     );
   }
 
-  async captureLocalPreview(surfaceId: string): Promise<{
-    readonly uri: string;
-    readonly bytes: Uint8Array;
-    readonly width: number;
-    readonly height: number;
-    readonly deploymentId: string;
-    readonly generation: number;
-    readonly documentId: string;
-  } | null> {
+  async captureLocalPreview(surfaceId: string): Promise<
+    | {
+        readonly uri: string;
+        readonly bytes: Uint8Array;
+        readonly width: number;
+        readonly height: number;
+        readonly deploymentId: string;
+        readonly generation: number;
+        readonly documentId: string;
+      }
+    | {
+        readonly protected: true;
+        readonly deploymentId: string;
+        readonly generation: number;
+        readonly documentId: string;
+      }
+    | null
+  > {
     const tab = this.#localTab(surfaceId);
     if (!tab || typeof this.#native.capturePreview !== "function") return null;
     const { generation, documentId, url } = tab.metadata;
@@ -508,13 +519,22 @@ export class PhoneBrowserManager {
         expectedUrl: url,
       });
       if (
-        !result?.base64 ||
+        !result ||
         epoch !== this.#epoch ||
         this.#tabs.get(surfaceId) !== tab ||
         tab.metadata.url !== url ||
         !this.isPreviewCurrent(identity)
       )
         return null;
+      if ("protected" in result && result.protected) {
+        return {
+          protected: true,
+          deploymentId,
+          generation,
+          documentId,
+        };
+      }
+      if (!("base64" in result) || !result.base64) return null;
       // Hermes doesn't always expose atob. Native returns padded standard Base64.
       const bytes = decodeBase64Url(
         result.base64
@@ -1724,6 +1744,16 @@ export class PhoneBrowserManager {
           else this.#markSessionClosed(session, parsed.surfaceId);
           result = { outcome: session.tabs.size ? "tab-closed" : "session-closed" };
           await this.#publish(session);
+        } else if (method === browserHostMethods.tabPreview) {
+          const parsed = z
+            .strictObject({
+              surfaceId: BrowserSurfaceIdSchema,
+              documentId: z.string().min(1),
+            })
+            .parse(parameters);
+          result = {
+            data: await this.#captureHostTabPreview(session, parsed.surfaceId, parsed.documentId),
+          };
         } else {
           const tab = this.#requireTab(session, parameters?.surfaceId);
           if (tab.metadata.navigationFailed)
@@ -1769,6 +1799,72 @@ export class PhoneBrowserManager {
         requestId: message.requestId,
         error: protocolError(error),
       });
+    }
+  }
+
+  /** Host-triggered privacy-checked thumbnail for live saved phone browser tabs (including agent-driven covered tabs). */
+  async #captureHostTabPreview(
+    session: PhoneSession,
+    surfaceId: string,
+    documentId: string,
+  ): Promise<string | null> {
+    if (
+      this.#disposed ||
+      this.#lifecyclePhase !== "active" ||
+      session.closing ||
+      session.identity.kind !== "profile-local" ||
+      !session.identity.binding.bindingId ||
+      this.#profileErased(session.identity.binding) ||
+      typeof this.#native.capturePreview !== "function"
+    )
+      return null;
+    const tab = session.tabs.get(surfaceId);
+    const eligible = (current: PhoneTab | undefined): current is PhoneTab =>
+      !!current &&
+      this.#tabs.get(surfaceId) === current &&
+      (current.state === "live-visible" || current.state === "live-covered") &&
+      !current.dialog &&
+      !current.metadata.loading &&
+      !current.metadata.pendingUrl &&
+      !current.metadata.navigationFailed &&
+      !current.metadata.navigationError &&
+      current.metadata.documentId === documentId &&
+      /^https?:\/\//u.test(current.metadata.url);
+    if (!eligible(tab)) return null;
+    const { generation, url } = tab.metadata;
+    const epoch = this.#epoch;
+    try {
+      const result = await withTimeout(
+        this.#native.capturePreview({
+          epoch,
+          surfaceId,
+          maxWidth: browserTabPreviewLimits.width,
+          quality: 75,
+          expectedGeneration: generation,
+          expectedDocumentId: documentId,
+          expectedUrl: url,
+        }),
+        browserTabPreviewLimits.captureMs,
+        { timeoutError: () => new Error("Tab preview timed out.") },
+      );
+      if (
+        !result ||
+        "protected" in result ||
+        !result.base64 ||
+        epoch !== this.#epoch ||
+        session.closing ||
+        this.#profileErased(session.identity.binding) ||
+        !eligible(session.tabs.get(surfaceId)) ||
+        tab.metadata.generation !== generation ||
+        tab.metadata.url !== url
+      )
+        return null;
+      const padding = result.base64.endsWith("==") ? 2 : result.base64.endsWith("=") ? 1 : 0;
+      const decodedBytes = Math.floor((result.base64.length * 3) / 4) - padding;
+      if (decodedBytes <= 0 || decodedBytes > browserTabPreviewLimits.maxBytes) return null;
+      return result.base64;
+    } catch {
+      return null;
     }
   }
 

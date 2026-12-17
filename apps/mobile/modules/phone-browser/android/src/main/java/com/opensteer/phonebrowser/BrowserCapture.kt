@@ -28,21 +28,55 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool, private val pr
     return try { pool.await(future) } catch (error: Throwable) { future.completeExceptionally(error); throw error }
   }
 
-  private fun previewable(tab: NativeTab, url: String?): Boolean {
+  private fun previewBaseEligible(tab: NativeTab, url: String?): Boolean {
     val view = tab.view ?: return false
     return pool.isForeground && !tab.creating && tab.live && view.isAttachedToWindow &&
       runCatching { pool.ledger.state(tab.id) == TabState.LIVE }.getOrDefault(false) &&
       tab.document.isDone && !tab.document.isCompletedExceptionally && !tab.failed && !tab.loading &&
-      tab.initialDestination == null && tab.navigation.pending == null && !previewBlocked(tab) &&
+      tab.initialDestination == null && tab.navigation.pending == null &&
       (tab.url.startsWith("https://") || tab.url.startsWith("http://")) &&
       view.url == tab.url && (url == null || tab.url == url)
   }
 
+  private fun evaluatePreviewDom(
+    browser: android.webkit.WebView,
+    token: String,
+    phase: String,
+    ttlMs: Int,
+    onResult: (String?) -> Unit,
+  ) {
+    var settled = false
+    val timeout = Runnable {
+      if (settled) return@Runnable
+      settled = true
+      onResult(null)
+    }
+    pool.main.postDelayed(timeout, 1500L)
+    try {
+      browser.evaluateJavascript(previewDomCheckScript(token, phase, ttlMs)) { raw ->
+        if (settled) return@evaluateJavascript
+        settled = true
+        pool.main.removeCallbacks(timeout)
+        onResult(raw?.trim()?.removeSurrounding("\""))
+      }
+    } catch (_: Throwable) {
+      if (!settled) {
+        settled = true
+        pool.main.removeCallbacks(timeout)
+        onResult(null)
+      }
+    }
+  }
+
+  private fun cleanupPreviewDom(browser: android.webkit.WebView, token: String) {
+    runCatching { browser.evaluateJavascript(previewDomCheckScript(token, "cleanup", 0), null) }
+  }
+
   /**
-   * Lightweight JPEG thumbnail of a live local profile tab for the Tabs switcher write-through cache.
-   * Draws a scaled bitmap directly on the main thread, recycles it immediately after JPEG compression,
-   * and performs JPEG compression + Base64 encoding off the UI thread. Always resolves `null` cleanly
-   * on stale, unmounted, guest, busy, or zero-size tabs.
+   * Lightweight privacy-checked JPEG thumbnail of a live local profile tab for the Tabs switcher.
+   * Checks visible/focused sensitive fields and mid-capture DOM mutations before and after drawing,
+   * fails closed on cross-origin iframes (Android WebView lacks isolated subframe worlds), recycles
+   * bitmaps immediately after JPEG compression, and encodes off the UI thread.
    */
   fun preview(input: PreviewRecord, promise: Promise) {
     if (coordinator.isClosed) {
@@ -69,10 +103,14 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool, private val pr
       val browser = tab?.view
       val documentId = tab?.documentId
       val previewToken = tab?.storeHandle?.let(::previewTokenFor)
-      if (tab == null || browser == null || previewToken == null || !previewable(tab, input.expectedUrl) ||
+      if (tab == null || browser == null || previewToken == null || !previewBaseEligible(tab, input.expectedUrl) ||
         !PreviewCapturePolicy.matches(tab.generation, documentId, expectedGeneration, input.expectedDocumentId)
       ) {
         promise.resolve(null)
+        return@post
+      }
+      if (previewBlocked(tab)) {
+        promise.resolve(mapOf("protected" to true))
         return@post
       }
       val dimensions = PreviewCapturePolicy.targetDimensions(browser.width, browser.height, input.maxWidth)
@@ -88,60 +126,240 @@ internal class BrowserCapture(private val pool: PhoneBrowserPool, private val pr
       val generation = tab.generation
       val url = tab.url
       val quality = PreviewCapturePolicy.clampQuality(input.quality)
-      val bitmap = try {
-        Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-      } catch (_: Throwable) {
-        coordinator.releaseSlot()
-        promise.resolve(null)
-        return@post
+      val guardToken = UUID.randomUUID().toString()
+      val isSameDocument = {
+        !coordinator.isClosed &&
+          pool.gate.epoch == epoch &&
+          pool.tabs[tab.id] === tab &&
+          tab.view === browser &&
+          tab.generation == generation &&
+          tab.documentId == documentId &&
+          isPreviewTokenValid(tab.storeHandle, previewToken) &&
+          previewBaseEligible(tab, url)
       }
-      try {
-        val canvas = Canvas(bitmap)
-        // The bitmap clips the bottom of tall pages. Keep both axes at the same scale.
-        val scale = targetWidth.toFloat() / browser.width
-        canvas.scale(scale, scale)
-        // Drawing the view directly skips its parent's scroll transform (as in View.drawToBitmap).
-        canvas.translate(-browser.scrollX.toFloat(), -browser.scrollY.toFloat())
-        browser.draw(canvas)
-      } catch (_: Throwable) {
-        bitmap.recycle()
-        coordinator.releaseSlot()
-        promise.resolve(null)
-        return@post
-      }
-      coordinator.submit(
-        encodeOnWorker = {
-          val jpeg = ByteArrayOutputStream().use { output ->
-            if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) output.toByteArray() else null
-          }
-          if (jpeg != null && jpeg.size <= PreviewCapturePolicy.MAX_JPEG_BYTES) {
-            Base64.encodeToString(jpeg, Base64.NO_WRAP)
-          } else {
-            null
-          }
-        },
-        recycleResource = { bitmap.recycle() },
-        deliverOnMain = { base64 ->
-          val stillValid = base64 != null &&
-            pool.gate.epoch == epoch &&
-            pool.tabs[tab.id] === tab &&
-            tab.view === browser &&
-            tab.generation == generation &&
-            tab.documentId == documentId &&
-            isPreviewTokenValid(tab.storeHandle, previewToken) &&
-            previewable(tab, url)
-          if (stillValid) {
-            promise.resolve(mapOf("base64" to base64, "width" to targetWidth, "height" to targetHeight))
-          } else {
+
+      evaluatePreviewDom(browser, guardToken, "before", 4500) { beforeVerdict ->
+        if (!isSameDocument()) {
+          cleanupPreviewDom(browser, guardToken)
+          coordinator.releaseSlot()
+          promise.resolve(null)
+          return@evaluatePreviewDom
+        }
+        if (previewBlocked(tab) || beforeVerdict != "ok") {
+          cleanupPreviewDom(browser, guardToken)
+          coordinator.releaseSlot()
+          promise.resolve(mapOf("protected" to true))
+          return@evaluatePreviewDom
+        }
+        val bitmap = try {
+          Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+        } catch (_: Throwable) {
+          cleanupPreviewDom(browser, guardToken)
+          coordinator.releaseSlot()
+          promise.resolve(null)
+          return@evaluatePreviewDom
+        }
+        try {
+          val canvas = Canvas(bitmap)
+          // The bitmap clips the bottom of tall pages. Keep both axes at the same scale.
+          val scale = targetWidth.toFloat() / browser.width
+          canvas.scale(scale, scale)
+          // Drawing the view directly skips its parent's scroll transform (as in View.drawToBitmap).
+          canvas.translate(-browser.scrollX.toFloat(), -browser.scrollY.toFloat())
+          browser.draw(canvas)
+        } catch (_: Throwable) {
+          bitmap.recycle()
+          cleanupPreviewDom(browser, guardToken)
+          coordinator.releaseSlot()
+          promise.resolve(null)
+          return@evaluatePreviewDom
+        }
+        evaluatePreviewDom(browser, guardToken, "after", 0) { afterVerdict ->
+          if (!isSameDocument()) {
+            bitmap.recycle()
+            cleanupPreviewDom(browser, guardToken)
+            coordinator.releaseSlot()
             promise.resolve(null)
+            return@evaluatePreviewDom
           }
-        },
-        cancelSettlement = { promise.resolve(null) },
-      )
+          if (previewBlocked(tab) || afterVerdict != "ok") {
+            bitmap.recycle()
+            cleanupPreviewDom(browser, guardToken)
+            coordinator.releaseSlot()
+            promise.resolve(mapOf("protected" to true))
+            return@evaluatePreviewDom
+          }
+          coordinator.submit(
+            encodeOnWorker = {
+              val jpeg = ByteArrayOutputStream().use { output ->
+                if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) output.toByteArray() else null
+              }
+              if (jpeg != null && jpeg.size <= PreviewCapturePolicy.MAX_JPEG_BYTES) {
+                Base64.encodeToString(jpeg, Base64.NO_WRAP)
+              } else {
+                null
+              }
+            },
+            recycleResource = { bitmap.recycle() },
+            deliverOnMain = { base64 ->
+              if (!isSameDocument()) {
+                promise.resolve(null)
+              } else if (previewBlocked(tab)) {
+                promise.resolve(mapOf("protected" to true))
+              } else if (base64 != null) {
+                promise.resolve(mapOf("base64" to base64, "width" to targetWidth, "height" to targetHeight))
+              } else {
+                promise.resolve(null)
+              }
+            },
+            cancelSettlement = { promise.resolve(null) },
+          )
+        }
+      }
     }
     if (!posted) {
       promise.resolve(null)
     }
+  }
+
+  private fun previewDomCheckScript(token: String, phase: String, ttlMs: Int): String {
+    val quotedToken = org.json.JSONObject.quote(token)
+    val quotedPhase = org.json.JSONObject.quote(phase)
+    return """
+      ((token, mode, timeout) => {
+        const key = Symbol.for("__opensteer_preview_guard__");
+        const sensitivePattern = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[^\s]+)(?:$|\s)/i;
+        const isSensitive = (el) => el.type === "password" || sensitivePattern.test(el.getAttribute("autocomplete") || "");
+        const isFrame = (el) => el.localName === "iframe" || el.localName === "frame";
+        const canHostShadow = (tag) => tag.includes("-") || /^(?:article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(tag);
+        const isVisible = (el) => {
+          if (typeof el.checkVisibility === "function") {
+            try { return el.checkVisibility(); } catch {}
+          }
+          const st = getComputedStyle(el);
+          return st.display !== "none" && st.visibility !== "hidden" && st.visibility !== "collapse" && el.getClientRects().length > 0;
+        };
+        if (mode === "cleanup") {
+          if (document[key] && document[key].token === token) document[key].cleanup();
+          return "ok";
+        }
+        if (mode === "after") {
+          const existing = document[key];
+          if (!existing || existing.token !== token) { existing && existing.cleanup(); return "blocked"; }
+          existing.drain();
+          const tainted = existing.tainted;
+          existing.cleanup();
+          if (tainted) return "blocked";
+        } else if (document[key]) {
+          document[key].cleanup();
+        }
+        let guard = null;
+        let attachRoot = null;
+        if (mode === "before") {
+          const abort = new AbortController();
+          const observers = [];
+          const observedRoots = new Set();
+          let cleaned = false;
+          const subtreeHasRelevant = (node, budget, checkClosedHost) => {
+            if (--budget.remaining < 0) return true;
+            if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) return false;
+            if (node.nodeType === 1) {
+              if (isSensitive(node) || isFrame(node)) return true;
+              const sh = node.shadowRoot || null;
+              if (sh && subtreeHasRelevant(sh, budget, checkClosedHost)) return true;
+              if (!sh && (checkClosedHost ? canHostShadow(node.localName) : node.localName.includes("-"))) return true;
+            }
+            const w = document.createTreeWalker(node, NodeFilter.SHOW_ELEMENT);
+            for (let cur = w.nextNode(); cur; cur = w.nextNode()) {
+              if (--budget.remaining < 0) return true;
+              if (isSensitive(cur) || isFrame(cur)) return true;
+              const sh = cur.shadowRoot || null;
+              if (sh && subtreeHasRelevant(sh, budget, checkClosedHost)) return true;
+              if (!sh && (checkClosedHost ? canHostShadow(cur.localName) : cur.localName.includes("-"))) return true;
+            }
+            return false;
+          };
+          const inspectRecords = (records) => {
+            if (!guard || guard.tainted || records.length === 0) return;
+            const budget = { remaining: 2000 };
+            for (const rec of records) {
+              if (rec.type === "characterData") {
+                const p = rec.target.parentNode;
+                if (p && p.nodeType === 1 && p.localName === "style") { guard.tainted = true; return; }
+                continue;
+              }
+              if (rec.type === "childList") {
+                if (rec.target.nodeType === 1 && rec.target.localName === "style") { guard.tainted = true; return; }
+                for (let i = 0; i < rec.addedNodes.length; i++) {
+                  const n = rec.addedNodes[i];
+                  if (n.nodeType === 1 && (n.localName === "style" || n.localName === "link")) { guard.tainted = true; return; }
+                  if (subtreeHasRelevant(n, budget, true)) { guard.tainted = true; return; }
+                }
+                for (let i = 0; i < rec.removedNodes.length; i++) {
+                  const n = rec.removedNodes[i];
+                  if (n.nodeType === 1 && (n.localName === "style" || n.localName === "link")) { guard.tainted = true; return; }
+                  if (subtreeHasRelevant(n, budget, true)) { guard.tainted = true; return; }
+                }
+                continue;
+              }
+              if (rec.type === "attributes" && rec.target.nodeType === 1) {
+                const t = rec.target;
+                const a = rec.attributeName || "";
+                if ((a === "type" || a === "autocomplete" || a === "src" || a === "srcdoc") &&
+                    (t.localName === "input" || t.localName === "textarea" || isFrame(t) || isSensitive(t))) {
+                  guard.tainted = true; return;
+                }
+                if (t.localName === "style" || t.localName === "link") { guard.tainted = true; return; }
+                if (subtreeHasRelevant(t, budget, false)) { guard.tainted = true; return; }
+              }
+            }
+          };
+          const cleanup = () => {
+            if (cleaned) return;
+            cleaned = true;
+            clearTimeout(timer);
+            abort.abort();
+            for (const obs of observers) obs.disconnect();
+            observers.length = 0;
+            observedRoots.clear();
+            if (document[key] === guard) delete document[key];
+          };
+          const timer = setTimeout(cleanup, Math.max(0, timeout));
+          guard = { token, tainted: false, cleanup, drain: () => { for (const obs of observers) inspectRecords(obs.takeRecords()); } };
+          Object.defineProperty(document, key, { value: guard, configurable: true, writable: true });
+          attachRoot = (root) => {
+            if (observedRoots.has(root)) return;
+            observedRoots.add(root);
+            root.addEventListener("focusin", () => { if (guard) guard.tainted = true; }, { capture: true, signal: abort.signal });
+            if (typeof MutationObserver === "function") {
+              const obs = new MutationObserver((records) => inspectRecords(records));
+              obs.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
+              observers.push(obs);
+            }
+          };
+        }
+        const fail = (code) => { guard && guard.cleanup(); return code; };
+        const roots = [document];
+        let remaining = 50000;
+        for (const root of roots) {
+          attachRoot && attachRoot(root);
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (--remaining < 0) return fail("blocked");
+            if (node.shadowRoot) roots.push(node.shadowRoot);
+            if (isFrame(node)) {
+              if (!isVisible(node)) continue;
+              let frameDoc = null;
+              try { frameDoc = node.contentDocument; } catch {}
+              if (!frameDoc) return fail("cross-origin");
+              roots.push(frameDoc);
+            }
+            if (isSensitive(node) && (node === root.activeElement || isVisible(node))) return fail("blocked");
+          }
+        }
+        return "ok";
+      })($quotedToken, $quotedPhase, $ttlMs)
+    """.trimIndent()
   }
 
   private fun previewTokenFor(storeHandle: String): Long? {

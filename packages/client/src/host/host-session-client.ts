@@ -275,6 +275,8 @@ export interface HttpHostClientOptions {
   readonly fetch?: Fetch;
   /** Synchronous read of the cached Authorization header for direct binary media (mobile). */
   readonly authorizationHeader?: () => string | null;
+  /** Async refresh of the Authorization header when direct binary media hits a stale credential. */
+  readonly refreshAuthorizationHeader?: () => Promise<string | null>;
   /** See `HttpHostApiClientOptions.pacedUploads`. */
   readonly pacedUploads?: boolean;
   /** Absent means the platform reports nothing, and the client never suspends. */
@@ -775,13 +777,19 @@ export class HttpHostClient {
     tabId: string,
     preview: import("@opensteer/core").TabPreview,
   ): import("./tab-preview.js").TabPreviewSource | null {
+    if (this.#disposed) return null;
     const deploymentId = this.#snapshot.deploymentId;
     if (!deploymentId) return null;
     const uri = new URL(
       `/v1/tabs/${encodeURIComponent(tabId)}/preview/${encodeURIComponent(preview.ref)}`,
       this.#baseUrl,
     ).toString();
-    const auth = this.#authorizationHeader?.() ?? null;
+    let auth: string | null = null;
+    try {
+      auth = this.#authorizationHeader?.() ?? null;
+    } catch {
+      auth = null;
+    }
     return {
       uri,
       ...(auth ? { headers: { Authorization: auth } } : {}),
@@ -789,6 +797,18 @@ export class HttpHostClient {
       width: preview.width,
       height: preview.height,
     };
+  }
+  refreshTabPreviewAuth(): Promise<string | null> {
+    if (this.#disposed || !this.#refreshAuthorizationHeader) return Promise.resolve(null);
+    if (!this.#refreshingPreviewAuth) {
+      this.#refreshingPreviewAuth = Promise.resolve()
+        .then(() => this.#refreshAuthorizationHeader!())
+        .catch(() => null)
+        .finally(() => {
+          this.#refreshingPreviewAuth = null;
+        });
+    }
+    return this.#refreshingPreviewAuth;
   }
   async exportEverything(): Promise<{ readonly blob: Blob; readonly filename: string }> {
     const url = new URL("/maintenance/v1/archive", this.#baseUrl).toString();
@@ -832,12 +852,13 @@ export class HttpHostClient {
     tabId: string,
     bytes: Uint8Array,
     mediaType: "image/webp" | "image/jpeg" | "image/png",
-    options?: { readonly generation?: number },
+    options?: { readonly generation?: number; readonly url?: string },
   ): Promise<import("@opensteer/core").TabPreview | null> {
     if (this.#disposed || this.#snapshot.session !== "authenticated") return null;
     const url = new URL(`/v1/tabs/${encodeURIComponent(tabId)}/preview`, this.#baseUrl).toString();
     const headers: Record<string, string> = { "content-type": mediaType };
     if (options?.generation !== undefined) headers["x-tab-generation"] = String(options.generation);
+    if (options?.url !== undefined) headers["x-tab-url"] = options.url;
     const body =
       bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
         ? (bytes.buffer as ArrayBuffer)
@@ -930,10 +951,13 @@ export class HttpHostClient {
   readonly #viewerPlatform: "mac" | "pc" | null;
   readonly #origin: Omit<MessageOrigin, "timeZone"> | undefined;
   readonly #authorizationHeader: (() => string | null) | undefined;
+  readonly #refreshAuthorizationHeader: (() => Promise<string | null>) | undefined;
+  #refreshingPreviewAuth: Promise<string | null> | null = null;
   constructor(options: HttpHostClientOptions) {
     this.#presence = options.presence;
     this.#origin = options.origin;
     this.#authorizationHeader = options.authorizationHeader;
+    this.#refreshAuthorizationHeader = options.refreshAuthorizationHeader;
     this.#prepareSocket = options.prepareSocket;
     this.#currentApiVersion = options.currentApiVersion;
     this.#realtimeLiveness = options.realtimeLiveness;

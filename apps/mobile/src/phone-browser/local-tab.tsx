@@ -10,9 +10,11 @@ import {
 } from "react";
 import {
   bindLocalTabPreviewRef,
+  releaseLocalTabPreviewUpload,
   rememberLocalTabPreview,
   type HostClient,
 } from "@opensteer/client/host";
+import { forgetTabStill } from "@opensteer/client/react";
 import type { PagePresence } from "../ui/page-presence.js";
 import type {
   PhoneBrowserManager,
@@ -79,6 +81,57 @@ function sameLocalTabSlice(left: LocalTabSlice, right: LocalTabSlice): boolean {
 }
 
 /** The native view belongs to the route. The Host viewer only supplies shared metadata. */
+const pendingTabUploads = new Map<string, Promise<void>>();
+const latestTabCaptureSeq = new Map<string, number>();
+const lastUploadedPreviewDigests = new WeakMap<
+  HostClient,
+  Map<string, { readonly doc: string; readonly digest: string; readonly ref: string }>
+>();
+
+function uploadedDigestsOf(client: HostClient) {
+  let map = lastUploadedPreviewDigests.get(client);
+  if (!map) {
+    map = new Map();
+    lastUploadedPreviewDigests.set(client, map);
+  }
+  return map;
+}
+
+function previewBytesDigest(bytes: Uint8Array): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]!;
+    h1 = Math.imul(h1 ^ b, 0x01000193);
+    h2 = Math.imul(h2 ^ (b + i), 0x85ebca6b);
+  }
+  return `${bytes.length}:${h1 >>> 0}:${h2 >>> 0}`;
+}
+
+function nextTabCaptureSeq(key: string): number {
+  const next = (latestTabCaptureSeq.get(key) ?? 0) + 1;
+  latestTabCaptureSeq.set(key, next);
+  return next;
+}
+
+function enqueueTabUpload(key: string, seq: number, run: () => Promise<void>): Promise<void> {
+  const previous = pendingTabUploads.get(key) ?? Promise.resolve();
+  const tail = previous
+    .catch(() => undefined)
+    .then(async () => {
+      if (latestTabCaptureSeq.get(key) !== seq) return;
+      await run();
+    })
+    .finally(() => {
+      if (pendingTabUploads.get(key) === tail) {
+        pendingTabUploads.delete(key);
+        if (latestTabCaptureSeq.get(key) === seq) latestTabCaptureSeq.delete(key);
+      }
+    });
+  pendingTabUploads.set(key, tail);
+  return tail;
+}
+
 export function LocalPhoneTab(props: {
   readonly presence: PagePresence;
   readonly connected: boolean;
@@ -167,27 +220,44 @@ export function LocalPhoneTab(props: {
     };
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
-    const capture = async (retry: boolean) => {
+    const capture = async (retry: boolean, exit = false) => {
       // Only start on the live page. An upload may finish after this same document was parked.
       if (!manager.getTabPresentation(surfaceId)?.mount) return;
       const row = currentRow();
-      if (!row) {
+      const rowUrl = row?.url;
+      if (!row || !rowUrl) {
         // The Host can still be publishing the URL of a locally committed navigation.
         if (active && retry) timer = setTimeout(take, 800);
         return;
       }
       const previous = latest.current;
+      // Never throttle exit captures by time: digest deduplication avoids redundant uploads on
+      // unchanged pages while guaranteeing rapid exits after a sensitive field reveal still check
+      // protection and withhold any earlier clean thumbnail.
       if (
         previous &&
         samePage(previous.page, page) &&
-        (previous.pending || Date.now() - previous.at < 3000)
+        (previous.pending || (!exit && Date.now() - previous.at < 3000))
       )
         return;
       const request = { page, at: Date.now(), pending: true };
       latest.current = request;
-      const rowGeneration = tabRowGeneration(row);
+      const rowGeneration = row.generation;
       const shot = await manager.captureLocalPreview(surfaceId).catch(() => null);
       request.pending = false;
+      const uploadKey = `${deploymentId}:${surfaceId}`;
+      if (shot && "protected" in shot) {
+        if (
+          shot.deploymentId === deploymentId &&
+          shot.generation === page.nativeGeneration &&
+          shot.documentId === page.documentId
+        ) {
+          nextTabCaptureSeq(uploadKey);
+          uploadedDigestsOf(hostClient).delete(uploadKey);
+          forgetTabStill(hostClient, surfaceId, { untilCleanCapture: true });
+        }
+        return;
+      }
       if (
         !shot ||
         shot.deploymentId !== deploymentId ||
@@ -206,7 +276,8 @@ export function LocalPhoneTab(props: {
         return (
           latest.current === request &&
           now &&
-          tabRowGeneration(now) === rowGeneration &&
+          now.url === rowUrl &&
+          now.generation === rowGeneration &&
           manager.isPreviewCurrent({
             deploymentId,
             surfaceId,
@@ -216,30 +287,69 @@ export function LocalPhoneTab(props: {
         );
       };
       if (!stillCurrent()) return;
-      rememberLocalTabPreview(hostClient, surfaceId, {
+      const documentKey = `${shot.generation}:${shot.documentId}`;
+      const docIdentity = `${rowGeneration ?? ""}:${documentKey}:${rowUrl}`;
+      const digest = previewBytesDigest(shot.bytes);
+      const digests = uploadedDigestsOf(hostClient);
+      const lastUploaded = digests.get(uploadKey);
+      if (
+        lastUploaded &&
+        lastUploaded.doc === docIdentity &&
+        lastUploaded.digest === digest &&
+        typeof row.preview?.ref === "string" &&
+        row.preview.ref === lastUploaded.ref
+      ) {
+        return;
+      }
+      const captureSeq = nextTabCaptureSeq(uploadKey);
+      const localCacheKey = rememberLocalTabPreview(hostClient, surfaceId, {
         uri: shot.uri,
         width: shot.width,
         height: shot.height,
         origin: address.origin,
+        url: rowUrl,
+        ...(rowGeneration === undefined ? {} : { generation: rowGeneration }),
+        documentKey,
       });
-      const preview = await hostClient.uploadTabPreview?.(
-        surfaceId,
-        shot.bytes,
-        "image/jpeg",
-        ...(rowGeneration === undefined ? [] : [{ generation: rowGeneration }]),
-      );
-      if (preview && stillCurrent()) bindLocalTabPreviewRef(hostClient, surfaceId, preview);
+      if (localCacheKey === null) return;
+      const cacheKeyArg = typeof localCacheKey === "string" ? localCacheKey : undefined;
+      let bound = false;
+      let uploadedRef: string | null = null;
+      try {
+        await enqueueTabUpload(uploadKey, captureSeq, async () => {
+          if (!stillCurrent()) return;
+          const preview = await hostClient.uploadTabPreview?.(surfaceId, shot.bytes, "image/jpeg", {
+            ...(rowGeneration === undefined ? {} : { generation: rowGeneration }),
+            url: rowUrl,
+          });
+          uploadedRef = preview?.ref ?? null;
+          if (preview && stillCurrent() && latestTabCaptureSeq.get(uploadKey) === captureSeq) {
+            bound = true;
+            if (typeof preview.ref === "string" && preview.ref.length > 0) {
+              digests.set(uploadKey, { doc: docIdentity, digest, ref: preview.ref });
+              while (digests.size > 64) {
+                const oldest = digests.keys().next().value;
+                if (oldest === undefined) break;
+                digests.delete(oldest);
+              }
+            }
+            bindLocalTabPreviewRef(hostClient, surfaceId, preview, cacheKeyArg);
+          }
+        });
+      } finally {
+        if (!bound) releaseLocalTabPreviewUpload(hostClient, surfaceId, cacheKeyArg, uploadedRef);
+      }
     };
     // Give the committed page a chance to paint while its WebView is still attached. A quick
     // exit or a later scroll gets a fresh attempt before the host's passive cleanup parks it.
-    const take = (retry = false) => {
-      void capture(retry).catch(() => undefined);
+    const take = (retry = false, exit = false) => {
+      void capture(retry, exit).catch(() => undefined);
     };
     timer = setTimeout(() => take(true), 400);
     return () => {
       active = false;
       clearTimeout(timer);
-      take();
+      take(false, true);
     };
   }, [deploymentId, hostClient, manager, page, props.presence.interactive, ready]);
   useEffect(() => {
@@ -272,12 +382,4 @@ export function LocalPhoneTab(props: {
         : null}
     </>
   );
-}
-
-/** The Host tab row's generation, when the row carries one. */
-function tabRowGeneration(tab: object): number | undefined {
-  const generation = (tab as { readonly generation?: unknown }).generation;
-  return typeof generation === "number" && Number.isSafeInteger(generation) && generation >= 1
-    ? generation
-    : undefined;
 }

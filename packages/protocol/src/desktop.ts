@@ -1996,6 +1996,12 @@ const DesktopLocalPageCommandSchema = z.discriminatedUnion("type", [
     sessionId: BrowserSessionIdSchema,
     tabId: BrowserSurfaceIdSchema,
   }),
+  z.strictObject({
+    type: z.literal("capturePreview"),
+    sessionId: BrowserSessionIdSchema,
+    tabId: BrowserSurfaceIdSchema,
+    url: PageOpenUrlSchema,
+  }),
 ]);
 
 export const DesktopBrowserPresentationUpdateInputSchema = z.union([
@@ -2020,6 +2026,18 @@ export type DesktopBrowserPresentationUpdateInput = z.infer<
 export const DesktopBrowserPresentationUpdateResultSchema = z.strictObject({
   sessionId: BrowserSessionIdSchema.optional(),
   closed: z.boolean().optional(),
+  preview: z
+    .strictObject({
+      base64: z
+        .string()
+        .min(1)
+        .max(256 * 1024),
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+      url: z.string().max(16_384),
+    })
+    .nullable()
+    .optional(),
   revision: DesktopBrowserPresentationRevisionSchema,
 });
 export type DesktopBrowserPresentationUpdateResult = z.infer<

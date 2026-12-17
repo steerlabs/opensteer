@@ -33,8 +33,10 @@ export function TabPicture(props: {
     }),
     [cacheKey, headers, uri],
   );
-  // Recreating the headers object is not a new attempt at the same image.
-  const attempt = useMemo(() => Symbol(), [cacheKey, uri]);
+  // Recreating the headers object with the same credential is not a new attempt,
+  // but a refreshed Authorization header must retry the image cleanly.
+  const authHeader = headers?.Authorization ?? headers?.authorization ?? null;
+  const attempt = useMemo(() => Symbol(), [authHeader, cacheKey, uri]);
   const [failed, setFailed] = useState<symbol | null>(null);
   const loading = useRef<symbol | null>(null);
   useLayoutEffect(() => {

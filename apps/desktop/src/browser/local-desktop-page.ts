@@ -26,6 +26,7 @@ export class LocalDesktopPage implements NativePresentationSource {
   readonly sessionId = createBrowserSessionId();
   readonly tabId: BrowserSurfaceId;
   readonly page: BrowserPage;
+  readonly profileId: string | null;
   readonly #runtime: NativePresentationSource;
   #remote: BrowserSessionId | undefined;
   #borrowed = false;
@@ -51,9 +52,15 @@ export class LocalDesktopPage implements NativePresentationSource {
   };
   readonly #placements = new Set<() => void>();
 
-  constructor(tabId: BrowserSurfaceId, page: BrowserPage, runtime: NativePresentationSource) {
+  constructor(
+    tabId: BrowserSurfaceId,
+    page: BrowserPage,
+    runtime: NativePresentationSource,
+    profileId: string | null = null,
+  ) {
     this.tabId = tabId;
     this.page = page;
+    this.profileId = profileId;
     this.#runtime = runtime;
     this.#bind();
     page.onClose(() => {

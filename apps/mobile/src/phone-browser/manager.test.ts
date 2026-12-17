@@ -370,6 +370,81 @@ describe("phone browser manager", () => {
     expect(capture).not.toHaveBeenCalled();
   });
 
+  test("forwards protected local preview refusals and serves Host Opensteer.tabPreview for live saved tabs only", async () => {
+    const fixture = await setup("ios", {
+      initialNavigation: { operationKey: "host-preview", url: "https://example.com/article" },
+    });
+    await fixture.present();
+    const { documentId } = fixture.reference();
+
+    // Protected refusal from native capturePreview propagates cleanly to LocalPhoneTab.
+    vi.spyOn(fixture.native, "capturePreview").mockResolvedValueOnce({ protected: true });
+    await expect(fixture.manager.captureLocalPreview(fixture.surfaceId)).resolves.toMatchObject({
+      protected: true,
+      deploymentId: fixture.deploymentId,
+      documentId,
+    });
+
+    // Host-triggered Opensteer.tabPreview returns base64 for a live saved tab.
+    const requestPreview = async (
+      target: typeof fixture,
+      surfaceId: string,
+      docId: string,
+    ): Promise<unknown> => {
+      const requestId = uuid();
+      await target.client({
+        type: "cdp.command",
+        requestId,
+        command: {
+          method: "Opensteer.tabPreview",
+          parameters: { surfaceId, documentId: docId },
+        },
+      });
+      return target
+        .server()
+        .findLast((msg) => msg.type === "cdp.result" && msg.requestId === requestId);
+    };
+
+    expect(await requestPreview(fixture, fixture.surfaceId, documentId)).toMatchObject({
+      type: "cdp.result",
+      result: { data: "AQ==" },
+    });
+
+    // Protected refusal, oversized image (>128 KiB Host wire limit), or stale documentId returns { data: null }.
+    vi.spyOn(fixture.native, "capturePreview").mockResolvedValueOnce({ protected: true });
+    expect(await requestPreview(fixture, fixture.surfaceId, documentId)).toMatchObject({
+      type: "cdp.result",
+      result: { data: null },
+    });
+    vi.spyOn(fixture.native, "capturePreview").mockResolvedValueOnce({
+      base64: Buffer.alloc(128 * 1024 + 1, 0xff).toString("base64"),
+      width: 512,
+      height: 512,
+    });
+    expect(await requestPreview(fixture, fixture.surfaceId, documentId)).toMatchObject({
+      type: "cdp.result",
+      result: { data: null },
+    });
+    expect(await requestPreview(fixture, fixture.surfaceId, "stale-doc")).toMatchObject({
+      type: "cdp.result",
+      result: { data: null },
+    });
+
+    // Guest tabs never return a Host tab preview.
+    const guest = await setup("ios", {
+      identity: { kind: "fresh" },
+      tabRestoreVersion: 1,
+      initialNavigation: { operationKey: "guest-preview", url: "https://example.com/guest" },
+    });
+    const guestLocal = guest.manager.localPresentation(guest.deploymentId, guest.surfaceId)!;
+    await guest.manager.presentTab(guestLocal, "guest-host");
+    const { documentId: guestDocId } = guest.reference();
+    expect(await requestPreview(guest, guest.surfaceId, guestDocId)).toMatchObject({
+      type: "cdp.result",
+      result: { data: null },
+    });
+  });
+
   test.each(["ios", "android"] as const)(
     "%s opens a native profile without an initial URL at about:blank",
     async (platform) => {
@@ -2516,6 +2591,7 @@ test("descriptors declare only the actually qualified platform abilities", () =>
       wireVersion: 2,
       basicInput: 1,
       surfaceState: 1,
+      tabPreview: 1,
       localProfileStorage: { engine: platform === "ios" ? "wkwebview" : "android-webview" },
     });
     for (const omitted of [
@@ -2527,7 +2603,6 @@ test("descriptors declare only the actually qualified platform abilities", () =>
       "signIn",
       "hostOperations",
       "mobileViewport",
-      "tabPreview",
     ])
       expect(descriptor).not.toHaveProperty(omitted);
     expect(descriptor.agentActions).toBe(platform === "ios" ? 1 : undefined);

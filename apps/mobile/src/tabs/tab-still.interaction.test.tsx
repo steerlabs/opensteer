@@ -522,6 +522,67 @@ describe("a grid card's preview", () => {
     expect(document.body.textContent).toBe("");
     expect(pending).toEqual([]);
   });
+
+  it("refreshes a stale Authorization header at most once per connection lifecycle even with rotating credentials", async () => {
+    const tokens = ["Bearer expired", "Bearer fresh-1", "Bearer fresh-2", "Bearer fresh-3"];
+    let index = 0;
+    const refresh = vi.fn(async () => {
+      index = Math.min(index + 1, tokens.length - 1);
+      return tokens[index]!;
+    });
+    client = {
+      ...home(),
+      tabPreviewSource: (tabId: string, preview: NonNullable<Tab["preview"]>) => ({
+        cacheKey: `dep:${tabId}:${preview.ref}`,
+        headers: { Authorization: tokens[index]! },
+        height: preview.height,
+        uri: `https://home.example/tabs/${tabId}/preview/${preview.ref}`,
+        width: preview.width,
+      }),
+      refreshTabPreviewAuth: refresh,
+    } as unknown as HostClient;
+    const tab = { ...page, preview: persisted };
+    await draw(<Preview tab={tab} />);
+    expect((drawn.props.at(-1)!["source"] as { headers?: Record<string, string> }).headers).toEqual(
+      {
+        Authorization: "Bearer expired",
+      },
+    );
+    // First 401 triggers refreshTabPreviewAuth and retries once with the fresh header & same cacheKey.
+    await act(async () => imageError()());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(pending).toEqual([]);
+    expect((drawn.props.at(-1)!["source"] as { headers?: Record<string, string> }).headers).toEqual(
+      {
+        Authorization: "Bearer fresh-1",
+      },
+    );
+    expect(drawn.props.at(-1)!["recyclingKey"]).toBe(`dep:${page.tabId}:saved`);
+    expect(document.body.textContent).toBe("");
+
+    // Even if the provider would keep rotating credentials (fresh-2, fresh-3), a second error on the
+    // same (connection lifecycle, cacheKey) does NOT refresh again and immediately falls back.
+    await act(async () => imageError()());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(pending).toHaveLength(1);
+    await answer(0, still("fallback"));
+    expect(seen.get(page.tabId)).toBe("data:image/jpeg;base64,fallback");
+  });
+
+  it("keeps legacy still fallback withheld after untilCleanCapture protection even when preview ref is null", async () => {
+    const noPreview = { ...page, preview: null };
+    client = {
+      ...home(),
+      getSnapshot: () => ({
+        ...home().getSnapshot(),
+        tabs: { get: (id: string) => (id === noPreview.tabId ? noPreview : undefined) },
+      }),
+    } as unknown as HostClient;
+    forgetTabStill(client, noPreview.tabId, { untilCleanCapture: true });
+    await draw(<Preview tab={noPreview} />);
+    expect(seen.get(noPreview.tabId)).toBeNull();
+    expect(pending).toHaveLength(0);
+  });
 });
 
 describe("a card's picture", () => {
@@ -595,6 +656,22 @@ describe("a card's picture", () => {
     expect(report).toHaveBeenCalledExactlyOnceWith("second");
     await draw(picture("second"));
     expect(document.body.textContent).toBe("Unavailable");
+    // A refreshed Authorization header value starts a new attempt for the same cacheKey.
+    await draw(
+      <TabPicture
+        fallback="Unavailable"
+        onDisplay={displayed}
+        onError={report}
+        picture={{
+          cacheKey: "second",
+          headers: { authorization: "Bearer fresh" },
+          height: 300,
+          uri: "https://home.example/second",
+          width: 400,
+        }}
+      />,
+    );
+    expect(document.body.textContent).toBe("");
     await draw(picture("third"));
     expect(document.body.textContent).toBe("");
     expect(drawn.props.at(-1)!["recyclingKey"]).toBe("third");

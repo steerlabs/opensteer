@@ -969,6 +969,7 @@ export class TabService implements TabServicePort {
         row.previewRef !== null && row.previewWidth !== null && row.previewHeight !== null
           ? { ref: row.previewRef, width: row.previewWidth, height: row.previewHeight }
           : null,
+      generation: row.generation,
       ...(row.kind === "page"
         ? {
             url: row.url!,

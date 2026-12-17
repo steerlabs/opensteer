@@ -132,6 +132,7 @@ function runnerTarget(options: {
   readonly clipboard?: boolean | undefined;
   readonly connectionCommands?: boolean;
   readonly tabRestoreVersion?: boolean;
+  readonly tabPreview?: boolean;
   readonly environmentIds?: readonly EnvironmentId[];
   readonly label?: string;
   readonly runnerId?: RunnerId;
@@ -192,6 +193,7 @@ function runnerTarget(options: {
             surfaceState: options.surfaceState ? 1 : undefined,
             mobileViewport: options.mobileViewport,
             tabRestoreVersion: options.tabRestoreVersion ?? false,
+            ...(options.tabPreview ? { tabPreview: true } : {}),
             sharedControl: options.sharedControl ?? true,
             editing: options.editing === true ? 1 : options.editing || undefined,
             clipboard: options.clipboard,
@@ -5911,6 +5913,7 @@ function freshService(options: {
   readonly requireAgentAccess?: (runnerId: RunnerId) => Promise<void>;
   readonly surfaceState?: boolean | undefined;
   readonly tabRestoreVersion?: boolean;
+  readonly tabPreview?: boolean;
   readonly history?: BrowserHistoryStore;
   readonly navigationAttribution?: boolean;
   readonly onHistoryChanged?: (ownerId: UserId, profileId: BrowserProfileId) => void;
@@ -5967,6 +5970,7 @@ function freshService(options: {
       surfaceState: options.surfaceState,
       mobileViewport: options.mobileViewport,
       tabRestoreVersion: options.tabRestoreVersion ?? false,
+      ...(options.tabPreview ? { tabPreview: true } : {}),
       navigationAttributionVersion: options.navigationAttribution ?? options.history !== undefined,
       sharedControl: options.sharedControl ?? true,
       passkeys: options.passkeys === true,
@@ -14642,5 +14646,331 @@ describe("pooled identity open authority precheck and outage refusal words (pool
     expect(gate.held).toBe(0);
     controlAuth.onDetached?.();
     expect(gate.viewers).toBe(0);
+  });
+
+  it("captures settled previews after agent activity on saved tabs while skipping Guest tabs and subscribed viewers", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+      targetedStreaming: true,
+    });
+    const ownerId = createId("user");
+    const repository = new MemoryBrowserRepository(ownerId);
+    const backing: BrowserSessionRepository = repository;
+    const profile = repository.addHostedProfile("Agent Preview Profile");
+    const tabs = memoryTabs();
+    const onKeep = vi.fn(async (_tabId: string) => undefined);
+    const stills = new TabStills({ onKeep });
+    const clock = new ManualClock(1_000);
+    const service = freshService({
+      keys,
+      repository,
+      runtime,
+      tabs: tabs.store,
+      tabStills: stills,
+      tabPreview: true,
+      tabRestoreVersion: true,
+      activityClock: clock,
+      actorMetadataTimeoutMs: 25,
+    });
+
+    const previewBytes = await sharp({
+      create: { background: "#246", channels: 3, height: 288, width: 512 },
+    })
+      .jpeg()
+      .toBuffer();
+
+    const previewRequests: Array<{ surfaceId: string; documentId?: string }> = [];
+    const actorTokens: string[] = [];
+    const send = WebSocket.prototype.send;
+    vi.spyOn(WebSocket.prototype, "send").mockImplementation(function (this: WebSocket, ...args) {
+      Reflect.apply(send, this, args);
+      const [data] = args;
+      if (typeof data !== "string") return;
+      const parsed = BrowserClientMessageSchema.safeParse(JSON.parse(data));
+      if (!parsed.success || parsed.data.type !== "cdp.command") return;
+      if (parsed.data.actorToken) actorTokens.push(parsed.data.actorToken);
+      if (parsed.data.command.method === browserHostMethods.tabPreview) {
+        const params = parsed.data.command.parameters as {
+          surfaceId: string;
+          documentId?: string;
+        };
+        previewRequests.push(params);
+        runtime.sendServer({
+          type: "cdp.result",
+          requestId: parsed.data.requestId,
+          result: {
+            data: previewBytes.toString("base64"),
+            width: 512,
+            height: 288,
+          },
+        });
+        return;
+      }
+      runtime.sendServer({
+        type: "cdp.result",
+        requestId: parsed.data.requestId,
+        result: {},
+      });
+    });
+
+    const runId = createId("run");
+    const threadId = createId("thread");
+    const authority = { agentBindingId: `run:${runId}`, ownerId };
+    vi.spyOn(repository, "listBrowserSessionViewers").mockResolvedValue({ userIds: [ownerId] });
+    vi.spyOn(backing, "resolvePlaceActors").mockResolvedValue([
+      {
+        agentBindingId: authority.agentBindingId,
+        ownerId,
+        runId,
+        owner: { kind: "task" as const, threadId },
+        generation: 1,
+        lineageThreadIds: [threadId],
+      },
+    ]);
+
+    const opened = await service.openAgentSession({
+      ...authority,
+      profileId: profile.id,
+    });
+    const cdp = await service.attachCdpForAgent(
+      { ...authority, sessionId: opened.session.id },
+      () => undefined,
+    );
+    await withTimeout(cdp.request({ method: "Browser.getVersion" }), 1_000, {
+      timeoutError: () => new Error("initial CDP command timed out"),
+    });
+
+    const actorToken = actorTokens[0];
+    expect(actorToken).toEqual(expect.any(String));
+
+    // Publish two tabs: page-1 is still loading, page-2 is live and watched by a viewer.
+    runtime.publishTabs({
+      surfaces: [
+        {
+          id: "page-1",
+          active: true,
+          title: "Loading",
+          url: "https://example.test/agent-page",
+          documentId: "doc-1",
+          geometryRevision: 1,
+          loading: true,
+        },
+        {
+          id: "page-2",
+          active: false,
+          title: "Watched",
+          url: "https://example.test/watched-page",
+          documentId: "doc-2",
+          geometryRevision: 1,
+          loading: false,
+        },
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(service.pageInventory(opened.session.id)?.records.get("page-1")?.documentId).toBe(
+        "doc-1",
+      ),
+    );
+    for (const [id, url] of [
+      ["page-1", "https://example.test/agent-page"],
+      ["page-2", "https://example.test/watched-page"],
+    ] as const) {
+      await tabs.add({
+        id,
+        kind: "page",
+        ownerId,
+        profileId: profile.id,
+        pageBinding: {
+          lineageId: opened.session.id,
+          sessionId: opened.session.id,
+          surfaceId: id,
+        },
+        title: id,
+        url,
+      } as never);
+    }
+
+    // Subscribe a viewer to page-2 so settled agent activity skips duplicate capture there.
+    const viewerPeer = new RecordingPeer("viewer-page-2");
+    const viewer = await service.attach(ownerId, opened.session.id, viewerPeer, {
+      ...consumerOptions(),
+      mode: "watch",
+    });
+    await viewer.handle(
+      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-2" })),
+      false,
+    );
+
+    // Emit agent activity on both pages.
+    runtime.sendServer({
+      type: "browser.activity",
+      actorToken,
+      surfaceId: "page-1",
+      seq: 1,
+      geometryRevision: 1,
+      pointer: null,
+    });
+    runtime.sendServer({
+      type: "browser.activity",
+      actorToken,
+      surfaceId: "page-2",
+      seq: 2,
+      geometryRevision: 1,
+      pointer: null,
+    });
+    await withTimeout(cdp.request({ method: "Browser.getVersion" }), 1_000, {
+      timeoutError: () => new Error("activity barrier timed out"),
+    });
+
+    // Advance past acting window: page-1 is still loading (deferred, not dropped), page-2 has a viewer (skipped).
+    clock.advanceBy(20_000);
+    await withTimeout(cdp.request({ method: "Browser.getVersion" }), 1_000, {
+      timeoutError: () => new Error("settled acting barrier timed out"),
+    });
+    expect(previewRequests).toEqual([]);
+
+    // Finish loading page-1 with a new URL (which schedules a 100ms deferred descriptor flush).
+    // Verify that #capturePagePreview flushes the new URL to TabStore BEFORE capturing & calling onKeep,
+    // and that a transient capture miss retries once via the activity clock.
+    let committedUrlAtKeep: string | null = null;
+    onKeep.mockImplementation(async (tabId) => {
+      committedUrlAtKeep = (await tabs.store.get(ownerId, tabId as never))?.url ?? null;
+    });
+    let firstPreviewMiss = true;
+    const prevSendImpl = (
+      WebSocket.prototype.send as ReturnType<typeof vi.spyOn>
+    ).getMockImplementation()!;
+    vi.spyOn(WebSocket.prototype, "send").mockImplementation(function (this: WebSocket, ...args) {
+      const [data] = args;
+      if (typeof data === "string") {
+        const parsed = BrowserClientMessageSchema.safeParse(JSON.parse(data));
+        if (
+          parsed.success &&
+          parsed.data.type === "cdp.command" &&
+          parsed.data.command.method === browserHostMethods.tabPreview &&
+          firstPreviewMiss
+        ) {
+          firstPreviewMiss = false;
+          Reflect.apply(send, this, args);
+          const params = parsed.data.command.parameters as {
+            surfaceId: string;
+            documentId?: string;
+          };
+          previewRequests.push(params);
+          runtime.sendServer({
+            type: "cdp.result",
+            requestId: parsed.data.requestId,
+            result: { data: null },
+          });
+          return;
+        }
+      }
+      return prevSendImpl.apply(this, args);
+    });
+    runtime.publishTabs({
+      surfaces: [
+        {
+          id: "page-1",
+          active: true,
+          title: "Loaded",
+          url: "https://example.test/agent-page-v2",
+          documentId: "doc-1-v2",
+          geometryRevision: 1,
+          loading: false,
+        },
+        {
+          id: "page-2",
+          active: false,
+          title: "Watched",
+          url: "https://example.test/watched-page",
+          documentId: "doc-2",
+          geometryRevision: 1,
+          loading: false,
+        },
+      ],
+    });
+    // First attempt flushes descriptor update first, then misses transiently.
+    await vi.waitFor(() => {
+      expect(previewRequests).toEqual([{ surfaceId: "page-1", documentId: "doc-1-v2" }]);
+    });
+    expect(onKeep).not.toHaveBeenCalled();
+    // Advance clock 800ms to fire the single transient retry; TabStore ALREADY has the committed URL!
+    clock.advanceBy(800);
+    await vi.waitFor(() => {
+      expect(previewRequests).toEqual([
+        { surfaceId: "page-1", documentId: "doc-1-v2" },
+        { surfaceId: "page-1", documentId: "doc-1-v2" },
+      ]);
+      expect(onKeep).toHaveBeenCalledOnce();
+    });
+    expect(committedUrlAtKeep).toBe("https://example.test/agent-page-v2");
+
+    // Guest session (profileId === null): never captures settled agent previews.
+    const guestRunId = createId("run");
+    const guestAuthority = { agentBindingId: `run:${guestRunId}`, ownerId };
+    vi.spyOn(backing, "resolvePlaceActors").mockResolvedValue([
+      {
+        agentBindingId: guestAuthority.agentBindingId,
+        ownerId,
+        runId: guestRunId,
+        owner: { kind: "task" as const, threadId },
+        generation: 1,
+        lineageThreadIds: [threadId],
+      },
+    ]);
+    const guestOpened = await service.openAgentSession({
+      ...guestAuthority,
+      fresh: true,
+    });
+    const guestCdp = await service.attachCdpForAgent(
+      { ...guestAuthority, sessionId: guestOpened.session.id },
+      () => undefined,
+    );
+    await withTimeout(guestCdp.request({ method: "Browser.getVersion" }), 1_000, {
+      timeoutError: () => new Error("guest CDP command timed out"),
+    });
+    const guestActorToken = actorTokens.at(-1);
+    expect(guestActorToken).toEqual(expect.any(String));
+    runtime.publishTabs({
+      surfaces: [
+        {
+          id: "guest-page",
+          active: true,
+          title: "Guest",
+          url: "https://example.test/guest",
+          documentId: "doc-guest",
+          geometryRevision: 1,
+          loading: false,
+        },
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(
+        service.pageInventory(guestOpened.session.id)?.records.get("guest-page")?.documentId,
+      ).toBe("doc-guest"),
+    );
+    runtime.sendServer({
+      type: "browser.activity",
+      actorToken: guestActorToken,
+      surfaceId: "guest-page",
+      seq: 1,
+      geometryRevision: 1,
+      pointer: null,
+    });
+    await withTimeout(guestCdp.request({ method: "Browser.getVersion" }), 1_000, {
+      timeoutError: () => new Error("guest activity barrier timed out"),
+    });
+    clock.advanceBy(20_000);
+    await withTimeout(guestCdp.request({ method: "Browser.getVersion" }), 1_000, {
+      timeoutError: () => new Error("guest settled barrier timed out"),
+    });
+    expect(previewRequests).toEqual([
+      { surfaceId: "page-1", documentId: "doc-1-v2" },
+      { surfaceId: "page-1", documentId: "doc-1-v2" },
+    ]);
+
+    viewer.close();
+    cdp.close();
+    guestCdp.close();
   });
 });
