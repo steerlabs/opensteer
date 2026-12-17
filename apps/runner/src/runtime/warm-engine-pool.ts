@@ -210,6 +210,11 @@ export class WarmEnginePool {
     return this.#idle.size;
   }
 
+  /** Containment execution IDs of engines currently parked idle in this pool. */
+  idleScopes(): readonly string[] {
+    return [...this.#idle.values()].map(({ engine }) => engine.scope);
+  }
+
   #oldest(): [ThreadId, Idle] {
     return [...this.#idle].reduce((left, right) => (right[1].since < left[1].since ? right : left));
   }

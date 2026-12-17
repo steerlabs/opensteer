@@ -28,6 +28,8 @@ export interface BrowserPage {
   readonly fonts?: BrowserPageFonts;
   /** An origin the page's one action is about to need, warmed up early. */
   readonly preconnect?: string;
+  /** An address the page goes on to by itself, such as an app's; a button offers the same one. */
+  readonly refresh?: string;
   readonly title: string;
 }
 
@@ -50,7 +52,7 @@ export function renderBrowserPage(page: BrowserPage): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark"><meta name="theme-color" content="#080808">
-<title>${escapeHtml(page.title)}</title>${page.preconnect ? `<link rel="preconnect" href="${escapeHtml(page.preconnect)}">` : ""}${fonts}<style>${pageStyles}</style></head>
+<title>${escapeHtml(page.title)}</title>${page.refresh ? `<meta http-equiv="refresh" content="0;url=${escapeHtml(page.refresh)}">` : ""}${page.preconnect ? `<link rel="preconnect" href="${escapeHtml(page.preconnect)}">` : ""}${fonts}<style>${pageStyles}</style></head>
 <body>${page.body}</body></html>`;
 }
 

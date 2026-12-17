@@ -346,9 +346,9 @@ export function useConnectionDot(connection: ClientConnection): {
 }
 
 /**
- * The connection's notice, for the line that names where the agents run (the sidebar and the
- * Settings footer): read here so the shell stays the one reader of connection notices, and that
- * line turns asleep or not responding together with the pill.
+ * The connection's notice, for the Settings footer's line that names where the agents run: read
+ * here so the shell stays the one reader of connection notices, and that line turns asleep or not
+ * responding together with the pill.
  */
 export function useConnectionNotice(connection: ClientConnection | null): ClientIssue | null {
   const state = useClientConnection(connection);

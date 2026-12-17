@@ -274,9 +274,21 @@ integration("Opensteer Account host", () => {
         });
         expect(resumed.statusCode, resumed.body).toBe(302);
         const callback = new URL(resumed.headers.location as string);
-        expect(callback.pathname).toBe("/api/auth/error");
+        expect(callback.pathname).toBe("/sign-in/failed");
         expect(callback.searchParams.has("code")).toBe(false);
         expect(callback.searchParams.has("state")).toBe(false);
+        // Apple's own word for a person who pressed Cancel.
+        const cancelled = await enabled.inject({
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            origin: "https://appleid.apple.com",
+          },
+          method: "POST",
+          payload: "error=user_cancelled_authorize&state=apple-state",
+          url: "/api/auth/callback/apple",
+        });
+        expect(cancelled.statusCode, cancelled.body).toBe(200);
+        expect(cancelled.body).toContain('name="error" value="access_denied"');
       } finally {
         await enabled.close();
       }
@@ -305,7 +317,7 @@ integration("Opensteer Account host", () => {
     const missing = await server.inject({ method: "GET", url: "/consent" });
     expect(missing.statusCode).toBe(400);
     expect(missing.headers["content-type"]).toContain("text/html");
-    expect(missing.body).toContain("That request expired");
+    expect(missing.body).toContain("This sign-in page expired");
     expect(missing.body).not.toContain('name="decision"');
 
     const invalidPost = await server.inject({
@@ -319,7 +331,7 @@ integration("Opensteer Account host", () => {
     });
     expect(invalidPost.statusCode).toBe(400);
     expect(invalidPost.headers["content-type"]).toContain("text/html");
-    expect(invalidPost.body).toContain("That request expired");
+    expect(invalidPost.body).toContain("This sign-in page expired");
   });
 
   it("answers a browser with a page and an API client with JSON when a request fails", async () => {

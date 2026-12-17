@@ -582,7 +582,9 @@ describe("hosted OAuth provider callback", () => {
       expect(response.headers["content-security-policy"]).not.toContain("sandbox");
       expect(response.headers["content-security-policy"]).not.toContain("navigate-to");
       expect(response.body).toContain('http-equiv="refresh"');
-      expect(response.body).toMatch(/class="btn btn--primary[^"]*" href="[^"]+">Open Opensteer</u);
+      expect(response.body).toMatch(
+        /class="btn btn--primary[^"]*" href="[^"]+">Open desktop app</u,
+      );
       expect(response.body).toContain(
         status === "held"
           ? "Finishing in Opensteer"
@@ -651,7 +653,7 @@ describe("hosted OAuth provider callback", () => {
       const response = await handoffResponse();
       const withoutScript = response.body.replace(/<script[\s\S]*?<\/script>/gu, "");
       expect(withoutScript).toContain(`href="${appReturn.replaceAll("&", "&amp;")}"`);
-      expect(withoutScript).toContain("Open Opensteer");
+      expect(withoutScript).toContain("Open desktop app");
     });
   });
 

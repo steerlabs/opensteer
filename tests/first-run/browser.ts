@@ -3,9 +3,10 @@
  * at the browser: it loads the authorization page the app opened, is sent to the account
  * service's own sign-in page, opens the App Review sign-in at its own address with the same
  * request, fills in its form, accepts its consent page and returns
- * where that sends a browser, which is the app's own callback address (macOS would then hand it
- * to the app). Every page and every answer is the account service's; this only does what a
- * browser does with them: follow redirects, keep cookies, send the form's fields and its origin.
+ * the address the page after that opens, which is the app's own callback (macOS would then hand
+ * it to the app). Every page and every answer is the account service's; this only does what a
+ * browser does with them: follow redirects and refreshes, keep cookies, send the form's fields
+ * and its origin.
  */
 
 import { request as httpRequest } from "node:http";
@@ -110,8 +111,8 @@ export async function signInAtAccount(input: {
   const consent = pageForm(consentPage.page, "/consent");
   consent.fields.set("decision", "accept");
   const done = await submit(consent);
-  if (!done.left) throw new Error("Consent did not send the browser back to the app");
-  return { callback: done.left.toString(), visited };
+  if (!done.page) throw new Error("Consent left the browser on no page of the account service's");
+  return { callback: pageRefresh(done.page).toString(), visited };
 }
 
 /** One request as a browser sends it: only the headers given, no redirect followed. */
@@ -154,6 +155,16 @@ function navigation(
     outgoing.setTimeout(30_000, () => outgoing.destroy(new Error(`${url.pathname} timed out`)));
     outgoing.end(body);
   });
+}
+
+/** Where a page sends its browser by itself. */
+function pageRefresh(page: { readonly html: string; readonly url: URL }): URL {
+  for (const [, tag] of page.html.matchAll(/<meta\b([^>]*)>/giu)) {
+    if (attribute(tag!, "http-equiv") !== "refresh") continue;
+    const address = /^0;url=(.+)$/u.exec(attribute(tag!, "content") ?? "")?.[1];
+    if (address) return new URL(address, page.url);
+  }
+  throw new Error(`${page.url.pathname} sends its browser nowhere`);
 }
 
 /** A form on a page, found by where it posts, with the values its hidden fields carry. */

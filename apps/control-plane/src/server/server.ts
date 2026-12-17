@@ -27,9 +27,11 @@ import { accountConsentPresentation, maximumOAuthQueryLength } from "../account/
 import {
   oauthProviderAuthServerMetadata,
   oauthProviderOpenIdConfigMetadata,
+  verifyOAuthQueryParams,
 } from "@better-auth/oauth-provider";
 import {
   controlPlaneAuthPath,
+  signInFailedPath,
   type ControlPlaneAuth,
   type ControlPlaneAuthenticator,
 } from "../auth/auth.js";
@@ -40,13 +42,15 @@ import { ControlPlaneError } from "./errors.js";
 import { loadPageFonts } from "../portal/page-fonts.js";
 import {
   accountFrontDoorBody,
-  authorizationRestartBody,
   browserPagePolicyWithScript,
   consentBody,
+  desktopReturnPage,
   errorPageBody,
   sendBrowserPage,
   appReviewSignInBody,
   signInBody,
+  signInEndedBody,
+  signInEndedTitle,
   unavailableSignInBody,
 } from "../portal/pages.js";
 import { browserPlatform } from "../portal/platform.js";
@@ -82,6 +86,10 @@ import {
 
 const maxHttpBodyBytes = 1 * 1_024 * 1_024;
 const OAuthClientBodySchema = z.object({ client_id: z.string() });
+/** How Google and Apple say that the person chose not to sign in. */
+const declinedAtProvider = new Set(["access_denied", "user_cancelled_authorize"]);
+/** What Better Auth reports when a browser came back to a sign-in that is over or isn't its own. */
+const lapsedSignInErrors = new Set(["state_mismatch", "state_not_found"]);
 const UiFormSchema = z
   .strictObject({
     oauth_query: z.string().max(maximumOAuthQueryLength).optional(),
@@ -259,9 +267,12 @@ export async function createControlPlaneServer(
         store: dependencies.store,
       })
     : undefined;
+  // Here, where every response leaves, so that no route can send a browser to the desktop app
+  // and leave its tab on the page before.
   app.addHook("onSend", async (_request, reply, payload) => {
+    const page = desktopReturnPage(reply, fonts);
     secureBrowserResponse(reply);
-    return payload;
+    return page ?? payload;
   });
 
   app.get("/healthz", async () => ({ ok: true }));
@@ -364,15 +375,17 @@ export async function createControlPlaneServer(
               content: `<form id="callback" method="post" action="${url.pathname}">${fields}<noscript><button class="btn btn--primary btn--large" type="submit">Continue</button></noscript></form>`,
             })}<script nonce="${nonce}">document.getElementById("callback").submit()</script>`,
             fonts,
-            policy: browserPagePolicyWithScript(nonce, ["form-action 'self'"]),
+            // No `form-action`: it would also hold where the answer goes on to, the app or the
+            // website that asked, and leave the browser here.
+            policy: browserPagePolicyWithScript(nonce),
             title: "Signing in · Opensteer",
           });
         }
         requireExactOrigin(request, dependencies.publicOrigin.origin);
         url.search = parameters.toString();
       } else if (request.method === "GET") {
-        // Better Auth copies provider error text into its redirect. Keep a closed error code.
-        if (url.searchParams.has("error")) url.searchParams.set("error", "provider_sign_in_failed");
+        const error = url.searchParams.get("error");
+        if (error !== null) url.searchParams.set("error", closedProviderError(error));
         url.searchParams.delete("error_description");
       } else {
         throw new ControlPlaneError("bad_request", "Invalid sign-in callback");
@@ -464,12 +477,12 @@ function registerAccountPages(
   const { googleSignIn, appleSignIn, appReviewSignIn } = dependencies;
   const sendAccountPage = (reply: FastifyReply, title: string, body: string) =>
     sendBrowserPage(reply, { body, fonts, title });
-  const sendAuthorizationRestartPage = (reply: FastifyReply) =>
-    sendBrowserPage(reply.code(400), {
-      body: authorizationRestartBody(),
-      fonts,
-      title: "That request expired · Opensteer",
-    });
+  const sendSignInEndedPage = (reply: FastifyReply, expired = true) =>
+    sendAccountPage(
+      reply.code(400),
+      `${signInEndedTitle(expired)} · Opensteer`,
+      signInEndedBody({ expired, platform: browserPlatform(reply.request.headers) }),
+    );
   const requireAccountHost = accountHostGuard(portal);
   /**
    * Signs this browser out of its Account session. Better Auth's sign-out clears the cookie even
@@ -541,6 +554,32 @@ function registerAccountPages(
       ? async (request, reply) => sendAppReviewSignInPage(reply, signInRequest(request))
       : unavailablePage,
   );
+  /**
+   * Where a sign-in that failed ends. The app that asked is told, as OAuth has it, so it stops
+   * waiting; only a sign-in that lapsed, or one with no request this server signed, ends here.
+   */
+  app.get(signInFailedPath, async (request, reply) => {
+    requireAccountHost(request);
+    void reply.header("cache-control", "no-store").header("referrer-policy", "no-referrer");
+    const parameters = new URL(request.url, publicOrigin).searchParams;
+    const error = parameters.get("error") ?? "";
+    const oauthQuery = parameters.get("request") ?? "";
+    request.log.warn(
+      { reason: /^\w{1,64}$/u.test(error) ? error : "unknown" },
+      "Account sign-in did not finish",
+    );
+    const lapsed = lapsedSignInErrors.has(error);
+    const signed =
+      !lapsed && (await verifyOAuthQueryParams(oauthQuery, (await auth.$context).secret));
+    if (!signed) return sendSignInEndedPage(reply, lapsed || oauthQuery !== "");
+    return reply.redirect(
+      refusedAuthorizationAnswer(
+        oauthQuery,
+        publicOrigin,
+        error === "access_denied" ? error : "server_error",
+      ),
+    );
+  });
   const signInHiddenFields = (returnTo: URL | null, oauthQuery: string) =>
     returnTo
       ? `<input type="hidden" name="return_to" value="${escapeHtml(returnTo.toString())}">`
@@ -666,6 +705,12 @@ function registerAccountPages(
       if (!payload.url) throw new ControlPlaneError("unauthorized", "Sign-in could not be started");
       return reply.redirect(payload.url);
     };
+  /** The page for a failed sign-in, which carries the app's request so the app can be told. */
+  function signInFailedUrl(oauthQuery: string): string {
+    const url = new URL(signInFailedPath, publicOrigin);
+    url.searchParams.set("request", oauthQuery);
+    return url.toString();
+  }
   /**
    * On to the provider's own sign-in, carrying the app's authorization request. The app or the
    * sign-in page asks for it; either way the provider still asks the person which account.
@@ -692,7 +737,9 @@ function registerAccountPages(
           ? { additionalParams: { prompt: "select_account" } }
           : {}),
         callbackURL: input.returnTo?.toString() ?? publicOrigin.origin,
-        ...(input.oauthQuery ? { oauth_query: input.oauthQuery } : {}),
+        ...(input.oauthQuery
+          ? { errorCallbackURL: signInFailedUrl(input.oauthQuery), oauth_query: input.oauthQuery }
+          : {}),
       },
       Boolean(input.switchAccount),
     );
@@ -720,7 +767,7 @@ function registerAccountPages(
     for (const name of [...signedQueryParameters, ...without]) original.delete(name);
     return original.get("client_id")
       ? reply.redirect(`${controlPlaneAuthPath}/oauth2/authorize?${original.toString()}`, 303)
-      : sendAuthorizationRestartPage(reply);
+      : sendSignInEndedPage(reply);
   }
   app.post("/sign-in/google", signInWith("google", googleSignIn));
   app.post("/sign-in/apple", signInWith("apple", appleSignIn));
@@ -730,7 +777,7 @@ function registerAccountPages(
     requireAccountHost(request);
     const oauthQuery = rawQuery(request.url);
     const presentation = accountConsentPresentation(oauthQuery);
-    if (!presentation) return sendAuthorizationRestartPage(reply);
+    if (!presentation) return sendSignInEndedPage(reply);
     const [session, client] = await Promise.all([
       auth.api.getSession({ headers: toWebHeaders(request.headers) }).catch(() => null),
       store.oauthClientPresentation(presentation.clientId),
@@ -767,10 +814,10 @@ function registerAccountPages(
     void reply.header("cache-control", "no-store");
     requireExactOrigin(request, publicOrigin.origin);
     const parsedForm = ConsentFormSchema.safeParse(parseForm(request.body));
-    if (!parsedForm.success) return sendAuthorizationRestartPage(reply);
+    if (!parsedForm.success) return sendSignInEndedPage(reply);
     const form = parsedForm.data;
     if (!accountConsentPresentation(form.oauth_query)) {
-      return sendAuthorizationRestartPage(reply);
+      return sendSignInEndedPage(reply);
     }
     if (form.decision === "switch") {
       // Someone else signs in: this browser signs out of the account, and the app's request
@@ -789,7 +836,7 @@ function registerAccountPages(
       if (response.status >= 500) {
         throw new ControlPlaneError("internal", "Authorization service failed");
       }
-      return sendAuthorizationRestartPage(reply);
+      return sendSignInEndedPage(reply);
     }
     const payload = ConsentRedirectResponseSchema.safeParse(await response.json());
     if (!payload.success) {
@@ -824,6 +871,24 @@ async function callAuth(
       method: "POST",
     }),
   );
+}
+
+/**
+ * The answer to an app whose person wasn't signed in (RFC 6749 section 4.1.2.1). The request's
+ * signature says authorize already checked its client and the address it returns to.
+ */
+function refusedAuthorizationAnswer(
+  signedQuery: string,
+  publicOrigin: URL,
+  error: "access_denied" | "server_error",
+): string {
+  const request = new URLSearchParams(signedQuery);
+  const answer = new URL(request.get("redirect_uri") ?? "");
+  answer.searchParams.set("error", error);
+  const state = request.get("state");
+  if (state) answer.searchParams.set("state", state);
+  answer.searchParams.set("iss", publicOrigin.origin);
+  return answer.toString();
 }
 
 /** An access token this issuer signed; UserInfo checks any other kind against its own records. */
@@ -867,8 +932,13 @@ function appleCallbackParameters(body: unknown): URLSearchParams {
   for (const name of ["code", "state", "user", "iss", "device_id"]) {
     if (data[name] !== undefined) parameters.set(name, data[name]);
   }
-  if (data.error !== undefined) parameters.set("error", "provider_sign_in_failed");
+  if (data.error !== undefined) parameters.set("error", closedProviderError(data.error));
   return parameters;
+}
+
+/** Better Auth copies a provider's error into its redirect, so it only ever gets one of ours. */
+function closedProviderError(error: string): "access_denied" | "server_error" {
+  return declinedAtProvider.has(error) ? "access_denied" : "server_error";
 }
 
 function basicClientId(authorization: string | undefined): string | undefined {

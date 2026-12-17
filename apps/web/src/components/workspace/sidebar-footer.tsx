@@ -2,11 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router";
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
-import type {
-  DeploymentAccessSnapshot,
-  DesktopDeploymentSummary,
-  OpensteerDesktopBridge,
-} from "@opensteer/protocol/desktop";
+import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { shellPerson, type ShellPerson } from "../../account/shell-person.js";
 import { useDesktopPlaces } from "../../desktop/places-context.js";
 import {
@@ -18,9 +14,6 @@ import { accountRoute } from "../account/account-route.js";
 import { PersonAvatar } from "../account/person-avatar.js";
 import { useOptionalShell } from "../app-shell.js";
 import { DesktopUpdateButton } from "../desktop-update-button.js";
-import { useAgentsRunOn } from "../devices/agents-run-on.js";
-import { devicesRoute } from "../devices/device-routes.js";
-import { toneDots } from "../devices/device-row-contents.js";
 import { Icon, type IconName } from "../icon.js";
 import { useSignOutRequest } from "../places/place-account.js";
 import { Popover } from "../popover.js";
@@ -28,19 +21,17 @@ import { useToast } from "../toast.js";
 import { runAction, toastOutcome } from "../use-action.js";
 
 /**
- * The foot of the sidebar: where the agents run, then who is signed in. A signed-in person's
- * button opens their account menu, which holds Settings and signing out; with nobody signed in
- * the person's place signs in and Settings keeps a button of its own. A connection problem is
- * the pill's over the main column, never this row's.
+ * The foot of the sidebar: who is signed in. A signed-in person's button opens their account menu,
+ * which holds Settings and signing out; with nobody signed in the person's place signs in and
+ * Settings keeps a button of its own. A connection problem is the pill's over the main column,
+ * never this row's.
  */
 export function SidebarFooter({
   deploymentAccess,
-  desktopDeployment,
   hostClient,
   onCloseMobile,
 }: {
   readonly deploymentAccess: DeploymentAccessSnapshot | null;
-  readonly desktopDeployment: DesktopDeploymentSummary | null;
   readonly hostClient: HostClient;
   readonly onCloseMobile: () => void;
 }) {
@@ -82,11 +73,6 @@ export function SidebarFooter({
   );
   return (
     <div className="sidebar__footer">
-      <AgentsRunOn
-        desktopDeployment={desktopDeployment}
-        hostClient={hostClient}
-        onOpen={() => open(devicesRoute)}
-      />
       <div className="sidebar__me-row">
         {person ? (
           <AccountMenu
@@ -304,45 +290,10 @@ function AccountMenuItem({
   );
 }
 
-/**
- * Where the agents run, from the same view as the Settings footer, so both say the same words:
- * the line, its dot, and how that computer is now (said to a screen reader and on hover). It
- * opens Settings › Devices.
- */
-function AgentsRunOn({
-  desktopDeployment,
-  hostClient,
-  onOpen,
-}: {
-  readonly desktopDeployment: DesktopDeploymentSummary | null;
-  readonly hostClient: HostClient;
-  readonly onOpen: () => void;
-}) {
-  const machines = useHostSelector(hostClient, selectMachines);
-  const identityConfig = useHostSelector(hostClient, selectIdentityConfig);
-  const deploymentId = useHostSelector(hostClient, selectDeploymentId);
-  const where = useAgentsRunOn({ deploymentId, identityConfig, machines }, desktopDeployment);
-  if (!where) return null;
-  return (
-    <button
-      className="sidebar__where"
-      onClick={onOpen}
-      title={`${where.line} · ${where.status}`}
-      type="button"
-    >
-      <span aria-hidden className={`status-dot status-dot--${toneDots[where.tone]}`} />
-      <span className="sidebar__where-name">{where.line}</span>
-      <span className="visually-hidden sidebar__where-status">, {where.status}</span>
-    </button>
-  );
-}
-
 const selectUser = (snapshot: HostSnapshot) => snapshot.user;
 const selectOwnerProfile = (snapshot: HostSnapshot) => snapshot.ownerProfile;
 const selectIdentityConfig = (snapshot: HostSnapshot) => snapshot.identityConfig;
 const selectSessionSurface = (snapshot: HostSnapshot) => snapshot.sessionSurface;
-const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
-const selectDeploymentId = (snapshot: HostSnapshot) => snapshot.deploymentId;
 
 /**
  * How the footer signs in when nobody is: the desktop app's own Account sign-in, or in a browser
