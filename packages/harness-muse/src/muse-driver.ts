@@ -74,8 +74,10 @@ import {
   type GuidanceTicket,
   assertEngineMayRun,
   opensteerToolIdentity,
+  usageWindowHasReset,
 } from "@opensteer/harness";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { copyFile, mkdir, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -95,11 +97,12 @@ import {
   parseMuseSessionResume,
   parseMuseSessionStart,
   parseMuseSetApprovalMode,
-  parseMuseSubscriptionUsage,
   parseMuseTurnCompleted,
   parseMuseTurnStart,
   parseMuseTurnSteer,
   parseMuseUserInputRequest,
+  readMuseSubscriptionUsage,
+  MuseUsageRefreshResultSchema,
   type ApprovalRequestParams,
   type Item,
   type SubscriptionUsage,
@@ -233,27 +236,6 @@ export class MuseHarnessDriver implements HarnessDriver {
         status: "unavailable",
       };
     }
-    let usage: SubscriptionUsage | undefined;
-    if (!key) {
-      const checked = await this.#run(
-        context,
-        environment,
-        ["usage", "--json"],
-        commandTimeoutMs,
-        true,
-      );
-      if (checked.exitCode !== 0) {
-        if (/not logged in|not authenticated/iu.test(checked.stderr)) {
-          return museAuthenticationRequired(context.providerState);
-        }
-        return { detail: "Muse Code could not check its sign-in", status: "unavailable" };
-      }
-      try {
-        usage = parseMuseSubscriptionUsage(JSON.parse(checked.stdout) as unknown);
-      } catch {
-        return { detail: "Muse Code returned an invalid usage response", status: "unavailable" };
-      }
-    }
     let host: MuseHost | undefined;
     try {
       host = await MuseHost.open({
@@ -267,6 +249,7 @@ export class MuseHarnessDriver implements HarnessDriver {
         cwd: context.workingDirectory,
         environment,
         executable: this.#dependencies.executable,
+        experimentalApi: true,
         onNotification: () => undefined,
         onProtocolError: () => undefined,
         onServerRequest: async () => ({}),
@@ -275,15 +258,33 @@ export class MuseHarnessDriver implements HarnessDriver {
         startupTimeoutMs,
         wrapProcessLaunch: identityLaunch,
       });
-      const models = museModelDescriptors(parseMuseModelList(await host.request("model/list", {})));
+      const opened = host;
+      // A Meta API key runs without a Meta login, so only a subscription login is checked.
+      const [modelList, account] = await Promise.all([
+        opened.request("model/list", {}),
+        key
+          ? undefined
+          : readMuseAccount(opened, () => this.#cliAccount(context, environment), context.signal),
+      ]);
+      if (account?.signedIn === false) return museAuthenticationRequired(context.providerState);
+      const models = museModelDescriptors(parseMuseModelList(modelList));
       if (models.length === 0) {
+        // A definite login with no models is the account's own state. With the sign-in unknown, an
+        // empty list proves nothing: the account is checked again rather than called signed out.
         return {
-          detail: "Muse Code did not report any models available to this account",
+          detail:
+            !key && account === undefined
+              ? "Muse Code reported no models and its sign-in could not be checked; Opensteer will check again"
+              : "Muse Code did not report any models available to this account",
           status: "unavailable",
         };
       }
-      const observed = usage ? observedUsage(usage) : undefined;
-      const billingLabel = usage?.tier ? safeLabel(usage.tier) : "";
+      const observed = withRefusedUsage(
+        account?.usage ? observedUsage(account.usage) : undefined,
+        context.providerState.continuationKey,
+        Date.now(),
+      );
+      const billingLabel = account?.plan ? safeLabel(account.plan) : "";
       return {
         connections: [
           {
@@ -307,6 +308,39 @@ export class MuseHarnessDriver implements HarnessDriver {
     }
   }
 
+  /**
+   * The sign-in fact from a Muse Code without `usage/refresh`: `muse usage` refuses a host with no
+   * Meta login. Its output is only optional usage, so an unreadable answer never blocks the account.
+   */
+  async #cliAccount(
+    context: HarnessInspectionContext,
+    environment: Readonly<Record<string, string>>,
+  ): Promise<MuseAccount | undefined> {
+    const checked = await this.#run(
+      context,
+      environment,
+      ["usage", "--json"],
+      commandTimeoutMs,
+      true,
+    );
+    if (checked.exitCode !== 0) {
+      return /not logged in|not authenticated/iu.test(checked.stderr)
+        ? { signedIn: false }
+        : undefined;
+    }
+    let output: unknown;
+    try {
+      output = JSON.parse(checked.stdout) as unknown;
+    } catch {
+      return { signedIn: true };
+    }
+    // 1.5 wraps the observation as `{schemaVersion, allowance, reason, hint}`; older builds print it bare.
+    const usage =
+      readMuseSubscriptionUsage(output) ??
+      readMuseSubscriptionUsage(recordValue(output, "allowance"));
+    return { signedIn: true, ...(usage ? { usage } : {}) };
+  }
+
   async authenticate(
     context: HarnessAuthenticationContext,
     selection: HarnessAuthenticationSelection,
@@ -327,7 +361,10 @@ export class MuseHarnessDriver implements HarnessDriver {
         maximumLength: 16_384,
         requiredMessage: "Meta API key is required",
         signal: context.signal,
-        store: (secret) => museApiKeyFile(context.providerState).write(secret),
+        store: async (secret) => {
+          await museApiKeyFile(context.providerState).write(secret);
+          forgetRefusal(context.providerState.continuationKey);
+        },
         storeFailedDetail: "The Meta API key could not be stored",
       });
     }
@@ -345,15 +382,18 @@ export class MuseHarnessDriver implements HarnessDriver {
     const key = await museApiKey(context.providerState);
     if (key && context.providerState.kind === "isolated") {
       await museApiKeyFile(context.providerState).remove();
+      forgetRefusal(context.providerState.continuationKey);
       return;
     }
     const environment = await museEnvironment(context.environment, context.providerState);
     const result = await this.#run(context, environment, ["logout"], 30_000, true);
     if (result.exitCode !== 0)
       throw new OpensteerError({ code: "harness_error", message: "Muse Code could not sign out" });
+    forgetRefusal(context.providerState.continuationKey);
   }
 
   async removeProfile(context: HarnessAuthenticationContext): Promise<void> {
+    forgetRefusal(context.providerState.continuationKey);
     if (context.providerState.kind !== "isolated") return;
     await museApiKeyFile(context.providerState).remove();
     const home = context.providerState.providerHomeDirectory;
@@ -381,11 +421,12 @@ export class MuseHarnessDriver implements HarnessDriver {
       signal: context.signal,
     });
     const challenge = await waitForDeviceCode(process, context.signal);
-    const result = process.exited.then((exit) =>
-      exit.code === 0
-        ? ({ status: "ready" } as const)
-        : ({ detail: "Muse Code sign-in was canceled or failed", status: "failed" } as const),
-    );
+    const result = process.exited.then((exit) => {
+      if (exit.code !== 0)
+        return { detail: "Muse Code sign-in was canceled or failed", status: "failed" } as const;
+      forgetRefusal(context.providerState.continuationKey);
+      return { status: "ready" } as const;
+    });
     return {
       cancel: async () => process.terminate(0),
       challenge,
@@ -764,16 +805,7 @@ class MuseHarnessSession implements HarnessSession {
       this.#start(active);
       await active.completion.promise;
     } catch (error) {
-      if (!active.terminal)
-        this.#failure(
-          active,
-          classifyMuseFailure(
-            error,
-            nativeModel(this.#context),
-            this.#latestUsage,
-            this.#diagnosticSecrets,
-          ),
-        );
+      if (!active.terminal) this.#failure(active, this.#refusal(error));
     } finally {
       run.signal.removeEventListener("abort", abort);
       this.#cancelPending("run-ended");
@@ -1041,8 +1073,8 @@ class MuseHarnessSession implements HarnessSession {
   #notification(method: string, params: unknown): void {
     const active = this.#active;
     if (method === "usage/changed") {
-      const parsed = parseMuseSubscriptionUsage(params);
-      this.#latestUsage = parsed;
+      // Usage is optional data: an unreadable observation keeps the last good one.
+      this.#latestUsage = readMuseSubscriptionUsage(params) ?? this.#latestUsage;
       return;
     }
     if (method === "session/compactionStarted") this.#compacting = true;
@@ -1094,15 +1126,7 @@ class MuseHarnessSession implements HarnessSession {
       } else if (active.interruptRequested || completed.terminal === "cancelled") {
         this.#terminal(active, "interrupted");
       } else {
-        this.#failure(
-          active,
-          classifyMuseFailure(
-            completed.error ?? completed.reason,
-            nativeModel(this.#context),
-            this.#latestUsage,
-            this.#diagnosticSecrets,
-          ),
-        );
+        this.#failure(active, this.#refusal(completed.error ?? completed.reason));
       }
       return;
     }
@@ -1545,6 +1569,19 @@ class MuseHarnessSession implements HarnessSession {
     active.completion.resolve();
   }
 
+  /** Classifies a failed turn; a usage limit's reset is kept for the account's next inspection. */
+  #refusal(error: unknown): { code: string; message: string; retryable: boolean } {
+    const { resetsAt, ...failure } = classifyMuseFailure(
+      error,
+      nativeModel(this.#context),
+      this.#latestUsage,
+      this.#diagnosticSecrets,
+    );
+    if (resetsAt)
+      rememberRefusal(this.#context.providerState.continuationKey, resetsAt, Date.now());
+    return failure;
+  }
+
   #failure(
     active: ActiveTurn,
     failure: { code: string; message: string; retryable: boolean },
@@ -1611,6 +1648,7 @@ class MuseHarnessSession implements HarnessSession {
 
 function museAuthenticationRequired(
   state: HarnessInspectionContext["providerState"],
+  detail = "Sign in to Muse Code or add a Meta API key",
 ): HarnessInspectionResult {
   return {
     connections: [
@@ -1622,7 +1660,7 @@ function museAuthenticationRequired(
         status: "authentication-required",
       },
     ],
-    detail: "Sign in to Muse Code or add a Meta API key",
+    detail,
     setupMethods: museSetupMethods(state),
     status: "authentication-required",
   };
@@ -1750,6 +1788,52 @@ function tokenUsage(usage: {
   };
 }
 
+/** What a Muse login reports about itself. A missing field is unknown, never a refusal. */
+interface MuseAccount {
+  readonly signedIn: boolean;
+  /** The subscription tier's display name; Muse prints this, never the tier id. */
+  readonly plan?: string;
+  readonly usage?: SubscriptionUsage;
+}
+
+const museAccountTimeoutMs = 10_000;
+
+/**
+ * The sign-in fact and optional usage from one experimental `usage/refresh`. Only Muse's
+ * `usageRefreshUnavailable` (no Meta login on this host) is a definite "signed out"; a refresh that
+ * is rate limited, fails to mint or times out is unknown. A Muse Code without the method uses `cli`.
+ */
+export async function readMuseAccount(
+  host: Pick<MuseHost, "initializeResult" | "request">,
+  readCli: () => Promise<MuseAccount | undefined>,
+  signal?: AbortSignal,
+): Promise<MuseAccount | undefined> {
+  // An account the older CLI could not read is unknown, which never blocks the models listed
+  // beside it; a cancellation still stands.
+  const cli = () =>
+    readCli().catch((error: unknown) => {
+      if (signal?.aborted) throw error;
+      return undefined;
+    });
+  if (!host.initializeResult.experimentalApi) return cli();
+  let raw: unknown;
+  try {
+    raw = await withTimeout(host.request("usage/refresh", {}), museAccountTimeoutMs, {
+      timeoutError: () => new Error("Muse Code did not report its account in time"),
+    });
+  } catch (error) {
+    if (!isMuseMspError(error)) return undefined;
+    const kind: string = error.kind;
+    if (kind === "usageRefreshUnavailable") return { signedIn: false };
+    return kind === "methodNotFound" || kind === "experimentalRequired" ? cli() : undefined;
+  }
+  const parsed = MuseUsageRefreshResultSchema.safeParse(raw);
+  if (!parsed.success) return { signedIn: true };
+  const usage = readMuseSubscriptionUsage(parsed.data.usage);
+  const plan = parsed.data.tierDisplayName?.trim();
+  return { signedIn: true, ...(plan ? { plan } : {}), ...(usage ? { usage } : {}) };
+}
+
 function observedUsage(usage: SubscriptionUsage): HarnessObservedUsage {
   const windows = [
     {
@@ -1791,36 +1875,45 @@ function classifyMuseFailure(
   model: string,
   usage: SubscriptionUsage | undefined,
   secrets: readonly string[],
-): { code: string; message: string; retryable: boolean } {
+): { code: string; message: string; retryable: boolean; resetsAt?: string } {
   const message =
     error instanceof Error
       ? error.message
       : typeof error === "string"
         ? error
         : (recordString(error, "message") ?? "Muse Code turn failed");
-  const status = recordNumber(error, "status") ?? recordNumber(error, "httpStatus");
-  if (/does not exist|lack access|not entitled/iu.test(message)) {
+  // Muse types its quota and sign-in refusals: the type is the class, whatever the words say.
+  // Only an untyped failure is read by its words.
+  const quota = recordValue(error, "quota");
+  const typedQuota = typeof quota === "object" && quota !== null;
+  const typedSignIn = !typedQuota && recordString(error, "kind") === "authRequired";
+  const typed = typedQuota || typedSignIn;
+  if (!typed && /does not exist|lack access|not entitled/iu.test(message)) {
     return {
       code: "muse_model_unavailable",
       message: `Muse Code model ${model} does not exist or this account lacks access`,
       retryable: false,
     };
   }
-  if (
-    (status === 429 || /quota|usage.?limit|rate.?limit/iu.test(message)) &&
-    /quota|usage.?limit|rate.?limit/iu.test(message)
-  ) {
-    const resets = [
-      recordNumber(recordValue(error, "quota"), "resetsAtMs"),
-      usage?.window.resetsAtMs,
-      usage?.weekly.resetsAtMs,
-    ].filter((value): value is number => typeof value === "number" && validDate(value) !== null);
-    const reset = resets.sort((a, b) => b - a)[0];
+  if (typedQuota || (!typed && /quota|usage.?limit|rate.?limit/iu.test(message))) {
+    const reset = museUsageLimitResetAt(usage, Date.now(), {
+      message,
+      quotaResetsAtMs: recordNumber(quota, "resetsAtMs"),
+    });
     return {
       code: harnessUsageLimitFailureCode,
       message: reset
-        ? `Muse Code usage limit reached; latest reset is ${validDate(reset)}`
+        ? `Muse Code usage limit reached; latest reset is ${reset}`
         : "Muse Code usage limit reached",
+      retryable: false,
+      ...(reset ? { resetsAt: reset } : {}),
+    };
+  }
+  if (typedSignIn || museNeedsAccountAction(message)) {
+    // Muse's own instruction ("subscribe at …, then log in again") is the remedy; keep it whole.
+    return {
+      code: "authentication_required",
+      message: sanitizeFailure(redactNetworkCredentials(message, secrets)),
       retryable: false,
     };
   }
@@ -1829,6 +1922,115 @@ function classifyMuseFailure(
     message: sanitizeFailure(redactNetworkCredentials(message, secrets)),
     retryable: isMuseMspError(error) && error.code === -32000,
   };
+}
+
+/**
+ * The reset a usage-limit refusal named, per account, until it passes. Muse's usage reading can
+ * miss the limit a turn hit (an account with no plan allowance, a rate limit), so the account's
+ * next inspection — the Home asks for one after every usage limit — reports it as an exhausted
+ * window: the provider's own fact, which the Home dates the paused task by. A sign-in, sign-out or
+ * new key forgets it: the account behind the profile may not be the one refused.
+ */
+const refusals = new Map<string, { until: number; refusedAt: number; reported: boolean }>();
+
+function rememberRefusal(account: string, resetsAt: string, now: number): void {
+  for (const [key, refusal] of refusals)
+    if (refusal.until <= now && refusal.reported) refusals.delete(key);
+  const until = Date.parse(resetsAt);
+  if (!(until > now)) return;
+  refusals.set(account, {
+    refusedAt: now,
+    reported: false,
+    until: Math.max(until, refusals.get(account)?.until ?? 0),
+  });
+}
+
+function forgetRefusal(account: string): void {
+  refusals.delete(account);
+}
+
+function quotaWindow(until: number) {
+  return { label: "quota", resetsAt: new Date(until).toISOString(), usedPercent: 100 };
+}
+
+/**
+ * Whether a reading still shows a limit at its own time: a window spent and not yet reset. Muse's
+ * `limitReached` comes from its windows alone, and a provider that has not rolled a window over
+ * still reports it spent after its reset.
+ */
+function showsLimit(usage: HarnessObservedUsage | undefined): boolean {
+  if (!usage) return false;
+  const observedAt = Date.parse(usage.observedAt);
+  return usage.windows.some(
+    (window) => window.usedPercent >= 100 && !usageWindowHasReset(window.resetsAt, observedAt),
+  );
+}
+
+function withRefusedUsage(
+  observed: HarnessObservedUsage | undefined,
+  account: string,
+  now: number,
+): HarnessObservedUsage | undefined {
+  const refusal = refusals.get(account);
+  if (!refusal) return observed;
+  if (refusal.until <= now) {
+    refusals.delete(account);
+    // A reset that passed before any inspection reported it still dates the pause: it is told
+    // once, as the refusal saw it, unless a fresh reading finds the account limited still.
+    return refusal.reported || showsLimit(observed)
+      ? observed
+      : {
+          limitReached: true,
+          observedAt: new Date(refusal.refusedAt).toISOString(),
+          windows: [quotaWindow(refusal.until)],
+        };
+  }
+  refusal.reported = true;
+  // The reading already shows a window spent until then or later.
+  if (
+    observed?.windows.some(
+      (window) =>
+        window.usedPercent >= 100 &&
+        window.resetsAt !== null &&
+        Date.parse(window.resetsAt) >= refusal.until,
+    )
+  )
+    return observed;
+  return {
+    limitReached: true,
+    observedAt: observed?.observedAt ?? new Date(now).toISOString(),
+    windows: [...(observed?.windows ?? []), quotaWindow(refusal.until)],
+  };
+}
+
+/** Muse refuses a login without a subscription or payment method and names the fix itself. */
+function museNeedsAccountAction(message: string): boolean {
+  return /requires a payment method|subscriptions aren.t currently available|then log in again/iu.test(
+    message,
+  );
+}
+
+const museNamedReset =
+  /\bresets at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))/iu;
+
+/**
+ * When a usage-limited Muse account can run again: the latest future reset among the exhausted
+ * windows, the refusal's quota and a reset the refusal names. A healthy window's reset is not one.
+ */
+export function museUsageLimitResetAt(
+  usage: SubscriptionUsage | undefined,
+  nowMs: number,
+  refusal: { readonly message?: string; readonly quotaResetsAtMs?: number | undefined } = {},
+): string | undefined {
+  const named = refusal.message?.match(museNamedReset)?.[1];
+  const resets = [
+    ...[usage?.window, usage?.weekly].map((window) =>
+      window && window.usedPercent >= 100 ? window.resetsAtMs : undefined,
+    ),
+    refusal.quotaResetsAtMs,
+    named === undefined ? undefined : Date.parse(named),
+  ].filter((ms): ms is number => ms !== undefined && ms > nowMs && validDate(ms) !== null);
+  return resets.length > 0 ? (validDate(Math.max(...resets)) ?? undefined) : undefined;
 }
 
 function sanitizeFailure(message: string): string {

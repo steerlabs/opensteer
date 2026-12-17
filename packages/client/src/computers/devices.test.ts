@@ -289,7 +289,7 @@ describe("device capabilities view", () => {
     expect(deviceCapabilitiesView(phone).use?.label).toBe("Let agents use this phone");
   });
 
-  it("lists a Screen that needs setting up as its own row, not as something agents ask for", () => {
+  it("leaves a phone's Screen to its own section, set up or still to set up", () => {
     const iphone = device({
       allowedModules: ["browser", "integrations"],
       modules: ["browser"],
@@ -310,9 +310,8 @@ describe("device capabilities view", () => {
         },
       ],
     });
-    expect(view.setUp).toEqual([
-      { id: "iphone-screen", name: "Screen", detail: "Not yet: plug this iPhone into Studio Mac" },
-    ]);
+    expect(view.setUp).toEqual([]);
+    expect(view.allowed.map(({ id }) => id)).toEqual(["browser"]);
     expect(view.notYet ?? "").not.toContain("Screen");
   });
 
@@ -388,8 +387,12 @@ it("uses Host Device capabilities even when a screen Device has no modules", () 
       ({ machine }) => machine.id,
     ),
   ).toEqual([phone.id]);
-  expect(deviceCapabilitiesView(phone).allowed.map(({ id }) => id)).toEqual(["apps"]);
-  expect(deviceCapabilitiesView({ ...phone, capabilities: [] }).allowed).toEqual([]);
+  // Its Screen has a section of its own on its page, and still counts in what agents can use.
+  expect(deviceCapabilitiesView(phone)).toMatchObject({
+    allowed: [],
+    summary: "Agents can use Screen",
+  });
+  expect(deviceCapabilitiesView({ ...phone, capabilities: [] }).summary).toBe("Agents ask first");
 });
 
 it("takes the Apps switch from the policy and respects whether the device supports it", () => {

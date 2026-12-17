@@ -260,6 +260,8 @@ const withoutTool: Readonly<Record<string, string>> = {
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "machine.access.update":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
+  "phone.screen.detach":
+    "only opensteer_command sends it: no tool turns a phone's screen control off, as for iphone.screen.detach",
   "personal.remoteAccess.request":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "plugin.authorization.cancel":

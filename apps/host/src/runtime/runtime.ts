@@ -41,6 +41,7 @@ import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
+import { UsageLimitResume } from "../agents/usage-limit-resume.js";
 import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
 import { type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PluginChange } from "@opensteer/protocol";
@@ -80,10 +81,11 @@ import { PluginStopCoordinator } from "../plugins/plugin-stop-coordinator.js";
 import { PluginOwnerApi, pluginEngineStateView } from "../plugins/plugin-owner-api.js";
 import { changeDeviceDrivers, removeDevice } from "../administration/device-removal.js";
 import { TemporaryComputers } from "./temporary-computers.js";
-import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
+import { DeviceDriverResolver, deviceDriverRouting } from "../computer-use/device-drivers.js";
 import {
   AgentConnectionIdSchema,
   AppIdSchema,
+  computerUseDefinitionId,
   DeviceIdSchema,
   iphoneScreenDefinitionId,
   type AppId,
@@ -1327,9 +1329,9 @@ export async function createHostRuntime(
             ? definitionId
             : "apps",
           !binding ||
-            (binding.role === "self"
-              ? runners.isRunnerConnected(binding.runnerId)
-              : computerApps.attached(deviceId, iphoneScreenDefinitionId)),
+            (deviceDrivers.relayed(binding)
+              ? computerApps.attached(deviceId, iphoneScreenDefinitionId)
+              : runners.isRunnerConnected(binding.runnerId)),
           binding
             ? {
                 asleep: runners.isRunnerAsleep(binding.runnerId),
@@ -1393,7 +1395,8 @@ export async function createHostRuntime(
         nativeMedia?.routeChanged(runnerId);
         if (reason === "device-restarting") displayStreams?.forgetRunner(runnerId, reason);
         computerViews?.forgetRunner(runnerId, reason === "device-restarting" ? reason : undefined);
-        nativeTabs?.forgetComputer(runnerId);
+        // Its tabs are the device's it speaks for: an Android phone's, for its screen helper.
+        nativeTabs?.forgetComputer(computerApps.selfTarget(runnerId));
         if (reason !== "device-restarting") displayStreams?.forgetRunner(runnerId, reason);
         computerUse?.forgetRunner(runnerId);
         tabs?.changed();
@@ -1420,7 +1423,7 @@ export async function createHostRuntime(
       onPluginDataRemoved: (runnerId, dataKey) =>
         requiredService(serverPart, "Plugin servers").onDataRemoved(runnerId, dataKey),
       onRunnerAttached: (runnerId) => {
-        nativeTabs?.forgetComputer(runnerId);
+        nativeTabs?.forgetComputer(computerApps.selfTarget(runnerId));
         tabs?.changed();
         announceResources("tab");
         void serverPart
@@ -1437,18 +1440,28 @@ export async function createHostRuntime(
       onAuthorityRevoked: ({ runId, bindingGeneration }) =>
         devices.resetComputerGeneration(runId, bindingGeneration),
       hub: computerApps,
+      // A saved login types through the driver computer use reaches: a Mac's own app, or an
+      // Android phone's screen helper.
       loginReceiver: (target) => {
         try {
-          const binding = deviceDrivers.binding(DeviceIdSchema.parse(target));
-          return binding.role === "self" ? computerApps.loginReceiver(binding.runnerId) : null;
+          const binding = deviceDrivers.binding(
+            DeviceIdSchema.parse(target),
+            computerUseDefinitionId,
+          );
+          return deviceDrivers.direct(binding)
+            ? computerApps.loginReceiver(binding.runnerId)
+            : null;
         } catch {
           return null;
         }
       },
       loginVault: (target) => {
         try {
-          const binding = deviceDrivers.binding(DeviceIdSchema.parse(target));
-          return binding.role === "self" ? binding.runnerId : null;
+          const binding = deviceDrivers.binding(
+            DeviceIdSchema.parse(target),
+            computerUseDefinitionId,
+          );
+          return deviceDrivers.direct(binding) ? binding.runnerId : null;
         } catch {
           return null;
         }
@@ -1498,7 +1511,9 @@ export async function createHostRuntime(
           for (const device of page.devices) {
             const bindings = drivers.filter((binding) => binding.deviceId === device.id);
             const activeScreenId = computerApps.activeScreenRunnerId(device.id);
-            const screenBindings = bindings.filter((binding) => binding.role === "screen");
+            const relayed = (binding: (typeof bindings)[number]) =>
+              deviceDriverRouting(binding.role, device.platform) === "relayed";
+            const screenBindings = bindings.filter(relayed);
             const screen =
               screenBindings.find(
                 (binding) => binding.runnerId === activeScreenId && !binding.detachedAt,
@@ -1506,8 +1521,15 @@ export async function createHostRuntime(
               screenBindings.find((binding) => !binding.detachedAt) ??
               screenBindings.sort((a, b) => b.generation - a.generation)[0];
             const screenGeneration = screen && activeGenerations.get(screen.runnerId);
-            const self = bindings.find((binding) => binding.role === "self" && !binding.detachedAt);
-            const integrations = self ? selfRunners.get(self.runnerId)?.integrations : undefined;
+            // What the device's own computer apps come from: an Android phone's screen helper,
+            // else its own app.
+            const direct =
+              bindings.find(
+                (binding) => binding.role === "screen" && !binding.detachedAt && !relayed(binding),
+              ) ?? bindings.find((binding) => binding.role === "self" && !binding.detachedAt);
+            const integrations = direct
+              ? selfRunners.get(direct.runnerId)?.integrations
+              : undefined;
             const platform = screen ? "ios" : integrations?.platform;
             // A Windows or Linux computer serves computer use only through its desktop's
             // driver: a server Runner on Linux is not a computer anyone sees apps on.
@@ -2528,6 +2550,8 @@ export async function createHostRuntime(
           // Every accepted capture, including a manual refresh, has already
           // reconciled its evidence with any provider refusal in the store. The account's own
           // warning settles first, so an agent told its sign-in is done reads the account clear.
+          // A new reading may date when a task paused by a usage limit can continue.
+          if (store.requests.mayNeedHomeAuth(harnessInstanceId)) deadlines?.wake();
           void (async () => {
             if (status === "ready" && store.requests.mayNeedHomeAuth(harnessInstanceId))
               await settleAccountRequests(harnessInstanceId, {
@@ -2627,6 +2651,7 @@ export async function createHostRuntime(
               catalogs: harnessCatalogs,
               environmentId: reaction.environmentId,
               failureCode: harnessUsageLimitFailureCode,
+              harnessInstanceId: reaction.harnessInstanceId,
               runners: runnerRegistry,
               signal: AbortSignal.timeout(30_000),
             }).catch((error: unknown) =>
@@ -4141,6 +4166,9 @@ export async function createHostRuntime(
       if (authReason === "signed-out") {
         // Let local status catch up. A repeated ready cannot erase a refusal.
         catalogConvergence?.owe(run.harnessInstanceId);
+      } else {
+        // Its account's reading may already date the reset.
+        deadlines?.wake();
       }
     };
     async function settleAccountRequests(
@@ -4580,17 +4608,20 @@ export async function createHostRuntime(
       store,
       runners,
 
+      // Beside a device's own app, only a phone's screen serves anything: agents' use of its apps.
       deviceOnline: (id, capability) => {
-        if (capability === "apps" && computerApps.attached(id, iphoneScreenDefinitionId))
-          return true;
-        let binding;
+        if (capability !== "apps") return false;
+        if (computerApps.attached(id, iphoneScreenDefinitionId)) return true;
+        const definitionId = deviceDrivers.defaultDefinitionId(id);
+        if (definitionId === undefined) return false;
         try {
-          binding = deviceDrivers.binding(id);
+          const screen = deviceDrivers.binding(id, definitionId);
+          return deviceDrivers.relayed(screen)
+            ? computerApps.attached(id)
+            : runners.isRunnerConnected(screen.runnerId);
         } catch {
           return false;
         }
-        if (binding.role === "screen") return capability === "apps" && computerApps.attached(id);
-        return runners.isRunnerConnected(binding.runnerId);
       },
     });
     const machineFullDiskAccess = new MachineFullDiskAccessService({
@@ -5991,14 +6022,32 @@ export async function createHostRuntime(
     );
     executionLeaseLoop = executionLeases;
     executionLeases.start();
+    // A task paused by a usage limit continues once its account's reading says the limit reset.
+    const usageLimitResume = new UsageLimitResume({
+      asks: () => store.requests.pendingUsageLimitAsks(),
+      catalog: (environmentId, harnessInstanceId) =>
+        store.getHarnessCatalog(environmentId, harnessInstanceId),
+      date: (requestId, resumesAt) => store.requests.dateUsageLimitAsk(requestId, resumesAt),
+      resume: async (harnessInstanceId, threadId, requestIds, now) => {
+        const { requests } = await store.requests.settleHomeAuthForHarness(harnessInstanceId, {
+          threadId,
+          requestIds,
+          includeUsageLimit: true,
+          usageResetBy: now,
+        });
+        if (requests.length > 0) notifyIntegrationContinuations();
+        return requests.length;
+      },
+    });
     deadlines = new RequestDeadlines({
       ...(options.executionClock ? { clock: options.executionClock } : {}),
       next: async () => {
-        const [stored, local] = [
+        const times = [
           await store.requests.nextDeadline(),
           passwordSignIns.nextDeadline(),
-        ];
-        return !local || (stored && stored <= local) ? stored : local;
+          await usageLimitResume.next(),
+        ].filter((time): time is Date => time !== null && time !== undefined);
+        return times.length > 0 ? new Date(Math.min(...times.map((time) => time.getTime()))) : null;
       },
       // Progress is what these sweeps settled, never another writer's commit.
       settle: (now) =>
@@ -6007,6 +6056,7 @@ export async function createHostRuntime(
           () => store.requests.expirePasswordSignIns(now),
           async () => (await store.expireThreadInputLeases()).settled,
           () => devices.computerAppApprovals.expireComputerAppSetupRequests(),
+          () => usageLimitResume.settle(now),
         ]),
       onError: reportMutationFailure,
     });

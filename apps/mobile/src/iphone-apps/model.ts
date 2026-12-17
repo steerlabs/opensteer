@@ -181,7 +181,7 @@ export function iphoneAppName(
   return definitions.find(({ id }) => id === app)?.name ?? iphoneAppTraits[app].name;
 }
 
-/** `{Opensteer}`: the Deployment by the name its row has, as Agent Phone says it. */
+/** `{Opensteer}`: the Deployment by its row's name, as Opensteer Screen Control says it. */
 export function opensteerOn(deploymentName: string): string {
   return `Opensteer on ${deploymentName}`;
 }

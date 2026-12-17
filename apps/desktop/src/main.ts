@@ -18,6 +18,7 @@ import {
   macPresencePrompt,
   platformTouchId,
 } from "./app/presence-prompt.js";
+import { PresenceWindow, shutPresenceWindowOn } from "./app/presence-window.js";
 import {
   AccountDeploymentAbandonResponseSchema,
   AccountTransferViewSchema,
@@ -2359,6 +2360,9 @@ async function runDesktop(
       ? "signed-in"
       : "unavailable";
   });
+  /** One Touch ID covers the next few changes to the same device (`presence-window.ts`). */
+  const presenceWindow = new PresenceWindow();
+  shutPresenceWindowOn(presenceWindow, { power: powerMonitor, access, quit: shutdown.signal });
   const personalDataReset = desktopPersonalDataReset({
     personal,
     eraseTarget: () => access.eraseTarget(),
@@ -2469,6 +2473,7 @@ async function runDesktop(
     },
     personalDataReset,
     presencePrompt: homePresencePrompt,
+    presenceWindow,
     mainComputerMoves: {
       startNewHere: async (deploymentId) => {
         if ((await presencePrompt("start a new Opensteer on this computer")) === "cancelled")

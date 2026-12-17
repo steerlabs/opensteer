@@ -1197,10 +1197,12 @@ it("revokes a merged iPhone with both self-app tools and screen approval in lock
       ],
     })
   ).connection.id;
-  // Removing the phone runner revokes both its runner-bound Calendar connection (and tools)
-  // and its device-bound Screen connection in a single lock-order-safe pass.
-  const removed = await store.revokeRunner(selfRunnerId, fixture.userId);
+  // Removing the phone signs its app out and revokes both its runner-bound Calendar connection
+  // (and tools) and its device-bound Screen connection in a single lock-order-safe pass. (Signing
+  // the app out alone keeps a phone whose Mac still drives its screen.)
+  const removed = await store.removeDevice(phone, fixture.userId);
   expect(removed.removedDeviceIds).toEqual([phone]);
+  expect(removed.revokedRunnerIds).toEqual([selfRunnerId]);
   expect(removed.revokedComputerConnectionIds).toEqual(
     expect.arrayContaining([calendarApproval, screenApproval]),
   );

@@ -2,7 +2,12 @@ import { z } from "zod";
 import { advertisedRunnerModules, type RunnerDescriptor } from "./runner.js";
 
 export const iphoneIntegrationsProtocolVersion = 2;
-export const RunnerDeviceProfileSchema = z.enum(["iphone"]);
+/**
+ * What a runner's enrollment pinned it to be. `iphone`: the Opensteer app's data-apps runner on an
+ * iPhone. `android-screen`: the screen-control helper on an Android phone (the app people see as
+ * "Opensteer Screen Control"); it is never a device of its own, only the screen driver of a phone.
+ */
+export const RunnerDeviceProfileSchema = z.enum(["iphone", "android-screen"]);
 export type RunnerDeviceProfile = z.infer<typeof RunnerDeviceProfileSchema>;
 export const iphoneOutdatedReason = "Update Opensteer on this iPhone to keep sharing its apps.";
 export const runnerDeviceProfileMismatchReason =
@@ -23,6 +28,7 @@ export function runnerDescriptorProfileRefusal(
       ? mismatch
       : null;
   const modules = advertisedRunnerModules(descriptor.modules);
+  if (profile === "android-screen") return isAndroidScreenDescriptor(descriptor) ? null : mismatch;
   if (
     descriptor.runnerKind !== "local" ||
     descriptor.capabilities.length !== 0 ||
@@ -40,4 +46,23 @@ export function runnerDescriptorProfileRefusal(
   return integrations.protocolVersion === iphoneIntegrationsProtocolVersion
     ? null
     : { reason: "iphone-app-outdated", message: iphoneOutdatedReason };
+}
+
+/**
+ * The Android screen-control helper, from what it says it is: a local phone runner on Android that
+ * offers only its screen through `integrations` and is not the Opensteer app. Its protocol version
+ * is not pinned: the helper is updated over USB and says what it speaks.
+ */
+export function isAndroidScreenDescriptor(descriptor: RunnerDescriptor): boolean {
+  const modules = advertisedRunnerModules(descriptor.modules);
+  return (
+    descriptor.runnerKind === "local" &&
+    descriptor.capabilities.length === 0 &&
+    descriptor.device?.form === "phone" &&
+    descriptor.device.platform === "android" &&
+    descriptor.device.app === undefined &&
+    modules.length === 1 &&
+    modules[0] === "integrations" &&
+    descriptor.modules.integrations?.platform === "android"
+  );
 }

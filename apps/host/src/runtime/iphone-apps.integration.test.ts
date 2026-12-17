@@ -1522,8 +1522,9 @@ integration.sequential("iPhone integrations Host contract", () => {
         old.socket.close();
         await closed(old.socket);
       });
+      // An older client's Android enrollment, redeemed by the screen helper, is that helper's.
       expect(await host.store.runnerForAuthentication(oldDescriptor.runnerId)).toMatchObject({
-        deviceProfile: null,
+        deviceProfile: platform === "android" ? "android-screen" : null,
       });
       for (const patch of [{ device: descriptor.device }, { modules: descriptor.modules }]) {
         const spoofed = { ...oldDescriptor, ...patch };

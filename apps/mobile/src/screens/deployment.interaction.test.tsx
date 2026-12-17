@@ -255,7 +255,10 @@ describe("Account screen", () => {
       { onPress?: () => void; style?: string; text: string }[],
     ];
     expect(title).toBe("Sign out of Opensteer on this iPhone?");
-    expect(message).toBe("Your agents keep running on Tim's MacBook Pro.");
+    // What happens to this phone, said truthfully, and that the agents go on.
+    expect(message).toBe(
+      "This iPhone is removed from your devices, unless screen control is set up on it. Your agents keep running on Tim's MacBook Pro.",
+    );
     expect(buttons.map((button) => button.text)).toEqual(["Cancel", "Sign out"]);
     // Signing out deletes nothing: no red.
     expect(buttons.some((button) => button.style === "destructive")).toBe(false);

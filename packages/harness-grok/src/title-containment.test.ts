@@ -22,6 +22,67 @@ afterEach(async () => {
 });
 
 describe("Grok containment", () => {
+  it.each(["signed-out", "transient", "unknown", "failed", "new-banner"] as const)(
+    "skips ACP only for a confirmed signed-out listing (%s)",
+    async (scenario) => {
+      const root = await temporaryDirectory();
+      const executable = join(root, "fake-grok");
+      const signedOut = await readFile(
+        new URL("./test-fixtures/grok-1.0.70-models-signed-out.txt", import.meta.url),
+        "utf8",
+      );
+      await writeFile(
+        executable,
+        `#!/usr/bin/env node
+const fs = require("node:fs");
+const command = process.argv[2];
+const calls = fs.existsSync("calls") ? fs.readFileSync("calls", "utf8") : "";
+fs.appendFileSync("calls", command + "\\n");
+const scenario = process.env.SCENARIO;
+if (command === "--version") console.log("grok 1.0.70");
+else if (command === "models") {
+  if (scenario === "signed-out" || (scenario === "transient" && !calls.includes("models")))
+    console.log(${JSON.stringify(signedOut)});
+  else if (scenario === "failed" && !calls.includes("agent")) process.exit(1);
+  else if (scenario === "unknown" && !calls.includes("agent")) console.log("Checking login...");
+  else if (scenario === "new-banner") console.log("Signed in as dev@example.test\\nDefault model: grok-4.6\\nAvailable models:\\n  * grok-4.6 (default)");
+  else console.log("You are logged in.\\nDefault model: grok-4.6\\nAvailable models:\\n  * grok-4.6 (default)");
+} else require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+  const {id}=JSON.parse(line);
+  if (id !== undefined) console.log(JSON.stringify({jsonrpc:"2.0",id,result:{protocolVersion:1,agentCapabilities:{},authMethods:[]}}));
+});
+`,
+        { mode: 0o700 },
+      );
+      const context = sessionContext(root, root, {
+        GROK_HOME: root,
+        PATH: process.env.PATH ?? "",
+        SCENARIO: scenario,
+      });
+      const result = await new GrokHarnessDriver({ executable }).inspect({
+        ...context,
+        config: {},
+        sourceId: "xai",
+        workingDirectory: root,
+      });
+      const calls = (await readFile(join(root, "calls"), "utf8")).trim().split("\n");
+      if (scenario === "signed-out") {
+        expect(result).toMatchObject({
+          status: "authentication-required",
+          connections: [{ authKind: "subscription", status: "authentication-required" }],
+          setupMethods: [{ methodId: "grok-device-code" }],
+        });
+        expect(calls).toEqual(["--version", "models", "models"]);
+      } else {
+        expect(result.status).toBe("ready");
+        expect(calls).toEqual(
+          scenario === "transient"
+            ? ["--version", "models", "models", "agent"]
+            : ["--version", "models", "agent", "models"],
+        );
+      }
+    },
+  );
   it("allows a key but not a subscription for the same Grok ACP account", async () => {
     const root = await temporaryDirectory();
     const executable = join(root, "fake-grok");

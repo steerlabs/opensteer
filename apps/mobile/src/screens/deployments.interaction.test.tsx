@@ -658,7 +658,9 @@ describe("DeploymentsScreen", () => {
     expect(state.signOutAccount).not.toHaveBeenCalled();
     const [title, detail, buttons] = vi.mocked(Alert.alert).mock.calls.at(-1)!;
     expect(title).toBe("Sign out of Opensteer on this iPhone?");
-    expect(detail).toBe("Your agents keep running on Tim's MacBook Pro.");
+    expect(detail).toBe(
+      "This iPhone is removed from your devices, unless screen control is set up on it. Your agents keep running on Tim's MacBook Pro.",
+    );
     expect(buttons?.map((button) => button.text)).toEqual(["Cancel", "Sign out"]);
     await act(async () => buttons!.find((button) => button.text === "Sign out")!.onPress!());
     expect(state.signOutAccount).toHaveBeenCalledOnce();

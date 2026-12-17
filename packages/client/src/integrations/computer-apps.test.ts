@@ -476,12 +476,12 @@ describe("an Android phone among computer apps", () => {
       machines: [pixel],
     });
     expect(state).toEqual({
-      detail: "Turn on Opensteer Agent Phone in the phone’s Accessibility settings.",
+      detail: "Turn on Opensteer Screen Control in the phone’s Accessibility settings.",
       kind: "permission-required",
       remedy: null,
     });
     expect(computerAppStateLabel(state)).toBe(
-      "Turn on Opensteer Agent Phone in the phone’s Accessibility settings.",
+      "Turn on Opensteer Screen Control in the phone’s Accessibility settings.",
     );
     expect(
       computerAppPermissionNotice({ appName: "Android phone", machineName: "Pixel", state }),

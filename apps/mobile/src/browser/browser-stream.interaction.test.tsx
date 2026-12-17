@@ -695,6 +695,31 @@ describe("touches on a media picture", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("stops reporting fling travel when a control outside the picture ends input", () => {
+    vi.useFakeTimers();
+    const { render, report, send } = setup();
+    const onTravel = vi.fn();
+    render("live", true, { inputEpoch: "start", onTravel });
+    report();
+    act(() => {
+      const first = touch(200, 300);
+      native.gestures?.onPanResponderGrant?.(first.event, first.gesture);
+      vi.advanceTimersByTime(20);
+      const { event, gesture } = touch(200, 240, 0, -60);
+      native.gestures?.onPanResponderMove?.(event, gesture);
+      native.gestures?.onPanResponderRelease?.(event, gesture);
+      vi.advanceTimersByTime(50);
+    });
+    expect(onTravel).toHaveBeenNthCalledWith(1, 60);
+    expect(onTravel.mock.calls.length).toBeGreaterThan(1);
+    render("live", true, { inputEpoch: "expanded", onTravel });
+    onTravel.mockClear();
+    send.mockClear();
+    act(() => void vi.advanceTimersByTime(1200));
+    expect(onTravel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("keeps delivering wheel events for consecutive flicks on the same geometry", () => {
     vi.useFakeTimers();
     const { send } = ready();

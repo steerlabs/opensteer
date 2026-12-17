@@ -114,6 +114,17 @@ export interface CommitNotice {
   readonly changedTabs: ReadonlySet<string>;
 }
 
+export type ExecutionRunChange = {
+  readonly runId: RunId;
+  readonly threadId: ThreadId;
+} & (
+  | {
+      readonly transition:
+        "started" | "status" | "background" | "foreground" | "restarted" | "finishing";
+    }
+  | { readonly transition: "usage-limit"; readonly harnessInstanceId: HarnessInstanceId }
+);
+
 export type PersonalCommitReaction =
   | {
       readonly type: "harnessCatalogRecorded";
@@ -151,20 +162,7 @@ export type PersonalCommitReaction =
       readonly threadId: ThreadId | null;
       readonly runId: RunId | null;
     }
-  | {
-      readonly type: "runChanged";
-      readonly environmentId: EnvironmentId;
-      readonly runId: RunId;
-      readonly threadId: ThreadId;
-      readonly transition:
-        | "started"
-        | "status"
-        | "background"
-        | "foreground"
-        | "restarted"
-        | "finishing"
-        | "usage-limit";
-    }
+  | ({ readonly type: "runChanged"; readonly environmentId: EnvironmentId } & ExecutionRunChange)
   | {
       readonly type: "teamStep";
       readonly runId: RunId;

@@ -1200,7 +1200,10 @@ export async function createWorld(
             ? sql`${JSON.stringify({ integrations: { platform: desktopPlatform } })}::jsonb`
             : sql`'{"integrations":{"platform":"android","protocolVersion":4}}'::jsonb`,
         ...(computer === "phone"
-          ? { device: sql`'{"form":"phone","platform":"android"}'::jsonb` }
+          ? {
+              device: sql`'{"form":"phone","platform":"android"}'::jsonb`,
+              deviceProfile: "android-screen" as const,
+            }
           : {}),
         name,
         ownerKind: "user",
@@ -1212,13 +1215,49 @@ export async function createWorld(
       .execute();
     // Set up for agents, as the person's setup leaves a device: "Let agents use" on, with Browser,
     // Apps and tasks allowed. A device the Home merely meets starts off.
-    await upsertSelfDeviceInTransaction(database, runnerId, {
-      ...machineAccessPolicyDefault,
-      use: true,
-      browser: true,
-      apps: true,
-      agents: true,
-    });
+    if (computer === "mac")
+      await upsertSelfDeviceInTransaction(database, runnerId, {
+        ...machineAccessPolicyDefault,
+        use: true,
+        browser: true,
+        apps: true,
+        agents: true,
+      });
+    // The phone's screen helper is its screen, never a device of its own: here a phone that kept
+    // the helper's id, as one migrated from it does, with nothing but its apps to allow.
+    else {
+      const deviceId = DeviceIdSchema.parse(runnerId);
+      const deployment = await database
+        .selectFrom("deployments")
+        .select("id")
+        .where("singletonKey", "=", "primary")
+        .executeTakeFirstOrThrow();
+      await database
+        .insertInto("devices")
+        .values({
+          id: deviceId,
+          deploymentId: deployment.id,
+          ownerKind: "user",
+          ownerUserId,
+          name,
+          kind: "phone",
+          platform: "android",
+          form: "phone",
+          accessPolicy: sql`${JSON.stringify({
+            ...machineAccessPolicyDefault,
+            use: true,
+            browser: false,
+            apps: true,
+            agents: false,
+          })}::jsonb`,
+          removedAt: null,
+        })
+        .execute();
+      await database
+        .insertInto("deviceDrivers")
+        .values({ deviceId, role: "screen", runnerId, generation: 1, detachedAt: null })
+        .execute();
+    }
     if (options.ownerUserId)
       await database
         .insertInto("runnerEnrollments")
@@ -1331,7 +1370,7 @@ export async function createWorld(
     authorizer: store,
     stops: {
       clear: (runId) => store.clearComputerUseStops(runId),
-      initial: await selfStops(store),
+      initial: await store.activeComputerUseStops(),
       record: (runId, runnerId) =>
         store.recordComputerUseStop({ runId, deviceId: DeviceIdSchema.parse(runnerId) }),
     },
@@ -1378,6 +1417,7 @@ export async function createWorld(
     store: tabStore,
     devices: store,
     nativeTargets: nativeTabs,
+    deviceNativeTargets: nativeTabs,
     pages: {
       open: vi.fn(),
       state: vi.fn(),
@@ -1388,7 +1428,8 @@ export async function createWorld(
     plugins: { page: vi.fn() },
     computer: async (ownerId, computerId, db) => ({
       ...(await tabComputer(ownerId, computerId, db)),
-      connected: hub.attached(await store.requireDeviceSelfRunnerId(computerId)),
+      // As the runtime reads it: by the device, whichever of its Runners serves it.
+      connected: hub.attached(computerId),
     }),
     canRead: canReadTab,
     readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
@@ -1405,6 +1446,7 @@ export async function createWorld(
       : {}),
     nativeTabs,
     tabs,
+    onDeviceTargetAcquired: (target) => tabs.acquired(target),
     ...(options.onTabUsed ? { onTabUsed: options.onTabUsed } : {}),
     nativeTabTarget: async (ownerId, tabId) => {
       const row = await tabStore.get(ownerId, tabId);
@@ -1420,7 +1462,8 @@ export async function createWorld(
           }
         : {
             kind: "phone",
-            computerId: await store.requireDeviceSelfRunnerId(row.computerId),
+            computerId: row.computerId,
+            driverGeneration: (await hub.captureRoute(row.computerId))?.generation,
             tabGeneration: row.generation,
           };
     },
@@ -1526,6 +1569,7 @@ export async function createWorld(
         }),
       );
     },
+    // A phone's screen approval is the phone's: it names the device, not the helper driving it.
     async allowPhone(access: "read" | "read-write") {
       if (!phoneId) throw new Error("Missing phone");
       return platform.devices.computerAppApprovals.setComputerConnection({
@@ -1535,7 +1579,7 @@ export async function createWorld(
         definitionId: "android-phone",
         kind: "app",
         requestId: randomUUID(),
-        runnerId: phoneId,
+        deviceId: DeviceIdSchema.parse(phoneId),
       });
     },
     database,
@@ -1571,7 +1615,8 @@ export async function createWorld(
     async allowPhoneFromClient(
       setup: import("@opensteer/integration-core/computer-app-setup").ComputerAppSetupRequest,
     ) {
-      if (!fakePhone || setup.kind !== "app") throw new Error("Expected phone access Request.");
+      if (!fakePhone || !phoneId || setup.kind !== "app")
+        throw new Error("Expected phone access Request.");
       await platform.devices.computerAppApprovals.setComputerConnection({
         access: setup.access,
         actorUserId: owner.userId,
@@ -1580,7 +1625,7 @@ export async function createWorld(
 
         kind: "app",
         requestId: `owner-allow:${setup.id}`,
-        runnerId: setup.runnerId,
+        deviceId: DeviceIdSchema.parse(phoneId),
       });
     },
     /** The phone's connection, once its owner allowed it. */
@@ -1907,13 +1952,4 @@ export function describeFakeAction(action: unknown): string {
   if (type === "type") return `Typed "${text ?? ""}"`;
   if (type === "click") return `Clicked element ${target?.index ?? "?"}`;
   return `Performed ${type}`;
-}
-
-export async function selfStops(store: OpensteerStore) {
-  const result = [];
-  for (const stop of await store.activeComputerUseStops()) {
-    const runnerId = await store.getDeviceSelfRunnerId(stop.deviceId);
-    if (runnerId) result.push({ runId: stop.runId, runnerId });
-  }
-  return result;
 }

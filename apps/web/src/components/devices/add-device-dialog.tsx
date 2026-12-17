@@ -1,23 +1,40 @@
-import { DeploymentIdSchema } from "@opensteer/core";
-import { deviceWords } from "@opensteer/client/computers";
+import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
+import { deviceWords, isPhoneMachine } from "@opensteer/client/computers";
 import { mainComputerAwayWords } from "@opensteer/client/feedback";
-import { useId, useState } from "react";
-import { usePersonalRemoteAccess } from "@opensteer/client/react";
+import { dismissDeviceConnectedNotice } from "@opensteer/client/host";
+import { phonePlatform, type PhonePlatform } from "@opensteer/client/integrations";
+import { useEffect, useId, useRef, useState } from "react";
+import { Link } from "react-router";
+import { useHostSelector, usePersonalRemoteAccess } from "@opensteer/client/react";
+import type { MachineSummary } from "@opensteer/protocol";
 import { useDesktopPlaces } from "../../desktop/places-context.js";
 import { useShell } from "../app-shell.js";
 import { AddPhoneDialog } from "../computers/add-phone-dialog.js";
+import { SetupStage } from "../computers/setup-stage.js";
 import { Dialog } from "../dialog.js";
 import { phoneOpenUrl } from "../first-run/phone-setup.js";
 import { QrCode } from "../first-run/qr-code.js";
 import { Icon, type IconName } from "../icon.js";
 import { OptionRow } from "../option-row.js";
 import { AddIphoneDialog } from "./add-iphone-dialog.js";
+import { useAddDeviceOpen } from "./adding-device.js";
+import { deviceRoute } from "./device-routes.js";
 import { IphoneSetupOnMac } from "./iphone-setup-needs.js";
 
-type Choice = "mac" | "phone" | "iphone-screen" | "agent-phone";
+type Phone = Pick<MachineSummary, "id" | "name">;
+
+/** Where Add a device is; Back returns to the step before. */
+type Step =
+  | { readonly kind: "choose" }
+  | { readonly kind: "mac" }
+  | { readonly kind: "phone" }
+  | { readonly kind: "joined"; readonly phone: Phone; readonly platform: PhonePlatform | null }
+  | { readonly kind: "cable" }
+  | { readonly kind: "screen"; readonly phone: Phone | null; readonly platform: PhonePlatform };
 
 /**
- * Adding a device starts with Mac or Phone. Specialized phone options live inside Phone.
+ * Adding a device starts with Mac or Phone. A phone joins by signing in to the Opensteer app;
+ * its screen control is set up by cable, from here or from the phone's own page.
  */
 const choices: readonly {
   readonly id: "mac" | "phone";
@@ -39,11 +56,9 @@ const choices: readonly {
   },
 ];
 
-const choiceTitles: Readonly<Record<Choice, string>> = {
-  mac: "Add a Mac",
-  phone: "Add a phone",
-  "iphone-screen": deviceWords("add.phone.iphoneScreen"),
-  "agent-phone": "Add a phone only agents use",
+const platformWords: Readonly<Record<PhonePlatform, string>> = {
+  android: "Android phone",
+  ios: "iPhone",
 };
 
 export function AddDeviceDialog({
@@ -57,67 +72,145 @@ export function AddDeviceDialog({
   readonly onClose: () => void;
 }) {
   const { desktopBridge, hostClient, snapshot } = useShell();
-  const [choice, setChoice] = useState<Choice | null>(initial);
+  // A door that already said which kind opens on that step; Back still leads to the choice.
+  const [steps, setSteps] = useState<readonly Step[]>(() =>
+    initial ? [{ kind: "choose" }, { kind: initial }] : [{ kind: "choose" }],
+  );
+  const step = steps[steps.length - 1]!;
   const titleId = useId();
-  // Setup picks the physical phone, so only Opensteer on the Mac it plugs into offers it.
+  const title = useRef<HTMLSpanElement | null>(null);
+  const moved = useRef(false);
+  useAddDeviceOpen();
+  // A new step's heading takes focus, so a screen reader starts there and Tab goes on from it.
+  useEffect(() => {
+    if (moved.current) title.current?.focus();
+    moved.current = true;
+  }, [steps]);
+  const go = (next: Step) => setSteps((current) => [...current, next]);
+  const back = () => setSteps((current) => current.slice(0, -1));
+  const deploymentName = snapshot.identityConfig?.deployment.name ?? "Opensteer";
+  // Setup picks the physical iPhone, so only Opensteer on the Mac it plugs into offers it.
   const iphoneSetup = hostClient.iphoneSetup;
   const deploymentId = DeploymentIdSchema.safeParse(snapshot.deploymentId);
-  if (choice === "iphone-screen" && iphoneSetup && deploymentId.success)
+
+  if (step.kind === "screen" && step.platform === "android")
+    return (
+      <AddPhoneDialog
+        client={hostClient}
+        deploymentName={deploymentName}
+        desktopBridge={desktopBridge}
+        homeName={homeName}
+        onBack={back}
+        onClose={onClose}
+        {...(step.phone ? { phone: step.phone } : {})}
+      />
+    );
+  if (step.kind === "screen" && iphoneSetup && deploymentId.success)
     return (
       <AddIphoneDialog
         client={hostClient}
         deploymentId={deploymentId.data}
-        deploymentName={snapshot.identityConfig?.deployment.name ?? "Opensteer"}
+        deploymentName={deploymentName}
+        {...(step.phone
+          ? { existing: { kind: "phone", deviceId: DeviceIdSchema.parse(step.phone.id) } }
+          : {})}
+        onBack={back}
         onClose={onClose}
         port={iphoneSetup}
       />
     );
-  if (choice === "agent-phone")
-    return (
-      <AddPhoneDialog
-        client={hostClient}
-        deploymentName={snapshot.identityConfig?.deployment.name ?? "Opensteer"}
-        desktopBridge={desktopBridge}
-        homeName={homeName}
-        onClose={onClose}
-      />
-    );
+
+  const joined = step.kind === "joined" ? step : null;
   return (
     <Dialog
+      continued={steps.length > 1}
       footer={
-        choice ? (
+        joined ? (
           <>
+            <Link className="btn" onClick={onClose} to={deviceRoute(joined.phone.id)}>
+              Not now
+            </Link>
             <button
-              className="btn btn--ghost"
-              onClick={() => setChoice(choice === "iphone-screen" ? "phone" : null)}
+              className="btn btn--primary"
+              onClick={() =>
+                // A phone that doesn't say which it is still has one: the chooser asks.
+                go(
+                  joined.platform
+                    ? { kind: "screen", phone: joined.phone, platform: joined.platform }
+                    : { kind: "cable" },
+                )
+              }
               type="button"
             >
-              Back
-            </button>
-            <button className="btn" onClick={onClose} type="button">
-              Done
+              Set up screen control
             </button>
           </>
-        ) : (
+        ) : step.kind === "choose" ? (
           <button className="btn" onClick={onClose} type="button">
             Cancel
           </button>
+        ) : (
+          <>
+            <button className="btn btn--ghost" onClick={back} type="button">
+              Back
+            </button>
+            <button className="btn" onClick={onClose} type="button">
+              {step.kind === "mac" ? "Done" : "Cancel"}
+            </button>
+          </>
         )
       }
       labelledBy={titleId}
       onClose={onClose}
-      title={<span id={titleId}>{choice ? choiceTitles[choice] : "Add a device"}</span>}
+      title={
+        <span ref={title} tabIndex={-1}>
+          {step.kind === "choose"
+            ? "Add a device"
+            : step.kind === "mac"
+              ? "Add a Mac"
+              : step.kind === "cable"
+                ? "Which phone are you plugging in?"
+                : step.kind === "screen"
+                  ? "Set up screen control"
+                  : deviceWords("add.phone.title")}
+        </span>
+      }
     >
-      {choice === "mac" ? (
+      {step.kind === "mac" ? (
         <AddMac homeName={homeName} />
-      ) : choice === "phone" ? (
+      ) : step.kind === "phone" ? (
         <AddPhone
           homeName={homeName}
-          onAgentPhone={() => setChoice("agent-phone")}
-          onIphoneScreen={() => setChoice("iphone-screen")}
+          onCable={() => go({ kind: "cable" })}
+          onJoined={(phone) => {
+            // This dialog says it joined, so the passing notice would say it twice.
+            void dismissDeviceConnectedNotice(hostClient, phone.id).catch(() => undefined);
+            go({ kind: "joined", phone, platform: phonePlatform(phone) });
+          }}
         />
-      ) : choice === "iphone-screen" ? (
-        <IphoneScreenOnMac />
+      ) : joined ? (
+        <SetupStage
+          body={
+            <div className="phone-setup__more add-device__offer">
+              <p className="add-device__offer-title">Also let agents control its screen?</p>
+              <p>
+                Plug {joined.phone.name} into this computer with a cable to set up screen control.
+                It takes about 2 minutes.
+              </p>
+            </div>
+          }
+          detail="You can use Opensteer on it now."
+          steps={0}
+          title={`${joined.phone.name} is added`}
+          tone="done"
+        />
+      ) : step.kind === "cable" ? (
+        <WhichPhone onChoose={(phone, platform) => go({ kind: "screen", phone, platform })} />
+      ) : step.kind === "screen" ? (
+        // An iPhone's screen goes through a Mac, so its setup needs Opensteer on that Mac.
+        <div className="add-device__panel">
+          <IphoneSetupOnMac />
+        </div>
       ) : (
         <div className="add-device__choices">
           {choices.map((option) => (
@@ -131,7 +224,7 @@ export function AddDeviceDialog({
                   <Icon name={option.icon} />
                 </span>
               }
-              onClick={() => setChoice(option.id)}
+              onClick={() => go({ kind: option.id })}
               title={option.title}
               trailing={<Icon name="chevron-right" />}
             />
@@ -142,21 +235,55 @@ export function AddDeviceDialog({
   );
 }
 
-/** The Advanced disclosure, drawn with the app's own chevron so it lines up with its label. */
-function AdvancedSummary() {
-  return (
-    <summary className="add-device__advanced-summary">
-      <Icon className="add-device__advanced-chevron" name="chevron-right" />
-      Advanced
-    </summary>
+/**
+ * The person's phones that have no screen control yet, then a phone Opensteer hasn't met. An
+ * older Home makes an Android phone's screen control a phone of its own, so it lists only iPhones.
+ */
+function WhichPhone({
+  onChoose,
+}: {
+  readonly onChoose: (phone: Phone | null, platform: PhonePlatform) => void;
+}) {
+  const { hostClient } = useShell();
+  const machines = useHostSelector(hostClient, (snapshot) => snapshot.machines);
+  const unified = useHostSelector(hostClient, (snapshot) => snapshot.unifiedPhonesAvailable);
+  const phones = machines.flatMap((machine) => {
+    const platform = phonePlatform(machine);
+    return platform &&
+      machine.ownership === "mine" &&
+      machine.status !== "pending" &&
+      isPhoneMachine(machine) &&
+      !machine.phoneDisplay &&
+      (platform === "ios" || unified === true)
+      ? [{ machine, platform }]
+      : [];
+  });
+  const another = phones.length > 0;
+  const row = (key: string, title: string, detail: string | undefined, choose: () => void) => (
+    <OptionRow
+      as="button"
+      framed
+      key={key}
+      leading={
+        <span className="option-row__glyph option-row__glyph--outline">
+          <Icon name="phone" />
+        </span>
+      }
+      onClick={choose}
+      title={title}
+      trailing={<Icon name="chevron-right" />}
+      {...(detail ? { detail } : {})}
+    />
   );
-}
-
-/** Setup picks the physical phone, so it happens only in Opensteer on the Mac it connects to. */
-function IphoneScreenOnMac() {
   return (
-    <div className="add-device__panel">
-      <IphoneSetupOnMac />
+    <div className="add-device__choices">
+      {phones.map(({ machine, platform }) =>
+        row(machine.id, machine.name, platformWords[platform], () => onChoose(machine, platform)),
+      )}
+      {row("ios", another ? "Another iPhone" : "iPhone", undefined, () => onChoose(null, "ios"))}
+      {row("android", another ? "Another Android phone" : "Android phone", undefined, () =>
+        onChoose(null, "android"),
+      )}
     </div>
   );
 }
@@ -198,7 +325,6 @@ function AddMac({ homeName }: { readonly homeName: string }) {
   const { snapshot } = useShell();
   const portal = snapshot.identityConfig?.portalOrigin ?? null;
   const link = portal ? macDownloadUrl(portal) : null;
-  const [copied, setCopied] = useState(false);
   return (
     <div className="add-device__panel">
       <ol className="add-device__steps">
@@ -210,19 +336,7 @@ function AddMac({ homeName }: { readonly homeName: string }) {
                 <Icon name="download" />
                 {deviceWords("add.mac.get")}
               </a>
-              <button
-                className="btn btn--small"
-                onClick={() =>
-                  void navigator.clipboard
-                    ?.writeText(link)
-                    .then(() => setCopied(true))
-                    .catch(() => undefined)
-                }
-                type="button"
-              >
-                <Icon name="copy" />
-                {copied ? "Copied" : "Copy address"}
-              </button>
+              <CopyAddress address={link} />
             </span>
           ) : null}
         </li>
@@ -234,83 +348,107 @@ function AddMac({ homeName }: { readonly homeName: string }) {
   );
 }
 
+function CopyAddress({ address }: { readonly address: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      className="btn btn--small"
+      onClick={() =>
+        void navigator.clipboard
+          ?.writeText(address)
+          .then(() => setCopied(true))
+          .catch(() => undefined)
+      }
+      type="button"
+    >
+      <Icon name={copied ? "check" : "copy"} />
+      {copied ? "Copied" : "Copy address"}
+    </button>
+  );
+}
+
+/**
+ * Adding a phone the way most people do: scan the code, get the app, sign in. It moves on by
+ * itself once a phone that wasn't here when it opened signs in. Screen control by cable, for a
+ * phone with or without the app, is the one other way.
+ */
 function AddPhone({
   homeName,
-  onAgentPhone,
-  onIphoneScreen,
+  onCable,
+  onJoined,
 }: {
   readonly homeName: string;
-  readonly onAgentPhone: () => void;
-  readonly onIphoneScreen: () => void;
+  readonly onCable: () => void;
+  readonly onJoined: (phone: MachineSummary) => void;
 }) {
-  const { deploymentAccess, snapshot } = useShell();
+  const { deploymentAccess, hostClient, snapshot } = useShell();
   const places = useDesktopPlaces();
+  const machines = useHostSelector(hostClient, (current) => current.machines);
+  const [known] = useState(() => new Set(machines.map(({ id }) => id)));
+  const joined = machines.find(
+    (machine) =>
+      !known.has(machine.id) &&
+      machine.ownership === "mine" &&
+      machine.status !== "pending" &&
+      isPhoneMachine(machine),
+  );
+  const onJoinedRef = useRef(onJoined);
+  onJoinedRef.current = onJoined;
+  useEffect(() => {
+    if (joined) onJoinedRef.current(joined);
+  }, [joined]);
   const portal = snapshot.identityConfig?.portalOrigin ?? null;
   const signInProvider = (places?.snapshot ?? deploymentAccess)?.account.signInProvider ?? null;
   const link =
     portal && snapshot.deploymentId
       ? phoneOpenUrl(portal, snapshot.deploymentId, signInProvider)
       : null;
-  const [copied, setCopied] = useState(false);
+  const waiting = (
+    <p className="phone-setup__waiting add-device__waiting">
+      <span aria-hidden="true" className="phone-setup__pulse" />
+      {deviceWords("add.phone.waiting")}
+    </p>
+  );
   return (
     <div className="add-device__panel">
-      <p>{deviceWords("add.phone.steps")}</p>
       <SignedOutNotice homeName={homeName} />
       {link ? (
-        <div className="add-device__qr">
-          <QrCode
-            label={`Open ${snapshot.identityConfig?.deployment.name ?? "Opensteer"}`}
-            value={link}
-          />
-          <div className="add-device__qr-text">
-            <span>Scan with the phone’s camera, or send yourself the address.</span>
-            <button
-              className="btn btn--small"
-              onClick={() =>
-                void navigator.clipboard
-                  ?.writeText(link)
-                  .then(() => setCopied(true))
-                  .catch(() => undefined)
-              }
-              type="button"
-            >
-              <Icon name="copy" />
-              {copied ? "Copied" : "Copy address"}
-            </button>
+        <>
+          <p>{deviceWords("add.phone.scan")}</p>
+          <div className="add-device__qr">
+            <QrCode
+              label={`Open ${snapshot.identityConfig?.deployment.name ?? "Opensteer"}`}
+              value={link}
+            />
+            <div className="add-device__qr-text">
+              <span>{deviceWords("add.phone.address")}</span>
+              <CopyAddress address={link} />
+              {waiting}
+            </div>
           </div>
-        </div>
-      ) : null}
-      <details className="settings-advanced add-device__advanced">
-        <AdvancedSummary />
-        <div className="add-device__choices">
-          <OptionRow
-            as="button"
-            detail={deviceWords("add.phone.iphoneScreenDetail")}
-            framed
-            leading={
-              <span className="option-row__glyph option-row__glyph--outline">
-                <Icon name="phone" />
-              </span>
-            }
-            onClick={onIphoneScreen}
-            title={deviceWords("add.phone.iphoneScreen")}
-            trailing={<Icon name="chevron-right" />}
-          />
-          <OptionRow
-            as="button"
-            detail={deviceWords("add.phone.agentPhoneDetail")}
-            framed
-            leading={
-              <span className="option-row__glyph option-row__glyph--outline">
-                <Icon name="phone" />
-              </span>
-            }
-            onClick={onAgentPhone}
-            title={deviceWords("add.phone.agentPhone")}
-            trailing={<Icon name="chevron-right" />}
-          />
-        </div>
-      </details>
+        </>
+      ) : (
+        <>
+          <p>{deviceWords("add.phone.steps")}</p>
+          {waiting}
+        </>
+      )}
+      <p aria-hidden="true" className="add-device__or">
+        or
+      </p>
+      <OptionRow
+        as="button"
+        detail={deviceWords("add.phone.cableDetail")}
+        framed
+        leading={
+          <span className="option-row__glyph option-row__glyph--outline">
+            <Icon name="plug" />
+          </span>
+        }
+        onClick={onCable}
+        title={deviceWords("add.phone.cable")}
+        trailing={<Icon name="chevron-right" />}
+      />
     </div>
   );
 }

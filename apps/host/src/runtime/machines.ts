@@ -1,4 +1,5 @@
 import {
+  computerUseDefinitionId,
   hasReportedDeviceFacts,
   isPhoneDisplayDefinitionId,
   runnerRunsItsDeployment,
@@ -23,11 +24,13 @@ import {
   type MachineListSummary,
   type MachineSummary,
   type RunnerDevice,
+  type RunnerDeviceProfile,
   type RunnerModuleName,
   type RunnerModuleReadiness,
   type RunnerModules,
 } from "@opensteer/protocol";
 import { deviceCapabilities, type DeviceAppApproval } from "../devices/device-capabilities.js";
+import { deviceDriverRouting } from "../computer-use/device-drivers.js";
 import { browserRuntimeCompatibilityReason } from "../browser/browser-runtime-compatibility.js";
 
 /** The access section of a machine row, as a management viewer sees it. */
@@ -35,7 +38,7 @@ export type MachineAccessView = NonNullable<MachineSummary["access"]>;
 
 /** The Runner registry row this projection needs. */
 export interface MachineRunnerInput {
-  readonly deviceProfile: "iphone" | null;
+  readonly deviceProfile: RunnerDeviceProfile | null;
   readonly phoneUpdate?: "downloading" | "installing" | "awaiting-user" | "failed" | null;
   readonly updateRequired?: "agent-phone-outdated" | "runner-outdated" | null;
   /** A restore asked its owner to sign in on it again before it is let back in. */
@@ -71,7 +74,7 @@ export interface MachineRunnerInput {
 }
 
 export interface MachinePendingRunnerInput {
-  readonly deviceProfile: "iphone" | null;
+  readonly deviceProfile: RunnerDeviceProfile | null;
   readonly expiresAt: Date;
   readonly id: string;
   readonly name: string;
@@ -201,9 +204,6 @@ function machineStakes(
   };
 }
 
-/** The definition whose status entry says whether a Mac can do computer use. */
-const computerUseDefinitionId = "macos-app";
-
 /**
  * A phone's computer use, from its `android-phone` status entry. A phone has
  * no macOS grants to report, so `permissions` is always null, and its one
@@ -224,7 +224,7 @@ function projectPhoneComputerUse(
   if (!entry) {
     return {
       ...base,
-      detail: "The Opensteer Agent Phone app is not running on this phone.",
+      detail: "Opensteer Screen Control is not running on this phone.",
       state: "unavailable",
     };
   }
@@ -424,6 +424,43 @@ function projectComputerUse(
   };
 }
 
+/** What a Runner's own row says about it: an update waiting on the person, else its connection. */
+function runnerStatus(runner: MachineRunnerInput): MachineListSummary["status"] {
+  return runner.phoneUpdate === "awaiting-user"
+    ? "update-pending"
+    : runner.connected
+      ? "online"
+      : runner.phoneUpdate === "downloading" || runner.phoneUpdate === "installing"
+        ? "updating"
+        : runner.phoneUpdate === "failed" || runner.updateRequired
+          ? "needs-update"
+          : "offline";
+}
+
+/** What updating a Runner needs, named for the device it serves. */
+function runnerUpdateDetail(runner: MachineRunnerInput, name: string): string | null {
+  return runner.phoneUpdate
+    ? runner.phoneUpdate === "failed"
+      ? `Screen control couldn’t update on ${name}. Update over USB to try again.`
+      : runner.phoneUpdate === "awaiting-user"
+        ? `Tap Update on ${name}.`
+        : `Updating screen control on ${name}…`
+    : runner.updateRequired
+      ? `Update ${runner.updateRequired === "agent-phone-outdated" ? "screen control" : "Opensteer"} on ${name}.`
+      : null;
+}
+
+/**
+ * A device's status from its drivers' (its app, its screen helper, the Mac relaying its screen):
+ * an update waiting on the person first, then online when any of them is.
+ */
+const deviceStatusOrder = ["update-pending", "online", "updating", "needs-update"] as const;
+function deviceStatus(
+  statuses: readonly (MachineListSummary["status"] | undefined)[],
+): MachineListSummary["status"] {
+  return deviceStatusOrder.find((status) => statuses.includes(status)) ?? "offline";
+}
+
 export function projectMachines(input: MachineProjectionInput): readonly MachineListSummary[] {
   if (input.devices) return projectDeviceMachines(input);
   const machines: MachineListSummary[] = [];
@@ -482,17 +519,8 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
           ? { ...projected, ...views, ownerViews: [...views.ownerViews] }
           : projected;
       })(),
-      detail: runner.phoneUpdate
-        ? runner.phoneUpdate === "failed"
-          ? `Agent Phone couldn’t update on ${runner.name}. Update over USB to try again.`
-          : runner.phoneUpdate === "awaiting-user"
-            ? `Tap Update on ${runner.name}.`
-            : `Updating Agent Phone on ${runner.name}…`
-        : runner.updateRequired
-          ? `Update ${runner.updateRequired === "agent-phone-outdated" ? "Agent Phone" : "Opensteer"} on ${runner.name}.`
-          : personalMain
-            ? "Your agents run here."
-            : null,
+      detail:
+        runnerUpdateDetail(runner, runner.name) ?? (personalMain ? "Your agents run here." : null),
       device: runner.device ? { ...runner.device } : null,
       ...(hasReportedDeviceFacts(runner.facts) &&
       !(runner.ownedByViewer === false && runner.ownerKind === "user")
@@ -525,16 +553,7 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
       ...(runner.ephemeral ? { lifecycle: "temporary" as const } : {}),
       ...(runner.signInRequired && !runner.connected ? { signInRequired: true as const } : {}),
       runtimeVersion: runner.runtimeVersion,
-      status:
-        runner.phoneUpdate === "awaiting-user"
-          ? "update-pending"
-          : runner.connected
-            ? "online"
-            : runner.phoneUpdate === "downloading" || runner.phoneUpdate === "installing"
-              ? "updating"
-              : runner.phoneUpdate === "failed" || runner.updateRequired
-                ? "needs-update"
-                : "offline",
+      status: runnerStatus(runner),
     });
   }
 
@@ -572,9 +591,10 @@ export function machineModuleIsRoutable(readiness: RunnerModuleReadiness | undef
 }
 
 /** One view of a phone's assigned Macs for Devices and agent reads. Only the
- * current generation for each Mac can report readiness or standby presence. */
+ * current generation for each Mac can report readiness or standby presence. An Android phone's
+ * screen helper is its one direct screen driver: no Mac summaries. */
 export function projectDeviceDrivers(
-  deviceId: DeviceId,
+  device: { readonly id: DeviceId; readonly platform: string | null },
   bindings: readonly import("@opensteer/database").DeviceDriverRecord[],
   hub: Partial<
     Pick<
@@ -587,12 +607,14 @@ export function projectDeviceDrivers(
   const self =
     bindings.find((binding) => binding.role === "self" && !binding.detachedAt) ??
     bindings.find((binding) => binding.role === "self");
+  const deviceId = device.id;
+  const relayed = deviceDriverRouting("screen", device.platform) === "relayed";
   const screens = bindings.filter((binding) => binding.role === "screen");
   const attached = screens.filter((binding) => !binding.detachedAt);
   const active = hub.activeScreenRunnerId?.(deviceId);
   const screenDriver = attached.find((binding) => binding.runnerId === active) ?? attached[0];
   const primary = screenDriver ?? screens.sort((a, b) => b.generation - a.generation)[0];
-  const visible = attached.length ? attached : primary ? [primary] : [];
+  const visible = !relayed ? [] : attached.length ? attached : primary ? [primary] : [];
   const screenDrivers = visible
     .sort(
       (a, b) =>
@@ -659,12 +681,18 @@ export interface MachineDeviceInput {
   /** The Mac driving this phone's screen had agents stopped by its person. */
   readonly screenStopped?: boolean;
   readonly phoneAccess: "read" | "read-write" | null;
+  /**
+   * What an Android phone's screen helper reports for the phone (its `android-phone` entry), read
+   * by the phone's id. `screenConnected` says whether that helper's stream is attached.
+   */
+  readonly screenApps?: readonly MachineAppStatus[] | null;
   /** The device's app approvals (Calendar, Photos, …), each allowing its app. */
   readonly approvals?: readonly DeviceAppApproval[];
 }
 
 function projectDeviceMachines(input: MachineProjectionInput): readonly MachineListSummary[] {
   const legacy = projectMachines({ ...input, devices: undefined });
+  const runners = new Map(input.runners.map((runner) => [runner.id, runner]));
   const result: MachineListSummary[] = [];
   const main = input.devices?.find(({ device }) => device.kind === "home" && !device.removedAt);
   const mainMacName = main?.device.platform === "macos" ? main.device.name : null;
@@ -678,6 +706,7 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
     screenAsleep,
     screenStopped,
     phoneAccess,
+    screenApps,
     approvals,
   } of input.devices ?? []) {
     if (device.removedAt) continue;
@@ -686,23 +715,28 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
     // The person stopped agents on this computer itself: nothing it offers is
     // available to an agent until they resume, connected or not.
     const selfStopped = Boolean(self?.agentsStoppedSince);
-    const screen = drivers.find((driver) => driver.role === "screen") ?? null;
+    const android = device.platform === "android";
+    const screenDriver = drivers.find((driver) => driver.role === "screen") ?? null;
+    // A Mac relays an iPhone's screen; an Android phone's screen helper drives it directly.
+    const screen = android ? null : screenDriver;
+    const androidDriver = android && screenDriver?.attached ? screenDriver : null;
+    const androidRow = androidDriver
+      ? legacy.find((machine) => machine.id === androidDriver.runnerId)
+      : undefined;
+    const androidRunner = androidDriver ? runners.get(androidDriver.runnerId) : undefined;
     const anyAttachedScreenOnline =
       screenDrivers?.some((driver) => driver.attached && driver.online) ?? screenConnected;
-    const orderedScreenDrivers = screenDrivers
-      ? [...screenDrivers].sort(
-          (a, b) =>
-            Number(b.active) - Number(a.active) ||
-            Number(b.attached) - Number(a.attached) ||
-            Number(b.online) - Number(a.online) ||
-            a.generation - b.generation,
-        )
-      : undefined;
-    const android =
-      device.kind === "agent-phone" ||
-      (self?.apps?.some((app) => isPhoneDisplayDefinitionId(app.definitionId)) &&
-        device.platform === "android");
-    const phone = screen !== null || android;
+    const orderedScreenDrivers =
+      screen && screenDrivers
+        ? [...screenDrivers].sort(
+            (a, b) =>
+              Number(b.active) - Number(a.active) ||
+              Number(b.attached) - Number(a.attached) ||
+              Number(b.online) - Number(a.online) ||
+              a.generation - b.generation,
+          )
+        : undefined;
+    const phone = screen !== null || androidDriver !== null;
     const selected = screen ? "iphone-screen" : "android-phone";
     const displayStreamSupported = input.computerUseDisplayStreamSupported?.get(device.id) ?? false;
     const phoneComputerUse = projectPhoneComputerUse(
@@ -710,7 +744,7 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
         ? screenStatus
           ? [{ definitionId: selected, operations: screenStatus.operations }]
           : undefined
-        : (self?.apps ?? undefined),
+        : (screenApps ?? undefined),
       input.computerUseSessions?.get(device.id) ?? [],
       displayStreamSupported,
     );
@@ -731,18 +765,20 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
               ? available(false, "connecting")
               : available(false, "driver-offline")
             : (screenStatus?.availability ?? available(false, "unreported"))
-      : self?.status !== "online"
-        ? available(false, offlineReason)
-        : !android || phoneComputerUse.state === "ready"
-          ? available(true, offlineReason)
-          : available(
-              false,
-              phoneComputerUse.state === "permission-required"
-                ? "permission-required"
-                : phoneComputerUse.detail?.startsWith("Paused on the phone")
-                  ? "paused"
-                  : "helper-unavailable",
-            );
+      : androidRow?.status !== "online"
+        ? available(false, androidRow?.asleepSince ? "driver-asleep" : "driver-offline")
+        : !screenConnected
+          ? available(false, "connecting")
+          : phoneComputerUse.state === "ready"
+            ? available(true, "driver-offline")
+            : available(
+                false,
+                phoneComputerUse.state === "permission-required"
+                  ? "permission-required"
+                  : phoneComputerUse.detail?.startsWith("Paused on the phone")
+                    ? "paused"
+                    : "helper-unavailable",
+              );
     const display = !screen
       ? physical.state === "ready" && !displayStreamSupported
         ? { state: "unsupported" as const, reason: { kind: "unsupported" as const } }
@@ -761,17 +797,18 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
                 ? available(false, "unsupported")
                 : physical;
     const access = deviceAccess(device.accessPolicy);
+    const driverStopped = screen ? screenStopped : Boolean(androidRow?.agentsStoppedSince);
     const phoneDisplay: import("@opensteer/protocol").PhoneDisplayView | null = !phone
       ? null
       : {
           definitionId: selected,
-          driver: screen ?? drivers.find((driver) => driver.role === "self") ?? null,
+          driver: screen ?? androidDriver,
           ...(orderedScreenDrivers?.length ? { drivers: orderedScreenDrivers } : {}),
           control: !access.apps
             ? { state: "disabled", reason: { kind: "access-off" } }
             : !phoneAccess
               ? available(false, "approval-required")
-              : screenStopped
+              : driverStopped
                 ? available(false, "driver-stopped")
                 : physical,
           view: !phoneAccess ? available(false, "approval-required") : display,
@@ -816,7 +853,6 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
         allowedModules: [],
         apps: null,
         computerUse: null,
-        detail: null,
         enrollmentId: null,
         expiresAt: null,
         fullDiskAccess: null,
@@ -825,7 +861,6 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
         pinnedThreads: 0,
         revocable: true,
         runtimeVersion: null,
-        status: screenConnected ? "online" : "offline",
       }),
       id: device.id,
       kind: device.kind,
@@ -841,6 +876,14 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
               device.facts.power !== undefined)
           ? { facts: device.facts }
           : {}),
+      // Its screen helper's update is the phone's to show.
+      detail:
+        (androidRunner && runnerUpdateDetail(androidRunner, device.name)) ?? self?.detail ?? null,
+      status: deviceStatus([
+        self?.status,
+        androidRow?.status,
+        screen && screenConnected ? "online" : undefined,
+      ]),
       ownership: device.ownerKind === "user" ? "mine" : "deployment",
       selfRunnerId,
       drivers: [...drivers],
@@ -889,7 +932,9 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
                   ];
                   return combined.length > 0 ? combined : null;
                 })()
-              : (self?.apps ?? null),
+              : screenApps
+                ? [...screenApps]
+                : null,
             computerUse: {
               ...phoneComputerUse,
               ownerViews: [...(input.computerViews?.get(device.id)?.ownerViews ?? [])],
@@ -898,5 +943,16 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
         : {}),
     });
   }
-  return [...result, ...legacy.filter((machine) => machine.status === "pending")];
+  // An Android screen enrollment becomes the screen of a phone, never a device of its own.
+  const screenEnrollments = new Set(
+    input.pendingRunners.flatMap(({ id, deviceProfile }) =>
+      deviceProfile === "android-screen" ? [id] : [],
+    ),
+  );
+  return [
+    ...result,
+    ...legacy.filter(
+      (machine) => machine.status === "pending" && !screenEnrollments.has(machine.id),
+    ),
+  ];
 }

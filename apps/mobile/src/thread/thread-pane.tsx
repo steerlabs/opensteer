@@ -1671,9 +1671,17 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   );
   const placement =
     placements.find((option) => option.harnessInstanceId === thread?.harnessInstanceId) ?? null;
+  // A task paused by its usage limit says so, and when it continues, in its own request; the
+  // line under the composer would only say it twice.
+  const pausedByUsage = threadDetail.requests.some(
+    ({ settlement, status }) =>
+      status === "pending" &&
+      settlement?.subjectKind === "home-auth" &&
+      settlement.authReason === "usage-limit",
+  );
   const usageNotice = useMemo(
     () =>
-      thread === null || viewerUserId === null
+      thread === null || viewerUserId === null || pausedByUsage
         ? null
         : usageLimitNotice({
             entries,
@@ -1681,7 +1689,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             scope: { deploymentId, userId: viewerUserId },
             selection: thread,
           }),
-    [deploymentId, entries, placements, thread, viewerUserId],
+    [deploymentId, entries, pausedByUsage, placements, thread, viewerUserId],
   );
   const openSettings = useCallback(
     (conversation?: boolean) =>

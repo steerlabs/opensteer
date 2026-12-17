@@ -5,6 +5,8 @@ export {
   type AgentPhoneAdb,
   type AgentPhoneArtifact,
   type AgentPhoneFacts,
+  type AgentPhoneScreenAttachResult,
+  type AgentPhoneScreenSetup,
   type AgentPhoneSetupHostPort,
   type AgentPhoneSetupIssue,
   type AgentPhoneSetupResult,

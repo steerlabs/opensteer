@@ -4,6 +4,7 @@ import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import type { ClientIssue } from "../feedback/client-issue.js";
 import { mockDeviceMachine } from "../mock/mock-device-machine.js";
+import { mockPhone, mockUnifiedPhones } from "../mock/mock-phones.js";
 import { mockIphoneScreenDevice } from "../mock/mock-screen-devices.js";
 import { cloudSuggestionQuietMs } from "./cloud-computer.js";
 import { computerStatus } from "./computers.js";
@@ -415,6 +416,20 @@ describe("a Device's row", () => {
       `iPhone Screen · through ${phone.phoneDisplay?.setup.location === "driver-mac" ? phone.phoneDisplay.setup.driverRunnerName : ""}`,
     );
     expect(row(mockIphoneScreenDevice("driver-offline")).tone).toBe("offline");
+  });
+
+  it("reads a phone with the app as the phone, its screen among what agents can use", () => {
+    const [pixel, galaxy, lab, alex] = mockUnifiedPhones.map((phone) => row(mockPhone(phone)));
+    for (const phone of [pixel, alex])
+      expect(phone).toMatchObject({
+        detail: "Online · Agents can use Browser, Screen",
+        online: { label: "Online", uses: "Agents can use Browser, Screen" },
+        tone: "online",
+      });
+    expect(galaxy?.online?.uses).toBe("Agents can use Browser");
+    // A phone of only its screen is as its screen is.
+    expect(lab).toMatchObject({ tone: "online" });
+    expect(lab?.online).toBeUndefined();
   });
 
   it("keeps the Mac's own words when agents were stopped on it", () => {

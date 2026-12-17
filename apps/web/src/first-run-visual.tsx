@@ -267,7 +267,7 @@ if (scenario.kind !== "setup") {
     addHarnessAccount: null,
     openHarnessAuthentication: noOp,
     placements,
-    refreshHarnessCatalog: async () => undefined,
+    refreshHarnessCatalog: async () => true,
     snapshot,
   } as unknown as ShellContext;
   render(

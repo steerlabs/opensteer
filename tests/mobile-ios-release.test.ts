@@ -833,6 +833,7 @@ describe("the workflow", () => {
       "beta",
       "beta_publish",
       "approve_stable",
+      "stable_manual_release",
       "stable_build",
       "stable_publish",
     ]) {
@@ -841,7 +842,8 @@ describe("the workflow", () => {
         `ci-released-api.mjs --candidate ${job.startsWith("beta") ? "ios-testflight" : "ios-app-store"} "$SHA"`,
       );
       expect(gate).toBeGreaterThanOrEqual(0);
-      if (job === "approve_stable")
+      if (job === "approve_stable") continue;
+      if (job === "stable_manual_release")
         expect(runs.indexOf("ios-manual-release.mjs")).toBeGreaterThan(gate);
       else {
         expect(runs.indexOf('git checkout --detach "$SHA"')).toBeGreaterThan(gate);
@@ -860,7 +862,28 @@ describe("the workflow", () => {
       "node .github/scripts/ios-testflight.mjs",
     ]);
     expect(verify.steps.at(-1)?.env?.["APPLE_API_KEY_P8"]).toContain("secrets.APPLE_API_KEY_P8");
-    for (const job of ["beta", "beta_publish", "stable_build", "stable_publish", "record"]) {
+    const manualRelease = workflow.jobs["stable_manual_release"]!;
+    expect(manualRelease.environment).toBe("release");
+    expect(manualRelease.needs).toEqual(["plan", "approve_stable"]);
+    expect(manualRelease.if).toContain("github.ref == 'refs/heads/main'");
+    expect(manualRelease.if).toContain("needs.plan.outputs.needs_binary == 'true'");
+    expect(manualRelease.steps.map((step) => step.run).filter(Boolean)).toEqual([
+      'node .github/scripts/ci-released-api.mjs --candidate ios-app-store "$SHA"',
+      "node .github/scripts/ios-manual-release.mjs",
+    ]);
+    expect(manualRelease.steps.at(-1)?.env?.["APPLE_API_KEY_P8"]).toContain(
+      "secrets.APPLE_API_KEY_P8",
+    );
+    expect(workflow.jobs["stable_build"]?.needs).toContain("stable_manual_release");
+    expect(workflow.jobs["stable_publish"]?.needs).toContain("stable_manual_release");
+    for (const job of [
+      "beta",
+      "beta_publish",
+      "approve_stable",
+      "stable_build",
+      "stable_publish",
+      "record",
+    ]) {
       expect(JSON.stringify(workflow.jobs[job])).not.toContain("APPLE_API_");
     }
     expect(workflow.jobs["beta_publish"]?.needs).toContain("testflight");

@@ -2,6 +2,7 @@ import {
   DeviceFactsSchema,
   DeviceIdSchema,
   deriveRequestSettlement,
+  deviceDriverRouting,
   devicePermissionLabel,
   harnessUsageLimitFailureCode,
   parseDesktopAppKey,
@@ -38,7 +39,10 @@ function actionableOnDevicePanelNeeds(
 
 export interface DeviceAskReconcilerOptions {
   readonly database: Kysely<DatabaseSchema>;
-  readonly store: Pick<OpensteerStore, "getSelfDeviceId" | "getDeviceSelfRunnerId"> & {
+  readonly store: Pick<
+    OpensteerStore,
+    "getRunnerHomeDeviceId" | "getDeviceLegacyRunnerId" | "listDeviceDrivers"
+  > & {
     readonly requests: Pick<
       OpensteerStore["requests"],
       "settleDeviceNeedsForDevice" | "listPendingDeviceAsksForDevice"
@@ -81,8 +85,16 @@ export class DeviceAskReconciler {
       .where("id", "=", deviceId)
       .executeTakeFirst();
     if (!device || device.removedAt !== null) return null;
-    const runnerId = await this.#options.store.getDeviceSelfRunnerId(deviceId);
-    const online = runnerId ? this.#options.runners.isRunnerConnected(runnerId) : false;
+    // The runner that speaks for the device: its own, else (a phone that is only its screen) its
+    // screen helper. A phone's apps are reachable through its screen too, while its app is away:
+    // an Android phone's helper serves them itself, as `deviceOnline` reads it.
+    const runnerId = await this.#options.store.getDeviceLegacyRunnerId(deviceId);
+    const screens = (await this.#options.store.listDeviceDrivers({ deviceId })).filter(
+      ({ role }) => role === "screen" && deviceDriverRouting(role, device.platform) === "direct",
+    );
+    const online = [runnerId, ...screens.map((screen) => screen.runnerId)].some(
+      (id) => id !== null && this.#options.runners.isRunnerConnected(id),
+    );
     const asleep = runnerId ? this.#options.runners.isRunnerAsleep(runnerId) : false;
     const switches = deviceAccess(device.accessPolicy);
     const parsedFacts = DeviceFactsSchema.safeParse(device.facts);
@@ -169,7 +181,7 @@ export class DeviceAskReconciler {
 
   async reconcileRunner(runnerId: RunnerId): Promise<readonly Request[]> {
     if (this.#options.store.requests.mayHavePendingDeviceAsks?.() === false) return [];
-    const deviceId = await this.#options.store.getSelfDeviceId(runnerId);
+    const deviceId = await this.#options.store.getRunnerHomeDeviceId(runnerId);
     if (!deviceId) return [];
     return this.reconcileDevice(deviceId);
   }
@@ -196,7 +208,7 @@ export class DeviceAskReconciler {
    */
   async onRunnerRegistered(runnerId: RunnerId): Promise<void> {
     if (this.#options.store.requests.mayHavePendingDeviceAsks?.() === false) return;
-    const deviceId = await this.#options.store.getSelfDeviceId(runnerId);
+    const deviceId = await this.#options.store.getRunnerHomeDeviceId(runnerId);
     if (!deviceId) return;
     if (this.#options.store.requests.mayHavePendingDeviceAsks?.(deviceId) === false) return;
     await this.reconcileDevice(deviceId);
@@ -227,7 +239,7 @@ export class DeviceAskReconciler {
   async pushDeviceAsk(deviceId: DeviceId, request: Request): Promise<void> {
     const threadId = request.originatingThreadId;
     if (!threadId || (await this.#isInConnectionLineage(request, threadId))) return;
-    const runnerId = await this.#options.store.getDeviceSelfRunnerId(deviceId);
+    const runnerId = await this.#options.store.getDeviceLegacyRunnerId(deviceId);
     if (!runnerId || !this.#options.runners.isRunnerConnected(runnerId)) return;
     const settlement = deriveRequestSettlement(request);
     const panelNeeds = actionableOnDevicePanelNeeds(settlement.needs);

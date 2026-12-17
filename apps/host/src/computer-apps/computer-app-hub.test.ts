@@ -1959,66 +1959,177 @@ describe("screen driver assignment fencing", () => {
   });
 });
 
-it("retains the self Device route for Android media without changing its control frames", async () => {
-  const { DeviceIdSchema } = await import("@opensteer/core");
-  const { DeviceDriverResolver } = await import("../computer-use/device-drivers.js");
-  const runnerId = createId("runner");
-  const deviceId = DeviceIdSchema.parse(runnerId);
-  const drivers = new DeviceDriverResolver({
-    store: {
-      getDevice: async () => ({
-        id: deviceId,
-        removedAt: null,
-        platform: "android",
-        kind: "agent-phone",
-      }),
-      listDeviceDrivers: async () => [
-        { deviceId, role: "self", runnerId, generation: 1, detachedAt: null },
-      ],
-    },
-  });
-  const hub = new ComputerAppHub({
-    drivers,
-    knownDefinitionIds: () => new Set(["android-phone"]),
-    onChanged: () => undefined,
-  });
-  const peer = controlPeer();
-  const base = integrationsStream({ runnerId });
-  const stream = {
-    ...base,
-    identity: {
-      ...base.identity,
-      modules: { integrations: { platform: "android", protocolVersion: 4 } },
-    },
-  } as RunnerAuxiliaryStream;
-  try {
-    hub.attach(peer, stream);
-    await hub.refreshDeviceDrivers();
-    await hub.handleMessage(peer, stream, { ...statusFrame(stream, []), displayAvailable: true });
-    const route = await hub.captureRoute(deviceId, "android-phone");
-    expect(hub.displayStream(deviceId)).toMatchObject({ route });
-    const sent = await hub.sendComputerUse({
-      runnerId: deviceId,
-      route,
-      definitionId: "android-phone",
-      access: "read",
-      app: null,
-      params: { includeScreenshot: false },
-      operation: "observe",
-      runId: createId("run"),
-      sessionId: mintComputerUseSessionId(),
-      threadTitle: null,
+it.each([
+  ["with its own app", false],
+  ["migrated from its helper, under the helper's id", true],
+] as const)(
+  "drives an Android phone %s through its screen helper, directly, as the phone",
+  async (_layout, migrated) => {
+    const { DeviceIdSchema } = await import("@opensteer/core");
+    const { DeviceDriverResolver } = await import("../computer-use/device-drivers.js");
+    const appId = createId("runner");
+    const helperId = createId("runner");
+    const phoneId = DeviceIdSchema.parse(migrated ? helperId : createId("device"));
+    const drivers = new DeviceDriverResolver({
+      store: {
+        getDevice: async () => ({
+          id: phoneId,
+          removedAt: null,
+          platform: "android",
+          kind: "phone",
+          name: "Pixel",
+        }),
+        listDeviceDrivers: async () => [
+          ...(migrated
+            ? []
+            : [
+                {
+                  deviceId: phoneId,
+                  role: "self" as const,
+                  runnerId: appId,
+                  generation: 1,
+                  detachedAt: null,
+                },
+              ]),
+          {
+            deviceId: phoneId,
+            role: "screen",
+            runnerId: helperId,
+            generation: 4,
+            detachedAt: null,
+          },
+        ],
+      },
     });
-    const frame = peer.sent.find((frame) => frame.type === "host.integrations.computer-use");
-    expect(frame).not.toHaveProperty("deviceId");
-    expect(frame).not.toHaveProperty("driverGeneration");
-    hub.close();
-    await sent.outcome;
-  } finally {
-    hub.close();
-    drivers.close();
-  }
-});
+    const events: unknown[][] = [];
+    const displayEvents: unknown[][] = [];
+    const hub = new ComputerAppHub({
+      drivers,
+      knownDefinitionIds: () => new Set(["android-phone"]),
+      onChanged: () => undefined,
+      onComputerUseEvent: (...args) => events.push(args),
+      onDisplayEvent: (...args) => displayEvents.push(args),
+    });
+    const peer = controlPeer();
+    const base = integrationsStream({ runnerId: helperId });
+    const stream = {
+      ...base,
+      identity: {
+        ...base.identity,
+        name: "Opensteer Screen Control",
+        modules: {
+          integrations: {
+            platform: "android",
+            protocolVersion: 4,
+            sharedInput: 1,
+            phoneOwnerControl: 1,
+            editing: 1,
+            displayCut: 1,
+          },
+        },
+      },
+    } as RunnerAuxiliaryStream;
+    const ready = {
+      definitionId: "android-phone",
+      operations: [{ operation: "observe", state: "ready" as const, detail: null, remedy: null }],
+    };
+    try {
+      hub.attach(peer, stream);
+      await hub.refreshDeviceDrivers();
+      await hub.handleMessage(peer, stream, {
+        ...statusFrame(stream, [ready]),
+        displayAvailable: true,
+      });
+      // What the helper reports is the phone's, read by the phone's id.
+      expect(hub.selfTarget(helperId)).toBe(phoneId);
+      expect(hub.status(phoneId)).toEqual([ready]);
+      expect(hub.appStatus(phoneId, "android-phone")).toEqual(ready);
+      expect(hub.reportsApp(phoneId, "android-phone")).toBe("reported");
+      expect(hub.attached(phoneId, "android-phone")).toBe(true);
+      expect(hub.attached(phoneId)).toBe(true);
+      expect(hub.attached(phoneId, "iphone-screen")).toBe(false);
+      // One phone, however many of its Runners speak for it; no Mac relays it.
+      expect(hub.machinesFor("android-phone")).toEqual([
+        { name: "Pixel", runnerId: phoneId, status: ready },
+      ]);
+      expect(hub.machinesFor("iphone-screen")).toEqual([]);
+      expect(hub.activeScreenRunnerId(phoneId)).toBeUndefined();
+
+      const route = await hub.captureRoute(phoneId, "android-phone");
+      expect(route).toMatchObject({
+        deviceId: phoneId,
+        role: "screen",
+        runnerId: helperId,
+        generation: 4,
+        relayed: false,
+      });
+      // A phone's own display features, as its helper reports them.
+      expect(hub.displayStream(phoneId)).toMatchObject({
+        route,
+        sharedInput: 1,
+        phoneOwnerControl: 1,
+        editingVersion: 1,
+        displayCut: 1,
+      });
+      const sent = await hub.sendComputerUse({
+        runnerId: phoneId,
+        route,
+        definitionId: "android-phone",
+        access: "read",
+        app: null,
+        params: { includeScreenshot: false },
+        operation: "observe",
+        runId: createId("run"),
+        sessionId: mintComputerUseSessionId(),
+        threadTitle: null,
+      });
+      // The helper's wire is a phone's own: it names no device and no driver generation, and
+      // it is never assigned a screen.
+      const frame = peer.sent.find((frame) => frame.type === "host.integrations.computer-use");
+      expect(frame).toBeDefined();
+      expect(frame).not.toHaveProperty("deviceId");
+      expect(frame).not.toHaveProperty("driverGeneration");
+      expect(peer.sent.some((frame) => frame.type === "host.integrations.device-drivers")).toBe(
+        false,
+      );
+
+      // What the helper says unasked is said of the phone.
+      const event = {
+        event: "session.stopped" as const,
+        params: {
+          sessionId: mintComputerUseSessionId(),
+          runId: createId("run"),
+          reason: "user" as const,
+        },
+      };
+      await hub.handleMessage(peer, stream, {
+        ...stream.fence,
+        module: "integrations",
+        type: "runner.integrations.computer-use-event",
+        event,
+      });
+      expect(events).toEqual([[phoneId, event, undefined]]);
+      await hub.handleMessage(peer, stream, {
+        ...stream.fence,
+        module: "integrations",
+        type: "runner.integrations.display.state",
+        display: "main",
+        streamId: DisplayStreamIdSchema.parse(`dsp_${globalThis.crypto.randomUUID()}`),
+        state: "live",
+        generation: 1,
+        width: 390,
+        height: 844,
+        rotation: 0,
+      });
+      expect(displayEvents.map(([target]) => target)).toEqual([phoneId]);
+      hub.close();
+      await sent.outcome;
+    } finally {
+      hub.close();
+      drivers.close();
+    }
+  },
+);
 
 it("isolates a synchronous assignment send failure from other Runners", async () => {
   const { DeviceDriverResolver } = await import("../computer-use/device-drivers.js");

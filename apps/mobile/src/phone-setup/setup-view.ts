@@ -43,8 +43,9 @@ const appCopy: Readonly<Record<IphoneAppId, { readonly title: string; readonly d
 
 export const photosFooter = "Shares your whole library";
 
+/** Screen control is set up from a computer, never here, so the screen is named as its own choice. */
 export function setupDisclosure(opensteer: string, companies: string, noun: string): string {
-  return `What your agent reads here goes to ${opensteer} and may go to ${companies}. Nothing else on this ${noun} is shared: not other apps, files, messages or the screen.`;
+  return `What your agent reads here goes to ${opensteer} and may go to ${companies}. Nothing else on this ${noun} is shared: not other apps, files or messages. Its screen is shared only if you turn on screen control.`;
 }
 export const allowInSettings = "Allow in Settings";
 

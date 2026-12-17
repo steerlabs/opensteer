@@ -587,7 +587,7 @@ interface OwnerEnrollmentTable {
 }
 
 interface RunnerTable {
-  deviceProfile: Generated<"iphone" | null>;
+  deviceProfile: Generated<"iphone" | "android-screen" | null>;
   id: RunnerId;
   ownerKind: "deployment" | "user";
   ownerUserId: UserId | null;
@@ -680,6 +680,12 @@ interface ExecutionEnvironmentTable {
   createdAt: Timestamp;
 }
 
+export interface RunnerEnrollmentScreenSetup {
+  readonly deviceId: DeviceId | null;
+  readonly access: "read" | "read-write" | null;
+  readonly identityHash: string | null;
+}
+
 interface RunnerEnrollmentTable {
   initialAccess: Generated<import("@opensteer/protocol").DeviceInitialAccess | null>;
   preparedIdentity: Generated<{
@@ -687,7 +693,13 @@ interface RunnerEnrollmentTable {
     readonly publicKeyPem: string;
   } | null>;
   issuanceModules: Generated<readonly RunnerModuleName[] | null>;
-  deviceProfile: Generated<"iphone" | null>;
+  deviceProfile: Generated<"iphone" | "android-screen" | null>;
+  /**
+   * An Android screen enrollment (`android-screen`): the phone the helper that redeems it becomes
+   * the screen of, as resolved when it was minted (null: a new phone), and what agents may do with
+   * it. Null for every other enrollment, an older helper's included.
+   */
+  screenSetup: Generated<RunnerEnrollmentScreenSetup | null>;
   id: string;
   name: string;
   tokenHash: string;

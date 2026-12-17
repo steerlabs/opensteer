@@ -1,4 +1,5 @@
 import { deviceKind, type MachineKind, type MachineSummary } from "@opensteer/protocol";
+import { hasAndroidScreen, phoneHasApp } from "../integrations/phone-screen.js";
 
 export interface UpdateEverythingInput {
   readonly machines: readonly MachineSummary[];
@@ -30,6 +31,8 @@ function compareRelease(left: string, right: string): number | null {
   }
   return 0;
 }
+
+const screenOverUsb = "Screen control updates over USB";
 
 const order = { home: 0, computer: 1, phone: 2, "agent-phone": 2, server: 3, unknown: 3 };
 
@@ -73,17 +76,25 @@ function outcome(
       return { tone: "auto", outcome: "Updates to match when no one's using it" };
     }
     case "phone":
+    case "agent-phone": {
+      // An Android phone's screen control is its own app, updated over USB; an iPhone's screen
+      // goes through a Mac, which updates with the computers.
+      const screen = hasAndroidScreen(machine) || kind === "agent-phone";
+      const store =
+        machine.device?.platform === "ios"
+          ? "Updates from the App Store"
+          : machine.device?.platform === "android"
+            ? "Updates from Google Play"
+            : "Updates from its app store";
       return {
         tone: "manual",
-        outcome:
-          machine.device?.platform === "ios"
-            ? "Updates from the App Store"
-            : machine.device?.platform === "android"
-              ? "Updates from Google Play"
-              : "Updates from its app store",
+        outcome: !screen
+          ? store
+          : phoneHasApp(machine)
+            ? `${store}. ${screenOverUsb}`
+            : screenOverUsb,
       };
-    case "agent-phone":
-      return { tone: "manual", outcome: "Asks for a tap on the phone" };
+    }
     case "server":
     case "unknown":
       return { tone: "none", outcome: "Updates separately" };
@@ -110,11 +121,11 @@ function summary(rows: readonly UpdateEverythingRow[]): string {
         ? "Your other computer is up to date."
         : "Your other computers are up to date.",
     );
-  const phone = rows.some((row) => row.kind === "phone");
-  const agentPhone = rows.some((row) => row.kind === "agent-phone");
-  if (phone && agentPhone) notes.push("Phones update from their app store or ask for a tap.");
-  else if (phone) notes.push("Phones update from their app store.");
-  else if (agentPhone) notes.push("Agent phones ask for a tap.");
+  const phones = rows.filter((row) => row.kind === "phone" || row.kind === "agent-phone");
+  if (phones.some((row) => row.outcome !== screenOverUsb))
+    notes.push("Phones update from their app store.");
+  if (phones.some((row) => row.outcome.endsWith(screenOverUsb)))
+    notes.push("Screen control on Android phones updates over USB.");
   return notes.join(" ");
 }
 

@@ -8,8 +8,9 @@ import { plainSentence, type SentencePart } from "../ui/sentence-parts.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 
 /**
- * What Add a device says on the phone: a Mac or a phone, as on the computer. A phone's two
- * advanced kinds (an iPhone's screen, a phone only agents use) need a Mac, so they point there.
+ * What Add a device says on the phone: a Mac or a phone, as on the computer. A phone's screen
+ * control is set up by cable on a computer with Opensteer, for an iPhone or an Android phone, so
+ * it points there.
  * It is drawn inside the sheet's own scroll view, as the sheet's other content is, so its first
  * title sits under the sheet's header and its last row scrolls into reach at every text size.
  */
@@ -30,8 +31,8 @@ export function addDeviceGuideSections(input: {
       rows: [{ key: "instructions", kind: "text", label: deviceWords("add.phone.steps") }],
     },
     {
-      key: "phone-advanced",
-      title: "Advanced",
+      key: "phone-screen",
+      title: "Screen control",
       rows: [
         {
           key: "iphone-screen",
@@ -40,12 +41,12 @@ export function addDeviceGuideSections(input: {
           detail: deviceWords("add.phone.iphoneScreenDetail"),
         },
         {
-          key: "agent-phone",
+          key: "android-screen",
           kind: "text",
           label: deviceWords("add.phone.agentPhone"),
           detail: deviceWords("add.phone.agentPhoneDetail"),
         },
-        { key: "on-mac", kind: "text", label: deviceWords("add.phone.onMac") },
+        { key: "on-computer", kind: "text", label: deviceWords("add.phone.onMac") },
       ],
     },
   ];

@@ -174,7 +174,15 @@ describe("deviceKind", () => {
     const kind = (device: Parameters<typeof deviceKind>[0]["device"], main = false) =>
       deviceKind({ main, allowedModules: phoneGrant, device });
     expect(kind({ form: "laptop", platform: "macos", app: "opensteer" }, true)).toBe("home");
-    expect(kind({ form: "phone", platform: "android" })).toBe("agent-phone");
+    // An Android phone is a phone, whether the app or the screen helper reports it.
+    expect(kind({ form: "phone", platform: "android" })).toBe("phone");
+    expect(
+      deviceKind({
+        main: false,
+        allowedModules: ["agents"],
+        device: { form: "phone", platform: "android" },
+      }),
+    ).toBe("unknown");
     expect(kind({ form: "phone", platform: "android", app: "opensteer" })).toBe("phone");
     expect(kind({ form: "laptop", platform: "macos", app: "opensteer" })).toBe("computer");
     expect(kind({ form: "server", platform: "linux" })).toBe("server");

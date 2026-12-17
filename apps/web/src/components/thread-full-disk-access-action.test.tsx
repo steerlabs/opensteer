@@ -209,7 +209,7 @@ function shellContext(input: {
       input.localRunnerId === null ? null : localStatus(RunnerIdSchema.parse(input.localRunnerId)),
     addHarnessAccount: null,
     openHarnessAuthentication: null,
-    refreshHarnessCatalog: async () => undefined,
+    refreshHarnessCatalog: async () => true,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
     openInterfaceReview: noOp,

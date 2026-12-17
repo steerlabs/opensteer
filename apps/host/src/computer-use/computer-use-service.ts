@@ -118,8 +118,8 @@ import type {
   ComputerUseValue,
 } from "../computer-apps/computer-app-hub.js";
 
-/** The definition a Mac's app sessions belong to. */
-export const computerUseDefinitionId = "macos-app";
+import { computerUseDefinitionId } from "@opensteer/core";
+export { computerUseDefinitionId };
 
 /** Display codecs that hold a whole Device screen. */
 export type DisplayDefinitionId = PhoneDisplayDefinitionId;
@@ -1273,7 +1273,7 @@ export class ComputerUseService {
     const auditReceipts = audit.catch(() => []);
     return {
       sessionId: session.sessionId,
-      routeRunnerId: session.route?.role === "screen" ? session.route.runnerId : undefined,
+      routeRunnerId: session.route?.relayed ? session.route.runnerId : undefined,
       audit: auditReceipts,
       settle: async () => {
         let outcome;
@@ -1292,7 +1292,7 @@ export class ComputerUseService {
           target.definitionId === iphoneScreenDefinitionId &&
           outcome.kind === "error" &&
           (outcome.code === "offline" || outcome.code === "device-offline") &&
-          session.route?.role === "screen"
+          session.route?.relayed
         ) {
           const parsedDevice = DeviceIdSchema.safeParse(session.deviceId);
           if (parsedDevice.success)
@@ -3074,7 +3074,7 @@ function unreadableObservation(
     mayHaveEffect ? "outcome-unknown" : "failed",
     scope.kind === "app"
       ? "That Mac answered with an observation this Host cannot read. Update Opensteer there."
-      : "That phone answered with an observation this Host cannot read. Update the Opensteer Agent Phone app there.",
+      : "That phone answered with an observation this Host cannot read. Update Opensteer Screen Control there over USB.",
   );
 }
 

@@ -14,7 +14,7 @@ import { seedDevice } from "./device-approvals.test-support.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
 import { setAccessRule } from "./access-rule-store.js";
 import { IntegrationPlatformStore } from "./integration-platform-store.js";
-import { compileDeviceAccess } from "./device-access-compiler.js";
+import { compileDeviceAccess, editedDevicePolicy } from "./device-access-compiler.js";
 import { listIntegrationConnections } from "./integration-connections.js";
 import { grantedDeviceApprovals } from "./resource-access.js";
 import { accessSubject, reachesAccessTarget } from "./access-target.js";
@@ -335,6 +335,39 @@ it.each([
     expect(tools.filter((t) => t.grant.connectionId === id)).toEqual([]);
   }
 });
+
+it.each(["android", "ios"] as const)(
+  "turns a %s phone's apps on with its screen only when the screen is newly allowed",
+  async (platform) => {
+    await db
+      .updateTable("devices")
+      .set({ platform, kind: "phone" })
+      .where("id", "=", deviceId)
+      .execute();
+    await save({ kind: "device", deviceId, access: "ask" });
+    const appsOff = async () => {
+      const { accessPolicy } = await policy();
+      await db.transaction().execute((tx) =>
+        compileDeviceAccess(tx, deviceId, {
+          policy: editedDevicePolicy(accessPolicy, { apps: false }),
+        }),
+      );
+    };
+    await appsOff();
+    const widens = vi.fn(async () => {});
+    const allowed = await save({ kind: "screen", deviceId, rule: "allow" }, { widens });
+    expect(widens).toHaveBeenCalledOnce();
+    expect(allowed.result.decision).toBe("allow");
+    expect(deviceAccess((await policy()).accessPolicy).apps).toBe(true);
+    // Allowed already: saving it again neither turns the apps the person turned off back on, nor
+    // asks.
+    await appsOff();
+    const again = await save({ kind: "screen", deviceId, rule: "allow" }, { widens });
+    expect(widens).toHaveBeenCalledOnce();
+    expect(again.result.decision).toBe("refuse");
+    expect(deviceAccess((await policy()).accessPolicy).apps).toBe(false);
+  },
+);
 
 it("clears every choice Reset counts, a limit on tools included, as a widening", async () => {
   await save({ kind: "device", deviceId, access: "allow" });

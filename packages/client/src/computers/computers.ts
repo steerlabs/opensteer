@@ -9,6 +9,7 @@ import type {
 import { formatRelativeTime } from "../host/thread-list-model.js";
 import { computerAppRows } from "../integrations/computer-apps.js";
 import { computerUseView, phoneUseView } from "../integrations/computer-use.js";
+import { hasAndroidScreen, phoneHasApp, phoneScreenStatus } from "../integrations/phone-screen.js";
 import { deviceWords } from "./devices-copy.js";
 import { deviceStoppedLabel, deviceSwitchOn, isDeviceAsleep } from "./devices.js";
 
@@ -332,7 +333,7 @@ export function serviceLabel(machine: MachineSummary): string {
 
 /**
  * One thing agents can use on a computer, as its row and its page draw it.
- * `screen` is an Agent Phone's whole screen.
+ * `screen` is a phone's whole screen.
  */
 export type ComputerUse =
   | { readonly definitionId: string; readonly kind: "app"; readonly name: string }
@@ -474,10 +475,14 @@ export function computerStatus(
   now = new Date(),
   options: { readonly alwaysOn?: boolean } = {},
 ): ComputerStatus {
-  if (machine.phoneDisplay) {
+  // A phone of only its screen is as its screen is; one with the app is as the phone is.
+  if (machine.phoneDisplay && !phoneHasApp(machine)) {
     const availability = machine.phoneDisplay.control;
     if (availability.reason?.kind === "driver-update-required" && machine.detail)
       return { label: machine.detail, tone: "waiting" };
+    // An Android phone's screen control is on the phone itself, never on a Mac.
+    const android = hasAndroidScreen(machine) ? phoneScreenStatus(machine) : null;
+    if (android) return { label: android.label, tone: android.tone };
     return {
       label:
         availability.state === "ready"

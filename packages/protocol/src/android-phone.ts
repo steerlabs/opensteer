@@ -284,7 +284,7 @@ type HiddenObservationReason = Extract<
 const hiddenObservationReasons: ReadonlySet<AndroidPhoneScreenshotUnavailable> =
   new Set<AndroidPhoneScreenshotUnavailable>(["screen-off", "opensteer-app"]);
 const hiddenObservationSubject: Readonly<Record<HiddenObservationReason, string>> = {
-  "opensteer-app": "the Opensteer Agent Phone app",
+  "opensteer-app": "Opensteer Screen Control",
   "screen-off": "a dark screen",
 };
 

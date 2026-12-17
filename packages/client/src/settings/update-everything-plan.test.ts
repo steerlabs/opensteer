@@ -1,5 +1,11 @@
 import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
+import { mockAgentPhoneRunnerId } from "../mock/mock-integration-fixtures.js";
+import {
+  mockLabPixelScreenRunnerId,
+  mockPhone,
+  mockPixelAppRunnerId,
+} from "../mock/mock-phones.js";
 import { updateEverythingPlan, type UpdateEverythingInput } from "./update-everything-plan.js";
 
 const machine = (id: string, patch: Partial<MachineSummary> = {}): MachineSummary =>
@@ -86,10 +92,20 @@ describe("update everything", () => {
     expect(summary).toContain("may need one update");
   });
 
-  it("names only the store it knows and separates phones that ask for a tap", () => {
+  it("names only the store it knows and says when screen control updates over USB", () => {
+    const androidScreen = (id: string, app: string | null) =>
+      mockPhone({
+        id,
+        name: id,
+        platform: "android",
+        app,
+        screen: { runnerId: id, runnerName: id, access: "read-write" },
+      });
     const { rows, summary } = plan([
       phone,
       machine("Pixel", { kind: "phone", device: { form: "phone", platform: "android" } }),
+      androidScreen(mockAgentPhoneRunnerId, mockPixelAppRunnerId),
+      androidScreen(mockLabPixelScreenRunnerId, null),
       machine("Other phone", { kind: "phone" }),
       machine("Spare", { kind: "agent-phone" }),
       machine("Build", { kind: "server" }),
@@ -98,14 +114,16 @@ describe("update everything", () => {
     expect(rows.map(({ outcome }) => outcome)).toEqual([
       "Updates from the App Store",
       "Updates from Google Play",
+      "Updates from Google Play. Screen control updates over USB",
+      "Screen control updates over USB",
       "Updates from its app store",
-      "Asks for a tap on the phone",
+      "Screen control updates over USB",
       "Updates separately",
       "Updates separately",
     ]);
-    expect(summary).toContain("Phones update from their app store");
-    expect(summary).toContain("tap");
-    expect(summary).not.toContain("computer");
+    expect(summary).toBe(
+      "Phones update from their app store. Screen control on Android phones updates over USB.",
+    );
   });
 
   it("uses the older device facts and main computer name only when a kind is missing", () => {

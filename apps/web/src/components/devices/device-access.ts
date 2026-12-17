@@ -10,7 +10,7 @@ import {
   isDeviceAsleep,
   type DeviceCapability,
 } from "@opensteer/client/computers";
-import { phoneScreenStatus } from "@opensteer/client/integrations";
+import { phoneHasApp, phoneScreenStatus } from "@opensteer/client/integrations";
 
 export type { DeviceCapability };
 
@@ -27,7 +27,8 @@ export function waitingForMacos(machine: MachineSummary, id: string): boolean {
 /** "Awake", "Asleep · seen 2h", a phone's "Online", or that it runs your agents, in one line. */
 export function deviceStatusLine(machine: MachineSummary, now = new Date()): string {
   if (hostsDeployment(machine)) return deviceWords("devices.tag.main");
-  const screen = phoneScreenStatus(machine);
+  // A phone with the Opensteer app is as the phone is; its screen has its own section.
+  const screen = phoneHasApp(machine) ? null : phoneScreenStatus(machine);
   if (screen) return screen.label;
   const stopped = deviceStoppedLabel(machine, now);
   if (stopped) return stopped;

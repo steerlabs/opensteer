@@ -37,6 +37,8 @@ import {
   computerRows,
   deviceRules,
   devicePlugins,
+  phoneScreenAllowed,
+  phoneScreenLockstep,
   thingDecision,
   thingDefinitionId,
   policyView,
@@ -158,7 +160,7 @@ export async function setAccessRule(
       }
       const main = device.kind === "home";
       const before = device.accessPolicy;
-      const rules = structuredClone(deviceRules(before));
+      let rules = structuredClone(deviceRules(before));
       const rows = await computerRows(tx, deviceId);
       const edits: ThingEdit[] = [];
       let off = before.use === false;
@@ -239,6 +241,14 @@ export async function setAccessRule(
           };
           wider = thingWidens(before, before, device.platform, current, edit);
           edits.push(edit);
+          const lockstep =
+            change.kind === "screen" &&
+            phoneScreenLockstep(
+              before,
+              phoneScreenAllowed(current),
+              rule === "allow" ? edit.access : null,
+            );
+          if (lockstep) rules = structuredClone(deviceRules(lockstep));
           decision = thingDecision({ off, rules }, device.platform, definitionId, rule);
           break;
         }

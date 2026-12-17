@@ -867,8 +867,9 @@ export class DeviceService {
   }
 
   async #targetConnected(deviceId: DeviceId, definitionId?: string): Promise<boolean> {
-    if (definitionId === iphoneScreenDefinitionId)
-      return this.#deviceApps.attached(deviceId, iphoneScreenDefinitionId);
+    // A phone's screen is its screen driver's (a Mac's, or an Android phone's helper), not its app's.
+    if (definitionId !== undefined && isPhoneDisplayDefinitionId(definitionId))
+      return this.#deviceApps.attached(deviceId, definitionId);
     const self = await this.#store.getDeviceSelfRunnerId(deviceId);
     return self ? this.#isRunnerConnected(self) : this.#deviceApps.attached(deviceId, definitionId);
   }
@@ -2267,6 +2268,7 @@ export class DeviceService {
         session
           ? this.#agentInventoryAuthority(
               connection.deviceId,
+              row.server.transport.definitionId,
               session,
               request.signal,
               session.driver,
@@ -2292,6 +2294,8 @@ export class DeviceService {
 
   async runAgentInventory<Result>(
     deviceId: DeviceId,
+    /** The phone's display definition, or undefined for a computer's own apps. */
+    definitionId: PhoneDisplayDefinitionId | undefined,
     caller: Pick<ComputerAgentCaller, "recheck" | "ownerUserId" | "bindingId">,
     signal: AbortSignal,
     session: ComputerAgentCaller | undefined,
@@ -2301,14 +2305,13 @@ export class DeviceService {
     const driver =
       session?.driver ??
       (!session ? await this.#computerDriver?.(deviceId, computerUseDefinitionId) : undefined);
-    const definitionId = driver?.role === "screen" ? iphoneScreenDefinitionId : undefined;
     const blocked = await this.localDeviceAccessBlocked(deviceId, true, undefined, definitionId);
     if (blocked) throw new ToolBlockedError(blocked);
     const work = this.#beginConnectedComputerWork(deviceId, driver, signal);
     try {
       work.signal.throwIfAborted();
       const result = await read(
-        this.#agentInventoryAuthority(deviceId, caller, work.signal, driver, session),
+        this.#agentInventoryAuthority(deviceId, definitionId, caller, work.signal, driver, session),
       );
       work.signal.throwIfAborted();
       return result;
@@ -2322,6 +2325,7 @@ export class DeviceService {
 
   #agentInventoryAuthority(
     deviceId: DeviceId,
+    definitionId: PhoneDisplayDefinitionId | undefined,
     caller: Pick<ComputerAgentCaller, "recheck" | "ownerUserId" | "bindingId">,
     signal: AbortSignal,
     driver: DeviceDriverIdentity | undefined,
@@ -2348,7 +2352,7 @@ export class DeviceService {
           deviceId,
           true,
           undefined,
-          driver?.role === "screen" ? iphoneScreenDefinitionId : undefined,
+          definitionId,
         );
         if (blocked) throw new ToolBlockedError(blocked);
         signal.throwIfAborted();

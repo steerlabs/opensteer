@@ -1,4 +1,4 @@
-import { createId, OpensteerError } from "@opensteer/core";
+import { createId, DeviceIdSchema, OpensteerError } from "@opensteer/core";
 import { RunnerBootIdSchema } from "@opensteer/protocol";
 import {
   createRunnerAuthenticationSignature,
@@ -211,6 +211,106 @@ describe("RunnerAuthenticator enrollment issuance", () => {
     });
     expect(createRunnerEnrollment.mock.calls[2]?.[0]).toMatchObject({ ephemeral: true });
     expect(durable.get("cloud-worker-1")).not.toBe(durable.get("cloud-worker-2"));
+  });
+
+  it("mints Android screen control for the phone it was resolved to, as its own request", async () => {
+    const pair = generateKeyPairSync("ed25519");
+    const durable = new Map<string, string>();
+    const createRunnerEnrollment = vi.fn(
+      async (input: {
+        readonly expiresAt: Date;
+        readonly id: string;
+        readonly idempotencyKey: string;
+        readonly requestFingerprint: string;
+        readonly runnerKind: "main" | "local" | "managed";
+        readonly screenSetup?: unknown;
+        readonly tokenHash: string;
+      }) => {
+        const fingerprint = durable.get(input.idempotencyKey);
+        if (fingerprint !== undefined && fingerprint !== input.requestFingerprint)
+          throw new OpensteerError({ code: "conflict", message: "idempotency conflict" });
+        durable.set(input.idempotencyKey, input.requestFingerprint);
+        return { ...input, screenSetup: input.screenSetup ?? null };
+      },
+    );
+    const authenticator = new RunnerAuthenticator({
+      issuancePrivateKey: pair.privateKey,
+      store: { createRunnerEnrollment } as never,
+    });
+    const request = {
+      createdBy: createId("user"),
+      idempotencyKey: "pixel-screen",
+      lifetimeSeconds: 600,
+      name: "Pixel",
+    };
+    const phoneId = DeviceIdSchema.parse(createId("device"));
+    const asked = {
+      target: { kind: "phone" as const, deviceId: phoneId },
+      access: "read-write" as const,
+      identityHash: "a".repeat(64),
+      proof: {
+        runnerId: createId("runner"),
+        nonce: "n".repeat(22),
+        issuedAt: new Date().toISOString(),
+        signature: "s".repeat(86),
+      },
+    };
+    const setup = {
+      access: "read-write" as const,
+      deviceId: phoneId,
+      identityHash: "a".repeat(64),
+    };
+    const first = await authenticator.createPhoneEnrollment({
+      ...request,
+      screen: { request: asked, setup },
+    });
+    expect(createRunnerEnrollment.mock.calls[0]?.[0]).toMatchObject({
+      allowedModules: ["browser", "integrations"],
+      deviceProfile: "android-screen",
+      screenSetup: setup,
+    });
+    expect(first.screenSetup).toEqual(setup);
+    // What was asked is the request, not what it resolved to: a retry carrying a newer proof
+    // from the same app, or resolving to another phone by now, is the same enrollment.
+    const replay = await authenticator.createPhoneEnrollment({
+      ...request,
+      screen: {
+        request: { ...asked, proof: { ...asked.proof, nonce: "m".repeat(22) } },
+        setup: { ...setup, deviceId: null },
+      },
+    });
+    expect(replay.token).toBe(first.token);
+    // Another phone, other access, identity or app, or no screen at all is a different request.
+    for (const other of [
+      { ...asked, target: { kind: "new" as const } },
+      {
+        ...asked,
+        target: { kind: "phone" as const, deviceId: DeviceIdSchema.parse(createId("device")) },
+      },
+      { ...asked, access: "read" as const },
+      { ...asked, identityHash: "b".repeat(64) },
+      { ...asked, proof: { ...asked.proof, runnerId: createId("runner") } },
+      undefined,
+    ])
+      await expect(
+        authenticator.createPhoneEnrollment({
+          ...request,
+          ...(other ? { screen: { request: other, setup } } : {}),
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+    // An enrollment without it signs what it always did, so earlier tokens still replay.
+    await authenticator.createPhoneEnrollment({ ...request, idempotencyKey: "pixel-app" });
+    expect(createRunnerEnrollment.mock.calls.at(-1)?.[0]).not.toHaveProperty("deviceProfile");
+    expect(createRunnerEnrollment.mock.calls.at(-1)?.[0]).not.toHaveProperty("screenSetup");
+    // An iPhone's screen is set up from its Mac.
+    await expect(
+      authenticator.createPhoneEnrollment({
+        ...request,
+        idempotencyKey: "iphone",
+        profile: "iphone",
+        screen: { request: asked, setup },
+      }),
+    ).rejects.toMatchObject({ code: "bad_request" });
   });
 
   it("refuses an auxiliary ticket for a module the enrollment never granted", () => {

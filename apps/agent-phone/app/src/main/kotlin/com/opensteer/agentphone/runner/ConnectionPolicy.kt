@@ -100,7 +100,7 @@ class ConnectionPolicy(private val random: Random) {
         error.reason == REVOKED_REASON -> removed()
         error.reason == "runner-proof-format-mismatch" -> Decision.Stop(Issue(IssueCode.NEEDS_UPDATE, error.message.take(500)), wipe = false)
         error.reason == "agent-phone-outdated" -> Decision.Stop(
-            Issue(IssueCode.NEEDS_UPDATE, "Update Agent Phone on this phone. Plug it into a computer and add it again in Opensteer to update it."),
+            Issue(IssueCode.NEEDS_UPDATE, "Update Opensteer Screen Control on this phone. Plug it into a computer and set up screen control again in Opensteer to update it."),
             wipe = false,
         )
         error.reason == ENROLLMENT_EXPIRED_REASON -> Decision.Stop(

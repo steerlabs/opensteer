@@ -446,7 +446,16 @@ vi.mock("react-native", () => ({
             ) => done(0, 24, state.window.width, state.window.height - 100),
           };
         }
-        if (node && onLayout && state.layout) onLayout({ nativeEvent: { layout: state.layout } });
+        if (node && onLayout && state.layout)
+          onLayout({
+            nativeEvent: {
+              // A bar floating over the page measures as a bar does, never as the whole page.
+              layout:
+                testID === "page-foot-edge" || testID === "page-head-floating"
+                  ? { ...state.layout, height: 90 }
+                  : state.layout,
+            },
+          });
       }}
       aria-hidden={accessibilityElementsHidden === true || undefined}
       aria-label={accessibilityLabel}
@@ -775,9 +784,11 @@ vi.mock("../computers/phone-display-native.js", () => ({
 vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../browser/browser-stream.js")>()),
   BrowserStream: ({
+    inputEpoch,
     onPicture,
     onPageSize,
     onScroll,
+    onTravel,
     onPresentedGeometry,
     onPointerDown,
     session,
@@ -786,9 +797,11 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
     tabId,
     zoomScale,
   }: {
+    inputEpoch?: string;
     onPicture?: (state: "ready" | "protected") => void;
     onPageSize?: (size: { width: number; height: number }) => void;
     onScroll?: () => void;
+    onTravel?: (dy: number) => void;
     onPresentedGeometry?: (revision: number | null) => void;
     onPointerDown?: () => void;
     session: BrowserSessionSummary;
@@ -803,6 +816,7 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
         <div
           data-active={active}
           data-expected-surface={tabId ?? "current"}
+          data-input-epoch={inputEpoch}
           data-zoom-scale={zoomScale}
         >
           Viewing {session.id}
@@ -821,6 +835,13 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
           <button onClick={() => onPageSize?.({ width: 382, height: 575 })}>Phone frame</button>
           <button onClick={() => onPicture?.("protected")}>Protect picture</button>
           <button onClick={onScroll}>Scroll page</button>
+          {/* Stand in for the person's own drag over the page, 30 points either way. */}
+          {onTravel ? (
+            <>
+              <button onClick={() => onTravel(30)}>Read down the page</button>
+              <button onClick={() => onTravel(-30)}>Read up the page</button>
+            </>
+          ) : null}
         </div>
       </PageProbe>
     );
@@ -2015,6 +2036,7 @@ describe("mobile pages", () => {
 
   it("keeps a cold swipe covered until the declared mobile layout and decoded geometry agree", async () => {
     motion.reduced = false;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       state.layout = { width: 382, height: 575 };
       let next: BrowserViewerSurface | undefined;
@@ -2049,6 +2071,7 @@ describe("mobile pages", () => {
       press(container, "Show picture");
       expect(preview()).toBeNull();
     } finally {
+      vi.useRealTimers();
       motion.reduced = true;
     }
   });
@@ -2056,6 +2079,10 @@ describe("mobile pages", () => {
   it.each([599, 600])(
     "keeps toolbar placement and submits the address to the activated page at %i points",
     async (width) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       state.layout = state.window = { width, height: 900 };
       const send = vi.fn();
       state.hostClient = { sendBrowserCommand: send, browserPreferences: {} };
@@ -2070,7 +2097,10 @@ describe("mobile pages", () => {
       const toolbar = () => container.querySelector('[data-testid="page-toolbar"]');
       const held = toolbar();
       expect(held).not.toBeNull();
-      expect(!!held?.closest('[data-testid="page-head"]')).toBe(width >= 600);
+      // An unpaired streamed page's bar floats: over its head where it is wide, else its foot.
+      expect(!!held?.closest('[data-testid="page-head-floating"]')).toBe(width >= 600);
+      expect(!!held?.closest('[data-testid="page-foot-edge"]')).toBe(width < 600);
+      expect(container.querySelector('[data-testid="page-head"]')).toBeNull();
       expect(container.querySelector('[aria-label^="Tabs"]')).not.toBeNull();
       expect(container.querySelector('[aria-label="More"]')).not.toBeNull();
       press(container, "Address, next.example.com");
@@ -2092,7 +2122,7 @@ describe("mobile pages", () => {
         typed: true,
         url: "https://example.org/",
       });
-      expect(!!toolbar()?.closest('[data-testid="page-head"]')).toBe(width >= 600);
+      expect(!!toolbar()?.closest('[data-testid="page-head-floating"]')).toBe(width >= 600);
     },
   );
 
@@ -4066,6 +4096,188 @@ describe("native page layout and controls", () => {
     }
   });
 
+  describe("a streamed page under its floating bar", () => {
+    const pill = (container: HTMLElement) =>
+      container.querySelector('[data-testid="page-expand-pill"]');
+    const styleAt = (container: HTMLElement, testID: string) =>
+      JSON.parse(
+        container.querySelector<HTMLElement>(`[data-testid="${testID}"]`)?.dataset["style"] ?? "{}",
+      ) as Record<string, unknown>;
+
+    it("does not redraw the page for an acting task's pointer updates", async () => {
+      const chosen = mailSession("chosen");
+      const tabId = chosen.pages[0]!.id;
+      const listeners = new Set<() => void>();
+      const threadId = createId("thread");
+      const runId = createId("run");
+      const sample = (x: number): readonly PlaceActivity[] => [
+        {
+          placeKey: tabId,
+          tabId: TabIdSchema.parse(tabId),
+          threadId,
+          runId,
+          pointer: { x, y: 0.5 },
+          seq: 1,
+          generation: 1,
+          geometryRevision: 1,
+          order: 1,
+          at: 1000,
+          expiresAt: 2000,
+        },
+      ];
+      let current = sample(0);
+      state.hostClient = {
+        sendBrowserCommand: vi.fn(),
+        browserPreferences: {},
+        placeActivity: (id: string) => (id === tabId ? current : nobodyActing),
+        subscribePlaceActivity: (id: string, listener: () => void) => {
+          if (id === tabId) listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      };
+      const opened = await setup({ sessionId: chosen.id, tabId });
+      state.snapshot = snapshot([chosen]);
+      await opened.render();
+      expect(listeners.size).toBeGreaterThan(0);
+      const before = state.renders.browserPage;
+      current = sample(0.5);
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+      expect(state.renders.browserPage).toBe(before);
+      current = nobodyActing;
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+      expect(state.renders.browserPage).toBeGreaterThan(before);
+    });
+
+    it("reaches the screen's foot under a bar that shrinks as the person reads down, never resizing the page", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        state.safeArea = { bottom: 34, left: 0, right: 0, top: 59 };
+        state.layout = { width: 390, height: 785 };
+        const { chosen, container, render, send } = await open();
+        state.snapshot = snapshot([
+          session(chosen.id, "ready", [
+            { ...chosen.pages[0]!, mobileViewport: true, sizeOwner: "self" },
+          ]),
+        ]);
+        await render();
+        act(() => void vi.advanceTimersByTime(150));
+        // The page follows its whole stage once, the bar's room included.
+        expect(send).toHaveBeenCalledExactlyOnceWith(chosen.id, {
+          type: "viewport.follow",
+          surfaceId: chosen.pages[0]!.id,
+          width: 390,
+          height: 785,
+          mobile: true,
+        });
+        expect(styleAt(container, "page-column")).not.toHaveProperty("paddingBottom");
+        const foot = container.querySelector('[data-testid="page-foot-edge"]');
+        expect(foot?.querySelector('[data-testid="page-toolbar"]')).not.toBeNull();
+        expect(styleAt(container, "page-foot-edge")).toMatchObject({
+          bottom: 0,
+          paddingBottom: 34,
+        });
+
+        const inputEpoch = () =>
+          container.querySelector("[data-input-epoch]")?.getAttribute("data-input-epoch");
+        const initial = inputEpoch();
+        const renders = state.renders.browserPage;
+        press(container, "Read down the page");
+        expect(pill(container)).not.toBeNull();
+        expect(state.renders.browserPage).toBe(renders);
+        expect(inputEpoch()).toBe(initial);
+        press(container, "Read down the page");
+        press(container, "Read up the page");
+        expect(pill(container)).toBeNull();
+        press(container, "Read down the page");
+        expect(pill(container)).not.toBeNull();
+        // A tap on the pill ends any outstanding fling so its tail cannot shrink the bar again.
+        act(() => (pill(container) as HTMLElement).click());
+        expect(pill(container)).toBeNull();
+        expect(inputEpoch()).not.toBe(initial);
+
+        act(() => void vi.advanceTimersByTime(1000));
+        expect(send).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stays whole while the address is edited, and a new page arrives with it whole", async () => {
+      const { chosen, container, render } = await open();
+      press(container, "Address, mail.example.com");
+      press(container, "Read down the page");
+      expect(pill(container)).toBeNull();
+      press(container, "Cancel");
+      // Counting starts afresh from where the person was when the bar let go.
+      press(container, "Read down the page");
+      expect(pill(container)).not.toBeNull();
+
+      // Scrolling on in the same document leaves it shrunk; another document brings it back.
+      await render();
+      expect(pill(container)).not.toBeNull();
+      state.snapshot = snapshot([
+        session(chosen.id, "ready", [
+          { ...chosen.pages[0]!, navigation: { documentId: "document-next" } },
+        ]),
+      ]);
+      await render();
+      expect(pill(container)).toBeNull();
+    });
+
+    it("stays whole while the person types into the page, and comes back whole after", async () => {
+      const { container } = await open();
+      press(container, "Tap the page");
+      press(container, "Keyboard");
+      // The page's keyboard bar takes the foot while the person types.
+      expect(container.querySelector('[data-testid="page-typing"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="page-foot-edge"]')).toBeNull();
+      press(container, "Read down the page");
+      press(container, "Done");
+      expect(
+        container.querySelector('[data-testid="page-foot-edge"] [data-testid="page-toolbar"]'),
+      ).not.toBeNull();
+      expect(pill(container)).toBeNull();
+      press(container, "Read down the page");
+      expect(pill(container)).not.toBeNull();
+    });
+
+    it("offers Fit in the room the page leaves clear of its floating bar", async () => {
+      state.layout = { width: 400, height: 800 };
+      const { container } = await open();
+      press(container, "Desktop frame");
+      // A 400×250 picture over an 800-point stage whose foot the 90-point bar covers.
+      expect(styleAt(container, "page-fit-band")).toMatchObject({
+        bottom: 90,
+        height: 460,
+        left: 0,
+        right: 0,
+      });
+    });
+
+    it("rests a wide page below its floating head, its Fit clear of both bars", async () => {
+      state.window = { width: 700, height: 900 };
+      state.safeArea = { bottom: 20, left: 0, right: 0, top: 24 };
+      state.layout = { width: 700, height: 900 };
+      const { container } = await open();
+      expect(container.querySelector('[data-testid="page-head"]')).toBeNull();
+      expect(
+        container
+          .querySelector('[data-testid="page-head-floating"]')
+          ?.querySelector('[data-testid="page-toolbar"]'),
+      ).not.toBeNull();
+      press(container, "Desktop frame");
+      // The 90-point head stands 66 points past the top band the page starts under; the picture
+      // is 700×437.5 and the foot covers 90.
+      expect(styleAt(container, "page-fit-band")).toMatchObject({ bottom: 90, height: 306.5 });
+      press(container, "Read down the page");
+      expect(pill(container)).not.toBeNull();
+    });
+  });
+
   it("defers a pending phone resize while an agent acts without explicit sizing, keeping Fit available", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -5395,7 +5607,7 @@ describe("a page this phone draws itself", () => {
       });
       expect(state.lastChrome?.barInsets?.top).toBe(82);
 
-      // Streamed page: stands in top band, zero padding on page-content.
+      // Streamed page: floats in the top band too, zero padding on page-content.
       state.phoneManager = null;
       const streamed = await setup(
         { sessionId: "chosen" },
@@ -5404,7 +5616,8 @@ describe("a page this phone draws itself", () => {
       expect(styleOf(streamed.container, '[data-testid="page-content"]')).not.toHaveProperty(
         "paddingTop",
       );
-      expect(styleOf(streamed.container, '[data-testid="page-head"]')).toMatchObject({
+      expect(streamed.container.querySelector('[data-testid="page-head"]')).toBeNull();
+      expect(styleOf(streamed.container, '[data-testid="page-head-floating"]')).toMatchObject({
         minHeight: 82,
         paddingEnd: 122,
         paddingTop: 28,

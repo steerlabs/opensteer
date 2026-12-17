@@ -600,6 +600,7 @@ async function finalizeRunOutcome(
     | "doneWhenFinished"
     | "bindingGeneration"
     | "activationInputId"
+    | "harnessInstanceId"
     | "id"
     | "maintenance"
     | "providerSessionId"
@@ -953,6 +954,7 @@ async function finalizeRunOutcome(
     await updateExecutionThread(transaction, run.threadId, input.completedAt);
     if (input.status === "failed" && input.failure?.code === harnessUsageLimitFailureCode)
       await recordExecutionRunChange(transaction, mutation, {
+        harnessInstanceId: run.harnessInstanceId,
         runId: run.id,
         threadId: run.threadId,
         transition: "usage-limit",

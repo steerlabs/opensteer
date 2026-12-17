@@ -141,7 +141,9 @@ it("asks before signing this phone out, naming the computer its agents keep runn
     const [title, detail, buttons] = vi.mocked(Alert.alert).mock.calls.at(-1)!;
     const computer = state.host!.getSnapshot().identityConfig?.deployment.name;
     expect(title).toBe("Sign out of Opensteer on this iPhone?");
-    expect(detail).toBe(`Your agents keep running on ${clientDisplayName(computer)}.`);
+    expect(detail).toBe(
+      `This iPhone is removed from your devices, unless screen control is set up on it. Your agents keep running on ${clientDisplayName(computer)}.`,
+    );
     expect(buttons?.map((button) => [button.text, button.style ?? "default"])).toEqual([
       ["Cancel", "cancel"],
       ["Sign out", "default"],

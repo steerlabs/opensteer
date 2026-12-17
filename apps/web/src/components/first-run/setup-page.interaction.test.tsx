@@ -131,7 +131,7 @@ const shell = vi.hoisted(() => ({
   addHarnessAccount: null,
   openHarnessAuthentication: vi.fn(),
   placements: [] as ThreadPlacementOption[],
-  refreshHarnessCatalog: vi.fn(async () => undefined),
+  refreshHarnessCatalog: vi.fn(async () => true),
   snapshot: {
     connection: "connected",
     deploymentId: "dep_6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",

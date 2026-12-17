@@ -237,8 +237,9 @@ describe("DeviceAskReconciler", () => {
     const reconciler = new DeviceAskReconciler({
       database,
       store: {
-        getSelfDeviceId: vi.fn(async () => deviceId),
-        getDeviceSelfRunnerId: vi.fn(async () => runnerId),
+        getRunnerHomeDeviceId: vi.fn(async () => deviceId),
+        getDeviceLegacyRunnerId: vi.fn(async () => runnerId),
+        listDeviceDrivers: vi.fn(async () => []),
         requests: {
           settleDeviceNeedsForDevice: vi.fn(async () => ({ requests: [] })),
           listPendingDeviceAsksForDevice: vi.fn(async () => []),
@@ -275,6 +276,60 @@ describe("DeviceAskReconciler", () => {
     expect(isDeviceNeedMet(ask("Numbers", { bundleId: "com.apple.iWork.Numbers" }), state)).toBe(
       true,
     );
+  });
+
+  it("reads a phone as online while its screen serves its apps, its app away", async () => {
+    const deviceId = DeviceIdSchema.parse(createId("device"));
+    const app = createId("runner");
+    const helper = createId("runner");
+    const mac = createId("runner");
+    const online = async (platform: "android" | "ios", connected: readonly RunnerId[]) => {
+      const database = {
+        selectFrom: vi.fn(() => ({
+          select: vi.fn().mockReturnThis(),
+          where: vi.fn().mockReturnThis(),
+          executeTakeFirst: vi.fn().mockResolvedValue({
+            id: deviceId,
+            platform,
+            accessPolicy: { reach: "nobody", apps: true },
+            facts: null,
+            removedAt: null,
+          }),
+          execute: vi.fn().mockResolvedValue([]),
+        })),
+      } as unknown as ConstructorParameters<typeof DeviceAskReconciler>[0]["database"];
+      const reconciler = new DeviceAskReconciler({
+        database,
+        store: {
+          getRunnerHomeDeviceId: vi.fn(async () => deviceId),
+          // Its app speaks for the phone.
+          getDeviceLegacyRunnerId: vi.fn(async () => app),
+          listDeviceDrivers: vi.fn(async () => [
+            { deviceId, role: "screen" as const, runnerId: platform === "ios" ? mac : helper },
+            { deviceId, role: "self" as const, runnerId: app },
+          ]) as never,
+          requests: {
+            settleDeviceNeedsForDevice: vi.fn(async () => ({ requests: [] })),
+            listPendingDeviceAsksForDevice: vi.fn(async () => []),
+          },
+        },
+        runners: {
+          isRunnerConnected: vi.fn((id: RunnerId) => connected.includes(id)),
+          isRunnerAsleep: vi.fn(() => false),
+          sendDeviceAsk: vi.fn(() => true),
+          clearDeviceAsk: vi.fn(() => true),
+        },
+        homeName: async () => "Home",
+        onSettled: vi.fn(),
+      });
+      return (await reconciler.evaluateState(deviceId))!.state.online;
+    };
+    expect(await online("android", [app])).toBe(true);
+    // An Android phone's helper serves its apps itself.
+    expect(await online("android", [helper])).toBe(true);
+    expect(await online("android", [])).toBe(false);
+    // A Mac connected says nothing of the iPhone it may be relaying.
+    expect(await online("ios", [mac])).toBe(false);
   });
 
   it("settles satisfied asks and replays remaining on-device asks on reconnect/wake", async () => {
@@ -340,8 +395,9 @@ describe("DeviceAskReconciler", () => {
     const reconciler = new DeviceAskReconciler({
       database,
       store: {
-        getSelfDeviceId: vi.fn(async () => deviceId),
-        getDeviceSelfRunnerId: vi.fn(async () => runnerId),
+        getRunnerHomeDeviceId: vi.fn(async () => deviceId),
+        getDeviceLegacyRunnerId: vi.fn(async () => runnerId),
+        listDeviceDrivers: vi.fn(async () => []),
         requests: {
           settleDeviceNeedsForDevice: vi.fn(async () => ({ requests: [settledRequest] })),
           listPendingDeviceAsksForDevice: vi.fn(async () => [stillPendingRequest]),
@@ -394,8 +450,9 @@ describe("DeviceAskReconciler", () => {
     const reconciler = new DeviceAskReconciler({
       database,
       store: {
-        getSelfDeviceId: vi.fn(async () => deviceId),
-        getDeviceSelfRunnerId: vi.fn(async () => runnerId),
+        getRunnerHomeDeviceId: vi.fn(async () => deviceId),
+        getDeviceLegacyRunnerId: vi.fn(async () => runnerId),
+        listDeviceDrivers: vi.fn(async () => []),
         requests: {
           settleDeviceNeedsForDevice: vi.fn(async () => ({ requests: [] })),
           listPendingDeviceAsksForDevice: vi.fn(async () => []),
@@ -569,8 +626,9 @@ describe("DeviceAskReconciler", () => {
     const reconciler = new DeviceAskReconciler({
       database,
       store: {
-        getSelfDeviceId: vi.fn(async () => deviceId),
-        getDeviceSelfRunnerId: vi.fn(async () => runnerId),
+        getRunnerHomeDeviceId: vi.fn(async () => deviceId),
+        getDeviceLegacyRunnerId: vi.fn(async () => runnerId),
+        listDeviceDrivers: vi.fn(async () => []),
         requests: {
           settleDeviceNeedsForDevice: vi.fn(async () => ({ requests: [] })),
           listPendingDeviceAsksForDevice: vi.fn(async () => [

@@ -39,7 +39,7 @@ const userAgents = {
   iPhoneApp: "Opensteer/1 CFNetwork/3826.500.111 Darwin/25.0.0",
 };
 
-/** A Home's sessions from before 0217, remote ones as each kind of client got them. */
+/** A Home's sessions from before 0218, remote ones as each kind of client got them. */
 async function seedSessions(database: Kysely<DatabaseSchema>) {
   const owner = await seedPersonalFixture(database, "/fixture/browser-sessions");
   const session = async (

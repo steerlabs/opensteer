@@ -73,7 +73,7 @@ object RunnerWire {
             "host.challenge" -> {
                 if (fields.optionalInt("proofFormatVersion") != Proofs.RUNNER_PROOF_FORMAT_VERSION) {
                     throw WireException(
-                        "Runner proof format differs. Update Opensteer on the Host and update Agent Phone over USB once for proof format v2.",
+                        "Runner proof format differs. Update Opensteer on the Host and update Opensteer Screen Control over USB once for proof format v2.",
                         reason = "runner-proof-format-mismatch",
                     )
                 }

@@ -2631,7 +2631,8 @@ describe("Runner connection registry", () => {
         );
       const answer = async (
         index: number,
-        status: "authentication-required" | "error" | "preparing" | "ready" = "ready",
+        status:
+          "authentication-required" | "error" | "preparing" | "ready" | "unavailable" = "ready",
         modelId = "gpt-5.6-sol",
       ) => {
         const request = catalogs()[index];
@@ -3198,6 +3199,88 @@ describe("Runner connection registry", () => {
         await registry.close();
       }
     });
+    it.each(["error", "unavailable"] as const)(
+      "doubles the %s retry for both convergence and dispatch up to thirty minutes",
+      async (status) => {
+        const { answer, catalogs, environmentId, registry } = await attached();
+        const harness = definition(createId("harnessInstance"));
+        const signal = new AbortController().signal;
+        const now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+        try {
+          for (const delay of [30, 60, 120, 240, 480, 960, 1800, 1800]) {
+            const index = catalogs().length;
+            const pending = registry.inspectHarnesses(environmentId, [harness], signal, {
+              fresh: true,
+              priority: "background",
+            });
+            await waitFor(() => catalogs().length === index + 1);
+            await answer(index, status);
+            const [catalog] = await pending;
+            const at = now + delay * 1_000;
+            expect(registry.harnessCatalogRetryAt(environmentId, catalog!)).toBe(at);
+            clock.mockReturnValue(at - 1);
+            await expect(
+              registry.inspectHarnesses(environmentId, [harness], signal),
+            ).resolves.toEqual([catalog]);
+            expect(catalogs()).toHaveLength(index + 1);
+            clock.mockReturnValue(at);
+            expect(registry.cachedHarnessCatalog(environmentId, harness)).toBeUndefined();
+            clock.mockReturnValue(now);
+          }
+        } finally {
+          clock.mockRestore();
+          await registry.close();
+        }
+      },
+    );
+    it.each(["invalidation", "authentication", "refresh", "revision", "status"] as const)(
+      "starts over at thirty seconds after a catalog %s",
+      async (reason) => {
+        const { answer, catalogs, environmentId, peer, registry } = await attached();
+        const harness = definition(createId("harnessInstance"));
+        const signal = new AbortController().signal;
+        const now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+        const inspect = async (index: number) => {
+          const reset = index === 2;
+          const profile =
+            reset && reason === "revision" ? { ...harness, runtimeRevision: 2 } : harness;
+          const pending = registry.inspectHarnesses(environmentId, [profile], signal, {
+            fresh: true,
+            priority: reset && reason === "refresh" ? "interactive" : "background",
+          });
+          await waitFor(() => catalogs().length === index + 1);
+          await answer(index, reset && reason === "status" ? "unavailable" : "error");
+          const [catalog] = await pending;
+          return registry.harnessCatalogRetryAt(environmentId, catalog!);
+        };
+        try {
+          expect(await inspect(0)).toBe(now + 30_000);
+          expect(await inspect(1)).toBe(now + 60_000);
+          if (reason === "invalidation") {
+            await registry.handle(peer, {
+              ...fenceOf(peer),
+              type: "runner.harness-catalog-invalidated",
+              harnessInstanceId: harness.id,
+            });
+          } else if (reason === "authentication") {
+            await registry.handle(peer, {
+              ...fenceOf(peer),
+              type: "runner.harness-authentication",
+              driverKind: harness.driverKind,
+              harnessInstanceId: harness.id,
+              requestId: CorrelationIdSchema.parse("auth:late"),
+              state: { status: "ready" },
+            });
+          }
+          expect(await inspect(2)).toBe(now + 30_000);
+        } finally {
+          clock.mockRestore();
+          await registry.close();
+        }
+      },
+    );
     it("advertises acceptsRunWorking on welcome and routes runner.run-working to onRunWorking", async () => {
       const onRunWorking = vi.fn(async () => undefined);
       const registry = new RunnerRegistry({

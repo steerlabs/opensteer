@@ -815,8 +815,29 @@ export const commandTable: CommandTable = {
     faces: one("identity"),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.target.kind === "existing" ? c.target.deviceId : null),
+    // Turning the screen on for agents in the same step (`screen.access`) asks, in the
+    // transaction that sets it; pairing alone, or keeping access as it is, never does.
+    presence: "if-the-change-needs-it",
   },
   "iphone.screen.detach": {
+    family: "devices",
+    scope: "home",
+    faces: one("narrow"),
+    governsKinds: ["device"],
+    governs: (c) => resource("device", c.deviceId),
+  },
+  "phone.screen.attach": {
+    family: "devices",
+    scope: "home",
+    // Naming which phone a plugged-in screen helper is: the person's own identity, set up by cable.
+    faces: one("identity"),
+    governsKinds: ["device"],
+    governs: (c) => resource("device", c.target.kind === "phone" ? c.target.deviceId : null),
+    // Raising agents' access to the screen asks, in the transaction that sets it; joining or
+    // keeping access as it is never does.
+    presence: "if-the-change-needs-it",
+  },
+  "phone.screen.detach": {
     family: "devices",
     scope: "home",
     faces: one("narrow"),

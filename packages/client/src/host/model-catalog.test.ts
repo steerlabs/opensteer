@@ -697,6 +697,7 @@ it("treats an unreadableResources-only change as unequal in sameStableHostSnapsh
     iphoneAppsAvailable: false,
     devicesAvailable: true,
     multiMacScreenDriversAvailable: false,
+    unifiedPhonesAvailable: false,
     threads: [],
   } as unknown as HostSnapshot;
 

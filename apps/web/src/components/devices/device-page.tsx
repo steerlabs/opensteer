@@ -20,6 +20,7 @@ import {
   deviceTemporaryDetail,
   deviceWords,
   homeKeptWords,
+  isPhoneMachine,
   mainComputerWords,
   hostsDeployment,
 } from "@opensteer/client/computers";
@@ -28,19 +29,22 @@ import {
   fullAccessOnThisMac,
   mutationIdempotencyKey,
   removeOtherDevice,
-  type HostClient,
 } from "@opensteer/client/host";
 import {
   ownsComputerApps,
+  phoneHasApp,
+  phonePlatform,
+  phoneRemovalCopy,
   phoneScreenAttachedMacs,
   phoneScreenDisconnectCopy,
   phoneScreenMac,
   phoneScreenMacStatusLabel,
   phoneScreenMaxGeneration,
-  phoneScreenRemovalCopy,
   phoneScreenStatus,
+  phoneScreenTurnOff,
+  phoneScreenTurnOffCopy,
 } from "@opensteer/client/integrations";
-import { DeploymentIdSchema, DeviceIdSchema, TabTargetSchema } from "@opensteer/core";
+import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
 import type { ComputerAppSetupSummary as ComputerAppSetupRequest } from "@opensteer/client/integrations";
 import { act, failureWords } from "../use-action.js";
 import { useShell } from "../app-shell.js";
@@ -63,7 +67,6 @@ import { Icon } from "../icon.js";
 import { MacOsPermissionReviewDialog } from "../macos-permission-review-dialog.js";
 import { MachineAccessSection } from "../machine-access/machine-access-section.js";
 import { PageHeader } from "../page-header.js";
-import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { SettingsError } from "../settings/primitives.js";
 import { cancelDeviceSetup, deviceStatusLine, pendingEnrollmentId } from "./device-access.js";
 import { DeviceCapabilitiesSection, useAccessSwitch } from "./device-access-switches.js";
@@ -75,6 +78,7 @@ import { useThisDevice } from "./this-device.js";
 import { HomeCloudComputerRow } from "../settings/sections/cloud-computer.js";
 import { HomeFacts, useHomeKind } from "./home-facts.js";
 import { openAppsPermissionsPanel } from "./macos-permission-rows.js";
+import { useOpenPhoneScreen } from "./phone-screen-finish.js";
 import { useToast } from "../toast.js";
 
 export function DevicePage() {
@@ -239,80 +243,6 @@ export function deviceRemovalCopy(input: {
   };
 }
 
-/** Shared remove confirmation dialog for removing another device from this Opensteer. */
-export function DeviceRemoveDialog({
-  hostClient,
-  machine,
-  profiles,
-  onClose,
-  onRemoved,
-  onError,
-}: {
-  readonly hostClient: HostClient;
-  readonly machine: Pick<
-    MachineSummary,
-    "id" | "name" | "status" | "selfRunnerId" | "capabilities"
-  >;
-  readonly profiles: Parameters<typeof deviceRemovalImpact>[1];
-  readonly onClose: () => void;
-  readonly onRemoved?: () => void;
-  readonly onError?: (message: string) => void;
-}) {
-  const titleId = useId();
-  const [removing, setRemoving] = useState(false);
-  const copy = deviceRemovalCopy({
-    machine,
-    thisDevice: false,
-    profiles,
-    environments: hostClient.getSnapshot().environments,
-  });
-
-  const confirm = async () => {
-    setRemoving(true);
-    try {
-      await act(
-        hostClient,
-        { label: "remove this device", done: "removed", happened: "this device was removed" },
-        () => removeOtherDevice(hostClient, machine.id),
-      );
-      await hostClient.refresh();
-      onClose();
-      onRemoved?.();
-    } catch (reason) {
-      const message = failureWords(reason);
-      if (message) onError?.(message);
-      onClose();
-    } finally {
-      setRemoving(false);
-    }
-  };
-
-  return (
-    <Dialog
-      footer={
-        <>
-          <button className="btn btn--ghost" disabled={removing} onClick={onClose} type="button">
-            Cancel
-          </button>
-          <button
-            className="btn btn--danger"
-            disabled={removing}
-            onClick={() => void confirm()}
-            type="button"
-          >
-            {removing ? "Removing…" : copy.confirm}
-          </button>
-        </>
-      }
-      labelledBy={titleId}
-      onClose={onClose}
-      title={<span id={titleId}>{copy.title}</span>}
-    >
-      <p>{copy.body}</p>
-    </Dialog>
-  );
-}
-
 function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const homeKind = useHomeKind();
   const { desktopBridge, desktopDeployment, hostClient, snapshot } = useShell();
@@ -324,7 +254,11 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const here = hereId !== null && machine.id === hereId;
   const home = hostsDeployment(machine);
   const version = home && homeKind.kind === "server" ? null : computerVersionLine(machine);
-  const phone = Boolean(machine.phoneDisplay);
+  const phone = isPhoneMachine(machine);
+  const platform = phonePlatform(machine);
+  const hasScreen = Boolean(machine.phoneDisplay);
+  // The Opensteer app is on it, so removing the phone signs it out.
+  const phoneApp = phone && (phoneHasApp(machine) || !hasScreen);
   const screenMac = phoneScreenMac(machine);
   const attachedMacs = phoneScreenAttachedMacs(machine);
   const hereDriver =
@@ -351,11 +285,10 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
     thisMac.allowedModules.includes("integrations") &&
     (thisMac.ownership === "mine" || thisMac.kind === "home");
   const showPairedMacs = screenMac !== null && (attachedMacs.length > 1 || canAddThisMac);
-  const workspace = useOptionalWorkspace();
   const leavesHere = here && !home && device !== null;
   const homeName = snapshot.machines.find(hostsDeployment)?.name ?? deploymentName;
   const rules = hostClient.accessRulesAvailable?.();
-  const apps = useComputerAppData(hostClient, snapshot.machineRevision, !rules || phone);
+  const apps = useComputerAppData(hostClient, snapshot.machineRevision, !rules || hasScreen);
   const approval = useComputerAppApproval(hostClient);
   const access = useAccessSwitch(hostClient, machine);
   const location = useLocation();
@@ -366,6 +299,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<
     | { readonly kind: "remove" }
+    | { readonly kind: "turn-off" }
     | { readonly kind: "disconnect"; readonly driver: PhoneScreenDriverSummary }
     | null
   >(null);
@@ -389,12 +323,14 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
     attachedMacs
       .filter((driver) => driver.runnerId !== runnerId)
       .map((driver) => driver.runnerName);
-  const removal = screenMac
-    ? phoneScreenRemovalCopy(
-        machine.name,
-        attachedMacs[0]?.runnerName ?? screenMac.name,
-        attachedMacs.slice(1).map((driver) => driver.runnerName),
-      )
+  const removal = phone
+    ? phoneRemovalCopy({
+        name: machine.name,
+        deploymentName,
+        app: phoneApp,
+        screen: hasScreen,
+        ios: platform === "ios",
+      })
     : {
         label: leavesHere ? "Sign out and remove this computer" : "Remove",
         ...deviceRemovalCopy({
@@ -404,10 +340,8 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           environments: snapshot.environments,
         }),
       };
-  const singleAttachedMac = attachedMacs.length === 1 ? attachedMacs[0]! : null;
-  const disconnect = singleAttachedMac
-    ? phoneScreenDisconnectCopy(machine.name, singleAttachedMac.runnerName)
-    : null;
+  const turningOff = phoneScreenTurnOff(machine, snapshot.unifiedPhonesAvailable === true);
+  const turnOff = turningOff ? phoneScreenTurnOffCopy(machine.name) : null;
   const confirmation =
     confirming?.kind === "disconnect"
       ? phoneScreenDisconnectCopy(
@@ -415,13 +349,16 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           confirming.driver.runnerName,
           otherMacNamesFor(confirming.driver.runnerId),
         )
-      : confirming?.kind === "remove"
-        ? removal
-        : null;
+      : confirming?.kind === "turn-off"
+        ? turnOff
+        : confirming?.kind === "remove"
+          ? removal
+          : null;
   const asleepDetail = deviceAsleepDetail(machine);
   const temporaryDetail = deviceTemporaryDetail(machine);
+  // As its status line: a phone with the Opensteer app is as the phone is, whatever its screen.
   const statusTone =
-    screen?.tone ??
+    (phoneHasApp(machine) ? null : screen?.tone) ??
     (asleepDetail !== null
       ? "waiting"
       : machine.status === "online"
@@ -487,17 +424,56 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           })
       : null;
 
-  const screenTab = TabTargetSchema.safeParse({ kind: "phone", computerId: machine.id });
-  function openScreen() {
-    if (!workspace || !screenTab.success) return;
-    const show = workspace.nav.beginPlaceOperation();
-    void act(
-      hostClient,
-      { label: "open this screen", done: "opened", happened: "this screen opened" },
-      () => hostClient.openTab(screenTab.data),
-    )
-      .then((tab) => show({ kind: "tab", tabId: tab.tabId }))
-      .catch((reason: unknown) => setError(failureWords(reason)));
+  const openScreen = useOpenPhoneScreen(hostClient, machine, setError);
+
+  /**
+   * Turns screen control off on a phone that keeps the Opensteer app. A Home that serves phones
+   * whole does it in one command; an older one lets the iPhone go one Mac at a time.
+   */
+  async function turnOffScreen() {
+    setRemoving(true);
+    setError(null);
+    try {
+      await act(
+        hostClient,
+        {
+          label: "turn off screen control",
+          done: "turned off",
+          happened: "screen control was turned off",
+        },
+        async () => {
+          if (turningOff === "phone") {
+            const result = await hostClient.dispatch({
+              deviceId: DeviceIdSchema.parse(machine.id),
+              idempotencyKey: mutationIdempotencyKey(`phone-screen-detach:${machine.id}`),
+              type: "phone.screen.detach",
+            });
+            if (result.type !== "phone.screen.detach")
+              throw new Error("Screen control is still on.");
+            return;
+          }
+          // Each Mac is let go at the screen's generation as it is after the one before.
+          for (let left = attachedMacs.length; left > 0; left -= 1) {
+            const current = hostClient.getSnapshot().machines.find(({ id }) => id === machine.id);
+            const next = current ? phoneScreenAttachedMacs(current)[0] : undefined;
+            if (!next) return;
+            await hostClient.detachIphoneScreen({
+              deviceId: machine.id,
+              driverRunnerId: next.runnerId,
+              expectedGeneration: next.generation,
+            });
+            await hostClient.refresh();
+          }
+        },
+      );
+      await hostClient.refresh();
+      setConfirming(null);
+    } catch (reason) {
+      setError(failureWords(reason));
+      setConfirming(null);
+    } finally {
+      setRemoving(false);
+    }
   }
 
   async function disconnectScreen(target: PhoneScreenDriverSummary) {
@@ -627,80 +603,93 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   }
 
   const appsEditor = apps.data ? (
-    phone ? (
-      <PhoneSection
-        appsSwitch={null}
-        connections={apps.data.connections}
-        definitions={apps.data.definitions}
-        hostClient={hostClient}
-        hostConnected={canRespondToRequests(snapshot)}
-        machine={machine}
-        onChanged={async () => {
-          await apps.reload();
-          await hostClient.refresh();
-        }}
-        onOpenScreen={workspace && screenTab.success ? openScreen : null}
-        onPlugIn={() => setPluggingIn(true)}
-        onFixSetup={fixSetup}
-        wifiRow={
-          screenMacHere && hereDriver && hostClient.iphoneSetup && deploymentId.success ? (
-            <IphoneWifiRow
-              deploymentId={deploymentId.data}
-              deploymentName={deploymentName}
-              deviceId={machine.id}
-              macName={hereDriver.runnerName}
-              port={hostClient.iphoneSetup}
-              revision={snapshot.machineRevision}
-            />
-          ) : null
-        }
-      />
-    ) : (
-      <ComputerAppsSection
-        computerUseLocal={
-          onThisMac && desktopBridge
-            ? { openPermissions: () => desktopBridge.openComputerUsePermissionsPanel() }
+    <ComputerAppsSection
+      computerUseLocal={
+        onThisMac && desktopBridge
+          ? { openPermissions: () => desktopBridge.openComputerUsePermissionsPanel() }
+          : null
+      }
+      connections={apps.data.connections}
+      definitions={apps.data.definitions}
+      focusDefinitionId={focusDefinitionId}
+      hostClient={hostClient}
+      hostConnected={canRespondToRequests(snapshot)}
+      localApproval={{
+        approveAccess: approveComputerAppAccess,
+        ...(onThisMac && desktopBridge
+          ? {
+              reviewPermission: async ({ access: wanted, definitionId, remedy }) => {
+                const app = ComputerUseDataAppIdSchema.safeParse(definitionId);
+                const grant = ComputerUseDataGrantSchema.safeParse(remedy);
+                if (!app.success || !grant.success) return;
+                await desktopBridge.openComputerAppSetup({
+                  access: wanted,
+                  definitionId: app.data,
+                });
+                await apps.reload();
+              },
+            }
+          : {}),
+      }}
+      machine={machine}
+      onCancelSetupRequest={cancelComputerAppSetup}
+      onChanged={async () => {
+        await apps.reload();
+      }}
+      onRequestSetup={requestComputerAppSetup}
+      owned={ownsComputerApps({
+        connections: apps.data.connections,
+        hostsDeployment: home,
+        machine,
+      })}
+      platform={apps.data.platform}
+      setupRequests={apps.data.setupRequests.filter(
+        (request) => computerTargetId(request) === machine.id,
+      )}
+    />
+  ) : null;
+
+  const screenSection = phone ? (
+    <PhoneSection
+      apps={apps.data}
+      hostClient={hostClient}
+      hostConnected={canRespondToRequests(snapshot)}
+      machine={machine}
+      onChanged={async () => {
+        await apps.reload();
+        await hostClient.refresh();
+      }}
+      onFixSetup={fixSetup}
+      onOpenScreen={openScreen}
+      onSetUp={
+        // An iPhone's screen is set up from Opensteer on the Mac it plugs into.
+        platform === "ios"
+          ? hostClient.iphoneSetup && deploymentId.success
+            ? () =>
+                setSettingUpAgain({
+                  target: { kind: "phone", deviceId: DeviceIdSchema.parse(machine.id) },
+                  addingMac: false,
+                })
             : null
-        }
-        connections={apps.data.connections}
-        definitions={apps.data.definitions}
-        focusDefinitionId={focusDefinitionId}
-        hostClient={hostClient}
-        hostConnected={canRespondToRequests(snapshot)}
-        localApproval={{
-          approveAccess: approveComputerAppAccess,
-          ...(onThisMac && desktopBridge
-            ? {
-                reviewPermission: async ({ access: wanted, definitionId, remedy }) => {
-                  const app = ComputerUseDataAppIdSchema.safeParse(definitionId);
-                  const grant = ComputerUseDataGrantSchema.safeParse(remedy);
-                  if (!app.success || !grant.success) return;
-                  await desktopBridge.openComputerAppSetup({
-                    access: wanted,
-                    definitionId: app.data,
-                  });
-                  await apps.reload();
-                },
-              }
-            : {}),
-        }}
-        machine={machine}
-        onCancelSetupRequest={cancelComputerAppSetup}
-        onChanged={async () => {
-          await apps.reload();
-        }}
-        onRequestSetup={requestComputerAppSetup}
-        owned={ownsComputerApps({
-          connections: apps.data.connections,
-          hostsDeployment: home,
-          machine,
-        })}
-        platform={apps.data.platform}
-        setupRequests={apps.data.setupRequests.filter(
-          (request) => computerTargetId(request) === machine.id,
-        )}
-      />
-    )
+          : platform === "android"
+            ? () => setPluggingIn(true)
+            : null
+      }
+      onUpdate={() => setPluggingIn(true)}
+      rules={Boolean(rules)}
+      wifiRow={
+        screenMacHere && hereDriver && hostClient.iphoneSetup && deploymentId.success ? (
+          <IphoneWifiRow
+            deploymentId={deploymentId.data}
+            deploymentName={deploymentName}
+            deviceId={machine.id}
+            macName={hereDriver.runnerName}
+            port={hostClient.iphoneSetup}
+            revision={snapshot.machineRevision}
+          />
+        ) : null
+      }
+    />
   ) : null;
 
   const editors: Readonly<Record<string, React.ReactNode>> = {
@@ -711,7 +700,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         <Icon name="chevron-right" />
       </Link>
     ),
-    ...(screenMac ? {} : { apps: appsEditor }),
+    apps: appsEditor,
     files:
       machine.access && !home ? (
         <MachineAccessSection
@@ -860,7 +849,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 );
               }}
             </AccessEditor>
-            {!phone ? (
+            {!hasScreen ? (
               <>
                 <div className="card">
                   {editors.browser}
@@ -869,30 +858,6 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                   ) : null}
                 </div>
                 {editors.files}
-              </>
-            ) : null}
-            {phone && !screenMac ? (
-              <>
-                {appsEditor}
-                {desktopBridge && hostClient.iphoneSetup && deploymentId.success ? (
-                  <SettingsRow
-                    title="iPhone screen"
-                    action={
-                      <button
-                        className="btn btn--small"
-                        type="button"
-                        onClick={() =>
-                          setSettingUpAgain({
-                            target: { kind: "phone", deviceId: DeviceIdSchema.parse(machine.id) },
-                            addingMac: false,
-                          })
-                        }
-                      >
-                        Set up
-                      </button>
-                    }
-                  />
-                ) : null}
               </>
             ) : null}
           </>
@@ -905,32 +870,11 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
             onSetUse={(on) => void access.set("use", on)}
             pending={access.pending}
             remedy={remedy}
-            setUp={
-              // An iPhone's first screen is set up from Opensteer on the Mac it is plugged into.
-              desktopBridge !== null && hostClient.iphoneSetup && deploymentId.success
-                ? {
-                    "iphone-screen": (
-                      <button
-                        className="btn btn--small"
-                        onClick={() =>
-                          setSettingUpAgain({
-                            target: { kind: "phone", deviceId: DeviceIdSchema.parse(machine.id) },
-                            addingMac: false,
-                          })
-                        }
-                        type="button"
-                      >
-                        Set up
-                      </button>
-                    ),
-                  }
-                : {}
-            }
           />
         )}
+        {screenSection}
         {screenMac ? (
           <>
-            {appsEditor}
             {showPairedMacs ? (
               <section aria-labelledby="device-paired-macs-title" className="settings-group">
                 <h2 className="settings-group__title" id="device-paired-macs-title">
@@ -1008,7 +952,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         {!phone ? (
           <OnThisMacSection here={here && desktopBridge !== null} machine={machine} />
         ) : null}
-        {apps.error && (!rules || phone) ? <SettingsError message={apps.error} /> : null}
+        {apps.error && (!rules || hasScreen) ? <SettingsError message={apps.error} /> : null}
 
         {keepAwakeComputers[machine.device?.platform ?? ""] &&
         !phone &&
@@ -1057,14 +1001,14 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           </>
         ) : machine.revocable || leavesHere ? (
           <section aria-label="Remove" className="device-remove">
-            {disconnect && singleAttachedMac ? (
+            {turnOff ? (
               <button
                 className="btn"
                 disabled={removing}
-                onClick={() => setConfirming({ kind: "disconnect", driver: singleAttachedMac })}
+                onClick={() => setConfirming({ kind: "turn-off" })}
                 type="button"
               >
-                {disconnect.label}
+                {turnOff.label}
               </button>
             ) : null}
             <button
@@ -1097,14 +1041,18 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 onClick={() =>
                   void (confirming.kind === "disconnect"
                     ? disconnectScreen(confirming.driver)
-                    : remove())
+                    : confirming.kind === "turn-off"
+                      ? turnOffScreen()
+                      : remove())
                 }
                 type="button"
               >
                 {removing
                   ? confirming.kind === "disconnect"
                     ? "Disconnecting…"
-                    : "Removing…"
+                    : confirming.kind === "turn-off"
+                      ? "Turning off…"
+                      : "Removing…"
                   : confirmation.confirm}
               </button>
             </>
@@ -1134,7 +1082,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
           desktopBridge={desktopBridge}
           homeName={homeName}
           onClose={() => setPluggingIn(false)}
-          phoneName={machine.name}
+          phone={machine}
         />
       ) : null}
       {approval.dialog}

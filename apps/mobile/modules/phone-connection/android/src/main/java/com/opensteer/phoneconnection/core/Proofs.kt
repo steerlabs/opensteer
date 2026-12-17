@@ -49,6 +49,9 @@ object Proofs {
     /** The person present for one command in one session: signed only after the phone's own prompt. */
     fun presence(deploymentId: String, sessionId: String, command: String, inputDigest: String, issuedAt: String): JsonArray =
         JsonArray(listOf("opensteer-presence-v1", deploymentId, sessionId, command, inputDigest, issuedAt).map(::JsonPrimitive))
+    /** Which runner this phone's app is, for screen setup over a cable: it names a phone and grants nothing. */
+    fun phoneScreen(deploymentId: String, runnerId: String, nonce: String, issuedAt: String): JsonArray =
+        JsonArray(listOf("opensteer-phone-screen-v1", deploymentId, runnerId, nonce, issuedAt).map(::JsonPrimitive))
     fun sign(seed: ByteArray, transcript: JsonArray): String {
         val bytes = Wire.canonical(transcript).toByteArray(Charsets.UTF_8)
         return Wire.encode64(Ed25519Signer().run {

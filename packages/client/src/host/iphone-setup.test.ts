@@ -69,9 +69,15 @@ it("adds, dispatches the prepared Host command once, then completes, deduplicati
   const first = port.attach({ setupId: f.status.setupId, name: "Chosen name" });
   const duplicate = port.attach({ setupId: f.status.setupId, name: "Chosen name" });
   expect(first).toBe(duplicate);
-  await vi.waitFor(() => expect(dispatch).toHaveBeenCalledWith(f.status.attachCommand), {
-    timeout: 1000,
-  });
+  // A new screen comes with agents' access, so the Home asks for presence once.
+  await vi.waitFor(
+    () =>
+      expect(dispatch).toHaveBeenCalledWith({
+        ...f.status.attachCommand,
+        screen: { access: "read-write" },
+      }),
+    { timeout: 1000 },
+  );
   expect(f.platform.complete).not.toHaveBeenCalled();
   dispatched.resolve(f.result);
   expect(await first).toMatchObject({ reason: "assignment-pending" });
@@ -109,10 +115,8 @@ it("reports dispatch failures and allows an idempotent retry", async () => {
   });
   expect(f.platform.complete).not.toHaveBeenCalled();
   await port.retry({ setupId: f.status.setupId });
-  expect(dispatch.mock.calls.map(([command]) => command)).toEqual([
-    f.status.attachCommand,
-    f.status.attachCommand,
-  ]);
+  const sent = { ...f.status.attachCommand, screen: { access: "read-write" } };
+  expect(dispatch.mock.calls.map(([command]) => command)).toEqual([sent, sent]);
   expect(f.platform.complete).toHaveBeenCalledOnce();
 });
 it("only restarts for a confirmed refusal, including a legacy Home's conflict", async () => {
@@ -170,4 +174,20 @@ it("keeps a blocked add local without dispatching", async () => {
     reason: "local-mapping-save-failed",
   });
   expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("sets the screen up again with the access it already has", async () => {
+  const f = fixture();
+  const again = {
+    ...f.status.attachCommand!,
+    target: {
+      kind: "existing" as const,
+      deviceId: createId("device"),
+      expectedGeneration: 1,
+    },
+  };
+  f.platform.add.mockResolvedValueOnce({ ...f.status, attachCommand: again });
+  const dispatch = vi.fn(async () => f.result);
+  await createIphoneSetupPort(f.platform, dispatch).attach({ setupId: f.status.setupId });
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(again);
 });

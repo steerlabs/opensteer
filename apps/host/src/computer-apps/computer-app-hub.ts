@@ -572,37 +572,34 @@ export class ComputerAppHub {
     this.#options = options;
   }
 
+  /**
+   * The device a frame that names none speaks for: the one its Runner drives directly (its own,
+   * or the Android phone whose screen helper it is).
+   */
   selfTarget(runnerId: RunnerId): ComputerTargetId {
-    return (
-      this.#options.drivers
-        ?.bindings()
-        .find((binding) => binding.role === "self" && binding.runnerId === runnerId)?.deviceId ??
-      runnerId
-    );
+    return this.#options.drivers?.directDevice(runnerId) ?? runnerId;
   }
 
   #cachedRoute(target: ComputerTargetId, definitionId?: string): DeviceDriverRoute | undefined {
-    if (!this.#options.drivers) return undefined;
+    const drivers = this.#options.drivers;
+    if (!drivers) return undefined;
     try {
-      const binding = this.#options.drivers.binding(
-        DeviceIdSchema.parse(target),
-        definitionId ??
-          (this.#options.drivers
-            .bindings()
-            .some((binding) => binding.deviceId === target && binding.role === "screen")
-            ? iphoneScreenDefinitionId
-            : undefined),
+      const deviceId = DeviceIdSchema.parse(target);
+      const binding = drivers.binding(
+        deviceId,
+        definitionId ?? drivers.defaultDefinitionId(deviceId),
       );
       const stream = this.#byRunner.get(binding.runnerId)?.stream;
       if (!stream || Date.parse(stream.streamLeaseExpiresAt) <= Date.now()) return undefined;
+      const relayed = drivers.relayed(binding);
       if (
-        binding.role === "screen" &&
+        relayed &&
         (stream.identity.modules.integrations?.screenDrivers !== 1 ||
           this.#byRunner.get(binding.runnerId)?.assignments.get(binding.deviceId) !==
             binding.generation)
       )
         return undefined;
-      return { ...binding, auxiliaryFence: { ...stream.fence } };
+      return { ...binding, relayed, auxiliaryFence: { ...stream.fence } };
     } catch {
       return undefined;
     }
@@ -615,8 +612,8 @@ export class ComputerAppHub {
   }
 
   /**
-   * The device's own Runner when it also has a screen slot: an iPhone whose app is signed in and
-   * whose screen a Mac drives. Its data apps are its own; its display is the screen's.
+   * The device's own Runner when a Mac relays its screen: an iPhone whose app is signed in. Its
+   * data apps are its own; its display is the screen's.
    */
   #selfEntry(target: ComputerTargetId): AttachedIntegrations | undefined {
     const self = this.#options.drivers
@@ -633,29 +630,34 @@ export class ComputerAppHub {
     if (
       definitionId !== undefined &&
       !isPhoneDisplayDefinitionId(definitionId) &&
-      this.#hasSelf(target)
+      this.#relayedWithSelf(target)
     )
       return this.#selfEntry(target);
     if (definitionId === iphoneScreenDefinitionId) {
       const route = this.#cachedRoute(target, iphoneScreenDefinitionId);
-      return route?.role === "screen" ? this.#byRunner.get(route.runnerId) : undefined;
+      return route?.relayed ? this.#byRunner.get(route.runnerId) : undefined;
     }
     return this.#targetEntry(target);
   }
 
-  #hasSelf(target: ComputerTargetId): boolean {
+  /** An iPhone with its own app whose screen a Mac relays: two Runners serve one device. */
+  #relayedWithSelf(target: ComputerTargetId): boolean {
     return (
-      this.#options.drivers
+      this.#isRelayed(target) &&
+      (this.#options.drivers
         ?.bindings()
-        .some((binding) => binding.deviceId === target && binding.role === "self") ?? false
+        .some((binding) => binding.deviceId === target && binding.role === "self") ??
+        false)
     );
   }
 
-  #isScreen(target: ComputerTargetId): boolean {
+  /** A Mac relays this device's screen (never an Android phone, whose helper is direct). */
+  #isRelayed(target: ComputerTargetId): boolean {
+    const drivers = this.#options.drivers;
     return (
-      this.#options.drivers
+      drivers
         ?.bindings()
-        .some((binding) => binding.deviceId === target && binding.role === "screen") ?? false
+        .some((binding) => binding.deviceId === target && drivers.relayed(binding)) ?? false
     );
   }
 
@@ -759,9 +761,9 @@ export class ComputerAppHub {
   }
 
   deviceStatus(target: ComputerTargetId): RunnerIntegrationsDeviceStatus | null {
-    if (!this.#isScreen(target)) return null;
+    if (!this.#isRelayed(target)) return null;
     const route = this.#cachedRoute(target, iphoneScreenDefinitionId);
-    return route?.role === "screen"
+    return route?.relayed
       ? (this.#byRunner.get(route.runnerId)?.deviceStatuses.get(route.deviceId) ?? null)
       : null;
   }
@@ -1111,7 +1113,7 @@ export class ComputerAppHub {
     const allScreen = drivers.allScreenBindings();
     const activeByDevice = new Map<DeviceId, DeviceDriverIdentity>();
     for (const binding of drivers.bindings())
-      if (binding.role === "screen") activeByDevice.set(binding.deviceId, binding);
+      if (drivers.relayed(binding)) activeByDevice.set(binding.deviceId, binding);
 
     await Promise.all(
       [...this.#byRunner.values()].map(async (entry) => {
@@ -1814,11 +1816,7 @@ export class ComputerAppHub {
       if (
         !route &&
         this.#options.drivers &&
-        !this.#options.drivers
-          .bindings()
-          .some(
-            (binding) => binding.role === "self" && binding.runnerId === stream.identity.runnerId,
-          )
+        !this.#options.drivers.directDevice(stream.identity.runnerId)
       )
         return;
       if (!route && stream.identity.modules?.integrations?.platform === "ios") return;
@@ -2218,11 +2216,11 @@ export class ComputerAppHub {
     const screen = status
       ? [{ definitionId: status.definitionId, operations: status.operations }]
       : [];
-    if (this.#isScreen(runnerId) && this.#hasSelf(runnerId)) {
+    if (this.#relayedWithSelf(runnerId)) {
       const apps = this.#selfEntry(runnerId)?.apps;
       return apps || status ? [...(apps ?? []), ...screen] : null;
     }
-    if (this.#isScreen(runnerId)) return status ? screen : null;
+    if (this.#isRelayed(runnerId)) return status ? screen : null;
     return this.#targetEntry(runnerId)?.apps ?? null;
   }
 
@@ -2346,14 +2344,14 @@ export class ComputerAppHub {
    * answered, its versions are unknown, which is not "unsupported".
    */
   ownerViewReported(runnerId: ComputerTargetId): boolean {
-    if (this.#isScreen(runnerId)) return true;
+    if (this.#isRelayed(runnerId)) return true;
     const entry = this.#targetEntry(runnerId);
     return entry?.statusReceived === true && !entry.ownerViewPending;
   }
 
   ownerViewSupported(runnerId: ComputerTargetId): boolean {
     const entry = this.#targetEntry(runnerId);
-    if (this.#isScreen(runnerId)) {
+    if (this.#isRelayed(runnerId)) {
       const status = this.deviceStatus(runnerId);
       return status?.ownerViewVersion === 1;
     }
@@ -2370,7 +2368,7 @@ export class ComputerAppHub {
   }
 
   displayUnavailableReason(target: ComputerTargetId): "unsupported" | null {
-    if (this.#isScreen(target)) {
+    if (this.#isRelayed(target)) {
       const status = this.deviceStatus(target);
       if (status?.displayVersion !== 1) return "unsupported";
       return null;
@@ -2382,7 +2380,7 @@ export class ComputerAppHub {
     app: ComputerAppIdentity,
     options: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<OwnerWindowInfo[]> {
-    if (this.#isScreen(runnerId))
+    if (this.#isRelayed(runnerId))
       throw new ComputerAppWindowsError("unsupported", "This Device does not serve Mac windows.");
     const entry = this.#targetEntry(runnerId);
     if (this.#closed || !entry || Date.parse(entry.stream.streamLeaseExpiresAt) <= Date.now())
@@ -2465,7 +2463,7 @@ export class ComputerAppHub {
     target: { windowId: import("@opensteer/core").WindowId } | { app: ComputerAppIdentity },
     options: { timeoutMs: number; signal?: AbortSignal },
   ): Promise<import("./../computer-use/native-tab-targets.js").NativeWindowQueryResult> {
-    if (this.#isScreen(runnerId))
+    if (this.#isRelayed(runnerId))
       throw new ComputerAppWindowsError("unsupported", "This Device does not serve Mac windows.");
     const entry = this.#targetEntry(runnerId);
     if (this.#closed || !entry || Date.parse(entry.stream.streamLeaseExpiresAt) <= Date.now())
@@ -2559,7 +2557,7 @@ export class ComputerAppHub {
       (route &&
         (route.deviceId !== input.runnerId ||
           !this.routeCurrent(route) ||
-          (route.role === "screen" && input.request.target.kind !== "phone"))) ||
+          (route.relayed && input.request.target.kind !== "phone"))) ||
       !this.ownerViewSupported(input.runnerId)
     )
       return {
@@ -2653,7 +2651,7 @@ export class ComputerAppHub {
     if (this.#closed || !stream || Date.parse(stream.streamLeaseExpiresAt) <= Date.now())
       return null;
     const module = stream.identity.modules.integrations;
-    if (route?.role === "screen") {
+    if (route?.relayed) {
       const status = this.deviceStatus(runnerId);
       return status?.displayVersion === 1
         ? {
@@ -2813,11 +2811,11 @@ export class ComputerAppHub {
       live === "unsupported" ||
       !sameRunnerAuxiliaryFence(live.fence, fence) ||
       !sameRunnerAuxiliaryFence(live.fence, message) ||
-      (live.route?.role === "screen" &&
+      (live.route?.relayed &&
         (!("driverGeneration" in message) || message.driverGeneration !== live.route.generation))
     )
       return false;
-    if (live.route?.role === "screen") {
+    if (live.route?.relayed) {
       const status = this.deviceStatus(live.route.deviceId);
       if (message.type === "host.integrations.display.input" && status?.inputVersion !== 1)
         return false;
@@ -2831,8 +2829,8 @@ export class ComputerAppHub {
     const device = this.deviceStatus(runnerId);
     if (device && definitionId === device.definitionId)
       return { definitionId, operations: device.operations };
-    const self = this.#hasSelf(runnerId);
-    if (this.#isScreen(runnerId) && !self) return null;
+    const self = this.#relayedWithSelf(runnerId);
+    if (this.#isRelayed(runnerId) && !self) return null;
     const apps = (self ? this.#selfEntry(runnerId) : this.#targetEntry(runnerId))?.apps;
     return apps?.find((app) => app.definitionId === definitionId) ?? null;
   }
@@ -2842,13 +2840,10 @@ export class ComputerAppHub {
     runnerId: ComputerTargetId,
     definitionId: string,
   ): "offline" | "connecting" | "absent" | "reported" {
-    const ownApp =
-      this.#hasSelf(runnerId) &&
-      this.#isScreen(runnerId) &&
-      !isPhoneDisplayDefinitionId(definitionId);
+    const ownApp = this.#relayedWithSelf(runnerId) && !isPhoneDisplayDefinitionId(definitionId);
     const entry = this.#entryFor(runnerId, definitionId);
     if (!entry) return "offline";
-    if (this.#isScreen(runnerId) && !ownApp) {
+    if (this.#isRelayed(runnerId) && !ownApp) {
       if (!isPhoneDisplayDefinitionId(definitionId)) return "absent";
       const device = this.deviceStatus(runnerId);
       return device ? (device.definitionId === definitionId ? "reported" : "absent") : "connecting";
@@ -2886,7 +2881,7 @@ export class ComputerAppHub {
     if (
       !entry ||
       (stop.route && !this.routeCurrent(stop.route)) ||
-      (this.#isScreen(runnerId) && !stop.route)
+      (this.#isRelayed(runnerId) && !stop.route)
     )
       return false;
     return this.#sendControl(entry, {
@@ -2905,17 +2900,23 @@ export class ComputerAppHub {
    * that is lending apps or its screen without reading the registry again.
    */
   machinesFor(definitionId: string): readonly ComputerAppMachine[] {
-    if (this.#options.drivers)
-      return this.#options.drivers
-        .bindings()
-        .filter(
-          (binding) => (definitionId === iphoneScreenDefinitionId) === (binding.role === "screen"),
-        )
-        .map((binding) => ({
-          name: this.#options.drivers!.name(binding.deviceId),
-          runnerId: binding.deviceId,
-          status: this.appStatus(binding.deviceId, definitionId),
-        }));
+    const drivers = this.#options.drivers;
+    if (drivers)
+      // An Android phone has two direct Runners (its app, its screen helper) and is one device.
+      return [
+        ...new Set(
+          drivers
+            .bindings()
+            .filter(
+              (binding) => (definitionId === iphoneScreenDefinitionId) === drivers.relayed(binding),
+            )
+            .map((binding) => binding.deviceId),
+        ),
+      ].map((deviceId) => ({
+        name: drivers.name(deviceId),
+        runnerId: deviceId,
+        status: this.appStatus(deviceId, definitionId),
+      }));
     return [...this.#byRunner.entries()].map(([runnerId, entry]) => ({
       name: entry.stream.identity.name,
       runnerId,
@@ -3061,7 +3062,7 @@ export class ComputerAppHub {
     if (
       route &&
       (route.deviceId !== input.runnerId ||
-        (route.role === "screen") !== (input.definitionId === iphoneScreenDefinitionId) ||
+        route.relayed !== (input.definitionId === iphoneScreenDefinitionId) ||
         !this.routeCurrent(route))
     )
       return settledComputerUse(computerUseOffline("The Device driver changed."));
@@ -3263,8 +3264,8 @@ export class ComputerAppHub {
     await this.#options.requireAgentAccess?.(runnerId, database, true);
   }
   async disableAgentAccess(target: ComputerTargetId, computerUseOnly = false): Promise<void> {
-    const screen = this.#isScreen(target);
-    if (!computerUseOnly && screen && this.#hasSelf(target)) {
+    const screen = this.#isRelayed(target);
+    if (!computerUseOnly && this.#relayedWithSelf(target)) {
       const self = this.#selfEntry(target);
       if (self) await this.#disableAgentAccess(target, self, false);
     }
@@ -3280,8 +3281,7 @@ export class ComputerAppHub {
     const message = "Agent access to apps was turned off.";
     for (const [requestId, pending] of entry.pending) {
       if (pending.kind === "computer-use") {
-        if (screen ? pending.route?.deviceId !== target : pending.route?.role === "screen")
-          continue;
+        if (screen ? pending.route?.deviceId !== target : pending.route?.relayed) continue;
         pending.settle(computerUseLoss(pending.effect, message), true);
         void this.#cancel(entry, requestId, pending.route);
       } else if (!screen && !computerUseOnly) {
@@ -3407,7 +3407,14 @@ export class ComputerAppHub {
     const identity = entry.stream.identity;
     const module = identity.modules.integrations;
     if (module?.platform !== "android") return;
+    const drivers = this.#options.drivers;
+    const binding = drivers
+      ?.bindings()
+      .find((binding) => binding.runnerId === identity.runnerId && drivers.direct(binding));
     this.#options.onPhoneDisplayCapability?.({
+      ...(binding
+        ? { deviceId: binding.deviceId, role: binding.role, driverGeneration: binding.generation }
+        : {}),
       runnerId: identity.runnerId,
       connectionGeneration: entry.stream.fence.connectionGeneration,
       protocolVersion: module.protocolVersion ?? null,
@@ -3723,13 +3730,12 @@ function stableJson(value: unknown): string | undefined {
   );
 }
 
+/** Only a Mac's relayed frames name the device; a direct Runner's wire never carries them. */
 export function routeTarget(route?: DeviceDriverRoute): Partial<DeviceDriverTarget> {
-  return route?.role === "screen"
-    ? { deviceId: route.deviceId, driverGeneration: route.generation }
-    : {};
+  return route?.relayed ? { deviceId: route.deviceId, driverGeneration: route.generation } : {};
 }
 function sameRoute(left?: DeviceDriverRoute, right?: DeviceDriverRoute): boolean {
-  if (left?.role !== "screen" && right?.role !== "screen") return true;
+  if (!left?.relayed && !right?.relayed) return true;
   return (
     left?.deviceId === right?.deviceId &&
     left?.generation === right?.generation &&

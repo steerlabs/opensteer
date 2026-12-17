@@ -539,7 +539,11 @@ export async function requirePresence(
             .id,
         }
       : {}),
-    ...(row.presence === "unless-own-key" && "preparedIdentity" in command
+    // Screen control set up with a phone turns its screen on: that asks the person even on the
+    // phone setting itself up.
+    ...(row.presence === "unless-own-key" &&
+    "preparedIdentity" in command &&
+    !("screen" in command && command.screen)
       ? { unlessOwnKey: command.preparedIdentity?.publicKeyPem ?? null }
       : {}),
   });

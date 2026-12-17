@@ -137,6 +137,8 @@ function createHostServer(dependencies: HostServerTestOverrides) {
       listRunners: async () => ({ nextCursor: null, runners: [] }),
       listActiveShellSessions: async () => [],
       requireSelfDeviceId: async (runnerId: RunnerId) => DeviceIdSchema.parse(runnerId),
+      requireRunnerHomeDeviceId: async (runnerId: RunnerId) => DeviceIdSchema.parse(runnerId),
+      getDevice: async () => null,
       getDeviceSelfRunnerId: async (deviceId: string) => RunnerIdSchema.parse(deviceId),
       listDevices: async (input: Parameters<OpensteerStore["listDevices"]>[0]) => ({
         nextCursor: null,
@@ -983,6 +985,7 @@ describe("rpc envelope", () => {
       events: [],
       requestEvents: [],
       revokedComputerConnectionIds: [],
+      revokedRunnerIds: [runnerId],
     }));
     const revokeLiveRunner = vi.fn(async () => undefined);
     const app = await createHostServer({
@@ -1330,6 +1333,7 @@ describe("rpc envelope", () => {
             events: [],
             requestEvents: [],
             revokedComputerConnectionIds: [],
+            revokedRunnerIds: [runnerId],
           };
         }),
       } as never,

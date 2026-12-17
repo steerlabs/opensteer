@@ -540,11 +540,15 @@ it("approves the phone Device without granting anything on its driver Mac", asyn
       expectedRevision: current.access!.revision,
       policy: { ...current.access!.policy, apps: false },
     });
-    await setPhoneUseAccess(client, current, "read-write");
     expect(
-      client.getSnapshot().machines.find(({ id }) => id === phone.id)?.phoneDisplay,
-    ).toMatchObject({
-      control: { state: "disabled", reason: { kind: "access-off" } },
+      client.getSnapshot().machines.find(({ id }) => id === phone.id)?.phoneDisplay?.control,
+    ).toEqual({ state: "disabled", reason: { kind: "access-off" } });
+    // Allowing the screen turns the phone's apps switch back on with it, as the Home does.
+    await setPhoneUseAccess(client, current, "read-write");
+    const allowed = client.getSnapshot().machines.find(({ id }) => id === phone.id)!;
+    expect(allowed.access?.policy.apps).toBe(true);
+    expect(allowed.phoneDisplay).toMatchObject({
+      control: { state: "ready" },
       view: { state: "ready" },
       input: { state: "ready" },
     });

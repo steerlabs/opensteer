@@ -340,8 +340,8 @@ describe("an Android phone in the list", () => {
 
 describe("computerStatus", () => {
   it.each([
-    ["needs-update", "Update Agent Phone on Pixel 7."],
-    ["updating", "Updating Agent Phone on Pixel 7…"],
+    ["needs-update", "Update screen control on Pixel 7."],
+    ["updating", "Updating screen control on Pixel 7…"],
     ["update-pending", "Tap Update on Pixel 7."],
   ] as const)("names the installed app for an Android device that is %s", (status, detail) => {
     const android = { form: "phone", platform: "android" } as const;

@@ -114,10 +114,10 @@ class UpdateInstaller(private val context: Context) {
                 journal.edit().putString("state", "awaiting-user").commit()
                 pending.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 val manager = context.getSystemService(NotificationManager::class.java)
-                manager.createNotificationChannel(NotificationChannel(CHANNEL, "Agent Phone updates", NotificationManager.IMPORTANCE_HIGH))
+                manager.createNotificationChannel(NotificationChannel(CHANNEL, "Screen control updates", NotificationManager.IMPORTANCE_HIGH))
                 val action = PendingIntent.getActivity(context, NOTIFICATION, pending, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 manager.notify(NOTIFICATION, Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification)
-                    .setContentTitle("Update Agent Phone").setContentText("Tap to confirm the Agent Phone update.")
+                    .setContentTitle("Update Opensteer Screen Control").setContentText("Tap to confirm the Opensteer Screen Control update.")
                     .setContentIntent(action).setAutoCancel(true).build())
                 // The accessibility service may start activities in the background. The notification remains if Android refuses.
                 try { context.startActivity(pending) } catch (error: Exception) { Log.w("AgentPhone", "Open the update notification to continue", error) }

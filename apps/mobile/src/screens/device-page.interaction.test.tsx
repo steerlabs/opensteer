@@ -13,7 +13,9 @@ vi.mock("../computers/cloud-computer-offer.js", () => ({
 import { MockHostClient } from "@opensteer/client/mock";
 import type { HomeKindFact } from "@opensteer/client/computers";
 import type { CloudComputerView } from "@opensteer/control-plane-protocol";
-import type { HostClient } from "@opensteer/client/host";
+import type { HostClient, HostSnapshot } from "@opensteer/client/host";
+import { RunnerIdSchema } from "@opensteer/core";
+import type { MachineSummary } from "@opensteer/protocol";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 
@@ -36,6 +38,7 @@ const state = vi.hoisted(() => ({
   } | null,
   enrollment: null as { state: "enrolled"; runnerId: string; deploymentId: string } | null,
   alert: vi.fn(),
+  signOut: vi.fn(async () => undefined),
   goBack: vi.fn(),
   dispatch: vi.fn(),
   focused: true,
@@ -64,7 +67,7 @@ vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => null,
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: () => ({}),
+  useMobileClient: () => ({ signOut: state.signOut }),
   useMobileState: () => ({ rows: [{ deploymentId: "dep_fixture", name: "Alex's Mac" }] }),
 }));
 vi.mock("../computers/home-kind.js", () => ({
@@ -125,6 +128,7 @@ const { DevicePageScreen } = await import("./device-page.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(() => {
   state.alert.mockClear();
+  state.signOut.mockClear();
   state.goBack.mockClear();
   state.dispatch.mockClear();
   state.openThread.mockClear();
@@ -166,13 +170,21 @@ const blockNames = {
   SettingsDeviceCapabilities: "capabilities",
 } as const;
 
-/** The page of one of the mock Home's devices, once its apps and approvals are read. */
-async function open(machineId: string, run: (host: MockHostClient) => Promise<void>) {
+/**
+ * The page of one of the mock Home's devices, once its apps and approvals are read. `serve`
+ * changes what the Home says, such as listing its phones as a Home that unifies them would.
+ */
+async function open(
+  machineId: string,
+  run: (host: MockHostClient) => Promise<void>,
+  serve?: Serve,
+) {
   const host = new MockHostClient({ latencyMs: 0 });
   host.connection.start();
   await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"), {
     timeout: 2000,
   });
+  if (serve) serveAs(host, serve);
   state.host = host;
   const root = createRoot(document.createElement("div"));
   try {
@@ -190,6 +202,33 @@ async function open(machineId: string, run: (host: MockHostClient) => Promise<vo
     act(() => root.unmount());
     host.dispose();
   }
+}
+
+/** Serves the Home's snapshot as `serve` changes it, the same object until the Home's changes. */
+type Serve = <Snapshot extends HostSnapshot>(snapshot: Snapshot) => Snapshot;
+
+function serveAs(host: MockHostClient, serve: Serve): void {
+  const read = host.getSnapshot.bind(host);
+  let seen: ReturnType<typeof read> | null = null;
+  let served: ReturnType<typeof read> | null = null;
+  vi.spyOn(host, "getSnapshot").mockImplementation(() => {
+    const now = read();
+    if (now !== seen) {
+      seen = now;
+      served = serve(now);
+    }
+    return served!;
+  });
+}
+
+/** One device listed as `as` makes it. */
+function listed(machineId: string, as: (machine: MachineSummary) => MachineSummary): Serve {
+  return (snapshot) => ({
+    ...snapshot,
+    machines: snapshot.machines.map((machine) =>
+      machine.id === machineId ? as(machine) : machine,
+    ),
+  });
 }
 
 /** Each named section once, and nothing it holds said twice. */
@@ -262,7 +301,7 @@ describe("one page for every kind of device", () => {
     });
   });
 
-  it("shows an Agent Phone its live session, its screen once with Open, and Remove", async () => {
+  it("shows an Android phone its live session, its screen once with Open, and Remove", async () => {
     await open(agentPhone, async (host) => {
       expect(keys()).toEqual(["name", "live", "agent", "screen", "reach", "remove"]);
       expect(blocks()).toEqual(["session", "capabilities"]);
@@ -322,7 +361,7 @@ describe("one page for every kind of device", () => {
 
   it("shows another iPhone the apps that can only be narrowed from here", async () => {
     await open(alexIphone, async () => {
-      expect(keys()).toEqual(["name", "agent", "apps", "reach", "remove"]);
+      expect(keys()).toEqual(["name", "agent", "screen", "apps", "reach", "remove"]);
       expect(blocks()).toEqual(["remote-iphone-apps", "capabilities"]);
       expectOnce();
     });
@@ -331,7 +370,7 @@ describe("one page for every kind of device", () => {
   it("shows this iPhone its own apps, its notifications, and Sign out and remove once", async () => {
     state.enrollment = { state: "enrolled", runnerId: alexIphone, deploymentId: "dep_fixture" };
     await open(alexIphone, async () => {
-      expect(keys()).toEqual(["name", "agent", "apps", "here", "remove"]);
+      expect(keys()).toEqual(["name", "agent", "screen", "apps", "here", "remove"]);
       expect(blocks()).toEqual(["this-iphone-apps"]);
       expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
         "This device · Online · Agents can use its apps while Opensteer is open",
@@ -501,4 +540,331 @@ it("shows the Temporary marker and one-sentence notice on a temporary computer's
     act(() => root.unmount());
     host.dispose();
   }
+});
+
+/*
+ * A phone's Screen control, on both platforms. What can go wrong:
+ * - a phone without screen control is not told how to set it up;
+ * - an Android phone is told about a Mac, in words written for an iPhone;
+ * - signing this phone out removes a phone that keeps its screen control;
+ * - turning screen control off signs the app out, or is offered where the Home would remove it;
+ * - an iPhone's screen control is turned off in other words, or one Mac at a time, where the Home
+ *   turns it off whole.
+ */
+describe("a phone's screen control", () => {
+  const pixelApp = RunnerIdSchema.parse("rnr_c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1");
+  const pixelScreen = RunnerIdSchema.parse(agentPhone);
+  const app = {
+    role: "self" as const,
+    runnerId: pixelApp,
+    runnerName: "Pixel 7",
+    generation: 1,
+    attached: true,
+  };
+  const helper = { ...app, role: "screen" as const, runnerId: pixelScreen };
+
+  /** Pixel 7 as one phone: its Opensteer app beside the screen control it had first. */
+  const pixel = (machine: MachineSummary): MachineSummary => ({
+    ...machine,
+    kind: "phone",
+    selfRunnerId: pixelApp,
+    drivers: [app, helper],
+    phoneDisplay: { ...machine.phoneDisplay!, driver: helper },
+  });
+  /** Pixel 7 with only its Opensteer app: its screen control was never set up. */
+  const pixelAppOnly = (machine: MachineSummary): MachineSummary => ({
+    ...pixel(machine),
+    drivers: [app],
+    phoneDisplay: null,
+    computerUse: null,
+  });
+  const reasonOf = (kind: string) => (machine: MachineSummary) => {
+    const listed = pixel(machine);
+    return {
+      ...listed,
+      phoneDisplay: {
+        ...listed.phoneDisplay!,
+        control: { state: "unavailable", reason: { kind } },
+      },
+    } as MachineSummary;
+  };
+
+  const section = (key: string) => state.page!.sections.find((entry) => entry.key === key);
+  const screenWords = () => JSON.stringify(section("screen"));
+  const press = (key: string) => {
+    const found = row(key);
+    if (found?.kind !== "button") throw new Error(`${key} was not offered`);
+    found.onPress();
+  };
+  /** The last confirmation asked, and its button that goes ahead. */
+  const asked = () => {
+    const [title, message, buttons] = state.alert.mock.lastCall as [
+      string,
+      string,
+      { text: string; style?: string; onPress?: () => void }[],
+    ];
+    return { title, message, go: buttons.find(({ style }) => style !== "cancel")! };
+  };
+  /** Answers screen control's own commands for a phone listed over the mock Home's own row. */
+  const answering = (host: MockHostClient) => {
+    const send = host.dispatch.bind(host);
+    return vi
+      .spyOn(host, "dispatch")
+      .mockImplementation(async (command) =>
+        command.type === "phone.screen.detach" || command.type === "integration.disconnect"
+          ? ({ ...command } as never)
+          : send(command),
+      );
+  };
+
+  it("shows an Android phone with its app its screen in Android's words, then Turn off before Remove", async () => {
+    await open(
+      agentPhone,
+      async (host) => {
+        expect(section("screen")?.title).toBe("Screen control");
+        expect(row("screen-status")).toMatchObject({
+          kind: "status",
+          tone: "good",
+          label: "Agents can see and control this screen",
+        });
+        expect(row("access")).toMatchObject({
+          kind: "chips",
+          value: "read-write",
+          choices: [
+            expect.objectContaining({ value: "none", label: "Off" }),
+            expect.objectContaining({ value: "read", label: "View only" }),
+            expect.objectContaining({ value: "read-write", label: "View and control" }),
+          ],
+        });
+        expect(row("pause"), "Pause is the phone's own").toBeUndefined();
+        expect(screenWords()).not.toMatch(/Mac/u);
+        expect(screenWords()).toContain("Opensteer Screen Control");
+        expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["turn-off", "remove"]);
+        expect(row("remove")).toMatchObject({ label: "Remove phone" });
+        expectOnce();
+
+        const dispatch = answering(host);
+        await act(async () => press("turn-off"));
+        expect(asked().title).toBe("Turn off screen control?");
+        expect(asked().message).toContain("stays signed in");
+        await act(async () => asked().go.onPress!());
+        await vi.waitFor(() =>
+          expect(dispatch).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "phone.screen.detach", deviceId: agentPhone }),
+          ),
+        );
+        expect(dispatch).not.toHaveBeenCalledWith(
+          expect.objectContaining({ type: "machine.revoke" }),
+        );
+
+        await act(async () => press("remove"));
+        expect(asked().title).toBe("Remove Pixel 7?");
+        expect(asked().message).toContain("Opensteer app");
+        expect(asked().message).toContain("screen control");
+      },
+      listed(agentPhone, pixel),
+    );
+  });
+
+  it.each([
+    "driver-offline",
+    "driver-stopped",
+    "paused",
+    "locked",
+    "permission-required",
+    "driver-update-required",
+    "helper-unavailable",
+  ])("says what stops an Android phone's screen (%s) without naming a Mac", async (kind) => {
+    await open(
+      agentPhone,
+      async () => {
+        const status = row("screen-status");
+        if (status?.kind !== "status") throw new Error("Screen control has no status");
+        expect(status.label).not.toBe("");
+        expect(screenWords()).not.toMatch(/Mac|iPhone/u);
+        expectOnce();
+      },
+      listed(agentPhone, reasonOf(kind)),
+    );
+  });
+
+  it("asks an Android phone for Accessibility in Android's words", async () => {
+    await open(
+      agentPhone,
+      async () => {
+        expect(row("screen-status")).toMatchObject({ tone: "attention", label: "Needs setup" });
+        expect(row("screen-status")).toMatchObject({
+          detail: expect.stringContaining("Accessibility"),
+        });
+      },
+      listed(agentPhone, reasonOf("permission-required")),
+    );
+  });
+
+  it("tells a phone without screen control how to set it up, and signs it out and removes it", async () => {
+    state.enrollment = { state: "enrolled", runnerId: pixelApp, deploymentId: "dep_fixture" };
+    await open(
+      agentPhone,
+      async () => {
+        expect(row("screen-status")).toMatchObject({
+          kind: "status",
+          label: "Not set up",
+          detail:
+            "Let agents see and tap this phone’s screen. Set it up in Opensteer on a computer with this phone plugged in.",
+        });
+        for (const key of ["access", "pause", "open", "turn-off"])
+          expect(row(key), key).toBeUndefined();
+        expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["remove"]);
+        expect(row("remove")).toMatchObject({ label: `Sign out and remove this ${thisPhoneNoun}` });
+        expectOnce();
+      },
+      listed(agentPhone, pixelAppOnly),
+    );
+  });
+
+  it("signs this phone out, never removing it while its screen control stays on, and Pause turns access off", async () => {
+    state.enrollment = { state: "enrolled", runnerId: pixelApp, deploymentId: "dep_fixture" };
+    await open(
+      agentPhone,
+      async (host) => {
+        expect(section("name")?.footer?.text).toMatch(/^This device/u);
+        const dispatch = answering(host);
+
+        await act(async () => press("pause"));
+        await vi.waitFor(() =>
+          expect(dispatch).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "integration.disconnect" }),
+          ),
+        );
+
+        expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["turn-off", "remove"]);
+        expect(row("remove")).toMatchObject({ label: "Sign out" });
+        await act(async () => press("remove"));
+        expect(asked().title).toBe("Sign out of Opensteer?");
+        expect(asked().message).toContain(
+          "Screen control stays on, so Pixel 7 stays in Alex's Mac with screen control only.",
+        );
+        await act(async () => asked().go.onPress!());
+        expect(state.signOut).toHaveBeenCalledWith("dep_fixture");
+        expect(dispatch).not.toHaveBeenCalledWith(
+          expect.objectContaining({ type: "machine.revoke" }),
+        );
+      },
+      listed(agentPhone, pixel),
+    );
+  });
+
+  it("offers no Turn off where the Home would remove the phone with its screen control", async () => {
+    await open(
+      agentPhone,
+      async () => {
+        expect(row("turn-off")).toBeUndefined();
+        expect(row("remove")).toMatchObject({ label: "Remove phone" });
+      },
+      (snapshot) => ({
+        ...listed(agentPhone, pixel)(snapshot),
+        unifiedPhonesAvailable: false,
+      }),
+    );
+  });
+
+  it("sets what agents may do on the screen in one write where the Home serves phones whole", async () => {
+    await open(
+      agentPhone,
+      async (host) => {
+        const update = vi.spyOn(host, "updateMachineAccess");
+        const dispatch = answering(host);
+        const access = row("access");
+        if (access?.kind !== "chips") throw new Error("No Access chips");
+        await act(async () => access.onChange("none"));
+        await vi.waitFor(() =>
+          expect(dispatch).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "integration.disconnect" }),
+          ),
+        );
+        await act(async () => access.onChange("read"));
+        await vi.waitFor(() =>
+          expect(dispatch).toHaveBeenCalledWith(
+            expect.objectContaining({
+              type: "integration.computer.setup.set",
+              input: expect.objectContaining({ access: "read" }),
+            }),
+          ),
+        );
+        expect(update).not.toHaveBeenCalled();
+      },
+      listed(agentPhone, pixel),
+    );
+  });
+
+  /** Alex's Work iPhone with the Opensteer app signed in beside the Mac it goes through. */
+  const iphoneWithApp = (machine: MachineSummary): MachineSummary => ({
+    ...machine,
+    selfRunnerId: RunnerIdSchema.parse("rnr_c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2"),
+    drivers: [
+      { ...app, runnerId: RunnerIdSchema.parse("rnr_c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2") },
+      ...(machine.drivers ?? []),
+    ],
+  });
+
+  it("turns an iPhone's screen control off on every Mac in one command, in Android's words", async () => {
+    await open(
+      workIphone,
+      async (host) => {
+        // Its status is the phone's, as its app is; its screen's is in its own section.
+        expect(section("name")?.footer?.text).toBe("Online");
+        expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["turn-off", "remove"]);
+        const dispatch = answering(host);
+        await act(async () => press("turn-off"));
+        expect(asked().title).toBe("Turn off screen control?");
+        expect(asked().message).toBe(
+          "Agents will no longer see or tap Work iPhone’s screen. The Opensteer app stays signed in on Work iPhone. You can set it up again any time.",
+        );
+        await act(async () => asked().go.onPress!());
+        await vi.waitFor(() =>
+          expect(dispatch).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "phone.screen.detach", deviceId: workIphone }),
+          ),
+        );
+      },
+      listed(workIphone, iphoneWithApp),
+    );
+  });
+
+  it("lets an iPhone with its app go through its one Mac on an older Home", async () => {
+    await open(
+      workIphone,
+      async () => {
+        expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["disconnect", "remove"]);
+      },
+      (snapshot) => ({
+        ...listed(workIphone, iphoneWithApp)(snapshot),
+        unifiedPhonesAvailable: false,
+      }),
+    );
+  });
+
+  it("shows an iPhone's screen control through its Mac", async () => {
+    await open(workIphone, async () => {
+      expect(section("screen")?.title).toBe("Screen control");
+      expect(row("screen-status")).toMatchObject({
+        tone: "good",
+        label: "Agents can see and control this screen",
+        detail: "Through Alex’s MacBook Pro",
+      });
+      expect(screenWords()).not.toContain("Opensteer Screen Control");
+      expect(section("screen")?.footer?.text).toContain("Auto‑Lock");
+      expectOnce();
+    });
+  });
+
+  it("tells an iPhone without screen control to set it up on a Mac", async () => {
+    await open(alexIphone, async () => {
+      expect(row("screen-status")).toMatchObject({
+        label: "Not set up",
+        detail:
+          "Let agents see and tap this iPhone’s screen. Set it up in Opensteer on a Mac with this iPhone plugged in.",
+      });
+    });
+  });
 });

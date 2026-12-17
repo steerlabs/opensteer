@@ -9,7 +9,7 @@ import type {
   ComputerAppSetupRequest as LegacyComputerAppSetupRequest,
 } from "@opensteer/integration-core";
 import { legacySelfConnection, legacySelfSetupRequest } from "./device-legacy-store.js";
-import { requireSelfDeviceId } from "./device-inventory-store.js";
+import { requireRunnerHomeDeviceId } from "./device-inventory-store.js";
 import { DeviceIdSchema, isPhoneDisplayDefinitionId, type DeviceId } from "@opensteer/core";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import { getDeviceSelfRunnerId } from "./device-inventory-store.js";
@@ -1228,7 +1228,7 @@ export class RequestStore {
   ): Promise<ComputerAppAccessDecision> {
     const result = await this.requestDeviceComputerAppAccess({
       ...input,
-      deviceId: await requireSelfDeviceId(this.#database, input.runnerId),
+      deviceId: await requireRunnerHomeDeviceId(this.#database, input.runnerId),
     });
     if (result.kind === "computer")
       return {
@@ -1927,7 +1927,7 @@ export class RequestStore {
       readonly harnessInstanceId: string;
       readonly label: string;
     }[];
-  }): Promise<RequestMutation> {
+  }): Promise<RequestMutation | null> {
     const title =
       input.authReason === "usage-limit"
         ? `${input.harnessLabel} hit its usage limit`
@@ -1948,51 +1948,72 @@ export class RequestStore {
           .where(sql<string>`id`, "=", input.harnessInstanceId)
           .forNoKeyUpdate()
           .execute();
-      const result = await createRequestInTransaction(this.#links, transaction, {
-        callId: input.callId,
-        kind: "person.question",
-        mode: "durable",
-        requiredActor: "owner",
-        originatingHomeKey: `auth:${input.harnessInstanceId}`,
-        originatingThreadId: input.originatingThreadId,
-        requestedBy: input.requestedBy,
-        payload: { kind: "person.question" },
-        presentation: {
-          kind: "external",
-          subject: { kind: "home.auth", id: input.harnessInstanceId },
-          title,
-          ...(input.detail ? { detail: input.detail } : {}),
-        },
-        settlement: {
-          mode: "account-link",
-          subjectKind: "home-auth",
-          harnessId: input.harnessId,
-          harnessInstanceId: input.harnessInstanceId,
-          authReason: input.authReason,
-          ...(input.sourceRunId ? { sourceRunId: input.sourceRunId } : {}),
-          ...(input.fallbackHarnesses?.length
-            ? { fallbackHarnesses: [...input.fallbackHarnesses] }
-            : {}),
-          externalAction: {
-            kind: "sign-in-engine",
-            label: `Sign in to ${input.harnessLabel}`,
-            targetId: input.harnessInstanceId,
-          },
-        },
-      });
+      // A task moved off the account its refused Run ran on is not waiting for that account: the
+      // move settles its asks, and one written after the move would wake the task again later.
+      // Read under the task's lock, which the move also takes. The account's refusal stands.
+      let moved = false;
+      if (input.sourceRunId) {
+        await lockRequestThreads(transaction, [input.originatingThreadId]);
+        moved = Boolean(
+          await transaction
+            .selectFrom("runs")
+            .innerJoin("threads", "threads.id", "runs.threadId")
+            .select("runs.id")
+            .where("runs.id", "=", input.sourceRunId)
+            .whereRef("threads.harnessInstanceId", "!=", "runs.harnessInstanceId")
+            .executeTakeFirst(),
+        );
+      }
+      const result = moved
+        ? null
+        : await createRequestInTransaction(this.#links, transaction, {
+            callId: input.callId,
+            kind: "person.question",
+            mode: "durable",
+            requiredActor: "owner",
+            originatingHomeKey: `auth:${input.harnessInstanceId}`,
+            originatingThreadId: input.originatingThreadId,
+            requestedBy: input.requestedBy,
+            payload: { kind: "person.question" },
+            presentation: {
+              kind: "external",
+              subject: { kind: "home.auth", id: input.harnessInstanceId },
+              title,
+              ...(input.detail ? { detail: input.detail } : {}),
+            },
+            settlement: {
+              mode: "account-link",
+              subjectKind: "home-auth",
+              harnessId: input.harnessId,
+              harnessInstanceId: input.harnessInstanceId,
+              authReason: input.authReason,
+              ...(input.sourceRunId ? { sourceRunId: input.sourceRunId } : {}),
+              ...(input.fallbackHarnesses?.length
+                ? { fallbackHarnesses: [...input.fallbackHarnesses] }
+                : {}),
+              externalAction: {
+                kind: "sign-in-engine",
+                label: `Sign in to ${input.harnessLabel}`,
+                targetId: input.harnessInstanceId,
+              },
+            },
+          });
       // Remember a refusal the local catalog has not caught up with yet.
       // Changing engines, stopping a task or dismissing a warning cannot
       // reverse it. Once the catalog itself requires sign-in, a subsequent
       // ready observation is a genuine change.
+      let refused = false;
       if (
         input.authReason === "signed-out" &&
-        result.request.status === "pending" &&
-        (!result.replayed || result.request.callId !== input.callId)
+        (!result ||
+          (result.request.status === "pending" &&
+            (!result.replayed || result.request.callId !== input.callId)))
       ) {
         const changed = await transaction
           .updateTable("harnessInstances")
           .set({
-            authRefusedAt: result.replayed ? new Date() : new Date(result.request.createdAt),
+            authRefusedAt:
+              !result || result.replayed ? new Date() : new Date(result.request.createdAt),
             authRefusedRunId: input.sourceRunId ?? null,
           })
           .where(sql<string>`id`, "=", input.harnessInstanceId)
@@ -2008,15 +2029,124 @@ export class RequestStore {
             ),
           )
           .executeTakeFirst();
-        if (changed.numUpdatedRows) mutation.bumpResource("harness");
+        if (changed.numUpdatedRows) {
+          mutation.bumpResource("harness");
+          refused = true;
+        }
       }
-      return result;
+      return { result, refused };
     });
-    if (created.request.status === "pending") {
+    if (created.result?.request.status === "pending" || created.refused) {
       bumpWriteSeq();
       this.#homeAuthAccounts?.add(input.harnessInstanceId);
     }
-    return created;
+    return created.result;
+  }
+
+  /**
+   * Every pending usage-limit ask, with what dates its end: the account and computer its Run was
+   * refused on, the model it asked for, when the Home dispatched that Run (before which no reset
+   * can be the one that ends it) and when the ask opened. Both are the Home's clock. A Run that is
+   * gone leaves its task's selection and the ask's opening to stand in.
+   */
+  async pendingUsageLimitAsks(): Promise<
+    readonly {
+      readonly requestId: RequestId;
+      readonly threadId: ThreadId;
+      readonly harnessInstanceId: HarnessInstanceId;
+      readonly environmentId: EnvironmentId;
+      readonly modelSelection: ModelSelection | null;
+      readonly pausedAt: Date;
+      readonly createdAt: Date;
+      readonly resumesAt: Date | null;
+    }[]
+  > {
+    if (!this.mayNeedHomeAuth()) return [];
+    const rows = await this.#database
+      .selectFrom("requests")
+      .innerJoin("threads", "threads.id", "requests.originatingThreadId")
+      .leftJoin("runs", (join) =>
+        join.on(sql<string>`runs.id`, "=", sql<string>`requests.settlement->>'sourceRunId'`),
+      )
+      .select([
+        "requests.id as requestId",
+        "requests.originatingThreadId as threadId",
+        // The Runner stamps a Run's start with its own clock; the Home stamps dispatch with its own.
+        sql<Date>`coalesce(
+          (select max(dispatched_at) from run_attempts where run_attempts.run_id = runs.id),
+          requests.created_at
+        )`.as("pausedAt"),
+        "requests.createdAt",
+        sql<string>`requests.settlement->>'harnessInstanceId'`.as("harnessInstanceId"),
+        sql<string>`coalesce(runs.environment_id, threads.environment_id)`.as("environmentId"),
+        sql<ModelSelection | null>`coalesce(runs.model_selection, threads.model_selection)`.as(
+          "modelSelection",
+        ),
+        sql<string | null>`requests.settlement->>'resumesAt'`.as("resumesAt"),
+      ])
+      .where("requests.status", "=", "pending")
+      .where(sql<string>`requests.settlement->>'subjectKind'`, "=", "home-auth")
+      .where(sql<string>`requests.settlement->>'authReason'`, "=", "usage-limit")
+      .orderBy("requests.createdAt")
+      .execute();
+    return rows.flatMap((row) =>
+      row.threadId
+        ? [
+            {
+              requestId: row.requestId,
+              threadId: row.threadId,
+              harnessInstanceId: row.harnessInstanceId as HarnessInstanceId,
+              environmentId: row.environmentId as EnvironmentId,
+              modelSelection: row.modelSelection,
+              pausedAt: new Date(row.pausedAt),
+              createdAt: new Date(row.createdAt),
+              resumesAt: row.resumesAt ? new Date(row.resumesAt) : null,
+            },
+          ]
+        : [],
+    );
+  }
+
+  /**
+   * Dates when the Home continues a task its usage limit paused (`settlement.resumesAt`), so a
+   * later reading that no longer shows the limit cannot lose the reset. Only ever later: an
+   * earlier time would continue a task its provider said is still blocked. Null withdraws the
+   * time, for a provider that now says the task is blocked with no reset. Answers whether it
+   * changed the ask.
+   */
+  async dateUsageLimitAsk(requestId: RequestId, resumesAt: Date | null): Promise<boolean> {
+    return commitPersonalMutation(this.#database, async (transaction) => {
+      const ask = await transaction
+        .selectFrom("requests")
+        .select("originatingThreadId")
+        .where("id", "=", requestId)
+        .executeTakeFirst();
+      if (!ask) return false;
+      await lockRequestThreads(transaction, [ask.originatingThreadId]);
+      const at = resumesAt?.toISOString() ?? null;
+      const dated = await transaction
+        .updateTable("requests")
+        .set({
+          settlement:
+            at === null
+              ? sql<RequestSettlement>`settlement - 'resumesAt'`
+              : sql<RequestSettlement>`jsonb_set(settlement, '{resumesAt}', to_jsonb(${at}::text))`,
+        })
+        .where("id", "=", requestId)
+        .where("status", "=", "pending")
+        .where(sql<string>`settlement->>'subjectKind'`, "=", "home-auth")
+        .where(sql<string>`settlement->>'authReason'`, "=", "usage-limit")
+        .where(
+          at === null
+            ? sql<boolean>`settlement->>'resumesAt' is not null`
+            : sql<boolean>`coalesce((settlement->>'resumesAt')::timestamptz < ${at}::timestamptz, true)`,
+        )
+        .returning("id")
+        .executeTakeFirst();
+      if (!dated) return false;
+      await refreshRequestState(transaction, requestId);
+      return true;
+    });
   }
 
   /**
@@ -2046,9 +2176,17 @@ export class RequestStore {
         readonly runOrdinal: number;
         readonly dispatchedAt: Date;
       };
+      /** Only these asks: a usage reset lifts the limits it dated and nothing else. */
+      readonly requestIds?: readonly RequestId[];
+      /**
+       * The account's usage limit reset: only usage-limit asks whose `resumesAt` has passed by
+       * this time settle, and the task they wake is told why.
+       */
+      readonly usageResetBy?: Date;
     },
   ): Promise<{ requests: Request[] }> {
     if (!this.mayNeedHomeAuth(harnessInstanceId)) return { requests: [] };
+    if (options?.requestIds?.length === 0) return { requests: [] };
     const seqBefore = this.#homeAuthWriteSeq.get(harnessInstanceId) ?? 0;
     let skipped = 0;
     const result = await commitPersonalMutation(this.#database, async (transaction, mutation) => {
@@ -2107,6 +2245,9 @@ export class RequestStore {
       if (onlyTask) {
         pending = pending.where("originatingThreadId", "=", onlyTask);
       }
+      if (options?.requestIds) {
+        pending = pending.where("id", "in", options.requestIds);
+      }
       const parents = await pending
         .clearSelect()
         .select("originatingThreadId")
@@ -2131,6 +2272,18 @@ export class RequestStore {
         ) {
           skipped += 1;
           continue;
+        }
+        if (options?.usageResetBy) {
+          // Read under the task's lock: a later reading may have moved the reset since.
+          const resumesAt = parsedSettlement.success ? parsedSettlement.data.resumesAt : undefined;
+          if (
+            authReason !== "usage-limit" ||
+            !resumesAt ||
+            Date.parse(resumesAt) > options.usageResetBy.getTime()
+          ) {
+            skipped += 1;
+            continue;
+          }
         }
         const source = parsedSettlement.success ? parsedSettlement.data.sourceRunId : null;
         if (!(await provesRecovery(row.createdAt, sameTask ? source : null))) {
@@ -2161,6 +2314,7 @@ export class RequestStore {
                 ...(options?.switchedToHarnessLabel
                   ? { switchedTo: options.switchedToHarnessLabel }
                   : {}),
+                ...(options?.usageResetBy ? { cause: "usage-reset" } : {}),
               },
             }),
           })

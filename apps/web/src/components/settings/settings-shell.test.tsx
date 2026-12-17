@@ -266,7 +266,7 @@ function renderSettings(overrides: Partial<ShellContext>, path: string): string 
     localExecutionStatus: null,
     addHarnessAccount: null,
     openHarnessAuthentication: null,
-    refreshHarnessCatalog: async () => undefined,
+    refreshHarnessCatalog: async () => true,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
     openInterfaceReview: noOp,

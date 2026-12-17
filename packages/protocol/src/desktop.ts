@@ -169,6 +169,28 @@ export const DesktopPresenceProveInputSchema = z.strictObject({
   inputDigest: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
   /** The action in plain words, shown in the Touch ID prompt. */
   reason: z.string().min(1).max(200),
+  /**
+   * The whole command being proven. With it, Desktop works out the digest and the prompt's words
+   * itself (a window that names one command cannot have another signed), and one Touch ID may
+   * cover the next few changes the person makes to the same device. Without it (an older
+   * window), Desktop signs `command` and `inputDigest` as given and asks every time.
+   */
+  subject: z
+    .strictObject({
+      type: z.string().min(1).max(100),
+      input: z.record(z.string(), z.unknown()),
+      /**
+       * The names of the devices the command names, by id, as the window shows them. Desktop
+       * cannot read them itself; they fill in the words it works out, and are never signed.
+       */
+      names: z
+        .record(z.string().min(1).max(512), z.string().min(1).max(200))
+        .refine((names) => Object.keys(names).length <= 8)
+        .optional(),
+      /** The person is approving an agent's proposal of this command: Desktop asks every time. */
+      approving: z.literal(true).optional(),
+    })
+    .optional(),
 });
 export type DesktopPresenceProveInput = z.infer<typeof DesktopPresenceProveInputSchema>;
 export const DesktopPresenceProveResultSchema = z.discriminatedUnion("status", [

@@ -40,6 +40,9 @@ export class IntegrationPlatformStore {
   readonly getDeviceSelfRunnerId: IntegrationConnectionAuthStore["getDeviceSelfRunnerId"];
   readonly requireSelfDeviceId: IntegrationConnectionAuthStore["requireSelfDeviceId"];
   readonly requireDeviceSelfRunnerId: IntegrationConnectionAuthStore["requireDeviceSelfRunnerId"];
+  readonly requireRunnerHomeDeviceId: IntegrationConnectionAuthStore["requireRunnerHomeDeviceId"];
+  readonly getDeviceLegacyRunnerId: IntegrationConnectionAuthStore["getDeviceLegacyRunnerId"];
+  readonly requireDeviceLegacyRunnerId: IntegrationConnectionAuthStore["requireDeviceLegacyRunnerId"];
   readonly getDeviceComputerUsePolicy: ComputerConnectionStore["getDeviceComputerUsePolicy"];
   readonly deviceComputerUseFacts: ComputerConnectionStore["deviceComputerUseFacts"];
   readonly setDeviceComputerUsePolicy: ComputerConnectionStore["setDeviceComputerUsePolicy"];
@@ -171,6 +174,13 @@ export class IntegrationPlatformStore {
     this.getDeviceSelfRunnerId = this.connections.getDeviceSelfRunnerId.bind(this.connections);
     this.requireSelfDeviceId = this.connections.requireSelfDeviceId.bind(this.connections);
     this.requireDeviceSelfRunnerId = this.connections.requireDeviceSelfRunnerId.bind(
+      this.connections,
+    );
+    this.requireRunnerHomeDeviceId = this.connections.requireRunnerHomeDeviceId.bind(
+      this.connections,
+    );
+    this.getDeviceLegacyRunnerId = this.connections.getDeviceLegacyRunnerId.bind(this.connections);
+    this.requireDeviceLegacyRunnerId = this.connections.requireDeviceLegacyRunnerId.bind(
       this.connections,
     );
     this.getDeviceComputerUsePolicy = this.computerConnections.getDeviceComputerUsePolicy.bind(

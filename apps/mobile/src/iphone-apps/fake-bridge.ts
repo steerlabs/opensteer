@@ -417,7 +417,11 @@ export function createFakeIphoneApps(
       const removedFrom =
         held === null
           ? null
-          : { deploymentId: held.deploymentId, deploymentName: held.deploymentName };
+          : {
+              deploymentId: held.deploymentId,
+              deploymentName: held.deploymentName,
+              name: held.name,
+            };
       wipe("removed");
       set({ removedFrom });
     },

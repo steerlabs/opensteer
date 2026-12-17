@@ -14,24 +14,28 @@ import {
   type AgentPhoneUsbDevice,
 } from "@opensteer/agent-phone-setup/webusb";
 import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
+import { androidAccessibilityStep, hasAndroidScreen } from "@opensteer/client/integrations";
+import { useHostSelector } from "@opensteer/client/react";
+import { DeviceIdSchema } from "@opensteer/core";
+import type { MachineSummary } from "@opensteer/protocol";
 import type { DesktopUsbDeviceChoice, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
 import { connectPhoneForSetup } from "../../computers/agent-phone-connection.js";
 import { loadAgentPhoneArtifact } from "../../computers/agent-phone-setup.js";
 import { act, failureWords } from "../use-action.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
-import { deviceRoute } from "../devices/device-routes.js";
+import { PhoneScreenFinishFooter, phoneScreenFinishStage } from "../devices/phone-screen-finish.js";
 import { SetupStage, type SetupStageProps as StageProps } from "./setup-stage.js";
 
 /**
- * Setting an Android phone up over USB, once.
+ * Setting up an Android phone's screen control over USB, once.
  *
  * The phone is plugged into the computer this page is open on; everything
  * after the person picks it and allows USB debugging happens without them,
  * unless setup must erase or unpair something first. The dialog shows only
- * the setup engine's current step, named the way the person experiences it.
+ * the setup engine's current step, named the way the person experiences it,
+ * and ends on what agents may do with the phone's screen.
  */
 
 type WizardStep = "connect" | "authorize" | "check" | "install" | "configure" | "pair";
@@ -61,7 +65,12 @@ type Phase =
       readonly kind: "issue";
       readonly runnerId: string | null;
     }
-  | { readonly kind: "done"; readonly runnerId: string }
+  | {
+      /** The phone whose screen it is; null from an older Home, where it is its own phone. */
+      readonly deviceId: string | null;
+      readonly kind: "done";
+      readonly runnerId: string;
+    }
   | { readonly kind: "failed"; readonly message: string };
 
 interface SetupAttempt {
@@ -75,18 +84,30 @@ export function AddPhoneDialog({
   deploymentName,
   desktopBridge,
   homeName,
+  onBack,
   onClose,
-  phoneName,
+  phone: target,
 }: {
   readonly client: HostClient;
   readonly deploymentName: string;
   readonly desktopBridge: OpensteerDesktopBridge | null;
   /** The Mac a Personal Opensteer runs on, which the phone must be able to reach. */
   readonly homeName: string;
+  /** Back to the step that opened it, in Add a device, which it takes over from in place. */
+  readonly onBack?: () => void;
   readonly onClose: () => void;
-  /** Set when an existing phone is plugged in again, to update it or finish its setup. */
-  readonly phoneName?: string;
+  /**
+   * One of the person's phones: its screen control set up, or, when it has it already, updated
+   * or finished.
+   */
+  readonly phone?: Pick<MachineSummary, "id" | "name">;
 }) {
+  const machines = useHostSelector(client, (snapshot) => snapshot.machines);
+  // Named once: finishing setup gives the phone its screen, which mustn't reword the dialog.
+  const [updating] = useState(() =>
+    machines.some((machine) => machine.id === target?.id && hasAndroidScreen(machine)),
+  );
+  const phoneName = target?.name;
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [phone, setPhone] = useState<AgentPhoneFacts | null>(null);
   const [artifact, setArtifact] = useState<AgentPhoneArtifact | null>(null);
@@ -112,7 +133,11 @@ export function AddPhoneDialog({
     }
     void act(
       null,
-      { label: "prepare the phone app", done: "prepared", happened: "the phone app was prepared" },
+      {
+        label: "prepare screen control",
+        done: "prepared",
+        happened: "screen control was prepared",
+      },
       () => loadAgentPhoneArtifact({ bridge: desktopBridge, signal: abort.signal }),
     ).then(
       (loaded) => {
@@ -319,6 +344,17 @@ export function AddPhoneDialog({
               });
             },
             runnerName: phoneName ?? (chosen.name?.trim() || "Android phone"),
+            // A Home that serves phones whole makes the helper this phone's screen as it pairs.
+            ...(client.getSnapshot().unifiedPhonesAvailable === true
+              ? {
+                  screen: {
+                    access: "read-write" as const,
+                    target: target
+                      ? { deviceId: DeviceIdSchema.parse(target.id), kind: "phone" as const }
+                      : { kind: "new" as const },
+                  },
+                }
+              : {}),
             signal: abort.signal,
           }),
       );
@@ -330,7 +366,7 @@ export function AddPhoneDialog({
       if (!isCurrent(session)) return;
       setPhase(
         result.outcome === "done"
-          ? { kind: "done", runnerId: result.runnerId }
+          ? { deviceId: result.deviceId, kind: "done", runnerId: result.runnerId }
           : { issue: result.issue, kind: "issue", runnerId: result.runnerId },
       );
     } catch (reason) {
@@ -359,6 +395,16 @@ export function AddPhoneDialog({
     setPhase({ choice: null, kind: "choosing" });
   }
 
+  // The phone as its Home lists it now: by the phone the Home named, else the row its screen
+  // control drives (an older Home's own row for it).
+  const finished =
+    phase.kind === "done"
+      ? (machines.find((machine) => machine.id === phase.deviceId) ??
+        machines.find((machine) => machine.phoneDisplay?.driver?.runnerId === phase.runnerId) ??
+        machines.find((machine) => machine.id === phase.runnerId) ??
+        null)
+      : null;
+
   /** What the dialog shows for the phase it is in. */
   function stage(): StageProps {
     const desktop = desktopBridge !== null;
@@ -372,7 +418,7 @@ export function AddPhoneDialog({
         };
       case "no-artifact":
         return {
-          detail: "It doesn’t include the app phones need.",
+          detail: "It doesn’t include Opensteer Screen Control.",
           title: "This Opensteer build can’t set up phones",
           tone: "problem",
         };
@@ -385,6 +431,7 @@ export function AddPhoneDialog({
           note: phase.note,
           onConnect: () => void choose(),
           phoneName: phoneName ?? null,
+          updating,
         });
       case "choosing": {
         const { choice } = phase;
@@ -405,25 +452,18 @@ export function AddPhoneDialog({
           title: "Plug the phone back in",
           tone: "you",
         };
-      case "done":
-        return {
-          actions: (
-            <Link
-              className="btn btn--primary"
-              onClick={closeSetup}
-              to={deviceRoute(phase.runnerId)}
-            >
-              Open the phone’s page
-            </Link>
-          ),
-          detail: phone?.secureLock
-            ? `Agents in ${deploymentName} can use it while it’s online. They unlock it with the PIN you give them; after a restart, unlock it once yourself.`
-            : `Agents in ${deploymentName} can use it while it’s online.`,
-          title: phone ? `${phone.model} is ready` : "The phone is ready",
-          tone: "done",
-        };
+      case "done": {
+        const connected = phone?.secureLock
+          ? "Opensteer Screen Control is installed on it. Agents unlock it with the PIN you give them; after a restart, unlock it once yourself."
+          : "Opensteer Screen Control is installed on it.";
+        if (finished)
+          return phoneScreenFinishStage({ client, detail: connected, machine: finished });
+        // The Home hasn't listed it yet; its own changes bring it in a moment.
+        return { title: "Finishing up", tone: "working" };
+      }
       case "issue":
       case "failed": {
+        const elsewhere = phase.kind === "issue" && phase.issue.code === "different-phone";
         return {
           actions: (
             <button className="btn btn--primary" onClick={retry} type="button">
@@ -434,7 +474,7 @@ export function AddPhoneDialog({
             phase.kind === "issue"
               ? issueText(phase.issue, { deploymentName, homeName })
               : phase.message,
-          title: "Setup stopped",
+          title: elsewhere ? "A different phone is plugged in" : "Setup stopped",
           tone: "problem",
         };
       }
@@ -444,14 +484,39 @@ export function AddPhoneDialog({
   const busy = phase.kind === "running" || phase.kind === "choosing";
   return (
     <Dialog
+      continued={onBack !== undefined}
       footer={
-        <button className="btn" onClick={closeSetup} type="button">
-          {phase.kind === "done" ? "Done" : busy ? "Stop setup" : "Close"}
-        </button>
+        finished ? (
+          <PhoneScreenFinishFooter client={client} machine={finished} onClose={closeSetup} />
+        ) : (
+          <>
+            {onBack && !busy && phase.kind !== "done" ? (
+              <button
+                className="btn btn--ghost"
+                onClick={() => {
+                  cancelAttempt(new Error("Setup was closed."));
+                  onBack();
+                }}
+                type="button"
+              >
+                Back
+              </button>
+            ) : null}
+            <button className="btn" onClick={closeSetup} type="button">
+              {phase.kind === "done" ? "Done" : busy ? "Stop setup" : "Close"}
+            </button>
+          </>
+        )
       }
       labelledBy="add-phone-title"
       onClose={closeSetup}
-      title={phoneName ?? "Add a phone"}
+      title={
+        updating && phoneName
+          ? phoneName
+          : target
+            ? "Set up screen control"
+            : "Add an Android phone"
+      }
     >
       <SetupStage {...stage()} steps={setupStages.length} />
     </Dialog>
@@ -502,7 +567,7 @@ function runningStage(
     check: phone ? `Checking ${phone.model}` : "Checking the phone",
     configure: "Setting up the phone",
     connect: "Connecting to the phone",
-    install: "Installing the Opensteer app",
+    install: "Installing Opensteer Screen Control",
     pair: `Joining ${deploymentName}`,
   };
   return { step: stageIndex(step), title: titles[step], tone: "working" };
@@ -514,12 +579,15 @@ function readyStage({
   note,
   onConnect,
   phoneName,
+  updating,
 }: {
   readonly desktop: boolean;
   readonly homeName: string;
   readonly note: ConnectNote | null;
   readonly onConnect: () => void;
   readonly phoneName: string | null;
+  /** The phone has screen control already; this brings it up to date or finishes it. */
+  readonly updating: boolean;
 }): StageProps {
   const noted = note ? connectNote(note, desktop) : null;
   return {
@@ -528,7 +596,7 @@ function readyStage({
         Choose the phone
       </button>
     ),
-    body: phoneName ? null : (
+    body: updating ? null : (
       <div className="phone-setup__more">
         <details>
           <summary>Turn on USB debugging</summary>
@@ -542,12 +610,15 @@ function readyStage({
     ),
     detail:
       noted?.detail ??
-      (phoneName
-        ? "Setup brings the Opensteer app on it up to date and finishes anything left undone. The phone keeps its access."
-        : "Android 11 or newer, with USB debugging on. Agents use its whole screen, so not the phone you carry."),
+      (updating
+        ? "Setup brings Opensteer Screen Control on it up to date and finishes anything left undone. The phone keeps its access."
+        : "Android 11 or newer, with USB debugging on. Opensteer Screen Control goes on it, so agents can see and tap its screen."),
     icon: noted ? "alert-circle" : "phone",
     title:
-      noted?.title ?? (phoneName ? "Plug it into this computer" : "Plug in a spare Android phone"),
+      noted?.title ??
+      (updating
+        ? "Plug it into this computer"
+        : `Plug ${phoneName ?? "the Android phone"} into this computer`),
     tone: "you",
   };
 }
@@ -652,7 +723,9 @@ function confirmStage(
       : `It works for ${question.hostUrl}. Moving it stops that Opensteer’s agents from using it.`,
     icon: "alert-circle",
     step: stageIndex(step),
-    title: uninstall ? "Remove the other Opensteer app?" : `Move this phone to ${deploymentName}?`,
+    title: uninstall
+      ? "Remove the other copy of Opensteer Screen Control?"
+      : `Move this phone to ${deploymentName}?`,
     tone: "you",
   };
 }
@@ -665,26 +738,29 @@ function issueText(
   const detail = issue.detail ? ` ${issue.detail}` : "";
   switch (issue.code) {
     case "needs-update":
-      return issue.detail ?? "Update the Opensteer app on this phone over USB.";
+      return issue.detail ?? "Update Opensteer Screen Control on this phone over USB.";
     case "android-too-old":
       return `Opensteer needs Android 11 or newer. This phone has ${issue.detail ?? "an older Android"}.`;
     case "artifact-invalid":
-      return `This Opensteer’s copy of the phone app didn’t check out, so nothing was set up.${detail}`;
+      return `This Opensteer’s copy of Opensteer Screen Control didn’t check out, so nothing was set up.${detail}`;
     case "signature-mismatch":
-      return "Another build of the Opensteer app is still on the phone, and Android won’t replace it. Remove it to continue.";
+      return "Another build of Opensteer Screen Control is still on the phone, and Android won’t replace it. Remove it to continue.";
     case "install-failed":
-      return `Android didn’t install the app:${detail}`;
+      return `Android didn’t install Opensteer Screen Control:${detail}`;
     case "accessibility-failed":
     case "accessibility-off":
-      return `Android didn’t turn on the app’s accessibility service.${detail} On the phone, open Settings → Accessibility → Opensteer Agent Phone, turn it on, then try again.`;
+      return `Android didn’t turn on screen control.${detail} ${androidAccessibilityStep} Then try again.`;
+    case "different-phone":
+      // The Home's words name the phone on the cable and the one to plug in instead.
+      return `${issue.detail ?? "A different phone is plugged in."} Or go back and pick the phone you plugged in.`;
     case "configure-failed":
       return `The phone didn’t accept a setting setup needs.${detail}`;
     case "usb-restricted":
       return `This phone refused a change setup makes over USB.${detail} Some phones need a developer option on first: in Settings → Developer options, turn on Disable permission monitoring (OnePlus, OPPO, realme), or Install via USB and USB debugging (Security settings) (Xiaomi, Redmi, POCO), then try again. A phone an employer or school manages may not allow it.`;
     case "phone-app-refused":
-      return `The Opensteer app on the phone refused to join.${detail} Try again; if it keeps happening, remove the app from the phone and add it again.`;
+      return `Opensteer Screen Control on the phone refused to join.${detail} Try again; if it keeps happening, remove it from the phone and set it up again.`;
     case "phone-app-unresponsive":
-      return `The Opensteer app isn’t answering on the phone.${detail}`;
+      return `Opensteer Screen Control isn’t answering on the phone.${detail}`;
     case "paired-elsewhere":
       return `This phone already works for another Opensteer${issue.detail ? ` (${issue.detail})` : ""}. It joins this one only once it’s removed there.`;
     case "remote-access-off":
@@ -702,7 +778,7 @@ function issueText(
     case "pairing-timed-out":
       return `The phone didn’t finish joining ${names.deploymentName}. Check that it’s online.`;
     case "protocol-error":
-      return `This phone and ${names.deploymentName} couldn’t understand each other.${detail} Try again: setup installs the phone app that comes with this Opensteer.`;
+      return `This phone and ${names.deploymentName} couldn’t understand each other.${detail} Try again: setup installs the Opensteer Screen Control that comes with this Opensteer.`;
     case "failed":
       return `Setup didn’t finish on the phone.${detail}`;
   }

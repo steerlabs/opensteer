@@ -149,6 +149,44 @@ describe("Devices on the phone", () => {
     expect(sections[2]?.rows[0]?.symbol).toBe("smartphone");
   });
 
+  it("lists this phone once as This device when its app joined the phone its screen control made", () => {
+    const pixelApp = "rnr_77777777-7777-4777-8777-777777777777";
+    const helper = {
+      role: "screen" as const,
+      runnerId: "rnr_66666666-6666-4666-8666-666666666666",
+      runnerName: "Pixel 7",
+      generation: 1,
+      attached: true,
+    };
+    const ready = { state: "ready", reason: null };
+    const pixel = machine({
+      id: helper.runnerId,
+      kind: "phone",
+      name: "Pixel 7",
+      device: { app: "opensteer", form: "phone", platform: "android" },
+      selfRunnerId: pixelApp,
+      drivers: [{ ...helper, role: "self", runnerId: pixelApp }, helper],
+      phoneDisplay: {
+        definitionId: "android-phone",
+        driver: helper,
+        control: ready,
+        view: ready,
+        input: ready,
+        setup: { location: "android-usb" },
+      },
+    } as unknown as Partial<MachineSummary>);
+    const sections = deviceListSections({
+      ...common,
+      here: { state: "member", runnerId: pixelApp },
+      machines: [...machines, pixel],
+      noun: "phone",
+      sessions: [],
+    });
+    const phones = sections.find(({ title }) => title === "Phones")!.rows;
+    expect(phones.map(({ title }) => title)).toEqual(["Pixel 7", "Alex's iPhone"]);
+    expect(phones[0]?.detail).toMatch(/^This device/u);
+  });
+
   it("omits the Computers section when the main computer is the only computer", () => {
     const sections = deviceListSections({
       ...common,

@@ -15,6 +15,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { AddIphoneDialog, type ExistingIphoneTarget } from "./add-iphone-dialog.js";
+import { deviceRoute } from "./device-routes.js";
 
 const deploymentId = "dep_11111111-1111-4111-8111-111111111111" as DeploymentId;
 
@@ -47,6 +48,7 @@ async function render(
     readonly onClose?: () => void;
     readonly existing?: ExistingIphoneTarget;
     readonly addingMac?: boolean;
+    readonly onBack?: () => void;
   } = {},
 ) {
   client ??= new MockHostClient({ latencyMs: 0 });
@@ -64,6 +66,7 @@ async function render(
           port={port}
           {...(options.existing ? { existing: options.existing } : {})}
           {...(options.addingMac ? { addingMac: true } : {})}
+          {...(options.onBack ? { onBack: options.onBack } : {})}
         />
       </MemoryRouter>,
     );
@@ -177,10 +180,10 @@ it("fixes an existing iPhone's setup under its own name", async () => {
   expect(port.attach).toHaveBeenCalledExactlyOnceWith({ setupId: port.current!.setupId });
   await push(port, "done");
   expect(text()).toContain("Work iPhone is set up again");
-  expect(text()).not.toContain("What can agents do with it?");
+  expect(document.querySelector(".phone-screen-finish__access")).toBeNull();
 });
 
-it("adds a new iPhone under its name, then sets what the agent may do through the Host", async () => {
+it("adds a new iPhone under its name with its screen on, then changes its access through the Host", async () => {
   client = new MockHostClient({ latencyMs: 0 });
   const host = client;
   const port = setupPort("name", (command) => host.dispatch(command));
@@ -196,26 +199,59 @@ it("adds a new iPhone under its name, then sets what the agent may do through th
   });
   await vi.waitFor(() => expect(port.current?.deviceId).not.toBeNull(), { timeout: 1000 });
   const deviceId = port.current!.deviceId!;
+  const level = () =>
+    host
+      .getSnapshot()
+      .machines.find(({ id }) => id === deviceId)
+      ?.capabilities?.find(({ id }) => id === "apps");
   await push(port, "done");
-  await vi.waitFor(() => expect(text()).toContain("What can agents do with it?"), {
+  // The person added it to be used, so it comes with View and control, as the title says.
+  await vi.waitFor(() => expect(text()).toContain("Agents can use Sam’s iPhone 17 Pro’s screen"), {
     timeout: 1000,
   });
   const radio = (title: string) =>
-    [...document.querySelectorAll<HTMLLabelElement>(".iphone-setup__access label")]
+    [...document.querySelectorAll<HTMLLabelElement>(".phone-screen-finish__access label")]
       .find((label) => label.textContent?.startsWith(title))!
       .querySelector("input")!;
-  await vi.waitFor(() => expect(radio("Not yet").checked).toBe(true), { timeout: 1000 });
+  expect(radio("View and control").checked).toBe(true);
+  expect(level()).toMatchObject({ allowed: true, level: "read-write" });
+  expect(text()).not.toMatch(/spare|Agent Phone/);
 
-  await act(async () => radio("View and control").click());
+  await act(async () => radio("View only").click());
   await vi.waitFor(
     () => {
-      const phone = host.getSnapshot().machines.find(({ id }) => id === deviceId);
-      expect(phone?.capabilities?.find(({ id }) => id === "apps")?.allowed).toBe(true);
-      expect(radio("View and control").checked).toBe(true);
+      expect(level()).toMatchObject({ allowed: true, level: "read" });
+      expect(text()).toContain("Agents can see Sam’s iPhone 17 Pro’s screen");
+      expect(radio("View only").checked).toBe(true);
     },
     { timeout: 2000 },
   );
-  expect(text()).toContain("Open the iPhone’s page");
+  await act(async () => radio("Not yet").click());
+  await vi.waitFor(
+    () => {
+      expect(level()?.level).toBeUndefined();
+      expect(text()).toContain("Sam’s iPhone 17 Pro’s screen control is set up");
+      expect(radio("Not yet").checked).toBe(true);
+    },
+    { timeout: 2000 },
+  );
+  const page = [...document.querySelectorAll("a")].find(
+    (element) => element.textContent === "Open phone’s page",
+  );
+  expect(page?.getAttribute("href")).toBe(deviceRoute(deviceId));
+  // Without a workspace to open it in, there is no Open screen.
+  expect(buttons().flatMap((element) => element.textContent?.trim() || [])).toContain("Done");
+  expect(button("Open screen")).toBeUndefined();
+});
+
+it("goes back to the step that opened it until the iPhone is set up", async () => {
+  const onBack = vi.fn();
+  const port = setupPort("trust");
+  await render(port, { onBack });
+  await click("Back");
+  expect(onBack).toHaveBeenCalledOnce();
+  await push(port, "done");
+  expect(button("Back")).toBeUndefined();
 });
 
 it("keeps the highest revision across pushed updates and call replies", async () => {

@@ -133,19 +133,27 @@ describe("the screens a person meets when something is wrong, at the largest tex
   // The one view of it, on iPhone and Android alike (the iPhone's own SwiftUI stack went, F43).
   for (const phone of [narrowest, islandPhone])
     it(`lets a phone its Home removed be set up again, on ${phone.name}`, async () => {
-      const copy = removedCopy("iPhone", "Studio Mac mini");
+      const copy = removedCopy({
+        name: "Alex’s iPhone 17 Pro Max",
+        noun: "iPhone",
+        deploymentName: "Studio Mac mini",
+      });
       const { container, frames } = await draw(
         phone,
-        <RemovedView {...copy} onNotNow={() => undefined} onSetUpAgain={() => undefined} />,
+        <RemovedView {...copy} onOk={() => undefined} onSetUpAgain={() => undefined} />,
       );
-      expect(frames.broken(textElement(container, "This iPhone was removed"))).toEqual([]);
-      for (const label of ["Set up again", "Not now"])
+      expect(frames.broken(textElement(container, "Alex’s iPhone 17 Pro Max was removed"))).toEqual(
+        [],
+      );
+      for (const label of ["Set up again", "OK"])
         expect(reachable(frames, control(container, label), phone.window), label).toBe(true);
       // Its words keep the screen's gutter, and its last action clears the home indicator.
-      expect(frames.frame(textElement(container, "signed out there")).x).toBeGreaterThanOrEqual(16);
+      expect(frames.frame(textElement(container, "app is signed out")).x).toBeGreaterThanOrEqual(
+        16,
+      );
       const content = frames.frame(container.querySelector('[data-rn="ScrollContent"]')!);
-      const notNow = frames.frame(control(container, "Not now"));
-      expect(content.y + content.height - (notNow.y + notNow.height)).toBeGreaterThanOrEqual(
+      const ok = frames.frame(control(container, "OK"));
+      expect(content.y + content.height - (ok.y + ok.height)).toBeGreaterThanOrEqual(
         phone.insets.bottom,
       );
     });

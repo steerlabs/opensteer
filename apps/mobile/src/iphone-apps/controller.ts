@@ -1038,10 +1038,30 @@ export class IphoneAppsController {
     for (const wake of this.#wakers) wake();
     const deploymentId = enrollment?.deploymentId ?? ids.deploymentId ?? adding;
     const sessionBound = deploymentId !== null && this.owner.sessionBound(deploymentId);
+    const boundSessionId = deploymentId === null ? undefined : this.#bound.get(deploymentId);
+    // A Home with unified phones keeps a phone whose screen control stays when its app signs
+    // out. One it lists without screen control goes, as on any Home; one it doesn't list (not
+    // read yet) is never removed from here.
+    const attached =
+      deploymentId !== null && this.#host?.deploymentId === deploymentId
+        ? this.#host.hostClient.getSnapshot()
+        : null;
+    const runnerId = enrollment?.state === "enrolled" ? enrollment.runnerId : null;
+    const listed =
+      runnerId === null
+        ? undefined
+        : attached?.machines.find(
+            (machine) => machine.selfRunnerId === runnerId || machine.id === runnerId,
+          );
+    const keepsPhone =
+      attached?.unifiedPhonesAvailable === true &&
+      (listed?.drivers === undefined || listed.drivers.some((driver) => driver.role === "screen"));
     if (deploymentId !== null) this.#bound.delete(deploymentId);
     this.#publish();
     if (deploymentId === null) return null;
     return {
+      ...(keepsPhone ? { keepsPhone } : {}),
+      ...(sessionBound && boundSessionId !== undefined ? { boundSessionId } : {}),
       deploymentId,
       deploymentName: enrollment?.deploymentName ?? null,
       enrollmentId: enrollment?.state === "pending" ? enrollment.enrollmentId : null,
@@ -1063,11 +1083,16 @@ export class IphoneAppsController {
     if (existing) return existing;
     const delivering = (async (): Promise<LeaveDelivery> => {
       let outcome: LeaveDelivery = "unreachable";
+      const attached =
+        this.#host?.deploymentId === pending.deploymentId
+          ? this.#host.hostClient.getSnapshot()
+          : null;
+      // A Home that keeps a phone's screen control when its app leaves takes the signed leave;
+      // its `machine.revoke` would remove the phone, screen control and all.
       const devicesV1 =
-        pending.devicesV1 ??
-        (this.#host?.deploymentId === pending.deploymentId
-          ? this.#host.hostClient.getSnapshot().devicesAvailable
-          : undefined);
+        attached?.unifiedPhonesAvailable === true
+          ? true
+          : (pending.devicesV1 ?? attached?.devicesAvailable);
       if (devicesV1 !== false) {
         outcome =
           this.#deliverLeave === null
@@ -1256,6 +1281,8 @@ export class IphoneAppsController {
       return "unconfirmed";
     }
     if (stopped.machineId === null && stopped.enrollmentId === null) return "removed";
+    if (stopped.keepsPhone && stopped.machineId !== null)
+      return this.#endBoundSession(stopped, dispatch);
     let told = false;
     if (dispatch !== null) {
       try {
@@ -1274,6 +1301,36 @@ export class IphoneAppsController {
           this.#timing.revokeMs,
         );
         told = result?.type === "machine.revoke" || result?.type === "runner.enrollment.retire";
+      } catch {
+        told = false;
+      }
+    }
+    if (told) return "removed";
+    this.#notTold(stopped);
+    return "unconfirmed";
+  }
+
+  /**
+   * Signs this phone's app out of a Home that keeps the phone while its screen control stays on:
+   * ending the session it bound to this phone does that there, where `machine.revoke` would
+   * remove the phone. Without a bound session the Home is not told, and the person hears so.
+   */
+  async #endBoundSession(
+    stopped: IphoneAppsStopped,
+    dispatch: HostClient["dispatch"] | null,
+  ): Promise<IphoneLeaveOutcome> {
+    let told = false;
+    if (dispatch !== null && stopped.boundSessionId !== undefined) {
+      try {
+        const result = await withDeadline(
+          dispatch({
+            idempotencyKey: mutationIdempotencyKey("phone-sign-out"),
+            sessionId: stopped.boundSessionId,
+            type: "session.revoke",
+          }),
+          this.#timing.revokeMs,
+        );
+        told = result?.type === "session.revoke";
       } catch {
         told = false;
       }
@@ -1379,6 +1436,7 @@ export class IphoneAppsController {
       const removed: RemovedFrom = {
         deploymentId: this.#lastEnrollment.deploymentId,
         deploymentName: this.#lastEnrollment.deploymentName,
+        name: this.#lastEnrollment.name,
       };
       this.#removedFrom = removed;
       this.#lastEnrollment = null;
@@ -1499,7 +1557,7 @@ export interface IphoneAppsState {
   /** The oldest request not yet shown on its own, while requests can be shown. */
   readonly prompt: IphoneAppsApproval | null;
   /** The Host removed this iPhone; the Deployment's row says so until the next add. */
-  readonly removedFrom: { readonly deploymentId: string; readonly deploymentName: string } | null;
+  readonly removedFrom: RemovedFrom | null;
   readonly snapshot: IphoneAppsSnapshot & { readonly approvals: readonly IphoneAppsApproval[] };
   /** Access being added to an app from here; the app keeps its current access meanwhile. */
   readonly changes: Readonly<Partial<Record<IphoneAppId, IphoneAppChange>>>;

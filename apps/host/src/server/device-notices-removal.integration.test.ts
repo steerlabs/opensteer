@@ -69,7 +69,7 @@ async function enrollMac(name = "Signed in Mac") {
   return { ...keys, runnerId, environmentId };
 }
 
-it("records one connected notice per joining Mac/phone, excludes main/agent-phone/reconnect, and lets only the person dismiss it", async () => {
+it("records one connected notice per joining Mac/phone, Android screen helper's phone included, excludes main/reconnect, and lets only the person dismiss it", async () => {
   const target = await enrollMac("Tim's iMac");
 
   // Main computer does not produce a notice; the newly joined Mac does.
@@ -97,7 +97,7 @@ it("records one connected notice per joining Mac/phone, excludes main/agent-phon
     { deviceId: target.runnerId, name: "Tim's iMac", connectedAt },
   ]);
 
-  // An Android Agent Phone does not record a connected-device notice.
+  // An Android phone set up by its screen helper alone is a phone joining like any other.
   const agentPhoneKeys = generateKeyPairSync("ed25519");
   const agentPhoneRunnerId = createId("runner");
   const agentPhonePub = agentPhoneKeys.publicKey.export({ format: "pem", type: "spki" }).toString();
@@ -120,11 +120,9 @@ it("records one connected notice per joining Mac/phone, excludes main/agent-phon
         runnerKind: "local",
         name: "Agent Android",
         environmentId: createId("environment"),
-        modules: {
-          browser: { runtimeId: "android-browser" },
-          integrations: { platform: "android" },
-        },
+        modules: { integrations: { platform: "android", protocolVersion: 4 } },
       }),
+      capabilities: [],
       device: { form: "phone", platform: "android" },
     },
     enrollmentTokenHash: hashRunnerEnrollmentToken(agentPhoneEnrollment.token),
@@ -134,7 +132,15 @@ it("records one connected notice per joining Mac/phone, excludes main/agent-phon
   const afterAgentPhone = await host.api["resources.detail.get"]({ kind: "machine" });
   if (!afterAgentPhone.ok || afterAgentPhone.data.data.kind !== "machine")
     throw new Error("Missing machines");
-  expect(afterAgentPhone.data.data.notices?.map((n) => n.deviceId)).toEqual([target.runnerId]);
+  const agentPhoneId = await host.store.getRunnerHomeDeviceId(agentPhoneRunnerId);
+  expect(await host.store.getSelfDeviceId(agentPhoneRunnerId)).toBeNull();
+  expect(afterAgentPhone.data.data.notices).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ deviceId: target.runnerId }),
+      expect.objectContaining({ deviceId: agentPhoneId, name: "Agent Android" }),
+    ]),
+  );
+  expect(afterAgentPhone.data.data.notices).toHaveLength(2);
 
   // Notice never appears in attention / needsYou requests.
   const attention = await testRpcData(
@@ -191,8 +197,11 @@ it("records one connected notice per joining Mac/phone, excludes main/agent-phon
   });
   expect(agentDecision.answer).toBe("not_found");
 
-  // Expired notices (>7 days) are excluded from reads.
-  const afterSevenDays = new Date(Date.parse(connectedAt) + deviceConnectedNoticeLifetimeMs + 1000);
+  // Expired notices (>7 days) are excluded from reads, the phone's later one included.
+  const lastConnectedAt = Math.max(
+    ...(afterAgentPhone.data.data.notices ?? []).map((notice) => Date.parse(notice.connectedAt)),
+  );
+  const afterSevenDays = new Date(lastConnectedAt + deviceConnectedNoticeLifetimeMs + 1000);
   await expect(
     host.store.listDeviceConnectedNotices(host.ownerId, afterSevenDays),
   ).resolves.toEqual([]);
@@ -212,7 +221,7 @@ it("records one connected notice per joining Mac/phone, excludes main/agent-phon
   const afterDismiss = await host.api["resources.detail.get"]({ kind: "machine" });
   if (!afterDismiss.ok || afterDismiss.data.data.kind !== "machine")
     throw new Error("Missing machines");
-  expect(afterDismiss.data.data.notices).toEqual([]);
+  expect(afterDismiss.data.data.notices?.map((notice) => notice.deviceId)).toEqual([agentPhoneId]);
 });
 
 it("cleans up Chrome site grants, approvals, policies, notices on device removal, keeps removed name, and refuses removing the main computer", async () => {

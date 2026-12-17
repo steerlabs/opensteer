@@ -5,15 +5,41 @@ import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host"
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import {
   createMockIphoneSetupPort,
+  mockAgentPhoneRunnerId,
+  mockGalaxyRunnerId,
+  mockIphoneRunnerId,
   mockIphoneScreenDeviceId,
   mockIphoneScreenDriverId,
+  mockLabPixelDeviceId,
+  type MockHostClient,
 } from "@opensteer/client/mock";
+import { phoneHasApp } from "@opensteer/client/integrations";
 import { client, goTo, mount } from "../workspace/workspace.interaction.test-support.js";
 import * as here from "../computers/here.js";
 import { deviceRoute, devicesRoute } from "./device-routes.js";
 
 const button = (name: string) =>
   [...document.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === name);
+const dialogButton = (name: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>(".dialog:not(.dialog--large) button")].find(
+    (entry) => entry.textContent?.trim() === name,
+  );
+const confirm = async (name: string) => {
+  await act(async () => dialogButton(name)!.click());
+};
+/** The phone's own section for its screen. */
+const screenControl = () =>
+  document.querySelector('[aria-labelledby^="phone-screen-title-"]')?.textContent ?? "";
+/** What its Access chips say agents may do on the screen. */
+const pressed = () =>
+  document.querySelector('.phone-section__access [aria-checked="true"]')?.textContent;
+const agentsSection = () =>
+  document.querySelector("#device-uses-title")?.parentElement?.textContent;
+/** The device page of one of the phones of a Home that serves them whole. */
+const unified = (id: string) => (source: MockHostClient) => {
+  source.seedUnifiedPhones();
+  return deviceRoute(id);
+};
 
 async function mountThisMac(methods: Partial<OpensteerDesktopBridge>) {
   const desktopBridge = {
@@ -84,31 +110,26 @@ it("offers explicit repair and removal when this Mac's Locked Use install is par
   });
 });
 
-it.each(["page", "notice"])(
-  "warns about continued Linux charges when removing a connected computer from its %s",
-  async (source) => {
-    await mount(source === "page" ? devicesRoute : "/");
-    const { machines, environments } = client.getSnapshot();
-    const computer = machines.find((entry) => entry.name === "Alex's MacBook Pro")!;
-    const location = environments.find((entry) => entry.runnerId === computer.selfRunnerId)!;
-    location.managedWorkspace = true;
-    if (source === "page") await act(async () => goTo!(deviceRoute(computer.id)));
-    else client.recordDeviceConnectedNotice({ deviceId: computer.id, name: computer.name });
-    const selector = source === "page" ? ".device-remove" : ".device-finish-bar";
-    const remove = await vi.waitFor(() => {
-      const action = [...document.querySelectorAll<HTMLButtonElement>(`${selector} button`)].find(
-        (entry) => entry.textContent?.trim() === "Remove",
-      );
-      if (!action) throw new Error("Device removal was not offered");
-      return action;
-    });
-    await act(async () => remove.click());
-    const dialog = document.querySelector(".dialog:not(.dialog--large)");
-    expect(dialog?.textContent).toContain("doesn’t stop Linux");
-    expect(dialog?.textContent).toContain("incur charges");
-    expect(dialog?.textContent).toContain("Settings → Account → Opensteer Cloud Computer");
-  },
-);
+it("warns about continued Linux charges when removing a connected computer from its page", async () => {
+  await mount(devicesRoute);
+  const { machines, environments } = client.getSnapshot();
+  const computer = machines.find((entry) => entry.name === "Alex's MacBook Pro")!;
+  const location = environments.find((entry) => entry.runnerId === computer.selfRunnerId)!;
+  location.managedWorkspace = true;
+  await act(async () => goTo!(deviceRoute(computer.id)));
+  const remove = await vi.waitFor(() => {
+    const action = [...document.querySelectorAll<HTMLButtonElement>(".device-remove button")].find(
+      (entry) => entry.textContent?.trim() === "Remove",
+    );
+    if (!action) throw new Error("Device removal was not offered");
+    return action;
+  });
+  await act(async () => remove.click());
+  const dialog = document.querySelector(".dialog:not(.dialog--large)");
+  expect(dialog?.textContent).toContain("doesn’t stop Linux");
+  expect(dialog?.textContent).toContain("incur charges");
+  expect(dialog?.textContent).toContain("Settings → Account → Opensteer Cloud Computer");
+});
 
 it("cancels a device's setup from Devices, so its token can never join", async () => {
   await mount(devicesRoute);
@@ -146,45 +167,25 @@ it("cancels a device's setup from Devices, so its token can never join", async (
   expect(() => client.connectLocalRunner(minted.token)).toThrow(/not waiting to connect/);
 });
 
-it("disconnects an iPhone's screen control and keeps it, then removes only the iPhone", async () => {
+it("removes an iPhone of only its screen, and keeps the Mac it went through", async () => {
   const phoneId = mockIphoneScreenDeviceId;
   const macId = mockIphoneScreenDriverId;
   await mount(deviceRoute(phoneId));
-  const confirm = async (label: string) => {
-    const action = [...document.querySelectorAll(".dialog:not(.dialog--large) button")].find(
-      (entry) => entry.textContent?.trim() === label,
-    ) as HTMLButtonElement;
-    await act(async () => action.click());
-  };
   const phone = () => client.getSnapshot().machines.find(({ id }) => id === phoneId);
   await vi.waitFor(() => {
-    if (!button("Disconnect screen control")) throw new Error("No disconnect for the iPhone");
+    if (!button("Remove phone")) throw new Error("No way to remove the iPhone");
   });
-  expect(document.body.textContent).toContain("Screen control through Alex’s MacBook Pro");
+  expect(screenControl()).toContain("Agents use it through Alex’s MacBook Pro.");
+  // Without the Opensteer app on it, turning its screen control off would leave nothing.
+  expect(button("Turn off screen control")).toBeUndefined();
 
-  await act(async () => button("Disconnect screen control")!.click());
-  await confirm("Disconnect");
-  await vi.waitFor(
-    () => {
-      if (phone()?.phoneDisplay?.driver?.attached !== false)
-        throw new Error("Screen control never disconnected");
-    },
-    { timeout: 2_000 },
-  );
-  await vi.waitFor(() => {
-    if (button("Disconnect screen control"))
-      throw new Error("A detached iPhone still offers disconnect");
-  });
-  expect(document.body.textContent).toContain("Not connected");
-  expect(document.body.textContent).toContain(
-    "Plug it into one of your Macs, open its page in Opensteer there and choose Set up again.",
-  );
-
-  await act(async () => button("Remove this iPhone")!.click());
-  expect(document.querySelector(".dialog:not(.dialog--large)")?.textContent).not.toContain(
-    "Browser profiles",
-  );
-  await confirm("Remove");
+  await act(async () => button("Remove phone")!.click());
+  const dialog = document.querySelector(".dialog:not(.dialog--large)")?.textContent ?? "";
+  expect(dialog).toContain("Remove Work iPhone?");
+  expect(dialog).toContain("Turns off screen control and removes Work iPhone from");
+  expect(dialog).toContain("Developer Mode and Trust stay on the iPhone");
+  expect(dialog).not.toContain("Browser profiles");
+  await confirm("Remove phone");
   await vi.waitFor(
     () => {
       if (phone()) throw new Error("The iPhone was never removed");
@@ -192,6 +193,122 @@ it("disconnects an iPhone's screen control and keeps it, then removes only the i
     { timeout: 2_000 },
   );
   expect(client.getSnapshot().machines.some(({ id }) => id === macId)).toBe(true);
+});
+
+it("turns an Android phone's screen control off and keeps the phone and its app", async () => {
+  await mount(unified(mockAgentPhoneRunnerId));
+  await vi.waitFor(() => {
+    if (!button("Turn off screen control")) throw new Error("No way to turn screen control off");
+  });
+  expect(screenControl()).toContain("Agents use it through Opensteer Screen Control on the phone.");
+  expect(pressed()).toBe("View and control");
+  // The Screen is in its own section, not among what agents may use.
+  expect(agentsSection()).toContain("AllowedBrowserRevoke");
+  expect(agentsSection()).not.toContain("ScreenRevoke");
+
+  await act(async () => button("View only")!.click());
+  await vi.waitFor(() => expect(pressed()).toBe("View only"));
+  expect(
+    client
+      .getSnapshot()
+      .machines.find(({ id }) => id === mockAgentPhoneRunnerId)
+      ?.capabilities?.find(({ id }) => id === "apps")?.level,
+  ).toBe("read");
+
+  await act(async () => button("Remove phone")!.click());
+  expect(document.querySelector(".dialog:not(.dialog--large)")?.textContent).toContain(
+    "Signs the Opensteer app out on Pixel 7 and turns off screen control.",
+  );
+  await act(async () => dialogButton("Cancel")!.click());
+
+  await act(async () => button("Turn off screen control")!.click());
+  expect(document.querySelector(".dialog:not(.dialog--large)")?.textContent).toContain(
+    "The Opensteer app stays signed in on Pixel 7.",
+  );
+  await confirm("Turn off screen control");
+  await vi.waitFor(() => {
+    if (!screenControl().includes("Not set up")) throw new Error("Screen control is still on");
+  });
+  const pixel = client.getSnapshot().machines.find(({ id }) => id === mockAgentPhoneRunnerId)!;
+  expect(pixel.phoneDisplay).toBeNull();
+  expect(pixel.drivers?.map(({ role }) => role)).toEqual(["self"]);
+  expect(button("Set up")).toBeDefined();
+  expect(button("Turn off screen control")).toBeUndefined();
+  expect(button("Remove phone")).toBeDefined();
+});
+
+it("offers screen control on a phone that has only the app, set up from its page", async () => {
+  await mount(unified(mockGalaxyRunnerId));
+  await vi.waitFor(() => {
+    if (!screenControl().includes("Not set up")) throw new Error("No Screen control section");
+  });
+  expect(screenControl()).toContain("Let agents see and tap this phone’s screen.");
+  expect(button("Turn off screen control")).toBeUndefined();
+  await act(async () => button("Set up")!.click());
+  expect(document.querySelector("#add-phone-title")?.textContent).toBe("Set up screen control");
+});
+
+it("removes a phone of only its screen, saying the screen control goes with it", async () => {
+  await mount(unified(mockLabPixelDeviceId));
+  await vi.waitFor(() => {
+    if (!button("Remove phone")) throw new Error("No way to remove Lab Pixel");
+  });
+  expect(pressed()).toBe("View only");
+  expect(button("Turn off screen control")).toBeUndefined();
+  await act(async () => button("Remove phone")!.click());
+  const dialog = document.querySelector(".dialog:not(.dialog--large)")?.textContent ?? "";
+  expect(dialog).toContain("Turns off screen control and removes Lab Pixel from");
+  expect(dialog).not.toContain("Developer Mode");
+});
+
+/** Turns Alex's iPhone's screen control off from its page, with the words Android uses too. */
+async function turnOffIphoneScreen() {
+  await vi.waitFor(() => {
+    if (!button("Turn off screen control")) throw new Error("No way to turn screen control off");
+  });
+  expect(screenControl()).toContain("Agents use it through Alex’s MacBook Pro.");
+  const dispatch = vi.spyOn(client, "dispatch");
+  const perMac = vi.spyOn(client, "detachIphoneScreen");
+  await act(async () => button("Turn off screen control")!.click());
+  expect(document.querySelector(".dialog:not(.dialog--large)")?.textContent).toContain(
+    "The Opensteer app stays signed in on Alex's iPhone.",
+  );
+  await confirm("Turn off screen control");
+  const iphone = () => client.getSnapshot().machines.find(({ id }) => id === mockIphoneRunnerId);
+  await vi.waitFor(() => {
+    if (iphone()?.phoneDisplay?.drivers?.some(({ attached }) => attached) !== false)
+      throw new Error("The iPhone still goes through a Mac");
+  });
+  expect(phoneHasApp(iphone()!)).toBe(true);
+  // The iPhone is as its app is: online, though its screen is now not connected.
+  const status = document.querySelector(".computer-header__facts .computer-status");
+  expect(status?.textContent).toBe("Online");
+  expect(status?.querySelector(".computer-status__dot--online")).not.toBeNull();
+  expect(button("Turn off screen control")).toBeUndefined();
+  const detached = dispatch.mock.calls.filter(([{ type }]) => type === "phone.screen.detach");
+  return { detached, perMac: perMac.mock.calls.length };
+}
+
+it("turns an iPhone's screen control off on every Mac in one command, keeping its app", async () => {
+  await mount(unified(mockIphoneRunnerId));
+  const { detached, perMac } = await turnOffIphoneScreen();
+  expect(detached).toEqual([
+    [expect.objectContaining({ type: "phone.screen.detach", deviceId: mockIphoneRunnerId })],
+  ]);
+  expect(perMac).toBe(0);
+});
+
+it("lets an iPhone go one Mac at a time on an older Home, which keeps no Android phone without its helper", async () => {
+  await mount(unified(mockIphoneRunnerId), { mock: { unifiedPhonesAvailable: false } });
+  const { detached, perMac } = await turnOffIphoneScreen();
+  expect(detached).toEqual([]);
+  expect(perMac).toBe(1);
+
+  await act(async () => goTo!(deviceRoute(mockAgentPhoneRunnerId)));
+  await vi.waitFor(() => {
+    if (!button("Remove phone")) throw new Error("No way to remove Pixel 7");
+  });
+  expect(button("Turn off screen control")).toBeUndefined();
 });
 
 it("sets a disconnected iPhone up again from its page in Opensteer on a Mac", async () => {

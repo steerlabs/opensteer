@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import { hostsDeployment } from "@opensteer/client/computers";
+import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { Icon } from "../icon.js";
 import { click, client, mount } from "../workspace/workspace.interaction.test-support.js";
+import { devicesRoute } from "./device-routes.js";
 
-it("uses the phone icon when a phone connects", async () => {
+it("uses the phone icon when a phone joins", async () => {
   await mount("/");
   const phone = client.getSnapshot().machines.find((machine) => machine.device?.form === "phone");
   if (!phone) throw new Error("The mock Host has no phone");
@@ -19,7 +21,7 @@ it("uses the phone icon when a phone connects", async () => {
   });
 });
 
-it("shows a new device notice on other devices, opens the shared Remove dialog, and dismisses it", async () => {
+it("says a new device joined on other devices, opens its page from View, and dismisses", async () => {
   await mount("/");
   const other = client
     .getSnapshot()
@@ -30,51 +32,66 @@ it("shows a new device notice on other devices, opens the shared Remove dialog, 
   if (!other) throw new Error("The mock Host has no other online computer");
 
   client.recordDeviceConnectedNotice({ deviceId: other.id, name: other.name });
-
   await vi.waitFor(() => {
-    const bar = document.querySelector(".device-finish-bar");
-    expect(bar?.textContent).toContain(`${other.name} connected`);
+    expect(document.querySelector(".device-finish-bar")?.textContent).toContain(
+      `${other.name} joined`,
+    );
   });
+  // Removing a device belongs to its page, where it says what removing it does.
+  expect(
+    [...document.querySelectorAll(".device-finish-bar button, .device-finish-bar a")].map(
+      (action) => action.textContent?.trim(),
+    ),
+  ).toEqual(["View", "Dismiss"]);
 
   const dismissButton = document.querySelector<HTMLButtonElement>(
-    `button[aria-label="Dismiss ${other.name} connected notice"]`,
+    `button[aria-label="Dismiss ${other.name} joined notice"]`,
   );
-  expect(dismissButton).not.toBeNull();
   await click(dismissButton!);
-
   await vi.waitFor(() => {
     expect(document.querySelector(".device-finish-bar")).toBeNull();
   });
   expect(client.getSnapshot().deviceConnectedNotices).toEqual([]);
 
-  // Re-record notice and verify Remove opens the shared device confirmation dialog and removes it.
   client.recordDeviceConnectedNotice({ deviceId: other.id, name: other.name });
-  await vi.waitFor(() => {
-    expect(document.querySelector(".device-finish-bar")?.textContent).toContain(
-      `${other.name} connected`,
-    );
+  const view = await vi.waitFor(() => {
+    const link = document.querySelector<HTMLAnchorElement>(".device-finish-bar a");
+    if (!link) throw new Error("No View");
+    return link;
   });
-
-  const removeTrigger = [
-    ...document.querySelectorAll<HTMLButtonElement>(".device-finish-bar button"),
-  ].find((button) => button.textContent?.trim() === "Remove");
-  expect(removeTrigger).toBeDefined();
-  await click(removeTrigger!);
-
+  await click(view);
   await vi.waitFor(() => {
-    const dialog = document.querySelector('[role="dialog"]');
-    expect(dialog?.textContent).toContain(`Remove ${other.name}?`);
-  });
-
-  const confirmRemove = [
-    ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-  ].find((button) => button.textContent?.trim() === "Remove");
-  expect(confirmRemove).toBeDefined();
-  await click(confirmRemove!);
-
-  await vi.waitFor(() => {
-    expect(client.getSnapshot().machines.some((machine) => machine.id === other.id)).toBe(false);
+    expect(document.querySelector(".device-page__name")?.textContent).toBe(other.name);
     expect(document.querySelector(".device-finish-bar")).toBeNull();
   });
-  expect(client.getSnapshot().removedDevices?.some((device) => device.id === other.id)).toBe(true);
+  expect(client.getSnapshot().deviceConnectedNotices).toEqual([]);
+});
+
+it("waits while Add a device is open, which says a phone joined itself", async () => {
+  await mount(devicesRoute);
+  const add = await vi.waitFor(() => {
+    const action = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (entry) => entry.textContent?.trim() === "Add a device",
+    );
+    if (!action) throw new Error("No Add a device");
+    return action;
+  });
+  await click(add);
+  const other = client.getSnapshot().machines.find((machine) => !hostsDeployment(machine))!;
+  await act(async () =>
+    client.recordDeviceConnectedNotice({ deviceId: other.id, name: other.name }),
+  );
+  expect(client.getSnapshot().deviceConnectedNotices).toContainEqual(
+    expect.objectContaining({ deviceId: other.id }),
+  );
+  expect(document.querySelector(".device-finish-bar")).toBeNull();
+  const cancel = [...document.querySelectorAll<HTMLButtonElement>(".dialog button")].find(
+    (entry) => entry.textContent?.trim() === "Cancel",
+  )!;
+  await click(cancel);
+  await vi.waitFor(() => {
+    expect(document.querySelector(".device-finish-bar")?.textContent).toContain(
+      `${other.name} joined`,
+    );
+  });
 });

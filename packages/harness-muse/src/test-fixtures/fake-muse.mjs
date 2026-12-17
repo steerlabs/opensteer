@@ -24,23 +24,39 @@ await record({
   ),
 });
 
+// Scenarios named `legacy-*` play a Muse Code from before `usage/refresh` (1.4.x): it refuses the
+// experimental API, so sign-in comes from the `muse usage` CLI.
+const legacy = scenario.startsWith("legacy");
+const signedOut = () =>
+  scenario.endsWith("logged-out") ||
+  (device !== undefined && !existsSync(join(device, "connected")));
+const observedUsage = {
+  observedAtMs: 1_800_000_000_000,
+  tier: "tier_pro_v2",
+  weekly: { resetsAtMs: 1_800_604_800_000, usedPercent: 12 },
+  window: { resetsAtMs: 1_800_018_000_000, usedPercent: 25, windowDurationMins: 300 },
+};
+
 if (args.includes("--version")) {
-  process.stdout.write("Muse Code 1.4.14 (1.4.14-R7309.1)\n");
+  process.stdout.write(
+    legacy ? "Muse Code 1.4.14 (1.4.14-R7309.1)\n" : "Muse Code 1.5.0 (1.5.0-R11039.1)\n",
+  );
   process.exit(0);
 }
 
 if (args.includes("usage")) {
-  if (scenario === "logged-out" || (device && !existsSync(join(device, "connected")))) {
-    process.stderr.write("muse usage: not logged in: run muse login first\n");
+  if (signedOut()) {
+    // Recorded from Muse Code 1.5.0 with no stored login (exit 1).
+    process.stderr.write("muse usage: not logged in: run `muse login` first\n");
     process.exit(1);
   }
   process.stdout.write(
-    JSON.stringify({
-      observedAtMs: 1_800_000_000_000,
-      tier: "pro",
-      weekly: { resetsAtMs: 1_800_604_800_000, usedPercent: 12 },
-      window: { resetsAtMs: 1_800_018_000_000, usedPercent: 25, windowDurationMins: 300 },
-    }),
+    JSON.stringify(
+      scenario === "legacy-envelope"
+        ? // Recorded from Muse Code 1.5.0: a Meta login with no subscription.
+          { allowance: null, hint: null, reason: "no_allowance", schemaVersion: 1 }
+        : observedUsage,
+    ),
   );
   process.exit(0);
 }
@@ -108,19 +124,93 @@ function serve() {
     const { id, method, params = {} } = message;
     if (method === "initialize") {
       response(id, {
-        experimentalApi: false,
+        experimentalApi: !legacy && params.capabilities?.experimentalApi === true,
         grantedCapabilities:
           scenario === "no-mcp" ? [] : (params.capabilities?.requestedCapabilities ?? []),
         museHome: process.env.XDG_CONFIG_HOME ?? "/tmp/muse",
         platformFamily: "unix",
         platformOs: "darwin",
         schema: { version: 1 },
-        serverInfo: { name: "fake-muse", version: "1.4.14" },
-        userAgent: "fake-muse/1.4.14",
+        serverInfo: { name: "fake-muse", version: legacy ? "1.4.14" : "1.5.0" },
+        userAgent: legacy ? "fake-muse/1.4.14" : "fake-muse/1.5.0",
       });
       return;
     }
+    if (method === "usage/refresh") {
+      if (legacy) {
+        send({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32601,
+            data: { kind: "methodNotFound", retryable: false },
+            message: "method not found",
+          },
+        });
+        return;
+      }
+      if (signedOut()) {
+        // Recorded from Muse Code 1.5.0 with no stored login.
+        send({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32081,
+            data: { kind: "usageRefreshUnavailable", retryable: false },
+            message: "usage/refresh needs a Meta-account login on this host",
+          },
+        });
+        return;
+      }
+      if (scenario === "refresh-rate-limited" || scenario === "refresh-rate-limited-no-models") {
+        send({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32080,
+            data: { kind: "usageRefreshRateLimited", retryAfterMs: 30_000, retryable: true },
+            message: "usage/refresh inside the per-host window",
+          },
+        });
+        return;
+      }
+      // Recorded from Muse Code 1.5.0: a Meta login with no subscription.
+      if (scenario === "no-subscription") response(id, { subscriptionActive: false });
+      else if (scenario === "refresh-malformed-usage")
+        response(id, { subscriptionActive: true, usage: { tier: 7 } });
+      else
+        response(id, {
+          subscriptionActive: true,
+          tierDisplayName: "Pro",
+          usage:
+            scenario === "quota-typed-soon-weekly-spent"
+              ? // The short limit has passed, but the week's allowance is now spent too.
+                { ...observedUsage, weekly: { ...observedUsage.weekly, usedPercent: 100 } }
+              : scenario === "quota-typed-soon-not-rolled-over"
+                ? // Read just after the window's reset, before Muse rolled it over.
+                  {
+                    ...observedUsage,
+                    window: {
+                      ...observedUsage.window,
+                      resetsAtMs: observedUsage.observedAtMs - 400,
+                      usedPercent: 100,
+                    },
+                  }
+                : observedUsage,
+        });
+      return;
+    }
     if (method === "model/list") {
+      if (signedOut() || scenario === "refresh-rate-limited-no-models") {
+        // Recorded from Muse Code 1.5.0 with no stored login.
+        response(id, {
+          models: [],
+          profileId: "tbh",
+          providerId: "meta",
+          source: "bundledCatalog",
+        });
+        return;
+      }
       response(id, {
         models: [
           {
@@ -142,7 +232,7 @@ function serve() {
         ],
         profileId: "test",
         providerId: "meta",
-        source: "bundledCatalog",
+        source: "providerCatalog",
       });
       return;
     }
@@ -252,21 +342,66 @@ function serve() {
           });
           return;
         }
-        if (scenario === "quota" || scenario === "model-denied") {
+        if (
+          scenario === "quota" ||
+          scenario === "quota-typed" ||
+          scenario.startsWith("quota-typed-soon") ||
+          scenario === "auth-required-turn" ||
+          scenario === "auth-required-quota-words" ||
+          scenario === "model-denied" ||
+          scenario === "payment-required"
+        ) {
           notification("turn/completed", {
-            error:
-              scenario === "quota"
+            error: scenario.startsWith("quota-typed-soon")
+              ? {
+                  kind: "rateLimited",
+                  // A short rate limit, over before the account is inspected again.
+                  message: "Slow down.",
+                  quota: { resetsAtMs: Date.now() + 600 },
+                  retryable: false,
+                }
+              : scenario === "quota-typed"
                 ? {
-                    kind: "provider",
-                    message: "429 usage limit exceeded",
-                    quota: { resetsAtMs: 1_800_018_000_000 },
+                    kind: "modelError",
+                    // Typed quota with words that name no limit: clients branch on `quota`.
+                    message: "Plan capacity exhausted. Try again later.",
+                    quota: { resetsAtMs: 4_102_444_800_000 },
                     retryable: false,
                   }
-                : {
-                    kind: "provider",
-                    message: "model does not exist or you lack access",
-                    retryable: false,
-                  },
+                : scenario === "auth-required-turn"
+                  ? {
+                      kind: "authRequired",
+                      message: "Your Meta session ended.",
+                      retryable: false,
+                    }
+                  : scenario === "auth-required-quota-words"
+                    ? {
+                        kind: "authRequired",
+                        // Typed sign-in whose words mention a quota: the type decides.
+                        message: "Log in again to keep using your plan quota.",
+                        retryable: false,
+                      }
+                    : scenario === "quota"
+                      ? {
+                          kind: "provider",
+                          message: "429 usage limit exceeded",
+                          // 2100-01-01: a reset that stays in the future.
+                          quota: { resetsAtMs: 4_102_444_800_000 },
+                          retryable: false,
+                        }
+                      : scenario === "payment-required"
+                        ? {
+                            kind: "provider",
+                            // Muse Code 1.5.0's refusal text for a login with no subscription or payment method.
+                            message:
+                              "Muse Code requires a payment method; subscribe at https://accountscenter.meta.com/muse_code/?ep=no_payg, then log in again.",
+                            retryable: false,
+                          }
+                        : {
+                            kind: "provider",
+                            message: "model does not exist or you lack access",
+                            retryable: false,
+                          },
             sessionId,
             sourceRange: { first: "2", last: "2" },
             terminal: "failed",

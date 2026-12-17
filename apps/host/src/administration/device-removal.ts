@@ -1,5 +1,6 @@
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import {
+  deviceDriverRouting,
   DeviceIdSchema,
   RunnerIdSchema,
   type DeviceId,
@@ -26,16 +27,16 @@ export function deviceMembershipTurn<T>(
   return turns.run("membership", action);
 }
 
+/** What a committed removal or sign-out leaves for the runtime: each runner it signed out goes. */
 export async function finishDeviceRemoval(
   dependencies: Dependencies,
-  runnerId: RunnerId | null,
   removed: Awaited<ReturnType<OpensteerStore["revokeRunner"]>>,
   afterResponse?: (effect: () => void) => void,
 ) {
   try {
     for (const deviceId of removed.removedDeviceIds)
       dependencies.computerApps.forgetDevice(deviceId, true);
-    if (runnerId) {
+    for (const runnerId of removed.revokedRunnerIds) {
       await dependencies.shellControl.endMachineSessions(runnerId, "machine-revoked");
       await dependencies.runners.revoke(runnerId);
       dependencies.channels.relay.forget(runnerId);
@@ -49,7 +50,7 @@ export async function finishDeviceRemoval(
     }
     for (const sessionId of removed.closedBrowserSessions)
       dependencies.browser.abandonSession(sessionId);
-    if (runnerId)
+    for (const runnerId of removed.revokedRunnerIds)
       await dependencies.browser.poolDeviceRemoved?.(runnerId, removed.closedBrowserSessions);
     await dependencies.browser.profilesRemoved(removed.deletedBrowserProfiles);
     if (removed.revokedBrowserSources?.length) {
@@ -82,19 +83,22 @@ export async function finishDeviceRemoval(
 }
 function withRemovalAdmission<T>(
   dependencies: Dependencies,
-  runnerId: RunnerId | null,
+  runnerIds: readonly RunnerId[],
   deviceIds: readonly DeviceId[],
   action: () => Promise<T>,
 ) {
-  return dependencies.computerApps.withDeviceAdmissions(deviceIds, () =>
-    runnerId
+  const sorted = [...runnerIds].sort();
+  const enter = (index: number): Promise<T> => {
+    const runnerId = sorted[index];
+    return runnerId
       ? dependencies.shellControl.withMachineAdmission(runnerId, () =>
           dependencies.computerApps.withRunnerAdmission(runnerId, () =>
-            dependencies.browser.withRunnerAdmission(runnerId, action),
+            dependencies.browser.withRunnerAdmission(runnerId, () => enter(index + 1)),
           ),
         )
-      : action(),
-  );
+      : action();
+  };
+  return dependencies.computerApps.withDeviceAdmissions(deviceIds, () => enter(0));
 }
 async function removalDeviceIds(
   dependencies: Dependencies,
@@ -114,20 +118,36 @@ export async function removeDevice(
 ) {
   return deviceMembershipTurn(dependencies.store, async () => {
     const deviceId = DeviceIdSchema.parse(target);
-    const runnerId =
-      (await dependencies.store.listDeviceDrivers({ deviceId, includeDetached: true })).find(
-        (binding) => binding.role === "self",
-      )?.runnerId ?? null;
-    const ids = runnerId
-      ? [...new Set([deviceId, ...(await removalDeviceIds(dependencies, runnerId))])]
-      : [deviceId];
-    const removed = await withRemovalAdmission(dependencies, runnerId, ids, () =>
+    const platform = (await dependencies.store.getDevice(deviceId))?.platform;
+    // The runners that go with it: its app, and an Android phone's screen helper. A Mac driving
+    // an iPhone's screen only lets go of it.
+    const runnerIds = [
+      ...new Set(
+        (await dependencies.store.listDeviceDrivers({ deviceId, includeDetached: true }))
+          .filter(
+            (binding) =>
+              binding.role === "self" ||
+              (binding.detachedAt === null &&
+                deviceDriverRouting(binding.role, platform) === "direct"),
+          )
+          .map((binding) => binding.runnerId),
+      ),
+    ];
+    const ids = [
+      ...new Set([
+        deviceId,
+        ...(
+          await Promise.all(runnerIds.map((runnerId) => removalDeviceIds(dependencies, runnerId)))
+        ).flat(),
+      ]),
+    ];
+    const removed = await withRemovalAdmission(dependencies, runnerIds, ids, () =>
       dependencies.store.removeDevice(deviceId, userId, {
         ...(options.administration ? { administration: options.administration } : {}),
         ...(options.temporaryExpiry ? { temporaryExpiry: options.temporaryExpiry } : {}),
       }),
     );
-    await finishDeviceRemoval(dependencies, runnerId, removed, afterResponse);
+    await finishDeviceRemoval(dependencies, removed, afterResponse);
   });
 }
 export async function removeSignedDevice(
@@ -139,12 +159,11 @@ export async function removeSignedDevice(
     const runnerId = RunnerIdSchema.parse(proof.runnerId);
     const result = await withRemovalAdmission(
       dependencies,
-      runnerId,
+      [runnerId],
       await removalDeviceIds(dependencies, runnerId),
       () => dependencies.store.leaveDevice(proof),
     );
-    if (result.removed)
-      await finishDeviceRemoval(dependencies, result.runnerId, result.removed, afterResponse);
+    if (result.removed) await finishDeviceRemoval(dependencies, result.removed, afterResponse);
   });
 }
 export async function signOutDeviceSession(
@@ -173,13 +192,13 @@ export async function signOutDeviceSession(
     const result = runnerId
       ? await withRemovalAdmission(
           dependencies,
-          runnerId,
+          [runnerId],
           await removalDeviceIds(dependencies, runnerId),
           remove,
         )
       : await remove();
     if (result.removed && result.runnerId)
-      await finishDeviceRemoval(dependencies, result.runnerId, result.removed, afterResponse);
+      await finishDeviceRemoval(dependencies, result.removed, afterResponse);
     else
       dependencies.authenticator.identity.announceSessionsEnded(
         result.endedSessionIds,

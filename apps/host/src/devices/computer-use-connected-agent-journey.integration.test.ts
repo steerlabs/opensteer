@@ -1587,7 +1587,7 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
             .updateTable("deviceDrivers")
             .set({ generation: sql<string>`generation + 1` })
             .where("deviceId", "=", s.computerId)
-            .where("role", "=", "self")
+            .where("role", "=", "screen")
             .executeTakeFirstOrThrow();
         } else {
           for (const access of ["read", "read-write"] as const)

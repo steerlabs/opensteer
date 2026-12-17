@@ -1,4 +1,4 @@
-import { createId, DeviceIdSchema } from "@opensteer/core";
+import { createId, DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import {
   MachineListSummarySchema,
   DeviceMachineSummarySchema,
@@ -48,6 +48,48 @@ function agentsModule(): NonNullable<MachineRunnerInput["modules"]["agents"]> {
   const agents = runner().modules.agents;
   if (!agents) throw new Error("The test Runner advertises an agents module.");
   return agents;
+}
+
+/** An Android phone's on-device screen helper: a Runner that is never a device of its own. */
+function androidHelper(overrides: Partial<MachineRunnerInput> = {}): MachineRunnerInput {
+  return runner({
+    name: "Opensteer Screen Control",
+    deviceProfile: "android-screen",
+    device: { form: "phone", platform: "android" },
+    allowedModules: ["integrations"],
+    modules: { integrations: { platform: "android", protocolVersion: 4 } },
+    readiness: new Map([["integrations", ready]]),
+    ...overrides,
+  });
+}
+
+function androidPhone(id: DeviceId, kind: "phone" | "agent-phone" = "phone") {
+  return {
+    id,
+    kind,
+    platform: "android" as const,
+    form: "phone" as const,
+    name: "Pixel",
+    ownerKind: "user" as const,
+    removedAt: null,
+    accessPolicy: { ...machineAccessPolicyDefault, use: true, apps: true },
+  };
+}
+
+/** What a screen helper reports for its phone. */
+function androidScreenApp(
+  state: MachineAppStatus["operations"][number]["state"],
+  detail: string | null = null,
+): MachineAppStatus {
+  return {
+    definitionId: "android-phone",
+    operations: ["observe", "act", "close"].map((operation) => ({
+      operation,
+      state,
+      detail,
+      remedy: state === "permission-required" ? "accessibility" : null,
+    })),
+  };
 }
 
 describe("Machines projection", () => {
@@ -517,7 +559,7 @@ describe("Machines projection", () => {
 
     it("says the phone app is not running rather than that a Mac needs its desktop app", () => {
       expect(projectPhone(null).computerUse).toMatchObject({
-        detail: "The Opensteer Agent Phone app is not running on this phone.",
+        detail: "Opensteer Screen Control is not running on this phone.",
         state: "unavailable",
       });
     });
@@ -1164,56 +1206,35 @@ it.each([
   ["unavailable", "Paused on the phone", false, "unavailable", "paused", "unavailable", "paused"],
   ["ready", null, false, "ready", null, "unsupported", "unsupported"],
 ] as const)(
-  "projects Android operation %s (%s), display support %s truthfully",
+  "projects an Android screen helper's operation %s (%s), display support %s truthfully",
   (state, detail, displaySupported, controlState, controlReason, viewState, viewReason) => {
+    // A phone migrated from its helper keeps the helper's id; the helper is its screen driver.
     const id = createId("runner");
-    const phone = runner({
-      id,
-      device: { form: "phone", platform: "android" },
-      allowedModules: ["browser", "integrations"],
-      modules: { integrations: { platform: "android", protocolVersion: 4 } },
-    });
+    const helper = androidHelper({ id });
     const [machine] = projectMachines({
       access: new Map(),
-      apps: new Map([
-        [
-          id,
-          [
-            {
-              definitionId: "android-phone",
-              operations: ["observe", "act", "close"].map((operation) => ({
-                operation,
-                state,
-                detail,
-                remedy: state === "permission-required" ? "accessibility" : null,
-              })),
-            },
-          ],
-        ],
-      ]),
+      apps: new Map(),
       computerUseDisplayStreamSupported: new Map([[id, displaySupported]]),
       deploymentOwnsMainComputer: false,
       pendingRunners: [],
-      runners: [phone],
+      runners: [helper],
       threadsByEnvironment: new Map(),
       devices: [
         {
-          device: {
-            id: DeviceIdSchema.parse(id),
-            kind: "agent-phone",
-            platform: "android",
-            form: "phone",
-            name: phone.name,
-            ownerKind: "user",
-            removedAt: null,
-            accessPolicy: { ...machineAccessPolicyDefault, use: true, apps: true },
-          },
-          selfRunnerId: id,
+          device: androidPhone(DeviceIdSchema.parse(id)),
+          selfRunnerId: null,
           drivers: [
-            { role: "self", runnerId: id, runnerName: phone.name, generation: 1, attached: true },
+            {
+              role: "screen",
+              runnerId: id,
+              runnerName: helper.name,
+              generation: 1,
+              attached: true,
+            },
           ],
           screenStatus: null,
-          screenConnected: false,
+          screenConnected: true,
+          screenApps: [androidScreenApp(state, detail)],
           phoneAccess: "read-write",
         },
       ],
@@ -1227,6 +1248,235 @@ it.each([
     });
   },
 );
+
+describe("an Android phone, one device whose screen helper drives it directly", () => {
+  const appId = createId("runner");
+  const helperId = createId("runner");
+  const phoneId = DeviceIdSchema.parse(createId("device"));
+  const project = (input: {
+    readonly app?: Partial<MachineRunnerInput> | null;
+    readonly helper?: Partial<MachineRunnerInput>;
+    readonly helperAttached?: boolean;
+    readonly screenConnected?: boolean;
+    readonly screenApps?: readonly MachineAppStatus[] | null;
+    readonly pendingRunners?: readonly MachinePendingRunnerInput[];
+  }) => {
+    const app =
+      input.app === null
+        ? null
+        : runner({
+            id: appId,
+            name: "Pixel",
+            device: { app: "opensteer", form: "phone", platform: "android" },
+            allowedModules: ["browser"],
+            modules: {},
+            readiness: new Map(),
+            ...input.app,
+          });
+    const helper = androidHelper({ id: helperId, ...input.helper });
+    const helperAttached = input.helperAttached ?? true;
+    const screenConnected = input.screenConnected ?? (helperAttached && helper.connected);
+    return projectMachines({
+      access: new Map(),
+      apps: new Map(),
+      computerUseDisplayStreamSupported: new Map([[phoneId, true]]),
+      deploymentOwnsMainComputer: true,
+      pendingRunners: input.pendingRunners ?? [],
+      runners: [...(app ? [app] : []), helper],
+      threadsByEnvironment: new Map(),
+      devices: [
+        {
+          device: androidPhone(phoneId),
+          selfRunnerId: app ? appId : null,
+          drivers: [
+            ...(app
+              ? [
+                  {
+                    role: "self" as const,
+                    runnerId: appId,
+                    runnerName: app.name,
+                    generation: 1,
+                    attached: true,
+                  },
+                ]
+              : []),
+            {
+              role: "screen" as const,
+              runnerId: helperId,
+              runnerName: helper.name,
+              generation: 3,
+              attached: helperAttached,
+            },
+          ],
+          screenStatus: null,
+          screenConnected,
+          screenApps:
+            input.screenApps !== undefined
+              ? input.screenApps
+              : screenConnected
+                ? [androidScreenApp("ready")]
+                : null,
+          phoneAccess: "read-write",
+        },
+      ],
+    });
+  };
+
+  it("lists the phone once, under its app, with its Screen through its helper", () => {
+    const machines = project({});
+    expect(machines).toHaveLength(1);
+    const phone = DeviceMachineSummarySchema.parse(machines[0]);
+    expect(phone).toMatchObject({
+      id: phoneId,
+      kind: "phone",
+      selfRunnerId: appId,
+      status: "online",
+      allowedModules: ["browser"],
+      apps: [{ definitionId: "android-phone" }],
+      computerUse: { state: "ready" },
+      phoneDisplay: {
+        definitionId: "android-phone",
+        driver: { role: "screen", runnerId: helperId, generation: 3, attached: true },
+        setup: { location: "android-usb" },
+        control: { state: "ready", reason: null },
+        view: { state: "ready", reason: null },
+        input: { state: "ready", reason: null },
+        wake: true,
+      },
+    });
+    // No Mac relays it: nothing of a Mac's is said of it.
+    expect(phone.phoneDisplay).not.toHaveProperty("drivers");
+    expect(phone).not.toHaveProperty("screenDrivers");
+    expect(phone.capabilities?.find(({ name }) => name === "Screen")).toMatchObject({
+      id: "apps",
+      state: "ready",
+    });
+  });
+
+  it.each([
+    [true, true, "online"],
+    [true, false, "online"],
+    [false, true, "online"],
+    [false, false, "offline"],
+  ] as const)("is online when any of its drivers is (app %s, helper %s)", (app, helper, status) => {
+    const [phone] = project({ app: { connected: app }, helper: { connected: helper } });
+    expect(phone?.status).toBe(status);
+  });
+
+  it("says its helper is offline, or asleep, when the phone's Screen cannot be used", () => {
+    const [offline] = project({ helper: { connected: false } });
+    expect(offline?.phoneDisplay?.control).toEqual({
+      state: "unavailable",
+      reason: { kind: "driver-offline" },
+    });
+    const [asleep] = project({
+      helper: { connected: false, asleepSince: new Date("2026-11-20T10:42:00.000Z") },
+    });
+    expect(asleep?.phoneDisplay?.control).toEqual({
+      state: "unavailable",
+      reason: { kind: "driver-asleep" },
+    });
+    // Connected, but its stream has not attached yet.
+    const [connecting] = project({ screenConnected: false });
+    expect(connecting?.phoneDisplay?.control).toEqual({
+      state: "unavailable",
+      reason: { kind: "connecting" },
+    });
+    const stopped = project({ helper: { agentsStoppedSince: new Date() } });
+    expect(stopped[0]?.phoneDisplay?.control).toEqual({
+      state: "unavailable",
+      reason: { kind: "driver-stopped" },
+    });
+  });
+
+  it.each([
+    [
+      { updateRequired: "agent-phone-outdated", connected: false },
+      "needs-update",
+      "Update screen control on Pixel.",
+    ],
+    [{ phoneUpdate: "awaiting-user" }, "update-pending", "Tap Update on Pixel."],
+    [
+      { phoneUpdate: "installing", connected: false },
+      "updating",
+      "Updating screen control on Pixel…",
+    ],
+  ] as const)("shows its helper's update on the phone (%o)", (helper, status, detail) => {
+    const [alone] = project({ app: { connected: false }, helper });
+    expect(alone).toMatchObject({ status, detail });
+    // Its app online keeps the phone online (an update waiting on the person aside); the
+    // helper's update is still what the phone says.
+    const [withApp] = project({ helper });
+    expect(withApp).toMatchObject({
+      status: status === "update-pending" ? status : "online",
+      detail,
+    });
+  });
+
+  it("lists a phone with only its helper as a phone with nothing of an app's", () => {
+    const [phone] = project({ app: null });
+    expect(DeviceMachineSummarySchema.parse(phone)).toMatchObject({
+      id: phoneId,
+      kind: "phone",
+      selfRunnerId: null,
+      status: "online",
+      allowedModules: [],
+      modules: {},
+      runtimeVersion: null,
+      fullDiskAccess: null,
+      phoneDisplay: { driver: { runnerId: helperId }, setup: { location: "android-usb" } },
+    });
+  });
+
+  it("gives a phone whose helper is detached no Screen and no phone display", () => {
+    const [phone] = project({ helperAttached: false });
+    expect(phone?.phoneDisplay).toBeNull();
+    expect(phone?.capabilities?.some(({ name }) => name === "Screen")).toBe(false);
+    expect(phone?.status).toBe("online");
+    expect(phone).not.toHaveProperty("computerUse.state");
+  });
+
+  it("never lists a helper's enrollment as a device of its own", () => {
+    const pending = (id: string, deviceProfile: MachinePendingRunnerInput["deviceProfile"]) => ({
+      deviceProfile,
+      allowedModules: ["integrations" as const],
+      expiresAt: new Date("2026-08-12T19:14:00.000Z"),
+      id,
+      name: "Pixel",
+      ownerKind: "user" as const,
+    });
+    const machines = project({
+      pendingRunners: [pending("ren_screen", "android-screen"), pending("ren_iphone", "iphone")],
+    });
+    expect(machines.map(({ id }) => id)).toEqual([phoneId, "ren_iphone"]);
+  });
+
+  it("summarises no Mac for an Android phone's screen helper", () => {
+    const { screenDriver, view } = projectDeviceDrivers(
+      { id: phoneId, platform: "android" },
+      [{ deviceId: phoneId, role: "screen", runnerId: helperId, generation: 3, detachedAt: null }],
+      {
+        screenDriverLiveState: () => {
+          throw new Error("An Android phone has no Mac to ask.");
+        },
+      },
+      () => "Opensteer Screen Control",
+    );
+    expect(screenDriver).toMatchObject({ runnerId: helperId });
+    expect(view).toEqual({
+      selfRunnerId: null,
+      drivers: [
+        {
+          role: "screen",
+          runnerId: helperId,
+          generation: 3,
+          attached: true,
+          runnerName: "Opensteer Screen Control",
+        },
+      ],
+    });
+  });
+});
 
 it("projects a Mac whose person stopped agents on it as stopped, and the iPhone it drives too", () => {
   const macId = createId("runner");
@@ -1521,7 +1771,7 @@ it("keeps each paired Mac’s own presence separate from the active screen", () 
   const second = createId("runner");
   const binding = { deviceId, role: "screen" as const, detachedAt: null };
   const { view } = projectDeviceDrivers(
-    deviceId,
+    { id: deviceId, platform: "ios" },
     [
       { ...binding, runnerId: second, generation: 1 },
       { ...binding, runnerId: active, generation: 2 },

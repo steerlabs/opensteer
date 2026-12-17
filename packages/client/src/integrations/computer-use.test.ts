@@ -20,6 +20,10 @@ import {
   computerUseSessionAppKey,
 } from "@opensteer/protocol";
 import { mockDeviceMachine } from "../mock/mock-device-machine.js";
+import { MockHostClient } from "../mock/mock-host-client.js";
+import { mockIphoneScreenDeviceId } from "../mock/mock-screen-devices.js";
+import { withDeviceSwitch } from "../computers/device-access-request.js";
+import { deviceAllowed } from "@opensteer/protocol";
 import {
   canWatchComputer,
   computerAppAccessApproval,
@@ -35,15 +39,16 @@ import {
   computerUseStatusLine,
   computerUseTone,
   computerUseView,
-  isAgentPhone,
   phoneUseStatusLine,
   phoneUseTone,
   phoneUseView,
+  setPhoneScreenAccess,
   takeBackComputerUseApp,
   ownerComputerSessions,
   type ComputerUseView,
   type PhoneUseView,
 } from "./computer-use.js";
+import { hasAndroidScreen } from "./phone-screen.js";
 import { withToolStep } from "../mock/mock-tool-step.js";
 
 const mac = "rnr_11111111-1111-4111-8111-111111111111";
@@ -234,7 +239,7 @@ describe("Host-projected Macs", () => {
   });
 });
 
-describe("Agent Phone identity", () => {
+describe("Android screen control", () => {
   it.each(["online", "offline", "needs-update"] as const)(
     "does not offer whole-phone use for an Opensteer phone that is %s",
     (status) => {
@@ -244,7 +249,7 @@ describe("Agent Phone identity", () => {
         modules: {},
         computerUse: null,
       });
-      expect(isAgentPhone(browserPhone)).toBe(false);
+      expect(hasAndroidScreen(browserPhone)).toBe(false);
       expect(
         phoneUseView({
           hostConnected: true,
@@ -272,11 +277,58 @@ describe("Agent Phone identity", () => {
     ).toBeNull();
   });
 
-  it("keeps current and older Agent Phones distinct from iPhones and Macs", () => {
-    expect(isAgentPhone(phone({}))).toBe(true);
-    expect(isAgentPhone(phone({ modules: {}, status: "offline" }))).toBe(true);
-    expect(isAgentPhone(machine({ device: { form: "phone", platform: "ios" } }))).toBe(false);
-    expect(isAgentPhone(machine({ device: { form: "laptop", platform: "macos" } }))).toBe(false);
+  it("tells an Android phone's screen control from iPhones and Macs, online or not", () => {
+    expect(hasAndroidScreen(phone({}))).toBe(true);
+    expect(hasAndroidScreen(phone({ modules: {}, status: "offline" }))).toBe(true);
+    expect(hasAndroidScreen(machine({ device: { form: "phone", platform: "ios" } }))).toBe(false);
+    expect(hasAndroidScreen(machine({ device: { form: "laptop", platform: "macos" } }))).toBe(
+      false,
+    );
+  });
+});
+
+describe("a phone's screen access", () => {
+  /** The iPhone with its apps switched off, so allowing its screen must turn them on. */
+  async function appsOff(unifiedPhonesAvailable: boolean) {
+    const host = new MockHostClient({
+      latencyMs: 0,
+      iphoneScreen: "ready",
+      unifiedPhonesAvailable,
+    });
+    const access = host
+      .getSnapshot()
+      .machines.find(({ id }) => id === mockIphoneScreenDeviceId)!.access!;
+    await host.updateMachineAccess({
+      deviceId: mockIphoneScreenDeviceId,
+      expectedRevision: access.revision,
+      policy: withDeviceSwitch(access.policy, "apps", false),
+    });
+    const phone = () =>
+      host.getSnapshot().machines.find(({ id }) => id === mockIphoneScreenDeviceId)!;
+    return { host, phone, update: vi.spyOn(host, "updateMachineAccess") };
+  }
+
+  it("leaves turning the phone's apps on to a Home that serves phones whole", async () => {
+    const { host, phone, update } = await appsOff(true);
+    try {
+      await setPhoneScreenAccess(host, phone(), null, "read");
+      expect(update).not.toHaveBeenCalled();
+      expect(deviceAllowed(phone().access!.policy).apps).toBe(true);
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("turns the phone's apps on first on an older Home", async () => {
+    const { host, phone, update } = await appsOff(false);
+    try {
+      await setPhoneScreenAccess(host, phone(), null, "read");
+      expect(update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ policy: expect.objectContaining({ apps: true }) }),
+      );
+    } finally {
+      host.dispose();
+    }
   });
 });
 
@@ -1094,7 +1146,7 @@ describe("an Android phone", () => {
       kind: "unavailable",
     });
     expect(state(phone({ computerUse: report("permission-required", { detail: null }) }))).toEqual({
-      detail: "Turn on Opensteer Agent Phone in the phone’s Accessibility settings.",
+      detail: "Turn on Opensteer Screen Control in the phone’s Accessibility settings.",
       kind: "permission-required",
     });
   });

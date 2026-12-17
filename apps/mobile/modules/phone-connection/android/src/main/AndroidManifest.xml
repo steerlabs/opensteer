@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- DUMP: only the ADB shell may ask which runner this app is, during screen setup. -->
+    <receiver android:name="com.opensteer.phoneconnection.ScreenProofReceiver" android:exported="true" android:permission="android.permission.DUMP">
+      <intent-filter>
+        <action android:name="com.opensteer.mobile.action.SCREEN_PROOF" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>
