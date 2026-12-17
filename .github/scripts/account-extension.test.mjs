@@ -313,6 +313,16 @@ test("unconfigured releases build or reuse only the ordinary source tag, then ap
   }
 });
 
+test("Account cookie stage is pinned in the rendered ConfigMap and validated before deploy", () => {
+  for (const stage of ["", "prepare", "move", "only-new"]) {
+    const result = release({ configText: "", env: { OPENSTEER_ACCOUNT_COOKIE_STAGE: stage } });
+    assert.equal(result.status, 0, result.output);
+    if (result.rendered)
+      assert.ok(result.applied.includes("OPENSTEER_ACCOUNT_COOKIE_STAGE: " + (stage || "prepare")));
+  }
+  refused({ env: { OPENSTEER_ACCOUNT_COOKIE_STAGE: "unknown" } });
+});
+
 test("a missing descriptor cannot replace an existing extension, including after a rollout undo", () => {
   const key = {
     name: "OPENSTEER_EXAMPLE_KEY_PATH",

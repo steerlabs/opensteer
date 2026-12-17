@@ -7,6 +7,10 @@ import {
 import type { FastifyReply, FastifyRequest } from "fastify";
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
+import {
+  installAccountCookieTransition,
+  type AccountCookieStage,
+} from "./account-cookie-transition.js";
 import { decodeBasicCredentials, parseAccessTokenAuthorization } from "@better-auth/core/oauth2";
 import { z } from "zod";
 import {
@@ -98,6 +102,7 @@ const ConsentFormSchema = z.strictObject({
 
 export async function createControlPlaneServer(
   dependencies: {
+    readonly accountCookieStage?: AccountCookieStage;
     readonly appleSignIn?: AppleSignInConfig;
     readonly appReviewSignIn?: boolean;
     readonly auth: ControlPlaneAuth;
@@ -134,6 +139,7 @@ export async function createControlPlaneServer(
     logger: options.logger ?? false,
     requestIdHeader: false,
   });
+  installAccountCookieTransition(app, dependencies);
   app.addContentTypeParser(
     ["application/octet-stream", "application/x-www-form-urlencoded", "text/plain"],
     { parseAs: "buffer" },

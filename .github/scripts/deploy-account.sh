@@ -19,6 +19,12 @@ for arg in "$@"; do
 done
 set -euo pipefail
 umask 077
+# Check the value before inserting it into the generated Account ConfigMap.
+export OPENSTEER_ACCOUNT_COOKIE_STAGE=${OPENSTEER_ACCOUNT_COOKIE_STAGE:-prepare}
+case "$OPENSTEER_ACCOUNT_COOKIE_STAGE" in
+  prepare|move|only-new) ;;
+  *) echo "Invalid Account cookie stage" >&2; exit 1 ;;
+esac
 descriptor=${ACCOUNT_EXTENSION_CONFIG:-}
 unset ACCOUNT_EXTENSION_CONFIG
 
