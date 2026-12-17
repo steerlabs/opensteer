@@ -119,7 +119,15 @@ function sameManifest(manifest, source) {
     throw Error("Release manifest disagrees with selected source/version/channel/tag");
 }
 export function preflight(
-  { root = process.cwd(), channel, event, insiderTag = "", sourceSha = "", mainSha = "" },
+  {
+    root = process.cwd(),
+    channel,
+    event,
+    insiderTag = "",
+    sourceSha = "",
+    mainSha = "",
+    publish = false,
+  },
   run = execute,
 ) {
   const github = client(root, run);
@@ -141,6 +149,7 @@ export function preflight(
   // Every insider ships Windows; a Stable follows its insider, so a promoted Mac-only insider
   // stays a Mac-only Stable.
   let windows = true;
+  let preview = false;
   if (event === "workflow_run") {
     channel = "beta";
     if (!exactSha.test(sourceSha))
@@ -149,6 +158,13 @@ export function preflight(
     version = deriveReleaseVersion({ repositoryRoot: root, revision: sha });
   } else if (channel === "insider") {
     channel = "beta";
+    sha = toolingSha;
+    version = deriveReleaseVersion({ repositoryRoot: root, revision: sha });
+  } else if (channel === "preview") {
+    if (publish) throw Error("Preview dispatches are draft-only and cannot set publish=true");
+    if (insiderTag) throw Error("Preview dispatches do not accept insider_tag");
+    channel = "beta";
+    preview = true;
     sha = toolingSha;
     version = deriveReleaseVersion({ repositoryRoot: root, revision: sha });
   } else if (channel === "stable" && insiderPattern.test(insiderTag)) {
@@ -173,7 +189,7 @@ export function preflight(
     sameManifest(provenance, { sha, version, channel: "beta", tag: insiderTag });
     // A Stable ships exactly what its insider shipped and proved.
     windows = platformsOf(provenance).includes("win-x64");
-  } else throw Error("Choose insider, or stable with a published insider_tag");
+  } else throw Error("Choose insider, preview, or stable with a published insider_tag");
   if (!exactSha.test(sha)) throw Error("Expected an exact source SHA");
   git("merge-base", "--is-ancestor", sha, "refs/remotes/origin/main");
   if (
@@ -182,10 +198,18 @@ export function preflight(
   )
     throw Error("Insider must be on first-parent main");
   const tag = channel === "beta" ? `v${version}-insider` : `desktop-v${version}`;
-  if (git("tag", "--list", tag) && git("rev-parse", `${tag}^{commit}`) !== sha)
+  if (!preview && git("tag", "--list", tag) && git("rev-parse", `${tag}^{commit}`) !== sha)
     throw Error("Existing tag points to another source");
   if (!windows) requireWindowsKept(channel, github);
-  const source = { sha, tooling_sha: toolingSha, version, channel, tag, windows: String(windows) };
+  const source = {
+    sha,
+    tooling_sha: toolingSha,
+    version,
+    channel,
+    tag,
+    windows: String(windows),
+    ...(preview ? { preview: "true" } : {}),
+  };
   return qualify(source, github, event);
 }
 /**
@@ -381,9 +405,10 @@ export async function qualifiedPreflight(
   throw Error("Main CI did not qualify the selected source within its release wait budget");
 }
 export function discover(source, run = execute, root = process.cwd()) {
-  const { findRelease, publishedVersions, manifest } = client(root, run);
   if (!["true", "false"].includes(source.windows))
     throw Error("Discovery needs preflight's windows output");
+  if (source.preview === "true") return { skip: false, reuse: false };
+  const { findRelease, publishedVersions, manifest } = client(root, run);
   const platforms = source.windows === "true" ? COMBINED_PLATFORMS : LEGACY_PLATFORMS;
   const existing = findRelease(source.tag);
   if (source.channel === "beta" && existing?.draft === false) {
@@ -437,6 +462,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
             insiderTag: process.env.INSIDER_TAG,
             sourceSha: process.env.SOURCE_SHA,
             mainSha: process.env.MAIN_SHA,
+            publish: process.env.PUBLISH === "true",
           })
         : process.argv[2] === "discover"
           ? discover({
@@ -445,6 +471,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
               channel: process.env.CHANNEL,
               tag: process.env.TAG,
               windows: process.env.WINDOWS,
+              preview: process.env.PREVIEW,
             })
           : (() => {
               throw Error("Expected preflight or discover");

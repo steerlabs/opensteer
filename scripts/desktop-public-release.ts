@@ -958,11 +958,14 @@ export async function findRelease(repo: string, tag: string, run: Run) {
   );
 }
 
+const previewIdSchema = z.string().regex(/^[0-9]+-[0-9]+$/u);
+
 export async function draft(
   dirInput: string,
   repoInput: string,
   run: Run = runBounded,
   channel?: string,
+  options?: { readonly preview?: string },
 ) {
   const dir = absolutePath.parse(dirInput);
   const repo = repoSchema.parse(repoInput);
@@ -971,8 +974,18 @@ export async function draft(
   checkChannel(manifest, channel);
   publicGuard(repo, manifest);
   await verifyAssets(dir, manifest);
-  const existing = await findRelease(repo, manifest.tag, run);
+  const previewId =
+    options?.preview !== undefined ? previewIdSchema.parse(options.preview) : undefined;
+  if (previewId && manifest.channel !== "beta") {
+    throw new Error("Preview drafts are only supported for beta releases");
+  }
+  const releaseTag = previewId ? `preview-${manifest.tag}-${previewId}` : manifest.tag;
+  const releaseTitle = previewId ? `Preview ${manifest.title} (${previewId})` : manifest.title;
+  const existing = await findRelease(repo, releaseTag, run);
   if (existing) {
+    if (previewId) {
+      throw new Error(`Preview draft ${releaseTag} already exists`);
+    }
     releaseManifest(existing, manifest);
     if (!existing.draft) throw new Error("Existing release differs or is already published");
     await verifyDraftAssets(repo, manifest.tag, run, bytes);
@@ -987,17 +1000,17 @@ export async function draft(
       [
         "release",
         "create",
-        manifest.tag,
+        releaseTag,
         "--repo",
         repo,
         "--draft",
         "--target",
         manifest.sourceSha,
         "--title",
-        manifest.title,
+        releaseTitle,
         "--notes-file",
         notesPath,
-        ...(manifest.prerelease ? ["--prerelease", "--latest=false"] : []),
+        ...(manifest.prerelease || previewId ? ["--prerelease", "--latest=false"] : []),
         ...[...assetsFor(manifest.channel, platformsOf(manifest)), "release.json"].map((name) =>
           path.join(dir, name),
         ),
@@ -1268,7 +1281,7 @@ Subcommands:
             new release directory naming both platforms:
               --mac-dir /abs/prepared-mac --windows-dir /abs/prepared-windows --out /abs/new-dir
   draft     Create/update GitHub release draft from prepared directory:
-              --dir /abs/prepared --repo owner/repo [--channel beta|stable]
+              --dir /abs/prepared --repo owner/repo [--channel beta|stable] [--preview RUN_ID-ATTEMPT]
   publish   Verify and publish an existing draft release (normally run by release.yml):
               --repo owner/repo --tag TAG [--channel beta|stable]
               [--source-sha 40_HEX] [--certified-zip-sha256 64_HEX]
@@ -1302,6 +1315,7 @@ export async function main(args = process.argv.slice(2)) {
       "publisher-name": { type: "string" },
       "mac-dir": { type: "string" },
       "windows-dir": { type: "string" },
+      preview: { type: "string" },
     },
   });
   const required = (key: keyof typeof values) => z.string().min(1).parse(values[key]);
@@ -1336,7 +1350,13 @@ export async function main(args = process.argv.slice(2)) {
       out: required("out"),
     });
   else if (subcommand === "draft")
-    await draft(required("dir"), required("repo"), runBounded, values.channel);
+    await draft(
+      required("dir"),
+      required("repo"),
+      runBounded,
+      values.channel,
+      values.preview !== undefined ? { preview: values.preview } : undefined,
+    );
   else if (subcommand === "publish")
     await publish(required("repo"), required("tag"), runBounded, {
       channel: values.channel,
