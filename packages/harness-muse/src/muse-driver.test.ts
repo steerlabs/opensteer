@@ -766,6 +766,34 @@ describe("Muse Code sessions", () => {
     );
   });
 
+  it("still reports a passed refusal when a fresh reading shows a window spent only until before it was read", async () => {
+    const fixture = await setup("quota-typed-soon-not-rolled-over");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("try"));
+    await observer.waitFor("run.failed");
+    await session.stop();
+    await adapter.close();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    let inspection: Awaited<ReturnType<typeof fixture.driver.inspect>>;
+    try {
+      inspection = await fixture.driver.inspect(fixture.inspection);
+    } finally {
+      clock.mockRestore();
+    }
+    if (inspection.status !== "ready") throw new Error("Expected ready inspection");
+    // The spent window had reset when it was read, so the refusal still dates the pause.
+    expect(inspection.connections?.[0]?.usage).toMatchObject({
+      limitReached: true,
+      windows: [{ label: "quota" }],
+    });
+  });
+
   it("forgets a refusal once the profile signs in with something else", async () => {
     const fixture = await setup("quota-typed");
     const isolated = {

@@ -2045,9 +2045,9 @@ export class RequestStore {
 
   /**
    * Every pending usage-limit ask, with what dates its end: the account and computer its Run was
-   * refused on, the model it asked for, and when that Run started (the Home's clock), before which
-   * no reset can be the one that ends it. A Run that is gone leaves its task's selection and the
-   * ask's opening to stand in.
+   * refused on, the model it asked for, when the Home dispatched that Run (before which no reset
+   * can be the one that ends it) and when the ask opened. Both are the Home's clock. A Run that is
+   * gone leaves its task's selection and the ask's opening to stand in.
    */
   async pendingUsageLimitAsks(): Promise<
     readonly {
@@ -2057,6 +2057,7 @@ export class RequestStore {
       readonly environmentId: EnvironmentId;
       readonly modelSelection: ModelSelection | null;
       readonly pausedAt: Date;
+      readonly createdAt: Date;
       readonly resumesAt: Date | null;
     }[]
   > {
@@ -2070,7 +2071,12 @@ export class RequestStore {
       .select([
         "requests.id as requestId",
         "requests.originatingThreadId as threadId",
-        sql<Date>`coalesce(runs.started_at, runs.created_at, requests.created_at)`.as("pausedAt"),
+        // The Runner stamps a Run's start with its own clock; the Home stamps dispatch with its own.
+        sql<Date>`coalesce(
+          (select max(dispatched_at) from run_attempts where run_attempts.run_id = runs.id),
+          requests.created_at
+        )`.as("pausedAt"),
+        "requests.createdAt",
         sql<string>`requests.settlement->>'harnessInstanceId'`.as("harnessInstanceId"),
         sql<string>`coalesce(runs.environment_id, threads.environment_id)`.as("environmentId"),
         sql<ModelSelection | null>`coalesce(runs.model_selection, threads.model_selection)`.as(
@@ -2093,6 +2099,7 @@ export class RequestStore {
               environmentId: row.environmentId as EnvironmentId,
               modelSelection: row.modelSelection,
               pausedAt: new Date(row.pausedAt),
+              createdAt: new Date(row.createdAt),
               resumesAt: row.resumesAt ? new Date(row.resumesAt) : null,
             },
           ]

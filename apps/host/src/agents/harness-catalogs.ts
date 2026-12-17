@@ -1063,7 +1063,7 @@ export class HarnessCatalogReconciliationOwner {
         // Single probe returned `status: "error"`. Try one sibling profile (preferring another
         // driverKind) if available so one broken CLI doesn't mask a healthy reconciliation.
         const failedProbes = [...catalogs];
-        const probedIds = new Set(catalogs.map((catalog) => catalog.harnessInstanceId));
+        const probedIds = new Set(inspectIds === "all" ? desired.map((h) => h.id) : inspectIds);
         const probedDriverKinds = new Set(
           desired.filter((h) => probedIds.has(h.id)).map((h) => h.driverKind),
         );

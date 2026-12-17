@@ -186,7 +186,17 @@ function serve() {
             scenario === "quota-typed-soon-weekly-spent"
               ? // The short limit has passed, but the week's allowance is now spent too.
                 { ...observedUsage, weekly: { ...observedUsage.weekly, usedPercent: 100 } }
-              : observedUsage,
+              : scenario === "quota-typed-soon-not-rolled-over"
+                ? // Read just after the window's reset, before Muse rolled it over.
+                  {
+                    ...observedUsage,
+                    window: {
+                      ...observedUsage.window,
+                      resetsAtMs: observedUsage.observedAtMs - 400,
+                      usedPercent: 100,
+                    },
+                  }
+                : observedUsage,
         });
       return;
     }

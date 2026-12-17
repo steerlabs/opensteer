@@ -56,6 +56,7 @@ function ask(overrides: Partial<UsageLimitAsk> = {}): UsageLimitAsk {
     environmentId: "env_1" as EnvironmentId,
     modelSelection: model,
     pausedAt: failedAt,
+    createdAt: failedAt,
     resumesAt: null,
     ...overrides,
   };
@@ -210,8 +211,11 @@ describe("continuing a task paused by a usage limit", () => {
   });
 
   /** A scheduler over one stored ask, which `date` writes back as the store does. */
-  function storedAsk(read: () => HarnessInstanceCatalog | null) {
-    let stored = ask();
+  function storedAsk(
+    read: () => HarnessInstanceCatalog | null,
+    overrides: Partial<UsageLimitAsk> = {},
+  ) {
+    let stored = ask(overrides);
     const date = vi.fn(async (_requestId: RequestId, resumesAt: Date | null) => {
       stored = { ...stored, resumesAt };
       return true;
@@ -291,6 +295,20 @@ describe("continuing a task paused by a usage limit", () => {
     expect(await scheduler.next()).toEqual(
       new Date(at("2026-12-17T00:00:00.000Z") + usageResetGraceMs),
     );
+  });
+
+  it("keeps its time for a reading taken while the refused Run ran, before the ask opened", async () => {
+    let current: HarnessInstanceCatalog | null = catalog(
+      reading([{ resetsAt: "2026-12-16T15:00:00.000Z", usedPercent: 100 }]),
+    );
+    const { date, scheduler } = storedAsk(() => current, {
+      pausedAt: new Date("2026-12-16T11:59:00.000Z"),
+    });
+    const resumesAt = new Date(at("2026-12-16T15:00:00.000Z") + usageResetGraceMs);
+    expect(await scheduler.next()).toEqual(resumesAt);
+    current = catalog({ ...reading([], "2026-12-16T11:59:30.000Z"), limitReached: true });
+    expect(await scheduler.next()).toEqual(resumesAt);
+    expect(date).toHaveBeenCalledTimes(1);
   });
 
   it("keeps its time for readings that cannot speak to the reset it waits for", async () => {

@@ -62,29 +62,27 @@ export function PausedTaskAction({
     if (blocked || !switchTo || !thread) return;
     setBusy("switch");
     setError(null);
-    try {
-      // The Home continues the task on the new account once the switch lands.
-      await applyThreadExecution({
-        hostClient,
-        recheck: () =>
-          reviewExecutionSwitch({
-            placements,
-            runQueue: [],
-            selection: switchTo.selection,
-            thread,
-          }),
-        selection: switchTo.selection,
-        threadId: thread.id,
-      });
-    } catch (cause) {
-      setError(
-        cause instanceof Error && cause.message
-          ? cause.message
-          : `Could not switch to ${switchTo.accountName}.`,
-      );
-    } finally {
-      setBusy(null);
-    }
+    // The Home continues the task on the new account once the switch lands.
+    const outcome = await runAction(hostClient, {
+      label: `switch to ${switchTo.accountName}`,
+      done: "switched",
+      happened: `this task moved to ${switchTo.accountName}`,
+      execute: () =>
+        applyThreadExecution({
+          hostClient,
+          recheck: () =>
+            reviewExecutionSwitch({
+              placements,
+              runQueue: [],
+              selection: switchTo.selection,
+              thread,
+            }),
+          selection: switchTo.selection,
+          threadId: thread.id,
+        }),
+    });
+    if (outcome.kind !== "confirmed") setError(outcomeWords(outcome));
+    setBusy(null);
   }
 
   async function check() {

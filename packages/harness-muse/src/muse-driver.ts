@@ -1953,15 +1953,16 @@ function quotaWindow(until: number) {
   return { label: "quota", resetsAt: new Date(until).toISOString(), usedPercent: 100 };
 }
 
-/** Whether a reading still shows a limit at its own time: the account blocked, or a window spent. */
+/**
+ * Whether a reading still shows a limit at its own time: a window spent and not yet reset. Muse's
+ * `limitReached` comes from its windows alone, and a provider that has not rolled a window over
+ * still reports it spent after its reset.
+ */
 function showsLimit(usage: HarnessObservedUsage | undefined): boolean {
   if (!usage) return false;
   const observedAt = Date.parse(usage.observedAt);
-  return (
-    usage.limitReached ||
-    usage.windows.some(
-      (window) => window.usedPercent >= 100 && !usageWindowHasReset(window.resetsAt, observedAt),
-    )
+  return usage.windows.some(
+    (window) => window.usedPercent >= 100 && !usageWindowHasReset(window.resetsAt, observedAt),
   );
 }
 

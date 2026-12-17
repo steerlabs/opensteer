@@ -20,10 +20,13 @@ export interface UsageLimitAsk {
   readonly environmentId: EnvironmentId;
   readonly modelSelection: ModelSelection | null;
   /**
-   * When the refused Run started, by the Home's clock, or when the ask opened without one. Only a
-   * reset after it can lift the limit that paused the task, however soon after the refusal it fell.
+   * When the Home dispatched the refused Run, or when the ask opened without one. Only a reset
+   * after it can lift the limit that paused the task, however soon after the refusal it fell; a
+   * continuation's own dispatch comes after the reset it woke for, so that reset never wakes it.
    */
   readonly pausedAt: Date;
+  /** When the ask opened. Only a reading taken after it can withdraw a dated continuation. */
+  readonly createdAt: Date;
   /** When the Home dated its continuation (`settlement.resumesAt`), or null before it has. */
   readonly resumesAt: Date | null;
 }
@@ -50,7 +53,7 @@ export function usageLimitResumeAt(
  * taken after the reset leaves it to the continuation, whose run the provider answers itself.
  */
 function withdrawsContinuation(
-  ask: Pick<UsageLimitAsk, "pausedAt" | "modelSelection">,
+  ask: Pick<UsageLimitAsk, "pausedAt" | "createdAt" | "modelSelection">,
   catalog: HarnessInstanceCatalog | null,
   resumesAt: number,
 ): boolean {
@@ -58,7 +61,7 @@ function withdrawsContinuation(
   if (!usage || !ask.modelSelection) return false;
   const observedAt = Date.parse(usage.observedAt);
   return (
-    observedAt > ask.pausedAt.getTime() &&
+    observedAt > ask.createdAt.getTime() &&
     observedAt < resumesAt - usageResetGraceMs &&
     usageLimitResumesAt(usage, ask.modelSelection, ask.pausedAt.getTime()) === null &&
     usageLimitBlocks(usage, ask.modelSelection)

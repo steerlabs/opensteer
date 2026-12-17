@@ -337,12 +337,20 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       authReason: "usage-limit",
     }))!;
 
-    // A reset counts from when the refused Run started, however soon after the refusal it fell.
-    const started = await f.database
-      .selectFrom("runs")
-      .select(["startedAt", "createdAt"])
-      .where("id", "=", run.run.id)
+    // A reset counts from when the Home dispatched the refused Run (its own clock, never the
+    // Runner's), however soon after the refusal it fell.
+    const { dispatchedAt } = await f.database
+      .selectFrom("runAttempts")
+      .select((eb) => eb.fn.max("dispatchedAt").as("dispatchedAt"))
+      .where("runId", "=", run.run.id)
       .executeTakeFirstOrThrow();
+    expect(dispatchedAt).not.toBeNull();
+    // A Runner two minutes behind stamps the Run's start early; that never moves the cutoff.
+    await f.database
+      .updateTable("runs")
+      .set({ startedAt: new Date(new Date(dispatchedAt!).getTime() - 120_000) })
+      .where("id", "=", run.run.id)
+      .execute();
     const asks = await f.store.requests.pendingUsageLimitAsks();
     expect(asks).toEqual([
       {
@@ -351,7 +359,8 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
         harnessInstanceId,
         environmentId: run.run.environmentId,
         modelSelection: run.run.modelSelection,
-        pausedAt: new Date(started.startedAt ?? started.createdAt),
+        pausedAt: new Date(dispatchedAt!),
+        createdAt: new Date(limit.request.createdAt),
         resumesAt: null,
       },
     ]);
