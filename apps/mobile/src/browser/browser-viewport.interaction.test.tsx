@@ -74,13 +74,13 @@ function setup() {
 
 it("seeds only new page targets with the usable screen, including a Duo rail on either side", () => {
   const target = { kind: "page", url: "https://example.org/", guest: true } as const;
-  const viewport = { width: 382, height: 599 };
+  // The bar floats over the page, which reaches the screen's foot beside the rail.
+  const viewport = { width: 382, height: 678 };
   for (const left of [0, 84]) {
     const size = openingViewport(
       { width: 466, height: 678 },
       { bottom: 34, left, right: 84 - left, top: 0 },
       { inBand: false, left, right: 84 - left, rowTop: 0, under: 0 },
-      24,
     );
     expect(withOpeningViewport(target, size)).toEqual({ ...target, viewport });
   }
@@ -116,19 +116,20 @@ it.each(["left", "right"] as const)(
   },
 );
 
-it("reserves the actual toolbar only once across phone, tablet and unfolded layouts", () => {
+it("opens the page at its size under a floating bar: below only the status bar or the top band", () => {
   const insets = { bottom: 20, left: 0, right: 0, top: 24 };
   const band = { inBand: false, left: 0, right: 0, rowTop: 24, under: 24 };
   const frame = { width: 411, height: 883 };
-  expect(restedBrowserViewport(openingViewport(frame, insets, band, null))).toEqual({
+  expect(restedBrowserViewport(openingViewport(frame, insets, band))).toEqual({
     width: 411,
-    height: 784,
+    height: 859,
   });
   const wide = { width: 669, height: 951 };
-  expect(openingViewport(wide, insets, band, null)).toEqual({ width: 669, height: 851 });
-  expect(
-    openingViewport(wide, insets, { ...band, inBand: true, rowTop: 28, under: 82 }, 34),
-  ).toEqual({ width: 669, height: 835 });
+  expect(openingViewport(wide, insets, band)).toEqual({ width: 669, height: 927 });
+  expect(openingViewport(wide, insets, { ...band, inBand: true, rowTop: 28, under: 82 })).toEqual({
+    width: 669,
+    height: 869,
+  });
 });
 
 describe("following the rested browser viewport", () => {

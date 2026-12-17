@@ -45,7 +45,7 @@ import {
   miniPillWidth,
   type CapsuleTarget,
 } from "./bar-collapse.js";
-import { barShown, nextBar, type BarScroll } from "./floating-bar.js";
+import { barShown, nextBar, travelBar, type BarScroll } from "./floating-bar.js";
 import { ToolbarShrinkProvider, type ToolbarShrink } from "./toolbar.js";
 import { headBarGap } from "./toolbar-model.js";
 
@@ -147,6 +147,11 @@ export interface FloatingBar {
   readonly edge: "bottom" | "top";
   readonly expand: () => void;
   readonly onPageScroll: ReturnType<typeof usePageScrollHandler>;
+  /**
+   * How far the person scrolled a page streamed from elsewhere, in screen points (positive reads
+   * down): all this phone hears of such a page's scroll.
+   */
+  readonly onTravel: (dy: number) => void;
   readonly progress: SharedValue<number>;
   readonly reduceMotion: boolean;
   readonly shrink: ToolbarShrink;
@@ -158,9 +163,11 @@ export interface FloatingBar {
 }
 
 /**
- * The page's bar, shrinking as the person reads down and returning as they head back, decided
- * on the UI thread from the page's own scroll. React hears only each change, never each frame.
- * `held` keeps it whole: while the address is edited, a dialog is up, or the pane is unfocused.
+ * The page's bar, shrinking as the person reads down and returning as they head back. A page on
+ * this phone decides it on the UI thread from its own scroll; a page streamed from elsewhere,
+ * from the person's travel over it as their touches report it. Either way React hears only each
+ * change, never each frame. `held` keeps it whole: while the address is edited, a dialog is up,
+ * or the pane is unfocused.
  */
 export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingBar {
   const focused = useIsFocused();
@@ -198,14 +205,42 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
     handleShrunk,
     reduceMotion,
   );
+  // Every change made on this thread supersedes any the UI thread has yet to report.
+  const settle = useCallback(
+    (nextShrunk: boolean) => {
+      const nextGen = Math.max(jsGenRef.current, genSv.value) + 1;
+      jsGenRef.current = nextGen;
+      genSv.value = nextGen;
+      const to = nextShrunk ? 1 : 0;
+      progress.value = reduceMotion
+        ? withTiming(to, reduceMotionTiming)
+        : withSpring(to, nextShrunk ? collapseSpring : expandSpring);
+      shrunk.set(nextShrunk);
+    },
+    [genSv, progress, reduceMotion, shrunk],
+  );
+  // A streamed page's scroll is only the person's travel over it, summed: it arrives on this
+  // thread with their touches, and is read nowhere else.
+  const travel = useRef<{ at: number; bar: BarScroll }>({ at: 0, bar: barShown });
+  const onTravel = useCallback(
+    (dy: number) => {
+      if (!Number.isFinite(dy) || dy === 0) return;
+      const current = travel.current;
+      const was = current.bar.shrunk;
+      current.at += dy;
+      // Held, the bar stays whole and counts afresh from wherever the person is when it lets go.
+      current.bar = heldRef.current
+        ? { from: current.at, shrunk: false }
+        : travelBar(current.bar, current.at);
+      if (current.bar.shrunk !== was) settle(current.bar.shrunk);
+    },
+    [settle],
+  );
   const expand = useCallback(() => {
-    const nextGen = Math.max(jsGenRef.current, genSv.value) + 1;
-    jsGenRef.current = nextGen;
-    genSv.value = nextGen;
     bar.value = { from: bar.value.from, shrunk: false };
-    progress.value = reduceMotion ? withTiming(0, reduceMotionTiming) : withSpring(0, expandSpring);
-    shrunk.set(false);
-  }, [bar, genSv, progress, reduceMotion, shrunk]);
+    travel.current.bar = { from: travel.current.at, shrunk: false };
+    settle(false);
+  }, [bar, settle]);
   useEffect(() => {
     if (effectiveHeld) expand();
   }, [effectiveHeld, expand]);
@@ -301,6 +336,7 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
       edge,
       expand,
       onPageScroll,
+      onTravel,
       progress,
       reduceMotion,
       shrink,
@@ -313,6 +349,7 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
       edge,
       expand,
       onPageScroll,
+      onTravel,
       progress,
       reduceMotion,
       shrink,
@@ -325,9 +362,9 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
 }
 
 /**
- * The page's controls over one edge of a page on this phone: what stands on the bar (the status
- * row and a call's dock) and, where it floats, the bar itself. It reports its whole height, so
- * the page lays out clear of it once and keeps its size as the bar shrinks and returns.
+ * The page's controls over one edge of the page: what stands on the bar (the status row and a
+ * call's dock) and, where it floats, the bar itself. It reports its whole height, so the page
+ * lays out clear of it once and keeps its size as the bar shrinks and returns.
  */
 export const PageEdge = memo(function PageEdge(
   props:

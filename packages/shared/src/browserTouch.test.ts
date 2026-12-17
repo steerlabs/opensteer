@@ -12,6 +12,7 @@ function setup(platform: "ios" | "android" = "ios", frameMs = 16) {
   const contact = vi.fn();
   const onTap = vi.fn();
   const onDragEnd = vi.fn();
+  const onTravel = vi.fn<(dy: number) => void>();
   let usable = true;
   const gesture = createBrowserTouchGesture({
     platform,
@@ -22,6 +23,7 @@ function setup(platform: "ios" | "android" = "ios", frameMs = 16) {
     contact,
     onTap,
     onDragEnd,
+    onTravel,
     schedule: (callback) => {
       const id = setTimeout(callback, frameMs);
       return () => clearTimeout(id);
@@ -46,6 +48,7 @@ function setup(platform: "ios" | "android" = "ios", frameMs = 16) {
     contact,
     onTap,
     onDragEnd,
+    onTravel,
     disconnect: () => {
       usable = false;
     },
@@ -103,6 +106,40 @@ describe("streamed finger input", () => {
     vi.advanceTimersByTime(5000);
     expect(wheel).toHaveBeenCalledTimes(count);
     expect(pointer).not.toHaveBeenCalled();
+  });
+  it("reports the person's travel in screen points through the drag and its fling", () => {
+    const { scroll, wheel, onTravel } = setup();
+    scroll();
+    // Two 20-point samples up the screen read 20 points down the page each, at any page scale.
+    expect(onTravel.mock.calls).toEqual([[20], [20]]);
+    wheel.mockClear();
+    onTravel.mockClear();
+    vi.advanceTimersByTime(1300);
+    const glide = wheel.mock.calls.reduce((sum, call) => sum + call[2], 0);
+    const travelled = onTravel.mock.calls.reduce((sum, call) => sum + call[0], 0);
+    expect(onTravel).toHaveBeenCalledTimes(wheel.mock.calls.length);
+    expect(travelled).toBeGreaterThan(0);
+    // The page moved twice as far as the screen: `start` maps 2 page pixels to each point.
+    expect(travelled).toBeCloseTo(glide / 2, 5);
+  });
+  it("reports no travel for a tap, a long press, a precision drag or a refused scroll", () => {
+    const { gesture, start, wheel, onTravel } = setup();
+    start();
+    gesture.move({ point: "page", x: 50, y: 145 });
+    gesture.release();
+    start();
+    vi.advanceTimersByTime(500);
+    gesture.move({ point: "page", x: 50, y: 80 });
+    gesture.release();
+    start(true);
+    gesture.move({ point: "page", x: 50, y: 80 });
+    gesture.release();
+    wheel.mockReturnValue(false);
+    start();
+    gesture.move({ point: "page", x: 50, y: 100 });
+    gesture.release();
+    vi.advanceTimersByTime(1300);
+    expect(onTravel).not.toHaveBeenCalled();
   });
   it("integrates the same distance at different display cadences and decelerates faster on Android", () => {
     const total = (platform: "ios" | "android", frameMs: number) => {

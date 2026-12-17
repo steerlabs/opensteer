@@ -92,6 +92,11 @@ export interface BrowserStreamProps {
   readonly onTap?: () => void;
   /** The person scrolled the page. */
   readonly onScroll?: () => void;
+  /**
+   * How far the person's own scrolling carried the page, in screen points as it goes, its fling
+   * included; positive reads down. The page's own position is known only where it runs.
+   */
+  readonly onTravel?: (dy: number) => void;
   readonly session: Pick<BrowserSessionSummary, "id" | "state">;
   /** The Home's still of the tab: its last picture while the media link has drawn none. */
   readonly still?: TabPictureSource | null;
@@ -142,6 +147,7 @@ function BrowserStreamView({
   onStillError,
   onPresentedGeometry,
   onScroll,
+  onTravel,
   onTap,
   onPointerDown,
   session,
@@ -381,6 +387,7 @@ function BrowserStreamView({
     pointer: view.pointer,
     shownFrame,
     onScroll,
+    onTravel,
     onTap,
     onPointerDown,
     zoom,
@@ -393,6 +400,7 @@ function BrowserStreamView({
     pointer: view.pointer,
     shownFrame,
     onScroll,
+    onTravel,
     onTap,
     onPointerDown,
     zoom,
@@ -470,6 +478,7 @@ function BrowserStreamView({
       contact: setContact,
       onTap: () => input.current.onTap?.(),
       onScroll: () => input.current.onScroll?.(),
+      onTravel: (dy) => input.current.onTravel?.(dy),
     });
   }, [hostClient, session.id, pointerUsable, resetCursor, setContact]);
   const trackContacts = useCallback(

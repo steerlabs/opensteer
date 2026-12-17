@@ -982,7 +982,7 @@ it("asks where to open Guest only when the Host needs a choice, preserving the a
       guest: true,
       kind: "page",
       url: "https://example.org/",
-      viewport: { width: 393, height: 788 },
+      viewport: { width: 393, height: 852 },
     },
     { typed: true },
   );
@@ -1050,7 +1050,7 @@ it("opens what is typed as a site, or else as a search, with the chosen profile"
       guest: true,
       kind: "page",
       url: "https://example.com/",
-      viewport: { width: 393, height: 788 },
+      viewport: { width: 393, height: 852 },
     },
     { typed: true },
   ]);
@@ -1062,7 +1062,7 @@ it("opens what is typed as a site, or else as a search, with the chosen profile"
       guest: true,
       kind: "page",
       url: "https://www.google.com/search?q=cheap%20flights",
-      viewport: { width: 393, height: 788 },
+      viewport: { width: 393, height: 852 },
     },
   ]);
 });
@@ -1180,7 +1180,7 @@ it.each(["profile", "guest"])(
         kind: "page",
         ...(kind === "guest" ? { guest: true, computerId } : { profileId: work.id }),
         url: "https://example.org/",
-        viewport: { width: 393, height: 788 },
+        viewport: { width: 393, height: 852 },
       },
       { typed: true },
     );
@@ -1233,7 +1233,7 @@ it("remembers the profile chosen from Browse with, and opens sites with it", asy
       kind: "page",
       profileId: work.id,
       url: "https://example.com/",
-      viewport: { width: 393, height: 788 },
+      viewport: { width: 393, height: 852 },
     },
     { typed: true },
   ]);
@@ -1278,7 +1278,7 @@ it("shows the sites of every profile among Recent, each naming and opening in it
       kind: "page",
       profileId: work.id,
       url: "https://www.example.org/",
-      viewport: { width: 393, height: 788 },
+      viewport: { width: 393, height: 852 },
     },
   ]);
   await act(async () => tile("example.org, Personal").click());
@@ -1287,7 +1287,7 @@ it("shows the sites of every profile among Recent, each naming and opening in it
       kind: "page",
       profileId: personal.id,
       url: "https://www.example.org/",
-      viewport: { width: 393, height: 788 },
+      viewport: { width: 393, height: 852 },
     },
   ]);
 });
@@ -1517,7 +1517,7 @@ it("submits krillion.com as Guest offline before native creation settles and kee
     expect(tabId).toMatch(/^bsf_/);
     expect(creating.mock.calls[0]![0]).toMatchObject({
       url,
-      viewport: { width: 393, height: 788 },
+      viewport: { width: 393, height: 852 },
     });
     expect(w.snapshot.tabs.get(tabId)).toMatchObject({ profile: null, url, loading: true });
     expect(w.snapshot.tabs.strip.ordered).toContain(tabId);
