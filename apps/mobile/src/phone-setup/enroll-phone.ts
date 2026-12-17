@@ -1,5 +1,7 @@
+import { accessChangeTarget } from "@opensteer/protocol";
 import {
   accessCopy as words,
+  accessRevision,
   saveAccess,
   setupAccessChanges,
   setupEnrollmentAccess,
@@ -68,7 +70,12 @@ export async function enrollPhone(input: {
     if (live.devices.find((d) => d.deviceId === id)?.access !== "none") return words.conflict;
     const result = await saveAccess(host, live, change);
     if (result.outcome === "conflict") return words.conflict;
-    if (change.kind !== "device" || change.reset) live = await host.getAccess();
+    if (change.kind !== "device" || change.reset) {
+      live = await host.getAccess();
+      // A change made elsewhere since this save, such as a refusal cleared, stops setup too.
+      if (result.revision !== accessRevision(live, accessChangeTarget(change)))
+        return words.conflict;
+    }
   }
   await controller.savePhoneSetup(deploymentId, null);
   return null;

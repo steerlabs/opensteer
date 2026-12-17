@@ -102,10 +102,8 @@ export function HomeSetupStep({
       />
     );
 
-  // The person's changes over what the Home holds: drawn for the screen, and again as setup saves.
-  const drawn = (view: AccessView, computer: MachineSummary) =>
-    edits.reduce(previewAccessChange, startingDraft(view, computer));
-  const current = home && read.data ? drawn(read.data, home) : null;
+  const current =
+    home && read.data ? edits.reduce(previewAccessChange, startingDraft(read.data, home)) : null;
   if (!current)
     return (
       <SetupFrame progress={progress} stepKey="home-access" title={title} width="wide">
@@ -118,25 +116,28 @@ export function HomeSetupStep({
     );
   const device = current.devices[0]!;
 
-  async function save(computer: MachineSummary) {
+  async function save(view: AccessView, drawnFrom: AccessView, runnerId: string) {
     setSaving(true);
     setError(null);
-    const useApps = !!device.apps && device.apps.rule !== "refuse";
+    const target = view.devices[0]!;
+    const useApps = !!target.apps && target.apps.rule !== "refuse";
     try {
-      await applySetupRules(hostClient, (now) => drawn(now, computer), computer.id);
+      await applySetupRules(hostClient, view, runnerId, drawnFrom);
       // Notifications start on; the first one is what asks the system to allow them, so it is
       // sent now, while the person is here to answer.
       if (deploymentId && deviceNotificationsOn(deploymentId))
         void bridge.testNotification().catch(() => undefined);
       record("permissions_choose", "completed", useApps ? undefined : "apps_disabled");
       const needsMacos =
-        device.platform === "macos" &&
+        target.platform === "macos" &&
         useApps &&
         missingMacosGrant(await readMacosGrants(bridge), "apps");
       if (needsMacos) setPhase("macos");
       else onNext();
     } catch (reason) {
       record("permissions_choose", "failed", "save_failed");
+      // What stopped it may be a change made elsewhere: the screen shows what holds now.
+      read.refresh();
       setError(failureWords(reason) ?? "Couldn’t save your choices. Try again.");
     } finally {
       setSaving(false);
@@ -153,7 +154,7 @@ export function HomeSetupStep({
               className="btn btn--primary"
               disabled={saving || !home}
               onClick={() => {
-                if (home) void save(home);
+                if (home && read.data) void save(current, read.data, home.id);
               }}
               type="button"
             >

@@ -373,7 +373,7 @@ function OtherApps({
       <DecisionSelect
         disabled={disabled}
         label="Other apps"
-        onChange={(value) => onChange([other.change(value)])}
+        onChange={(value) => onChange(other.changes(value))}
         options={other.options}
         value={other.value}
       />

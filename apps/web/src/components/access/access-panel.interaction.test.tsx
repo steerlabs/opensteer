@@ -52,9 +52,9 @@ describe("what the panel offers, read from the real rules", () => {
   it("turns Other apps Off into selected, never refused, and follows the preset where it can", () => {
     const other = otherApps(device(draft()))!;
     expect(other.options).toEqual(["allow", "ask", "refuse"]);
-    expect(other.change("refuse")).toMatchObject({ kind: "apps", rule: "selected" });
-    expect(other.change("allow")).toMatchObject({ kind: "apps", rule: null });
-    expect(other.change("ask")).toMatchObject({ kind: "apps", rule: "ask" });
+    expect(other.changes("refuse")).toMatchObject([{ kind: "apps", rule: "selected" }]);
+    expect(other.changes("allow")).toMatchObject([{ kind: "apps", rule: null }]);
+    expect(other.changes("ask")).toMatchObject([{ kind: "apps", rule: "ask" }]);
   });
 
   it("never offers to allow every app where apps share the person's pointer", () => {
@@ -63,7 +63,7 @@ describe("what the panel offers, read from the real rules", () => {
       const other = otherApps(target)!;
       expect(other.options).toEqual(["ask", "refuse"]);
       expect(other.value).toBe("ask");
-      expect(other.change("ask")).toMatchObject({ rule: null });
+      expect(other.changes("ask")).toMatchObject([{ rule: null }]);
       expect(presetChoices(target)[0]?.note).toBe("Asks only before using an app");
     }
   });
@@ -104,11 +104,33 @@ describe("what the panel offers, read from the real rules", () => {
     expect(appChoice(after, notes).value).toBe("refuse");
   });
 
+  it("keeps apps Off that a refused rule overruled when Other apps opens again", () => {
+    const slack = { ...keynote, bundleId: "com.tinyspeck.slackmacgap", displayName: "Slack" };
+    // Slack was allowed before every app was turned Off.
+    const refused = applied(
+      draft(),
+      { kind: "app", deviceId: macBook, app: slack, rule: "allow" },
+      { kind: "apps", deviceId: macBook, rule: "refuse" },
+    );
+    for (const next of ["ask", "allow"] as const) {
+      const changes = otherApps(device(refused))!.changes(next);
+      expect(changes).toMatchObject([
+        { kind: "apps" },
+        { kind: "app", app: { displayName: "Slack" }, rule: null },
+      ]);
+      const after = device(applied(refused, ...changes));
+      expect(otherApps(after)?.value).toBe(next);
+      // Slack follows Other apps now, as every app without a choice of its own does.
+      expect(appChoice(after, slack).value).toBe(next);
+      expect(appChoice(after, keynote).value).toBe(next);
+    }
+  });
+
   it("shows Custom only once something differs, and a preset resets it", () => {
     const start = device(draft());
     expect(presetChoices(start).map((c) => c.value)).toEqual(["allow", "ask", "none"]);
     expect(presetChoices(start).find((c) => c.checked)?.value).toBe("allow");
-    const changed = applied(draft(), otherApps(start)!.change("refuse"));
+    const changed = applied(draft(), ...otherApps(start)!.changes("refuse"));
     expect(accessSummary(device(changed))).toBe("Custom");
     const choices = presetChoices(device(changed));
     expect(choices.at(-1)).toMatchObject({ value: "custom", checked: true, change: null });

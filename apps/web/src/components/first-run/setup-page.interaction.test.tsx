@@ -619,27 +619,55 @@ it("keeps a change made on another device while the person chooses here", async 
   });
 });
 
-it("keeps a change made on another device as Continue is pressed, before it shows here", async () => {
+it("stops when a change made on another device lands as Continue is pressed, and shows it", async () => {
   const { host } = await onHomeWithRules("granted");
   const main = (await host.getAccess()).devices.find((device) => device.main)!;
-  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!;
-  const other = container.querySelector<HTMLSelectElement>('select[aria-label="Other apps"]')!;
+  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!.app;
+  const shown = (label: string) =>
+    container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)?.value;
+  const pick = async (label: string, value: string) => {
+    const select = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+  // Other apps is Off here, and Slack allowed on its own.
   await act(async () => {
-    other.value = "ask";
-    other.dispatchEvent(new Event("change", { bubbles: true }));
+    await host.setAccess({ kind: "apps", deviceId: main.deviceId, rule: "selected" });
+    await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack, rule: "allow" });
+    await vi.waitFor(() => expect(shown("Slack")).toBe("allow"), loaded);
   });
-  // Slack is turned off elsewhere just as setup reads what to save from.
+  // Slack Off now follows Other apps; it is no choice of its own.
+  await pick("Slack", "refuse");
+  // Other apps is allowed elsewhere just as setup reads what to save over.
   const read = host.getAccess.bind(host);
+  const save = vi.spyOn(host, "setAccess");
   vi.spyOn(host, "getAccess").mockImplementationOnce(async (...args) => {
-    await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack.app, rule: "refuse" });
+    await host.setAccess({ kind: "apps", deviceId: main.deviceId, rule: "allow" });
     return read(...args);
   });
   await act(async () => button("Continue").click());
   await act(async () => {
+    await vi.waitFor(
+      () => expect(container.textContent).toContain("This setting changed on another device"),
+      loaded,
+    );
+  });
+  // Nothing of the person's saved, and Slack shows what it would be now.
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(homeNext).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.waitFor(() => expect(shown("Slack")).toBe("allow"), loaded);
+  });
+  await pick("Slack", "refuse");
+  await act(async () => button("Continue").click());
+  await act(async () => {
     await vi.waitFor(() => expect(homeNext).toHaveBeenCalledTimes(1), loaded);
   });
+  // Other apps stays allowed as it was set elsewhere, and Slack is Off as chosen after.
   const apps = (await read()).devices.find((device) => device.main)!.apps!;
-  expect(apps.own).toBe("ask");
+  expect(apps.own).toBe("allow");
   expect(apps.set.find((row) => row.app.displayName === "Slack")).toMatchObject({
     rule: "refuse",
   });

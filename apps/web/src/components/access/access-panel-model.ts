@@ -93,6 +93,17 @@ export function changedParts(device: AccessDeviceView) {
 }
 
 /**
+ * Choices a refused rule overruled for apps other than `except`: leaving the refusal clears them,
+ * so those apps stay Off as the screen showed them rather than waking up.
+ */
+function overruled(device: AccessDeviceView, except: string | null = null): AccessChange[] {
+  if (device.access === "none" || device.apps?.rule !== "refuse") return [];
+  return device.apps.set
+    .filter((item) => item.rule !== "refuse" && appRow(device, item.app).key !== except)
+    .map((item) => ({ ...appRow(device, item.app).target, rule: null }));
+}
+
+/**
  * "Other apps": every app without a choice of its own, including apps installed later. Null where
  * the device has no apps to control.
  */
@@ -111,12 +122,15 @@ export function otherApps(device: AccessDeviceView) {
     value,
     // Allowing every app is only possible where apps don't share the person's pointer: a Mac.
     options: canAllowAll ? (["allow", "ask", "refuse"] as const) : (["ask", "refuse"] as const),
-    change: (next: AccessDecision): AccessChange => {
+    changes: (next: AccessDecision): AccessChange[] => {
       // Off is `selected`, never `refuse`: a refused rule would override every app set on its own.
       const rule = next === "refuse" ? "selected" : next;
       // Where apps can't all be allowed, the preset already asks for each one.
       const follows = rule === inherited || (rule === "ask" && !canAllowAll);
-      return { kind: "apps", deviceId: device.deviceId, rule: follows ? null : rule };
+      return [
+        { kind: "apps", deviceId: device.deviceId, rule: follows ? null : rule },
+        ...overruled(device),
+      ];
     },
   };
 }
@@ -132,12 +146,9 @@ export function appChoice(device: AccessDeviceView, identity: DesktopAppIdentity
       if (device.access === "none" || device.apps?.rule !== "refuse" || next === "refuse")
         return [row.change(next)];
       // A refused rule wins over every app, so letting one app in turns the others Off instead.
-      // What it overruled for other apps is cleared, never woken: they stay Off as shown.
       const opened: AccessChange[] = [
         { kind: "apps", deviceId: device.deviceId, rule: "selected" },
-        ...device.apps.set
-          .filter((item) => item.rule !== "refuse" && appRow(device, item.app).key !== row.key)
-          .map((item): AccessChange => ({ ...appRow(device, item.app).target, rule: null })),
+        ...overruled(device, row.key),
       ];
       const after = opened.reduce(previewAccessChange, { devices: [device], plugins: [] });
       return [...opened, appRow(after.devices[0]!, identity).change(next)];

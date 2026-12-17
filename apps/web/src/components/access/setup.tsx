@@ -22,19 +22,22 @@ import type { AppSource } from "./access-panel.js";
  * against the revision it was read at, in an order where a sequence that stops leaves nothing more
  * open than before and as chosen (`setupSaveOrder`). A failed save stops it.
  *
- * `choose` draws the draft from the access the saves start from, so one drawn over what the Home
- * holds keeps a change made elsewhere until the moment setup saves.
+ * `drawnFrom` is the access a draft was drawn over, as the person saw it. If this computer's
+ * access changed since, nothing saves: the person sees the change before choosing again.
  */
 export async function applySetupRules(
   client: HostClient,
-  choose: (current: AccessView) => AccessView,
+  draft: AccessView,
   runnerId: string,
+  drawnFrom?: AccessView,
 ) {
-  const current = await client.getAccess();
-  const draft = choose(current);
   const choice = draft.devices[0]!;
+  const current = await client.getAccess();
   const target = current.devices.find((d) => d.deviceId === runnerId);
   if (!target) throw new Refusal("This computer isn’t ready yet. Try again.");
+  // Every change setup makes is to this computer, so its revision covers them all.
+  const drawn = drawnFrom?.devices.find((d) => d.deviceId === runnerId);
+  if (drawnFrom && drawn?.revision !== target.revision) throw new Refusal(words.conflict);
   let latest = current;
   const id = target.deviceId;
   const chosen = setupAccessChanges(draft, choice, id);
