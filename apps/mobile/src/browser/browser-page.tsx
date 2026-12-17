@@ -14,7 +14,7 @@ import {
   useBrowserSleep,
   useBrowserViewerSurface,
   useHostSelector,
-  usePlaceActivity,
+  usePlaceActingTasks,
   useTabPreviewImage,
   useTabStrip,
 } from "@opensteer/client/react";
@@ -243,8 +243,6 @@ export function BrowserPage(props: {
   const { interactive } = props.presence;
   const surfaceId = BrowserSurfaceIdSchema.parse(tabId);
   useNativeBarAway();
-  // The local WebView can scroll underneath its controls. A stream needs a measured,
-  // unobscured rectangle for both the picture and the input coordinates.
   const local =
     (props.nativeContent !== undefined && props.nativeContent !== null) ||
     props.localExpired === true;
@@ -695,7 +693,7 @@ export function BrowserPage(props: {
   const viewport = pageViewport(rested, supportsMobile, siteMode.desktop);
   // Activity and an explicit agent size are independent. Opening a page to
   // watch a running task must leave its breakpoints and coordinates intact.
-  const acting = usePlaceActivity(hostClient, tabId).length > 0;
+  const acting = usePlaceActingTasks(hostClient, tabId).length > 0;
   const agentInControl = acting || viewer?.sizedByAgent === true;
   const canClaimFit = sizeOwner === "other" || agentInControl;
   const compactLayout = supportsMobile && rested.width > 0 && rested.width < regularWidth;
@@ -1579,6 +1577,12 @@ export function BrowserPage(props: {
       onSearch={searchErrorHost}
     />
   ) : null;
+  const restoreBar = () => {
+    // The pill is outside the stream. End its fling just as a touch on the picture would,
+    // or the next wheel step can immediately shrink the bar again.
+    if (!local) setInputEpoch((value) => value + 1);
+    expandBar();
+  };
   // An unpaired page's bars float over its edges, the same over a page on this phone and a
   // streamed one. The foot also carries what stands on the bar, and rides it as it shrinks.
   const floatingHead =
@@ -1589,6 +1593,7 @@ export function BrowserPage(props: {
         edge="top"
         floating={addressOpen ? null : floating}
         label={expandLabel}
+        onExpand={restoreBar}
         onHeight={onHeadHeight}
         testID="page-head-floating"
       />
@@ -1600,6 +1605,7 @@ export function BrowserPage(props: {
       floating={floats && !top && !addressOpen ? floating : null}
       label={expandLabel}
       lead={lead}
+      onExpand={restoreBar}
       onHeight={onFootHeight}
       outset={footOutset}
       sides={sides}
@@ -2125,6 +2131,13 @@ function usePageZoom(
 
 const settle = { damping: 24, stiffness: 240 } as const;
 
+// Worklets capture their helpers at definition time, before later declarations are initialized.
+/** Keeps a zoomed picture covering its own place: no gap opens at either edge. */
+function clampTo(offset: number, size: number, scale: number): number {
+  "worklet";
+  return Math.min(0, Math.max(size - size * Math.max(scale, 1), offset));
+}
+
 /**
  * Where a pinch puts the picture: the point of the page that was under the
  * fingers when the pinch began stays under them as they spread and move.
@@ -2149,12 +2162,6 @@ export function pinched(
     x: clampTo(now.focalX - pageX * scale, size.width, scale),
     y: clampTo(now.focalY - pageY * scale, size.height, scale),
   };
-}
-
-/** Keeps a zoomed picture covering its own place: no gap opens at either edge. */
-function clampTo(offset: number, size: number, scale: number): number {
-  "worklet";
-  return Math.min(0, Math.max(size - size * Math.max(scale, 1), offset));
 }
 
 /**

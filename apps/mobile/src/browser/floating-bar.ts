@@ -27,6 +27,19 @@ export interface BarScroll {
 
 export const barShown: BarScroll = { from: 0, shrunk: false };
 
+// Worklets capture their helpers at definition time, before later declarations are initialized.
+/**
+ * The bar after the person's own reading took them to `y`: it shrinks once they have read
+ * `travel` down from where they last turned, and returns once they head back as far. A page
+ * streamed from elsewhere has only this: this phone hears how far the person scrolled it,
+ * never where it is or where it ends, so `y` is the sum of their travel over it.
+ */
+export function travelBar(state: BarScroll, y: number): BarScroll {
+  "worklet";
+  if (state.shrunk ? y > state.from : y < state.from) return { from: y, shrunk: state.shrunk };
+  return Math.abs(y - state.from) < travel ? state : { from: y, shrunk: !state.shrunk };
+}
+
 /**
  * The bar after the page moved to `page.y`. Only the person's own scrolling shrinks or returns
  * it; an agent, a restored position or the keyboard moving the page leaves it as it is, but
@@ -42,18 +55,6 @@ export function nextBar(
     return state.shrunk || state.from !== y ? { from: y, shrunk: false } : state;
   if (!person) return state.from === y ? state : { from: y, shrunk: state.shrunk };
   return travelBar(state, y);
-}
-
-/**
- * The bar after the person's own reading took them to `y`: it shrinks once they have read
- * `travel` down from where they last turned, and returns once they head back as far. A page
- * streamed from elsewhere has only this: this phone hears how far the person scrolled it,
- * never where it is or where it ends, so `y` is the sum of their travel over it.
- */
-export function travelBar(state: BarScroll, y: number): BarScroll {
-  "worklet";
-  if (state.shrunk ? y > state.from : y < state.from) return { from: y, shrunk: state.shrunk };
-  return Math.abs(y - state.from) < travel ? state : { from: y, shrunk: !state.shrunk };
 }
 
 /** What a swipe in from the page's leading edge does: back through the page, else out of the tab. */

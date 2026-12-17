@@ -99,7 +99,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
   let stopFrame: (() => void) | null = null;
   let stopMotionFrame: (() => void) | null = null;
   let pendingDrag = false;
-  let pendingWheel: { point: Point; dx: number; dy: number } | null = null;
+  let pendingWheel: { point: Point; dx: number; dy: number; travel?: number[] } | null = null;
   let lastWheelSentAt = -Infinity;
   const schedule =
     options.schedule ??
@@ -137,6 +137,11 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
           Math.max(-100000, Math.min(100000, queued.dy)),
         );
     if (!ok) cancel();
+    // A paced wheel may wait for the next frame, or be discarded before it goes out.
+    // Keep its individual screen samples in order, but only count them once accepted.
+    else if (queued?.travel && options.onTravel) {
+      for (const dy of queued.travel) options.onTravel(dy);
+    }
     return ok;
   };
   const sendMotion = () => {
@@ -358,9 +363,8 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
       } else {
         pendingWheel = { point: current.point, dx, dy };
       }
+      if (options.onTravel) (pendingWheel.travel ??= []).push(travel);
       sendMotion();
-      // A refused send cancels the gesture: nothing it carried reached the page.
-      if (held === current) options.onTravel?.(travel);
     },
     release() {
       const current = held;

@@ -374,6 +374,7 @@ export const PageEdge = memo(function PageEdge(
         readonly edge: "top";
         readonly floating: FloatingBar | null;
         readonly label: string;
+        readonly onExpand: () => void;
         readonly onHeight: (height: number) => void;
         readonly testID?: string;
       }
@@ -383,6 +384,7 @@ export const PageEdge = memo(function PageEdge(
         readonly floating: FloatingBar | null;
         readonly label: string;
         readonly lead?: ReactNode;
+        readonly onExpand: () => void;
         readonly onHeight: (height: number) => void;
         readonly outset: number;
         readonly sides?: { readonly left: number; readonly right: number };
@@ -435,7 +437,7 @@ export const PageEdge = memo(function PageEdge(
         accessibilityLabel={props.label}
         accessibilityRole="button"
         hitSlop={expandArea.hitSlop}
-        onPress={floating?.expand}
+        onPress={props.onExpand}
         style={expandArea.style}
         testID="page-expand-pill"
       />

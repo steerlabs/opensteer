@@ -784,6 +784,7 @@ vi.mock("../computers/phone-display-native.js", () => ({
 vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../browser/browser-stream.js")>()),
   BrowserStream: ({
+    inputEpoch,
     onPicture,
     onPageSize,
     onScroll,
@@ -796,6 +797,7 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
     tabId,
     zoomScale,
   }: {
+    inputEpoch?: string;
     onPicture?: (state: "ready" | "protected") => void;
     onPageSize?: (size: { width: number; height: number }) => void;
     onScroll?: () => void;
@@ -814,6 +816,7 @@ vi.mock("../browser/browser-stream.js", async (importOriginal) => ({
         <div
           data-active={active}
           data-expected-surface={tabId ?? "current"}
+          data-input-epoch={inputEpoch}
           data-zoom-scale={zoomScale}
         >
           Viewing {session.id}
@@ -2033,6 +2036,7 @@ describe("mobile pages", () => {
 
   it("keeps a cold swipe covered until the declared mobile layout and decoded geometry agree", async () => {
     motion.reduced = false;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       state.layout = { width: 382, height: 575 };
       let next: BrowserViewerSurface | undefined;
@@ -2067,6 +2071,7 @@ describe("mobile pages", () => {
       press(container, "Show picture");
       expect(preview()).toBeNull();
     } finally {
+      vi.useRealTimers();
       motion.reduced = true;
     }
   });
@@ -2074,6 +2079,10 @@ describe("mobile pages", () => {
   it.each([599, 600])(
     "keeps toolbar placement and submits the address to the activated page at %i points",
     async (width) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       state.layout = state.window = { width, height: 900 };
       const send = vi.fn();
       state.hostClient = { sendBrowserCommand: send, browserPreferences: {} };
@@ -4095,6 +4104,54 @@ describe("native page layout and controls", () => {
         container.querySelector<HTMLElement>(`[data-testid="${testID}"]`)?.dataset["style"] ?? "{}",
       ) as Record<string, unknown>;
 
+    it("does not redraw the page for an acting task's pointer updates", async () => {
+      const chosen = mailSession("chosen");
+      const tabId = chosen.pages[0]!.id;
+      const listeners = new Set<() => void>();
+      const threadId = createId("thread");
+      const runId = createId("run");
+      const sample = (x: number): readonly PlaceActivity[] => [
+        {
+          placeKey: tabId,
+          tabId: TabIdSchema.parse(tabId),
+          threadId,
+          runId,
+          pointer: { x, y: 0.5 },
+          seq: 1,
+          generation: 1,
+          geometryRevision: 1,
+          order: 1,
+          at: 1000,
+          expiresAt: 2000,
+        },
+      ];
+      let current = sample(0);
+      state.hostClient = {
+        sendBrowserCommand: vi.fn(),
+        browserPreferences: {},
+        placeActivity: (id: string) => (id === tabId ? current : nobodyActing),
+        subscribePlaceActivity: (id: string, listener: () => void) => {
+          if (id === tabId) listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      };
+      const opened = await setup({ sessionId: chosen.id, tabId });
+      state.snapshot = snapshot([chosen]);
+      await opened.render();
+      expect(listeners.size).toBeGreaterThan(0);
+      const before = state.renders.browserPage;
+      current = sample(0.5);
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+      expect(state.renders.browserPage).toBe(before);
+      current = nobodyActing;
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+      expect(state.renders.browserPage).toBeGreaterThan(before);
+    });
+
     it("reaches the screen's foot under a bar that shrinks as the person reads down, never resizing the page", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
@@ -4124,16 +4181,23 @@ describe("native page layout and controls", () => {
           paddingBottom: 34,
         });
 
+        const inputEpoch = () =>
+          container.querySelector("[data-input-epoch]")?.getAttribute("data-input-epoch");
+        const initial = inputEpoch();
+        const renders = state.renders.browserPage;
         press(container, "Read down the page");
         expect(pill(container)).not.toBeNull();
+        expect(state.renders.browserPage).toBe(renders);
+        expect(inputEpoch()).toBe(initial);
         press(container, "Read down the page");
         press(container, "Read up the page");
         expect(pill(container)).toBeNull();
         press(container, "Read down the page");
         expect(pill(container)).not.toBeNull();
-        // The shrunk bar is one tap from whole.
+        // A tap on the pill ends any outstanding fling so its tail cannot shrink the bar again.
         act(() => (pill(container) as HTMLElement).click());
         expect(pill(container)).toBeNull();
+        expect(inputEpoch()).not.toBe(initial);
 
         act(() => void vi.advanceTimersByTime(1000));
         expect(send).toHaveBeenCalledOnce();

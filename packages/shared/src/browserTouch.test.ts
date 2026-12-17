@@ -141,6 +141,25 @@ describe("streamed finger input", () => {
     vi.advanceTimersByTime(1300);
     expect(onTravel).not.toHaveBeenCalled();
   });
+  it.each(["refused", "cancelled", "accepted"])(
+    "reports paced drag samples only once their wheel is accepted (%s)",
+    (outcome) => {
+      const { gesture, start, wheel, onTravel } = setup("ios", 8);
+      start();
+      gesture.move({ point: "page", x: 50, y: 140 });
+      vi.advanceTimersByTime(4);
+      gesture.move({ point: "page", x: 50, y: 130 });
+      vi.advanceTimersByTime(4);
+      gesture.move({ point: "page", x: 50, y: 114 });
+      expect(wheel).toHaveBeenCalledOnce();
+      expect(onTravel.mock.calls).toEqual([[10]]);
+      if (outcome === "cancelled") gesture.cancel();
+      if (outcome === "refused") wheel.mockReturnValue(false);
+      vi.advanceTimersByTime(8);
+      expect(wheel).toHaveBeenCalledTimes(outcome === "cancelled" ? 1 : 2);
+      expect(onTravel.mock.calls).toEqual(outcome === "accepted" ? [[10], [10], [16]] : [[10]]);
+    },
+  );
   it("integrates the same distance at different display cadences and decelerates faster on Android", () => {
     const total = (platform: "ios" | "android", frameMs: number) => {
       const { scroll, wheel } = setup(platform, frameMs);
