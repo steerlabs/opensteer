@@ -1854,9 +1854,11 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
   const cleared = steps[signed + 1];
   assert.equal(cleared.name, "Clear Azure signing session before verification");
   assert.equal(cleared.if, "always()");
+  assert.equal(cleared["continue-on-error"], undefined);
   assert.match(cleared.run, /az logout/);
   assert.match(cleared.run, /Remove-Item -LiteralPath \$config -Recurse -Force/);
   assert.equal(steps.at(-1).if, "always()");
+  assert.equal(steps.at(-1)["continue-on-error"], true);
   assert.equal(steps.at(-1).run, cleared.run);
   assert.doesNotMatch(
     JSON.stringify(steps.slice(signed + 2, -1)),

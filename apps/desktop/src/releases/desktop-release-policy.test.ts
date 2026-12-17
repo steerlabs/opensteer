@@ -284,6 +284,25 @@ describe("Desktop release policy", () => {
           platformToTargets: new Map([[{ name: "windows" }, new Set(["dir"])]]),
         }),
       ).resolves.toEqual([]);
+      // Unsigned NSIS proof builds still verify unversioned installer name and blockmap.
+      const root = await mkdtemp(path.join(tmpdir(), "opensteer-unsigned-nsis-"));
+      temporaryDirectories.push(root);
+      const installer = path.join(root, "Opensteer-win-x64-setup.exe");
+      const blockmap = `${installer}.blockmap`;
+      await writeFile(installer, "exe");
+      await writeFile(blockmap, "blockmap");
+      await expect(
+        verifyWindowsInstaller({
+          artifactPaths: [installer, blockmap],
+          platformToTargets: new Map([[{ name: "windows" }, new Set(["nsis"])]]),
+        }),
+      ).resolves.toEqual([]);
+      await expect(
+        verifyWindowsInstaller({
+          artifactPaths: [installer],
+          platformToTargets: new Map([[{ name: "windows" }, new Set(["nsis"])]]),
+        }),
+      ).rejects.toThrow(/Opensteer-win-x64-setup\.exe\.blockmap/u);
     } finally {
       if (originalRelease === undefined) delete process.env.OPENSTEER_DESKTOP_RELEASE;
       else process.env.OPENSTEER_DESKTOP_RELEASE = originalRelease;

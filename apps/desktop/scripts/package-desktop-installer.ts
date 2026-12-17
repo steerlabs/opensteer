@@ -28,6 +28,10 @@ const { desktopReleaseMetadata } = require("./desktop-release-metadata.cjs") as 
  */
 export async function packageDesktopInstaller(operatingSystem: "linux" | "win32"): Promise<void> {
   const unsigned = process.argv.includes("--unsigned");
+  const installer = process.argv.includes("--installer");
+  if (installer && !unsigned) throw new Error("--installer requires --unsigned.");
+  if (installer && operatingSystem !== "win32")
+    throw new Error("--installer is only supported on Windows.");
   const packageManager = requiredEnvironmentValue(
     process.env,
     "npm_execpath",
@@ -88,7 +92,7 @@ export async function packageDesktopInstaller(operatingSystem: "linux" | "win32"
     "exec",
     "electron-builder",
     operatingSystem === "win32" ? "--win" : "--linux",
-    ...(unsigned ? ["--dir"] : []),
+    ...(unsigned && !installer ? ["--dir"] : []),
     "--config",
     "electron-builder.yml",
     // The package name names the NSIS install directory (`%LOCALAPPDATA%\Programs\opensteer`)
@@ -103,7 +107,7 @@ export async function packageDesktopInstaller(operatingSystem: "linux" | "win32"
     ...releaseMetadata.builderArguments,
     architecture.builderFlag,
   ]);
-  if (unsigned) return;
+  if (unsigned && !installer) return;
   const feed = await writeDesktopUpdateFeed({
     directory: path.join(desktopDirectory, "release"),
     operatingSystem,

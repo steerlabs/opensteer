@@ -508,6 +508,94 @@ function windowsPackageVersion(channel: Channel, version: string) {
   return version + (channel === "beta" ? "-insider" : "");
 }
 
+export async function extractWindowsInstallerPayload(
+  input: {
+    readonly installer: string;
+    readonly temp: string;
+    readonly sevenZip?: string;
+    readonly env?: NodeJS.ProcessEnv;
+  },
+  run: Run = runBounded,
+): Promise<{
+  readonly app: string;
+  readonly executable: string;
+  readonly resources: string;
+  readonly orderedPrograms: readonly string[];
+}> {
+  const env = input.env ?? process.env;
+  const sevenZip = input.sevenZip ?? defaultSevenZip(env);
+  const command: Run = (exe, args, options) => run(exe, args, { timeoutMs: 600_000, ...options });
+  const packages = (await archiveEntries(sevenZip, input.installer, command)).filter(
+    ({ path: entry }) => /^\$PLUGINSDIR\/app-[^/]+\.7z$/u.test(entry),
+  );
+  if (packages.length !== 1 || packages[0]!.path !== "$PLUGINSDIR/app-64.7z")
+    throw new Error("The installer must carry exactly one x64 app package");
+  const nsis = path.join(input.temp, "installer");
+  await mkdir(nsis);
+  await command(sevenZip, ["e", "-y", `-o${nsis}`, "--", input.installer, packages[0]!.raw]);
+  const appPackage = path.join(nsis, "app-64.7z");
+  await requireRegularFile(appPackage, "The installer's app package");
+  await archiveEntries(sevenZip, appPackage, command);
+  const app = path.join(input.temp, "app");
+  await mkdir(app);
+  await command(sevenZip, ["x", "-y", `-o${app}`, "--", appPackage]);
+  const executable = path.join(app, "Opensteer.exe");
+  await requireRegularFile(executable, "The installed executable");
+  const resources = path.join(app, "resources");
+  const extracted = await extractedWindowsPrograms(app);
+  const orderedPrograms = [executable, ...extracted.filter((file) => file !== executable)];
+  return { app, executable, resources, orderedPrograms };
+}
+
+export async function verifyWindowsAppArchive(input: {
+  readonly resources: string;
+  readonly channel: Channel;
+  readonly version: string;
+  readonly sourceSha: string;
+  readonly readAsarFile?: (archive: string, file: string) => Buffer;
+}): Promise<void> {
+  const channel = channelSchema.parse(input.channel);
+  const version = versionSchema.parse(input.version);
+  const sourceSha = sourceShaSchema.parse(input.sourceSha);
+  const packageVersion = windowsPackageVersion(channel, version);
+  const readAsarFile = input.readAsarFile ?? defaultAsarReader;
+  const asar = path.join(input.resources, "app.asar");
+  await requireRegularFile(asar, "The app archive");
+  const manifest = z
+    .object({
+      name: z.literal("opensteer"),
+      version: z.string(),
+      opensteerBuild: z.object({ version: z.string(), sourceRevision: z.string() }),
+    })
+    .parse(JSON.parse(readAsarFile(asar, "package.json").toString("utf8")));
+  if (manifest.version !== packageVersion || manifest.opensteerBuild.version !== version)
+    throw new Error("App versions disagree");
+  if (manifest.opensteerBuild.sourceRevision !== sourceSha)
+    throw new Error("Source revision disagrees");
+}
+
+export async function verifyWindowsUpdateFiles(input: {
+  readonly installer: string;
+  readonly feed: string;
+  readonly blockmap?: string;
+  readonly blockmapOut: string;
+  readonly channel: Channel;
+  readonly version: string;
+}): Promise<{ readonly sha512: string; readonly size: number }> {
+  const channel = channelSchema.parse(input.channel);
+  const version = versionSchema.parse(input.version);
+  const packageVersion = windowsPackageVersion(channel, version);
+  const { sha512, size } = await buildBlockMap(input.installer, "gzip", input.blockmapOut);
+  if (input.blockmap && !(await readFile(input.blockmap)).equals(await readFile(input.blockmapOut)))
+    throw new Error("The supplied blockmap is not the installer's");
+  const built = windowsFeedSchema(packageVersion).parse(
+    parseYaml(await readFile(input.feed, "utf8")),
+  );
+  if (built.sha512 !== sha512 || built.files[0].sha512 !== sha512 || built.files[0].size !== size)
+    throw new Error("The updater feed does not describe this installer");
+  return { sha512, size };
+}
+
 /**
  * Freezes the signed NSIS installer into a new directory and proves, on those exact bytes and
  * on the app they install, what the Mac `prepare` proves of its archive: signature and
@@ -560,7 +648,6 @@ export async function prepareWindows(
   const { verifyWindowsSignatures, verifyWindowsPackageSignatures } = defaultWindowsSigningModule();
   const verifyUpdaterSignature = tools.verifyUpdaterSignature ?? defaultUpdaterSignatureVerifier();
   const readAsarFile = tools.readAsarFile ?? defaultAsarReader;
-  const command: Run = (exe, args, options) => run(exe, args, { timeoutMs: 600_000, ...options });
   const checkUpdaterSignature = async (file: string) => {
     // The installed app's updater refuses a downloaded installer this check rejects.
     const refusal = await verifyUpdaterSignature([publisherName], file);
@@ -591,31 +678,16 @@ export async function prepareWindows(
     const frozen = path.join(canonicalOut, WINDOWS_INSTALLER_NAME);
     await copyFile(installer, frozen, constants.COPYFILE_EXCL);
     await signed(frozen);
-    const packages = (await archiveEntries(sevenZip, frozen, command)).filter(({ path: entry }) =>
-      /^\$PLUGINSDIR\/app-[^/]+\.7z$/u.test(entry),
+    const { app, executable, resources, orderedPrograms } = await extractWindowsInstallerPayload(
+      { installer: frozen, temp, sevenZip, env },
+      run,
     );
-    if (packages.length !== 1 || packages[0]!.path !== "$PLUGINSDIR/app-64.7z")
-      throw new Error("The installer must carry exactly one x64 app package");
-    const nsis = path.join(temp, "installer");
-    await mkdir(nsis);
-    await command(sevenZip, ["e", "-y", `-o${nsis}`, "--", frozen, packages[0]!.raw]);
-    const appPackage = path.join(nsis, "app-64.7z");
-    await requireRegularFile(appPackage, "The installer's app package");
-    await archiveEntries(sevenZip, appPackage, command);
-    const app = path.join(temp, "app");
-    await mkdir(app);
-    await command(sevenZip, ["x", "-y", `-o${app}`, "--", appPackage]);
-    const executable = path.join(app, "Opensteer.exe");
-    await requireRegularFile(executable, "The installed executable");
-    const resources = path.join(app, "resources");
-    const extracted = await extractedWindowsPrograms(app);
     // NSIS adds `resources/elevate.exe` after electron-builder's `afterSign` hook, so check
     // every PE file the installer actually unpacks against its pinned publisher (release identity
     // or pinned upstream vendor DN) in one Authenticode run. `launch-tooling` runs from `main`
     // HEAD while Stable promotions rebuild an older Insider commit, so allowlisted paths also
     // accept the Desktop release identity here without lowering trust.
-    const orderedPrograms = [executable, ...extracted.filter((file) => file !== executable)];
-    verifyWindowsPackageSignatures(app, orderedPrograms, {
+    verifyWindowsPackageSignatures(app, [...orderedPrograms], {
       expectedPublisher: publisherName,
       requireTimestamp: true,
       allowReleaseIdentityForUpstream: true,
@@ -637,29 +709,19 @@ export async function prepareWindows(
     if (updater.host !== undefined && !input.allowPrivateFeed)
       throw new Error("Private updater host requires --allow-private-feed");
     const privateFeed = updater.host !== undefined;
-    const asar = path.join(resources, "app.asar");
-    await requireRegularFile(asar, "The app archive");
-    const manifest = z
-      .object({
-        name: z.literal("opensteer"),
-        version: z.string(),
-        opensteerBuild: z.object({ version: z.string(), sourceRevision: z.string() }),
-      })
-      .parse(JSON.parse(readAsarFile(asar, "package.json").toString("utf8")));
-    if (manifest.version !== packageVersion || manifest.opensteerBuild.version !== version)
-      throw new Error("App versions disagree");
-    if (manifest.opensteerBuild.sourceRevision !== sourceSha)
-      throw new Error("Source revision disagrees");
-    const blockmap = path.join(out, WINDOWS_BLOCKMAP_NAME);
-    const { sha512, size } = await buildBlockMap(frozen, "gzip", blockmap);
-    if (input.blockmap && !(await readFile(input.blockmap)).equals(await readFile(blockmap)))
-      throw new Error("The supplied blockmap is not the installer's");
-    const built = windowsFeedSchema(packageVersion).parse(parseYaml(await readFile(feed, "utf8")));
-    if (built.sha512 !== sha512 || built.files[0].sha512 !== sha512 || built.files[0].size !== size)
-      throw new Error("The updater feed does not describe this installer");
+    await verifyWindowsAppArchive({ resources, channel, version, sourceSha, readAsarFile });
+    const blockmap = path.join(canonicalOut, WINDOWS_BLOCKMAP_NAME);
+    const { sha512, size } = await verifyWindowsUpdateFiles({
+      installer: frozen,
+      feed,
+      ...(input.blockmap ? { blockmap: input.blockmap } : {}),
+      blockmapOut: blockmap,
+      channel,
+      version,
+    });
     // GitHubProvider prepends its release-download path, including on private hosts.
     await writeFile(
-      path.join(out, windowsFeedName(channel)),
+      path.join(canonicalOut, windowsFeedName(channel)),
       stringifyYaml({
         version: packageVersion,
         files: [{ url: WINDOWS_INSTALLER_NAME, sha512, size }],
@@ -672,7 +734,7 @@ export async function prepareWindows(
     const assets = Object.fromEntries(
       await Promise.all(
         windowsAssetsFor(channel).map(
-          async (name) => [name, await sha256File(path.join(out, name))] as const,
+          async (name) => [name, await sha256File(path.join(canonicalOut, name))] as const,
         ),
       ),
     );
@@ -686,7 +748,7 @@ export async function prepareWindows(
       publisherName,
       assets,
     });
-    await writeFile(path.join(out, "windows.json"), `${JSON.stringify(part, null, 2)}\n`);
+    await writeFile(path.join(canonicalOut, "windows.json"), `${JSON.stringify(part, null, 2)}\n`);
     return part;
   } catch (error) {
     // Only a directory this call created: a refused installer leaves no release evidence.

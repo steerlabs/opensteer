@@ -568,9 +568,11 @@ const embeddedAuthenticodeSource = [
   "public sealed class OpensteerEmbeddedSignature {",
   "  public bool NoEmbeddedSignature;",
   "  public string Status;",
+  "  public string HResult;",
   "  public string Subject;",
   "  public string Issuer;",
   "  public bool Timestamped;",
+  "  public string TimestampError;",
   "  public string[] Ekus;",
   "}",
   "",
@@ -611,6 +613,20 @@ const embeddedAuthenticodeSource = [
   "    public IntPtr pwszURLReference;",
   "    public uint dwProvFlags;",
   "    public uint dwUIContext;",
+  "  }",
+  "",
+  "  [StructLayout(LayoutKind.Sequential)]",
+  "  private struct CRYPT_PROVIDER_SGNR {",
+  "    public uint cbStruct;",
+  "    public System.Runtime.InteropServices.ComTypes.FILETIME sftVerifyAsOf;",
+  "    public uint csCertChain;",
+  "    public IntPtr pasCertChain;",
+  "    public uint dwSignerType;",
+  "    public IntPtr psSigner;",
+  "    public uint dwError;",
+  "    public uint csCounterSigners;",
+  "    public IntPtr pasCounterSigners;",
+  "    public IntPtr pChainContext;",
   "  }",
   "",
   "  [StructLayout(LayoutKind.Sequential)]",
@@ -685,6 +701,7 @@ const embeddedAuthenticodeSource = [
   "      OpensteerEmbeddedSignature result = new OpensteerEmbeddedSignature();",
   "      result.NoEmbeddedSignature = (error == TRUST_E_NOSIGNATURE);",
   "      result.Status = MapStatus(error);",
+  '      result.HResult = string.Format("0x{0:X8}", error);',
   "      result.Ekus = new string[0];",
   "",
   "      if (hasState) {",
@@ -709,8 +726,12 @@ const embeddedAuthenticodeSource = [
   "              }",
   "            }",
   "            IntPtr pCounter = WTHelperGetProvSignerFromChain(pProvData, 0u, true, 0u);",
-  "            using (X509Certificate2 timestamper = ReadCert(pCounter)) {",
-  "              result.Timestamped = (timestamper != null);",
+  "            if (pCounter != IntPtr.Zero) {",
+  "              CRYPT_PROVIDER_SGNR counterSgnr = (CRYPT_PROVIDER_SGNR)Marshal.PtrToStructure(pCounter, typeof(CRYPT_PROVIDER_SGNR));",
+  '              result.TimestampError = string.Format("0x{0:X8}", counterSgnr.dwError);',
+  "              using (X509Certificate2 timestamper = ReadCert(pCounter)) {",
+  "                result.Timestamped = (timestamper != null && counterSgnr.dwError == 0u);",
+  "              }",
   "            }",
   "          }",
   "        }",
@@ -744,14 +765,17 @@ const authenticodeScript = [
   "  $embedded = [OpensteerEmbeddedAuthenticode]::Read([string]$file)",
   "  if (-not $embedded.NoEmbeddedSignature) {",
   "    $status = [string]$embedded.Status",
+  "    $hresult = $embedded.HResult",
   "    $signatureType = if ($null -ne $embedded.Subject) { 'Authenticode' } else { 'None' }",
   "    $subject = $embedded.Subject",
   "    $issuer = $embedded.Issuer",
   "    $timestamped = [bool]$embedded.Timestamped",
+  "    $timestampError = $embedded.TimestampError",
   "    $ekus = [string[]]@($embedded.Ekus)",
   "  } else {",
   "    $signature = Get-AuthenticodeSignature -LiteralPath $file",
   "    $status = [string]$signature.Status",
+  "    $hresult = $embedded.HResult",
   "    $signatureType = [string]$signature.SignatureType",
   "    if ($signatureType -eq 'Authenticode') { $signatureType = 'None' }",
   "    $certificate = $signature.SignerCertificate",
@@ -759,6 +783,7 @@ const authenticodeScript = [
   "    $subject = $null",
   "    $issuer = $null",
   "    $timestamped = ($null -ne $signature.TimeStamperCertificate)",
+  "    $timestampError = $null",
   "    if ($null -ne $certificate) {",
   "      $subject = $certificate.Subject",
   "      $issuer = $certificate.Issuer",
@@ -767,7 +792,7 @@ const authenticodeScript = [
   "        ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value })",
   "    }",
   "  }",
-  "  [pscustomobject]@{ path = [string]$file; status = $status; signatureType = $signatureType; subject = $subject; issuer = $issuer; timestamped = $timestamped; ekus = $ekus }",
+  "  [pscustomobject]@{ path = [string]$file; status = $status; hresult = $hresult; signatureType = $signatureType; subject = $subject; issuer = $issuer; timestamped = $timestamped; timestampError = $timestampError; ekus = $ekus }",
   "}",
   "$json = ConvertTo-Json -InputObject ([object[]]@($results)) -Depth 4 -Compress",
   "[IO.File]::WriteAllText($env:OPENSTEER_AUTHENTICODE_OUTPUT, $json, [Text.UTF8Encoding]::new($false))",
@@ -868,20 +893,27 @@ function authenticodeSignerIdentity(signature, file, policy = {}) {
   } = policy;
   if (!signature || signature.path !== file)
     throw new Error(`No Authenticode signature was reported for ${file}.`);
-  if (signature.status !== "Valid")
+  if (signature.status !== "Valid") {
+    const code = signature.hresult ? ` [WinVerifyTrust ${signature.hresult}]` : "";
     throw new Error(
-      `${file} does not carry a valid Authenticode signature (${signature.status || "no status"}).`,
+      `${file} does not carry a valid Authenticode signature (${signature.status || "no status"})${code}.`,
     );
+  }
   if (requireEmbeddedSignature && signature.signatureType !== "Authenticode")
     throw new Error(
       `${file} must carry an embedded Authenticode signature (got ${signature.signatureType || "none"}).`,
     );
   if (typeof signature.subject !== "string" || typeof signature.issuer !== "string")
     throw new Error(`${file} has no Authenticode signer certificate.`);
-  if (requireTimestamp && signature.timestamped !== true)
+  if (requireTimestamp && signature.timestamped !== true) {
+    const detail =
+      signature.timestampError && signature.timestampError !== "0x00000000"
+        ? ` [timestamp error ${signature.timestampError}]`
+        : "";
     throw new Error(
-      `${file} has no RFC 3161 timestamp, so its signature expires with its certificate.`,
+      `${file} has no RFC 3161 timestamp, so its signature expires with its certificate${detail}.`,
     );
+  }
   const ekus = Array.isArray(signature.ekus) ? signature.ekus : [];
   if ((requireCodeSigningEku || ekus.length > 0) && !ekus.includes(codeSigningEku))
     throw new Error(`${file} was not signed with a code signing certificate.`);

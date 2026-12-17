@@ -1,9 +1,9 @@
 name: Desktop packages
 
-# Packages Opensteer for Windows x64 and Linux x64 from this commit, unsigned, and launches
-# each package with isolated data until its Home is healthy. No release publishes either yet
-# (release.yml ships the Mac app), so this gates nothing. It runs when packaging changes, and
-# daily for changes that reach a package through what it bundles.
+# Packages Opensteer for Windows x64 (unsigned NSIS installer + install/launch/uninstall smoke
+# + payload/feed/blockmap check) and Linux x64 (unsigned unpacked app + launch check) from this
+# commit. It runs on PRs and main pushes when packaging or release tooling changes, and daily for
+# changes that reach a package through what it bundles.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -13,9 +13,13 @@ on:
       - apps/desktop/electron-builder*.yml
       - apps/desktop/scripts/**
       - scripts/build-desktop-*.ts
+      - scripts/desktop-public-release.ts
+      - scripts/release-platforms.cjs
+      - scripts/ci-check-windows-installer.ts
       - .github/scripts/ci-desktop-smoke-windows.mjs
       - .github/scripts/run-as-standard-user.ps1
       - .github/workflows/desktop-packages.yml
+      - .github/workflows/release.yml
       - pnpm-lock.yaml
   push:
     branches:
@@ -26,9 +30,13 @@ on:
       - apps/desktop/electron-builder*.yml
       - apps/desktop/scripts/**
       - scripts/build-desktop-*.ts
+      - scripts/desktop-public-release.ts
+      - scripts/release-platforms.cjs
+      - scripts/ci-check-windows-installer.ts
       - .github/scripts/ci-desktop-smoke-windows.mjs
       - .github/scripts/run-as-standard-user.ps1
       - .github/workflows/desktop-packages.yml
+      - .github/workflows/release.yml
       - pnpm-lock.yaml
   schedule:
     - cron: "47 5 * * *"
@@ -87,7 +95,12 @@ jobs:
           cargo --version
       - name: Build and package Opensteer
         shell: bash
-        run: pnpm desktop:build-release:${{ matrix.platform }} --out "$RUNNER_TEMP/desktop-build" --unsigned
+        env:
+          OPENSTEER_RELEASE_TRACK: beta
+        run: |
+          extra=()
+          if [[ "${{ matrix.platform }}" == windows ]]; then extra=(--installer); fi
+          pnpm desktop:build-release:${{ matrix.platform }} --out "$RUNNER_TEMP/desktop-build" --unsigned "${extra[@]}"
       - name: Check Desktop against the compiled computer use driver
         shell: bash
         env:
@@ -125,10 +138,22 @@ jobs:
         shell: pwsh
         run: |-
           New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\launch" | Out-Null
+          $env:OPENSTEER_WINDOWS_SMOKE_INSTALLER = "$env:GITHUB_WORKSPACE\apps\desktop\release\Opensteer-win-x64-setup.exe"
+          $env:OPENSTEER_WINDOWS_SMOKE_UNSIGNED = '1'
           ./.github/scripts/run-as-standard-user.ps1 `
             -Script .github/scripts/ci-desktop-smoke-windows.mjs `
             -Writable "$env:RUNNER_TEMP\launch" `
-            -Variables PATH,CI,RUNNER_TEMP
+            -Variables PATH,CI,RUNNER_TEMP,OPENSTEER_WINDOWS_SMOKE_INSTALLER,OPENSTEER_WINDOWS_SMOKE_UNSIGNED
+      - name: Verify unsigned Windows installer layout and feed
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |-
+          pnpm exec tsx scripts/ci-check-windows-installer.ts --channel beta `
+            --build-inputs "$env:RUNNER_TEMP\desktop-build\build-inputs.json" `
+            --installer "$env:GITHUB_WORKSPACE\apps\desktop\release\Opensteer-win-x64-setup.exe" `
+            --feed "$env:GITHUB_WORKSPACE\apps\desktop\release\insider.yml" `
+            --blockmap "$env:GITHUB_WORKSPACE\apps\desktop\release\Opensteer-win-x64-setup.exe.blockmap"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

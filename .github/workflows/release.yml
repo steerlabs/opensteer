@@ -701,6 +701,7 @@ jobs:
           if-no-files-found: error
       - name: Clear Azure signing session
         if: always()
+        continue-on-error: true
         shell: pwsh
         run: |
           # No session (a failed login) is the state this step ensures.

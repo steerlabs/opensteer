@@ -47,6 +47,10 @@ const log = openSync(spec.log, "a");
 const installer = Object.entries(spec.environment).find(
   ([name]) => name.toUpperCase() === "OPENSTEER_WINDOWS_SMOKE_INSTALLER",
 )?.[1];
+const unsignedInstaller =
+  Object.entries(spec.environment).find(
+    ([name]) => name.toUpperCase() === "OPENSTEER_WINDOWS_SMOKE_UNSIGNED",
+  )?.[1] === "1";
 let code = 1;
 try {
   if (installer) {
@@ -126,10 +130,13 @@ async function installedLaunchCheck(installerPath) {
 
   const installed = inspect("installation", { executable, uninstaller });
   if (!existsSync(executable)) throw new Error(`The installer did not install ${executable}.`);
+  const expectedSignatureStatus = unsignedInstaller ? "NotSigned" : "Valid";
   for (const name of ["Opensteer.exe", "Uninstall Opensteer.exe"])
-    if (installed.signatures[name] !== "Valid")
+    if (installed.signatures[name] !== expectedSignatureStatus)
       throw new Error(
-        `The installed ${name} has no valid Authenticode signature (${installed.signatures[name] ?? "missing"}).`,
+        unsignedInstaller
+          ? `The unsigned test installer's ${name} must report NotSigned (got ${installed.signatures[name] ?? "missing"}).`
+          : `The installed ${name} has no valid Authenticode signature (${installed.signatures[name] ?? "missing"}).`,
       );
   if (installed.uninstall.length !== 1)
     throw new Error(
@@ -145,6 +152,7 @@ async function installedLaunchCheck(installerPath) {
   const launched = launchCheck(executable);
   if (launched !== 0) return launched;
   await verifyStagedPostgres(executable);
+  if (unsignedInstaller) verifyUpstreamWindowsSignatures(executable);
 
   // The directory electron-builder's uninstaller deletes when told to delete app data, under
   // every name it knows the app by; it is also Opensteer's own `%APPDATA%\Opensteer`.

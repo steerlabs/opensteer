@@ -3,12 +3,16 @@ export interface AuthenticodeSignature {
   readonly path: string;
   /** `Valid`, `NotSigned`, `HashMismatch`, `NotTrusted`, `UnknownError`, ... */
   readonly status: string;
+  /** Raw WinVerifyTrust HRESULT formatted as `0xXXXXXXXX`, when read via Win32 WinVerifyTrust. */
+  readonly hresult?: string | null;
   /** `Authenticode`, `Catalog`, `None` as reported by PowerShell 5.1. */
   readonly signatureType: string;
   readonly subject: string | null;
   readonly issuer: string | null;
-  /** Whether the signature carries a timestamp countersignature. */
+  /** Whether the signature carries a valid timestamp countersignature. */
   readonly timestamped: boolean;
+  /** Countersigner `CRYPT_PROVIDER_SGNR.dwError` formatted as `0xXXXXXXXX`, when present. */
+  readonly timestampError?: string | null;
   /** The signer certificate's enhanced key usage OIDs. */
   readonly ekus: readonly string[];
 }

@@ -522,6 +522,45 @@ describe("Windows release signing", () => {
     );
   });
 
+  it("surfaces WinVerifyTrust HRESULT and rejects countersigner timestamp errors", () => {
+    const file = "C:\\release\\Opensteer.exe";
+    const baseSignature = {
+      path: file,
+      status: "Valid",
+      hresult: "0x00000000",
+      signatureType: "Authenticode",
+      subject: 'CN="TrendUp AI, Inc.", O="TrendUp AI, Inc.", C=US',
+      issuer: "CN=Microsoft Identity Verification Root Certificate Authority 2020",
+      timestamped: true,
+      timestampError: "0x00000000",
+      ekus: ["1.3.6.1.5.5.7.3.3"],
+    };
+    expect(() =>
+      signing.verifyWindowsSignatures([file], {
+        expectedPublisher: 'CN="TrendUp AI, Inc.", O="TrendUp AI, Inc.", C=US',
+        read: () => [
+          {
+            ...baseSignature,
+            timestamped: false,
+            timestampError: "0x80096005",
+          },
+        ],
+      }),
+    ).toThrow(/\[timestamp error 0x80096005\]/u);
+    expect(() =>
+      signing.verifyWindowsSignatures([file], {
+        expectedPublisher: 'CN="TrendUp AI, Inc.", O="TrendUp AI, Inc.", C=US',
+        read: () => [
+          {
+            ...baseSignature,
+            status: "UnknownError",
+            hresult: "0x800B0109",
+          },
+        ],
+      }),
+    ).toThrow(/\[WinVerifyTrust 0x800B0109\]/u);
+  });
+
   it("keeps the Mac's certificate and empty signing settings from a Windows package", () => {
     expect(
       windowsPackagingEnvironment({
