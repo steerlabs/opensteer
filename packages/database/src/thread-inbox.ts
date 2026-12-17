@@ -35,7 +35,7 @@ import {
   lineagePersonalContext,
   readLiveAgentConnectionRow,
 } from "./resource-access.js";
-import { runContextLineage } from "./run-personal-context.js";
+import { runContextLineageForRow } from "./run-personal-context.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { MANAGED_MEMORY_WAKE_SKIPPED } from "@opensteer/triggers";
 import {
@@ -1867,18 +1867,30 @@ export async function cancelDisconnectedThreadInputInTransaction(
 export async function claimRunInputBatch(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
+  preloaded?: {
+    readonly run?: RunRow;
+    readonly thread?: ThreadRow;
+    readonly deferThreadProject?: boolean;
+  },
 ): Promise<void> {
-  let run = await transaction
-    .selectFrom("runs")
-    .selectAll()
-    .where("id", "=", runId)
-    .executeTakeFirstOrThrow();
-  await lockThreadRow(transaction, run.threadId);
-  const thread = await transaction
-    .selectFrom("threads")
-    .selectAll()
-    .where("id", "=", run.threadId)
-    .executeTakeFirstOrThrow();
+  let run =
+    preloaded?.run ??
+    (await transaction
+      .selectFrom("runs")
+      .selectAll()
+      .where("id", "=", runId)
+      .executeTakeFirstOrThrow());
+  let thread: ThreadRow;
+  if (preloaded?.thread) {
+    thread = preloaded.thread;
+  } else {
+    await lockThreadRow(transaction, run.threadId);
+    thread = await transaction
+      .selectFrom("threads")
+      .selectAll()
+      .where("id", "=", run.threadId)
+      .executeTakeFirstOrThrow();
+  }
   if (thread.inputQueuePaused)
     throw new OpensteerError({
       code: "conflict",
@@ -1887,10 +1899,12 @@ export async function claimRunInputBatch(
   if (run.reportContext !== null) return;
   const seed = await transaction
     .selectFrom("threadWorkInputs")
-    .selectAll()
-    .where("messageId", "=", run.seedInputId)
-    .where("threadId", "=", run.threadId)
-    .where("state", "=", "pending")
+    .innerJoin("messages", "messages.id", "threadWorkInputs.messageId")
+    .selectAll("threadWorkInputs")
+    .select("messages.sequence as seedSequence")
+    .where("threadWorkInputs.messageId", "=", run.seedInputId)
+    .where("threadWorkInputs.threadId", "=", run.threadId)
+    .where("threadWorkInputs.state", "=", "pending")
     .executeTakeFirst();
   if (!seed)
     throw new OpensteerError({
@@ -1943,14 +1957,6 @@ export async function claimRunInputBatch(
     return;
   }
   run = await startRunOnTaskChoice(transaction, run, thread, seed.freshContext);
-  const seedMessage = await transaction
-    .selectFrom("messages")
-    .select("sequence")
-    .where("id", "=", seed.messageId)
-    .executeTakeFirstOrThrow();
-  const boundary = seed.freshContext
-    ? seedMessage.sequence
-    : await freshContextBoundary(transaction, run);
   // The Thread lock defines one snapshot for both first dispatch and retries.
   // Reports share delivery receipts with work, but never enter the work view.
   const throughSequence = (BigInt(thread.nextMessageSequence) - 1n).toString();
@@ -1970,11 +1976,12 @@ export async function claimRunInputBatch(
   const total = await eligible
     .select(({ fn }) => fn.countAll<string>().as("count"))
     .executeTakeFirstOrThrow();
+  const totalEligible = safeCount(total.count);
   const reportIds: MessageId[] = [];
   let cancelledCount = 0;
   let bytes = 2; // JSON array delimiters.
   let afterSequence = "-1";
-  selection: while (reportIds.length < threadReportBatchMaxEntries) {
+  selection: while (totalEligible > 0 && reportIds.length < threadReportBatchMaxEntries) {
     const candidates = await eligible
       .selectAll("messages")
       .where("messages.sequence", ">", afterSequence)
@@ -2017,7 +2024,7 @@ export async function claimRunInputBatch(
     })
     .where("id", "in", selected)
     .execute();
-  await recordPersonWaited(transaction, runId);
+  if (!run.personWaited) await recordPersonWaited(transaction, runId);
   let initialContext: {
     readonly messageIds: readonly MessageId[];
     readonly omittedCount: number;
@@ -2037,9 +2044,10 @@ export async function claimRunInputBatch(
       .limit(1)
       .executeTakeFirst();
     if (!priorAccepted) {
+      const boundary = await freshContextBoundary(transaction, run);
       initialContext = await computeFreshSessionInitialContext(transaction, {
         threadId: run.threadId,
-        seedSequence: seedMessage.sequence,
+        seedSequence: seed.seedSequence,
         boundary,
       });
     }
@@ -2050,15 +2058,22 @@ export async function claimRunInputBatch(
       initialContext: initialContext ? jsonValue(initialContext) : null,
       reportContext: jsonValue({
         messageIds: reportIds,
-        omittedCount: safeCount(total.count) - cancelledCount - reportIds.length,
+        omittedCount: totalEligible - cancelledCount - reportIds.length,
         throughSequence,
       }),
     })
     .where("id", "=", runId)
     .execute();
-  for (const row of claimed) await refreshInputQueue(transaction, run.threadId, row.messageId);
-  const batched = await queuedBatchInputCount(transaction, runId, seed.messageId);
-  await claimConversationBatch(transaction, runId, Math.max(0, runExecuteInputsMax - batched));
+  const refreshOptions = preloaded?.deferThreadProject ? { skipProject: true } : undefined;
+  for (const row of claimed)
+    await refreshInputQueue(transaction, run.threadId, row.messageId, refreshOptions);
+  if (!run.maintenance && (await conversationalReply(transaction, thread, run.replyTarget))) {
+    const batched = await queuedBatchInputCount(transaction, runId, seed.messageId);
+    await claimConversationBatch(transaction, runId, Math.max(0, runExecuteInputsMax - batched), {
+      run,
+      thread,
+    });
+  }
 }
 
 /**
@@ -2072,23 +2087,25 @@ export async function claimConversationBatch(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
   capacity: number,
+  preloaded?: { readonly run?: RunRow; readonly thread?: ThreadRow },
 ): Promise<void> {
-  const run = await transaction
-    .selectFrom("runs")
-    .selectAll()
-    .where("id", "=", runId)
-    .executeTakeFirstOrThrow();
-  const thread = await transaction
-    .selectFrom("threads")
-    .selectAll()
-    .where("id", "=", run.threadId)
-    .executeTakeFirstOrThrow();
-  if (
-    run.maintenance ||
-    capacity <= 0 ||
-    !(await conversationalReply(transaction, thread, run.replyTarget))
-  )
-    return;
+  if (capacity <= 0) return;
+  const run =
+    preloaded?.run ??
+    (await transaction
+      .selectFrom("runs")
+      .selectAll()
+      .where("id", "=", runId)
+      .executeTakeFirstOrThrow());
+  if (run.maintenance) return;
+  const thread =
+    preloaded?.thread ??
+    (await transaction
+      .selectFrom("threads")
+      .selectAll()
+      .where("id", "=", run.threadId)
+      .executeTakeFirstOrThrow());
+  if (!(await conversationalReply(transaction, thread, run.replyTarget))) return;
   await claimFollowUps(transaction, run, thread, {
     limit: capacity,
   });
@@ -4066,7 +4083,7 @@ async function startRunOnTaskChoice(
   thread: ThreadRow,
   freshContext: boolean,
 ): Promise<RunRow> {
-  const lineage = await runContextLineage(transaction, run.id);
+  const lineage = await runContextLineageForRow(transaction, run);
   const session =
     (await transaction
       .selectFrom("providerSessions")
@@ -4075,11 +4092,15 @@ async function startRunOnTaskChoice(
       .where("active", "=", true)
       .forNoKeyUpdate()
       .executeTakeFirst()) ?? null;
-  const catalog = await getHarnessCatalog(
-    transaction,
-    thread.environmentId,
-    thread.harnessInstanceId,
-  );
+  const needsCatalog =
+    session !== null &&
+    session.continuationIdentity !== null &&
+    !thread.startsFresh &&
+    !freshContext &&
+    session.personalContext === lineage.personalContext;
+  const catalog = needsCatalog
+    ? await getHarnessCatalog(transaction, thread.environmentId, thread.harnessInstanceId)
+    : null;
   const transition = planSessionTransition({
     session,
     account: {
@@ -4125,17 +4146,24 @@ async function startRunOnTaskChoice(
       personLineage: lineage.personLineage,
     });
   }
-  const started = await transaction
-    .updateTable("runs")
-    .set({
-      accessMode: thread.accessMode,
-      harnessInstanceId: thread.harnessInstanceId,
-      modelSelection: jsonValue(thread.modelSelection),
-      providerSessionId,
-    })
-    .where("id", "=", run.id)
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  const runChoiceUnchanged =
+    run.accessMode === thread.accessMode &&
+    run.harnessInstanceId === thread.harnessInstanceId &&
+    run.providerSessionId === providerSessionId &&
+    isDeepStrictEqual(run.modelSelection, thread.modelSelection);
+  const started = runChoiceUnchanged
+    ? run
+    : await transaction
+        .updateTable("runs")
+        .set({
+          accessMode: thread.accessMode,
+          harnessInstanceId: thread.harnessInstanceId,
+          modelSelection: jsonValue(thread.modelSelection),
+          providerSessionId,
+        })
+        .where("id", "=", run.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
   if (thread.startsFresh)
     await transaction
       .updateTable("threads")

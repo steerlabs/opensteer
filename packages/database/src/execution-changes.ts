@@ -23,37 +23,41 @@ export async function updateExecutionThread(
   await publishRunQueue(tx, threadId);
 }
 
-export function transcriptRuns(database: Kysely<DatabaseSchema>) {
-  return database.selectFrom("runs").select([
-    "id",
-    "threadId",
-    "status",
-    "createdAt",
-    "completedAt",
-    "terminalReplyMessageId",
-    "failure",
-    "interruptedCause",
-    "stopConfirmedAt",
-    "providerRetry",
-    "maintenance",
-    "phase",
-    "finishIntent",
-    "inputTokens",
-    "outputTokens",
-    "cachedInputTokens",
-    "cacheWriteTokens",
-    "reasoningTokens",
-    "costUsd",
-    sql<number | null>`(
+export type TranscriptRunRow = InferResult<ReturnType<typeof transcriptRuns>>[number];
+
+export const transcriptRunColumns = [
+  "id",
+  "threadId",
+  "status",
+  "createdAt",
+  "completedAt",
+  "terminalReplyMessageId",
+  "failure",
+  "interruptedCause",
+  "stopConfirmedAt",
+  "providerRetry",
+  "maintenance",
+  "phase",
+  "finishIntent",
+  "inputTokens",
+  "outputTokens",
+  "cachedInputTokens",
+  "cacheWriteTokens",
+  "reasoningTokens",
+  "costUsd",
+  sql<number | null>`(
         select ordinal from run_attempts
         where run_id = runs.id and status = 'current'
         limit 1
       )`.as("attempt"),
-    sql<boolean>`exists(
+  sql<boolean>`exists(
         select 1 from run_attempts
         where run_id = runs.id and status = 'current' and working_at is not null
       )`.as("attemptWorking"),
-  ]);
+] as const;
+
+export function transcriptRuns(database: Kysely<DatabaseSchema>) {
+  return database.selectFrom("runs").select(transcriptRunColumns);
 }
 
 export function describeTranscriptRun(
@@ -125,8 +129,10 @@ export async function publishTranscriptRun(
   tx: PersonalMutationTransaction,
   mutation: PersonalMutation,
   runId: RunId,
+  preloadedRun?: TranscriptRunRow,
 ) {
-  const run = await transcriptRuns(tx).where("id", "=", runId).executeTakeFirstOrThrow();
+  const run =
+    preloadedRun ?? (await transcriptRuns(tx).where("id", "=", runId).executeTakeFirstOrThrow());
   if (run.maintenance) return;
   await writeExecutionItem(tx, mutation, {
     id: `run:${run.id}`,
@@ -147,16 +153,25 @@ export async function recordExecutionRunChange(
   mutation: PersonalMutation,
   input: ExecutionRunChange,
 ) {
+  if (input.transition === "usage-limit") {
+    const run = await tx
+      .updateTable("runs")
+      .set({ revision: mutation.sequence })
+      .where("id", "=", input.runId)
+      .returning("environmentId")
+      .executeTakeFirstOrThrow();
+    await publishRunQueue(tx, input.threadId);
+    mutation.react({ type: "runChanged", environmentId: run.environmentId, ...input });
+    return;
+  }
   const run = await tx
     .updateTable("runs")
     .set({ revision: mutation.sequence })
     .where("id", "=", input.runId)
-    .returning("environmentId")
+    .returning(["environmentId", ...transcriptRunColumns])
     .executeTakeFirstOrThrow();
-  if (input.transition !== "usage-limit") {
-    mutation.ownWorkChanged(input.threadId);
-    await publishTranscriptRun(tx, mutation, input.runId);
-  }
+  mutation.ownWorkChanged(input.threadId);
+  await publishTranscriptRun(tx, mutation, input.runId, run);
   await publishRunQueue(tx, input.threadId);
   mutation.react({ type: "runChanged", environmentId: run.environmentId, ...input });
 }

@@ -21,7 +21,7 @@ import {
   type ThreadCallerAuthority,
 } from "./thread-caller.js";
 import { recordPersonWaited } from "./run-visibility.js";
-import { taskQuestionNoticeIsPending } from "./task-question-notices.js";
+import { taskQuestionCause, taskQuestionNoticeIsPending } from "./task-question-notices.js";
 import {
   AgentRequestResponderSchema,
   assertAgentRequestAnswer,
@@ -48,6 +48,7 @@ import {
   type DatabaseSchema,
   type PendingCommandRow,
   type RunRow,
+  type ThreadRow,
 } from "./schema.js";
 import {
   type UserId,
@@ -124,10 +125,12 @@ import {
 import {
   chatEndedMessage,
   connectionIsWaiting,
+  executionEnvironmentAdmitted,
   liveAgentConnection,
   meetsConnectionFloor,
   sendEligible,
 } from "./resource-access.js";
+import { projectThreadState } from "./thread-status.js";
 import { lockLineageConnection } from "./thread-caller.js";
 import { senderUnlinkedFailure } from "./bridge-admission.js";
 import { chatSenderMaySpeak } from "./thread-inbox.js";
@@ -268,18 +271,7 @@ async function claimObservedCommand(
   const run = observed.runId
     ? await transaction
         .selectFrom("runs")
-        .select([
-          "environmentId",
-          "id",
-          "status",
-          "threadId",
-          "runOrdinal",
-          "seedInputId",
-          "finishIntent",
-          "assignmentId",
-          "admittedGrantRevision",
-          "admittedAccessMode",
-        ])
+        .selectAll()
         .where("id", "=", observed.runId)
         .forNoKeyUpdate()
         .executeTakeFirstOrThrow()
@@ -385,6 +377,7 @@ async function claimObservedCommand(
     if (predecessor) return null;
   }
   let workIsAvailable = true;
+  let observedWorkAuthoritySource: Readonly<Record<string, unknown>> | undefined;
   let restart: RunAttemptRow | undefined;
   if (observed.type === "run.execute") {
     if (!run || !observed.threadId || run.threadId !== observed.threadId) {
@@ -399,7 +392,7 @@ async function claimObservedCommand(
     if (run.status !== "queued") return null;
     const work = await transaction
       .selectFrom("threadWorkInputs")
-      .select("messageId")
+      .select(["messageId", "authoritySource"])
       .where("messageId", "=", run.seedInputId)
       .where((expression) =>
         expression.or([
@@ -408,6 +401,7 @@ async function claimObservedCommand(
         ]),
       )
       .executeTakeFirst();
+    observedWorkAuthoritySource = work?.authoritySource;
     // A cancelled seed still has a reserved Run and command to settle. Refusing
     // the claim here would leave both pending forever after authority revocation.
     // A restart's attempt starts with the messages steered into it; its seed
@@ -423,36 +417,56 @@ async function claimObservedCommand(
       .executeTakeFirst();
     if (predecessor) return null;
   }
-  let terminalFailure = triggerAuthorityLost
-    ? "Automation execution authority is no longer active."
-    : (observed.type === "run.execute" || observed.type === "trigger.execute") &&
-        (!observed.threadId ||
-          !observed.environmentId ||
-          !(await threadExecutionIsAvailableToUser(
-            transaction,
-            observed.threadId,
-            observed.requestedBy,
-          )))
-      ? "Execution authority for this Thread is no longer available."
-      : undefined;
+  let lockedExecuteThread: ThreadRow | undefined;
+  let executeThreadAdmitted = false;
   if (observed.type === "run.execute") {
     if (!run) throw new Error("Claim Run lock was not established");
-    await lockThreadRow(transaction, run.threadId);
-    const queue = await transaction
+    const locked = await transaction
       .selectFrom("threads")
-      .select("inputQueuePaused")
-      .where("id", "=", run.threadId)
+      .selectAll("threads")
+      .select(
+        executionEnvironmentAdmitted(sql.ref("threads.environmentId"), observed.requestedBy).as(
+          "executionAdmitted",
+        ),
+      )
+      .where("threads.id", "=", run.threadId)
+      .forNoKeyUpdate("threads")
       .executeTakeFirstOrThrow();
-    if (queue.inputQueuePaused) return null;
+    if (locked.inputQueuePaused) return null;
+    const { executionAdmitted, ...threadRow } = locked;
+    lockedExecuteThread = threadRow;
+    executeThreadAdmitted = executionAdmitted === true;
   }
+  let terminalFailure = triggerAuthorityLost
+    ? "Automation execution authority is no longer active."
+    : observed.type === "run.execute"
+      ? !observed.threadId || !observed.environmentId || !executeThreadAdmitted
+        ? "Execution authority for this Thread is no longer available."
+        : undefined
+      : observed.type === "trigger.execute" &&
+          (!observed.threadId ||
+            !observed.environmentId ||
+            !(await threadExecutionIsAvailableToUser(
+              transaction,
+              observed.threadId,
+              observed.requestedBy,
+            )))
+        ? "Execution authority for this Thread is no longer available."
+        : undefined;
   let terminalFailureInput: "seed-input" | undefined;
   if (lineage && run && !terminalFailure) {
-    await lockThreadRow(transaction, run.threadId);
-    const thread = await transaction
-      .selectFrom("threads")
-      .select("originConnectionId")
-      .where("id", "=", run.threadId)
-      .executeTakeFirstOrThrow();
+    let originConnectionId: string | null;
+    if (lockedExecuteThread) {
+      originConnectionId = lockedExecuteThread.originConnectionId;
+    } else {
+      await lockThreadRow(transaction, run.threadId);
+      const thread = await transaction
+        .selectFrom("threads")
+        .select("originConnectionId")
+        .where("id", "=", run.threadId)
+        .executeTakeFirstOrThrow();
+      originConnectionId = thread.originConnectionId;
+    }
     let waiting = false;
     let chatEnded = false;
     // Its standing, with whether it still holds the computer the Run works on, in one statement:
@@ -482,7 +496,7 @@ async function claimObservedCommand(
     if (
       !connection ||
       !agentGrantAllowsTasks(connection.grant) ||
-      !sendEligible(connection, thread.originConnectionId) ||
+      !sendEligible(connection, originConnectionId) ||
       ((observed.type === "run.steer" || run.admittedGrantRevision !== null) &&
         !meetsConnectionFloor(connection, run.admittedGrantRevision, run.admittedAccessMode))
     ) {
@@ -543,7 +557,15 @@ async function claimObservedCommand(
       runIds: [run.id],
       threadIds: [run.threadId],
     });
-    if (!terminalFailure && !(await taskQuestionNoticeIsPending(transaction, run.seedInputId))) {
+    const needsTaskQuestionCheck =
+      !observedWorkAuthoritySource ||
+      (observedWorkAuthoritySource.kind === "platform" &&
+        observedWorkAuthoritySource.cause === taskQuestionCause);
+    if (
+      !terminalFailure &&
+      needsTaskQuestionCheck &&
+      !(await taskQuestionNoticeIsPending(transaction, run.seedInputId))
+    ) {
       terminalFailure = "The task question was already answered or withdrawn.";
       terminalFailureInput = "seed-input";
     }
@@ -572,12 +594,21 @@ async function claimObservedCommand(
     if (!run || run.status !== "queued") {
       throw new Error("Claimed Run state changed");
     }
-    if (!restart) await claimRunInputBatch(transaction, run.id);
+    if (!restart)
+      await claimRunInputBatch(transaction, run.id, {
+        run,
+        ...(lockedExecuteThread ? { thread: lockedExecuteThread } : {}),
+        deferThreadProject: true,
+      });
     else if (restart.reason !== "recovery" && command.attempts === 1)
       await claimConversationBatch(
         transaction,
         run.id,
         await restartBatchCapacity(transaction, run.id),
+        {
+          run,
+          ...(lockedExecuteThread ? { thread: lockedExecuteThread } : {}),
+        },
       );
     const started = await transaction
       .updateTable("runs")
@@ -600,8 +631,8 @@ async function claimObservedCommand(
         transition: "status",
       }),
     );
-    await updateExecutionThread(transaction, run.threadId, command.updatedAt);
-    await assignmentActivityEventsForRun(transaction, run.id);
+    await projectThreadState(transaction, run.threadId, command.updatedAt);
+    if (run.assignmentId) await assignmentActivityEventsForRun(transaction, run.id);
   }
   return {
     command,

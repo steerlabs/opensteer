@@ -61,26 +61,19 @@ export async function hasUncertainEarlierExecution(
 }
 
 export async function refreshExecuteClaimProof(tx: Tx, runId: RunId) {
-  const proof = await tx
-    .selectFrom("commands")
-    .select("id")
-    .where("runId", "=", runId)
-    .where("type", "=", "run.execute")
-    .limit(1)
-    .where("attempts", "=", 0)
-    .executeTakeFirst();
-  const found =
-    proof ||
-    (await tx
-      .selectFrom("commands")
-      .select("id")
-      .where("runId", "=", runId)
-      .where("type", "=", "run.execute")
-      .limit(1)
-      .executeTakeFirst());
   await tx
     .updateTable("runs")
-    .set({ executeClaimState: proof ? "unclaimed" : found ? "claimed" : "not-created" })
+    .set({
+      executeClaimState: sql<"unclaimed" | "claimed" | "not-created">`(
+        select case
+          when count(*) = 0 then 'not-created'
+          when bool_or(attempts = 0) then 'unclaimed'
+          else 'claimed'
+        end
+        from commands
+        where run_id = ${runId} and type = 'run.execute'
+      )`,
+    })
     .where("id", "=", runId)
     .execute();
 }

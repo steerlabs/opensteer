@@ -149,7 +149,7 @@ export async function refreshInputQueue(
   tx: Transaction<DatabaseSchema>,
   threadId: ThreadId,
   messageId?: MessageId,
-  options?: { readonly deferProjection?: boolean },
+  options?: { readonly deferProjection?: boolean; readonly skipProject?: boolean },
 ): Promise<void> {
   if (isOfflineSettlement(tx)) return;
   await commitPersonalMutation(tx, async (tx, mutation) => {
@@ -164,7 +164,7 @@ export async function refreshInputQueue(
         .where("id", "=", threadId)
         .execute();
     await publishThreadSummary(tx, threadId);
-    if (!options?.deferProjection) await projectThreadState(tx, threadId);
+    if (!options?.deferProjection && !options?.skipProject) await projectThreadState(tx, threadId);
   });
 }
 
