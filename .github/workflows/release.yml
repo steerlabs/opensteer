@@ -670,7 +670,9 @@ jobs:
         run: |
           Set-Location (Join-Path $env:RUNNER_TEMP launch-tooling)
           $feedName = if ($env:OPENSTEER_RELEASE_TRACK -eq 'beta') { 'insider.yml' } else { 'latest.yml' }
-          pnpm desktop:public-release prepare-windows --channel "$env:OPENSTEER_RELEASE_TRACK" `
+          # `pnpm <script>` quotes extra args with JSON.stringify on Windows, doubling every `\`
+          # into `\\` and failing normalized-path checks; `pnpm exec` passes argv without rewriting.
+          pnpm exec tsx scripts/desktop-public-release.ts prepare-windows --channel "$env:OPENSTEER_RELEASE_TRACK" `
             --version "$env:OPENSTEER_RELEASE_VERSION" --source-sha "$env:OPENSTEER_SOURCE_REVISION" `
             --installer "$env:GITHUB_WORKSPACE\apps\desktop\release\Opensteer-win-x64-setup.exe" `
             --feed "$env:GITHUB_WORKSPACE\apps\desktop\release\$feedName" `
