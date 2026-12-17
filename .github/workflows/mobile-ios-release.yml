@@ -300,14 +300,6 @@ jobs:
         env:
           SHA: ${{ needs.plan.outputs.sha }}
         run: node .github/scripts/ci-released-api.mjs --candidate ios-app-store "$SHA"
-      - name: Require manual release after App Review
-        if: needs.plan.outputs.needs_binary == 'true'
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: node .github/scripts/ios-manual-release.mjs
       - env:
           VERSION: ${{ needs.plan.outputs.version }}
           NEEDS_BINARY: ${{ needs.plan.outputs.needs_binary }}
@@ -315,8 +307,39 @@ jobs:
           echo "Promoting beta $VERSION to stable (new App Store build: $NEEDS_BINARY)" |
             tee -a "$GITHUB_STEP_SUMMARY"
 
-  stable_build:
+  # Run only the trusted Apple client from main. No app dependencies, EAS or build
+  # scripts run in the job with the release environment's App Store Connect key.
+  stable_manual_release:
     needs: [plan, approve_stable]
+    if: >-
+      github.repository == 'steerlabs/opensteer' && github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.track == 'stable' && needs.plan.outputs.needs_binary == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: package.json
+      - name: Check the proposed App Store release
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: node .github/scripts/ci-released-api.mjs --candidate ios-app-store "$SHA"
+      - name: Require manual release after App Review
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: node .github/scripts/ios-manual-release.mjs
+
+  stable_build:
+    needs: [plan, approve_stable, stable_manual_release]
     if: needs.plan.outputs.needs_binary == 'true'
     runs-on: xcode-27
     timeout-minutes: 120
@@ -385,10 +408,11 @@ jobs:
   # that config generates the Apple data contracts with the root's tsx and Prettier from
   # packages outside the app's own dependencies.
   stable_publish:
-    needs: [plan, approve_stable, stable_build]
+    needs: [plan, approve_stable, stable_manual_release, stable_build]
     if: >-
       ${{ !cancelled() && needs.approve_stable.result == 'success' &&
-      (needs.stable_build.result == 'success' || needs.stable_build.result == 'skipped') }}
+      ((needs.plan.outputs.needs_binary != 'true' && needs.stable_manual_release.result == 'skipped' && needs.stable_build.result == 'skipped') ||
+      (needs.stable_manual_release.result == 'success' && needs.stable_build.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -447,7 +471,8 @@ jobs:
   # was cancelled, so a binary already uploaded is never built again for nothing. The jobs that
   # run dependency and build scripts never hold a token that can push.
   record:
-    needs: [plan, beta, testflight, beta_publish, stable_build, stable_publish]
+    needs:
+      [plan, beta, testflight, beta_publish, stable_manual_release, stable_build, stable_publish]
     if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.track != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
