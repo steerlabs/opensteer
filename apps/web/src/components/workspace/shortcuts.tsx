@@ -304,7 +304,7 @@ export function useWorkspaceShortcuts({
         }
         case "close-tab":
           if (selection.kind === "launcher") startPage.leave();
-          else if (shownKey && tabs.get(shownKey)) requestClose({ key: shownKey });
+          else if (shownKey && tabs.get(shownKey)) requestClose({ key: shownKey }, command.held);
           return;
         case "next-tab":
         case "previous-tab": {

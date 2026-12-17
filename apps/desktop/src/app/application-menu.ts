@@ -45,6 +45,19 @@ export function sendWorkspaceTabCommand(contents: WebContents, command: DesktopP
   contents.send(desktopBridgeChannels.workspaceTabCommand, command);
 }
 
+/**
+ * A menu accelerator cannot say its key is held down, so a held ⌘W is sent from here, marked: it
+ * must never count as the second press that closes a pinned tab.
+ */
+export function sendHeldTabClose(contents: WebContents) {
+  contents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || !input.isAutoRepeat) return;
+    if (workspaceTabCommand(input)?.type !== "close-tab") return;
+    event.preventDefault();
+    sendWorkspaceTabCommand(contents, { type: "close-tab", held: true });
+  });
+}
+
 /** Chords a natively shown page never receives, as in a browser. */
 export function desktopBrowserAppShortcut(input: Input): boolean {
   const command = process.platform === "darwin" ? input.meta : input.control;

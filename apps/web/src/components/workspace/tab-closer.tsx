@@ -48,7 +48,7 @@ interface TabCloser {
   readonly guards: Map<TabId, CloseGuard>;
   remember(tabId: TabId, sessionId: BrowserSessionId): void;
   close(tabIds: readonly TabId[]): void;
-  closeByKey(tabId: TabId): void;
+  closeByKey(tabId: TabId, held: boolean): void;
   outcome(tabId: TabId): ClientAction<TabId, void> | null;
   subscribe(tabId: TabId, listener: () => void): () => void;
 }
@@ -65,10 +65,13 @@ export function useTabCloser(): (place: Pick<PlaceItem, "key">) => void {
   return useCallback((place) => closer.close([place.key]), [closer]);
 }
 
-/** ⌘W, wherever it was pressed: it closes a tab at once, and a pinned one when pressed again. */
-export function useTabKeyCloser(): (place: Pick<PlaceItem, "key">) => void {
+/**
+ * ⌘W, wherever it was pressed: it closes a tab at once, and a pinned one when pressed again. A key
+ * held down is still the first press.
+ */
+export function useTabKeyCloser(): (place: Pick<PlaceItem, "key">, held?: boolean) => void {
   const closer = useCloser();
-  return useCallback((place) => closer.closeByKey(place.key), [closer]);
+  return useCallback((place, held = false) => closer.closeByKey(place.key, held), [closer]);
 }
 
 /** The selected native page supplies its revision-fenced command to every close gesture. */
@@ -98,8 +101,6 @@ const noAction = {
 
 /** How long a "Not closed" line stays when nothing else clears it. */
 const notSentMs = 6_000;
-/** Presses closer together than this are one key held down, which never closes a pinned tab. */
-const heldKeyMs = 250;
 
 /** The line a tab's row shows for its last close that didn't happen; null otherwise. */
 export function useTabCloseLine(tabId: TabId): ActionLineValue | null {
@@ -175,7 +176,7 @@ function createTabCloser(
   const background = new Map<TabId, { sessionId: BrowserSessionId; dispose(): void }>();
   const confirming = new Set<TabId>();
   /** The pinned tab the next ⌘W closes, until its hint goes. */
-  let asked: { tabId: TabId; until: number; pressed: number; unsay: () => void } | null = null;
+  let asked: { tabId: TabId; until: number; unsay: () => void } | null = null;
   const confirm = async (
     id: TabId,
     guard: CloseGuard | undefined,
@@ -184,16 +185,19 @@ function createTabCloser(
     const snapshot = hostClient.getSnapshot();
     if (opening?.ready) await opening.ready.catch(() => undefined);
     if (!snapshot.tabs.get(id)) return;
-    if (guard) {
-      if (!(await guard({ type: "tab.requestClose" })).closed) return;
-    } else {
+    const closePage = async () => {
+      if (guard) return (await guard({ type: "tab.requestClose" })).closed === true;
       const sessionId = opening?.sessionId ?? background.get(id)?.sessionId;
-      if (sessionId) {
-        const result = await desktopBridge()?.browserPresentation?.update({
-          localPage: { type: "requestClose", tabId: id, sessionId },
-        });
-        if (!result?.closed) return;
-      }
+      if (!sessionId) return true;
+      const result = await desktopBridge()?.browserPresentation?.update({
+        localPage: { type: "requestClose", tabId: id, sessionId },
+      });
+      return result?.closed === true;
+    };
+    if (opening) opening.closing = true;
+    if (!(await closePage().catch(() => false))) {
+      if (opening) opening.closing = false;
+      return;
     }
     if (opening) return closeLocalTab(hostClient, id);
     if (!snapshot.tabs.get(id)) return;
@@ -211,22 +215,19 @@ function createTabCloser(
   };
   const closer: TabCloser & { dispose(): void } = {
     guards,
-    closeByKey(tabId) {
+    closeByKey(tabId, held) {
       const now = Date.now();
-      const pinned = hostClient.getSnapshot().tabs.strip.pinned.includes(tabId);
-      if (pinned && (asked?.tabId !== tabId || now >= asked.until)) {
-        asked?.unsay();
-        asked = {
-          tabId,
-          until: now + toastHintMs,
-          pressed: now,
-          unsay: hint("Press ⌘W again to close the pinned tab", "pushpin"),
-        };
-        return;
-      }
-      if (pinned && asked && now - asked.pressed < heldKeyMs) {
-        asked.pressed = now;
-        return;
+      if (hostClient.getSnapshot().tabs.strip.pinned.includes(tabId)) {
+        if (asked?.tabId !== tabId || now >= asked.until) {
+          asked?.unsay();
+          asked = {
+            tabId,
+            until: now + toastHintMs,
+            unsay: hint("Press ⌘W again to close the pinned tab", "pushpin"),
+          };
+          return;
+        }
+        if (held) return;
       }
       asked?.unsay();
       asked = null;

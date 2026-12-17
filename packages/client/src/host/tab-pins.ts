@@ -1,14 +1,17 @@
 import {
+  PageOpenUrlSchema,
   guestTabPinWords,
   listHead,
   pinnedTabIds,
   pinnedTabsFullWords,
   pinnedTabsMax,
+  type RunnerId,
   type Tab,
   type TabId,
   type TabLayout,
 } from "@opensteer/core";
 import type { PlaceOccupant, TabOrganizeInput } from "@opensteer/protocol";
+import type { HostClient } from "./client.js";
 import type { TaskTone } from "./task-list.js";
 
 type PinHost = { readonly tabPinsAvailable?: boolean | undefined };
@@ -66,6 +69,30 @@ export function unpinTabInput(
     pinned: false,
     ...(before === undefined ? {} : { beforeTabId: before }),
   };
+}
+
+/**
+ * A page this device holds has ended by itself. A pinned tab outlives it: the tab stays where it
+ * is, asleep, and loads its address again when it is next opened. False for any other tab, which
+ * closes with its page.
+ */
+export function keepPinnedTab(
+  client: Pick<HostClient, "getSnapshot" | "syncLocalTabs">,
+  runnerId: RunnerId,
+  tabId: TabId,
+): boolean {
+  const { tabs } = client.getSnapshot();
+  const tab = tabs.get(tabId);
+  if (!tab || !tabs.strip.pinned.includes(tabId)) return false;
+  const url = PageOpenUrlSchema.safeParse(tab.url).data ?? "about:blank";
+  const profileId = tab.profile?.profileId ?? null;
+  tabs.releaseLocalTab(tabId);
+  // Told with nothing of a page in it, the Home stops counting this device as showing one. Unheard,
+  // as while offline, the tab still opens: only its being asleep goes unsaid until then.
+  void client
+    .syncLocalTabs({ runnerId, tabs: [{ tabId, profileId, url, title: tab.title }] })
+    .catch(() => undefined);
+  return true;
 }
 
 /** What a pin says of the agents in it, having no room to name them. */

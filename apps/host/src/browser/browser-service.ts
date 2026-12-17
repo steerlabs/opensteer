@@ -18,6 +18,7 @@ import {
   connectionCdpRefusal,
   extensionManagementRefusal,
   isExtensionMutationCommand,
+  isPageCloseCommand,
   type BrowserRuntime,
 } from "@opensteer/browser-runtime-core";
 import { browserPoolSessionGoneReason } from "@opensteer/protocol";
@@ -8307,9 +8308,10 @@ export class BrowserService {
               // A pinned tab is the person's to close. Refused before the page ends, so what is in
               // it stays; one that ends another way leaves its tab behind (`pageEnded`).
               if (
-                command.method === "Target.closeTarget" &&
-                scriptTargetId !== undefined &&
-                command.parameters?.targetId === scriptTargetId &&
+                (isPageCloseCommand(command.method, command.parameters) ||
+                  (command.method === "Target.closeTarget" &&
+                    scriptTargetId !== undefined &&
+                    command.parameters?.targetId === scriptTargetId)) &&
                 (await this.#workspaceTabs?.isPinned(input.ownerId, input.scriptTabId))
               )
                 throw pinnedTabRefusal("close");

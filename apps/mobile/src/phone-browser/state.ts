@@ -360,6 +360,7 @@ export class LocalTabViews {
   readonly closed = new Set<TabId>();
   readonly #syncListeners = new Set<() => void>();
   readonly #popupListeners = new Set<(event: LocalPopupOpened) => void>();
+  readonly #endedListeners = new Set<(tabId: TabId) => boolean>();
   #syncScheduled = false;
   #disposed = false;
   #defaultGuestId: string | null = null;
@@ -508,6 +509,16 @@ export class LocalTabViews {
     return () => this.#popupListeners.delete(listener);
   }
 
+  /** A page of this phone's closed itself. Whether its tab stays, without the page. */
+  keepsTab(tabId: TabId): boolean {
+    return [...this.#endedListeners].some((keeps) => keeps(tabId));
+  }
+
+  onLocalPageEnded(keeps: (tabId: TabId) => boolean): () => void {
+    this.#endedListeners.add(keeps);
+    return () => this.#endedListeners.delete(keeps);
+  }
+
   scheduleSync(): void {
     if (this.#syncScheduled || this.#disposed) return;
     this.#syncScheduled = true;
@@ -526,6 +537,7 @@ export class LocalTabViews {
   dispose(): void {
     this.#disposed = true;
     this.#popupListeners.clear();
+    this.#endedListeners.clear();
     this.#syncListeners.clear();
   }
 }

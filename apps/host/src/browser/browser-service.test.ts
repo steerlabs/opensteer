@@ -11925,10 +11925,21 @@ describe("work under a connection's authority never uses the clipboard or change
         { method: "Target.closeTarget", parameters: { targetId: "pinned-target" } },
         { ...budget, eventBudget: budget },
       );
-    await expect(close()).rejects.toMatchObject({
-      code: "forbidden",
-      message: "The person pinned this tab, so only they can close it.",
-    });
+    // The page's own session closes it as surely, and so does one command carried in another.
+    const pageClose = { id: 1, method: "Page.close", params: {} };
+    const others = [
+      { method: "Page.close", parameters: {}, sessionId: "page-session" },
+      {
+        method: "Target.sendMessageToTarget",
+        parameters: { sessionId: "child", message: JSON.stringify(pageClose) },
+        sessionId: "page-session",
+      },
+    ].map((command) => () => script.dispatch(command, { ...budget, eventBudget: budget }));
+    for (const refused of [close, ...others])
+      await expect(refused()).rejects.toMatchObject({
+        code: "forbidden",
+        message: "The person pinned this tab, so only they can close it.",
+      });
     // Unpinned, the same command is the next the browser gets: the refused one never reached it.
     pinned = false;
     const closing = close();

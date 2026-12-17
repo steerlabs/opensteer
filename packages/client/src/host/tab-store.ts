@@ -313,6 +313,11 @@ export class TabStore implements TabsReadModel {
     this.#publish();
   }
 
+  /** This device let go of the tab's page and the tab stays: the Host's row speaks for it again. */
+  releaseLocalTab(tabId: TabId): void {
+    if (this.#localPatches.delete(tabId)) this.#publish();
+  }
+
   /**
    * Immediately removes a locally closed tab from `rows` and `strip` at 0 ms while async
    * Host close/sync finishes.

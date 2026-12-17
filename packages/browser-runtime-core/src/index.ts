@@ -40,6 +40,7 @@ export {
   connectionPermissionRefusal,
   extensionManagementRefusal,
   isExtensionMutationCommand,
+  isPageCloseCommand,
   SessionCdpRouter,
   SessionCdpRouterError,
   type BrowserCdpBackend,

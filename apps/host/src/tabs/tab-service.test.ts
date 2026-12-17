@@ -1878,6 +1878,8 @@ describe("closing a group", () => {
       expect(cleared.tabs[0]?.navigationError).toBeUndefined();
       expect(cleared.tabs[0]?.pendingUrl).toBeUndefined();
       expect(cleared.tabs[0]?.residency).toBeUndefined();
+      // A device that says nothing of a page holds none: so a pinned page that ended sleeps.
+      expect(cleared.tabs[0]?.state).toBe("asleep");
       expect(storeSyncCalls).toBe(1);
 
       // Persisted title change DOES write to Postgres.

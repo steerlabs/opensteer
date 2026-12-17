@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { clientTimeoutError } from "@opensteer/client/connections";
+import { pinTabInput } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { usePlace, usePlaceAgents } from "@opensteer/client/react";
 import { expect, it, vi } from "vitest";
@@ -1050,4 +1051,52 @@ it("captures and uploads a preview when a local saved Desktop tab settles or lea
   } finally {
     nowSpy2.mockRestore();
   }
+});
+
+it("keeps a pinned page's tab when the page closes itself, and closes it when the person does", async () => {
+  const { bridge, listeners, sessionId, send } = await mountDesktop();
+  const snapshot = client.getSnapshot();
+  const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
+  const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
+  const sync = vi.spyOn(client, "syncLocalTabs");
+  const url = "https://pinned.test/";
+  const target = TabTargetSchema.parse({ kind: "page", profileId: profile.id, url });
+  const pinnedPage = async () => {
+    const tabId = beginLocalPage(client, target, machine.id)!;
+    const opening = localOpening(client, tabId)!;
+    await act(async () => opening.ready);
+    await act(async () => opening.registration);
+    await act(async () => client.organizeTabs(pinTabInput(tabId)));
+    expect(snapshot.tabs.strip.pinned).toContain(tabId);
+    sync.mockClear();
+    return tabId;
+  };
+  const end = (tabId: TabId) => {
+    for (const receive of listeners) receive({ type: "local-tab-ended", tabId, sessionId });
+  };
+
+  const kept = await pinnedPage();
+  await act(async () => end(kept));
+  expect(snapshot.tabs.strip.pinned).toContain(kept);
+  expect(localOpening(client, kept)).toBeUndefined();
+  expect(sync).toHaveBeenCalledExactlyOnceWith({
+    runnerId: profile.homeRunnerId,
+    tabs: [{ tabId: kept, profileId: profile.id, url, title: expect.any(String) }],
+  });
+
+  // The page says it has ended before its close is answered: that close is still the person's.
+  const closed = await pinnedPage();
+  await act(async () => goTo!(`/?panel=browser&tab=${closed}`));
+  bridge.update.mockImplementation(async (request) => {
+    const closing = JSON.stringify(request).includes("requestClose");
+    if (closing) end(closed);
+    return { revision: 0, sessionId, ...(closing ? { closed: true } : {}) };
+  });
+  await send({ type: "close-tab" });
+  await send({ type: "close-tab", held: true });
+  expect(snapshot.tabs.strip.pinned).toContain(closed);
+  await send({ type: "close-tab" });
+  await until("The person's close never closed the pin", () =>
+    expect(snapshot.tabs.strip.pinned).toEqual([kept]),
+  );
 });

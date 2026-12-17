@@ -851,7 +851,7 @@ export function PlaceBrowserView({
           place
         )
           // Sent only for ⌘W pressed in the page.
-          closeTabByKey(place);
+          closeTabByKey(place, event.held);
       }),
     [nativePresentation.bridge, nativeTarget, closeTabByKey, place, tabId],
   );

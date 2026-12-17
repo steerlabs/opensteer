@@ -8,7 +8,13 @@ import { createId, createLocalTabId, DeviceIdSchema, TabSchema, type TabId } fro
 import { TabSyncLocalInputSchema } from "@opensteer/protocol/tabs";
 import { afterEach, expect, it, vi } from "vitest";
 import { setup } from "../phone-browser/manager.test-support.js";
-import { bindLocalTabs, closeOnPhone, localTabStarting, openOnPhone } from "./local-tabs.js";
+import {
+  bindLocalTabs,
+  closeOnPhone,
+  deviceOwnsTab,
+  localTabStarting,
+  openOnPhone,
+} from "./local-tabs.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -333,3 +339,48 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["keeps a pinned tab", true],
+  ["closes any other tab", false],
+])("%s when its page closes itself", async (_name, pinned) => {
+  const f = await fixture(true);
+  try {
+    const target = { kind: "page" as const, profileId: f.binding.profileId, url: f.guest.url };
+    const { tabId, opened } = openOnPhone(f.host, target)!;
+    await opened;
+    await vi.advanceTimersByTimeAsync(100);
+    f.tabs.replaceCurrent({
+      tabs: [f.tabs.get(tabId)!],
+      layout: { revision: 2, items: [{ kind: "tab", tabId, ...(pinned && { pinned: true }) }] },
+      complete: true,
+    });
+    f.sync.mockClear();
+    const { metadata, sessionId } = f.native.tabs.get(tabId)!;
+    f.native.tabs.delete(tabId);
+    await f.native.emit({
+      type: "closed",
+      epoch: f.native.epoch,
+      sessionId,
+      tabId,
+      generation: metadata.generation,
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    // The phone lets go of the page either way: a pin opens again as any tab of the Home's does.
+    expect(f.manager.getTabPresentation(tabId)).toBeNull();
+    expect(deviceOwnsTab(f.host, tabId)).toBe(false);
+    expect(f.tabs.strip.pinned).toEqual(pinned ? [tabId] : []);
+    expect(f.tabs.get(tabId) !== undefined).toBe(pinned);
+    expect(f.sync.mock.calls.flatMap(([input]) => input.closedTabIds ?? [])).toEqual(
+      pinned ? [] : [tabId],
+    );
+    // Nothing of a page goes with a kept tab, so the Home has it asleep.
+    expect(f.sync.mock.calls.flatMap(([input]) => input.tabs)).toEqual(
+      pinned
+        ? [{ tabId, profileId: f.binding.profileId, title: expect.any(String), url: f.guest.url }]
+        : [],
+    );
+  } finally {
+    f.detach();
+  }
+});

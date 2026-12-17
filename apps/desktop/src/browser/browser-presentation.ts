@@ -1465,6 +1465,7 @@ export class DesktopBrowserPresentationManager {
           presentationId: presentation.id,
           revision: page.revision,
           surfaceId: page.surface.surfaceId,
+          ...(input.isAutoRepeat ? { held: true as const } : {}),
         });
       } else if (tabCommand) {
         sendWorkspaceTabCommand(presentation.owner.contents, tabCommand);

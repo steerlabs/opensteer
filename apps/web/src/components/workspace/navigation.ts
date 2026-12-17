@@ -20,6 +20,7 @@ import { z } from "zod";
 import {
   bindLocalTabPreviewRef,
   forgetLocalTabPreview,
+  keepPinnedTab,
   parseNavigationInput,
   machineSelfRunnerId,
   releaseLocalTabPreviewUpload,
@@ -894,6 +895,8 @@ interface LocalOpening {
   sessionId?: BrowserSessionId;
   failed?: boolean;
   closed?: boolean;
+  /** The person asked to close the tab, so its page ending closes it, pinned or not. */
+  closing?: boolean;
   syncing?: Promise<void>;
   dirty?: boolean;
   retry?: ReturnType<typeof setTimeout>;
@@ -983,7 +986,8 @@ function observeLocalTabs(client: HostClient, bridge: DesktopBrowserPresentation
     if (!opening || (opening.sessionId && event.sessionId !== opening.sessionId)) return;
     const { input } = opening;
     if (event.type === "local-tab-ended") {
-      closeLocalTab(client, tabId);
+      if (!opening.closing && keepPinnedTab(client, input.runnerId, tabId)) opening.dispose();
+      else closeLocalTab(client, tabId);
       return;
     }
     const url = event.navigationError?.failedUrl ?? event.url;

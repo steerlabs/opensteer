@@ -47,6 +47,9 @@ function Row({
       <button onClick={() => closeByKey({ key: id })} type="button">
         ⌘W
       </button>
+      <button onClick={() => closeByKey({ key: id }, true)} type="button">
+        ⌘W held
+      </button>
       <p data-line={id}>{line?.text ?? ""}</p>
       {line?.link ? (
         <button onClick={line.link.onPress} type="button">
@@ -218,15 +221,15 @@ describe("⌘W on a pinned tab", () => {
     expect(said()).toBe(0);
   });
 
-  it("never takes a key held down for the second press", async () => {
+  it("never takes a key held down for the second press, however slowly it repeats", async () => {
     const view = pinnedTab();
-    for (let at = 0; at < 40; at++) {
-      await act(async () => view.button("⌘W")!.click());
-      await pass(30);
+    await act(async () => view.button("⌘W")!.click());
+    for (let at = 0; at < 3; at++) {
+      await pass(500);
+      await act(async () => view.button("⌘W held")!.click());
     }
     expect(view.hostClient.closeTabs).not.toHaveBeenCalled();
     expect(said()).toBe(1);
-    await pass(300);
     await act(async () => view.button("⌘W")!.click());
     expect(view.hostClient.closeTabs).toHaveBeenCalledOnce();
   });

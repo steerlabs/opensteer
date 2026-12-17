@@ -1,27 +1,33 @@
 import {
+  createId,
   guestTabPinWords,
   pinnedTabsFullWords,
   pinnedTabsMax,
+  TabSchema,
   type Tab,
   type TabId,
   type TabLayout,
 } from "@opensteer/core";
 import type { PlaceOccupant } from "@opensteer/protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { HostClient } from "./client.js";
 import {
   isTabPinned,
+  keepPinnedTab,
   pinRefusal,
   pinState,
   pinTabInput,
   tabTakesPin,
   unpinTabInput,
 } from "./tab-pins.js";
+import { TabStore } from "./tab-store.js";
 
 /*
  * What every app asks before it offers or sends a pin. What can go wrong: Pin is offered where the
  * Home would refuse it (an older Home, a Guest tab, no place left), or refused where it would not
  * (a tab already pinned, with every place taken); an unpinned tab goes somewhere out of view; a
- * pin says an agent works there while another in it waits for the person.
+ * pin says an agent works there while another in it waits for the person; a page that ends by
+ * itself takes its pin with it.
  */
 
 const id = (value: string) => value as TabId;
@@ -110,5 +116,60 @@ describe("what a pin says of the agents in it", () => {
     expect(pinState([inIt("a")], () => undefined)).toBeNull();
     expect(pinState([inIt("a"), inIt("b", true)], () => undefined)).toBe("working");
     expect(pinState([inIt("a"), inIt("b", true)], tone("a"))).toBe("needs-you");
+  });
+});
+
+describe("a page of this device's that ends by itself", () => {
+  const runnerId = createId("runner");
+  const local = (pinned: boolean) => {
+    const tab = TabSchema.parse({
+      ...page("tab_saved"),
+      profile: { profileId: createId("browserProfile"), name: "Work" },
+      title: "Saved",
+      url: "https://saved.test/",
+      computer: { computerId: createId("device"), name: "This device" },
+      groupId: null,
+      state: "open",
+      residency: "live",
+      openedBy: "person",
+      usedBy: [],
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+    const tabs = new TabStore();
+    const items = [
+      { kind: "tab" as const, tabId: tab.tabId, ...(pinned && { pinned: true as const }) },
+    ];
+    tabs.seed({ tabs: [tab], layout: { revision: 1, items }, complete: true });
+    // What this device last said of the page while it was drawing it.
+    tabs.patchLocalTab(tab.tabId, { url: "https://saved.test/read", loading: true });
+    const syncLocalTabs = vi.fn<HostClient["syncLocalTabs"]>(() => Promise.reject(new Error()));
+    const client = { getSnapshot: () => ({ tabs }), syncLocalTabs } as unknown as HostClient;
+    return { client, syncLocalTabs, tab, tabs };
+  };
+
+  it("leaves its pin in place, and tells the Home no page of it is held, where it last was", () => {
+    const f = local(true);
+    expect(keepPinnedTab(f.client, runnerId, f.tab.tabId)).toBe(true);
+    expect(f.tabs.strip.pinned).toEqual([f.tab.tabId]);
+    // The Home's own row again: nothing this device said of the page outlives it.
+    expect(f.tabs.get(f.tab.tabId)).toEqual(f.tab);
+    expect(f.syncLocalTabs).toHaveBeenCalledExactlyOnceWith({
+      runnerId,
+      tabs: [
+        {
+          tabId: f.tab.tabId,
+          profileId: f.tab.profile!.profileId,
+          title: "Saved",
+          url: "https://saved.test/read",
+        },
+      ],
+    });
+  });
+
+  it("is the caller's to close when its tab is not pinned", () => {
+    const f = local(false);
+    expect(keepPinnedTab(f.client, runnerId, f.tab.tabId)).toBe(false);
+    expect(f.syncLocalTabs).not.toHaveBeenCalled();
   });
 });
