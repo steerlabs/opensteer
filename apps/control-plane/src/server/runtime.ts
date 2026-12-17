@@ -226,6 +226,7 @@ export async function startControlPlane(
     });
     const server = await createControlPlaneServer(
       {
+        accountCookieStage: config.accountCookieStage ?? "prepare",
         ...(appleSignIn ? { appleSignIn } : {}),
         ...(config.appReview ? { appReviewSignIn: true } : {}),
         auth,

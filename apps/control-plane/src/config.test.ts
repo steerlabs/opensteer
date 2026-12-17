@@ -378,6 +378,17 @@ describe("control-plane configuration", () => {
     ).toThrow(/PostgreSQL/u);
   });
 
+  it("prepares both cookie readers by default and rejects unknown cookie stages", () => {
+    expect(loadControlPlaneConfig(validEnvironment).accountCookieStage).toBe("prepare");
+    for (const stage of ["prepare", "move", "only-new"])
+      expect(
+        loadControlPlaneConfig({ ...validEnvironment, OPENSTEER_ACCOUNT_COOKIE_STAGE: stage })
+          .accountCookieStage,
+      ).toBe(stage);
+    expect(() =>
+      loadControlPlaneConfig({ ...validEnvironment, OPENSTEER_ACCOUNT_COOKIE_STAGE: "on" }),
+    ).toThrow();
+  });
   it("opens the synthetic purchase's sign-in on no stack that does not say it is a test stack (S4)", () => {
     expect(loadControlPlaneConfig(validEnvironment).syntheticSignIn).toBeUndefined();
     // No Cloud Computer setting at all, so no test-mode key: refused.

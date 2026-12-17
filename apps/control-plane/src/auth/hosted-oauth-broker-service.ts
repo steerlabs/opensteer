@@ -464,7 +464,7 @@ export class HostedOAuthBrokerService {
       throw new HostedOAuthBrokerRefusal(null, "invalid-callback-state");
     }
     const browserBindings = (input.cookieHeader ?? "").split(";").flatMap((cookie) => {
-      const match = /^__Secure-opensteer\.oauth\.(hoa_[0-9a-f-]{36})=([A-Za-z0-9_-]{43})$/iu.exec(
+      const match = /^__Secure-opensteer\.oauth\.(hoa_[0-9a-f-]{36})=([A-Za-z0-9_-]{43})$/u.exec(
         cookie.trim(),
       );
       return match ? [{ attemptId: match[1]!, hash: secretDigest(match[2]!) }] : [];

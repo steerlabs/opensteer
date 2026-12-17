@@ -118,6 +118,205 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     await database.destroy();
   });
 
+  const review = {
+    email: "rollout@opensteer.com",
+    password: "only-a-synthetic-fixture-for-the-sign-in-page",
+  };
+  async function cookieReplicas() {
+    const hosts = await Promise.all(
+      (["prepare", "move", "only-new"] as const).map((accountCookieStage) => {
+        const auth = createControlPlaneAuth(database, { ...config, appReview: review });
+        return createControlPlaneServer({
+          accountCookieStage,
+          appReviewSignIn: true,
+          auth,
+          authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
+          connectLifecycle,
+          portalOrigin: config.portalOrigin,
+          publicOrigin,
+          store,
+        });
+      }),
+    );
+    const [prepare, move, only] = [hosts[0]!, hosts[1]!, hosts[2]!];
+    return { hosts, prepare, move, only };
+  }
+
+  it("accepts form sign-ins on the next replica, including the original reader during preparation", async () => {
+    const { hosts, prepare, move, only } = await cookieReplicas();
+    const original = createControlPlaneAuth(database, config);
+    try {
+      for (const [writer, reader] of [
+        [prepare, move],
+        [move, prepare],
+        [move, only],
+        [only, move],
+      ] as const) {
+        const signed = await writer.inject({
+          method: "POST",
+          url: "/sign-in/app-review",
+          headers: {
+            host: publicOrigin.host,
+            origin: publicOrigin.origin,
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          payload: new URLSearchParams(review).toString(),
+        });
+        expect(signed.statusCode).toBe(302);
+        const field = [signed.headers["set-cookie"]]
+          .flat()
+          .find((value) => value?.includes("opensteer.account="))!;
+        expect(
+          field.startsWith(
+            writer === prepare ? "__Secure-__Host-opensteer.account=" : "__Host-opensteer.account=",
+          ),
+        ).toBe(true);
+        expect(field).toContain("Path=/");
+        expect(field).toContain("Secure");
+        expect(field).toContain("HttpOnly");
+        expect(field).not.toContain("Domain=");
+        const cookie = field.split(";")[0]!;
+        if (writer === prepare)
+          expect(
+            (await original.api.getSession({ headers: new Headers({ cookie }) }))?.user.email,
+          ).toBe(review.email);
+        expect((await beginAuthorization(reader, cookie, "consent")).pathname).toBe("/consent");
+      }
+    } finally {
+      for (const server of hosts) await server.close();
+    }
+  });
+
+  it.each([opensteerDesktopClient, opensteerMobileClient])(
+    "keeps $clientId consent and renewal through adjacent mixed replicas and rollback",
+    async (client) => {
+      const { hosts, prepare, move, only } = await cookieReplicas();
+      const auth = createControlPlaneAuth(database, config);
+      const legacy = await sessionCookie(auth, accountId);
+      const visit = (app: typeof move, cookie: string) =>
+        app.inject({ url: "/sign-in", headers: { host: publicOrigin.host, cookie } });
+      try {
+        const session = () =>
+          database
+            .selectFrom("authSessions")
+            .select(["id", "expiresAt", "updatedAt"])
+            .where("id", "=", legacy.sessionId)
+            .executeTakeFirstOrThrow();
+        const original = await session();
+        // A signed-in browser can keep alternating between the previous release
+        // and the default reader. No migration or extra sign-in in prepare.
+        expect((await visit(prepare, legacy.cookie)).headers["set-cookie"]).toBeUndefined();
+        expect((await beginAuthorization(prepare, legacy.cookie, "consent")).pathname).toBe(
+          "/consent",
+        );
+        expect(await session()).toEqual(original);
+        const first = await visit(move, legacy.cookie);
+        const fields = [first.headers["set-cookie"]].flat();
+        const migrated = fields.find((value) => value?.startsWith("__Host-opensteer.account="));
+        expect(migrated).toContain("Expires=" + original.expiresAt.toUTCString());
+        const cookie = migrated!.split(";")[0]!;
+        expect(cookie).toBe(legacy.cookie.replace("__Secure-", ""));
+        expect(await session()).toEqual(original);
+        expect((await visit(move, cookie)).headers["set-cookie"]).toBeUndefined();
+        expect((await visit(prepare, cookie)).headers["set-cookie"]).toBeUndefined();
+        const tokenSets = [];
+        for (const [entry, finish, binding] of [
+          [prepare, move, legacy.cookie],
+          [move, prepare, cookie],
+          [prepare, prepare, cookie],
+          [move, only, cookie],
+          [only, move, cookie],
+          [only, only, cookie],
+        ] as const) {
+          const page = await beginAuthorization(entry, binding, "consent", undefined, client);
+          expect(page.pathname).toBe("/consent");
+          tokenSets.push(await consentAndExchange(finish, binding, page, client));
+        }
+        const obsolete = await beginAuthorization(
+          only,
+          legacy.cookie,
+          "consent",
+          undefined,
+          client,
+        );
+        expect(obsolete.pathname).toBe("/sign-in");
+        // Native renewal travels without a browser cookie, even after the cutoff.
+        for (const { refreshToken } of tokenSets) {
+          const renewed = await requestRefresh(
+            only,
+            refreshToken,
+            client,
+            client === opensteerMobileClient ? randomBytes(32).toString("base64url") : undefined,
+          );
+          expect(renewed.statusCode).toBe(200);
+        }
+        const ended = await prepare.inject({
+          method: "POST",
+          url: "/sign-out",
+          headers: { host: publicOrigin.host, origin: publicOrigin.origin, cookie },
+        });
+        expect(ended.statusCode).toBe(303);
+        expect([ended.headers["set-cookie"]].flat()).toContainEqual(
+          expect.stringMatching(/^__Host-opensteer\.account=;.*Max-Age=0/u),
+        );
+        expect(
+          (await beginAuthorization(move, cookie, "consent", undefined, client)).pathname,
+        ).toBe("/sign-in");
+      } finally {
+        for (const server of hosts) await server.close();
+      }
+    },
+  );
+
+  it("accepts real provider state on either adjacent reader and cuts off old callbacks", async () => {
+    const { hosts, prepare, move, only } = await cookieReplicas();
+    try {
+      for (const [writer, reader, accepted] of [
+        [prepare, prepare, true],
+        [prepare, move, true],
+        [move, prepare, true],
+        [move, only, true],
+        [only, move, true],
+        [prepare, only, false],
+      ] as const) {
+        const start = await writer.inject({
+          method: "POST",
+          url: "/sign-in/google",
+          headers: {
+            host: publicOrigin.host,
+            origin: publicOrigin.origin,
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          payload: "",
+        });
+        expect(start.statusCode).toBe(302);
+        const state = new URL(start.headers.location!).searchParams.get("state")!;
+        const cookie = [start.headers["set-cookie"]].flat().find((v) => v?.includes(".state="))!;
+        expect(
+          cookie.startsWith(
+            writer === prepare ? "__Secure-better-auth.state=" : "__Host-opensteer.state=",
+          ),
+        ).toBe(true);
+        expect(cookie).toContain("Path=/");
+        expect(cookie).toContain("Secure");
+        expect(cookie).not.toContain("Domain=");
+        // The provider declines. Better Auth must consume its signed state
+        // before reporting this outcome. No outbound code exchange is needed.
+        const finish = await reader.inject({
+          url:
+            "/api/auth/callback/google?" + new URLSearchParams({ state, error: "access_denied" }),
+          headers: { host: publicOrigin.host, cookie: cookie.split(";")[0]! },
+        });
+        const result = new URL(finish.headers.location!, publicOrigin);
+        expect(result.searchParams.get("error")).toBe(
+          accepted ? "provider_sign_in_failed" : "state_mismatch",
+        );
+      }
+    } finally {
+      for (const server of hosts) await server.close();
+    }
+  });
+
   it("signs the synthetic purchase in as its own Account only, beside App Review (S7)", async () => {
     const appReview = {
       email: "appreview-two@opensteer.com",
@@ -1752,7 +1951,7 @@ async function beginAuthorization(
   authorization.searchParams.set("state", crypto.randomUUID());
   for (const [name, value] of Object.entries(extra)) authorization.searchParams.set(name, value);
   const response = await server.inject({
-    headers: { accept: "application/json", cookie },
+    headers: { host: publicOrigin.host, accept: "application/json", cookie },
     method: "GET",
     url: authorization.pathname + authorization.search,
   });
@@ -1773,6 +1972,7 @@ async function consentAndExchange(
   expect(verifier).toBeTruthy();
   const consent = await server.inject({
     headers: {
+      host: publicOrigin.host,
       "content-type": "application/x-www-form-urlencoded",
       cookie,
       origin: publicOrigin.origin,

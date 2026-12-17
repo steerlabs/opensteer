@@ -176,6 +176,7 @@ const MigrationEnvironmentSchema = z
 const AccountEnvironmentSchema = z
   .object({
     ...CommonEnvironmentShape,
+    OPENSTEER_ACCOUNT_COOKIE_STAGE: z.enum(["prepare", "move", "only-new"]).default("prepare"),
     OPENSTEER_ADOPTION_OPERATION_KEY: Base64UrlKeySchema,
     OPENSTEER_PERSONAL_ACCOUNT_LINK_OPERATION_KEY: Base64UrlKeySchema,
     OPENSTEER_GOOGLE_CLIENT_ID: z.string().min(1),
@@ -252,6 +253,7 @@ const AccountEnvironmentSchema = z
   .passthrough();
 
 export interface ControlPlaneConfig {
+  readonly accountCookieStage?: import("./server/account-cookie-transition.js").AccountCookieStage;
   readonly environment: "development" | "test" | "production";
   readonly databaseUrl: string;
   readonly publicOrigin: URL;
@@ -401,6 +403,7 @@ export function loadControlPlaneConfig(
   const config = {
     ...(cloudComputers ? { cloudComputers } : {}),
     ...(hostedApps ? { hostedApps } : {}),
+    accountCookieStage: parsed.OPENSTEER_ACCOUNT_COOKIE_STAGE,
     environment: parsed.NODE_ENV,
     databaseUrl: parsed.OPENSTEER_CONTROL_PLANE_DATABASE_URL,
     publicOrigin: parsed.OPENSTEER_CONTROL_PLANE_PUBLIC_URL,
