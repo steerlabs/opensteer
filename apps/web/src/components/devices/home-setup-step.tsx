@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import {
-  accessCopy as words,
   previewAccessChange,
   setupAccessDraft,
   type AccessChange,
@@ -18,7 +17,7 @@ import type { MachineSummary } from "@opensteer/protocol";
 import { recordDesktopTelemetry } from "../../desktop/telemetry-store.js";
 import { allowsApps, pluginsCustomized } from "../access/access-panel-model.js";
 import { AccessPanel } from "../access/access-panel.js";
-import { useAccessRead } from "../access/editor.js";
+import { useAccessRead, useAccessUnread } from "../access/editor.js";
 import {
   applySetupRules,
   ChangedElsewhere,
@@ -31,7 +30,6 @@ import { SetupFooter, SetupFrame, type SetupProgress } from "../first-run/setup-
 import { SetupList } from "../first-run/setup-list.js";
 import { LoadingRows } from "../loading-rows.js";
 import { ErrorNotice } from "../onboarding-card.js";
-import { SettingsUnreadable } from "../settings/primitives.js";
 import { deviceNotificationsOn } from "./device-preferences.js";
 import {
   MacosPermissionRows,
@@ -63,6 +61,7 @@ export function HomeSetupStep({
   const home = snapshot.machines.find(hostsDeployment) ?? null;
   const deploymentId = snapshot.deploymentId;
   const read = useAccessRead(hostClient);
+  const unread = useAccessUnread(read);
   const [phase, setPhase] = useState<"choose" | "macos">("choose");
   // The person's unsaved changes, drawn over what the Home holds now, and the access they were
   // first made over. A change made elsewhere since stops setup before anything saves, and the
@@ -99,9 +98,6 @@ export function HomeSetupStep({
   }, [bridge.telemetry, emitTelemetry, phase]);
 
   const held = read.data?.devices.find((device) => device.deviceId === home?.id);
-  const unread = read.issue ? (
-    <SettingsUnreadable label={words.read} onRetry={read.refresh} />
-  ) : null;
   // Apps turned off elsewhere meanwhile need nothing from macOS: what holds now shows instead.
   if (phase === "macos" && held && allowsApps(held))
     return (

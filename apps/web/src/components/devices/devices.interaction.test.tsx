@@ -428,6 +428,16 @@ it("offers no macOS permission until it knows what the computer allows", async (
   await waitForText("Couldn't load access settings.", "the failed refresh");
   expect(container().textContent).toContain("Allow Computer Use");
   expect(container().textContent).not.toContain("Open System Settings");
+  // Nor while a retry hasn't answered yet.
+  let fail = () => undefined as void;
+  later.mockImplementation(
+    () => new Promise((_, reject) => (fail = () => reject(new Error("No answer")))),
+  );
+  await act(async () => button("Try again").click());
+  expect(container().textContent).toContain("Allow Computer Use");
+  expect(container().textContent).not.toContain("Open System Settings");
+  await act(async () => fail());
+  await waitForText("Couldn't load access settings.", "the failed retry");
   later.mockRestore();
   await act(async () => button("Try again").click());
   await waitForText("Open System Settings", "the macOS step again");

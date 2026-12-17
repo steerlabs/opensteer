@@ -2,11 +2,7 @@ import { useId, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { DeviceIdSchema, type DevicePlatform } from "@opensteer/core";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
-import {
-  accessCopy as words,
-  setupAccessDraft,
-  setupEnrollmentAccess,
-} from "@opensteer/client/access";
+import { setupAccessDraft, setupEnrollmentAccess } from "@opensteer/client/access";
 import {
   computerGlyph,
   deviceWords,
@@ -16,7 +12,7 @@ import {
   type JoinDeviceRow,
 } from "@opensteer/client/computers";
 import { AccessPanel } from "../access/access-panel.js";
-import { useAccessRead } from "../access/editor.js";
+import { useAccessRead, useAccessUnread } from "../access/editor.js";
 import { accessSummary, allowsApps } from "../access/access-panel-model.js";
 import { setupAppSource, setupFolderPicker, useAccessDraft } from "../access/setup.js";
 import { useShell } from "../app-shell.js";
@@ -26,7 +22,6 @@ import { Icon } from "../icon.js";
 import { SetupFooter, SetupFrame } from "../first-run/setup-frame.js";
 import { SetupList, SetupRow } from "../first-run/setup-list.js";
 import { ErrorNotice } from "../onboarding-card.js";
-import { SettingsUnreadable } from "../settings/primitives.js";
 import { MacosPermissionRows, useMacosGrants } from "./macos-permission-rows.js";
 import { finishSetupLine } from "./device-setup.js";
 import { useHomeKind } from "./home-facts.js";
@@ -78,6 +73,7 @@ export function SetUpThisMac({
 }) {
   const { hostClient } = useShell();
   const access = useAccessRead(hostClient);
+  const unread = useAccessUnread(access);
   const held = access.data?.devices.find((entry) => entry.deviceId === device.machineId);
   // Read as it stands now: what was chosen may have been turned off elsewhere since. Until that is
   // known nothing is asked of macOS, and the Added screen says it is checking or offers to try
@@ -93,11 +89,7 @@ export function SetUpThisMac({
         bridge={bridge}
         device={device}
         files={allowed.files}
-        unread={
-          device.rulesAvailable === true && access.issue ? (
-            <SettingsUnreadable label={words.read} onRetry={access.refresh} />
-          ) : null
-        }
+        unread={device.rulesAvailable === true ? unread : null}
       />
     );
   return <AddComputer bridge={bridge} device={device} />;
@@ -138,6 +130,7 @@ function AddComputer({
   // Once added, what the Home holds for this computer, never the draft: it may have been on
   // already, or changed in Devices since.
   const access = useAccessRead(hostClient);
+  const unread = useAccessUnread(access);
   const shown =
     phase === "added"
       ? access.data?.devices.find((entry) => entry.deviceId === device.machineId)
@@ -236,8 +229,8 @@ function AddComputer({
           <h2 className="join-access__title" id={accessId}>
             What agents can use on this computer
           </h2>
-          {phase === "added" && access.issue ? (
-            <SettingsUnreadable label={words.read} onRetry={access.refresh} />
+          {phase === "added" && unread ? (
+            unread
           ) : (
             <button
               aria-describedby={accessId}

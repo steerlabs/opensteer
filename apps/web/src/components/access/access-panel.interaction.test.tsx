@@ -178,7 +178,7 @@ function Harness({
   );
 }
 
-function appsOf(count: number) {
+function appsOf(count: number): InstalledAppPage["apps"] {
   return Array.from({ length: count }, (_, i) => ({
     identity: {
       platform: "macos" as const,
@@ -384,6 +384,21 @@ describe("the panel", () => {
     expect(select("Messages").value).toBe("refuse");
     await act(async () => radio("Full access").click());
     expect(select("Messages").value).toBe("allow");
+  });
+
+  it("shows a blocked app another developer has since signed as Off, once and first", async () => {
+    const [app1, app2, app3] = appsOf(3);
+    const saved = { ...app3!.identity, teamId: "ABCDE12345" };
+    const resigned = { ...app3!, identity: { ...app3!.identity, teamId: "VWXYZ67890" } };
+    await mount(
+      applied(draft(), { kind: "app", deviceId: macBook, app: saved, rule: "refuse" }),
+      source([app1!, app2!, resigned]),
+    );
+    await wait("App 001");
+    expect(
+      [...document.querySelectorAll(".access-row__name")].map((name) => name.textContent),
+    ).toEqual(["App 003", "App 001", "App 002", "Other apps"]);
+    expect(select("App 003").value).toBe("refuse");
   });
 
   it("lets tasks run here only beside all files and commands, and keeps that choice", async () => {

@@ -983,6 +983,18 @@ it("asks macOS for nothing while it can't read what this computer allows", async
   });
   expect(container.textContent).toContain("Allow Computer Use");
   expect(container.textContent).not.toContain("Open System Settings");
+  // Nor while a retry hasn't answered yet.
+  let fail = () => undefined as void;
+  reads.mockImplementation(
+    () => new Promise((_, reject) => (fail = () => reject(new Error("No answer")))),
+  );
+  await act(async () => button("Try again").click());
+  expect(container.textContent).toContain("Allow Computer Use");
+  expect(container.textContent).not.toContain("Open System Settings");
+  await act(async () => fail());
+  await act(async () => {
+    await vi.waitFor(() => expect(button("Try again")).toBeTruthy(), loaded);
+  });
   reads.mockRestore();
   await act(async () => button("Try again").click());
   await act(async () => {

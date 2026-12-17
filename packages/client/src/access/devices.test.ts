@@ -173,6 +173,21 @@ describe("Computer Use", () => {
     });
     expect(picker.rows[0]).toMatchObject({ checked: true, decision: "ask", running: true });
   });
+  it.each(["allow", "ask", "refuse"] as const)(
+    "shows an app set to %s as off once another developer signs it, until it is chosen again",
+    (rule) => {
+      const signed = { ...app, teamId: "ABCDE12345" };
+      const current = previewAccessChange(view, { kind: "app", deviceId, app: signed, rule });
+      const resigned = { ...app, teamId: "VWXYZ67890" };
+      const row = appRow(current.devices[1]!, resigned);
+      expect(row.decision).toBe("refuse");
+      const next = previewAccessChange(current, row.change("ask")).devices[1]!;
+      expect(
+        next.apps!.set.filter((item) => desktopAppKey(item.app) === desktopAppKey(app)),
+      ).toEqual([{ app: resigned, rule: "ask" }]);
+      expect(appRow(next, resigned).decision).toBe("ask");
+    },
+  );
   it("keeps a renamed app by identity and offers only single screen choices on a phone", () => {
     const { app } = studio.apps!.set[0]!;
     expect(appRow(studio, { ...app, displayName: "New name" }).decision).toBe("ask");
