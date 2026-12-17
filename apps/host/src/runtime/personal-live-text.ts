@@ -35,6 +35,9 @@ type Stream = {
   readonly subject?: DetailScope;
   readonly frame: PersonalLiveUpdate;
   readonly bytes: number;
+  readonly shellBytes?: number;
+  readonly textUtf8Bytes?: number;
+  readonly textJsonBytes?: number;
   readonly paragraph?: Paragraph;
   /** A provisional card waiting for its thread's tail before its first frame goes out. */
   readonly held?: true;
@@ -54,10 +57,55 @@ const paragraphIntervalMs = 400;
 const paragraphQuietMs = 800;
 
 function boundedTail(text: string) {
+  if (
+    (text.length * 3 <= maxStreamText || Buffer.byteLength(text, "utf8") <= maxStreamText) &&
+    text.isWellFormed()
+  )
+    return text;
   const bytes = Buffer.from(text);
   let from = Math.max(0, bytes.length - maxStreamText);
   while ((bytes[from]! & 0xc0) === 0x80) from++;
   return bytes.subarray(from).toString("utf8");
+}
+
+/** Extra UTF-8 bytes JSON.stringify adds to a well-formed UTF-16 string (excluding quotes). */
+function jsonEscapeExtraBytes(text: string): number {
+  let extra = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x22 && code !== 0x5c) continue;
+    if (
+      code === 0x22 ||
+      code === 0x5c ||
+      code === 0x08 ||
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0c ||
+      code === 0x0d
+    ) {
+      extra += 1;
+    } else {
+      extra += 5;
+    }
+  }
+  return extra;
+}
+
+function jsonStringContentBytes(value: string): number {
+  if (!value.isWellFormed()) return Buffer.byteLength(JSON.stringify(value)) - 2;
+  return Buffer.byteLength(value, "utf8") + jsonEscapeExtraBytes(value);
+}
+
+function integerBytes(value: number): number {
+  if (!Number.isSafeInteger(value)) return Buffer.byteLength(JSON.stringify(value));
+  if (value < 0) return 1 + integerBytes(-value);
+  if (value < 10) return 1;
+  if (value < 100) return 2;
+  if (value < 1_000) return 3;
+  if (value < 10_000) return 4;
+  if (value < 100_000) return 5;
+  if (value < 1_000_000) return 6;
+  return String(value).length;
 }
 
 function textThrough(frame: TextFrame, through: number): TextFrame {
@@ -74,16 +122,18 @@ function textThrough(frame: TextFrame, through: number): TextFrame {
   };
 }
 
-function boundFrame(frame: TextFrame): number {
-  let bytes = Buffer.byteLength(JSON.stringify(frame));
+function boundFrame(frame: TextFrame, exactBytes?: number): { bytes: number; trimmed: boolean } {
+  let bytes = exactBytes ?? Buffer.byteLength(JSON.stringify(frame));
+  let trimmed = false;
   while (bytes > 15 * 1024 && frame.update.text) {
+    trimmed = true;
     const { text, totalLength } = frame.update;
     frame.update.text = text.slice(surrogateSafeCut(text, Math.floor(text.length / 2)));
     frame.update.offset = totalLength - frame.update.text.length;
     frame.update.incomplete = true;
     bytes = Buffer.byteLength(JSON.stringify(frame));
   }
-  return bytes;
+  return { bytes, trimmed };
 }
 
 function provisional(stream: Stream) {
@@ -100,6 +150,7 @@ function matches(a: DetailScope, b: DetailScope) {
 export class PersonalLiveText {
   readonly #bootId = randomUUID();
   readonly #bindings = new Map<RunId, TrackedBinding>();
+  readonly #threadBindings = new Map<ThreadId, Set<RunId>>();
   readonly #runs = new Map<RunId, Map<string, Stream>>();
   #bytes = 0;
   readonly #hub: Pick<RealtimeHub, "publishLive">;
@@ -139,13 +190,15 @@ export class PersonalLiveText {
    * (a tool committed before the reply did) is sent again at the new tail.
    */
   observeTail(threadId: ThreadId, lastPosition: string) {
-    if (![...this.#bindings.values()].some((binding) => binding.threadId === threadId)) return;
+    const runIds = this.#threadBindings.get(threadId);
+    if (!runIds || runIds.size === 0) return;
     const next = (BigInt(lastPosition) + 1n).toString();
     const known = this.#tails.get(threadId);
     if (known !== undefined && BigInt(next) <= BigInt(known)) return;
     this.#tails.set(threadId, next);
-    for (const [runId, streams] of this.#runs) {
-      if (this.#bindings.get(runId)?.threadId !== threadId) continue;
+    for (const runId of runIds) {
+      const streams = this.#runs.get(runId);
+      if (!streams) continue;
       for (const [itemId, stream] of streams) {
         const item = stream.frame.item;
         if (!provisional(stream) || !item) continue;
@@ -165,12 +218,19 @@ export class PersonalLiveText {
   track(runId: RunId, binding: Binding) {
     const previous = this.#bindings.get(runId);
     if (previous && previous.bindingGeneration >= binding.bindingGeneration) return;
-    if (previous) this.#dropRun(runId);
+    if (previous) {
+      this.#dropRun(runId);
+      this.#unlinkBinding(runId, previous.threadId, previous.threadId !== binding.threadId);
+    }
     this.#bindings.set(runId, { ...binding, nodes: new Map() });
+    this.#linkBinding(runId, binding.threadId);
     const oldest = this.#bindings.keys().next().value;
     if (this.#bindings.size > maxBindings && oldest) {
+      const oldestBinding = this.#bindings.get(oldest);
       this.#dropRun(oldest);
       this.#bindings.delete(oldest);
+      if (oldestBinding)
+        this.#unlinkBinding(oldest, oldestBinding.threadId, oldestBinding.threadId !== binding.threadId);
     }
   }
 
@@ -253,7 +313,30 @@ export class PersonalLiveText {
       const continuing = item.op === "append" && (previous?.totalLength ?? 0) === item.at;
       const prefix = continuing ? (previous?.text ?? "") : "";
       const totalLength = item.op === "append" ? item.at + item.text.length : item.length;
-      const text = boundedTail(prefix + item.text);
+      const deltaWellFormed = item.text.isWellFormed();
+      const deltaUtf8Bytes = deltaWellFormed ? Buffer.byteLength(item.text, "utf8") : -1;
+      let text: string;
+      let textUtf8Bytes: number;
+      let textJsonBytes: number;
+      if (
+        continuing &&
+        existing?.textUtf8Bytes !== undefined &&
+        existing.textJsonBytes !== undefined &&
+        deltaWellFormed &&
+        existing.textUtf8Bytes + deltaUtf8Bytes <= maxStreamText
+      ) {
+        text = prefix + item.text;
+        textUtf8Bytes = existing.textUtf8Bytes + deltaUtf8Bytes;
+        textJsonBytes = existing.textJsonBytes + deltaUtf8Bytes + jsonEscapeExtraBytes(item.text);
+      } else if (!continuing && deltaWellFormed && deltaUtf8Bytes <= maxStreamText) {
+        text = item.text;
+        textUtf8Bytes = deltaUtf8Bytes;
+        textJsonBytes = deltaUtf8Bytes + jsonEscapeExtraBytes(item.text);
+      } else {
+        text = boundedTail(prefix + item.text);
+        textUtf8Bytes = Buffer.byteLength(text, "utf8");
+        textJsonBytes = textUtf8Bytes + jsonEscapeExtraBytes(text);
+      }
       const base = {
         liveBootId: this.#bootId,
         runId,
@@ -302,8 +385,44 @@ export class PersonalLiveText {
       if (existing) this.#pending.delete(existing);
       this.#bytes -= existing?.bytes ?? 0;
       streams.delete(itemId);
-      const bytes = boundFrame(frame);
+      const canReuseShell =
+        existing?.shellBytes !== undefined &&
+        (existing.frame.item !== undefined) === (preview !== undefined) &&
+        existing.frame.item?.kind === preview?.kind &&
+        existing.frame.item?.nodeId === preview?.nodeId &&
+        existing.frame.item?.createdAt === createdAt;
+      const shellBytes = canReuseShell
+        ? existing.shellBytes!
+        : Buffer.byteLength(
+            JSON.stringify({
+              ...base,
+              afterSequence: "",
+              ...(preview ? { item: { ...preview, revision: "", position: "" } } : {}),
+              update: {
+                operation: "replace",
+                text: "",
+                totalLength: 0,
+                offset: 0,
+                incomplete: false,
+              },
+            }),
+          );
+      const afterSeqBytes = jsonStringContentBytes(afterSequence);
+      const posBytes = preview ? jsonStringContentBytes(preview.position) : 0;
+      const estimatedBytes =
+        shellBytes +
+        afterSeqBytes * (preview ? 2 : 1) +
+        posBytes +
+        textJsonBytes +
+        (integerBytes(frame.update.totalLength) - 1) +
+        (integerBytes(frame.update.offset) - 1) +
+        (frame.update.incomplete ? -1 : 0);
+      const { bytes, trimmed } = boundFrame(frame, estimatedBytes);
       if (bytes > 15 * 1024) continue;
+      if (trimmed) {
+        textUtf8Bytes = Buffer.byteLength(frame.update.text, "utf8");
+        textJsonBytes = textUtf8Bytes + jsonEscapeExtraBytes(frame.update.text);
+      }
       const now = Date.now();
       const paragraph =
         item.stream === "assistant" || item.stream === "reasoning"
@@ -316,6 +435,9 @@ export class PersonalLiveText {
         scope,
         frame,
         bytes,
+        shellBytes,
+        textUtf8Bytes,
+        textJsonBytes,
         ...(paragraph ? { paragraph } : {}),
         ...(subject ? { subject } : {}),
         ...(held ? { held: true as const } : {}),
@@ -433,7 +555,23 @@ export class PersonalLiveText {
   read(scope: DetailScope, request?: Resync): PersonalLiveUpdate[] {
     const out: PersonalLiveUpdate[] = [];
     let bytes = 0;
-    const runs = request ? [this.#runs.get(request.runId)] : [...this.#runs.values()].reverse();
+    let runs: (Map<string, Stream> | undefined)[];
+    if (request) {
+      runs = [this.#runs.get(request.runId)];
+    } else {
+      const threadRuns = this.#threadBindings.get(scope.threadId);
+      if (!threadRuns || threadRuns.size === 0) return out;
+      if (threadRuns.size === 1) {
+        const onlyRunId = threadRuns.values().next().value!;
+        runs = [this.#runs.get(onlyRunId)];
+      } else {
+        runs = [];
+        for (const [runId, streams] of this.#runs) {
+          if (threadRuns.has(runId)) runs.push(streams);
+        }
+        runs.reverse();
+      }
+    }
     for (const streams of runs) {
       for (const {
         scope: owner,
@@ -512,8 +650,7 @@ export class PersonalLiveText {
     this.#dropRun(change.runId);
     const threadId = this.#bindings.get(change.runId)?.threadId;
     this.#bindings.delete(change.runId);
-    if (threadId && ![...this.#bindings.values()].some((binding) => binding.threadId === threadId))
-      this.#tails.delete(threadId);
+    if (threadId) this.#unlinkBinding(change.runId, threadId, true);
   }
 
   close() {
@@ -522,8 +659,28 @@ export class PersonalLiveText {
     this.#pending.clear();
     this.#runs.clear();
     this.#bindings.clear();
+    this.#threadBindings.clear();
     this.#repairs.clear();
     this.#bytes = 0;
+  }
+
+  #linkBinding(runId: RunId, threadId: ThreadId) {
+    let runs = this.#threadBindings.get(threadId);
+    if (!runs) {
+      runs = new Set();
+      this.#threadBindings.set(threadId, runs);
+    }
+    runs.add(runId);
+  }
+
+  #unlinkBinding(runId: RunId, threadId: ThreadId, clearTail: boolean) {
+    const runs = this.#threadBindings.get(threadId);
+    if (!runs) return;
+    runs.delete(runId);
+    if (runs.size === 0) {
+      this.#threadBindings.delete(threadId);
+      if (clearTail) this.#tails.delete(threadId);
+    }
   }
 
   #dropRun(runId: RunId) {

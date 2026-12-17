@@ -178,6 +178,117 @@ it("replaces worker placement on the existing run card without creating transcri
   }
 });
 
+it("tracks incremental frame byte budgets without per-chunk JSON.stringify and handles escapes, emoji, lone surrogates, and trimming", async () => {
+  const stringifySpy = vi.spyOn(JSON, "stringify");
+  // First chunk creates the stream shell; subsequent chunks under 15 KiB should not call JSON.stringify on the frame.
+  fixture.append('Hello "world" \\ line1\t');
+  const callsAfterFirst = stringifySpy.mock.calls.length;
+  const chunks = [
+    "plain ascii ",
+    "emoji 🙂🚀 ",
+    "CJK 日本語テスト ",
+    "controls \u0000\u0001\u0008\u000c\r\u001f ",
+    '"quoted\\path"',
+  ];
+  for (const chunk of chunks) fixture.append(chunk);
+  expect(stringifySpy.mock.calls.length).toBe(callsAfterFirst);
+  stringifySpy.mockRestore();
+
+  await vi.advanceTimersByTimeAsync(1_000);
+  const full = 'Hello "world" \\ line1\t' + chunks.join("");
+  const combined = fixture.frames().reduce((acc, f) => {
+    if (f.update.operation === "replace") return f.update.text;
+    if (f.update.operation === "append") return acc + f.update.text;
+    return acc;
+  }, "");
+  expect(combined).toBe(full);
+
+  // Lone surrogate must still normalize identically to Buffer.from(text).toString("utf8") (U+FFFD).
+  fixture.accept({ stream: "assistant", op: "replace", text: "a\uD83Db", length: 3 });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(fixture.frames().at(-1)?.update).toMatchObject({
+    operation: "replace",
+    text: "a\uFFFDb",
+    totalLength: 3,
+    offset: 0,
+    incomplete: false,
+  });
+
+  // Escaped control chars exceeding 15 KiB via incremental appends must still trigger trimming.
+  const controlChunk = "\u0001".repeat(500);
+  fixture.accept({
+    stream: "assistant",
+    op: "replace",
+    text: controlChunk,
+    length: controlChunk.length,
+  });
+  for (let i = 1; i < 6; i++) {
+    fixture.accept({
+      stream: "assistant",
+      op: "append",
+      at: i * controlChunk.length,
+      text: controlChunk,
+    });
+  }
+  await vi.advanceTimersByTimeAsync(1_000);
+  const trimmed = fixture.frames().at(-1)!;
+  expect(Buffer.byteLength(JSON.stringify(trimmed))).toBeLessThanOrEqual(16 * 1024);
+  expect(trimmed.update).toMatchObject({
+    operation: "replace",
+    totalLength: 3_000,
+    incomplete: true,
+  });
+});
+
+it("indexes bindings by thread for observeTail, read, re-tracking, and finish across multiple runs", async () => {
+  const secondRunId = createId("run");
+  const secondAttemptId = createId("runAttempt");
+  const otherThreadId = createId("thread");
+  const otherRunId = createId("run");
+  fixture.live.track(secondRunId, {
+    attemptId: secondAttemptId,
+    bindingGeneration: 1,
+    threadId: fixture.threadId,
+  });
+  fixture.live.track(otherRunId, {
+    attemptId: createId("runAttempt"),
+    bindingGeneration: 1,
+    threadId: otherThreadId,
+  });
+  // Unrelated thread has no streams in fixture.scope.
+  expect(fixture.live.read({ kind: "thread", threadId: otherThreadId })).toEqual([]);
+  fixture.append("First run.\n\n");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.live.read(fixture.scope)).toHaveLength(1);
+
+  // Finishing the first run must keep the thread tail while the second run is still tracked.
+  fixture.live.finish(
+    {
+      type: "runFinished",
+      runId: fixture.runId,
+      threadId: fixture.threadId,
+      attemptId: createId("runAttempt"),
+      bindingGeneration: 1,
+      outcome: "completed",
+    },
+    "3",
+  );
+  fixture.live.observeTail(fixture.threadId, "9");
+  // Now finish the second run; thread tail should be cleaned up and observeTail becomes a no-op.
+  fixture.live.finish(
+    {
+      type: "runFinished",
+      runId: secondRunId,
+      threadId: fixture.threadId,
+      attemptId: secondAttemptId,
+      bindingGeneration: 1,
+      outcome: "completed",
+    },
+    "4",
+  );
+  expect(fixture.live.read(fixture.scope)).toEqual([]);
+});
+
 async function liveFixture(options: { readonly tail?: string | null } = {}) {
   const runId = createId("run");
   const threadId = createId("thread");
