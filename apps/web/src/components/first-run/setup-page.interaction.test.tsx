@@ -575,7 +575,12 @@ it("asks what agents can use here in one wide step, and saves it on Continue", a
   await act(async () => {
     await vi.waitFor(() => expect(homeNext).toHaveBeenCalledTimes(1));
   });
-  expect(save.mock.calls.at(-1)?.[0]).toMatchObject({ kind: "device", access: "ask" });
+  // Narrower first, so nothing here is more open while the rest saves; it ends on Ask first.
+  expect(save.mock.calls.at(0)?.[0]).toMatchObject({ kind: "device", access: "ask" });
+  expect((await host.getAccess()).devices.find((device) => device.main)).toMatchObject({
+    access: "ask",
+    changed: 0,
+  });
   expect(bridge.testNotification).toHaveBeenCalledTimes(1);
 });
 

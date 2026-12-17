@@ -421,6 +421,28 @@ it("keeps the Mac off until a retried setup has replaced partially saved choices
   expect(air(await client.getAccess()).apps).toMatchObject({ rule: "ask", own: null });
 });
 
+it("clears what an earlier setup saved on a Mac a lost reply left on", async () => {
+  start();
+  // The first setup turned the Mac on with only Slack, and its last reply never came back.
+  await client.setAccess({ kind: "apps", deviceId: macBook, rule: "selected" });
+  const slack = { bundleId: "com.tinyspeck.slackmacgap", displayName: "Slack", teamId: null };
+  await client.setAccess({ kind: "app", deviceId: macBook, app: slack, rule: "allow" });
+  await client.setAccess({ kind: "device", deviceId: macBook, access: "allow" });
+  const save = vi.spyOn(client, "setAccess");
+  // Setup again, and Ask first this time.
+  const draft = previewAccessChange(
+    setupAccessDraft({ deviceId: macBook, main: false, platform: "macos", name: "Mac" }),
+    { kind: "device", deviceId: macBook, access: "ask" },
+  );
+  await applySetupRules(client, draft, macBook);
+  const saved = save.mock.calls.map(([change]) => change);
+  expect(saved).not.toContainEqual(expect.objectContaining({ reset: true }));
+  expect(saved.at(0)).toMatchObject({ kind: "device", access: "ask" });
+  const mac = air(await client.getAccess());
+  expect(mac).toMatchObject({ access: "ask", changed: 0 });
+  expect(mac.apps).toMatchObject({ rule: "ask", own: null, set: [] });
+});
+
 const rank = { refuse: 0, none: 0, ask: 1, allow: 2 } as const;
 type Opened = ReturnType<typeof opened>;
 function mainOf(view: AccessView) {

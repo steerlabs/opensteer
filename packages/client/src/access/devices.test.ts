@@ -474,6 +474,32 @@ describe("Setup saved one choice at a time", () => {
         calendar(deviceId, "ask"),
       ],
     ],
+    [
+      "a laptop's folder made writable as it narrows",
+      deviceId,
+      [{ kind: "files", deviceId, rule: "selected", folders: taxes }],
+      [
+        { kind: "device", deviceId, access: "ask" },
+        {
+          kind: "files",
+          deviceId,
+          rule: "selected",
+          folders: [{ path: "/Users/tim/Taxes", mode: "read-write" }],
+        },
+      ],
+    ],
+    [
+      "tasks let run on a laptop as it opens",
+      deviceId,
+      [
+        { kind: "device", deviceId, access: "ask" },
+        { kind: "files", deviceId, rule: "allow", runTasks: false },
+      ],
+      [
+        { kind: "device", deviceId, access: "allow" },
+        { kind: "files", deviceId, rule: null, runTasks: true },
+      ],
+    ],
   ];
   it.each(cases)("never opens more than before and as chosen: %s", (_, id, held, chose) => {
     const clean = previewAccessChange(view, {
@@ -530,14 +556,21 @@ function opened(
       device.apps?.set.find((row) => desktopAppKey(row.app) === desktopAppKey(one))?.rule ?? null,
     );
   if (device.files) {
-    things.files = deviceReachRule(ruled, "files");
-    for (const folder of [...device.files.folders, ...taxes])
-      things[`folder ${folder.path}`] =
-        things.files === "selected"
-          ? device.files.folders.some((f) => f.path === folder.path)
+    const files = deviceReachRule(ruled, "files");
+    things.files = files;
+    // Tasks run there only while all its files are allowed.
+    things.tasks = files === "allow" && device.files.runTasks ? "allow" : "refuse";
+    for (const { path } of [...device.files.folders, ...taxes]) {
+      const held = device.files.folders.find((folder) => folder.path === path);
+      const chosen = (mode: "read" | "read-write") =>
+        files !== "selected"
+          ? files
+          : held && (mode === "read" || held.mode === mode)
             ? "allow"
-            : "refuse"
-          : things.files;
+            : "refuse";
+      things[`read ${path}`] = chosen("read");
+      things[`write ${path}`] = chosen("read-write");
+    }
   }
   if (device.screen) things.screen = deviceThingDecision(ruled, "shared-input", device.screen.own);
   for (const plugin of view.plugins)

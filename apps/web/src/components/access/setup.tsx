@@ -30,16 +30,17 @@ export async function applySetupRules(client: HostClient, draft: AccessView, run
   let latest = current;
   const id = target.deviceId;
   const chosen = setupAccessChanges(draft, choice, id);
-  // The draft is the whole answer, so choices the Home holds and the draft doesn't are cleared.
-  // The computer the tasks run on is never off, and a reset would open everything under it until
-  // the draft's choices were saved again, so each dropped choice is cleared on its own.
+  // The draft is the whole answer, so choices the Home holds and the draft doesn't are cleared:
+  // all at once while the computer is off, before anything turns it on; one at a time on one that
+  // is on (the one the tasks run on, or one a lost reply left on), where a reset would open
+  // everything under it until the draft's choices were saved again.
+  const off = target.access === "none";
   const changes = setupSaveOrder(
     current,
-    target.main ? [...chosen, ...setupClears(current, chosen, id)] : chosen,
+    off ? chosen : [...chosen, ...setupClears(current, chosen, id)],
     id,
   );
-  // An unfinished enrollment's choices are reset first, while its computer is still off.
-  if (!target.main && target.access === "none" && target.changed)
+  if (off && target.changed)
     changes.unshift({ kind: "device", deviceId: id, access: "none", reset: true });
   for (const change of changes) {
     const result = await act(
