@@ -132,6 +132,10 @@ case "$*" in
       cp "$2/kustomization.yaml" "$FAKE_DIR/overlay"
       base=$2/stage
     fi
+    if [[ "$FAIL" == connection-changed ]]; then
+      jq '.metadata.annotations["opensteer.dev/account-extension-connection"] = "stale"' "$FAKE_DIR/live" > "$FAKE_DIR/changed"
+      mv "$FAKE_DIR/changed" "$FAKE_DIR/live"
+    fi
     if [[ "$FAIL" == changed ]]; then
       echo '{"metadata":{"annotations":{"opensteer.dev/account-extension":"example"}},"spec":{}}' > "$FAKE_DIR/live"
     fi
@@ -603,4 +607,201 @@ test("only PCC accepts a named Compute Engine image in the pinned build project"
     path + "x".repeat(64),
   ])
     refused(inputs(invalid));
+});
+
+const files = {
+  "file.ca.crt": "projects/other-service/secrets/example-remote-ca/versions/12",
+  "file.client.crt": "projects/other-service/secrets/example-remote-cert/versions/4",
+  "file.client.key": "projects/other-service/secrets/example-remote-key/versions/9",
+};
+const connection = {
+  slug: "remote",
+  origin: "https://control.example.internal:8443",
+  domain: "service.example.org",
+  egress: "10.42.0.11/32",
+  ...files,
+};
+const connected = (patch = {}) =>
+  JSON.stringify({ ...config, connection: { ...connection, ...patch } });
+const objects = (result) => parseAllDocuments(result.applied).map((doc) => doc.toJS());
+
+test("the optional connection adds exactly one destination and one read-only mount to Account", (t) => {
+  const base = release({});
+  const result = release({ configText: connected() });
+  assert.equal(result.status, 0, result.output);
+  assert.doesNotMatch(result.output, /other-service|control.example|10\.42\.0\.11|client\.key/);
+  if (!result.rendered) return t.skip("requires Kustomize");
+  const expected = objects(base);
+  const rendered = objects(result);
+  const key = rendered.find(
+    (o) => o.kind === "SecretProviderClass" && o.metadata.name.startsWith("account-connection-"),
+  );
+  assert.deepEqual(
+    parse(key.spec.parameters.secrets),
+    Object.entries(files).map(([file, resourceName]) => ({ resourceName, path: file.slice(5) })),
+  );
+  assert.equal(key.spec.provider, "gke");
+  assert.equal(key.metadata.namespace, "opensteer-system");
+  const deployment = expected.find((o) => o.kind === "Deployment");
+  const marker = "opensteer.dev/account-extension-connection";
+  const route = rendered.find((o) => o.kind === "Deployment").metadata.annotations[marker];
+  assert.match(route, /^[a-f0-9]{20}$/u);
+  deployment.metadata.annotations[marker] = route;
+  const pod = deployment.spec.template.spec;
+  pod.containers[0].env.push(
+    { name: "OPENSTEER_EXAMPLE_REMOTE_CONTROLLER", value: connection.origin },
+    { name: "OPENSTEER_EXAMPLE_REMOTE_DOMAIN", value: connection.domain },
+  );
+  const name = "account-extension-connection";
+  pod.containers[0].volumeMounts.push({
+    name,
+    readOnly: true,
+    mountPath: "/var/run/opensteer-example-remote",
+  });
+  pod.volumes.push({
+    name,
+    csi: {
+      driver: "secrets-store-gke.csi.k8s.io",
+      readOnly: true,
+      volumeAttributes: { secretProviderClass: key.metadata.name },
+    },
+  });
+  expected
+    .find((o) => o.kind === "NetworkPolicy")
+    .spec.egress.push({
+      to: [{ ipBlock: { cidr: connection.egress } }],
+      ports: [{ protocol: "TCP", port: 8443 }],
+    });
+  assert.deepEqual(
+    rendered.filter((o) => o !== key),
+    expected,
+  );
+  const live = {
+    ...readyAccount,
+    spec: deployment.spec,
+    metadata: {
+      ...readyAccount.metadata,
+      annotations: { ...readyAccount.metadata.annotations, ...deployment.metadata.annotations },
+    },
+  };
+  const bindings = { [key.metadata.name]: key };
+  assert.equal(release({ live, bindings, configText: connected() }).status, 0);
+  refused({ live });
+  refused({ live, configText: connected({ egress: "10.42.0.12/32" }) });
+  refused({
+    live,
+    configText: JSON.stringify({ ...config, connection: { withdraw: "0".repeat(20) } }),
+  });
+  const removal = release({
+    live,
+    configText: JSON.stringify({ ...config, connection: { withdraw: route } }),
+  });
+  assert.equal(removal.status, 0, removal.output);
+  assert.equal(removal.applied, base.applied);
+  const rotated = release({
+    live,
+    bindings,
+    configText: connected({ "file.client.key": files["file.client.key"].replace("/9", "/10") }),
+  });
+  assert.equal(rotated.status, 0, rotated.output);
+  assert.ok(!rotated.applied.includes(key.metadata.name));
+  assert.ok(rotated.applied.includes(route));
+  refused({
+    live,
+    configText: connected(),
+    bindings: {
+      [key.metadata.name]: { spec: { provider: "gke", parameters: { secrets: "different" } } },
+    },
+  });
+  const undo = { ...live, spec: readyAccount.spec };
+  refused({ live: undo });
+  assert.equal(release({ live: undo, configText: connected() }).status, 0);
+  refused({ live, configText: connected(), env: { FAIL: "connection-changed", HAS_IMAGE: "1" } });
+  const missing = structuredClone(live);
+  delete missing.metadata.annotations[marker];
+  refused({ live: missing });
+  refused({ live: missing, configText: connected({ domain: "other.example.org" }) });
+  assert.equal(release({ live: missing, configText: connected() }).status, 0);
+  const withdrawn = { ...missing, spec: objects(base).find((o) => o.kind === "Deployment").spec };
+  assert.equal(
+    release({
+      live: withdrawn,
+      configText: JSON.stringify({ ...config, connection: { withdraw: route } }),
+    }).applied,
+    base.applied,
+  );
+  const half = structuredClone(live);
+  half.spec.template.spec.volumes.find(
+    (vol) => vol.name === name,
+  ).csi.volumeAttributes.secretProviderClass = "unknown";
+  refused({ live: half, configText: connected() });
+});
+
+test("refuses ambiguous connections before pulling any image", () => {
+  for (const patch of [
+    { slug: "arbitrary-path" },
+    { slug: "" },
+    { domain: "*.example.org" },
+    { domain: "EXAMPLE.ORG" },
+    { domain: "x..test" },
+    { origin: "http://service.internal:443" },
+    { origin: "https://service.internal" },
+    { origin: "https://u:p@service.internal:8080" },
+    { origin: connection.origin + "/api" },
+    { origin: connection.origin + "?x" },
+    { origin: "https://service.internal:65536" },
+    { egress: "127.0.0.1/32" },
+    { egress: "169.254.169.254/32" },
+    { egress: "172.32.0.1/32" },
+    { egress: "10.0.0.0/16" },
+    { egress: "10.1.2.3/32" },
+    { egress: "8.8.8.8/32" },
+    { egress: "10.0.0.0/32\n" },
+    { "file../leaf": files["file.ca.crt"] },
+    { "file..": files["file.ca.crt"] },
+    { "file.cert": "private-value" },
+    { "file.key": files["file.client.key"] },
+    { "file.client.key": files["file.client.key"].replace("/9", "/latest") },
+    { "file.client.key": files["file.client.key"].replace("other-service", "another-service") },
+    { "file.client.key": files["file.client.key"].replace("example-remote-", "example-") },
+    { OPENSTEER_EXAMPLE_REMOTE_DOMAIN: "bad" },
+    { extra: 1 },
+    { withdraw: "a".repeat(20) },
+  ]) {
+    assert.doesNotMatch(
+      refused({ configText: connected(patch) }).calls,
+      /docker pull|configure-docker/,
+    );
+  }
+  for (const entry of [
+    null,
+    [],
+    {},
+    {
+      slug: "remote",
+      origin: connection.origin,
+      domain: connection.domain,
+      egress: connection.egress,
+    },
+    {
+      ...connection,
+      ...Object.fromEntries(
+        Array.from({ length: 6 }, (_, i) => [
+          "file.n" + i,
+          files["file.ca.crt"].replace("-ca/", "-n" + i + "/"),
+        ]),
+      ),
+    },
+  ]) {
+    refused({ configText: JSON.stringify({ ...config, connection: entry }) });
+  }
+  refused({ configText: connected().replace('"slug":', '"slug":"other","slug":') });
+  refused({ configText: connected().replace('"connection":', '"connection":{},"connection":') });
+  refused({
+    configText: JSON.stringify({
+      ...config,
+      connection,
+      settings: { ...config.settings, OPENSTEER_EXAMPLE_REMOTE_DOMAIN: "3" },
+    }),
+  });
 });

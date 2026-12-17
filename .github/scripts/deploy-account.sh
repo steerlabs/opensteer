@@ -180,7 +180,8 @@ if ! jq -en --slurpfile before "$work/live.json" --slurpfile after "$work/checke
   def release: map({uid: .metadata.uid, generation: .metadata.generation,
     source: .metadata.annotations["opensteer.dev/source-revision"],
     extension: .metadata.annotations["opensteer.dev/account-extension"],
-    key: .metadata.annotations["opensteer.dev/account-extension-key"], template: .spec.template});
+    key: .metadata.annotations["opensteer.dev/account-extension-key"],
+    connection: .metadata.annotations["opensteer.dev/account-extension-connection"], template: .spec.template});
   ($before | release) == ($after | release)' >/dev/null 2>&1; then
   echo "Live Account changed during release preparation. Retry the release." >&2
   exit 1
