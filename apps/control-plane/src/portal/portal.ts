@@ -778,6 +778,8 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         if (query.error) {
           // A silent refusal returns to the ordinary signed-out page.
           if (silentSignInErrors.has(query.error)) return renderWelcome(request, reply);
+          // The person declined at the provider: back to the front door, as whoever they were.
+          if (query.error === "access_denied") return reply.redirect("/", 303);
           return renderRestart(reply);
         }
         if (!query.code) return renderRestart(reply);

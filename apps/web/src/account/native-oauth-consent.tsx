@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import { desktopReturn, openDesktopAppLabel } from "@opensteer/core";
 import { consumeNativeOAuthQuery, withoutNativeOAuthQuery } from "./native-oauth-query.js";
 import { ErrorNotice, OnboardingCard } from "../components/onboarding-card.js";
 import { Icon } from "../components/icon.js";
@@ -25,6 +26,8 @@ export function NativeOAuthConsent({
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The desktop app's address this tab was sent to, which leaves the tab here to say so. */
+  const [sentTo, setSentTo] = useState<string | null>(null);
   async function complete(accept: boolean) {
     if (pending) return;
     setError(null);
@@ -34,6 +37,7 @@ export function NativeOAuthConsent({
         unwrapRpcResult(await rpc["auth.native.complete"]({ accept, oauthQuery })),
       );
       window.history.replaceState(withoutNativeOAuthQuery(window.history.state), "");
+      if (desktopReturn(url)) setSentTo(url);
       window.location.assign(url);
     } catch (failure) {
       setError(
@@ -42,6 +46,21 @@ export function NativeOAuthConsent({
       setPending(false);
     }
   }
+  const ended = sentTo === null ? null : desktopReturn(sentTo);
+  if (sentTo !== null && ended)
+    return (
+      <OnboardingCard
+        description={ended.detail}
+        title={ended.title}
+        titleId="native-authorization-heading"
+      >
+        <div className="onboarding__form">
+          <a className="btn btn--primary" href={sentTo}>
+            {openDesktopAppLabel}
+          </a>
+        </div>
+      </OnboardingCard>
+    );
   return (
     <OnboardingCard
       description="Allow the Opensteer app that sent you here to use Opensteer as you?"

@@ -8,13 +8,20 @@ import {
   icon,
   identity,
   renderBrowserPage,
+  statusMark,
   statusPageBody,
   tile,
   type BrowserPageFonts,
   type BrowserPageIcon,
 } from "@opensteer/shared/browserPage";
 import type { FastifyReply } from "fastify";
-import { accountSignInProviderLabel, type AccountSignInProvider } from "@opensteer/core";
+import {
+  accountSignInProviderLabel,
+  desktopReturn,
+  openDesktopAppLabel,
+  openDesktopAppUrl,
+  type AccountSignInProvider,
+} from "@opensteer/core";
 import {
   cantOpenText,
   cloudWords,
@@ -56,6 +63,8 @@ export function sendBrowserPage(
     readonly policy?: string;
     /** An origin the page's one action is about to need. */
     readonly preconnect?: string;
+    /** An address the page goes on to by itself. The default policy lets it be an app's. */
+    readonly refresh?: string;
     readonly title: string;
   },
 ): string {
@@ -68,6 +77,7 @@ export function sendBrowserPage(
     title: page.title,
     ...(page.fonts ? { fonts: page.fonts } : {}),
     ...(page.preconnect ? { preconnect: page.preconnect } : {}),
+    ...(page.refresh ? { refresh: page.refresh } : {}),
   });
 }
 
@@ -253,13 +263,54 @@ function consentDevice(
   return isHandheld(platform) ? "computer" : deviceWord(platform);
 }
 
-export function authorizationRestartBody(): string {
-  return statusPageBody({
-    detail: "Go back to Opensteer and sign in again.",
-    mark: "clock",
-    title: "That request expired",
-    tone: "warn",
+/**
+ * Makes a redirect to the desktop app the page a browser's sign-in ends on: it opens the app by
+ * itself, and its button does where the browser didn't. Null for any other response.
+ */
+export function desktopReturnPage(reply: FastifyReply, fonts: BrowserPageFonts): string | null {
+  const location = reply.getHeader("location");
+  const ended = typeof location === "string" ? desktopReturn(location) : null;
+  if (typeof location !== "string" || !ended) return null;
+  reply.removeHeader("location");
+  // Both this page's address and the app's carry one-use codes.
+  void reply.code(200).header("referrer-policy", "no-referrer");
+  return sendBrowserPage(reply, {
+    body: statusPageBody({
+      action: { href: location, label: openDesktopAppLabel },
+      detail: ended.detail,
+      mark: ended.signedIn ? "check" : "alert",
+      title: ended.title,
+      tone: ended.signedIn ? "ok" : "warn",
+    }),
+    fonts,
+    refresh: location,
+    title: `${ended.title} · Opensteer`,
   });
+}
+
+/**
+ * A sign-in that ended with no app to answer: its page was used already or left open too long, or
+ * its request never was one of ours. Which app asked isn't known by then, so it offers both the
+ * desktop app and the browser, and opens neither by itself.
+ */
+export function signInEndedBody(input: {
+  readonly expired: boolean;
+  readonly platform: BrowserPlatform;
+}): string {
+  const computer = !isHandheld(input.platform);
+  const openApp = computer
+    ? `<a class="btn btn--primary btn--large" href="${openDesktopAppUrl}">${openDesktopAppLabel}</a>`
+    : "";
+  return frame({
+    art: statusMark("warn", input.expired ? "clock" : "alert"),
+    title: signInEndedTitle(input.expired),
+    description: `Start again from the Opensteer ${computer ? "desktop app" : "app"}, or continue in the browser.`,
+    content: `<div class="moves">${openApp}<a class="btn btn--large" href="/">Continue in browser</a></div>`,
+  });
+}
+
+export function signInEndedTitle(expired: boolean): string {
+  return expired ? "This sign-in page expired" : "Sign-in didn’t finish";
 }
 
 /* ---- The website: signed out ---- */

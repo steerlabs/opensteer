@@ -14,6 +14,7 @@ import {
   ReturnHostedOAuthAttemptRequestSchema,
 } from "@opensteer/control-plane-protocol";
 import { randomBytes } from "node:crypto";
+import { openDesktopAppLabel } from "@opensteer/core";
 import type { IntegrationAuthorizationAppHandoff } from "@opensteer/integration-core";
 import type { FastifyInstance } from "fastify";
 import {
@@ -276,11 +277,11 @@ export function registerHostedOAuthBrokerRoutes(
             tone: held ? "ok" : "warn",
             title,
             detail: handoff
-              ? "Returning you to Opensteer. If nothing happens, choose Open Opensteer."
+              ? "Opening the Opensteer desktop app. If nothing happens, use the button below."
               : held
-                ? "Open Opensteer to finish connecting."
-                : "Open Opensteer to see the result and try again.",
-            action: { href: result.returnUrl, label: "Open Opensteer" },
+                ? "Open the Opensteer desktop app to finish connecting."
+                : "Open the Opensteer desktop app to see the result and try again.",
+            action: { href: result.returnUrl, label: openDesktopAppLabel },
           });
           if (handoff) {
             const nonce = randomBytes(16).toString("base64");
@@ -295,21 +296,14 @@ export function registerHostedOAuthBrokerRoutes(
               }),
             );
           }
-          const html = sendBrowserPage(reply, {
-            body,
-            fonts: dependencies.fonts,
-            title,
-          });
-          // The default policy has no navigation restriction; custom app schemes are
-          // allowed for both the visible link and this best-effort refresh.
-          return reply
-            .code(200)
-            .send(
-              html.replace(
-                "</head>",
-                `<meta http-equiv="refresh" content="0;url=${escapeHtml(result.returnUrl)}"></head>`,
-              ),
-            );
+          return reply.code(200).send(
+            sendBrowserPage(reply, {
+              body,
+              fonts: dependencies.fonts,
+              refresh: result.returnUrl,
+              title,
+            }),
+          );
         }
         if (result.returnUrl) {
           return reply

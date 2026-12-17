@@ -43,6 +43,8 @@ const accountJwks = {
 const accountJwksSchema = { jwks: { modelName: "authJwks" } } as const;
 
 export const controlPlaneAuthPath = "/api/auth";
+/** The Account's page for a sign-in that failed. Better Auth adds what happened as `error`. */
+export const signInFailedPath = "/sign-in/failed";
 /**
  * Freshness window for the one route that still requires a recent Account
  * authentication: full Account deletion, the single unrecoverable
@@ -133,6 +135,8 @@ export function createControlPlaneAuth(
     },
     basePath: controlPlaneAuthPath,
     baseURL: config.publicOrigin.origin,
+    // Without it a failed sign-in goes to the Account's root, and from there to the website.
+    onAPIError: { errorURL: new URL(signInFailedPath, config.publicOrigin).toString() },
     database: databaseOption,
     databaseHooks: {
       account: {
