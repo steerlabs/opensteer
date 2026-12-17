@@ -10,11 +10,3 @@ OSStatus OpensteerAuthorizationExecuteWithPrivileges(
 #pragma clang diagnostic pop
   return status;
 }
-
-OSStatus OpensteerAuthorizationCopyPrivilegedReference(AuthorizationRef *authorization) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-  OSStatus status = AuthorizationCopyPrivilegedReference(authorization, 0);
-#pragma clang diagnostic pop
-  return status;
-}

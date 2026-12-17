@@ -11,6 +11,7 @@ import { buildSwiftProducts } from "./build-swift-products.js";
  * input and never pass that condition. See docs/releases.md#signing. --sign, if supplied, must match the input identity.
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { arch } from "node:os";
@@ -56,6 +57,13 @@ const authorizationPluginProduct = "LockedUseAuthorizationPlugin";
 const authorizationPluginName = "OpensteerLockedUseAuthorizationPlugin";
 const authorizationPluginIdentifier = "com.opensteer.computer-use.authorization-plugin";
 const authorizationPluginBundleName = `${authorizationPluginName}.bundle`;
+const authorizationPluginSource = path.join(
+  packageDirectory,
+  "LockedUseAuthorizationPlugin",
+  "AuthorizationPlugin.c",
+);
+/** `LockedUsePluginRevision.infoKey` in Swift. */
+const lockedUsePluginRevisionKey = "OpensteerLockedUsePluginRevision";
 const compilerProducts = [
   "ComputerUseHelper",
   guardianProduct,
@@ -82,6 +90,8 @@ async function main(): Promise<void> {
     throw new Error("A Desktop release must pass --sign <identity> for the Computer use helper.");
   }
   const version = await helperVersion();
+  const pluginTeamId = mode.mode === "signed" ? mode.signing.teamId : "AAAAAAAAAA";
+  const pluginRevision = await authorizationPluginRevision(pluginTeamId);
   const output = path.join(packageDirectory, "dist", `${productName}.app`);
   const staging = `${output}.tmp-${process.pid}`;
 
@@ -108,10 +118,7 @@ async function main(): Promise<void> {
       [guardianProduct]: path.join(swiftDirectory, guardianProduct),
       [installerProduct]: path.join(swiftDirectory, installerProduct),
       [installerToolProduct]: path.join(swiftDirectory, installerToolProduct),
-      [authorizationPluginProduct]: await buildAuthorizationPlugin(
-        architectures,
-        mode.mode === "signed" ? mode.signing.teamId : "AAAAAAAAAA",
-      ),
+      [authorizationPluginProduct]: await buildAuthorizationPlugin(architectures, pluginTeamId),
     };
   };
   const packageAndVerify = async (products: Readonly<Record<string, string>>) => {
@@ -132,7 +139,9 @@ async function main(): Promise<void> {
       await mkdir(helpers, { mode: 0o755, recursive: true });
 
       await writeFile(path.join(contents, "PkgInfo"), "APPL????", { mode: 0o644 });
-      await writeFile(path.join(contents, "Info.plist"), infoPlist(version), { mode: 0o644 });
+      await writeFile(path.join(contents, "Info.plist"), infoPlist(version, pluginRevision), {
+        mode: 0o644,
+      });
       await copyExecutable(executable, path.join(contents, "MacOS", productName));
       await writeAppIcon(path.join(contents, "Resources", "AppIcon.icns"));
 
@@ -157,7 +166,7 @@ async function main(): Promise<void> {
       const toolDestination = path.join(installerResources, installerToolName);
       await copyExecutable(installerTool, toolDestination);
       const pluginBundle = path.join(installerResources, authorizationPluginBundleName);
-      await packageAuthorizationPlugin(pluginBundle, authorizationPlugin, version);
+      await packageAuthorizationPlugin(pluginBundle, authorizationPlugin, version, pluginRevision);
 
       // Every nested identity is sealed before its parent. The installer app
       // signature therefore protects the exact privileged tool and plug-in it
@@ -189,7 +198,7 @@ async function main(): Promise<void> {
       cacheDirectory: process.env.OPENSTEER_NATIVE_BUILD_CACHE_DIRECTORY,
       inputs: () =>
         nativeReleaseInputs(repositoryRoot, "computer-use", architectures, {
-          authorizationPluginTeamId: mode.mode === "signed" ? mode.signing.teamId : "AAAAAAAAAA",
+          authorizationPluginTeamId: pluginTeamId,
         }),
       build,
       verify: (files) => verifyNativeProducts(files, architectures),
@@ -218,19 +227,46 @@ async function buildSwift(release: boolean): Promise<string> {
   );
 }
 
+/** Everything that shapes the plug-in except its architecture slices. */
+function authorizationPluginCompilerArguments(teamId: string): string[] {
+  if (!/^[A-Z0-9]{10}$/u.test(teamId)) throw Error("Invalid Locked Use plug-in team id.");
+  return [
+    `-mmacosx-version-min=${lockedUseMinimumSystemVersion}`,
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-bundle",
+    "-framework",
+    "CoreFoundation",
+    "-framework",
+    "Security",
+    `-DOPENSTEER_TEAM_ID=${JSON.stringify(teamId)}`,
+  ];
+}
+
+/**
+ * Installing the plug-in changes the Mac's unlock policy and needs the person's
+ * administrator approval, so a Mac keeps it until the plug-in itself changes.
+ * Its revision covers exactly what builds it: the release version would ask
+ * again after every update.
+ */
+async function authorizationPluginRevision(teamId: string): Promise<string> {
+  return createHash("sha256")
+    .update(JSON.stringify(authorizationPluginCompilerArguments(teamId)))
+    .update("\0")
+    .update(await readFile(authorizationPluginSource))
+    .digest("hex");
+}
+
 async function buildAuthorizationPlugin(
   architectures: readonly (typeof releaseArchitectures)[number][],
   teamId: string,
 ): Promise<string> {
-  if (!/^[A-Z0-9]{10}$/u.test(teamId)) throw Error("Invalid Locked Use plug-in team id.");
+  const compilerArguments = authorizationPluginCompilerArguments(teamId);
   const directory = path.join(packageDirectory, ".build", "locked-use-authorization-plugin");
   await rm(directory, { recursive: true, force: true });
   await mkdir(directory, { recursive: true, mode: 0o755 });
-  const source = path.join(
-    packageDirectory,
-    "LockedUseAuthorizationPlugin",
-    "AuthorizationPlugin.c",
-  );
   const slices: string[] = [];
   for (const architecture of architectures) {
     const output = path.join(directory, architecture);
@@ -238,18 +274,8 @@ async function buildAuthorizationPlugin(
       "clang",
       "-arch",
       architecture,
-      `-mmacosx-version-min=${lockedUseMinimumSystemVersion}`,
-      "-O2",
-      "-Wall",
-      "-Wextra",
-      "-Werror",
-      "-bundle",
-      "-framework",
-      "CoreFoundation",
-      "-framework",
-      "Security",
-      `-DOPENSTEER_TEAM_ID=${JSON.stringify(teamId)}`,
-      source,
+      ...compilerArguments,
+      authorizationPluginSource,
       "-o",
       output,
     ]);
@@ -300,14 +326,17 @@ async function packageAuthorizationPlugin(
   bundle: string,
   executable: string,
   version: string,
+  revision: string,
 ): Promise<void> {
   const contents = path.join(bundle, "Contents");
   await mkdir(path.join(contents, "MacOS"), { mode: 0o755, recursive: true });
-  await writeFile(path.join(contents, "Info.plist"), pluginInfoPlist(version), { mode: 0o644 });
+  await writeFile(path.join(contents, "Info.plist"), pluginInfoPlist(version, revision), {
+    mode: 0o644,
+  });
   await copyExecutable(executable, path.join(contents, "MacOS", authorizationPluginName));
 }
 
-function infoPlist(version: string): string {
+function infoPlist(version: string, pluginRevision: string): string {
   // Neither Accessibility nor Screen Recording takes a usage-description
   // string: macOS composes those two prompts itself from the app's name, and
   // there is no `NSAccessibilityUsageDescription` or
@@ -341,6 +370,8 @@ function infoPlist(version: string): string {
     // What the installer compares before the version: a build between
     // releases shares the last release's version.
     [signedHelperProtocolVersionKey]: computerUseHelperProtocolVersion,
+    // The installed Locked Use plug-in this helper accepts.
+    [lockedUsePluginRevisionKey]: pluginRevision,
   };
   const body = Object.entries(entries)
     .map(([key, value]) =>
@@ -374,7 +405,7 @@ function nestedAppInfoPlist(name: string, identifier: string, version: string): 
   );
 }
 
-function pluginInfoPlist(version: string): string {
+function pluginInfoPlist(version: string, revision: string): string {
   return plist(
     [
       ["CFBundleDevelopmentRegion", "en"],
@@ -386,6 +417,7 @@ function pluginInfoPlist(version: string): string {
       ["CFBundleShortVersionString", version],
       ["CFBundleVersion", version],
       ["LSMinimumSystemVersion", lockedUseMinimumSystemVersion],
+      [lockedUsePluginRevisionKey, revision],
     ]
       .map(([key, value]) => `\t<key>${key}</key>\n\t<string>${value}</string>`)
       .join("\n"),
