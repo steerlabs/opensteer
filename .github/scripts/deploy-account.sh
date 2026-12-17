@@ -245,3 +245,20 @@ if ! kube -n "$namespace" rollout status deployment/account --timeout=10m; then
   echo "The previous Account template is ready. The attempted release failed." >&2
   exit 1
 fi
+
+# The standard policy is a self-contained, already substituted resource. Only
+# remove the old rule once all replacement pods are ready. A failed cleanup
+# leaves the new pods in place and can be retried with the same withdrawal.
+if [[ $extension == withdraw ]]; then
+  snapshot "$work/ready.json"
+  if ! jq -en --slurpfile before "$work/checked.json" --slurpfile ready "$work/ready.json" \
+      --arg source "$source" '
+    $ready[0] | .metadata.uid and .metadata.uid == $before[0].metadata.uid and
+    .metadata.annotations["opensteer.dev/source-revision"] == $source and
+    (.metadata.annotations["opensteer.dev/account-extension-connection"] == null) and
+    all(.spec.template.spec.volumes[]?; .name != "account-extension-connection")' >/dev/null 2>&1; then
+    echo "Account changed during withdrawal. Leaving the network policy in place." >&2
+    exit 1
+  fi
+  kube apply -f - < "$work/stage/network-policy.yaml"
+fi

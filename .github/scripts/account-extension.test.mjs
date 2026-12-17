@@ -150,7 +150,13 @@ case "$*" in
       cat "$base/account.yaml"
     fi ;;
   *"set-last-applied"*) cat > "$FAKE_DIR/recorded" ;;
-  "apply -f -") cat > "$FAKE_DIR/applied"
+  "apply -f -")
+    if [[ -f "$FAKE_DIR/applied" ]]; then
+      [[ -f "$FAKE_DIR/ready" && "$FAIL" != interrupt ]] || exit 95
+      cat > "$FAKE_DIR/after"
+      exit 0
+    fi
+    cat > "$FAKE_DIR/applied"
     if [[ "$FAIL" == apply ]]; then
       echo private-apply-diagnostic >&2
       cat "$FAKE_DIR/applied"
@@ -160,7 +166,14 @@ case "$*" in
       jq '.metadata.annotations["deployment.kubernetes.io/revision"] = "6"' "$FAKE_DIR/live" > "$FAKE_DIR/failed"
       mv "$FAKE_DIR/failed" "$FAKE_DIR/live"
     fi ;;
-  *"rollout status"*) [[ "$FAIL" != rollout || -f "$FAKE_DIR/undo" ]] ;;
+  *"rollout status"*)
+    [[ "$FAIL" != rollout || -f "$FAKE_DIR/undo" ]] || exit 95
+    touch "$FAKE_DIR/ready"
+    if [[ "$FAIL" != reconnected && -f "$FAKE_DIR/rendered" && ! -f "$FAKE_DIR/undo" ]] && ! grep -q '^kind: NetworkPolicy' "$FAKE_DIR/applied"; then
+      jq 'del(.metadata.annotations["opensteer.dev/account-extension-connection"]) |
+        .spec.template.spec.volumes |= map(select(.name != "account-extension-connection"))' "$FAKE_DIR/live" > "$FAKE_DIR/ready"
+      cp "$FAKE_DIR/ready" "$FAKE_DIR/live"
+    fi ;;
   *"rollout undo"*) touch "$FAKE_DIR/undo" ;;
   *) exit 94 ;;
 esac`,
@@ -206,6 +219,7 @@ esac`,
       output,
       calls: file("calls"),
       applied: file("applied"),
+      after: file("after"),
       key: file("key"),
       overlay: file("overlay"),
       rendered: existsSync(path.join(dir, "rendered")),
@@ -697,7 +711,14 @@ test("the optional connection adds exactly one destination and one read-only mou
     configText: JSON.stringify({ ...config, connection: { withdraw: route } }),
   });
   assert.equal(removal.status, 0, removal.output);
-  assert.equal(removal.applied, base.applied);
+  assert.deepEqual(
+    objects(removal),
+    objects(base).filter((o) => o.kind !== "NetworkPolicy"),
+  );
+  assert.deepEqual(
+    parse(removal.after),
+    objects(base).find((o) => o.kind === "NetworkPolicy"),
+  );
   const rotated = release({
     live,
     bindings,
@@ -723,19 +744,101 @@ test("the optional connection adds exactly one destination and one read-only mou
   refused({ live: missing, configText: connected({ domain: "other.example.org" }) });
   assert.equal(release({ live: missing, configText: connected() }).status, 0);
   const withdrawn = { ...missing, spec: objects(base).find((o) => o.kind === "Deployment").spec };
-  assert.equal(
-    release({
-      live: withdrawn,
-      configText: JSON.stringify({ ...config, connection: { withdraw: route } }),
-    }).applied,
-    base.applied,
-  );
+  const repeat = release({
+    live: withdrawn,
+    configText: JSON.stringify({ ...config, connection: { withdraw: route } }),
+  });
+  assert.equal(repeat.status, 0, repeat.output);
+  assert.equal(repeat.applied, removal.applied);
+  assert.equal(repeat.after, removal.after);
   const half = structuredClone(live);
   half.spec.template.spec.volumes.find(
     (vol) => vol.name === name,
   ).csi.volumeAttributes.secretProviderClass = "unknown";
   refused({ live: half, configText: connected() });
 });
+
+test("implicit and explicit HTTPS port 443 produce the same connection and network rule", (t) => {
+  const origin = "https://control.example.internal";
+  const implicit = release({ configText: connected({ origin }) });
+  const explicit = release({ configText: connected({ origin: origin + ":443" }) });
+  assert.equal(implicit.status, 0, implicit.output);
+  assert.equal(explicit.status, 0, explicit.output);
+  assert.equal(explicit.applied, implicit.applied);
+  if (!implicit.rendered) return t.skip("requires Kustomize");
+  const policy = objects(implicit).find((o) => o.kind === "NetworkPolicy");
+  assert.deepEqual(policy.spec.egress.at(-1), {
+    to: [{ ipBlock: { cidr: connection.egress } }],
+    ports: [{ protocol: "TCP", port: 443 }],
+  });
+});
+
+test("a failed withdrawal leaves the live rule for restored pods", (t) => {
+  const entry = withdrawal(t);
+  if (!entry) return;
+  const failed = release({ ...entry, env: { FAIL: "rollout" } });
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.calls, /rollout undo deployment\/account/);
+  assert.ok(objects(failed).some((o) => o.kind === "Deployment"));
+  assert.ok(!objects(failed).some((o) => o.kind === "NetworkPolicy"));
+  assert.equal(failed.after, "");
+});
+
+test("withdrawal interrupted after rollout leaves the rule until a retry, then repeats safely", (t) => {
+  const entry = withdrawal(t);
+  if (!entry) return;
+  const interrupted = release({ ...entry, env: { FAIL: "interrupt" } });
+  assert.notEqual(interrupted.status, 0);
+  assert.match(interrupted.calls, /rollout status/);
+  assert.doesNotMatch(interrupted.calls, /rollout undo/);
+  assert.ok(!objects(interrupted).some((o) => o.kind === "NetworkPolicy"));
+  assert.equal(interrupted.after, "");
+  const next = objects(interrupted).find((o) => o.kind === "Deployment");
+  const retry = {
+    live: { ...next, metadata: { ...next.metadata, uid: readyAccount.metadata.uid } },
+    configText: entry.configText,
+  };
+  const done = release(retry);
+  assert.equal(done.status, 0, done.output);
+  assert.deepEqual(
+    parse(done.after),
+    objects(release()).find((o) => o.kind === "NetworkPolicy"),
+  );
+  const repeat = release(retry);
+  assert.equal(repeat.status, 0, repeat.output);
+  assert.equal(repeat.applied, done.applied);
+  assert.equal(repeat.after, done.after);
+});
+
+test("withdrawal never removes a rule for a connection restored during rollout", (t) => {
+  const entry = withdrawal(t);
+  if (!entry) return;
+  const changed = release({ ...entry, env: { FAIL: "reconnected" } });
+  assert.notEqual(changed.status, 0);
+  assert.match(changed.calls, /rollout status/);
+  assert.equal(changed.after, "");
+  assert.doesNotMatch(changed.calls, /rollout undo/);
+});
+
+function withdrawal(t) {
+  const result = release({ configText: connected() });
+  assert.equal(result.status, 0, result.output);
+  if (!result.rendered) return t.skip("requires Kustomize");
+  const deployment = objects(result).find((o) => o.kind === "Deployment");
+  const annotations = deployment.metadata.annotations;
+  const withdraw = annotations["opensteer.dev/account-extension-connection"];
+  return {
+    live: {
+      ...readyAccount,
+      spec: deployment.spec,
+      metadata: {
+        ...readyAccount.metadata,
+        annotations: { ...readyAccount.metadata.annotations, ...annotations },
+      },
+    },
+    configText: JSON.stringify({ ...config, connection: { withdraw } }),
+  };
+}
 
 test("refuses ambiguous connections before pulling any image", () => {
   for (const patch of [
@@ -745,7 +848,9 @@ test("refuses ambiguous connections before pulling any image", () => {
     { domain: "EXAMPLE.ORG" },
     { domain: "x..test" },
     { origin: "http://service.internal:443" },
-    { origin: "https://service.internal" },
+    { origin: "https://service.internal:0" },
+    { origin: "https://service.internal:0443" },
+    { origin: "https://service.internal:443/" },
     { origin: "https://u:p@service.internal:8080" },
     { origin: connection.origin + "/api" },
     { origin: connection.origin + "?x" },

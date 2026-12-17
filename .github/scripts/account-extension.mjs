@@ -32,14 +32,15 @@ function readConnection({ name, settings, connection, project, secretProviderCla
     s && s.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(s);
   const service = new URL(origin);
   const address = egress?.split("/")[0];
+  const port = Number(service.port || 443);
   requireRelease(
     slug &&
       /^[a-z][a-z0-9]{1,19}$/u.test(slug) &&
       name !== "account" &&
       service.protocol === "https:" &&
-      service.origin === origin &&
+      (service.origin === origin || (!service.port && origin === service.origin + ":443")) &&
       validDns(service.hostname) &&
-      Number(service.port) > 0 &&
+      port > 0 &&
       validDns(domain) &&
       isIPv4(address) &&
       egress === address + "/32" &&
@@ -48,7 +49,7 @@ function readConnection({ name, settings, connection, project, secretProviderCla
   );
   const prefix = "OPENSTEER_" + name.toUpperCase() + "_" + slug.toUpperCase() + "_";
   const env = [
-    { name: prefix + "CONTROLLER", value: origin },
+    { name: prefix + "CONTROLLER", value: service.origin },
     { name: prefix + "DOMAIN", value: domain },
   ];
   const template =
@@ -84,7 +85,9 @@ function readConnection({ name, settings, connection, project, secretProviderCla
   }
   // Pin the destination and resource names across upgrades. Changing only
   // the numeric versions produces a new immutable class for the same route.
-  const id = fingerprint(JSON.stringify([name, slug, origin, domain, egress, owner, layout]));
+  const id = fingerprint(
+    JSON.stringify([name, slug, service.origin, domain, egress, owner, layout]),
+  );
   const providerClass = "account-connection-" + id + "-" + fingerprint(secrets);
   requireRelease(providerClass !== secretProviderClass);
   return {
@@ -95,7 +98,7 @@ function readConnection({ name, settings, connection, project, secretProviderCla
     mountPath: "/var/run/opensteer-" + name + "-" + slug,
     rule: {
       to: [{ ipBlock: { cidr: egress } }],
-      ports: [{ protocol: "TCP", port: Number(service.port) }],
+      ports: [{ protocol: "TCP", port }],
     },
   };
 }
@@ -519,6 +522,17 @@ function stage(work, config) {
   };
   if (config.connection?.id)
     stageConnection(work, config.connection, overlay, patch, namespace, pod, container);
+  // Omit the policy from the first apply. A rollout undo restores only
+  // the pod template, so the old pods must keep their live egress rule.
+  if (config.connection?.withdraw)
+    overlay.patches.push({
+      patch: JSON.stringify({
+        $patch: "delete",
+        apiVersion: "networking.k8s.io/v1",
+        kind: "NetworkPolicy",
+        metadata: { name: "account", namespace },
+      }),
+    });
   writeFileSync(join(work, "key.json"), JSON.stringify(key));
   writeFileSync(join(work, "kustomization.yaml"), JSON.stringify(overlay));
 }
@@ -555,7 +569,7 @@ function main() {
   validateRuntimeMount(config, directory);
   verifyImage(config);
   stage(work, config);
-  process.stdout.write(api);
+  process.stdout.write(config.connection?.withdraw ? "withdraw" : api);
 }
 
 if (import.meta.main !== false)
