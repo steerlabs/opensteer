@@ -6,16 +6,17 @@ const signing = require("./windows-signing.cjs");
 const windowsInstallerName = "Opensteer-win-x64-setup.exe";
 
 module.exports = async function verifyWindowsInstaller(result) {
-  if (process.env.OPENSTEER_DESKTOP_RELEASE !== "1") return [];
+  const release = process.env.OPENSTEER_DESKTOP_RELEASE === "1";
   const buildsWindows = [...result.platformToTargets.keys()].some(
     (platform) => platform.name === "windows",
   );
   if (!buildsWindows) return [];
   const artifacts = result.artifactPaths ?? [];
   const installers = artifacts.filter((artifact) => /\.exe$/iu.test(artifact));
+  if (!release && installers.length === 0) return [];
   if (installers.length !== 1 || basename(installers[0]) !== windowsInstallerName) {
     throw new Error(
-      `Windows release must emit exactly one signed NSIS installer, ${windowsInstallerName}.`,
+      `Windows ${release ? "release" : "installer build"} must emit exactly one ${release ? "signed " : ""}NSIS installer, ${windowsInstallerName}.`,
     );
   }
   const [installer] = installers;
@@ -27,6 +28,7 @@ module.exports = async function verifyWindowsInstaller(result) {
     const metadata = lstatSync(file, { throwIfNoEntry: false });
     if (!metadata?.isFile()) throw new Error(`${file} must be a real regular file.`);
   }
+  if (!release) return [];
   // An installer any valid certificate signed would not pass the update's publisher check.
   const publisher = process.env.OPENSTEER_WINDOWS_PUBLISHER_NAME?.trim();
   if (!publisher)

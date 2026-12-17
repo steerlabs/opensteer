@@ -179,8 +179,10 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
     // embedded, timestamped Authenticode signature without relying on Windows catalogs.
     const [nodeSig] = signing.readAuthenticodeSignatures([process.execPath], pollutedEnv);
     expect(nodeSig?.status).toBe("Valid");
+    expect(nodeSig?.hresult).toBe("0x00000000");
     expect(nodeSig?.signatureType).toBe("Authenticode");
     expect(nodeSig?.timestamped).toBe(true);
+    expect(nodeSig?.timestampError).toBe("0x00000000");
     expect(nodeSig?.ekus).toContain("1.3.6.1.5.5.7.3.3");
 
     // Stripping the PE Certificate Table removes the embedded signature (while keeping the PE
@@ -212,12 +214,14 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
     await writeFile(tamperedCopy, tampered);
     const [tamperedResult] = signing.readAuthenticodeSignatures([tamperedCopy], pollutedEnv);
     expect(tamperedResult?.status).not.toBe("Valid");
+    expect(tamperedResult?.hresult).toMatch(/^0x[0-9A-F]{8}$/u);
+    expect(tamperedResult?.hresult).not.toBe("0x00000000");
     expect(() =>
       signing.verifyWindowsSignatures([tamperedCopy], {
         env: pollutedEnv,
         expectedPublisher: nodeSig!.subject!,
       }),
-    ).toThrow(/does not carry a valid Authenticode signature|embedded Authenticode signature/u);
+    ).toThrow(/WinVerifyTrust 0x[0-9A-F]{8}/u);
 
     // A catalog-only Windows PowerShell system module (no embedded signature) must still fail closed.
     const systemRoot = process.env.SystemRoot ?? "C:\\Windows";

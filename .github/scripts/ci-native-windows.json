@@ -1,6 +1,7 @@
 {
   "ciInputs": [
     ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
     ".github/actions",
     ".github/scripts/ci-changes.mjs",
     ".github/scripts/ci-native-windows.json",
