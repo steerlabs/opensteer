@@ -306,7 +306,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
       }[name],
     );
     for (const step of job.steps) {
-      if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+@[a-f0-9]{40}$/);
+      if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+(?:\/[\w-]+)*@[a-f0-9]{40}$/);
       if (step.uses?.startsWith("actions/checkout@"))
         assert.equal(step.with["persist-credentials"], false);
       if (JSON.stringify(step).includes("secrets.") && name !== "build") {

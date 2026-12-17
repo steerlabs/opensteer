@@ -58,7 +58,8 @@ runs:
       run: |
         echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
         echo "version=$(pnpm --version)" >> "$GITHUB_OUTPUT"
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+    - id: pnpm-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ steps.store.outputs.path }}
         key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.store.outputs.version }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -72,3 +73,9 @@ runs:
           args+=(--filter "$filter")
         done
         pnpm install --frozen-lockfile "${args[@]}"
+    # Only main publishes pnpm caches so PR traffic cannot evict release caches from the 10 GB repo cap.
+    - if: github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ steps.store.outputs.path }}
+        key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
