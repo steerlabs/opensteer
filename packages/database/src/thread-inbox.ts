@@ -249,6 +249,8 @@ export async function readThreadInputQueue(
     readonly sessionId?: AuthSessionId;
     /** The task's row, read in this transaction by a caller that already authorized its owner. */
     readonly thread?: Selectable<DatabaseSchema["threads"]>;
+    /** Active non-terminal Runs already read in this transaction, ordered by `runOrdinal` (limit 2). */
+    readonly activeRuns?: readonly RunRow[];
   },
 ): Promise<PersonalInputQueue> {
   if (!request.thread) await requirePersonalOwner(transaction, request.requestedBy);
@@ -274,14 +276,16 @@ export async function readThreadInputQueue(
       reason: "input-queue-revision",
       message: "The input queue revision is unavailable",
     });
-  const runs = await transaction
-    .selectFrom("runs")
-    .selectAll()
-    .where("threadId", "=", thread.id)
-    .where("status", "in", nonTerminalRunStatuses)
-    .orderBy("runOrdinal")
-    .limit(2)
-    .execute();
+  const runs =
+    request.activeRuns ??
+    (await transaction
+      .selectFrom("runs")
+      .selectAll()
+      .where("threadId", "=", thread.id)
+      .where("status", "in", nonTerminalRunStatuses)
+      .orderBy("runOrdinal")
+      .limit(2)
+      .execute());
   const head = runs[0];
   const active =
     head && steerableRunStatuses.some((status) => status === head.status) ? head : undefined;

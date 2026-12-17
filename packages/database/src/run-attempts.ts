@@ -180,22 +180,28 @@ export async function endOpenAttempts(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
   runOutcome: "completed" | "failed" | "interrupted",
+  options?: { readonly locked?: boolean },
 ): Promise<void> {
-  const open = await transaction
-    .selectFrom("runAttempts")
-    .selectAll()
+  if (!options?.locked) {
+    const open = await transaction
+      .selectFrom("runAttempts")
+      .select("id")
+      .where("runId", "=", runId)
+      .where("endedAt", "is", null)
+      .orderBy("id", "asc")
+      .forNoKeyUpdate()
+      .execute();
+    if (!open.length) return;
+  }
+  await transaction
+    .updateTable("runAttempts")
+    .set({
+      endedAt: new Date(),
+      outcome: sql<RunAttemptOutcome>`case when status = 'current' and dispatched_at is null then 'cancelled' else ${runOutcome} end`,
+    })
     .where("runId", "=", runId)
     .where("endedAt", "is", null)
-    .orderBy("id", "asc")
-    .forNoKeyUpdate()
     .execute();
-  for (const attempt of open) {
-    await endAttempt(
-      transaction,
-      attempt.id,
-      attempt.status === "current" && attempt.dispatchedAt === null ? "cancelled" : runOutcome,
-    );
-  }
 }
 
 export type SteeringMode = "native" | "restart";

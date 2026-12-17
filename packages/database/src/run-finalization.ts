@@ -13,10 +13,11 @@ import type { FinishIntent } from "./personal-state-schema.js";
 import {
   publishExecutionInput,
   recordExecutionRunChange,
+  transcriptRunColumns,
   updateExecutionThread,
   publishTranscriptRun,
 } from "./execution-changes.js";
-import { threadExecutionIsAvailableToUser } from "./store-primitives.js";
+import { threadExecutionAdmitted } from "./resource-access.js";
 import { sql } from "kysely";
 import { recordPersonWaited } from "./run-visibility.js";
 import { publishThreadSummary } from "./thread-status.js";
@@ -44,7 +45,7 @@ import {
   isDeferredRestartPayload,
   sqlPayloadFlag,
 } from "./steer-delivery.js";
-import { jsonValue, lockThreadRow, type ChannelLinks } from "./store-primitives.js";
+import { jsonValue, type ChannelLinks } from "./store-primitives.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
 import { runReply } from "./run-reply.js";
 import type { CommandRow, DatabaseSchema, RunRow } from "./schema.js";
@@ -98,6 +99,7 @@ export async function finalizeRunTransaction(
       "runs.harnessInstanceId",
       "runs.id",
       "runs.maintenance",
+      "runs.personWaited",
       "runs.providerSessionId",
       "runs.replyTarget",
       "runs.requestedBy",
@@ -128,12 +130,15 @@ export async function finalizeRunTransaction(
     (await runWasStopped(transaction, run.id))
       ? stoppedOutcome(requested)
       : requested;
-  await lockThreadRow(transaction, run.threadId);
   const thread = await transaction
     .selectFrom("threads")
     .selectAll()
     .where("id", "=", run.threadId)
-    .executeTakeFirstOrThrow();
+    .where("removedAt", "is", null)
+    .forNoKeyUpdate()
+    .executeTakeFirstOrThrow(
+      () => new OpensteerError({ code: "not_found", message: "Task not found" }),
+    );
   const children = offline
     ? undefined
     : await readFinishChildren(transaction, run.id, undefined, {
@@ -143,6 +148,7 @@ export async function finalizeRunTransaction(
     await lockRunProjectionRows(transaction, {
       threadIds: [run.threadId],
       runIds: [run.id],
+      doneWhenFinished: run.doneWhenFinished,
       ...(input.expectedCommandId ? { commandIds: [input.expectedCommandId] } : {}),
     });
   if (input.expectedCommandId) {
@@ -530,12 +536,15 @@ export async function drainRunFinish(
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!run?.finishIntent) return "settled";
-      await lockThreadRow(tx, run.threadId);
       const thread = await tx
         .selectFrom("threads")
         .selectAll()
         .where("id", "=", run.threadId)
-        .executeTakeFirstOrThrow();
+        .where("removedAt", "is", null)
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow(
+          () => new OpensteerError({ code: "not_found", message: "Task not found" }),
+        );
       const request = (intent: FinishIntent): FinalizeRunRequest => ({
         status: intent.outcome,
         completedAt: new Date(intent.completedAt),
@@ -603,6 +612,7 @@ async function finalizeRunOutcome(
     | "harnessInstanceId"
     | "id"
     | "maintenance"
+    | "personWaited"
     | "providerSessionId"
     | "replyTarget"
     | "requestedBy"
@@ -664,7 +674,7 @@ async function finalizeRunOutcome(
             : `The agent was stopped. Open the task in Opensteer: ${threadUrl}`,
     });
   }
-  await recordPersonWaited(transaction, run.id);
+  if (!run.personWaited) await recordPersonWaited(transaction, run.id);
   if (run.runStatus !== "queued") {
     const rotateBrokenSession =
       input.status === "failed" && input.failure?.code === harnessSessionBrokenFailureCode;
@@ -810,25 +820,24 @@ async function finalizeRunOutcome(
   // A terminal event without a start receipt cannot prove whether the provider
   // saw the frozen reports. Retain that uncertainty; only later real work may
   // deliver them again, with the same IDs and the old snapshot still on its Run.
-  const reportAuthorityCurrent = await threadExecutionIsAvailableToUser(
-    transaction,
-    run.threadId,
-    run.requestedBy,
-  );
+  // Evaluating admission inline inside the SET clause avoids an extra round-trip
+  // whenever the Run has no claimed report inputs (the common case).
+  const reportAuthorityCurrent = sql<boolean>`exists (
+    select 1 from threads
+    where threads.id = ${run.threadId}
+      and ${threadExecutionAdmitted(run.requestedBy)}
+  )`;
   const unconfirmedReports = await transaction
     .updateTable("threadInputs")
-    .set(
-      reportAuthorityCurrent
-        ? {
-            state: "unknown",
-            updatedAt: input.completedAt,
-          }
-        : {
-            cancelReason: "execution-authority-unavailable",
-            state: "cancelled",
-            updatedAt: input.completedAt,
-          },
-    )
+    .set({
+      cancelReason: sql<
+        string | null
+      >`case when ${reportAuthorityCurrent} then cancel_reason else 'execution-authority-unavailable' end`,
+      state: sql<
+        "unknown" | "cancelled"
+      >`case when ${reportAuthorityCurrent} then 'unknown' else 'cancelled' end`,
+      updatedAt: input.completedAt,
+    })
     .where("runId", "=", run.id)
     .where("policy", "=", "report")
     .where("state", "=", "claimed")
@@ -836,7 +845,7 @@ async function finalizeRunOutcome(
     .execute();
   for (const row of [...cancelled, ...unconfirmedReports])
     await publishExecutionInput(transaction, row);
-  await transaction
+  const finalizedRun = await transaction
     .updateTable("runs")
     .set({
       completedAt: input.completedAt,
@@ -850,6 +859,7 @@ async function finalizeRunOutcome(
       status: input.status,
     })
     .where("id", "=", run.id)
+    .returning(transcriptRunColumns)
     .executeTakeFirstOrThrow();
   if (!run.maintenance) mutation?.ownWorkChanged(run.threadId);
   const unproven = input.status === "failed" && input.failure?.code === runTerminationUnprovenCode;
@@ -959,10 +969,11 @@ async function finalizeRunOutcome(
         threadId: run.threadId,
         transition: "usage-limit",
       });
-    await publishTranscriptRun(transaction, mutation, run.id);
+    await publishTranscriptRun(transaction, mutation, run.id, finalizedRun);
   }
   // Nodes and attempts rank last; the Run's lock already orders these writes.
-  await endOpenAttempts(transaction, run.id, input.status);
+  // When `!offline`, `settleFinishChildren` already locked every open attempt in ID order.
+  await endOpenAttempts(transaction, run.id, input.status, { locked: !offline });
 }
 
 /** One sentence a person can act on, never a stack trace. */

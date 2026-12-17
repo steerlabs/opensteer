@@ -1,8 +1,13 @@
-import type { AuthSessionId, MessageId, ThreadId } from "@opensteer/core";
+import {
+  nonTerminalRunStatuses,
+  type AuthSessionId,
+  type MessageId,
+  type ThreadId,
+} from "@opensteer/core";
 import type { WaitingInputView } from "@opensteer/protocol";
 import type { Kysely } from "kysely";
 import { commitPersonalMutation, type PersonalMutationTransaction } from "./personal-mutation.js";
-import { activeRunQueue } from "./personal-overlay-store.js";
+import { activeRunQueue, mapActiveRunQueueRows } from "./personal-overlay-store.js";
 import { isOfflineSettlement } from "./personal-transaction.js";
 import type { DatabaseSchema } from "./schema.js";
 import { readThreadInputQueue } from "./thread-inbox.js";
@@ -25,11 +30,23 @@ export async function threadQueueView(
     .where("removedAt", "is", null)
     .executeTakeFirst();
   if (!thread) return null;
-  const runs = activeRuns ?? (await activeRunQueue(tx, threadId));
+  const activeRunRows =
+    activeRuns === undefined
+      ? await tx
+          .selectFrom("runs")
+          .selectAll()
+          .where("threadId", "=", threadId)
+          .where("status", "in", nonTerminalRunStatuses)
+          .orderBy("runOrdinal")
+          .limit(2)
+          .execute()
+      : undefined;
+  const runs = activeRuns ?? mapActiveRunQueueRows(activeRunRows!);
   const waiting = await readThreadInputQueue(tx, {
     threadId,
     requestedBy: thread.createdBy,
     thread,
+    ...(activeRunRows ? { activeRuns: activeRunRows } : {}),
   });
   return {
     queue: {

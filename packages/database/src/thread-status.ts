@@ -24,11 +24,15 @@ import { isOfflineSettlement } from "./personal-transaction.js";
 import { refreshLatestRunCompletion, unreadTaskSql } from "./personal-attention-store.js";
 import { refreshAssignmentWorkerSummaries } from "./assignment-store.js";
 import {
-  taskPageThreadSelections,
   taskPageThreadsFromRows,
   threadProviderRetry,
   threadRunQueued,
 } from "./personal-task-store.js";
+import {
+  threadPendingRequestsSelection,
+  threadStartedByOtherSelection,
+  threadVisitSelection,
+} from "./thread-row-mappers.js";
 import { detailThreadValue, endedOriginForThread, taskView } from "./personal-snapshot-store.js";
 import { publishThreadQueues } from "./personal-queue-view.js";
 import { isSidebarTask } from "./sidebar-task.js";
@@ -76,8 +80,18 @@ export async function publishThreadSummaryValues(
   if (!work.size || isOfflineSettlement(tx)) return;
   const rows = await tx
     .selectFrom("threads")
+    .leftJoin("providerSessions as ps", (join) =>
+      join.onRef("ps.threadId", "=", "threads.id").on("ps.active", "=", true),
+    )
     .selectAll("threads")
-    .select(taskPageThreadSelections())
+    .select([
+      "ps.id as providerSessionId",
+      "ps.continuationIdentity as continuationIdentity",
+      sql<boolean>`ps.context_snapshot is not null`.as("hasContextSnapshot"),
+      threadPendingRequestsSelection,
+      threadStartedByOtherSelection,
+      threadVisitSelection,
+    ])
     .select(threadRunQueued.as("runQueued"))
     .select(threadProviderRetry.as("retry"))
     .where("threads.id", "in", [...work.keys()])
