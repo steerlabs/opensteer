@@ -2,7 +2,8 @@ import { runLiveAssignment } from "./work-predicates.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { outsideName } from "@opensteer/shared/outsideName";
-import { executionDate } from "./personal-transaction.js";
+import { executionDate, inheritExecutionClock } from "./personal-transaction.js";
+import { withDatabaseTransaction } from "./connection.js";
 import {
   projectThreadState,
   publishRunQueue,
@@ -253,7 +254,7 @@ async function publishRunnerMessage(
 
 async function applyEventProjection(
   transaction: Transaction<DatabaseSchema>,
-  mutation: PersonalMutation,
+  mutation: PersonalMutation | null,
   event: PendingAgentEvent,
   links: ChannelLinks,
   attempt: RunAttemptRow,
@@ -263,6 +264,23 @@ async function applyEventProjection(
 ): Promise<{ duplicateRunUsage: boolean; revokedGrants: readonly RevokedRunGrant[] }> {
   let duplicateRunUsage = false;
   let revokedGrants: readonly RevokedRunGrant[] = [];
+  if (event.type === "run.usage") {
+    if (event.runId) {
+      // The Run row is already held FOR NO KEY UPDATE by the caller, so the
+      // write is the whole conflict check: it lands only while this attempt
+      // has no usage recorded yet.
+      duplicateRunUsage = !(await recordAttemptUsage(transaction, {
+        attemptId: attempt.id,
+        runId: event.runId,
+        usage: event.data,
+      }));
+    }
+    return {
+      duplicateRunUsage,
+      revokedGrants,
+    };
+  }
+  if (!mutation) throw new Error(`Runner event ${event.type} requires a PersonalMutation fence`);
   const close = (itemId: string, nodeId: import("@opensteer/core").ExecutionNodeId | null = null) =>
     mutation.react({
       type: "liveClosed",
@@ -974,18 +992,6 @@ async function applyEventProjection(
       }
       break;
     }
-    case "run.usage":
-      if (event.runId) {
-        // The Run row is already held FOR NO KEY UPDATE by the caller, so the
-        // write is the whole conflict check: it lands only while this attempt
-        // has no usage recorded yet.
-        duplicateRunUsage = !(await recordAttemptUsage(transaction, {
-          attemptId: attempt.id,
-          runId: event.runId,
-          usage: event.data,
-        }));
-      }
-      break;
     default:
       break;
   }
@@ -1173,311 +1179,351 @@ export async function commitRunnerEvent(
   let revokedGrants: readonly RevokedRunGrant[] = [];
   let clearHeldThreadId: ThreadId | null = null;
   const statement = { ...event, runnerId: input.runnerId, runnerBootId: input.runnerBootId };
-  const accept = () =>
-    commitPersonalMutation(database, async (tx, mutation) =>
-      acceptPersonalRunnerStatement(
-        tx,
-        mutation,
-        statement,
-        async (digest, event, authority, { run, attempt, ...context }) => {
-          // Late confirmation from the Runner that an unproven stop has now settled:
-          // move the Run from failed/execution_termination_unproven to interrupted
-          // with stopConfirmedAt, lift any previous-stop-unconfirmed hold on queued
-          // Runs, and clear the failed task status. Never becomes completed.
-          if (
-            input.verifiedContainment !== false &&
-            run.status === "failed" &&
-            run.failure?.code === runTerminationUnprovenCode &&
-            event.type === "run.interrupted"
-          ) {
-            const confirmedAt = mutation.state.now;
-            clearHeldThreadId = run.threadId;
-            await lockStatementThread(tx, event.threadId);
-            await lockRunProjectionRows(tx, {
-              threadIds: [run.threadId],
-              runIds: [run.id],
-            });
+  const runAccept = (
+    tx: Transaction<DatabaseSchema>,
+    mutation: PersonalMutation | null,
+  ) =>
+    acceptPersonalRunnerStatement(
+      tx,
+      mutation,
+      statement,
+      async (digest, event, authority, { run, attempt, ...context }) => {
+        // Late confirmation from the Runner that an unproven stop has now settled:
+        // move the Run from failed/execution_termination_unproven to interrupted
+        // with stopConfirmedAt, lift any previous-stop-unconfirmed hold on queued
+        // Runs, and clear the failed task status. Never becomes completed.
+        if (
+          input.verifiedContainment !== false &&
+          run.status === "failed" &&
+          run.failure?.code === runTerminationUnprovenCode &&
+          event.type === "run.interrupted"
+        ) {
+          if (!mutation) throw new Error("Late stop confirmation requires a PersonalMutation fence");
+          const confirmedAt = mutation.state.now;
+          clearHeldThreadId = run.threadId;
+          await lockStatementThread(tx, event.threadId);
+          await lockRunProjectionRows(tx, {
+            threadIds: [run.threadId],
+            runIds: [run.id],
+          });
+          await tx
+            .updateTable("runs")
+            .set({
+              status: "interrupted",
+              failure: null,
+              completedAt: confirmedAt,
+              stopConfirmedAt: confirmedAt,
+              runnerSafetyTerminal: true,
+              revision: mutation.sequence,
+            })
+            .where("id", "=", run.id)
+            .executeTakeFirstOrThrow();
+          await tx
+            .updateTable("threads")
+            .set({ unconfirmedStopRunId: null })
+            .where("id", "=", run.threadId)
+            .where("unconfirmedStopRunId", "=", run.id)
+            .execute();
+          if (run.providerSessionId) {
             await tx
-              .updateTable("runs")
+              .updateTable("providerSessions")
               .set({
-                status: "interrupted",
-                failure: null,
-                completedAt: confirmedAt,
-                stopConfirmedAt: confirmedAt,
-                runnerSafetyTerminal: true,
-                revision: mutation.sequence,
+                status: "ready",
+                updatedAt: confirmedAt,
               })
-              .where("id", "=", run.id)
-              .executeTakeFirstOrThrow();
-            await tx
-              .updateTable("threads")
-              .set({ unconfirmedStopRunId: null })
-              .where("id", "=", run.threadId)
-              .where("unconfirmedStopRunId", "=", run.id)
-              .execute();
-            if (run.providerSessionId) {
-              await tx
-                .updateTable("providerSessions")
-                .set({
-                  status: "ready",
-                  updatedAt: confirmedAt,
-                })
-                .where("id", "=", run.providerSessionId)
-                .where("status", "=", "broken")
-                .execute();
-            }
-            await tx
-              .updateTable("runAttempts")
-              .set({
-                outcome: "interrupted",
-                endedAt: confirmedAt,
-                terminalEvidenceAt: confirmedAt,
-                contactLostAt: null,
-              })
-              .where("runId", "=", run.id)
-              .where("bindingGeneration", "=", event.bindingGeneration)
-              .execute();
-            await projectThreadState(tx, run.threadId, confirmedAt, true);
-            await publishTranscriptRun(tx, mutation, run.id);
-            await publishRunQueue(tx, run.threadId);
-            await wakeTriggerSchedules(tx);
-            await wakeWatches(tx, run.environmentId);
-            return "applied";
-          }
-          const lostExecution =
-            event.type === "run.interrupted" && event.data.cause === "lease-lost";
-          if (
-            !executionBindingHolds(
-              context.binding,
-              {
-                bindingGeneration: event.bindingGeneration,
-                environmentId: input.environmentId,
-                requestedBy: run.requestedBy,
-                runId: run.id,
-                runnerBootId: input.runnerBootId,
-                runnerId: input.runnerId,
-                threadId: run.threadId,
-                ...(lostExecution ? { lostExecution } : {}),
-              },
-              executionNow(),
-            ) ||
-            (!lostExecution && !context.threadAdmitted)
-          )
-            refuseExecutionBinding();
-          const thread = await lockStatementThread(tx, event.threadId);
-          if (lostExecution) {
-            assertRunnerEventTransition(run, event);
-            const recovery = await recoverLostRunTransaction(tx, {
-              failure: {
-                code: "execution_binding_expired",
-                message: "The Runner stopped renewing this Run's execution binding",
-                retryable: false,
-                status: "failed",
-              },
-              links,
-              now: mutation.state.now,
-              runId: run.id,
-              statement: {
-                ordinal: event.ordinal,
-                runnerId: input.runnerId,
-                runnerBootId: input.runnerBootId,
-                digest: digest.toString("hex"),
-              },
-            });
-            revokedGrants = recovery.revokedGrants;
-            return "applied";
-          }
-          const terminal =
-            event.type === "run.completed" ||
-            event.type === "run.failed" ||
-            event.type === "run.interrupted";
-          // A restart waiting to interrupt this binding can still lose to its final reply,
-          // and must keep reasoning flushed while winding down so live text hands off to
-          // durable history instead of vanishing when its streams close.
-          const flushedFromLiveAttempt =
-            (event.type === "assistant.message" || event.type === "reasoning.completed") &&
-            attempt.endedAt === null;
-          if (
-            authority.kind === "superseded" &&
-            ((!terminal && !flushedFromLiveAttempt) ||
-              (event.type === "run.interrupted" && !(await runWasStopped(tx, run.id))))
-          ) {
-            if (event.type === "run.interrupted") {
-              const scope = { attemptId: attempt.id, bindingGeneration: event.bindingGeneration };
-              const children = await readFinishChildren(tx, run.id, scope);
-              if (children.hasMore) {
-                await beginPersonalRunFinish(tx, mutation, {
-                  runId: run.id,
-                  intent: {
-                    ...scope,
-                    mode: "steer",
-                    outcome: "interrupted",
-                    completedAt: event.emittedAt,
-                    replyMessageId: null,
-                    statement: {
-                      ordinal: event.ordinal,
-                      runnerId: input.runnerId,
-                      runnerBootId: input.runnerBootId,
-                      digest: digest.toString("hex"),
-                    },
-                  },
-                });
-                await recordExecutionRunChange(tx, mutation, {
-                  runId: run.id,
-                  threadId: run.threadId,
-                  transition: "finishing",
-                });
-              } else {
-                await lockRunProjectionRows(tx, {
-                  threadIds: [run.threadId],
-                  runIds: [run.id],
-                });
-                await settleFinishChildren(
-                  tx,
-                  mutation,
-                  run.id,
-                  { completedAt: new Date(event.emittedAt), source: "runner" },
-                  children,
-                );
-                await completeRunReplacement(
-                  tx,
-                  mutation,
-                  run,
-                  attempt.id,
-                  "steer",
-                  new Date(event.emittedAt),
-                );
-                mutation.react({
-                  type: "runFinished",
-                  attemptOnly: true,
-                  ...scope,
-                  runId: run.id,
-                  threadId: run.threadId,
-                  outcome: "interrupted",
-                });
-              }
-              return "applied";
-            }
-            if (event.type === "run.usage")
-              duplicateRunUsage = !(await recordAttemptUsage(tx, {
-                attemptId: attempt.id,
-                runId: run.id,
-                usage: event.data,
-              }));
-            return "absorbed";
-          }
-          assertRunnerEventTransition(run, event);
-          if (terminal) {
-            if (
-              event.type === "run.failed" &&
-              event.data.code === harnessSessionBrokenFailureCode &&
-              run.status === "starting" &&
-              (await recoverPreStartBrokenSessionTransaction(tx, mutation, {
-                attempt,
-                bindingGeneration: event.bindingGeneration,
-                failure: event.data,
-                now: mutation.state.now,
-                run,
-              }))
-            ) {
-              return "applied";
-            }
-            await finalizeRunTransaction(tx, {
-              completedAt: mutation.state.now,
-              links,
-              source: "runner",
-              queuedInputCancellation: "seed-input",
-              runId: run.id,
-              status:
-                event.type === "run.completed"
-                  ? "completed"
-                  : event.type === "run.failed"
-                    ? "failed"
-                    : "interrupted",
-              ...(event.type === "run.failed" ? { failure: event.data } : {}),
-              ...(event.type === "run.interrupted" && event.data.cause
-                ? { interruptedCause: event.data.cause }
-                : {}),
-              statement: {
-                ordinal: event.ordinal,
-                runnerId: input.runnerId,
-                runnerBootId: input.runnerBootId,
-                digest: digest.toString("hex"),
-              },
-              attemptId: attempt.id,
-            });
-            return "applied";
-          }
-          const projection = await applyEventProjection(
-            tx,
-            mutation,
-            event,
-            links,
-            attempt,
-            run,
-            thread,
-            integration,
-          );
-          duplicateRunUsage = projection.duplicateRunUsage;
-          revokedGrants = projection.revokedGrants;
-          // While a Run waits in the background phase, every non-terminal durable progress event
-          // pushes its inactivity deadline forward (reusing the already-held Run row lock).
-          // `run.phase` sets or clears the deadline in `projectRunPhase`; `run.started` on a
-          // recovery attempt does not extend silence until real work lands.
-          if (
-            run.phase === "background" &&
-            event.type !== "run.phase" &&
-            event.type !== "run.started"
-          ) {
-            const freshDeadline = new Date(executionDate(tx).getTime() + runBackgroundMaxMs);
-            await tx
-              .updateTable("runs")
-              .set({ backgroundDeadlineAt: freshDeadline })
-              .where("id", "=", run.id)
-              .where((eb) =>
-                eb.or([
-                  eb("backgroundDeadlineAt", "is", null),
-                  eb("backgroundDeadlineAt", "<", new Date(freshDeadline.getTime() - 60_000)),
-                ]),
-              )
+              .where("id", "=", run.providerSessionId)
+              .where("status", "=", "broken")
               .execute();
           }
-          const transition =
-            event.type === "run.started"
-              ? "started"
-              : event.type === "run.status" ||
-                  event.type === "request.opened" ||
-                  event.type === "request.cancelled"
-                ? "status"
-                : null;
-          if (transition) {
-            // The Run change below publishes the Run queue with the Run's new revision.
-            await projectThreadState(tx, run.threadId, new Date(event.emittedAt));
-            await recordExecutionRunChange(tx, mutation, {
-              runId: run.id,
-              threadId: run.threadId,
-              transition,
-            });
-            await assignmentActivityEventsForRun(tx, run.id);
-          }
-          if (
-            event.type === "run.context-measured" ||
-            event.type === "run.compaction" ||
-            event.type === "run.retry"
-          )
-            await publishThreadSummary(tx, run.threadId);
+          await tx
+            .updateTable("runAttempts")
+            .set({
+              outcome: "interrupted",
+              endedAt: confirmedAt,
+              terminalEvidenceAt: confirmedAt,
+              contactLostAt: null,
+            })
+            .where("runId", "=", run.id)
+            .where("bindingGeneration", "=", event.bindingGeneration)
+            .execute();
+          await projectThreadState(tx, run.threadId, confirmedAt, true);
+          await publishTranscriptRun(tx, mutation, run.id);
+          await publishRunQueue(tx, run.threadId);
+          await wakeTriggerSchedules(tx);
+          await wakeWatches(tx, run.environmentId);
           return "applied";
+        }
+        const lostExecution =
+          event.type === "run.interrupted" && event.data.cause === "lease-lost";
+        if (
+          !executionBindingHolds(
+            context.binding,
+            {
+              bindingGeneration: event.bindingGeneration,
+              environmentId: input.environmentId,
+              requestedBy: run.requestedBy,
+              runId: run.id,
+              runnerBootId: input.runnerBootId,
+              runnerId: input.runnerId,
+              threadId: run.threadId,
+              ...(lostExecution ? { lostExecution } : {}),
+            },
+            executionNow(),
+          ) ||
+          (!lostExecution && !context.threadAdmitted)
+        )
+          refuseExecutionBinding();
+        // When run.usage runs without the deployment client_sync_state fence,
+        // share-lock the Runner row (rank 143, between runs 123 and threads 196)
+        // so concurrent Runner revocation cannot race with it.
+        if (!mutation) {
+          const activeRunner = await tx
+            .selectFrom("runners")
+            .select("id")
+            .where("id", "=", input.runnerId)
+            .where("revokedAt", "is", null)
+            .where(sql<boolean>`allowed_modules ? 'agents'`)
+            .forShare()
+            .executeTakeFirst();
+          if (!activeRunner) refuseExecutionBinding();
+        }
+        const thread = await lockStatementThread(tx, event.threadId);
+        if (!mutation) {
+          // Fence against concurrent owner disable (rank 278, after threads 196, before run_attempts 288).
+          const activeOwner = await tx
+            .selectFrom("users")
+            .select("id")
+            .where("id", "=", run.requestedBy)
+            .where("disabledAt", "is", null)
+            .forShare()
+            .executeTakeFirst();
+          if (!activeOwner) refuseExecutionBinding();
+        }
+        if (lostExecution) {
+          if (!mutation) throw new Error("Lost execution recovery requires a PersonalMutation fence");
+          assertRunnerEventTransition(run, event);
+          const recovery = await recoverLostRunTransaction(tx, {
+            failure: {
+              code: "execution_binding_expired",
+              message: "The Runner stopped renewing this Run's execution binding",
+              retryable: false,
+              status: "failed",
+            },
+            links,
+            now: mutation.state.now,
+            runId: run.id,
+            statement: {
+              ordinal: event.ordinal,
+              runnerId: input.runnerId,
+              runnerBootId: input.runnerBootId,
+              digest: digest.toString("hex"),
+            },
+          });
+          revokedGrants = recovery.revokedGrants;
+          return "applied";
+        }
+        const terminal =
+          event.type === "run.completed" ||
+          event.type === "run.failed" ||
+          event.type === "run.interrupted";
+        // A restart waiting to interrupt this binding can still lose to its final reply,
+        // and must keep reasoning flushed while winding down so live text hands off to
+        // durable history instead of vanishing when its streams close.
+        const flushedFromLiveAttempt =
+          (event.type === "assistant.message" || event.type === "reasoning.completed") &&
+          attempt.endedAt === null;
+        if (
+          authority.kind === "superseded" &&
+          ((!terminal && !flushedFromLiveAttempt) ||
+            (event.type === "run.interrupted" && !(await runWasStopped(tx, run.id))))
+        ) {
+          if (event.type === "run.interrupted") {
+            if (!mutation) throw new Error("Superseded interrupt requires a PersonalMutation fence");
+            const scope = { attemptId: attempt.id, bindingGeneration: event.bindingGeneration };
+            const children = await readFinishChildren(tx, run.id, scope);
+            if (children.hasMore) {
+              await beginPersonalRunFinish(tx, mutation, {
+                runId: run.id,
+                intent: {
+                  ...scope,
+                  mode: "steer",
+                  outcome: "interrupted",
+                  completedAt: event.emittedAt,
+                  replyMessageId: null,
+                  statement: {
+                    ordinal: event.ordinal,
+                    runnerId: input.runnerId,
+                    runnerBootId: input.runnerBootId,
+                    digest: digest.toString("hex"),
+                  },
+                },
+              });
+              await recordExecutionRunChange(tx, mutation, {
+                runId: run.id,
+                threadId: run.threadId,
+                transition: "finishing",
+              });
+            } else {
+              await lockRunProjectionRows(tx, {
+                threadIds: [run.threadId],
+                runIds: [run.id],
+              });
+              await settleFinishChildren(
+                tx,
+                mutation,
+                run.id,
+                { completedAt: new Date(event.emittedAt), source: "runner" },
+                children,
+              );
+              await completeRunReplacement(
+                tx,
+                mutation,
+                run,
+                attempt.id,
+                "steer",
+                new Date(event.emittedAt),
+              );
+              mutation.react({
+                type: "runFinished",
+                attemptOnly: true,
+                ...scope,
+                runId: run.id,
+                threadId: run.threadId,
+                outcome: "interrupted",
+              });
+            }
+            return "applied";
+          }
+          if (event.type === "run.usage")
+            duplicateRunUsage = !(await recordAttemptUsage(tx, {
+              attemptId: attempt.id,
+              runId: run.id,
+              usage: event.data,
+            }));
+          return "absorbed";
+        }
+        assertRunnerEventTransition(run, event);
+        if (terminal) {
+          if (!mutation) throw new Error("Terminal Runner event requires a PersonalMutation fence");
+          if (
+            event.type === "run.failed" &&
+            event.data.code === harnessSessionBrokenFailureCode &&
+            run.status === "starting" &&
+            (await recoverPreStartBrokenSessionTransaction(tx, mutation, {
+              attempt,
+              bindingGeneration: event.bindingGeneration,
+              failure: event.data,
+              now: mutation.state.now,
+              run,
+            }))
+          ) {
+            return "applied";
+          }
+          await finalizeRunTransaction(tx, {
+            completedAt: mutation.state.now,
+            links,
+            source: "runner",
+            queuedInputCancellation: "seed-input",
+            runId: run.id,
+            status:
+              event.type === "run.completed"
+                ? "completed"
+                : event.type === "run.failed"
+                  ? "failed"
+                  : "interrupted",
+            ...(event.type === "run.failed" ? { failure: event.data } : {}),
+            ...(event.type === "run.interrupted" && event.data.cause
+              ? { interruptedCause: event.data.cause }
+              : {}),
+            statement: {
+              ordinal: event.ordinal,
+              runnerId: input.runnerId,
+              runnerBootId: input.runnerBootId,
+              digest: digest.toString("hex"),
+            },
+            attemptId: attempt.id,
+          });
+          return "applied";
+        }
+        const projection = await applyEventProjection(
+          tx,
+          mutation,
+          event,
+          links,
+          attempt,
+          run,
+          thread,
+          integration,
+        );
+        duplicateRunUsage = projection.duplicateRunUsage;
+        revokedGrants = projection.revokedGrants;
+        // While a Run waits in the background phase, every non-terminal durable progress event
+        // pushes its inactivity deadline forward (reusing the already-held Run row lock).
+        // `run.phase` sets or clears the deadline in `projectRunPhase`; `run.started` on a
+        // recovery attempt does not extend silence until real work lands.
+        if (
+          run.phase === "background" &&
+          event.type !== "run.phase" &&
+          event.type !== "run.started"
+        ) {
+          const freshDeadline = new Date(executionDate(tx).getTime() + runBackgroundMaxMs);
+          await tx
+            .updateTable("runs")
+            .set({ backgroundDeadlineAt: freshDeadline })
+            .where("id", "=", run.id)
+            .where((eb) =>
+              eb.or([
+                eb("backgroundDeadlineAt", "is", null),
+                eb("backgroundDeadlineAt", "<", new Date(freshDeadline.getTime() - 60_000)),
+              ]),
+            )
+            .execute();
+        }
+        const transition =
+          event.type === "run.started"
+            ? "started"
+            : event.type === "run.status" ||
+                event.type === "request.opened" ||
+                event.type === "request.cancelled"
+              ? "status"
+              : null;
+        if (transition) {
+          if (!mutation) throw new Error("Run transition requires a PersonalMutation fence");
+          // The Run change below publishes the Run queue with the Run's new revision.
+          await projectThreadState(tx, run.threadId, new Date(event.emittedAt));
+          await recordExecutionRunChange(tx, mutation, {
+            runId: run.id,
+            threadId: run.threadId,
+            transition,
+          });
+          await assignmentActivityEventsForRun(tx, run.id);
+        }
+        if (
+          event.type === "run.context-measured" ||
+          event.type === "run.compaction" ||
+          event.type === "run.retry"
+        )
+          await publishThreadSummary(tx, run.threadId);
+        return "applied";
+      },
+      {
+        now: executionNow(),
+        onRunLoaded: (run) => {
+          connectionId = run.connectionId;
         },
-        {
-          now: executionNow(),
-          onRunLoaded: (run) => {
-            connectionId = run.connectionId;
-          },
-          allowExpiredLease: event.type === "run.interrupted" && event.data.cause === "lease-lost",
-          verifiedContainment: input.verifiedContainment,
-        },
-      ),
+        allowExpiredLease: event.type === "run.interrupted" && event.data.cause === "lease-lost",
+        verifiedContainment: input.verifiedContainment,
+      },
     );
+  // run.usage only updates run_attempts/runs usage counters and runner_event_receipts
+  // under runs/runners/threads row locks, emitting zero client_changes or reactions.
+  const accept = () =>
+    event.type === "run.usage" && !database.isTransaction
+      ? withDatabaseTransaction(database, (tx) => {
+          inheritExecutionClock(database, tx);
+          return runAccept(tx, null);
+        })
+      : commitPersonalMutation(database, (tx, mutation) => runAccept(tx, mutation));
   try {
     let result = await accept();
     if ("finishing" in result) {

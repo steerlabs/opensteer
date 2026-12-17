@@ -5,8 +5,8 @@ import { compactionIsEligible } from "./compaction-eligibility.js";
 import { freshContextBoundary } from "./fresh-context.js";
 import { runContextLineage } from "./run-personal-context.js";
 import { personalSettings } from "./personal-settings-store.js";
-import { withPersonalReadTransaction } from "./personal-transaction.js";
-import "./connection.js";
+import { inheritExecutionClock, withPersonalReadTransaction } from "./personal-transaction.js";
+import { withDatabaseTransaction } from "./connection.js";
 import { issueRunGrant, type RevokedRunGrant } from "./run-grants.js";
 import { pendingReplacementAttempt } from "./run-attempts.js";
 import { sqlPayloadFlag } from "./steer-delivery.js";
@@ -47,7 +47,7 @@ import {
   runHistoryMaxMessages,
   runHistoryMaxSerializedBytes,
 } from "@opensteer/protocol";
-import { type Kysely, sql } from "kysely";
+import { type Kysely, type Transaction, sql } from "kysely";
 import {
   jsonValue,
   boundedWindowLimit,
@@ -152,6 +152,8 @@ function executionBindingFromRow(row: {
   });
 }
 
+class RenewOwnerDisabledRollback extends Error {}
+
 /** Renews the leases of the named Runs this Runner boot holds, returning those it renewed. */
 export async function renewActiveExecutionBindings(
   database: Kysely<DatabaseSchema>,
@@ -164,7 +166,7 @@ export async function renewActiveExecutionBindings(
   executionNow: () => number = Date.now,
 ): Promise<readonly RunId[]> {
   if (!input.activeRunIds.length) return [];
-  return commitPersonalMutation(database, async (transaction) => {
+  const runInTransaction = async (transaction: Transaction<DatabaseSchema>) => {
     const runs = await transaction
       .selectFrom("runs")
       .innerJoin("personalSettings", "personalSettings.ownerId", "runs.requestedBy")
@@ -172,7 +174,7 @@ export async function renewActiveExecutionBindings(
       .innerJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
       .innerJoin("executionEnvironments", "executionEnvironments.id", "runs.environmentId")
       .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
-      .select(["runs.id", "runs.providerSessionId"])
+      .select(["runs.id", "runs.providerSessionId", "runs.requestedBy", "runs.bindingGeneration"])
       .where("runs.id", "in", [...input.activeRunIds])
       .where("runs.status", "in", ["starting", "running", "waiting"])
       .whereRef("runs.bindingGeneration", "=", "providerSessions.bindingGeneration")
@@ -193,28 +195,74 @@ export async function renewActiveExecutionBindings(
       .orderBy("runs.id")
       .forNoKeyUpdate("runs")
       .execute();
-    const sessionIds = runs
-      .flatMap((run) => (run.providerSessionId ? [run.providerSessionId] : []))
-      .sort();
-    if (sessionIds.length) {
-      await transaction
-        .selectFrom("providerSessions")
-        .select("id")
-        .where("id", "in", sessionIds)
-        .orderBy("id")
-        .forNoKeyUpdate()
-        .execute();
-      await transaction
-        .updateTable("providerSessions")
-        .set({
-          leaseExpiresAt: sql<Date>`greatest(lease_expires_at, ${input.leaseExpiresAt})`,
-          updatedAt: new Date(),
-        })
-        .where("id", "in", sessionIds)
-        .execute();
-    }
-    return runs.map((run) => run.id);
-  });
+    if (!runs.length) return [];
+    // Fence against concurrent Runner revocation / module narrowing (rank 143, after runs 123).
+    const runner = await transaction
+      .selectFrom("runners")
+      .select("id")
+      .where("id", "=", input.runnerId)
+      .where("revokedAt", "is", null)
+      .where(sql<boolean>`allowed_modules ? 'agents'`)
+      .forShare()
+      .executeTakeFirst();
+    if (!runner) return [];
+    const sessionIds = [
+      ...new Set(runs.flatMap((run) => (run.providerSessionId ? [run.providerSessionId] : []))),
+    ].sort();
+    const nowAtLock = new Date(executionNow());
+    const lockedSessions = sessionIds.length
+      ? await transaction
+          .selectFrom("providerSessions")
+          .select(["id", "bindingGeneration"])
+          .where("id", "in", sessionIds)
+          .where("active", "=", true)
+          .where("runnerId", "=", input.runnerId)
+          .where("runnerBootId", "=", input.runnerBootId)
+          .where("leaseExpiresAt", ">", nowAtLock)
+          .orderBy("id")
+          .forNoKeyUpdate()
+          .execute()
+      : [];
+    const sessionGenById = new Map(lockedSessions.map((s) => [s.id, s.bindingGeneration]));
+    const liveRuns = runs.filter(
+      (run) =>
+        run.providerSessionId !== null &&
+        sessionGenById.get(run.providerSessionId) === run.bindingGeneration,
+    );
+    if (!liveRuns.length) return [];
+    const liveSessionIds = [...new Set(liveRuns.map((run) => run.providerSessionId!))].sort();
+    await transaction
+      .updateTable("providerSessions")
+      .set({
+        leaseExpiresAt: sql<Date>`greatest(lease_expires_at, ${input.leaseExpiresAt})`,
+        updatedAt: new Date(),
+      })
+      .where("id", "in", liveSessionIds)
+      .execute();
+    // Fence against concurrent owner disable (rank 278, after provider_sessions 200).
+    const ownerIds = [...new Set(liveRuns.map((run) => run.requestedBy))].sort();
+    const activeOwners = await transaction
+      .selectFrom("users")
+      .select("id")
+      .where("id", "in", ownerIds)
+      .where("disabledAt", "is", null)
+      .orderBy("id")
+      .forShare()
+      .execute();
+    if (activeOwners.length !== ownerIds.length) throw new RenewOwnerDisabledRollback();
+    return liveRuns.map((run) => run.id);
+  };
+  try {
+    return database.isTransaction
+      ? await runInTransaction(database as Transaction<DatabaseSchema>)
+      : await withDatabaseTransaction(database, (transaction) => {
+          inheritExecutionClock(database, transaction);
+          return runInTransaction(transaction);
+        });
+  } catch (error) {
+    if (error instanceof RenewOwnerDisabledRollback) return [];
+    throw error;
+  }
 }
 
 /** Whether a Run still has authority to dispatch work to an auxiliary runtime. */
@@ -1084,7 +1132,7 @@ export async function bindProviderSession(
     readonly threadId: ThreadId;
   },
 ): Promise<void> {
-  await commitPersonalMutation(database, async (transaction) => {
+  const runInTransaction = async (transaction: Transaction<DatabaseSchema>) => {
     const run = await transaction
       .selectFrom("runs")
       .innerJoin("threads", "threads.id", "runs.threadId")
@@ -1103,7 +1151,19 @@ export async function bindProviderSession(
         message: "Provider session run does not match thread",
       });
     }
-    if (!(await threadExecutionIsAvailableToUser(transaction, run.threadId, run.requestedBy))) {
+    // Fence against concurrent Runner revocation / module narrowing (rank 143, after runs 123).
+    const runner = await transaction
+      .selectFrom("runners")
+      .select("id")
+      .where("id", "=", input.runnerId)
+      .where("revokedAt", "is", null)
+      .where(sql<boolean>`allowed_modules ? 'agents'`)
+      .forShare()
+      .executeTakeFirst();
+    if (
+      !runner ||
+      !(await threadExecutionIsAvailableToUser(transaction, run.threadId, run.requestedBy))
+    ) {
       throw new OpensteerError({
         code: "forbidden",
         message: "Run execution authority is no longer active",
@@ -1140,6 +1200,20 @@ export async function bindProviderSession(
         message: "Stale provider session binding",
       });
     }
+    // Fence against concurrent owner disable (rank 278, after provider_sessions 200, before run_attempts 288).
+    const owner = await transaction
+      .selectFrom("users")
+      .select("id")
+      .where("id", "=", run.requestedBy)
+      .where("disabledAt", "is", null)
+      .forShare()
+      .executeTakeFirst();
+    if (!owner) {
+      throw new OpensteerError({
+        code: "forbidden",
+        message: "Run execution authority is no longer active",
+      });
+    }
     if (input.engineStart) {
       await transaction
         .updateTable("runAttempts")
@@ -1150,6 +1224,14 @@ export async function bindProviderSession(
         .where("bindingGeneration", "=", input.bindingGeneration)
         .execute();
     }
+  };
+  if (database.isTransaction) {
+    await runInTransaction(database as Transaction<DatabaseSchema>);
+    return;
+  }
+  await withDatabaseTransaction(database, (transaction) => {
+    inheritExecutionClock(database, transaction);
+    return runInTransaction(transaction);
   });
 }
 

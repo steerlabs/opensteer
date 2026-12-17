@@ -12,6 +12,7 @@ import { sql, type Selectable } from "kysely";
 import type { ExecutionBindingFacts } from "./execution-authority.js";
 import { threadExecutionAdmitted } from "./resource-access.js";
 import type { PersonalMutation, PersonalMutationTransaction } from "./personal-mutation.js";
+import { executionDate } from "./personal-transaction.js";
 import type { FinishIntent, RunnerEventReceiptTable } from "./personal-state-schema.js";
 import type { RunAttemptTable, RunRow } from "./schema.js";
 import { storableJson } from "./storable-json.js";
@@ -87,7 +88,7 @@ function isTerminal(status: string) {
  */
 async function recordReceipt(
   tx: Tx,
-  mutation: PersonalMutation,
+  mutation: PersonalMutation | null,
   receipt: Receipt,
   unlessFinishing: boolean,
 ) {
@@ -101,12 +102,24 @@ async function recordReceipt(
     .executeTakeFirst();
   if (!advanced) return false;
   if (isTerminal(advanced.status)) return true;
-  mutation.receipt(async (committedHead) => {
+  if (mutation) {
+    mutation.receipt(async (committedHead) => {
+      await tx
+        .insertInto("runnerEventReceipts")
+        .values({ ...receipt, committedHead })
+        .execute();
+    });
+  } else {
+    const state = await tx
+      .selectFrom("clientSyncState")
+      .select("sequence")
+      .limit(1)
+      .executeTakeFirst();
     await tx
       .insertInto("runnerEventReceipts")
-      .values({ ...receipt, committedHead })
+      .values({ ...receipt, committedHead: state?.sequence ?? "0" })
       .execute();
-  });
+  }
   return true;
 }
 
@@ -144,7 +157,7 @@ function matchFinish(intent: FinishIntent, statement: RunnerStatement, digest: B
 
 export async function acceptPersonalRunnerStatement<Statement extends RunnerStatement>(
   tx: Tx,
-  mutation: PersonalMutation,
+  mutation: PersonalMutation | null,
   input: Statement,
   apply: (
     digest: Buffer,
@@ -186,10 +199,29 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
       code: "forbidden",
       message: "Runner statement does not belong to that Run",
     });
-  const { receiptRunnerId, receiptRunnerBootId, receiptBindingGeneration, receiptDigest, ...run } =
+  let { receiptRunnerId, receiptRunnerBootId, receiptBindingGeneration, receiptDigest, ...run } =
     loaded;
   options?.onRunLoaded?.(run);
   const digest = reportedDigest(statement);
+  const terminal = isTerminal(run.status);
+  // Under READ COMMITTED, if a concurrent transaction committed this ordinal
+  // while we waited on `runs FOR NO KEY UPDATE`, EvalPlanQual re-reads the
+  // updated `runs` row without re-scanning newly inserted `runner_event_receipts`.
+  // Perform a fresh PK lookup before classifying a lower ordinal as a conflict.
+  if (!receiptDigest && !terminal && statement.ordinal < run.nextRunnerOrdinal) {
+    const freshReceipt = await tx
+      .selectFrom("runnerEventReceipts")
+      .select(["runnerId", "runnerBootId", "bindingGeneration", "reportedDigest"])
+      .where("runId", "=", statement.runId)
+      .where("ordinal", "=", statement.ordinal)
+      .executeTakeFirst();
+    if (freshReceipt) {
+      receiptRunnerId = freshReceipt.runnerId;
+      receiptRunnerBootId = freshReceipt.runnerBootId;
+      receiptBindingGeneration = freshReceipt.bindingGeneration;
+      receiptDigest = freshReceipt.reportedDigest;
+    }
+  }
   if (receiptDigest) {
     if (
       receiptRunnerId !== statement.runnerId ||
@@ -203,7 +235,6 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
       });
     return { throughOrdinal: run.nextRunnerOrdinal - 1, replayed: true };
   }
-  const terminal = isTerminal(run.status);
   // A terminal Run's receipts are gone; only its last statement's digest remains. That proves a
   // replay of the last statement (the digest covers Runner, boot and binding). Nothing proves an
   // earlier one, so it is refused; refusing an ended Run changes nothing but its Runner's copy.
@@ -281,7 +312,8 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
       (!session?.active ||
         !session.leaseExpiresAt ||
         (!options?.allowExpiredLease &&
-          session.leaseExpiresAt.getTime() <= (options?.now ?? mutation.state.now.getTime())) ||
+          session.leaseExpiresAt.getTime() <=
+            (options?.now ?? mutation?.state.now.getTime() ?? executionDate(tx).getTime())) ||
         (bound.status === "current" && bound.endedAt !== null)))
   )
     throw new OpensteerError({
