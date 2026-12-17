@@ -116,7 +116,7 @@ async function renderOpensteer(): Promise<void> {
     return;
   }
   if (bridge) {
-    if (nativeBridge) initializeDesktopWindowChrome();
+    if (nativeBridge) initializeDesktopWindowChrome(nativeBridge);
     const { DesktopApp } = await import("./desktop/desktop-app.js");
     reactRoot.render(
       <StrictMode>

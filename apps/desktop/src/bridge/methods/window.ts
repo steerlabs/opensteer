@@ -5,11 +5,19 @@ import {
   DesktopOpenInChromeResultSchema,
   DesktopPickFolderResultSchema,
 } from "@opensteer/protocol/desktop";
+import { desktopWindowForContents, isDesktopWindowFullScreen } from "../../app/electron-window.js";
 import {
   assertAuthorizedRenderer,
   type DesktopBridgeContext,
   type DesktopBridgeHandler,
 } from "../context.js";
+
+export const handleGetWindowFullScreen =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    return isDesktopWindowFullScreen(desktopWindowForContents(event.sender));
+  };
 
 export const handleOpenExternalUrl =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>

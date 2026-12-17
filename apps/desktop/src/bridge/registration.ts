@@ -145,6 +145,7 @@ import {
   handleReceiveLoopbackAuthCallback,
 } from "./methods/loopback-auth.js";
 import {
+  handleGetWindowFullScreen,
   handleListInstalledBrowsers,
   handleOpenExternalUrl,
   handleOpenInChrome,
@@ -610,6 +611,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
       });
     else await options.integrationAuthorizations?.clear(input.deploymentId);
   });
+  register(desktopBridgeChannels.getWindowFullScreen, handleGetWindowFullScreen(context));
   register(desktopBridgeChannels.pickFolder, handlePickFolder(context));
   register(desktopBridgeChannels.readAgentPhoneArtifact, handleReadAgentPhoneArtifact(context));
   register(desktopBridgeChannels.reauthorize, handleReauthorize(context));
