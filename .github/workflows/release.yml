@@ -170,14 +170,33 @@ jobs:
           java -version 2> "$RUNNER_TEMP/release-java"
           echo "java=$(shasum -a 256 "$RUNNER_TEMP/release-java" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       # No restore prefixes: PR caches and other toolchains cannot supply release products.
-      - name: Cache unsigned PostgreSQL distributions
+      - name: Restore unsigned PostgreSQL distributions
         id: postgres-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: hashFiles('scripts/desktop-postgres-macos.ts') != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ${{ runner.temp }}/macos-build/postgres
             ${{ runner.temp }}/macos-build/postgres-17
-          key: release-only-postgres-v2-${{ runner.arch }}-${{ steps.release-cache.outputs.toolchain }}-${{ hashFiles('scripts/build-desktop-macos.ts', '.github/workflows/release.yml') }}
+            ${{ runner.temp }}/macos-build/postgres-proof.json
+          key: release-only-postgres-v3-${{ runner.arch }}-${{ steps.release-cache.outputs.toolchain }}-${{ hashFiles('scripts/desktop-postgres-macos.ts') }}
+      - name: Prepare unsigned PostgreSQL distributions
+        id: postgres-prepare
+        if: hashFiles('scripts/desktop-postgres-macos.ts') != ''
+        run: pnpm exec tsx scripts/desktop-postgres-macos.ts --out "$RUNNER_TEMP/macos-build"
+      - name: Save unsigned PostgreSQL distributions
+        if: >-
+          hashFiles('scripts/desktop-postgres-macos.ts') != '' &&
+          steps.postgres-cache.outputs.cache-hit != 'true' &&
+          steps.postgres-prepare.outputs.cache_hit != 'true' &&
+          steps.postgres-prepare.outputs.cacheable == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ runner.temp }}/macos-build/postgres
+            ${{ runner.temp }}/macos-build/postgres-17
+            ${{ runner.temp }}/macos-build/postgres-proof.json
+          key: ${{ steps.postgres-cache.outputs.cache-primary-key }}
       - name: Fingerprint unsigned Swift products
         id: native-cache
         if: hashFiles('apps/desktop/scripts/release-native-cache-inputs.ts') != ''
@@ -210,7 +229,7 @@ jobs:
           path: |
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper/dists
-          key: release-only-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.release-cache.outputs.java }}-${{ hashFiles('apps/agent-phone/**', 'scripts/build-agent-phone.ts', '.github/workflows/release.yml') }}
+          key: release-only-gradle-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.release-cache.outputs.java }}-${{ hashFiles('apps/agent-phone/**', 'scripts/build-agent-phone.ts') }}
       - name: Checkout launch tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -243,7 +262,7 @@ jobs:
           pnpm build:agent-phone --release
       - name: Sign, notarize and staple desktop
         env:
-          OPENSTEER_RELEASE_POSTGRES_CACHE_HIT: ${{ steps.postgres-cache.outputs.cache-hit }}
+          OPENSTEER_RELEASE_POSTGRES_CACHE_HIT: ${{ steps.postgres-prepare.outputs.ready }}
           CERTIFICATE_BASE64: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
@@ -382,7 +401,7 @@ jobs:
           path: |
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper/dists
-          key: release-only-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.release-cache.outputs.java }}-${{ hashFiles('apps/agent-phone/**', 'scripts/build-agent-phone.ts', '.github/workflows/release.yml') }}
+          key: release-only-gradle-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.release-cache.outputs.java }}-${{ hashFiles('apps/agent-phone/**', 'scripts/build-agent-phone.ts') }}
       - name: Build signed Agent Phone
         env:
           KEYSTORE_BASE64: ${{ secrets.OPENSTEER_AGENT_PHONE_KEYSTORE_BASE64 }}

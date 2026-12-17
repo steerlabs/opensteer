@@ -285,7 +285,9 @@ test("Go caches restore explicitly and only successful compiling shards publish"
       "false",
     );
 
-  const restore = setup.runs.steps.find((s) => s.uses?.startsWith("actions/cache/restore@"));
+  const restore = setup.runs.steps.find(
+    (s) => s.id === "go-cache" && s.uses?.startsWith("actions/cache/restore@"),
+  );
   assert.ok(restore);
   assert.match(restore.with.key, /go-compiler-v2/);
   assert.match(restore.with.key, /runner.os/);
@@ -294,10 +296,34 @@ test("Go caches restore explicitly and only successful compiling shards publish"
   assert.match(restore.with.key, /go\.mod.*go\.sum/);
   assert.match(restore.with.key, /github.sha/);
   assert.ok(restore.with["restore-keys"]);
+  const pnpmRestore = setup.runs.steps.find(
+    (s) => s.id === "pnpm-cache" && s.uses?.startsWith("actions/cache/restore@"),
+  );
+  const pnpmSave = setup.runs.steps.find(
+    (s) => s.uses?.startsWith("actions/cache/save@") && s.with?.key?.includes("pnpm-cache"),
+  );
+  assert.ok(pnpmRestore);
+  assert.ok(pnpmSave);
+  assert.match(pnpmSave.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(pnpmSave.if, /steps\.pnpm-cache\.outputs\.cache-hit != 'true'/);
+  const gradleRestore = workflow.jobs.android.steps.find(
+    (s) => s.id === "gradle-cache" && s.uses?.startsWith("actions/cache/restore@"),
+  );
+  const gradleSave = workflow.jobs.android.steps.find(
+    (s) => s.uses?.startsWith("actions/cache/save@") && s.with?.key?.includes("gradle-cache"),
+  );
+  assert.ok(gradleRestore);
+  assert.ok(gradleSave);
+  assert.match(gradleSave.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(gradleSave.if, /steps\.gradle-cache\.outputs\.cache-hit != 'true'/);
   const writers = [];
   for (const [name, job] of Object.entries(workflow.jobs)) {
     for (const step of job.steps) {
-      if (!step.uses?.startsWith("actions/cache/save@")) continue;
+      if (
+        !step.uses?.startsWith("actions/cache/save@") ||
+        step.with?.key !== "${{ steps.setup.outputs.go-cache-key }}"
+      )
+        continue;
       writers.push(name);
       assert.match(step.if, /success\(\)/);
       assert.match(step.if, /matrix.shard == 1/);
@@ -400,8 +426,51 @@ test("release native proof and release builds share a toolchain; release caches 
   assert.equal(workflow.jobs["native-mac"]["runs-on"], "${{ matrix.runner }}");
   // Releases wait for main's full CI; the account-wide macOS limit already caps it.
   assert.equal(workflow.jobs["native-mac"].strategy["max-parallel"], undefined);
+  const postgresRestore = release.jobs.build.steps.find(
+    (step) => step.id === "postgres-cache" && step.uses?.startsWith("actions/cache/restore@"),
+  );
+  const postgresPrepare = release.jobs.build.steps.find((step) => step.id === "postgres-prepare");
+  const postgresSave = release.jobs.build.steps.find((step) =>
+    step.uses?.startsWith("actions/cache/save@"),
+  );
+  assert.ok(postgresRestore);
+  assert.ok(postgresPrepare);
+  assert.ok(postgresSave);
+  assert.match(postgresRestore.if, /hashFiles\('scripts\/desktop-postgres-macos\.ts'\) != ''/);
+  assert.match(postgresPrepare.if, /hashFiles\('scripts\/desktop-postgres-macos\.ts'\) != ''/);
+  assert.match(postgresSave.if, /hashFiles\('scripts\/desktop-postgres-macos\.ts'\) != ''/);
+  assert.match(postgresRestore.with.key, /^release-only-postgres-v3-/u);
+  assert.match(postgresRestore.with.key, /toolchain/u);
+  assert.match(postgresRestore.with.key, /hashFiles\('scripts\/desktop-postgres-macos\.ts'\)/u);
+  assert.doesNotMatch(postgresRestore.with.key, /release\.yml/u);
+  assert.equal(postgresRestore.with["restore-keys"], undefined);
+  assert.deepEqual(postgresRestore.with.path.trim().split("\n"), [
+    "${{ runner.temp }}/macos-build/postgres",
+    "${{ runner.temp }}/macos-build/postgres-17",
+    "${{ runner.temp }}/macos-build/postgres-proof.json",
+  ]);
+  assert.equal(postgresSave.with.path, postgresRestore.with.path);
+  assert.equal(postgresSave.with.key, "${{ steps.postgres-cache.outputs.cache-primary-key }}");
+  assert.ok(
+    release.jobs.build.steps.indexOf(postgresRestore) <
+      release.jobs.build.steps.indexOf(postgresPrepare) &&
+      release.jobs.build.steps.indexOf(postgresPrepare) <
+        release.jobs.build.steps.indexOf(postgresSave) &&
+      release.jobs.build.steps.indexOf(postgresSave) <
+        release.jobs.build.steps.findIndex(
+          (step) => step.name === "Sign, notarize and staple desktop",
+        ),
+  );
+  assert.ok(!JSON.stringify(postgresPrepare).includes("secrets."));
+  const signStep = release.jobs.build.steps.find(
+    (step) => step.name === "Sign, notarize and staple desktop",
+  );
+  assert.equal(
+    signStep?.env?.OPENSTEER_RELEASE_POSTGRES_CACHE_HIT,
+    "${{ steps.postgres-prepare.outputs.ready }}",
+  );
   const caches = release.jobs.build.steps.filter((step) => step.uses?.startsWith("actions/cache@"));
-  assert.equal(caches.length, 5);
+  assert.equal(caches.length, 4);
   const fingerprint = release.jobs.build.steps.find((step) => step.id === "native-cache");
   assert.equal(fingerprint?.env?.OPENSTEER_APPLE_TEAM_ID, "${{ vars.APPLE_TEAM_ID }}");
   const builderBase = parse(readFileSync("apps/desktop/electron-builder.base.yml", "utf8"));
@@ -418,15 +487,15 @@ test("release native proof and release builds share a toolchain; release caches 
       assert.match(cache.with.path, /native-products\/(computer-use|passwords|dictation)\//u);
       assert.match(cache.if, /steps.native-cache.outputs/u);
     } else {
-      assert.match(cache.with.key, /toolchain|java/u);
+      assert.match(cache.with.key, /java/u);
       assert.match(cache.with.key, /hashFiles/u);
+      assert.doesNotMatch(cache.with.key, /release\.yml/u);
     }
     assert.equal(cache.with["restore-keys"], undefined);
   }
   assert.deepEqual(
     caches.map((cache) => cache.with.path.trim().split("\n")),
     [
-      ["${{ runner.temp }}/macos-build/postgres", "${{ runner.temp }}/macos-build/postgres-17"],
       [
         "${{ runner.temp }}/native-products/computer-use/${{ steps.native-cache.outputs.computer-use }}",
       ],
