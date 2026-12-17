@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -59,18 +60,48 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
       }),
     ).toHaveLength(1);
 
-    // Real Windows OS catalog-signed binaries report `SignatureType === "Catalog"` and fail closed
-    // even when the expected publisher matches their signer certificate.
+    // Prove PowerShell 5.1's exact SignatureType enum spellings (`Authenticode` vs `Catalog`) and
+    // verify that catalog-only signatures fail closed even when the certificate matches.
+    const enumRun = spawnSync(
+      signing.windowsPowerShellPath(pollutedEnv),
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-InputFormat",
+        "None",
+        "-Command",
+        "[Enum]::GetNames([System.Management.Automation.SignatureType]) -join ','",
+      ],
+      {
+        encoding: "utf8",
+        env: signing.windowsPowerShellEnvironment(pollutedEnv),
+        windowsHide: true,
+      },
+    );
+    expect(enumRun.status).toBe(0);
+    expect(enumRun.stdout.trim().split(",")).toEqual(
+      expect.arrayContaining(["None", "Authenticode", "Catalog"]),
+    );
+    expect(() =>
+      signing.authenticodeSignerIdentity(
+        { ...nodeSig, signatureType: "Catalog" },
+        process.execPath,
+      ),
+    ).toThrow(/embedded Authenticode signature \(got Catalog\)/u);
+
+    // A Windows inbox binary without an embedded Authenticode signature (`cmd.exe` reports
+    // `Catalog` on SHA-1 cataloged builds and `NotSigned` on Server 2025's SHA-256-only catalogs)
+    // must always fail closed.
     const systemCmd = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe");
     const [cmdSig] = signing.readAuthenticodeSignatures([systemCmd], pollutedEnv);
-    expect(cmdSig?.status).toBe("Valid");
-    expect(cmdSig?.signatureType).toBe("Catalog");
+    expect(cmdSig?.signatureType).not.toBe("Authenticode");
     expect(() =>
       signing.verifyWindowsSignatures([systemCmd], {
         env: pollutedEnv,
-        expectedPublisher: cmdSig!.subject!,
+        expectedPublisher: cmdSig?.subject ?? "Microsoft Windows",
       }),
-    ).toThrow(/embedded Authenticode signature \(got Catalog\)/u);
+    ).toThrow(/does not carry a valid Authenticode signature|embedded Authenticode signature/u);
 
     const parsed = signing.parseDistinguishedName(nodeSig.subject!);
     const cn = parsed.get("CN");
