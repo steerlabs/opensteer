@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import type { ClientConnection, ClientConnectionState } from "@opensteer/client/connections";
-import { act } from "react";
+import { mainComputerAwayWords } from "@opensteer/client/feedback";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
@@ -25,6 +26,7 @@ vi.mock("./connection-gate.js", () => {
       detail: string;
       primary?: Button;
       secondary?: Button;
+      below?: ReactNode;
     }) => (
       <section>
         <h1>{props.title}</h1>
@@ -40,10 +42,14 @@ vi.mock("./connection-gate.js", () => {
             </button>
           ) : null,
         )}
+        {props.below}
       </section>
     ),
   };
 });
+vi.mock("./cant-wake.js", () => ({
+  CantWake: (props: { name: string | null }) => <a data-cant-wake={props.name}>Can't wake it?</a>,
+}));
 vi.mock("./connection-pill.js", () => ({ ConnectionPillView: () => null }));
 vi.mock("../navigation-ref.js", () => ({
   navigationRef: {
@@ -141,12 +147,14 @@ it("respects presenter retry authority on the mobile route gate and connection s
     expect(host.textContent).toContain("Can't reach Mac mini");
     expect(host.textContent).not.toContain("asleep");
     expect(host.textContent).not.toContain("Asleep footer");
+    expect(host.querySelector("[data-cant-wake]")).toBeNull();
     expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Try again"]);
     expect(
       shellAction({ asleep: false, code: "connection", reason: "unreachable" }, session)?.kind,
     ).toBe("retry");
 
-    // Asleep says so with nothing to press: Opensteer continues when it wakes. Update-server keeps Try again.
+    // Asleep says so in the shared words, with Try again that really asks again, and a quiet
+    // "Can't wake it?" above the asleep footer. Update-server keeps Try again.
     const asleepConn = fakeConnection(
       {
         ...baseState,
@@ -157,13 +165,36 @@ it("respects presenter retry authority on the mobile route gate and connection s
       },
       retry,
     );
-    act(() => root.render(<ConnectionRouteGate connection={asleepConn} />));
-    expect(host.textContent).toContain("Mac mini is asleep");
-    expect(host.textContent).toContain("Opensteer continues when it wakes.");
-    expect(host.querySelectorAll("button").length).toBe(0);
+    retry.mockClear();
+    act(() =>
+      root.render(
+        <ConnectionRouteGate connection={asleepConn} unreachable={<p>Asleep footer</p>} />,
+      ),
+    );
+    const away = mainComputerAwayWords("Mac mini");
+    expect(host.querySelector("h1")?.textContent).toBe(away.title);
+    expect(host.querySelector("p")?.textContent).toBe(away.detail);
+    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Try again"]);
+    expect(host.querySelector("[data-cant-wake]")?.getAttribute("data-cant-wake")).toBe("Mac mini");
+    expect(host.textContent).toContain("Asleep footer");
+    act(() => host.querySelector("button")!.click());
+    expect(retry).toHaveBeenCalledOnce();
+    // The pill stays quiet about it: the gate is where a person asks again.
     expect(
       shellAction({ asleep: true, code: "connection", reason: "unreachable" }, session),
     ).toBeNull();
+
+    // Signed out on the computer is not asleep: nothing to wake.
+    const signedOutConn = fakeConnection({
+      ...baseState,
+      phase: "recovering",
+      signedOut: true,
+      trying: false,
+      issue: { code: "connection", reason: "unreachable", route: "connect", signedOut: true },
+    });
+    act(() => root.render(<ConnectionRouteGate connection={signedOutConn} />));
+    expect(host.textContent).toContain(mainComputerAwayWords("Mac mini", true).title);
+    expect(host.querySelector("[data-cant-wake]")).toBeNull();
 
     act(() =>
       root.render(

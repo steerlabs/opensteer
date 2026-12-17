@@ -928,6 +928,16 @@ const RootStack = createNativeStackNavigator({
       ),
       options: flow("SetupAi", "Your AI", "done"),
     },
+    // "Can't wake it?" under a computer that's asleep: what to try, as tall as what it says, over
+    // the Welcome or the screen that can't reach it.
+    AsleepTips: {
+      screen: lazyScreen(
+        () =>
+          (require("./screens/asleep-tips.js") as typeof import("./screens/asleep-tips.js"))
+            .AsleepTipsScreen,
+      ),
+      options: sheet("AsleepTips", "Can't wake it?", "fit"),
+    },
     // Asked once, over Home, the first time this phone reaches a computer. It
     // sizes to its content and is dismissed like any sheet.
     NotificationsIntro: {
@@ -972,6 +982,8 @@ type OpensteerRootParamList = {
   };
   readonly Deployment: { readonly deploymentId: string };
   readonly NotificationsIntro: undefined;
+  /** The asleep computer's own name, when it has one. */
+  readonly AsleepTips: { readonly name: string | null };
   readonly SetupAi: SetupAiParams;
   readonly NewThread: {
     readonly conversation?: boolean;

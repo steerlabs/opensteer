@@ -1,7 +1,8 @@
-import { homeKindWords } from "@opensteer/client/computers";
+import { computerPresence, deviceWords, homeKindWords } from "@opensteer/client/computers";
 import { isNetworkedHome } from "@opensteer/client/connections";
 import {
   clientNeedsUpdateLabel,
+  deploymentStatusInfoLabel,
   hostNeedsUpdateLabel,
   placeStatus,
 } from "@opensteer/protocol/deployment-status";
@@ -16,11 +17,11 @@ import type { IconName } from "../components/icon.js";
 import { deploymentConnectionStatusInfo } from "./desktop-deployment-selection.js";
 
 /**
- * One place in a list of places — the sidebar's menu and the full window that
- * opens when no place is open — said the same way in both.
+ * One place on the full window that opens when no place is open.
  *
- * A row is named by what a person calls the place and described relative to
- * them: this Mac, a computer of theirs, a server's address. Nothing here is a category of software.
+ * A row is named by what a person calls the place and described by what kind of computer runs
+ * it and how that computer is, in the words every other screen says it in: "Computer · Asleep",
+ * "Cloud Computer · On". Nothing here is a category of software or an address.
  */
 export interface PlaceRow {
   readonly current: boolean;
@@ -52,8 +53,10 @@ export interface PlaceRowContext {
 /**
  * Every place the snapshot lists, in the order a person looks for them: this
  * computer, their other computers, then servers, then what was added by hand.
- * A listing the Account knows about but this app could not verify stays in the
- * list with the reason, so nothing a person owns silently disappears.
+ * The snapshot already leaves out a place nothing here could ever open (desktop
+ * main's `opensOnlyOnItsComputer`). A listing the Account knows about but this app
+ * could not verify stays in the list with the reason, as does one asleep or not
+ * responding: each can open again.
  */
 export function placeRows(
   snapshot: DeploymentAccessSnapshot,
@@ -64,14 +67,25 @@ export function placeRows(
     rank: placeRank(deployment),
     row: placeRow(deployment, snapshot.selectedDeploymentId, signedIn, context),
   }));
-  const listed = new Set(snapshot.deployments.map(({ id }) => id));
-  for (const entry of snapshot.unavailable) {
-    if (!listed.has(entry.deploymentId))
-      ranked.push({ rank: 9, row: unavailableRow(entry, context) });
-  }
+  for (const entry of unlistedUnavailable(snapshot))
+    ranked.push({ rank: 9, row: unavailableRow(entry, context) });
   return ranked
     .sort((left, right) => left.rank - right.rank || left.row.name.localeCompare(right.row.name))
     .map(({ row }) => row);
+}
+
+/** How many places `placeRows` lists: two or more is the only time there is one to choose. */
+export function placeCount(
+  snapshot: Pick<DeploymentAccessSnapshot, "deployments" | "unavailable">,
+): number {
+  return snapshot.deployments.length + unlistedUnavailable(snapshot).length;
+}
+
+function unlistedUnavailable(
+  snapshot: Pick<DeploymentAccessSnapshot, "deployments" | "unavailable">,
+): readonly DeploymentAccessUnavailable[] {
+  const listed = new Set(snapshot.deployments.map(({ id }) => id));
+  return snapshot.unavailable.filter((entry) => !listed.has(entry.deploymentId));
 }
 
 export function thisComputerLabel(
@@ -97,8 +111,9 @@ function placeRow(
   return {
     current,
     facts: context.facts?.get(deployment.id),
-    detail:
-      kind === "unknown" ? originHost(deployment.canonicalOrigin) : placeDetail(deployment, kind),
+    detail: [placeKindWord(deployment, kind, context), placePresence(deployment, status, kind)]
+      .filter(Boolean)
+      .join(" · "),
     icon: homeIcons[kind],
     id: deployment.id,
     name: deployment.name,
@@ -141,12 +156,56 @@ function homeKindOf(
 }
 
 /**
- * Under the Home's own name, what kind of Home it is, in the one table of words every client
- * reads.
+ * Under the Home's own name, what kind of computer runs it: this one, a computer of the person's
+ * (which may not be a Mac, so it is not called one), a server, or a Cloud Computer. While that is
+ * unknown it says no kind rather than a wrong one.
  */
-function placeDetail(deployment: DeploymentAccessDeployment, kind: RowHomeKind): string {
-  if (deployment.onThisComputer) return homeKindWords("this-mac").label;
-  return homeKindWords(kind === "unknown" ? "unknown" : kind).label;
+function placeKindWord(
+  deployment: DeploymentAccessDeployment,
+  kind: RowHomeKind,
+  context: PlaceRowContext,
+): string {
+  if (deployment.onThisComputer) return context.thisComputer;
+  return homeKindWords(kind).label;
+}
+
+/**
+ * How that computer is, in the words Devices, the footer and the menu bar say it: Awake or Asleep
+ * for a person's own, On or Not responding for a server or a Cloud Computer. Anything else (a
+ * sign-in, an update, a check that failed) is said in the status's own words.
+ */
+const notRespondingLabel = placeStatus.notResponding("").label;
+
+function placePresence(
+  deployment: DeploymentAccessDeployment,
+  status: DeploymentStatusInfo,
+  kind: RowHomeKind,
+): string {
+  const alwaysOn = !deployment.onThisComputer && kind !== "mac";
+  if (status.status === "ready") return computerPresence({ awake: true, alwaysOn });
+  if (deployment.mainComputerSignedOut === true && status.label === undefined)
+    return deviceWords("devices.status.signInAgain");
+  const asleep =
+    status.label === notRespondingLabel ||
+    deployment.mainComputerAsleep === true ||
+    (status.status === "offline" && status.label === undefined);
+  if (asleep) return computerPresence({ awake: false, alwaysOn });
+  return deploymentStatusInfoLabel(status);
+}
+
+/**
+ * A place the check couldn't reach doesn't answer (a person's own computer is asleep); any other
+ * reason names itself.
+ */
+function unavailableWords(
+  reason: DeploymentAccessUnavailable["reason"],
+  status: DeploymentStatusInfo,
+  kind: RowHomeKind | null,
+): string {
+  if (reason === "host-unavailable")
+    return computerPresence({ awake: false, alwaysOn: kind !== "mac" });
+  if (reason === "not-active") return "No longer active";
+  return deploymentStatusInfoLabel(status);
 }
 
 function placeRank(deployment: DeploymentAccessDeployment): number {
@@ -154,26 +213,36 @@ function placeRank(deployment: DeploymentAccessDeployment): number {
   return deployment.source === "account" ? 1 : 5;
 }
 
+/** What the list says that unreachable record runs on, or what the Cloud Computers read says. */
+function unavailableKind(
+  entry: DeploymentAccessUnavailable,
+  context: PlaceRowContext,
+): RowHomeKind | null {
+  if (context.cloud?.has(entry.deploymentId) === true) return "cloud";
+  return entry.kind ? unavailableKinds[entry.kind] : null;
+}
+
+const unavailableKinds = {
+  cloud: "cloud",
+  computer: "mac",
+  server: "server",
+} as const satisfies Record<NonNullable<DeploymentAccessUnavailable["kind"]>, RowHomeKind>;
+
 function unavailableRow(entry: DeploymentAccessUnavailable, context: PlaceRowContext): PlaceRow {
   // A Home this app cannot reach is still named what the Account says it is.
-  const cloud = context.cloud?.has(entry.deploymentId) === true;
+  const kind = unavailableKind(entry, context);
+  const status = placeStatus.unavailable(entry.reason, entry.name);
   return {
     current: false,
-    detail: cloud ? homeKindWords("cloud").label : "In your account",
-    icon: cloud ? "cloud" : "server",
+    detail: [kind ? homeKindWords(kind).label : null, unavailableWords(entry.reason, status, kind)]
+      .filter(Boolean)
+      .join(" · "),
+    icon: kind ? homeIcons[kind] : "server",
     id: entry.deploymentId,
     name: entry.name,
     opens: false,
-    status: placeStatus.unavailable(entry.reason, entry.name),
+    status,
     appNeedsUpdate: entry.reason === "client-too-old",
     updatable: false,
   };
-}
-
-function originHost(origin: string): string {
-  try {
-    return new URL(origin).host;
-  } catch {
-    return "Server";
-  }
 }

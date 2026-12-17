@@ -54,7 +54,7 @@ describe("device membership", () => {
           enrolled: false,
         },
       }),
-    ).toEqual({ state: "finish-setup", reason: "This Mac has not finished joining" });
+    ).toEqual({ state: "finish-setup", reason: "This device didn’t finish joining" });
   });
   it("derives setup, blockers and applicability without storing state", () => {
     expect(deviceMembership(base)).toEqual({ state: "needs-setup" });
@@ -129,7 +129,7 @@ it("groups bound sessions without losing legacy sessions or plugin equipment", (
   });
   // A session is never a device row: only machines are, and every session lands once.
   expect(view.devices.map((row) => row.label)).toEqual(["here", "home", "other"]);
-  expect(view.devices[1]?.status).toBe("Main computer");
+  expect(view.devices[1]?.status).toBe("Runs your agents");
   expect(view.alsoSignedInCaption).toBe(
     "Signed in to Opensteer in a browser. Agents can’t use these.",
   );
@@ -374,7 +374,7 @@ describe("device capabilities view", () => {
       protected: true,
     });
     expect(view.protectedLine).toBe(
-      "Files and Run commands on the main computer are only for agents with full access.",
+      "Files and Run commands on the computer your agents run on are only for agents with full access.",
     );
   });
 });
@@ -500,7 +500,7 @@ it("says a Device whose person stopped agents on it is stopped, with the time, o
     status: "online",
   });
   expect(isDeviceStopped(running)).toBe(false);
-  expect(computerStatus(running, now).label).toBe("Online");
+  expect(computerStatus(running, now).label).toBe("Awake");
 });
 
 it("marks temporary computers in devicesView with their one-sentence explanation and never hides them", async () => {

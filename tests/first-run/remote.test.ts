@@ -43,8 +43,8 @@ const snapshot = {
 function page(): Record<string, unknown> {
   return {
     document: {
-      body: { innerText: "Use Opensteer from your phone" },
-      querySelector: () => ({ textContent: " Your AI " }),
+      body: { innerText: "Add your phone" },
+      querySelector: () => ({ textContent: " Which AI should your agents use? " }),
       querySelectorAll: () => [],
     },
     window: { opensteerDesktop: { getDeploymentAccessSnapshot: async () => snapshot } },
@@ -83,7 +83,7 @@ const cases: Record<
   }
 > = {
   firstScreenOf: () => ({
-    args: [{ connectExisting: "c", keychainTitle: "k", signIn: "s", welcomeTitle: "w" }],
+    args: [{ addByAddress: "a", continueWithGoogle: "g", keychainTitle: "k", welcomeTitle: "w" }],
     check: (result) => expect(result).toBeNull(),
     globals: page(),
   }),
@@ -94,12 +94,12 @@ const cases: Record<
   }),
   homeIsReady: () => ({ args: [], check: (result) => expect(result).toBe(true), globals: page() }),
   nextKnownSetupStep: () => ({
-    args: [{ known: ["Your AI"], previous: null }],
-    check: (result) => expect(result).toBe("Your AI"),
+    args: [{ known: ["Which AI should your agents use?"], previous: null }],
+    check: (result) => expect(result).toBe("Which AI should your agents use?"),
     globals: page(),
   }),
   phoneStepSettled: () => ({
-    args: ["Use Opensteer from your phone"],
+    args: ["Add your phone"],
     check: (result) => expect(result).toBe(true),
     globals: page(),
   }),

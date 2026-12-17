@@ -4,13 +4,12 @@ import type {
   DesktopPersonalDeploymentStatus,
   DesktopPersonalDeploymentStep,
 } from "@opensteer/protocol/desktop";
-import { thisComputerLabel } from "../desktop/places.js";
 import { AppUpdateAction, useAppUpdate } from "./app-update.js";
 import { Icon } from "./icon.js";
 import { SetupFooter, SetupFrame } from "./first-run/setup-frame.js";
 import { SetupList, SetupRow, SetupStatus } from "./first-run/setup-list.js";
-import { ErrorNotice, OnboardingCard } from "./onboarding-card.js";
-import { OptionRow } from "./option-row.js";
+import { ErrorNotice } from "./onboarding-card.js";
+import { desktopFirstScreenWords } from "./places/desktop-first-screen-words.js";
 
 /** The words for each step, in the order the supervisor runs them. */
 const personalSteps: ReadonlyArray<{
@@ -36,45 +35,34 @@ export function DesktopPersonalLoadFailure({
   readonly accountAvailable: boolean;
   readonly detail: string;
   readonly onAccount: () => void;
-  /** Absent where Opensteer is opened only through the account. */
+  /**
+   * Opens the one by-address form, the same one Welcome links to. Absent where Opensteer is
+   * opened only through the account.
+   */
   readonly onAddDeployment?: (() => void) | undefined;
 }) {
   return (
-    <OnboardingCard
-      bare
+    <SetupFrame
       description="Opensteer won’t set this computer up again until its existing setup can be read."
-      eyebrow="This computer needs attention"
-      title="Opensteer on this computer couldn’t be loaded."
+      footer={
+        accountAvailable ? (
+          <button className="btn btn--primary" onClick={onAccount} type="button">
+            Sign in to use another computer
+          </button>
+        ) : null
+      }
+      stepKey="load-failure"
+      title="Opensteer on this computer couldn’t be loaded"
     >
       <ErrorNotice message={detail} />
-      <div className="desktop-intent-actions">
-        {accountAvailable ? (
-          <OptionRow
-            as="button"
-            detail="Open Opensteer on another computer while this one is unavailable."
-            framed
-            leading={
-              <span className="option-row__glyph">
-                <Icon name="user" />
-              </span>
-            }
-            onClick={onAccount}
-            title="Sign in to see your other computers"
-            trailing={<Icon name="chevron-right" />}
-          />
-        ) : null}
-      </div>
       {onAddDeployment ? (
-        <>
-          <div className="onboarding__rule" />
-          <p className="onboarding__switch">
-            <button onClick={onAddDeployment} type="button">
-              Connect to a server or another computer
-            </button>
-          </p>
-        </>
+        <p className="setup-frame__note">
+          <button className="link-btn" onClick={onAddDeployment} type="button">
+            {desktopFirstScreenWords.addByAddress}
+          </button>
+        </p>
       ) : null}
-    </OnboardingCard>
+    </SetupFrame>
   );
 }
 
@@ -92,11 +80,33 @@ export function DesktopVerifiedDeployment({
   readonly onContinue: () => void;
 }) {
   return (
-    <OnboardingCard
-      bare
-      description="Opensteer checked that this is the computer it says it is. Continue with the sign-in its owner set up."
-      eyebrow="Server"
-      live
+    <SetupFrame
+      description={
+        authorizing
+          ? "Finish signing in in your browser. This window continues by itself."
+          : "Opensteer checked that this is the computer it says it is. Continue with the sign-in its owner set up."
+      }
+      footer={
+        <SetupFooter
+          action={
+            // The browser tab can die without anything reaching this window — closed, refused
+            // by the Host, never opened at all — so the wait is never the only thing on offer.
+            <button
+              className={authorizing ? "btn" : "btn btn--primary"}
+              onClick={onContinue}
+              type="button"
+            >
+              {authorizing
+                ? "Open the sign-in page again"
+                : error
+                  ? "Try sign-in again"
+                  : "Continue to sign in"}
+            </button>
+          }
+          onBack={onBack}
+        />
+      }
+      stepKey={authorizing ? "verified-authorizing" : "verified"}
       title={deployment.name}
     >
       <dl className="desktop-verified-identity">
@@ -117,36 +127,7 @@ export function DesktopVerifiedDeployment({
         </dl>
       </details>
       <ErrorNotice message={error} />
-      {authorizing ? (
-        <>
-          <div
-            aria-atomic="true"
-            aria-live="polite"
-            className="desktop-account-progress"
-            role="status"
-          >
-            <span className="spinner desktop-account-progress__spinner" />
-            <p>Finish signing in in your browser. This window will continue automatically.</p>
-          </div>
-          {/* The browser tab can die without anything reaching this window —
-              closed, refused by the Host, never opened at all — so the wait is
-              never the only thing on offer. */}
-          <button className="btn btn--ghost onboarding__back" onClick={onContinue} type="button">
-            <Icon name="reload" />
-            Open the sign-in page again
-          </button>
-        </>
-      ) : (
-        <button className="btn btn--primary onboarding__primary" onClick={onContinue} type="button">
-          {error ? "Try sign-in again" : "Continue to sign in"}
-          <Icon name={error ? "reload" : "arrow-right"} />
-        </button>
-      )}
-      <button className="btn btn--ghost onboarding__back" onClick={onBack} type="button">
-        <Icon name="arrow-left" />
-        Back
-      </button>
-    </OnboardingCard>
+    </SetupFrame>
   );
 }
 
@@ -186,17 +167,14 @@ export function DesktopPersonalSetup({
       : status.state === "stopping"
         ? "Stopping this computer"
         : firstRun
-          ? `Starting Opensteer on ${thisComputerLabel().replace(/^This /u, "this ")}`
+          ? "Setting up Opensteer"
           : "Starting Opensteer";
   return (
     <SetupFrame
       description={
-        failed || stopped ? null : (
-          <span className="setup-frame__progress-step">
-            {personalSteps[stepIndex]?.label ?? "Getting ready"}…
-          </span>
-        )
+        failed || stopped ? null : `${personalSteps[stepIndex]?.label ?? "Getting ready"}…`
       }
+      progress={firstRun ? { journey: "start", step: 2 } : null}
       footer={
         failed ? (
           <SetupFooter
@@ -265,24 +243,21 @@ export function DesktopLoadingScreen({
   readonly pending?: boolean;
 } = {}) {
   return (
-    <OnboardingCard bare>
-      <div aria-live="polite" className="desktop-loading" role="status">
-        <span className="spinner" />
-        <p>Opening Opensteer…</p>
-      </div>
+    <SetupFrame
+      account={false}
+      art={error ? undefined : <span aria-hidden className="setup-spinner" />}
+      footer={
+        onCancel ? (
+          <button className="btn" disabled={pending} onClick={onCancel} type="button">
+            {pending ? "Cancelling…" : "Back"}
+          </button>
+        ) : null
+      }
+      stepKey={error ? "loading-failed" : "loading"}
+      title={error ? "Opensteer couldn’t open" : "Opening Opensteer…"}
+    >
       <ErrorNotice message={error} />
-      {onCancel ? (
-        <button
-          className="btn btn--ghost onboarding__back"
-          disabled={pending}
-          onClick={onCancel}
-          type="button"
-        >
-          <Icon name="arrow-left" />
-          {pending ? "Cancelling…" : "Back"}
-        </button>
-      ) : null}
-    </OnboardingCard>
+    </SetupFrame>
   );
 }
 

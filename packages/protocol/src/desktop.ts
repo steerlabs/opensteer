@@ -1016,6 +1016,8 @@ export const DeploymentAccessUnavailableSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
   name: z.string().trim().min(1).max(120),
   reason: DesktopDeploymentUnavailableReasonSchema,
+  /** What it runs on, so one that doesn't answer is said the right way. Absent from older apps. */
+  kind: z.enum(["cloud", "computer", "server"]).optional(),
 });
 export type DeploymentAccessUnavailable = z.infer<typeof DeploymentAccessUnavailableSchema>;
 
@@ -1279,12 +1281,33 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
   here: z.enum(["none", "main", "unlinked", "parked", "other-account", "unknown"]),
   /** This Mac's own Opensteer's name, when it has one. */
   hereName: z.string().trim().min(1).max(120).nullable(),
-  /** The email of the account this Mac's Opensteer belongs to, when this app recorded it. */
-  ownerEmail: z.string().email().max(320).nullable(),
-  /** The signed-in account's Opensteer on another computer, when the account has one. */
+  /**
+   * Sent by apps that named the other account whose Opensteer this computer keeps. Never set now:
+   * another account's Opensteer is never shown, nor whose it is. It stays so a newer page still
+   * reads an older app's standing.
+   */
+  ownerEmail: z.string().email().max(320).nullable().optional(),
+  /**
+   * The signed-in account's Opensteer on another computer, when the account has one: what it runs
+   * on and, while it can't be opened, why (`opensteerDestination`). Older apps send neither.
+   */
   elsewhere: z
-    .strictObject({ deploymentId: DeploymentIdSchema.nullable(), name: z.string().min(1).max(200) })
+    .strictObject({
+      deploymentId: DeploymentIdSchema.nullable(),
+      name: z.string().min(1).max(200),
+      kind: z.enum(["cloud", "computer", "server"]).optional(),
+      cantOpen: z
+        .enum(["asleep", "paused", "unreachable", "not-responding", "cloud-stopped"])
+        .optional(),
+      /** What a stopped Cloud Computer's own page says of it, the words the website shows. */
+      cloudReason: z.string().min(1).max(1_000).optional(),
+    })
     .nullable(),
+  /**
+   * The account, from before one Opensteer each, lists several this computer could open: the
+   * person chooses which before this computer is added to any of them.
+   */
+  choose: z.boolean().optional(),
   /**
    * This Mac is already a device of the account's Opensteer `elsewhere` (it was its main computer
    * until Opensteer moved away, or it was added before), so it is never asked to be added again.
@@ -1385,6 +1408,20 @@ export const DesktopStartNewHereResultSchema = z.discriminatedUnion("outcome", [
 ]);
 export type DesktopStartNewHereResult = z.infer<typeof DesktopStartNewHereResultSchema>;
 
+/**
+ * Signing in to the account. `provider` is the button the person pressed in the app: the
+ * account's sign-in page goes straight on to it instead of asking again. Absent, the page offers
+ * every provider.
+ */
+export const DesktopSignInInputSchema = z.strictObject({
+  provider: AccountSignInProviderSchema.optional(),
+});
+export type DesktopSignInInput = z.infer<typeof DesktopSignInInputSchema>;
+
+/** The address the waiting sign-in opened in the browser; null when none is waiting. */
+export const DesktopSignInLinkSchema = z.strictObject({ url: z.url().max(8_192).nullable() });
+export type DesktopSignInLink = z.infer<typeof DesktopSignInLinkSchema>;
+
 export const DesktopAddThisMacInputSchema = z.strictObject({ deploymentId: DeploymentIdSchema });
 export type DesktopAddThisMacInput = z.infer<typeof DesktopAddThisMacInputSchema>;
 export const DesktopAddThisMacResultSchema = z.strictObject({
@@ -1416,6 +1453,8 @@ export const DeploymentAccessSnapshotSchema = z.strictObject({
   personalSetup: DesktopPersonalDeploymentStatusSchema.nullable(),
   personalAccountLink: DesktopPersonalAccountLinkStatusSchema,
   revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  /** The live account is gone, but this computer is still finishing an explicit sign-out. */
+  signOutState: z.enum(["finishing", "incomplete"]).optional(),
   selectedDeploymentId: DeploymentIdSchema.nullable(),
   /** Listed Deployments that could not be reached, with the reason each time. */
   unavailable: z.array(DeploymentAccessUnavailableSchema).max(100).default([]),
@@ -2743,7 +2782,11 @@ export interface OpensteerDesktopBridge {
   retry(): Promise<void>;
   select(input: DesktopSelectDeploymentInput): Promise<void>;
   sendHostWebSocket(input: DesktopHostWebSocketCommand): Promise<void>;
-  signIn(): Promise<void>;
+  signIn(input?: DesktopSignInInput): Promise<void>;
+  /** Opens the waiting sign-in in the browser again. Absent from an older app. */
+  reopenSignIn?(): Promise<void>;
+  /** The waiting sign-in's address, to paste into another browser. Absent from an older app. */
+  signInLink?(): Promise<DesktopSignInLink>;
   signOut(): Promise<void>;
   /**
    * "Add this Mac to Opensteer": this Mac's own Opensteer without an account, if it has one, is

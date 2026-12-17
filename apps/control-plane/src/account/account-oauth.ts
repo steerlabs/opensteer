@@ -11,15 +11,17 @@ export interface ConsentGrant {
 
 interface AccountConsentPresentation {
   readonly clientId: string;
+  /** True when the request asks to delete the account. */
+  readonly deleting: boolean;
   readonly grants: readonly ConsentGrant[];
 }
 
 /** In the order a person reads them: who you are, then what it may do. */
 const grantByScope: Readonly<Record<string, ConsentGrant>> = {
   offline_access: { icon: "key", text: "Stay signed in until you sign out" },
-  "deployments:read": { icon: "stack", text: "See your Opensteers" },
-  "deployments:write": { icon: "plus", text: "Add and change your Opensteers" },
-  "account:delete": { danger: true, icon: "trash", text: "Delete your Account" },
+  "deployments:read": { icon: "stack", text: "See your Opensteer" },
+  "deployments:write": { icon: "plus", text: "Set up and change your Opensteer" },
+  "account:delete": { danger: true, icon: "trash", text: "Delete your account" },
 };
 const identityScopes = new Set(["email", "openid", "profile"]);
 
@@ -113,5 +115,9 @@ export function accountConsentPresentation(
   if (scopes.some((scope) => !identityScopes.has(scope) && !(scope in grantByScope))) {
     grants.push({ icon: "shield", text: "Other Opensteer permissions" });
   }
-  return { clientId: values.get("client_id") ?? "", grants };
+  return {
+    clientId: values.get("client_id") ?? "",
+    deleting: requested.has("account:delete"),
+    grants,
+  };
 }

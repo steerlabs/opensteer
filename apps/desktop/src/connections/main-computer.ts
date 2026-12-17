@@ -3,7 +3,7 @@ import type {
   DesktopMainComputerStanding,
   DesktopPersonalAccountLinkStatus,
 } from "@opensteer/protocol/desktop";
-import type { PrivateFilesystem } from "@opensteer/client/connections";
+import type { AccountDestination, PrivateFilesystem } from "@opensteer/client/connections";
 
 /**
  * One account has one Opensteer, and it runs on one main computer. This file holds the one
@@ -122,6 +122,78 @@ export class FileMainComputerMarks implements MainComputerMarksStore {
   }
 }
 
+const SignOutIntentSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  issuer: z.string().min(1),
+  subject: z.string().min(1),
+});
+
+/**
+ * A Sign out on this computer that hasn't finished: who it is for, or `"unreadable"` when its
+ * file is there but can't be read (which fails safe, as a sign-out for whoever is saved).
+ */
+export type PendingSignOut = { readonly issuer: string; readonly subject: string } | "unreadable";
+
+/**
+ * Who a Sign out on this computer is for, saved before anything is dropped and removed only once
+ * it has finished, wherever the account's agents run. A launch that finds it finishes the sign-out
+ * (leaving this computer's Opensteers too) before the saved sign-in is used again.
+ */
+export interface SignOutIntentStore {
+  /** null only when there is none; a file that can't be read is `"unreadable"`, never none. */
+  read(): Promise<PendingSignOut | null>;
+  /**
+   * Saves it, or with null removes it (the sign-out finished, or was undone with the account
+   * still signed in). Rejects when the disk refused, so Sign out can stop before it starts.
+   */
+  write(who: { readonly issuer: string; readonly subject: string } | null): Promise<void>;
+}
+
+/** The sign-out intent in one small private file beside the marks. */
+export class FileSignOutIntent implements SignOutIntentStore {
+  readonly #files: Pick<PrivateFilesystem, "readFile" | "removeFile" | "writeFileAtomic">;
+  readonly #path: string;
+
+  constructor(options: {
+    readonly files: Pick<PrivateFilesystem, "readFile" | "removeFile" | "writeFileAtomic">;
+    readonly path: string;
+  }) {
+    this.#files = options.files;
+    this.#path = options.path;
+  }
+
+  async read(): Promise<PendingSignOut | null> {
+    let bytes: Uint8Array | null;
+    try {
+      bytes = await this.#files.readFile(this.#path, 4_096);
+    } catch {
+      return "unreadable";
+    }
+    if (!bytes) return null;
+    let decoded: unknown = null;
+    try {
+      decoded = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return "unreadable";
+    }
+    const parsed = SignOutIntentSchema.safeParse(decoded);
+    return parsed.success
+      ? { issuer: parsed.data.issuer, subject: parsed.data.subject }
+      : "unreadable";
+  }
+
+  async write(who: { readonly issuer: string; readonly subject: string } | null): Promise<void> {
+    if (!who) {
+      await this.#files.removeFile(this.#path);
+      return;
+    }
+    await this.#files.writeFileAtomic(
+      this.#path,
+      `${JSON.stringify(SignOutIntentSchema.parse({ schemaVersion: 1, issuer: who.issuer, subject: who.subject }))}\n`,
+    );
+  }
+}
+
 export interface AccountWho {
   readonly email: string | null;
   readonly issuer: string;
@@ -136,6 +208,8 @@ export interface MainComputerFacts {
   readonly local: { readonly deploymentId: string; readonly name: string | null } | null;
   /** Whether this Mac's own Opensteer is running and ready. */
   readonly localReady: boolean;
+  /** Whether this computer's own Opensteer is running at all: starting, ready, or recovering. */
+  readonly localRunning: boolean;
   /** Its account link as its Host reports it; `unavailable` while the Host doesn't answer. */
   readonly link: DesktopPersonalAccountLinkStatus;
   readonly marks: StoredMainComputerMarks;
@@ -148,8 +222,12 @@ export interface MainComputerFacts {
   readonly ownedElsewhere: readonly {
     readonly deploymentId: string;
     readonly name: string;
-    readonly lastUsedAt?: string | null | undefined;
   }[];
+  /**
+   * Where the account's Opensteer is, from that same list read by the rule every app shares
+   * (`opensteerDestination`); null while it is unknown.
+   */
+  readonly destination: AccountDestination | null;
   /**
    * That same list names this Mac's own Opensteer as one the account owns. False while the list
    * is unknown: it is the evidence that starts one whose marks can't be read.
@@ -243,44 +321,70 @@ function hereOf(facts: MainComputerFacts): Here {
   }
 }
 
+type Elsewhere = Omit<NonNullable<DesktopMainComputerStanding["elsewhere"]>, "deploymentId"> & {
+  readonly deploymentId: string | null;
+};
+
 /**
- * Which of the account's Opensteers elsewhere is its main computer: the one used most recently
- * from this Mac, then the first the account lists. A legacy account may still have several;
- * every one stays listed and openable, and this only names one.
+ * The account's Opensteer on another computer, from the list's destination: the one it opens, or
+ * the one that can't open now and why, with what it runs on either way. Several to choose from
+ * name none here: the person chooses first, before this computer joins any of them. Only what is
+ * still listed elsewhere counts, so one forgotten since the list was read is never named.
  */
-function mainElsewhere(
-  facts: MainComputerFacts,
-): { readonly deploymentId: string; readonly name: string } | null {
-  const owned = [...facts.ownedElsewhere];
-  owned.sort((left, right) => (right.lastUsedAt ?? "").localeCompare(left.lastUsedAt ?? ""));
-  const first = owned[0];
-  return first ? { deploymentId: first.deploymentId, name: first.name } : null;
+function destinationElsewhere(facts: MainComputerFacts): {
+  readonly elsewhere: Elsewhere | null;
+  readonly choose: boolean;
+} {
+  const destination = facts.destination;
+  const opensteers =
+    destination?.kind === "choose"
+      ? destination.opensteers
+      : destination?.kind === "open" || destination?.kind === "cant-open"
+        ? [destination.opensteer]
+        : [];
+  const listed = opensteers.filter(({ deploymentId }) =>
+    facts.ownedElsewhere.some((owned) => owned.deploymentId === deploymentId),
+  );
+  const [only] = listed;
+  if (listed.length > 1) return { elsewhere: null, choose: true };
+  if (!only) return { elsewhere: null, choose: false };
+  const { cantOpen, cloudReason, deploymentId, kind, name } = only;
+  return {
+    elsewhere: {
+      deploymentId,
+      name,
+      kind,
+      ...(cantOpen ? { cantOpen } : {}),
+      ...(cloudReason ? { cloudReason } : {}),
+    },
+    choose: false,
+  };
 }
 
 /** The standing before the snapshot's schema brands its ids. */
 export type MainComputerStanding = Omit<DesktopMainComputerStanding, "elsewhere"> & {
-  readonly elsewhere: { readonly deploymentId: string | null; readonly name: string } | null;
+  readonly elsewhere: Elsewhere | null;
 };
 
 /** What the entry screens read: everything they decide from, derived once, here. */
 export function mainComputerStanding(facts: MainComputerFacts): MainComputerStanding {
   const here = hereOf(facts);
-  const marks = currentMarks(facts);
   const known = facts.account !== null && facts.accountKnown;
-  const named = known ? mainElsewhere(facts) : null;
+  const found = known ? destinationElsewhere(facts) : { elsewhere: null, choose: false };
   // A refusal says the account has its Opensteer even when its list couldn't name it.
   const elsewhere =
-    named ??
-    (facts.account && facts.refused && here === "unlinked"
+    found.elsewhere ??
+    (facts.account && facts.refused && here === "unlinked" && !found.choose
       ? { deploymentId: null, name: "another computer" }
       : null);
   return {
     accountKnown: known,
     elsewhere: here === "main" ? null : elsewhere,
+    ...(found.choose && here !== "main" ? { choose: true } : {}),
     here,
-    hereName: here === "none" ? null : (facts.local?.name ?? null),
+    // Another account's Opensteer is kept out of sight, its name too.
+    hereName: here === "none" || here === "other-account" ? null : (facts.local?.name ?? null),
     online: facts.online,
-    ownerEmail: marks?.owner?.email ?? null,
   };
 }
 
@@ -301,7 +405,13 @@ export type MainComputerStep =
   /** Let the person's other devices reach it. */
   | { readonly kind: "reach" }
   /** Remember who it belongs to, so a later launch knows before its Host answers. */
-  | { readonly kind: "record-owner" };
+  | { readonly kind: "record-owner" }
+  /**
+   * It belongs to an account other than the one signed in, and it is running: stop it, kept for
+   * its owner as a Sign out keeps it. Only the account signed in is ever active on this computer,
+   * so another account's agents never use it while someone else is signed in here.
+   */
+  | { readonly kind: "park-other" };
 
 /**
  * The one decision: what, if anything, this Mac needs next for "signed in on the computer that
@@ -321,13 +431,11 @@ export function nextMainComputerStep(
   if (marks?.parked?.signingOut) return { kind: "idle", why: "signing-out" };
   const here = hereOf(facts);
   if (here === "none") return { kind: "idle", why: "nothing-here" };
+  if (here === "other-account")
+    return facts.localRunning ? { kind: "park-other" } : { kind: "idle", why: "other-account" };
   if (marksUnreadable(facts)) {
-    if (here === "main") return { kind: "resume" };
-    return here === "parked"
-      ? { kind: "idle", why: "account-unknown" }
-      : { kind: "idle", why: "other-account" };
+    return here === "main" ? { kind: "resume" } : { kind: "idle", why: "account-unknown" };
   }
-  if (here === "other-account") return { kind: "idle", why: "other-account" };
   if (marks?.parked) return { kind: "resume" };
   if (!facts.localReady) return { kind: "idle", why: "starting" };
   if (here === "unknown") return { kind: "idle", why: "link-unknown" };
@@ -404,6 +512,8 @@ export interface MainComputerReconcilerPorts {
   readAccountList(): Promise<void>;
   turnOnReach(): Promise<void>;
   resume(): Promise<void>;
+  /** Stop this computer's Opensteer, which belongs to another account, kept for that account. */
+  parkOther(): Promise<void>;
   /** Remember `owner`; writes nothing once `current()` says the pass is stale. */
   recordOwner(owner: AccountWho, current: () => boolean): Promise<void>;
   /**
@@ -596,6 +706,8 @@ export class MainComputerReconciler {
           return this.#ports.turnOnReach();
         case "record-owner":
           return this.#ports.recordOwner(facts.account!, current);
+        case "park-other":
+          return this.#ports.parkOther();
       }
     };
     let effect: Promise<void>;

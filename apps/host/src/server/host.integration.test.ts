@@ -1062,7 +1062,7 @@ describe("rpc envelope", () => {
     const removeDevice = vi.fn(async () => {
       throw new OpensteerError({
         code: "forbidden",
-        message: "Change the main computer first, or sign out.",
+        message: "Your agents run on this computer, so it can’t be removed.",
       });
     });
     const revokeLiveRunner = vi.fn(async () => undefined);
@@ -1086,7 +1086,7 @@ describe("rpc envelope", () => {
       });
       expect(response.statusCode).toBe(403);
       expect(response.json()).toMatchObject({
-        error: { message: "Change the main computer first, or sign out." },
+        error: { message: "Your agents run on this computer, so it can’t be removed." },
       });
       // Nothing live is torn down when the durable refusal stands.
       expect(revokeLiveRunner).not.toHaveBeenCalled();

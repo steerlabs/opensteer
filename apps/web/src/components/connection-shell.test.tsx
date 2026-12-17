@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import type { ClientConnection, ClientConnectionState } from "@opensteer/client/connections";
+import { mainComputerAwayWords } from "@opensteer/client/feedback";
 import type {
   DesktopUpdateMode,
   DesktopUpdateState,
@@ -14,6 +15,7 @@ import {
   ConnectionGateView,
   ShellConnectionPill,
   useConnectionPillSlot,
+  type GateHome,
   type ShellConnectionSource,
 } from "./connection-shell.js";
 
@@ -301,7 +303,8 @@ it("resolves update-app on gates and pills from AppUpdateProvider across Desktop
     const pillAction = node.querySelector<HTMLButtonElement>(".connection-pill__action");
     expect(pillAction?.textContent).toBe("Restart to update");
 
-    // Web (bridge: null) renders Reload without ever falling back to null.
+    // Web (bridge: null): the page comes from the Opensteer itself, so a reload is the update,
+    // and the title says what the button does.
     await act(async () =>
       root.render(
         <AppUpdateProvider bridge={null}>
@@ -312,6 +315,23 @@ it("resolves update-app on gates and pills from AppUpdateProvider across Desktop
       ),
     );
     expect([...node.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Reload"]);
+    expect(node.textContent).toContain("Opensteer was updated");
+    expect(node.textContent).toContain("Reload this page to use the latest version.");
+    expect(node.textContent).not.toContain("Update Opensteer");
+    expect(node.textContent).not.toContain("Choose Update");
+    await act(async () =>
+      root.render(
+        <AppUpdateProvider bridge={null}>
+          <ConnectionGateScope>
+            <ShellConnectionPill
+              current={{ key: "personal", mark: "desktop", connection: updateRequiredConn }}
+            />
+          </ConnectionGateScope>
+        </AppUpdateProvider>,
+      ),
+    );
+    expect(node.querySelector(".connection-pill__action")?.textContent).toBe("Reload");
+    expect(node.textContent).toContain("Opensteer was updated");
   } finally {
     act(() => root.unmount());
     node.remove();
@@ -473,6 +493,141 @@ it("runs the deferred blocked check once a remote reservation clears even if sta
     await act(async () => push(makeState({ reservedBy: null, status: "up-to-date" })));
     await vi.waitFor(() => expect(update).toHaveBeenCalledWith("check"));
     expect(node.textContent).toContain("Update to 0.1.831");
+  } finally {
+    act(() => root.unmount());
+    node.remove();
+  }
+});
+
+it("names what the agents run on when the whole window can't reach it, in a browser's own way", async () => {
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  const unnamed: ClientConnectionState = { ...unreachable, name: null };
+  const connection = {
+    getSnapshot: () => unnamed,
+    subscribe: () => () => undefined,
+    retry: vi.fn(),
+  } as unknown as ClientConnection;
+  const view = (home: GateHome) =>
+    act(async () =>
+      root.render(
+        <AppUpdateProvider bridge={null}>
+          <ConnectionGateScope>
+            <ConnectionGateView connection={connection} home={home} scope="app" />
+          </ConnectionGateScope>
+        </AppUpdateProvider>,
+      ),
+    );
+  try {
+    // A person's computer, by the name the Home gave it: asleep, with the tips in place.
+    await view({ kind: "computer", name: "Studio Mac", helpInPlace: true });
+    expect(node.textContent).toContain("Studio Mac is asleep");
+    const help = [...node.querySelectorAll("button")].find(
+      (b) => b.textContent === "Can’t wake it?",
+    );
+    expect(help?.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    // A Cloud Computer is never asleep.
+    await view({ kind: "cloud", name: "k7q2", helpInPlace: true });
+    expect(node.textContent).toContain("Your Cloud Computer isn’t responding");
+    expect(node.textContent).not.toContain("asleep");
+    // A server says it can't be reached.
+    await view({ kind: "server", name: "build-box", helpInPlace: true });
+    expect(node.textContent).toContain("Can’t reach build-box");
+  } finally {
+    act(() => root.unmount());
+    node.remove();
+  }
+});
+
+it("in the desktop app, offers the shared help for every case: waking an asleep computer in a dialog", async () => {
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  let current: ClientConnectionState = { ...unreachable, name: null };
+  const connection = {
+    getSnapshot: () => current,
+    subscribe: () => () => undefined,
+    retry: vi.fn(),
+  } as unknown as ClientConnection;
+  const view = (home: GateHome) =>
+    act(async () =>
+      root.render(
+        <AppUpdateProvider bridge={null}>
+          <ConnectionGateScope>
+            <ConnectionGateView connection={connection} home={home} scope="app" />
+          </ConnectionGateScope>
+        </AppUpdateProvider>,
+      ),
+    );
+  // The dialog opens over the whole page, outside the screen's own node.
+  const button = (label: string) =>
+    [...document.querySelectorAll("button")].find((entry) => entry.textContent === label);
+  try {
+    await view({ kind: "computer", name: "Studio Mac", helpInPlace: false });
+    expect(node.textContent).toContain("Studio Mac is asleep");
+    expect(node.querySelector(".away__tips")).toBeNull();
+    await act(async () => button("Can’t wake it?")?.click());
+    const dialog = document.querySelector('[role="dialog"]');
+    const { help } = mainComputerAwayWords("Studio Mac");
+    for (const tip of help.tips) expect(dialog?.textContent).toContain(tip);
+    await act(async () => button("OK")?.click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    // A Cloud Computer or a server isn't woken: its own help opens in place, as on the entry
+    // screen, and nothing says asleep.
+    const inPlace = async (home: GateHome, label: string, tips: readonly string[]) => {
+      await view(home);
+      expect(node.textContent).not.toMatch(/asleep/iu);
+      // The screen stays put from case to case, so its help may already be open.
+      const toggle = button(label);
+      expect(toggle).toBeDefined();
+      if (toggle?.getAttribute("aria-expanded") !== "true") await act(async () => toggle?.click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      const panel = node.querySelector<HTMLElement>(".away__tips");
+      expect(panel?.hidden).toBe(false);
+      for (const tip of tips) expect(panel?.textContent).toContain(tip);
+    };
+    await inPlace({ kind: "cloud", name: "k7q2", helpInPlace: false }, "Still not working?", [
+      "If this keeps happening, contact support from opensteer.com/help.",
+    ]);
+    await inPlace({ kind: "server", name: "build-box", helpInPlace: false }, "Still not working?", [
+      "Check that it’s on and connected to the internet.",
+      "Check that Opensteer is running on it.",
+    ]);
+    // Paused, signed out there: how to get back, in place too.
+    current = { ...current, signedOut: true };
+    await inPlace(
+      { kind: "computer", name: "Studio Mac", helpInPlace: false },
+      "Not near it?",
+      mainComputerAwayWords("Studio Mac", true).help.tips,
+    );
+  } finally {
+    act(() => root.unmount());
+    node.remove();
+  }
+});
+
+it("calls a Cloud Computer what it is in the pill's details", () => {
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  try {
+    act(() =>
+      root.render(
+        <AppUpdateProvider bridge={null}>
+          <ConnectionGateScope>
+            <ShellConnectionPill current={{ ...source, mark: "server", home: "cloud" }} />
+          </ConnectionGateScope>
+        </AppUpdateProvider>,
+      ),
+    );
+    const words = node.querySelector<HTMLButtonElement>(".connection-pill__words")!;
+    expect(words.textContent).toContain("Your Cloud Computer isn’t responding");
+    act(() => words.click());
+    const popover = document.querySelector(".connection-details");
+    expect(popover?.textContent).toContain("Cloud Computer");
+    expect(popover?.textContent).not.toContain("Mac mini");
   } finally {
     act(() => root.unmount());
     node.remove();

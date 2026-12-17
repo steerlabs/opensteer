@@ -1,41 +1,164 @@
-/* Setup: up to three short steps — the AI, what agents may use on this Mac,
-   and a phone — each one frame: a progress line, a title, one sentence, the
-   step's rows, and a footer with the moves. The same frame stands in while
-   this computer starts and while the app opens, so nothing jumps between them.
-   Sizes sit one step tighter than Settings: this is a short, focused task. */
+/* Every screen before the workspace, and setup's steps inside it: one frame. The brand and the
+   walk's steps along the top, one column with a title, one sentence and the screen's own content,
+   and a foot with the account on the left and the moves on the right. The column is centred in
+   the window and reads from the left; only it changes between screens, so moving on is one
+   short fade of the content, never the whole window. */
 
 .setup-frame {
-  --setup-column: 26.25rem;
-  --setup-gutter: var(--space-20);
-  min-height: 100dvh;
-  display: flex;
-  flex-direction: column;
+  --setup-column: 35rem;
+  --setup-gutter: clamp(var(--space-20), 4vw, var(--space-28));
+  --setup-bar-height: 60px;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   background: var(--bg);
+  color: var(--text);
 }
 
-.setup-frame__body {
+/* Inside the app's window the frame fills the column it is given instead of the screen. */
+.app-shell .setup-frame {
   flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+.setup-frame--wide {
+  --setup-column: 50rem;
+}
+
+/* ---- The top: brand, and where in the walk this is ---- */
+
+.setup-frame__bar {
+  height: calc(var(--setup-bar-height) + env(safe-area-inset-top, 0px));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-16);
+  padding: env(safe-area-inset-top, 0px) var(--setup-gutter) 0;
+  user-select: none;
+}
+
+html.electron-shell .setup-frame__bar {
+  --setup-bar-height: var(--desktop-titlebar-height);
+  padding-left: max(var(--setup-gutter), var(--desktop-titlebar-leading-inset));
+  padding-right: max(var(--setup-gutter), var(--desktop-titlebar-trailing-inset));
+}
+
+.setup-frame__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.01em;
+}
+
+.setup-frame__brand .brand__mark {
+  width: 18px;
+  height: 18px;
+}
+
+.setup-steps-bar {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: var(--text-md);
+  white-space: nowrap;
+}
+
+.setup-step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  transition: color var(--duration-med) var(--ease-out);
+}
+
+/* The rule between two steps. */
+.setup-step + .setup-step::before {
+  content: "";
+  width: 28px;
+  height: 1px;
+  margin: 0 var(--space-4) 0 var(--space-2);
+  background: var(--line-strong);
+}
+
+.setup-step__mark {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border: 1px solid var(--line-hover);
+  border-radius: var(--radius-full);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--duration-med) var(--ease-out),
+    border-color var(--duration-med) var(--ease-out),
+    color var(--duration-med) var(--ease-out);
+}
+
+.setup-step__mark svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 3;
+}
+
+.setup-step--done {
+  color: var(--text-soft);
+}
+
+.setup-step--done .setup-step__mark {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+  color: var(--green);
+}
+
+.setup-step--now {
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
+.setup-step--now .setup-step__mark {
+  border-color: transparent;
+  background: var(--ember);
+  color: var(--ink-on-ember);
+}
+
+/* ---- The column ---- */
+
+.setup-frame__body {
   min-height: 0;
   overflow-y: auto;
-  display: flex;
-  justify-content: center;
-  padding: calc(clamp(var(--space-24), 9vh, var(--space-64)) + env(safe-area-inset-top, 0px))
-    var(--setup-gutter) var(--space-28);
+  overscroll-behavior: contain;
+  padding: clamp(var(--space-24), 9vh, 88px) var(--setup-gutter) var(--space-40);
+}
+
+.setup-frame--wide .setup-frame__body {
+  padding-top: clamp(var(--space-20), 6vh, var(--space-56));
 }
 
 .setup-frame__column {
   width: min(100%, var(--setup-column));
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: var(--space-14);
-  animation: setup-enter var(--duration-med) var(--ease-out);
+  align-items: stretch;
+  gap: var(--space-24);
+  animation: setup-enter var(--duration-slow) var(--ease-out);
 }
 
 /* Opacity and a short lift only, so a step change is composited, never laid out. */
 @keyframes setup-enter {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -43,78 +166,807 @@
   }
 }
 
+.setup-frame__art {
+  display: flex;
+  margin-bottom: calc(var(--space-6) * -1);
+}
+
 .setup-frame__head {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
-  margin-bottom: var(--space-4);
-  text-align: center;
+  gap: var(--space-10);
 }
 
 .setup-frame__title {
   font-family: var(--font-display);
-  font-size: var(--display-md);
+  font-size: clamp(28px, 3.4vw + 8px, 40px);
   font-weight: var(--weight-medium);
-  line-height: 1.2;
-  letter-spacing: -0.02em;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
   text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.setup-frame--wide .setup-frame__title {
+  font-size: clamp(26px, 2.6vw + 8px, 36px);
+}
+
+/* A title that announces its own progress takes focus to do it, and draws no ring for it. */
+.setup-frame__title:focus {
+  outline: none;
 }
 
 .setup-frame__description {
+  max-width: 34rem;
   color: var(--muted);
-  font-size: var(--text-lg);
-  line-height: 1.5;
-  text-wrap: balance;
-}
-
-.setup-frame__progress-step {
-  font-variant-numeric: tabular-nums;
+  font-size: 16px;
+  line-height: 1.55;
+  text-wrap: pretty;
 }
 
 .setup-frame__note {
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  padding: 0 var(--space-2);
   color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.45;
+  font-size: var(--text-xl);
+  line-height: 1.5;
   text-wrap: pretty;
 }
 
+.setup-frame__note a,
+.setup-frame__note .link-btn {
+  color: var(--ember);
+}
+
+/* ---- The foot ---- */
+
 .setup-frame__foot {
-  flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-6);
-  /* The moves line up with the column above, as a sheet's buttons do, on any width. */
-  padding: var(--space-10) max(var(--setup-gutter), calc((100% - var(--setup-column)) / 2))
-    calc(var(--space-10) + env(safe-area-inset-bottom, 0px));
+  gap: var(--space-12);
+  min-height: 72px;
+  padding: var(--space-14) var(--setup-gutter)
+    calc(var(--space-14) + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--line);
   background: var(--bg);
 }
 
-.setup-frame__spacer {
+.setup-frame__identity {
   flex: 1;
-}
-
-.setup-progress {
+  min-width: 0;
   display: flex;
-  justify-content: center;
-  gap: var(--space-4);
-  margin-bottom: var(--space-6);
+  align-items: center;
+  gap: var(--space-10);
 }
 
-.setup-progress__segment {
-  width: 22px;
-  height: 3px;
+.setup-frame__identity .account-avatar {
+  width: 28px;
+  height: 28px;
+  font-size: var(--text-sm);
+}
+
+.setup-frame__email {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.setup-frame__switch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-sm);
+  color: var(--ember);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.setup-frame__switch:hover {
+  background: var(--ember-wash);
+  color: var(--ember-bright);
+  text-decoration: none;
+}
+
+.setup-frame__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.setup-frame__actions .btn {
+  min-height: 40px;
+  padding-inline: var(--space-18);
+}
+
+/* ---- Phone widths: the moves span the foot, the main one last, where a thumb rests ---- */
+
+@media (max-width: 760px) {
+  .setup-step:not(.setup-step--now) .setup-step__label {
+    display: none;
+  }
+
+  .setup-step + .setup-step::before {
+    width: 16px;
+  }
+}
+
+@media (max-width: 600px) {
+  .setup-frame__bar {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .setup-frame__brand-word {
+    display: none;
+  }
+
+  .setup-steps-bar {
+    justify-self: end;
+  }
+
+  .setup-frame__body {
+    padding-top: var(--space-20);
+  }
+
+  .setup-frame__foot {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-12);
+  }
+
+  .setup-frame__actions {
+    flex-wrap: wrap;
+  }
+
+  .setup-frame__actions > .btn {
+    flex: 1 1 0;
+    min-height: var(--touch-target);
+  }
+
+  .setup-frame__actions > .btn--primary {
+    flex-basis: 100%;
+    order: 1;
+  }
+}
+
+/* ---- Pictures over a title ---- */
+
+/* The welcome's mark, a little larger than anywhere else, lit from below. */
+.setup-frame__art .brand--large .brand__mark {
+  width: 52px;
+  height: 52px;
+  filter: drop-shadow(0 18px 30px color-mix(in srgb, var(--ember) 30%, transparent));
+}
+
+/* One thing the screen is about, in a tile: a network, a key, a cloud. */
+.setup-art-icon {
+  box-sizing: content-box;
+  width: 28px;
+  height: 28px;
+  padding: var(--space-14);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-lg);
+  background: var(--sheen) var(--fill-plate);
+  box-shadow: var(--edge-plate);
+  color: var(--text-soft);
+}
+
+.setup-spinner {
+  display: block;
+  width: 28px;
+  height: 28px;
   border-radius: var(--radius-full);
-  background: var(--line-strong);
-  transition: background-color var(--duration-med) var(--ease-out);
+  border: 2.5px solid var(--line-hover);
+  border-top-color: var(--ember);
+  animation: spin 0.8s linear infinite;
 }
 
-.setup-progress__segment--on {
+/* ---- Signing in ---- */
+
+.sign-in-providers {
+  width: min(100%, 23.75rem);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  margin-top: var(--space-12);
+}
+
+.sign-in-provider {
+  justify-content: flex-start;
+  gap: var(--space-10);
+  min-height: 44px;
+  padding-inline: var(--space-16);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-strong);
+}
+
+.sign-in-provider__mark {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+/* The app, the browser, and dots between them that say which one has the turn. */
+.browser-wait {
+  display: flex;
+  align-items: center;
+  gap: var(--space-16);
+}
+
+.browser-wait__tile {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--rim-plate);
+  border-radius: 15px;
+  background: var(--sheen) var(--surface-elevated);
+  box-shadow: var(--edge-plate);
+  color: var(--text);
+}
+
+.browser-wait__tile svg {
+  width: 26px;
+  height: 26px;
+}
+
+.browser-wait__tile .brand__mark {
+  width: 24px;
+  height: 24px;
+}
+
+.browser-wait__dots {
+  display: flex;
+  gap: var(--space-6);
+}
+
+.browser-wait__dots > span {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--muted);
+  opacity: 0.5;
+  animation: browser-wait-dot 1.2s var(--ease-out) infinite;
+}
+
+.browser-wait__dots > span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.browser-wait__dots > span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes browser-wait-dot {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  40% {
+    opacity: 1;
+    background: var(--ember);
+  }
+}
+
+.browser-wait__again {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-xl);
+}
+
+.browser-wait__again > span {
+  margin-right: var(--space-6);
+}
+
+/* ---- Where the agents run ---- */
+
+.where-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-20);
+  margin: var(--space-8) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.where-choice {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-24);
+  border: 1.5px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--surface-elevated) 55%, transparent);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.where-choice:hover:not(.where-choice--disabled) {
+  border-color: var(--line-hover);
+  background-color: var(--surface-elevated);
+}
+
+.where-choice:has(.where-choice__input:checked) {
+  border-color: var(--ember);
+  background-color: color-mix(in srgb, var(--ember) 4%, var(--surface-elevated));
+}
+
+.where-choice:has(.where-choice__input:focus-visible) {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ember) 40%, transparent);
+}
+
+.where-choice--disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* The radio itself is the card; the input stays for the keyboard and the screen reader. */
+.where-choice__input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.where-choice__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-14);
+}
+
+.where-choice__icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: var(--radius-md);
+  background: var(--fill-quiet);
+  box-shadow: var(--edge-plate);
+  color: var(--text);
+}
+
+.where-choice__icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.where-choice__names {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.where-choice__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  font-size: 17px;
+  font-weight: var(--weight-strong);
+}
+
+.where-choice__badge {
+  padding: 3px var(--space-8);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--green) 13%, transparent);
+  color: var(--green);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+}
+
+.where-choice__subtitle {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-lg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.where-choice__radio {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border: 1.5px solid var(--line-hover);
+  border-radius: var(--radius-full);
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+.where-choice__radio::after {
+  content: "";
+  position: absolute;
+  inset: 3.5px;
+  border-radius: var(--radius-full);
   background: var(--ember);
+  transform: scale(0);
+  transition: transform var(--duration-med) var(--ease-spring);
+}
+
+.where-choice:has(.where-choice__input:checked) .where-choice__radio {
+  border-color: var(--ember);
+}
+
+.where-choice:has(.where-choice__input:checked) .where-choice__radio::after {
+  transform: scale(1);
+}
+
+.where-choice__rule {
+  height: 1px;
+  margin: var(--space-20) 0;
+  background: var(--line);
+}
+
+.where-choice__facts {
+  display: grid;
+  grid-template-columns: 3.5rem minmax(0, 1fr);
+  gap: var(--space-12);
+  align-items: baseline;
+}
+
+.where-choice__fact {
+  display: contents;
+}
+
+.where-choice__label {
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.where-choice__value {
+  color: var(--text-soft);
+  font-size: var(--text-2xl);
+  line-height: 1.5;
+}
+
+.where-choice__price {
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: var(--weight-medium);
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.where-choice__interval {
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-normal);
+  letter-spacing: 0;
+}
+
+/* ---- Which account uses this computer ---- */
+
+.account-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-20);
+  margin-top: var(--space-6);
+}
+
+.account-choice {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-24);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--surface-elevated) 55%, transparent);
+}
+
+.account-choice--yours {
+  border-color: color-mix(in srgb, var(--ember) 30%, transparent);
+}
+
+.account-choice__who {
+  display: flex;
+  align-items: center;
+  gap: var(--space-14);
+}
+
+.account-choice__avatar {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--ember) 18%, var(--surface-elevated));
+  color: var(--ember-bright);
+  font-size: 17px;
+  font-weight: var(--weight-bold);
+}
+
+/* Someone else's, unnamed: an outline where a face would be. */
+.account-choice__avatar--other {
+  border: 1px dashed var(--line-hover);
+  background: var(--surface-elevated);
+  color: var(--muted);
+}
+
+.account-choice__avatar--other svg {
+  width: 20px;
+  height: 20px;
+}
+
+.account-choice__names {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.account-choice__title {
+  font-size: 17px;
+  font-weight: var(--weight-strong);
+}
+
+.account-choice__state {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--amber);
+  font-size: var(--text-lg);
+}
+
+.account-choice__state::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: currentColor;
+}
+
+.account-choice__email {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-lg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-choice__body {
+  flex: 1;
+  margin: var(--space-20) 0 var(--space-22);
+  padding-top: var(--space-20);
+  border-top: 1px solid var(--line);
+  color: var(--text-soft);
+  font-size: var(--text-2xl);
+  line-height: 1.55;
+}
+
+.account-choice .btn {
+  min-height: 40px;
+}
+
+/* ---- What a step changes, one line each ---- */
+
+.setup-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-soft);
+  font-size: var(--text-2xl);
+  line-height: 1.5;
+}
+
+.setup-facts > li {
+  display: flex;
+  gap: var(--space-12);
+}
+
+.setup-facts svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+/* ---- The computer the agents run on is away ---- */
+
+.away-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border: 1px solid var(--rim-plate);
+  border-radius: 18px;
+  background: var(--sheen) var(--surface-elevated);
+  box-shadow: var(--edge-plate);
+  color: var(--muted);
+}
+
+.away-art > svg {
+  width: 34px;
+  height: 34px;
+}
+
+/* The badge sits on a ring of the window's own black, cut out of the tile's corner. */
+.away-art__badge {
+  position: absolute;
+  right: -7px;
+  bottom: -7px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 3px solid var(--bg);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--amber) 22%, var(--bg));
+  color: var(--amber);
+}
+
+.away-art__badge--paused {
+  background: color-mix(in srgb, var(--muted) 22%, var(--bg));
+  color: var(--text-soft);
+}
+
+.away-art__badge svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.2;
+}
+
+.away__seen {
+  margin-top: calc(var(--space-20) * -1);
+  color: var(--muted);
+  font-size: var(--text-xl);
+}
+
+.away__moves {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  margin-top: var(--space-6);
+}
+
+.away__moves .btn {
+  min-height: 44px;
+  padding-inline: var(--space-18);
+}
+
+/* A browser's help opens in place under the moves: a quiet link that turns its chevron. */
+.away__help {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-height: var(--touch-target);
+  padding-inline: var(--space-8);
+  border-radius: var(--radius-sm);
+  color: var(--ember);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-strong);
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.away__help:hover {
+  color: var(--ember-bright);
+}
+
+.away__help svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.4;
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.away__help[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.away__tips {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+  padding: var(--space-20) var(--space-22);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--fill-plate);
+  box-shadow: var(--edge-plate);
+  color: var(--text-soft);
+  font-size: var(--text-2xl);
+  line-height: 1.5;
+}
+
+.away__tips[hidden] {
+  display: none;
+}
+
+.away__tip-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.away__tip-list li {
+  display: flex;
+  gap: var(--space-12);
+}
+
+.away__tip-list li::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin-top: 8px;
+  border-radius: var(--radius-full);
+  background: var(--muted);
+}
+
+/* What the panel offers beyond tips (the Cloud Computer, starting new) sits under a rule. */
+.away__tips > :not(.away__tip-list) {
+  margin: 0;
+  padding-top: var(--space-14);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.away-start-new {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-10);
+  padding-top: var(--space-14);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-xl);
+}
+
+.dialog-retry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-8);
+}
+
+/* Two side by side at a desk; one above the other on a phone. */
+@media (max-width: 640px) {
+  .where-choices,
+  .account-choices {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-12);
+  }
+
+  .where-choice,
+  .account-choice {
+    padding: var(--space-18);
+  }
+
+  .where-choice__rule {
+    margin: var(--space-14) 0;
+  }
+
+  .sign-in-provider,
+  .away__moves .btn {
+    min-height: var(--touch-target);
+  }
+
+  .away__moves .btn {
+    flex: 1 1 auto;
+  }
 }
 
 /* ---- Rows ---- */
@@ -139,10 +991,6 @@
   border-top: 0;
 }
 
-.setup-row--open {
-  background: var(--fill-match);
-}
-
 .setup-row__main {
   width: 100%;
   display: flex;
@@ -151,18 +999,6 @@
   min-height: 46px;
   padding: var(--space-6) var(--space-12);
   text-align: left;
-}
-
-.setup-row__main--button {
-  transition: background-color var(--duration-fast) var(--ease-out);
-}
-
-.setup-row__main--button:hover {
-  background: var(--fill-quiet);
-}
-
-.setup-row__main--button:focus-visible {
-  outline-offset: -2px;
 }
 
 .setup-row__icon {
@@ -181,14 +1017,6 @@
 .setup-row__icon svg {
   width: 15px;
   height: 15px;
-}
-
-/* A choice's radio stands where a mark would, without a tile around it. */
-.setup-row__icon:has(.setup-radio) {
-  width: 18px;
-  border: 0;
-  background: none;
-  box-shadow: none;
 }
 
 .setup-row--missing .setup-row__icon {
@@ -242,56 +1070,6 @@
   display: flex;
   align-items: center;
   gap: var(--space-6);
-}
-
-.setup-row__chevron {
-  width: 14px;
-  height: 14px;
-  color: var(--muted);
-}
-
-.setup-row__more {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-10);
-  padding: 0 var(--space-12) var(--space-12) calc(var(--space-12) + 28px + var(--space-10));
-}
-
-.setup-row__skeleton {
-  display: block;
-  width: 6.5rem;
-  height: 8px;
-  margin-top: var(--space-4);
-  border-radius: var(--radius-xs);
-}
-
-.setup-row__skeleton--title {
-  width: 4.5rem;
-  height: 10px;
-  margin-top: 0;
-}
-
-.setup-row__skeleton-icon {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-}
-
-.setup-radio {
-  display: block;
-  width: 15px;
-  height: 15px;
-  border-radius: var(--radius-full);
-  border: 1.5px solid var(--rim-control);
-  transition:
-    border-width var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out);
-}
-
-.setup-row--checked .setup-radio {
-  border-width: 4.5px;
-  border-color: var(--ember);
 }
 
 .setup-done {
@@ -691,10 +1469,15 @@
   }
 
   .setup-meter::after,
-  .setup-radio,
-  .setup-progress__segment,
+  .setup-step,
+  .setup-step__mark,
+  .where-choice,
+  .where-choice__radio,
+  .where-choice__radio::after,
   .setup-checks__item,
-  .setup-checks__mark {
+  .setup-checks__mark,
+  .away__help,
+  .away__help svg {
     transition: none;
   }
 

@@ -237,7 +237,7 @@ function expectOnce(): void {
   const labels = rows()
     .filter((row) => row.kind === "button")
     .map((row) => row.label);
-  expect(labels.filter((label) => /^(Remove|Sign out and remove)/u.test(label))).toHaveLength(
+  expect(labels.filter((label) => /^(Remove|Sign out)/u.test(label))).toHaveLength(
     keys().includes("remove") ? 1 : 0,
   );
   expect(labels.filter((label) => label === "Open screen").length).toBeLessThanOrEqual(1);
@@ -260,7 +260,7 @@ describe("one page for every kind of device", () => {
       ]);
       expect(state.page!.sections.find(({ key }) => key === "live")?.rows).toHaveLength(2);
       expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
-        "Main computer",
+        "Runs your agents",
       );
       expect(blocks()).toEqual([
         "session",
@@ -367,7 +367,7 @@ describe("one page for every kind of device", () => {
     });
   });
 
-  it("shows this iPhone its own apps, its notifications, and Sign out and remove once", async () => {
+  it("shows this iPhone its own apps, its notifications, and Sign out once", async () => {
     state.enrollment = { state: "enrolled", runnerId: alexIphone, deploymentId: "dep_fixture" };
     await open(alexIphone, async () => {
       expect(keys()).toEqual(["name", "agent", "screen", "apps", "here", "remove"]);
@@ -375,7 +375,7 @@ describe("one page for every kind of device", () => {
       expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
         "This device · Online · Agents can use its apps while Opensteer is open",
       );
-      expect(row("remove")).toMatchObject({ label: `Sign out and remove this ${thisPhoneNoun}` });
+      expect(row("remove")).toMatchObject({ label: "Sign out" });
       expectOnce();
     });
   });
@@ -715,8 +715,19 @@ describe("a phone's screen control", () => {
         for (const key of ["access", "pause", "open", "turn-off"])
           expect(row(key), key).toBeUndefined();
         expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["remove"]);
-        expect(row("remove")).toMatchObject({ label: `Sign out and remove this ${thisPhoneNoun}` });
+        expect(row("remove")).toMatchObject({ label: "Sign out" });
         expectOnce();
+        // The words every place that signs this phone out of one Opensteer uses: with no screen
+        // control it leaves, its browser profiles are deleted, and the agents go on.
+        await act(async () => press("remove"));
+        expect(asked().title).toBe(`Sign out of Alex's Mac on this ${thisPhoneNoun}?`);
+        expect(asked().message).toMatch(
+          new RegExp(
+            `^This ${thisPhoneNoun} is removed from Alex's Mac\\. Browser profiles kept on this ${thisPhoneNoun} for it are deleted\\. Your agents (keep running|stay) on .+\\.$`,
+            "u",
+          ),
+        );
+        expect(asked().go).toMatchObject({ text: "Sign out", style: "destructive" });
       },
       listed(agentPhone, pixelAppOnly),
     );
@@ -740,10 +751,12 @@ describe("a phone's screen control", () => {
         expect(section("remove")!.rows.map(({ key }) => key)).toEqual(["turn-off", "remove"]);
         expect(row("remove")).toMatchObject({ label: "Sign out" });
         await act(async () => press("remove"));
-        expect(asked().title).toBe("Sign out of Opensteer?");
+        expect(asked().title).toBe(`Sign out of Alex's Mac on this ${thisPhoneNoun}?`);
         expect(asked().message).toContain(
-          "Screen control stays on, so Pixel 7 stays in Alex's Mac with screen control only.",
+          `This ${thisPhoneNoun} stays in Alex's Mac with screen control only. Browser profiles kept on this ${thisPhoneNoun} for it are deleted.`,
         );
+        expect(asked().message).toMatch(/ Your agents (keep running|stay) on .+\.$/u);
+        expect(asked().go).toMatchObject({ text: "Sign out", style: "destructive" });
         await act(async () => asked().go.onPress!());
         expect(state.signOut).toHaveBeenCalledWith("dep_fixture");
         expect(dispatch).not.toHaveBeenCalledWith(

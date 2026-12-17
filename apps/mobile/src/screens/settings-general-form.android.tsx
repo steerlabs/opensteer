@@ -1,3 +1,4 @@
+import { deviceWords } from "@opensteer/client/computers";
 import type { ReactNode } from "react";
 import { Linking } from "react-native";
 import {
@@ -42,7 +43,7 @@ export function GeneralSettingsForm(
   const ui = props.interface ?? null;
   return (
     <>
-      <Section title="Main computer">
+      <Section title={deviceWords("devices.section.main")}>
         <LinkRow detail={props.deployment.status} title={props.deployment.title} />
       </Section>
       {update === null ? null : (

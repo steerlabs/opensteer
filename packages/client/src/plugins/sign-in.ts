@@ -307,7 +307,7 @@ export function pluginSignInRefusal(
     return {
       kind: "account-link-required",
       message:
-        "Sign in to your Opensteer account on the main computer before you sign in from here.",
+        "Sign in to your Opensteer account on the computer your agents run on before you sign in from here.",
     };
   if (reason === "plugin-consent-changed")
     return {

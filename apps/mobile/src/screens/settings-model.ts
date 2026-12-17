@@ -69,8 +69,8 @@ export function deploymentSettingsModel(row: DeploymentRow | null): DeploymentSe
   if (row === null) {
     return {
       mark: null,
-      status: "Choose where your work is running.",
-      title: "No main computer selected",
+      status: "Choose which Opensteer to open.",
+      title: "No Opensteer open",
     };
   }
   return {
@@ -331,15 +331,6 @@ export function otherDevicesSettingsRows(
       symbol: otherDeviceSymbols[device.kind],
     };
   });
-}
-
-/** Registration needs the Account credential, so it must be revoked first. */
-export async function signOutAccountInOrder(
-  revokeNotificationRegistration: () => Promise<void>,
-  revokeAccountCredential: () => Promise<void>,
-): Promise<void> {
-  await revokeNotificationRegistration();
-  await revokeAccountCredential();
 }
 
 /** Where a signed-in device was last seen, in words a person reads at a glance. */

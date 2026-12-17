@@ -385,7 +385,6 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   /** The conversion stage the Host last reported, to name if it stops. */
   #upgradeStage: string | null = null;
   #oldData: PersonalOldDataState | null = null;
-  #resetRecovered = false;
   /** The old data awaiting a fresh start before Erase was planned; undefined while none is. */
   #oldDataBeforeErase: PersonalOldDataState | null | undefined = undefined;
   #configuredManifestLookup: Promise<PersonalDeploymentManifest | null> | undefined;
@@ -508,9 +507,11 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     return this.#oldData;
   }
 
-  async startFresh(
-    options: { readonly restart?: boolean } = {},
-  ): Promise<DesktopPersonalDeploymentStatus> {
+  /**
+   * Stops this computer's Opensteer and sets it aside. It never starts another: the app relaunches
+   * afterwards, with no Opensteer of its own here, and only the person's choice makes one.
+   */
+  async startFresh(): Promise<DesktopPersonalDeploymentStatus> {
     if (!this.#oldData || !this.#dataReset)
       throw new Error("No old Personal database is awaiting reset.");
     const plan = this.#oldData;
@@ -519,9 +520,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#oldData = null;
     this.#oldDataBeforeErase = undefined;
     this.#configuredManifestLookup = undefined;
-    if (options.restart === false) return this.#status;
-    this.#shutdownRequested = false;
-    return this.start();
+    return this.#status;
   }
 
   get status(): DesktopPersonalDeploymentStatus {
@@ -744,7 +743,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     }
     if (
       this.#startupIntentEpoch !== observedStartupIntentEpoch ||
-      (existing === null && !this.#resetRecovered) ||
+      existing === null ||
       this.#shutdownRequested
     )
       return this.#status;
@@ -1310,12 +1309,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     if (this.#configuredManifestLookup) return this.#configuredManifestLookup;
     const observedStartupIntentEpoch = this.#startupIntentEpoch;
     const lookup = (async () => {
+      // A reset a quit interrupted is finished first; it leaves nothing to start.
       const pending = await this.#dataReset?.pending();
-      if (pending) {
-        await this.#dataReset!.execute(pending);
-        this.#resetRecovered = true;
-      }
-      if (await this.#dataReset?.needsFreshStart()) this.#resetRecovered = true;
+      if (pending) await this.#dataReset!.execute(pending);
       return this.#files.load();
     })().then(
       async (manifest) => {

@@ -1,23 +1,49 @@
-import { MacSetup, applySetupRules } from "../access/setup.js";
-import type { DeviceSetupChoice } from "./this-device.js";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
+import {
+  previewAccessChange,
+  setupAccessDraft,
+  type AccessChange,
+  type AccessDeviceView,
+  type AccessView,
+} from "@opensteer/client/access";
+import { hostsDeployment } from "@opensteer/client/computers";
+import type {
+  TelemetryOnboardingAction,
+  TelemetryOnboardingDetail,
+} from "@opensteer/control-plane-protocol/telemetry";
+import { DeviceIdSchema, type DevicePlatform } from "@opensteer/core";
+import type { MachineSummary } from "@opensteer/protocol";
 import { recordDesktopTelemetry } from "../../desktop/telemetry-store.js";
-import { deviceAccess } from "@opensteer/protocol";
-import { hostsDeployment, withDeviceSwitch } from "@opensteer/client/computers";
-import { mutationIdempotencyKey } from "@opensteer/client/host";
-import { act, failureWords } from "../use-action.js";
+import { allowsApps, pluginsCustomized } from "../access/access-panel-model.js";
+import { AccessPanel } from "../access/access-panel.js";
+import { useAccessRead, useAccessUnread } from "../access/editor.js";
+import {
+  applySetupRules,
+  ChangedElsewhere,
+  setupAppSource,
+  setupFolderPicker,
+} from "../access/setup.js";
+import { failureWords } from "../use-action.js";
 import { useShell } from "../app-shell.js";
-import { SetupFooter, SetupFrame } from "../first-run/setup-frame.js";
-import { SetupList, SetupRow } from "../first-run/setup-list.js";
-import { AddChrome } from "../chrome/add-chrome.js";
-import { Dialog } from "../dialog.js";
+import { SetupFooter, SetupFrame, type SetupProgress } from "../first-run/setup-frame.js";
+import { SetupList } from "../first-run/setup-list.js";
+import { LoadingRows } from "../loading-rows.js";
 import { ErrorNotice } from "../onboarding-card.js";
-import { capabilityDetailHere } from "./device-access.js";
-import { deviceNotificationsOn, setDeviceNotifications } from "./device-preferences.js";
-import { MacosPermissionRows, useMacosGrants } from "./macos-permission-rows.js";
-import { SetupGroup, SwitchRow } from "./set-up-this-mac.js";
+import { deviceNotificationsOn } from "./device-preferences.js";
+import {
+  MacosPermissionRows,
+  missingMacosGrant,
+  readMacosGrants,
+  useMacosGrants,
+} from "./macos-permission-rows.js";
 
+const title = "What can agents use on this computer?";
+
+/**
+ * Setup's step on the computer the agents run on: what they may use here, then, on a Mac that
+ * hasn't allowed it yet, the two macOS permissions apps need.
+ */
 export function HomeSetupStep({
   bridge,
   emitTelemetry = true,
@@ -29,164 +55,209 @@ export function HomeSetupStep({
   readonly emitTelemetry?: boolean | undefined;
   readonly onBack?: (() => void) | undefined;
   readonly onNext: () => void;
-  readonly progress: { readonly count: number; readonly index: number };
+  readonly progress: SetupProgress;
 }) {
   const { hostClient, snapshot } = useShell();
   const home = snapshot.machines.find(hostsDeployment) ?? null;
   const deploymentId = snapshot.deploymentId;
+  const read = useAccessRead(hostClient);
+  const unread = useAccessUnread(read);
   const [phase, setPhase] = useState<"choose" | "macos">("choose");
-  const [name, setName] = useState(home?.name ?? "");
-  const [apps, setApps] = useState(home?.access ? deviceAccess(home.access.policy).apps : true);
-  const [notifications, setNotifications] = useState(
-    deploymentId ? deviceNotificationsOn(deploymentId) : true,
-  );
-  const [savedChoice, setSavedChoice] = useState<DeviceSetupChoice>();
+  // The person's unsaved changes, drawn over what the Home holds now, and the access they were
+  // first made over. A change made elsewhere since stops setup before anything saves, and the
+  // choices start again from what holds now. Once saved, what holds is what shows.
+  const [edits, setEdits] = useState<readonly AccessChange[]>([]);
+  const [over, setOver] = useState<AccessView | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { grants, reload } = useMacosGrants(bridge);
-  const nameId = useId();
-  const chromeTitleId = useId();
-  const [connectingChrome, setConnectingChrome] = useState(false);
-  const switchable = snapshot.devicesAvailable === true;
-  const viewedPhasesRef = useRef(new Set<string>());
+  const apps = useMemo(
+    () => setupAppSource(bridge, hostClient, home?.id ?? null),
+    [bridge, hostClient, home?.id],
+  );
+  const viewed = useRef(new Set<string>());
+  const record = (
+    step: "permissions_choose" | "permissions_macos",
+    action: TelemetryOnboardingAction,
+    detail?: TelemetryOnboardingDetail,
+  ) => {
+    if (!emitTelemetry) return;
+    recordDesktopTelemetry(
+      { name: "onboarding_step", properties: { step, action, ...(detail ? { detail } : {}) } },
+      bridge.telemetry,
+    );
+  };
 
   useEffect(() => {
-    if (!emitTelemetry) return;
     const step = phase === "choose" ? "permissions_choose" : "permissions_macos";
-    if (viewedPhasesRef.current.has(step)) return;
-    viewedPhasesRef.current.add(step);
+    if (!emitTelemetry || viewed.current.has(step)) return;
+    viewed.current.add(step);
     recordDesktopTelemetry(
       { name: "onboarding_step", properties: { step, action: "viewed" } },
       bridge.telemetry,
     );
   }, [bridge.telemetry, emitTelemetry, phase]);
 
-  const rules = hostClient.accessRulesAvailable?.();
-  async function save(choice?: DeviceSetupChoice) {
+  const held = read.data?.devices.find((device) => device.deviceId === home?.id);
+  // Apps turned off elsewhere meanwhile need nothing from macOS: what holds now shows instead.
+  if (phase === "macos" && held && allowsApps(held))
+    return (
+      <MacosPhase
+        bridge={bridge}
+        onBack={() => setPhase("choose")}
+        onNext={(granted) => {
+          record("permissions_macos", granted ? "completed" : "skipped");
+          onNext();
+        }}
+        progress={progress}
+        unread={unread}
+      />
+    );
+
+  const current =
+    home && read.data ? edits.reduce(previewAccessChange, startingDraft(held, home)) : null;
+  if (!current)
+    return (
+      <SetupFrame progress={progress} stepKey="home-access" title={title} width="wide">
+        {unread ?? <LoadingRows label="Loading access settings" rows={4} />}
+      </SetupFrame>
+    );
+  const device = current.devices[0]!;
+
+  async function save(view: AccessView, drawnFrom: AccessView, runnerId: string) {
+    // Stays on this step until the save lands, even if it is what turns apps on again.
+    setPhase("choose");
     setSaving(true);
     setError(null);
+    const target = view.devices[0]!;
+    const useApps = allowsApps(target);
     try {
-      const next = choice?.name ?? name.trim();
-      const notificationsOn = choice?.notifications ?? notifications;
-      const useApps = choice?.rules ? choice.rules.devices[0]?.apps?.rule !== "refuse" : apps;
-      if (home && next && next !== home.name) {
-        const result = await act(
-          hostClient,
-          { label: "rename this Mac", done: "renamed", happened: "this Mac was renamed" },
-          () =>
-            hostClient.dispatch({
-              idempotencyKey: mutationIdempotencyKey("device-rename"),
-              machineId: home.id,
-              name: next,
-              type: "machine.rename",
-            }),
-        );
-        if (result.type !== "machine.rename") {
-          setError("The rename didn’t finish.");
-          return;
-        }
-      }
-      const access = home?.access;
-      if (home && choice?.rules) {
-        setSavedChoice(choice);
-        await applySetupRules(hostClient, choice.rules, home.id);
-      } else if (switchable && home && access && deviceAccess(access.policy).apps !== apps) {
-        const result = await act(hostClient, { label: "change this", done: "changed" }, () =>
-          hostClient.updateMachineAccess({
-            expectedRevision: access.revision,
-            policy: withDeviceSwitch(access.policy, "apps", apps),
-            runnerId: home.id,
-          }),
-        );
-        if (result.outcome === "conflict") {
-          await hostClient.refresh({ resources: ["machine"] });
-          setError("Apps changed on another device. Check it and continue.");
-          return;
-        }
-      }
-      if (deploymentId) setDeviceNotifications(deploymentId, notificationsOn);
-      if (notificationsOn) void bridge.testNotification().catch(() => undefined);
-      if (emitTelemetry) {
-        recordDesktopTelemetry(
-          {
-            name: "onboarding_step",
-            properties: {
-              step: "permissions_choose",
-              action: "completed",
-              ...(!useApps && switchable ? { detail: "apps_disabled" as const } : {}),
-            },
-          },
-          bridge.telemetry,
-        );
-      }
-      if (useApps || !switchable) setPhase("macos");
+      await applySetupRules(hostClient, view, runnerId, drawnFrom);
+      setEdits([]);
+      setOver(null);
+      // Notifications start on; the first one is what asks the system to allow them, so it is
+      // sent now, while the person is here to answer.
+      if (deploymentId && deviceNotificationsOn(deploymentId))
+        void bridge.testNotification().catch(() => undefined);
+      record("permissions_choose", "completed", useApps ? undefined : "apps_disabled");
+      const needsMacos =
+        target.platform === "macos" &&
+        useApps &&
+        missingMacosGrant(await readMacosGrants(bridge), "apps");
+      if (needsMacos) setPhase("macos");
       else onNext();
     } catch (reason) {
-      if (emitTelemetry) {
-        recordDesktopTelemetry(
-          {
-            name: "onboarding_step",
-            properties: { step: "permissions_choose", action: "failed", detail: "save_failed" },
-          },
-          bridge.telemetry,
-        );
+      record("permissions_choose", "failed", "save_failed");
+      // Any other failure keeps the choices, over the access they were first made over.
+      if (reason instanceof ChangedElsewhere) {
+        setEdits([]);
+        setOver(null);
       }
+      read.refresh();
       setError(failureWords(reason) ?? "Couldn’t save your choices. Try again.");
     } finally {
       setSaving(false);
     }
   }
 
-  if (phase === "macos")
-    return (
-      <SetupFrame
-        description={
-          rules
-            ? "macOS needs two permissions before agents can see and control apps on this Mac."
-            : "Apps need macOS’s permission. Each one turns green as soon as you allow it."
-        }
-        footer={
-          <SetupFooter
-            action={
-              <button
-                className="btn btn--primary"
-                onClick={() => {
-                  if (emitTelemetry) {
-                    recordDesktopTelemetry(
-                      {
-                        name: "onboarding_step",
-                        properties: { step: "permissions_macos", action: "completed" },
-                      },
-                      bridge.telemetry,
-                    );
-                  }
-                  onNext();
-                }}
-                type="button"
-              >
-                Continue
-              </button>
-            }
-            onBack={() => setPhase("choose")}
-            onSkip={() => {
-              if (emitTelemetry) {
-                recordDesktopTelemetry(
-                  {
-                    name: "onboarding_step",
-                    properties: { step: "permissions_macos", action: "skipped" },
-                  },
-                  bridge.telemetry,
-                );
-              }
-              onNext();
-            }}
-            skipLabel={rules ? "Finish later in Devices" : "Do this later"}
-          />
-        }
-        progress={progress}
-        stepKey="home-macos"
-        title={rules ? "Allow Computer Use" : "Let macOS allow it"}
-      >
+  return (
+    <SetupFrame
+      description="You can change this any time in Devices."
+      footer={
+        <SetupFooter
+          action={
+            <button
+              className="btn btn--primary"
+              disabled={saving || !home}
+              onClick={() => {
+                if (home && read.data) void save(current, over ?? read.data, home.id);
+              }}
+              type="button"
+            >
+              {saving ? "Saving…" : "Continue"}
+            </button>
+          }
+          onBack={saving ? undefined : onBack}
+        />
+      }
+      progress={progress}
+      stepKey="home-access"
+      title={title}
+      width="wide"
+    >
+      <AccessPanel
+        apps={apps}
+        device={device}
+        disabled={saving}
+        keepsPlugins={!!read.data && pluginsCustomized(read.data, device.deviceId)}
+        onChange={(changes: readonly AccessChange[]) => {
+          setOver((prior) => prior ?? read.data ?? null);
+          setEdits((prior) => [...prior, ...changes]);
+        }}
+        pickFolder={setupFolderPicker(bridge)}
+      />
+      <ErrorNotice message={error} />
+    </SetupFrame>
+  );
+}
+
+/**
+ * What this computer allows now, as the Home holds it, so setting up again starts from the truth.
+ * A Home that doesn't list it yet starts from Full access. Its plugins' choices aren't shown here,
+ * so they stay out of the draft and setup can't change them.
+ */
+function startingDraft(held: AccessDeviceView | undefined, home: MachineSummary): AccessView {
+  if (held) return { devices: [held], plugins: [] };
+  return setupAccessDraft({
+    deviceId: DeviceIdSchema.parse(home.id),
+    main: true,
+    name: home.name,
+    platform: home.device?.platform ?? localPlatform(),
+  });
+}
+
+function localPlatform(): DevicePlatform {
+  const platform = navigator.platform;
+  return platform.startsWith("Mac") ? "macos" : platform.startsWith("Win") ? "windows" : "linux";
+}
+
+/** The two macOS permissions apps need, asked here only on a Mac that hasn't allowed them. */
+function MacosPhase({
+  bridge,
+  onBack,
+  onNext,
+  progress,
+  unread,
+}: {
+  readonly bridge: OpensteerDesktopBridge;
+  readonly onBack: () => void;
+  readonly onNext: (granted: boolean) => void;
+  readonly progress: SetupProgress;
+  /** Shown instead of asking, while what this computer allows can't be read. */
+  readonly unread: ReactNode;
+}) {
+  const { grants, reload } = useMacosGrants(bridge);
+  return (
+    <SetupFrame
+      description="macOS needs two permissions before agents can see and control apps on this Mac."
+      footer={
+        <SetupFooter
+          action={
+            <button
+              className="btn btn--primary"
+              onClick={() => onNext(!missingMacosGrant(grants, "apps") && grants !== null)}
+              type="button"
+            >
+              Continue
+            </button>
+          }
+          onBack={onBack}
+        />
+      }
+      progress={progress}
+      stepKey="home-macos"
+      title="Allow Computer Use"
+    >
+      {unread ?? (
         <SetupList label="macOS permissions">
           <MacosPermissionRows
             apps
@@ -196,117 +267,8 @@ export function HomeSetupStep({
             onAsked={reload}
           />
         </SetupList>
-      </SetupFrame>
-    );
-
-  if (rules && !home)
-    return (
-      <SetupFrame title="Set up this Mac">
-        <p role="status">Waiting for this Mac…</p>
-      </SetupFrame>
-    );
-  if (rules && home)
-    return (
-      <MacSetup
-        bridge={bridge}
-        mainName={home.name}
-        mainId={home.id}
-        initialName={savedChoice?.name ?? (name || home.name)}
-        initialDraft={savedChoice?.rules}
-        busy={saving}
-        notifications={savedChoice?.notifications ?? notifications}
-        error={error}
-        progress={progress}
-        onBack={onBack}
-        onConfirm={(choice) => void save(choice)}
-      />
-    );
-  return (
-    <SetupFrame
-      description="Your Opensteer runs here, so your agent always has this Mac’s browser and files."
-      footer={
-        <SetupFooter
-          action={
-            <button
-              className="btn btn--primary"
-              disabled={saving}
-              onClick={() => void save()}
-              type="button"
-            >
-              {saving ? "Saving…" : "Continue"}
-            </button>
-          }
-          onBack={onBack}
-        />
-      }
-      progress={progress}
-      stepKey="home-choose"
-      title="Your agent on this Mac"
-    >
-      {home ? (
-        <label className="field" htmlFor={nameId}>
-          <span className="field__label">Name</span>
-          <input
-            className="text-input"
-            disabled={saving}
-            id={nameId}
-            maxLength={120}
-            onChange={(event) => setName(event.target.value)}
-            value={name}
-          />
-        </label>
-      ) : null}
-      {switchable ? (
-        <SetupGroup title="Agents can use">
-          <SwitchRow
-            checked={apps}
-            detail={capabilityDetailHere.apps}
-            disabled={saving}
-            label="Apps"
-            onChange={setApps}
-          />
-        </SetupGroup>
-      ) : null}
-      <SetupGroup title="On this Mac">
-        <SwitchRow
-          checked={notifications}
-          detail="Tell you when your agent asks something or finishes"
-          disabled={saving}
-          label="Notifications"
-          onChange={setNotifications}
-        />
-        {/* Optional: nothing about Chrome runs unless the person opens it. */}
-        <SetupRow
-          detail="Use sign-ins from the Chrome you already use."
-          title="Connect your Chrome"
-          trailing={
-            <button
-              className="btn btn--small"
-              disabled={saving}
-              onClick={() => setConnectingChrome(true)}
-              type="button"
-            >
-              Connect
-            </button>
-          }
-        />
-      </SetupGroup>
-      {connectingChrome ? (
-        <Dialog
-          footer={
-            <button className="btn" onClick={() => setConnectingChrome(false)} type="button">
-              Done
-            </button>
-          }
-          labelledBy={chromeTitleId}
-          onClose={() => setConnectingChrome(false)}
-          title={<span id={chromeTitleId}>Connect your Chrome</span>}
-        >
-          <AddChrome />
-        </Dialog>
-      ) : null}
-      <ErrorNotice message={error} />
-      <p className="setup-frame__note">Change any of these later in Devices.</p>
+      )}
+      <p className="setup-frame__note">You can finish this later in Devices.</p>
     </SetupFrame>
   );
 }

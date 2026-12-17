@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const taskGroupsMigrationName = "0218_task_groups";
+export const taskGroupsMigrationName = "0219_task_groups";
 
 /**
  * A person's named groups of tasks ("Sales"), in the order they arranged them, and the one group

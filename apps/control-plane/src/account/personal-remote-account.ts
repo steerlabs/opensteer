@@ -721,10 +721,21 @@ export class PersonalRemoteAccountService {
     requestInput: IssuePersonalAccountHostSessionGrantRequest,
     /** When the person last signed in to the Account; the Home reads it as presence. */
     signedInAt?: Date,
+    /**
+     * The browser's Account session, for a browser grant: the computer asks whether it still
+     * stands (`endedBrowserSessions`), so signing that browser out signs its tabs out too.
+     */
+    browserAccountSessionId?: string,
   ): Promise<IssueAccountHostSessionGrantResponse> {
     const ownerAccountId = ControlPlaneAccountIdSchema.parse(ownerAccountIdInput);
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     const request = IssuePersonalAccountHostSessionGrantRequestSchema.parse(requestInput);
+    if ((request.clientSurface === "browser") !== (browserAccountSessionId !== undefined)) {
+      throw new ControlPlaneError(
+        "bad_request",
+        "A browser grant names the browser's sign-in, and only a browser grant does",
+      );
+    }
     const expectedRoute = verifyPersonalHostAccessRoute(request.expectedRoute);
     if (!sameDiscoveryDocument(request.expectedAuthority, expectedRoute.document.authority)) {
       throw new ControlPlaneError("conflict", "Expected authority does not match the route");
@@ -806,11 +817,47 @@ export class PersonalRemoteAccountService {
               : {}),
           })
         : AccountHostSessionGrantClaimsSchema.parse(baseClaims);
+    if (browserAccountSessionId !== undefined) {
+      await this.#database
+        .insertInto("accountHostBrowserGrants")
+        .values({
+          accountSessionId: browserAccountSessionId,
+          createdAt: now,
+          deploymentId,
+          grantId: baseClaims.jti,
+        })
+        .execute();
+    }
     const { token } = await this.#auth.api.signJWT({ body: { payload: claims } });
     return IssueAccountHostSessionGrantResponseSchema.parse({
       expiresAt: new Date(expiresAt * 1_000).toISOString(),
       grant: AccountHostSessionGrantSchema.parse(token),
     });
+  }
+
+  /**
+   * Which of a computer's browser sessions no longer stand, by the grant each was opened with:
+   * one this service never recorded for that computer, or whose browser's Account sign-in has
+   * ended, expired, or belongs to someone who no longer owns the computer. The computer ends
+   * those; a native app's sessions never come through here.
+   */
+  async endedBrowserSessions(
+    authority: { readonly deploymentId: DeploymentId },
+    grantIds: readonly string[],
+    now = new Date(),
+  ): Promise<string[]> {
+    const standing = await this.#database
+      .selectFrom("accountHostBrowserGrants")
+      .innerJoin("authSessions", "authSessions.id", "accountHostBrowserGrants.accountSessionId")
+      .innerJoin("deployments", "deployments.id", "accountHostBrowserGrants.deploymentId")
+      .select("accountHostBrowserGrants.grantId")
+      .where("accountHostBrowserGrants.grantId", "in", grantIds)
+      .where("accountHostBrowserGrants.deploymentId", "=", authority.deploymentId)
+      .where("authSessions.expiresAt", ">", now)
+      .whereRef("deployments.ownerAccountId", "=", "authSessions.userId")
+      .execute();
+    const stands = new Set(standing.map(({ grantId }) => grantId));
+    return grantIds.filter((grantId) => !stands.has(grantId));
   }
 
   /**

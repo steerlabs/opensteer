@@ -6,6 +6,7 @@ import { StackActions, type NavigationAction } from "@react-navigation/native";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
   dockPlace,
+  openSearch,
   openTopLevel,
   switchDock,
   topLevelRoute,
@@ -372,9 +373,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
         : null;
     };
     /** One of the Deployment's own screens, which name nothing but the Deployment. */
-    const show = (
-      name: "Deployment" | "DoneTasks" | "Home" | "Schedules" | "Tabs" | "TaskSearch",
-    ): void => {
+    const show = (name: "Deployment" | "DoneTasks" | "Home" | "Schedules" | "Tabs"): void => {
       const deployment = homeDeployment();
       if (deployment === null) return leave();
       go({ name, params: { deploymentId: deployment } });
@@ -418,7 +417,12 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
             title,
           }),
         ),
-      onSearch: () => show("TaskSearch"),
+      // Over the screen the drawer covers, which Search's Cancel and Back return to.
+      onSearch: () => {
+        const deployment = homeDeployment();
+        if (deployment === null) return leave();
+        present(openSearch(deployment));
+      },
       onSettings: () => {
         const deployment = homeDeployment();
         present(

@@ -203,6 +203,17 @@ export const PersonalHostAccountUnlinkStepRequestSchema = z.strictObject({
   schemaVersion: z.literal(1),
 });
 
+/**
+ * The desktop app asking its own Host to be reachable from the person's other devices, once it
+ * is the account's main computer: the person signed in on that computer, so it is their request,
+ * the same `personal.remoteAccess.request` Settings sends (configure, Connect).
+ */
+export const RequestPersonalHostReachRequestSchema = z.strictObject({
+  idempotencyKey: z.string().uuid(),
+  schemaVersion: z.literal(1),
+});
+export type RequestPersonalHostReachRequest = z.infer<typeof RequestPersonalHostReachRequestSchema>;
+
 export const PersonalRemoteConnectorStateSchema = z.enum([
   "stopped",
   "starting",

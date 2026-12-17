@@ -179,6 +179,8 @@ export const desktopBridgeChannels = {
   select: "opensteer.desktop.access.select",
   sendHostWebSocket: "opensteer.desktop.host.websocket.send",
   signIn: "opensteer.desktop.access.sign-in",
+  reopenSignIn: "opensteer.desktop.access.sign-in.reopen",
+  signInLink: "opensteer.desktop.access.sign-in.link",
   signOut: "opensteer.desktop.access.sign-out",
   provePresence: "opensteer.desktop.device.prove-presence",
   retryDeviceConnection: "opensteer.desktop.device.retry",

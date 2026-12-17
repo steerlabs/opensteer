@@ -70,6 +70,7 @@ const harness = vi.hoisted(() => ({
       close: () => void;
       onDeployment: () => void;
       onSettings: () => void;
+      onSearch: () => void;
       onOpenTask: (deploymentId: string, threadId: string) => void;
       onTabs: () => void;
       onHome: () => void;
@@ -238,6 +239,7 @@ vi.mock("./sidebar-panel.js", () => ({
         <button onClick={props.actions.onTabs}>Tabs</button>
         <button onClick={props.actions.onDeployment}>Home page</button>
         <button onClick={props.actions.onSettings}>Settings</button>
+        <button onClick={props.actions.onSearch}>Search tasks</button>
         <button onClick={() => props.actions.onNewTaskInGroup("sales")}>In Sales</button>
         <button onClick={props.actions.onHome}>Home</button>
       </nav>
@@ -822,6 +824,19 @@ describe("the sidebar as the window changes shape", () => {
     expect(action.payload.routes[1]).toEqual({
       name: "Deployment",
       params: { deploymentId: "deployment-a" },
+    });
+  });
+
+  it("opens Search over the task in front, which its Cancel and Back return to", async () => {
+    harness.bounds = { height: 1133, width: 744 };
+    const { container } = await mount([home, threadA]);
+    press(container, "Search tasks");
+    // Over the task rather than in its place; what the stack does with it is in
+    // navigation-state.test.ts.
+    expect(harness.dispatch).toHaveBeenCalledOnce();
+    expect(harness.dispatch).toHaveBeenCalledWith({
+      payload: { name: "TaskSearch", params: { deploymentId: "deployment-a" } },
+      type: "NAVIGATE",
     });
   });
 

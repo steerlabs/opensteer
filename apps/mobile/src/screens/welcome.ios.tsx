@@ -25,7 +25,7 @@ import {
   refreshable,
   tint,
 } from "@expo/ui/swift-ui/modifiers";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { color, displayDynamicTypeLimit } from "../theme.js";
 import { isAddress } from "../ui/address-words.js";
 import { AgentOrb } from "../ui/agent-orb.js";
@@ -34,8 +34,10 @@ import {
   shareMacLink,
   welcomeCopy,
   welcomePresentation,
+  type WelcomePresentation,
   type WelcomeProps,
 } from "./welcome-model.js";
+import { WelcomeProviderButtons } from "./welcome-providers.js";
 
 const secondary = foregroundStyle({ type: "hierarchical", style: "secondary" });
 const centred = multilineTextAlignment("center");
@@ -52,6 +54,9 @@ export function Welcome(props: WelcomeProps): ReactNode {
   const link = view.macLink;
   const canRefresh =
     (view.mode === "empty" || view.mode === "unreachable") && props.onRefresh !== undefined;
+  // Opening, and back from the browser while sign-in finishes: one line under a spinner.
+  const settling = view.mode === "opening" || view.waiting?.finishing === true;
+  const signIn = view.signIn;
 
   return (
     <Host style={{ flex: 1 }} useViewportSizeMeasurement>
@@ -66,7 +71,7 @@ export function Welcome(props: WelcomeProps): ReactNode {
             <RNHostView matchContents>
               <AgentOrb size={56} />
             </RNHostView>
-            {view.mode === "opening" ? (
+            {settling ? (
               <>
                 {view.failure === null ? <ProgressView /> : null}
                 <Text modifiers={[font({ textStyle: "body" }), secondary, centred]}>
@@ -100,18 +105,38 @@ export function Welcome(props: WelcomeProps): ReactNode {
                     {view.detail}
                   </Text>
                 )}
+                {view.waiting === null ? null : <ProgressView />}
               </>
             )}
           </VStack>
           <ErrorText detail={view.failure} />
-          {view.account === null ? null : (
-            <Wide
-              disabled={view.account.disabled || props.signingIn}
-              label={view.account.label}
-              onPress={props.onAccount}
-              prominent
-            />
+          {signIn === null ? null : (
+            // The providers' own marks are drawn by React Native: SwiftUI has no Google "G".
+            <VStack modifiers={[...bare(12, 0), frame({ maxWidth: Infinity })]}>
+              <RNHostView matchContents={{ vertical: true }}>
+                <WelcomeProviderButtons
+                  disabled={signIn.disabled}
+                  onChoose={(provider) => props.onAccount(provider)}
+                  providers={signIn.providers}
+                />
+              </RNHostView>
+            </VStack>
           )}
+          {signIn === null ? null : (
+            <VStack modifiers={[...bare(16, 0), frame({ maxWidth: Infinity })]} spacing={4}>
+              <Text modifiers={[font({ textStyle: "subheadline" }), secondary, centred]}>
+                {signIn.already}
+              </Text>
+              <Quiet
+                disabled={signIn.disabled}
+                label={signIn.otherWays}
+                onPress={() => props.onAccount()}
+              />
+            </VStack>
+          )}
+          {view.waiting !== null && !view.waiting.finishing && props.onCancelSignIn ? (
+            <Wide label={welcomeCopy.cancel} onPress={props.onCancelSignIn} prominent={false} />
+          ) : null}
           {view.mode === "empty" && hintSwitch !== null && props.onSwitchSignIn !== undefined ? (
             <Wide
               disabled={props.signingOut === true}
@@ -143,6 +168,23 @@ export function Welcome(props: WelcomeProps): ReactNode {
               prominent
             />
           ) : null}
+          {view.mode === "unreachable" &&
+          view.cloudComputer &&
+          props.onCloudComputer !== undefined ? (
+            <Wide
+              label={welcomeCopy.seeCloudComputer}
+              onPress={props.onCloudComputer}
+              prominent={false}
+            />
+          ) : null}
+          {view.asleep && props.onRefresh !== undefined && props.onCantWake !== undefined ? (
+            <VStack modifiers={[...bare(8, 0), frame({ maxWidth: Infinity })]}>
+              <Quiet label={welcomeCopy.cantWake} onPress={props.onCantWake} soft />
+            </VStack>
+          ) : null}
+          {view.mode === "unreachable" && view.help !== null ? (
+            <WelcomeHelp help={view.help} />
+          ) : null}
         </Section>
 
         {view.mode === "empty" || view.mode === "unreachable" ? (
@@ -154,18 +196,23 @@ export function Welcome(props: WelcomeProps): ReactNode {
                 {...(isAddress(view.signedInAs) ? { addressIn: "title" as const } : {})}
               />
             )}
-            {props.onSignOut === undefined ? null : view.switchSignIn?.kind === "different" ? (
+            {/* Signing out isn't deleting anything, so it isn't drawn red. */}
+            {props.onSignOut === undefined ? null : (
               <Button
-                label={props.signingOut ? welcomeCopy.signingOut : view.switchSignIn.label}
+                label={
+                  props.signingOut
+                    ? welcomeCopy.signingOut
+                    : view.switchSignIn?.kind === "different"
+                      ? view.switchSignIn.label
+                      : welcomeCopy.signOut
+                }
                 modifiers={[disabled(props.signingOut === true)]}
-                onPress={props.onSignOut}
-              />
-            ) : (
-              <Button
-                label={props.signingOut ? welcomeCopy.signingOut : welcomeCopy.signOut}
-                modifiers={[disabled(props.signingOut === true)]}
-                onPress={props.onSignOut}
-                role="destructive"
+                onPress={
+                  // "Use a different sign-in" is a switch, not a plain sign-out.
+                  view.switchSignIn?.kind === "different" && props.onSwitchSignIn !== undefined
+                    ? () => props.onSwitchSignIn?.()
+                    : props.onSignOut
+                }
               />
             )}
           </Section>
@@ -200,6 +247,51 @@ function Wide(props: {
           frame({ maxWidth: Infinity }),
         ]}
       >
+        {props.label}
+      </Text>
+    </Button>
+  );
+}
+
+/** What else helps, behind its label ("Still not working?"), as the desktop app keeps it. */
+function WelcomeHelp(props: {
+  readonly help: NonNullable<WelcomePresentation["help"]>;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <VStack modifiers={[...bare(8, 0), frame({ maxWidth: Infinity })]} spacing={8}>
+      <Quiet label={props.help.label} onPress={() => setOpen((was) => !was)} soft />
+      {open
+        ? props.help.tips.map((tip) => (
+            <Text key={tip} modifiers={[font({ textStyle: "subheadline" }), secondary, centred]}>
+              {tip}
+            </Text>
+          ))
+        : null}
+    </VStack>
+  );
+}
+
+/** A quiet way on beside the screen's own buttons: its words only, centred, a full touch target. */
+function Quiet(props: {
+  readonly disabled?: boolean;
+  readonly label: string;
+  readonly onPress: () => void;
+  /** The soft ink for help beside the screen's own buttons; otherwise the accent. */
+  readonly soft?: boolean;
+}): ReactNode {
+  return (
+    <Button
+      modifiers={[
+        disabled(props.disabled === true),
+        buttonStyle("borderless"),
+        controlSize("large"),
+        tint(props.soft === true ? color.textSoft : color.ember),
+        frame({ maxWidth: Infinity }),
+      ]}
+      onPress={props.onPress}
+    >
+      <Text modifiers={[font({ textStyle: "subheadline", weight: "semibold" }), centred]}>
         {props.label}
       </Text>
     </Button>

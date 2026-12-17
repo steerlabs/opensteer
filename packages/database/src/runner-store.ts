@@ -552,7 +552,7 @@ async function requireRunnerIsRevocable(
   ) {
     throw new OpensteerError({
       code: "forbidden",
-      message: "Change the main computer first, or sign out.",
+      message: "Your agents run on this computer, so it can’t be removed.",
     });
   }
 }

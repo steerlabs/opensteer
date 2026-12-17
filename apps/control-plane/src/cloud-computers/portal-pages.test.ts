@@ -20,6 +20,11 @@ const plan = {
 };
 const id = CloudComputerIdSchema.parse("cc_00000000-0000-4000-8000-000000000001");
 const words = (text: string) => escapeHtml(text);
+const account = {
+  accountHref: "/account",
+  email: "sam@example.com",
+  signOutAction: "/auth/sign-out",
+};
 
 function linux(
   state: LinuxWorkspace["state"],
@@ -27,6 +32,7 @@ function linux(
   personal = false,
 ) {
   return cloudComputerLandingBody({
+    account,
     state: {
       kind: "computer",
       plan,
@@ -57,6 +63,7 @@ describe("Cloud Computer website pages", () => {
   it("offers one computer, requires consent for Ubuntu and keeps legacy checkout unchanged", () => {
     const checkout = (personal: boolean) =>
       cloudComputerCheckoutBody({
+        account,
         plan: { ...plan, ...(personal ? { personalLinux: true as const } : {}) },
         requestId: "00000000-0000-4000-8000-000000000009",
         refusal: null,
@@ -68,6 +75,7 @@ describe("Cloud Computer website pages", () => {
     expect(current).not.toContain(" checked");
     expect(checkout(false)).not.toContain("personalLinux");
     const closed = cloudComputerLandingBody({
+      account,
       state: { kind: "offer", plan: null, deleted: false },
       refusal: null,
       notice: null,
@@ -112,6 +120,7 @@ describe("Cloud Computer website pages", () => {
 
   it("offers sign-in with the price when signed out, and never a checkout form", () => {
     const body = cloudComputerLandingBody({
+      account: null,
       state: { kind: "signed-out", plan, signInHref: "/sign-in?return=%2Fcloud-computer" },
       refusal: null,
       notice: null,
@@ -119,7 +128,7 @@ describe("Cloud Computer website pages", () => {
     expect(body).toContain("$29.00 a month");
     expect(body).toContain(words(cloudWords("cloud.point.awake.title")));
     expect(body).toContain(
-      words("Tasks and automations assigned to your Mac still need it awake."),
+      words("Tasks and automations assigned to your computer still need it awake."),
     );
     expect(body).toContain('href="/sign-in?return=%2Fcloud-computer"');
     expect(body).not.toContain("<form");
@@ -127,23 +136,28 @@ describe("Cloud Computer website pages", () => {
 
   it("links an offer to the checkout page and says when the last one was deleted", () => {
     const body = cloudComputerLandingBody({
+      account,
       state: { kind: "offer", plan, deleted: true },
       refusal: null,
       notice: null,
     });
     expect(body).toContain('href="/cloud-computer/checkout"');
     expect(body).toContain(words(cloudWords("cloud.web.deleted.detail")));
-    expect(body).not.toContain("<form");
+    expect(body).not.toMatch(/<form[^>]*action="\/cloud-computer/u);
+    // The account at its foot, with the way back to the account page.
+    expect(body).toContain("sam@example.com");
+    expect(body).toContain('href="/account">Account</a>');
   });
 
   it("says before buying what moves and what you do again", () => {
     const body = cloudComputerCheckoutBody({
+      account,
       plan,
       requestId: "00000000-0000-4000-8000-000000000009",
       refusal: null,
     });
     for (const fact of [
-      "your Mac stays one of your devices",
+      "that computer stays one of your devices",
       "keep it awake after checkout",
       "moves automatically when work finishes",
       "Sign in to your sites and AI accounts again on the Cloud Computer.",
@@ -154,11 +168,15 @@ describe("Cloud Computer website pages", () => {
 
   it("asks for one explicit click to buy, carrying the request id", () => {
     const body = cloudComputerCheckoutBody({
+      account,
       plan,
       requestId: "00000000-0000-4000-8000-000000000009",
       refusal: cloudComputerRefusal("conflict", "You already have a checkout in progress."),
     });
-    expect(body).toContain('<form method="post" action="/cloud-computer/checkout">');
+    expect(body).toContain(
+      '<form class="form" id="checkout" method="post" action="/cloud-computer/checkout">',
+    );
+    expect(body).toContain('form="checkout" type="submit">Continue to checkout</button>');
     expect(body).toContain('name="requestId" value="00000000-0000-4000-8000-000000000009"');
     expect(body).toContain('type="submit">Continue to checkout</button>');
     expect(body).toContain(words(cloudWords("cloud.web.next.inProgress")));
@@ -167,6 +185,7 @@ describe("Cloud Computer website pages", () => {
 
   it("shows setup steps without power controls while preparing", () => {
     const body = cloudComputerLandingBody({
+      account,
       state: {
         kind: "computer",
         plan,
@@ -176,7 +195,8 @@ describe("Cloud Computer website pages", () => {
       refusal: null,
       notice: null,
     });
-    expect(body).toContain(words(cloudWords("cloud.preparing.title")));
+    expect(body).toContain("Setting up your Cloud Computer");
+    expect(body).toContain('<ol class="progress"><li data-state="done">Payment confirmed</li>');
     expect(body).toContain(words(cloudWords("cloud.web.preparing.refresh")));
     expect(body).not.toContain("/cloud-computer/suspend");
     expect(body).not.toContain("/cloud-computer/delete");
@@ -184,6 +204,7 @@ describe("Cloud Computer website pages", () => {
 
   it("shows a ready computer's address, browser IP, billing and confirmed power actions", () => {
     const body = cloudComputerLandingBody({
+      account,
       state: {
         kind: "computer",
         plan,
@@ -302,6 +323,7 @@ describe("Cloud Computer website pages", () => {
 
   it("offers resume for a suspended computer and shows the store's reason", () => {
     const body = cloudComputerLandingBody({
+      account,
       state: {
         kind: "computer",
         plan,
@@ -328,6 +350,7 @@ describe("Cloud Computer website pages", () => {
 
   it("warns when it needs attention or its browser IP is paused, and opens delete after a mistyped word", () => {
     const body = cloudComputerLandingBody({
+      account,
       state: {
         kind: "computer",
         plan,
@@ -349,20 +372,21 @@ describe("Cloud Computer website pages", () => {
     expect(body).toContain("Boot failed &lt;badly&gt;");
     expect(body).toContain(words(cloudWords("cloud.ip.pausedDetail")));
     expect(body).toContain('role="alert"');
-    expect(body).toMatch(/<details class="cloud-computer__confirm" open>/u);
+    expect(body).toMatch(/<details class="confirm" open>/u);
   });
 
   it("shows an Account with Opensteer elsewhere why it cannot check out, in place", () => {
     const refusal = cloudComputerRefusal(
       "conflict",
-      "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
+      "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
       "account-opensteer-exists",
     );
     expect(refusal).toEqual({
       sentence: "Opensteer already runs on another computer.",
-      next: "To move it there, choose Change… next to Main computer in Devices.",
+      next: "To move it there, open Devices and choose Change… next to Your agents run on.",
     });
     const body = cloudComputerCheckoutBody({
+      account,
       plan,
       requestId: "00000000-0000-4000-8000-000000000009",
       refusal,

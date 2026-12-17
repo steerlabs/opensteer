@@ -678,6 +678,57 @@ const migrationProvider = {
           );
         },
       },
+      // An app's grant outlives the browser session that approved it: signing a browser out
+      // ends that session's access tokens, never the Opensteer apps it signed in.
+      "0072_app_grants_outlive_browser_sessions": {
+        async up(db) {
+          // These tables serve every sign-in. Wait briefly for their locks, or fail and let the
+          // next start try again, rather than queue every request behind a long transaction.
+          await sql`set local lock_timeout = '10s'`.execute(db);
+          // NOT VALID: no scan of existing rows while the tables are locked. Every row already
+          // met the constraint this replaces; `validateDeferredConstraints` confirms it after.
+          await sql`alter table public.oauth_refresh_token
+            drop constraint oauth_refresh_token_session_id_fkey,
+            add constraint oauth_refresh_token_session_id_fkey foreign key (session_id)
+              references public.auth_sessions(id) on delete set null not valid`.execute(db);
+          // A grant from before Better Auth 1.7 names no authorization code, so it is known only
+          // by the browser session it is bound to, and its tokens say only that session. When
+          // the session ends, the grant takes a name made of the app and that session, which
+          // the tokens it already issued still carry, and which every renewal keeps. Grants
+          // still bound to a live session are left exactly as they are, so a previous release
+          // serving beside this one reads them as it always has.
+          await sql`create function public.name_legacy_app_grants() returns trigger
+            language plpgsql as $$
+            begin
+              update public.oauth_refresh_token
+                set authorization_code_id = 'legacy:' || client_id || ':' || old.id
+                where session_id = old.id and authorization_code_id is null;
+              return old;
+            end
+            $$`.execute(db);
+          await sql`create trigger auth_sessions_name_legacy_app_grants
+            before delete on public.auth_sessions
+            for each row execute function public.name_legacy_app_grants()`.execute(db);
+        },
+      },
+      // Which browser session each browser grant came from, so the Opensteer it opened can
+      // learn when that browser signed out.
+      "0073_browser_grants": {
+        async up(db) {
+          // Its foreign keys briefly lock sessions and deployments; as in 0072, wait only so long.
+          await sql`set local lock_timeout = '10s'`.execute(db);
+          await sql`create table public.account_host_browser_grants (
+            grant_id text primary key,
+            deployment_id text not null references public.deployments(id) on delete cascade,
+            account_session_id text not null references public.auth_sessions(id) on delete cascade,
+            created_at timestamptz not null
+          )`.execute(db);
+          await sql`create index account_host_browser_grants_deployment
+            on public.account_host_browser_grants (deployment_id)`.execute(db);
+          await sql`create index account_host_browser_grants_session
+            on public.account_host_browser_grants (account_session_id)`.execute(db);
+        },
+      },
     };
   },
 };
@@ -688,8 +739,34 @@ export async function migrateControlPlaneToLatest(
   const migrator = new Migrator({ db: database, provider: migrationProvider });
   const result = await migrator.migrateToLatest();
   assertMigrationSucceeded(result);
+  await validateDeferredConstraints(database);
   return result;
 }
+
+/**
+ * Checks the existing rows of constraints a migration added NOT VALID. Every pending migration
+ * runs in one transaction, so this runs after it commits, one statement each: validating takes
+ * only a lock that lets reads and writes go on. A constraint already valid is skipped.
+ */
+async function validateDeferredConstraints(
+  database: Kysely<ControlPlaneDatabaseSchema>,
+): Promise<void> {
+  for (const [table, name] of deferredConstraints) {
+    const pending = await sql`
+      select 1 from pg_constraint
+        where conrelid = ${`public.${table}`}::regclass and conname = ${name} and not convalidated
+    `.execute(database);
+    if (pending.rows.length === 0) continue;
+    await sql`alter table ${sql.table(`public.${table}`)} validate constraint ${sql.ref(name)}`.execute(
+      database,
+    );
+  }
+}
+
+/** Constraints a migration added NOT VALID, by table and name. */
+const deferredConstraints = [
+  ["oauth_refresh_token", "oauth_refresh_token_session_id_fkey"],
+] as const;
 
 /** Migrates to exactly `target`, the name of one migration, as a stack at that release is. */
 export async function migrateControlPlaneTo(

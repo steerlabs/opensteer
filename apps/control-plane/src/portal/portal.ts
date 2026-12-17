@@ -1,30 +1,32 @@
 import { registerCloudComputerPortal } from "../cloud-computers/portal-routes.js";
-import { cloudComputerPortalPath } from "../cloud-computers/portal-pages.js";
+import {
+  cloudComputerBillingPortalPath,
+  cloudComputerCheckoutPortalPath,
+  cloudComputerPortalPath,
+  cloudComputerReason,
+  cloudComputerSetupBody,
+} from "../cloud-computers/portal-pages.js";
 import type { CloudComputerStore } from "../cloud-computers/store.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
+  AccountDeploymentSchema,
   accountUnderstands,
+  cloudComputerPriceLine,
   IssuePersonalHostAccountLinkChallengeRequestSchema,
   CompletePersonalHostAccountLinkRequestSchema,
-  AccountDeploymentSchema,
   ControlPlaneAccountIdSchema,
+  destinationReady,
   IssueAccountHostSessionGrantResponseSchema,
-  homeKindWords,
-  homesListTitle,
-  isCanonicalPersonalHome,
-  type AccountDeploymentDirectoryEntry,
+  openableOpensteers,
+  opensteerDestination,
+  type AccountDeployment,
+  type CloudComputerView,
+  type ControlPlaneAccountId,
+  type Opensteer,
 } from "@opensteer/control-plane-protocol";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { DeploymentIdSchema, opensteerMobileClient } from "@opensteer/core";
 import { sessionExchangePath } from "@opensteer/protocol";
-import {
-  deploymentStatusFromAccountDirectory,
-  deploymentStatusFromPersonalConnect,
-  deploymentStatusLabel,
-  deploymentStatusSelectable,
-  deploymentStatusTone,
-  type DeploymentStatusInfo,
-} from "@opensteer/protocol/deployment-status";
 import type { BrowserPageFonts } from "@opensteer/shared/browserPage";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { z } from "zod";
@@ -36,7 +38,9 @@ import {
 } from "../auth/auth.js";
 import {
   appendSetCookie,
+  crossSiteFormReferrerPolicy,
   expiredCookie,
+  parseForm,
   readCookie,
   requireExactOrigin,
   serializeCookie,
@@ -44,21 +48,28 @@ import {
 import { ControlPlaneError } from "../server/errors.js";
 import type { PersonalRemoteAccountService } from "../account/personal-remote-account.js";
 import {
+  accountBody,
   accountDeletedBody,
   browserPagePolicyWithScript,
+  cantOpenBody,
+  chooseBody,
   deleteAccountBody,
   differentAccountBody,
+  installBody,
+  openingBody,
   openPhoneBody,
-  personalHandoffBody,
   personalLinkBody,
-  placeRow,
-  portalHomeBody,
   portalRestartBody,
   sendBrowserPage,
-  signedOutBody,
+  signingOutBody,
+  statePath,
+  welcomeBody,
+  whereBody,
+  type SignedInAccount,
 } from "./pages.js";
 import { type PortalSession, type PortalSessionStore } from "./portal-sessions.js";
 import type { ControlPlaneStore } from "../database/store.js";
+import { browserPlatform, isHandheld } from "./platform.js";
 
 /** First-party public client the portal uses against the Account host. */
 export const portalOAuthClientId = "opensteer-portal";
@@ -67,10 +78,19 @@ export const portalOAuthScopes = ["openid", "deployments:read", "deployments:wri
 export const portalSignInPath = "/auth/sign-in";
 export const portalCallbackPath = "/auth/callback";
 export const portalSignOutPath = "/auth/sign-out";
+export const portalAccountPath = "/account";
 export const portalDeleteAccountPath = "/account/delete";
+export const portalInstallPath = "/install";
 export const portalPersonalConnectPath = (deploymentId: string) =>
   `/deployments/${encodeURIComponent(deploymentId)}/connect`;
 const portalFlowLifetimeMilliseconds = 10 * 60 * 1_000;
+/** How often the page following a Cloud Computer's setup loads `/` again, in seconds. */
+const cloudSetupRefreshSeconds = 5;
+const renewalDay = new Intl.DateTimeFormat("en-US", {
+  month: "long",
+  day: "numeric",
+  timeZone: "UTC",
+});
 const maximumReturnPathLength = 512;
 const silentSignInErrors = new Set([
   "login_required",
@@ -80,6 +100,8 @@ const silentSignInErrors = new Set([
 ]);
 
 const SignInQuerySchema = z.strictObject({
+  /** Continue with Apple or Google: that provider's own sign-in comes next, never a page of choices. */
+  provider: z.enum(["apple", "google"]).optional(),
   reauthenticate: z.literal("1").optional(),
   silent: z.literal("1").optional(),
   return: z.string().max(maximumReturnPathLength).optional(),
@@ -108,14 +130,21 @@ type PortalFlow = z.infer<typeof FlowSchema>;
 interface PortalDependencies {
   readonly accountDeletion: AccountDeletionService;
   readonly auth: ControlPlaneAuth;
+  /** True when the Account offers Sign in with Apple. */
+  readonly appleSignIn?: boolean;
   /** Present when this Account offers Cloud Computers. */
   readonly cloudComputers?: CloudComputerStore;
-  /** Where "Get the desktop app" points; without it the row is absent. */
+  /** Where the computer app downloads from; without it no page offers a download. */
   readonly desktopDownloadUrl?: string;
   readonly iosAppUrl?: string;
   readonly androidAppUrl?: string;
   /** The app's typefaces, when this process serves them. */
   readonly fonts?: BrowserPageFonts;
+  /**
+   * The account an Opensteer's own address (its Connect route) belongs to, when it is one; a
+   * page there may sign that account out of this browser.
+   */
+  readonly routeOwner?: (origin: string) => Promise<ControlPlaneAccountId | null>;
   readonly portalOrigin: URL;
   readonly portalSessions: PortalSessionStore;
   readonly personalRemoteAccount?: PersonalRemoteAccountService;
@@ -140,9 +169,9 @@ export interface PortalRouter {
  * callback, and every later read goes straight to the control-plane database
  * with the Account identity that callback established.
  *
- * The signed-in shape is deliberately flat. `GET /` renders the Account's
- * Deployments and never redirects into one of them, however few there are:
- * a predictable front door beats a clever one.
+ * `GET /` takes a signed-in person straight to their one Opensteer, or says why it can't open
+ * and what fixes it; with none yet it asks where their agents should run. `destination.ts`
+ * decides which; the account page lives at `/account`.
  */
 export function createPortalRouter(dependencies: PortalDependencies): PortalRouter {
   const origin = dependencies.portalOrigin;
@@ -180,76 +209,241 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     return session;
   }
 
-  async function renderPortal(
+  const signedIn = (session: PortalSession): SignedInAccount => ({
+    email: session.email,
+    signOutAction: portalSignOutPath,
+  });
+  const cloudHref = dependencies.cloudComputers ? cloudComputerPortalPath : null;
+
+  /** The account's Opensteers that can be opened, and where `/` goes from them. */
+  async function destinationFor(accountId: ControlPlaneAccountId) {
+    const [deployments, computers] = await Promise.all([
+      store.listDeployments(accountId),
+      // Only to tell a Cloud Computer from a computer, and to follow one being set up: when
+      // this read fails, every Opensteer is told by what its own record says.
+      dependencies.cloudComputers?.listForAccount(accountId).catch(() => null) ??
+        ([] as readonly CloudComputerView[]),
+    ]);
+    const opensteers = openableOpensteers(deployments, computers);
+    return { computers, opensteers, destination: opensteerDestination(opensteers, computers) };
+  }
+
+  async function renderDestination(
+    request: FastifyRequest,
     reply: FastifyReply,
     session: PortalSession,
   ): Promise<string | FastifyReply> {
     const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
-    const [deployments, computers] = await Promise.all([
-      store.listDeployments(accountId),
-      // Only to name each Home's kind: the list still draws when this read fails, and then
-      // names no kind it cannot know. A service with no Cloud Computers has none to list.
-      dependencies.cloudComputers?.listForAccount(accountId).catch(() => null) ?? [],
-    ]);
-    const cloud = new Set(
-      (computers ?? []).flatMap((computer) =>
-        computer.deploymentId ? [computer.deploymentId] : [],
-      ),
-    );
+    const { computers, destination } = await destinationFor(accountId);
+    const account = signedIn(session);
+    switch (destination.kind) {
+      case "where":
+        return renderWhere(request, reply, session);
+      case "cloud-setup":
+        // A plain timed reload follows setup without a script, and opens Opensteer once it's on.
+        void reply.header("refresh", `${cloudSetupRefreshSeconds}; url=/`);
+        return sendBrowserPage(reply, {
+          body: cloudComputerSetupBody({
+            account: { ...account, accountHref: portalAccountPath },
+            computer: destination.computer,
+            portalHost: origin.host,
+          }),
+          fonts,
+          title: "Setting up your Cloud Computer · Opensteer",
+        });
+      case "cloud-stopped":
+        return sendCantOpen(reply, account, {
+          cloudReason: cloudComputerReason(destination.computer),
+          kind: "cloud",
+          name: "Cloud Computer",
+          reason: "cloud-stopped",
+        });
+      case "cant-open":
+      case "open":
+        return openOrSayWhy(reply, session, destination.opensteer, computers);
+      case "choose":
+        return sendBrowserPage(reply, {
+          body: chooseBody({
+            account,
+            accountHref: portalAccountPath,
+            connectPath: portalPersonalConnectPath,
+            opensteers: destination.opensteers,
+          }),
+          fonts,
+          title: "Choose which Opensteer to open · Opensteer",
+        });
+    }
+  }
+
+  /**
+   * Opens one of the account's Opensteers, or says why it can't, by the shared classifier's word
+   * on it: from `/` and from any page that posts to open it again alike.
+   */
+  async function openOrSayWhy(
+    reply: FastifyReply,
+    session: PortalSession,
+    { entry, kind, reach }: Opensteer,
+    computers: readonly CloudComputerView[] | null,
+  ): Promise<string | FastifyReply> {
+    if ("cant" in reach) {
+      const stopped = computers?.find((computer) => computer.deploymentId === entry.id);
+      return sendCantOpen(reply, signedIn(session), {
+        ...(stopped && (stopped.status === "suspended" || stopped.status === "needs_attention")
+          ? { cloudReason: cloudComputerReason(stopped) }
+          : {}),
+        kind,
+        name: entry.name,
+        reason: reach.cant,
+      });
+    }
+    if (reach.open === "origin") return reply.redirect(reach.origin, 303);
+    // The classifier reads only a record this parses.
+    return openPersonal(reply, session, AccountDeploymentSchema.parse(entry));
+  }
+
+  function sendCantOpen(
+    reply: FastifyReply,
+    account: SignedInAccount,
+    input: Pick<Parameters<typeof cantOpenBody>[0], "cloudReason" | "kind" | "name" | "reason">,
+  ): string {
     return sendBrowserPage(reply, {
-      body: portalHomeBody({
-        account: {
-          displayName: session.displayName || null,
-          email: session.email,
-          ...(session.signInProvider ? { signInProvider: session.signInProvider } : {}),
-        },
-        deleteAccountHref: portalDeleteAccountPath,
-        desktopDownloadUrl: dependencies.desktopDownloadUrl ?? null,
-        rows: deployments.map((deployment) =>
-          deploymentCard(
-            deployment,
-            cloud.has(deployment.id) ? "cloud" : computers === null ? "unknown" : "not-cloud",
-          ),
-        ),
-        signOutAction: portalSignOutPath,
-        cloudComputerHref: dependencies.cloudComputers ? cloudComputerPortalPath : null,
-        cloudOffer: dependencies.cloudComputers?.offer ?? null,
+      body: cantOpenBody({ account, accountHref: portalAccountPath, cloudHref, ...input }),
+      fonts,
+      title: "Opensteer can’t open · Opensteer",
+    });
+  }
+
+  /** Signed in with no Opensteer yet: where should the agents run? */
+  function renderWhere(request: FastifyRequest, reply: FastifyReply, session: PortalSession) {
+    const offer = dependencies.cloudComputers?.offer ?? null;
+    const nonce = randomBytes(18).toString("base64url");
+    return sendBrowserPage(reply, {
+      body: whereBody({
+        account: signedIn(session),
+        checkoutHref: offer ? cloudComputerCheckoutPortalPath : null,
+        cloudPrice: offer
+          ? {
+              price: cloudComputerPriceLine(offer, "en-US").price,
+              interval: offer.interval ?? null,
+            }
+          : null,
+        downloadUrl: dependencies.desktopDownloadUrl ?? null,
+        nonce,
+        platform: browserPlatform(request.headers),
       }),
       fonts,
-      layout: "app",
-      title: homesListTitle,
+      policy: browserPagePolicyWithScript(nonce, ["connect-src 'self'"]),
+      title: "Where should your agents run? · Opensteer",
     });
   }
 
   /**
-   * The front door, and also where a silent entry attempt lands when the
-   * Account host answers "nobody is signed in". Both are ordinary moments, so
-   * both get the same calm page and the same single action; only the sentence
-   * changes, because "you are signed out" is true in one case and not the other.
+   * Signed out: the welcome. A silent sign-in that found nobody signed in lands here too,
+   * because "nobody is signed in" is the ordinary signed-out moment.
    */
-  function renderSignedOut(
-    reply: FastifyReply,
-    options: { readonly ended?: boolean } = {},
-  ): string {
+  function renderWelcome(request: FastifyRequest, reply: FastifyReply): string {
+    const platform = browserPlatform(request.headers);
+    const getAppHref = isHandheld(platform)
+      ? platform === "android"
+        ? dependencies.androidAppUrl
+        : dependencies.iosAppUrl
+      : dependencies.desktopDownloadUrl;
     return sendBrowserPage(reply, {
-      body: signedOutBody({
-        ended: options.ended === true,
-        signInHref: portalSignInPath,
-        ...(dependencies.desktopDownloadUrl
-          ? { desktopDownloadUrl: dependencies.desktopDownloadUrl }
-          : {}),
+      body: welcomeBody({
+        appleSignIn: dependencies.appleSignIn === true,
+        ...(getAppHref ? { getAppHref } : {}),
+        signInPath: portalSignInPath,
       }),
       fonts,
-      layout: "card",
       preconnect: publicOrigin.origin,
       title: "Opensteer",
+    });
+  }
+
+  /** A one-use grant for this account at that computer's route, posted there from this page. */
+  async function openPersonal(
+    reply: FastifyReply,
+    session: PortalSession,
+    deployment: AccountDeployment,
+  ): Promise<string> {
+    // The classifier opens only an Opensteer reached through its route there.
+    if (deployment.reachability !== "routed" || !deployment.connectRoute)
+      throw new Error("Only an Opensteer reached through its route opens there");
+    const service = dependencies.personalRemoteAccount;
+    if (!service) {
+      throw new ControlPlaneError(
+        "unavailable",
+        "Opening Opensteer from the website isn’t available right now.",
+      );
+    }
+    const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
+    const issued = IssueAccountHostSessionGrantResponseSchema.parse(
+      await service.issueSessionGrant(
+        accountId,
+        deployment.id,
+        {
+          clientSurface: "browser",
+          expectedAuthority: deployment.authorityEnvelope.document,
+          expectedRoute: deployment.connectRoute,
+          portalOrigin: origin.origin,
+          targetKind: "personal-connect",
+        },
+        session.accountSessionCreatedAt,
+        session.accountSessionId,
+      ),
+    );
+    const routeOrigin = deployment.connectRoute.document.route.origin;
+    const nonce = randomBytes(18).toString("base64url");
+    // Opensteer's address takes the grant only from this site's origin.
+    void reply.header("referrer-policy", crossSiteFormReferrerPolicy);
+    return sendBrowserPage(reply, {
+      body: openingBody({
+        action: new URL(sessionExchangePath, routeOrigin).toString(),
+        // The grant is good once: opening again from this page asks this site for a new one.
+        again: portalPersonalConnectPath(deployment.id),
+        grant: issued.grant,
+        name: deployment.name,
+        nonce,
+      }),
+      fonts,
+      policy: browserPagePolicyWithScript(nonce, [`form-action 'self' ${routeOrigin}`]),
+      title: "Opening Opensteer",
+    });
+  }
+
+  async function renderAccount(reply: FastifyReply, session: PortalSession): Promise<string> {
+    const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
+    const { computers, opensteers } = await destinationFor(accountId);
+    const computer = computers?.find((candidate) => candidate.status !== "deleted");
+    const plan = dependencies.cloudComputers?.plan;
+    return sendBrowserPage(reply, {
+      body: accountBody({
+        account: signedIn(session),
+        ...(session.signInProvider ? { signInProvider: session.signInProvider } : {}),
+        opensteer: opensteers.length > 1 ? "choose" : (opensteers[0] ?? null),
+        connectPath: portalPersonalConnectPath,
+        cloud:
+          computer && plan
+            ? {
+                plan: cloudComputerPriceLine(plan, "en-US").line,
+                renews: computer.renewsAt
+                  ? `renews ${renewalDay.format(new Date(computer.renewsAt))}`
+                  : null,
+                billingHref: cloudComputerBillingPortalPath,
+                pageHref: cloudComputerPortalPath,
+              }
+            : null,
+        deleteHref: portalDeleteAccountPath,
+      }),
+      fonts,
+      title: "Your Opensteer account",
     });
   }
 
   async function renderDeleteAccount(
     reply: FastifyReply,
     session: PortalSession,
-    failed: boolean,
+    again?: "failed" | "signed-in-again",
   ): Promise<string> {
     const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
     const [owned, computers, deletionView] = await Promise.all([
@@ -268,8 +462,10 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
               deployment.reachability === "routed" && !cloudDeployments.has(deployment.id),
           )
           .map((deployment) => deployment.name),
+        confirm: deleteConfirmation(session),
         email: session.email,
-        failed,
+        ...(again ? { again } : {}),
+        keepHref: portalAccountPath,
         mainComputerCurrent: deletionView.mainComputerCurrent,
         // A Cloud Computer is said for itself, never as a server that stops signing people in.
         servers: owned
@@ -281,8 +477,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         cloudComputer: live.length > 0,
       }),
       fonts,
-      layout: "card",
-      title: "Delete Account · Opensteer",
+      title: "Delete your account · Opensteer",
     });
   }
 
@@ -290,12 +485,12 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     return sendBrowserPage(reply.code(400), {
       body: portalRestartBody(portalSignInPath),
       fonts,
-      layout: "plain",
       title: "Start sign-in again · Opensteer",
     });
   }
 
   async function establishSession(
+    request: FastifyRequest,
     reply: FastifyReply,
     flow: PortalFlow,
     code: string,
@@ -305,13 +500,16 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       return sendBrowserPage(reply.code(409), {
         body: differentAccountBody(flow.returnPath ?? "/"),
         fonts,
-        layout: "plain",
-        title: "Different Account · Opensteer",
+        title: "That’s a different account · Opensteer",
       });
     }
-    const created = await portalSessions.create({
+    // This browser's earlier sign-in ends in the same transaction as this one begins, and the
+    // Account session that proved it. The Opensteer tabs it opened stay open for the same person
+    // and close for anyone else.
+    const created = await portalSessions.signIn({
       accountId: identity.accountId,
       accountSessionId: identity.accountSessionId,
+      replacing: readCookie(request, sessionCookieName),
     });
     appendSetCookie(reply, sessionCookie(created.token, created.expiresAt));
     return reply.redirect(flow.returnPath ?? "/", 303);
@@ -364,8 +562,8 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     async home(request, reply) {
       void reply.header("cache-control", "no-store");
       const session = await readSession(request, reply);
-      if (session) return renderPortal(reply, session);
-      return renderSignedOut(reply);
+      if (session) return renderDestination(request, reply, session);
+      return renderWelcome(request, reply);
     },
 
     register(app: FastifyInstance): void {
@@ -376,6 +574,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       };
 
       registerCloudComputerPortal(app, {
+        accountPath: portalAccountPath,
         cloudComputers: dependencies.cloudComputers,
         openHome: async (accountId, deploymentId) => {
           const home = await store.deploymentForAccount(accountId, deploymentId);
@@ -389,6 +588,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         portalOrigin: origin,
         readSession,
         signInPath: portalSignInPath,
+        signOutPath: portalSignOutPath,
       });
 
       app.get("/mac", async (request, reply) => {
@@ -402,15 +602,58 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         return sendBrowserPage(reply, {
           body: openPhoneBody({
             nonce,
+            platform: browserPlatform(request.headers),
             scheme: opensteerMobileClient.applicationId,
             ...(dependencies.iosAppUrl ? { iosAppUrl: dependencies.iosAppUrl } : {}),
             ...(dependencies.androidAppUrl ? { androidAppUrl: dependencies.androidAppUrl } : {}),
           }),
           fonts,
-          layout: "card",
           policy: browserPagePolicyWithScript(nonce),
-          title: "Open Opensteer on this phone",
+          title: "Use Opensteer on this phone · Opensteer",
         });
+      });
+
+      const signInReturning = (reply: FastifyReply, returnPath: string) =>
+        reply.redirect(`${portalSignInPath}?${new URLSearchParams({ return: returnPath })}`, 303);
+
+      app.get(portalAccountPath, async (request, reply) => {
+        guard(request);
+        void reply.header("cache-control", "no-store");
+        const session = await readSession(request, reply);
+        if (!session) return signInReturning(reply, portalAccountPath);
+        return renderAccount(reply, session);
+      });
+
+      // After the download starts: how to install it here, while the page waits for Opensteer.
+      app.get(portalInstallPath, async (request, reply) => {
+        guard(request);
+        void reply.header("cache-control", "no-store");
+        const session = await readSession(request, reply);
+        if (!session) return signInReturning(reply, portalInstallPath);
+        const nonce = randomBytes(18).toString("base64url");
+        return sendBrowserPage(reply, {
+          body: installBody({
+            account: signedIn(session),
+            downloadUrl: dependencies.desktopDownloadUrl ?? null,
+            nonce,
+            platform: browserPlatform(request.headers),
+          }),
+          fonts,
+          policy: browserPagePolicyWithScript(nonce, ["connect-src 'self'"]),
+          title: "Install Opensteer · Opensteer",
+        });
+      });
+
+      // What a waiting page asks every few seconds: would `/` open Opensteer now?
+      app.get(statePath, async (request, reply) => {
+        guard(request);
+        void reply.header("cache-control", "no-store");
+        const session = await readSession(request, reply);
+        if (!session) return { ready: false };
+        const { destination } = await destinationFor(
+          ControlPlaneAccountIdSchema.parse(session.accountId),
+        );
+        return { ready: destinationReady(destination) };
       });
 
       app.get("/personal-host-link", async (request, reply) => {
@@ -440,13 +683,12 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         void reply.header("referrer-policy", "no-referrer");
         return sendBrowserPage(reply, {
           body: personalLinkBody({
-            account: { displayName: session.displayName || null, email: session.email },
+            account: { email: session.email },
             computerOrigin: query.origin,
             nonce,
             script: personalLinkScript(JSON.stringify(scriptParameters).replace(/</gu, "\\u003c")),
           }),
           fonts,
-          layout: "card",
           policy: browserPagePolicyWithScript(nonce, ["connect-src 'self'"]),
           title: "Link this computer · Opensteer",
         });
@@ -507,6 +749,8 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           scope: portalOAuthScopes.join(" "),
           state: flow.state,
           ...(query.silent === "1" ? { prompt: "none" } : {}),
+          // A chosen provider is honoured even where this browser is still signed in as someone.
+          ...(query.provider ? { prompt: "login", provider: query.provider } : {}),
           ...(query.reauthenticate ? { max_age: "0", prompt: "login" } : {}),
         }).toString();
         appendSetCookie(reply, flowCookie(flow));
@@ -529,14 +773,12 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         }
         if (query.error) {
           // A silent refusal returns to the ordinary signed-out page.
-          if (silentSignInErrors.has(query.error)) {
-            return renderSignedOut(reply, { ended: true });
-          }
+          if (silentSignInErrors.has(query.error)) return renderWelcome(request, reply);
           return renderRestart(reply);
         }
         if (!query.code) return renderRestart(reply);
         try {
-          return await establishSession(reply, flow, query.code);
+          return await establishSession(request, reply, flow, query.code);
         } catch (error) {
           if (error instanceof ControlPlaneError && error.status < 500) {
             return renderRestart(reply);
@@ -548,13 +790,31 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       app.post(portalSignOutPath, async (request, reply) => {
         guard(request);
         void reply.header("cache-control", "no-store");
-        requireExactOrigin(request, origin.origin);
+        // Opensteer at its own address signs its owner out here too. Its post comes from that
+        // address; the same post again from this site, below, names it in the form.
+        const from = request.headers.origin;
+        const route = (from === origin.origin ? parseForm(request.body).route : from) || undefined;
+        const owner = route ? await dependencies.routeOwner?.(route) : undefined;
+        if (route && !owner)
+          throw new ControlPlaneError("forbidden", "Request origin is not allowed");
+        if (!route) requireExactOrigin(request, origin.origin);
         const token = readCookie(request, sessionCookieName);
-        const revoked = token ? await portalSessions.delete(token) : undefined;
-        // One sign-out is authoritative: the Account session that proved this
-        // portal session goes with it, and its cascade removes any other portal
-        // session that shares it.
-        if (revoked) await store.revokeAccountSession(revoked.accountId, revoked.accountSessionId);
+        if (route && !token && from !== origin.origin) {
+          // Its post leaves this site's cookie behind: the same post again, from here, carries it.
+          const nonce = randomBytes(18).toString("base64url");
+          return sendBrowserPage(reply, {
+            body: signingOutBody({ action: portalSignOutPath, nonce, route }),
+            fonts,
+            policy: browserPagePolicyWithScript(nonce, ["form-action 'self'"]),
+            title: "Signing out · Opensteer",
+          });
+        }
+        // An Opensteer signs out only its owner: whoever else signed in here since stays.
+        if (route && token && (await portalSessions.read(token))?.accountId !== owner)
+          return reply.redirect("/", 303);
+        // One sign-out is authoritative: the Account session that proved this portal session
+        // ends, and with it every portal session it proved and every tab it opened.
+        if (token) await portalSessions.signOut(token);
         appendSetCookie(reply, clearSessionCookie());
         return reply.redirect("/", 303);
       });
@@ -580,7 +840,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         guard(request);
         void reply.header("cache-control", "no-store");
         const session = await provenSessionOrRedirect(request, reply);
-        return session ? renderDeleteAccount(reply, session, false) : reply;
+        return session ? renderDeleteAccount(reply, session) : reply;
       });
 
       app.post(portalDeleteAccountPath, async (request, reply) => {
@@ -589,6 +849,11 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         requireExactOrigin(request, origin.origin);
         const session = await provenSessionOrRedirect(request, reply);
         if (!session) return reply;
+        // A page left open across a sign-in, perhaps to another account, deletes nothing: it
+        // shows the confirmation again, for whoever is signed in now.
+        const confirm = parseForm(request.body).confirm ?? "";
+        if (!matchesState(deleteConfirmation(session), confirm))
+          return renderDeleteAccount(reply.code(409), session, "signed-in-again");
         const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
         // Said on the page that follows: its cancellation and removal finish after the Account.
         const cloudComputer = (
@@ -598,7 +863,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
           await dependencies.accountDeletion.delete(accountId);
         } catch (error) {
           if (!(error instanceof ControlPlaneError)) throw error;
-          return renderDeleteAccount(reply.code(error.status), session, true);
+          return renderDeleteAccount(reply.code(error.status), session, "failed");
         }
         // Reading the session refreshed its cookie; only the expiry may reach the browser.
         void reply.removeHeader("set-cookie");
@@ -606,7 +871,6 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         return sendBrowserPage(reply, {
           body: accountDeletedBody({ cloudComputer }),
           fonts,
-          layout: "plain",
           title: "Account deleted · Opensteer",
         });
       });
@@ -617,51 +881,27 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         requireExactOrigin(request, origin.origin);
         const session = await readSession(request, reply);
         if (!session) return reply.redirect(portalSignInPath, 303);
-        const service = dependencies.personalRemoteAccount;
-        if (!service) {
-          throw new ControlPlaneError(
-            "unavailable",
-            "Opening your Mac Home from the website isn’t available right now.",
-          );
-        }
         const { deploymentId } = PersonalConnectParamsSchema.parse(request.params);
-        const accountId = ControlPlaneAccountIdSchema.parse(session.accountId);
-        const deployment = await store.deploymentForAccount(accountId, deploymentId);
-        if (
-          !deployment ||
-          deployment.lifecycle !== "active" ||
-          deployment.reachability !== "routed" ||
-          !deployment.connectRoute ||
-          personalConnectStatus(deployment).status !== "ready"
-        ) {
-          throw new ControlPlaneError(
-            "conflict",
-            "That computer can’t be reached right now. Make sure it’s awake with Opensteer open, then try again.",
-          );
-        }
-        const issued = IssueAccountHostSessionGrantResponseSchema.parse(
-          await service.issueSessionGrant(
-            accountId,
-            deployment.id,
-            {
-              clientSurface: "browser",
-              expectedAuthority: deployment.authorityEnvelope.document,
-              expectedRoute: deployment.connectRoute,
-              portalOrigin: origin.origin,
-              targetKind: "personal-connect",
-            },
-            session.accountSessionCreatedAt,
-          ),
+        const { computers, opensteers } = await destinationFor(
+          ControlPlaneAccountIdSchema.parse(session.accountId),
         );
-        return sendPersonalConnectHandoff(reply, {
-          deploymentName: deployment.name,
-          fonts,
-          grant: issued.grant,
-          routeOrigin: deployment.connectRoute.document.route.origin,
-        });
+        const opensteer = opensteers.find(({ entry }) => entry.id === deploymentId);
+        // One this account can't open at all any more: the home says what it can.
+        if (!opensteer) return reply.redirect("/", 303);
+        return openOrSayWhy(reply, session, opensteer, computers);
       });
     },
   };
+}
+
+/**
+ * What a delete confirmation carries back: it names the account and the sign-in it was shown to,
+ * and says nothing of either. Deleting also needs a recent sign-in, so it is short-lived too.
+ */
+function deleteConfirmation(session: PortalSession): string {
+  return createHash("sha256")
+    .update(`opensteer-delete-account\0${session.accountId}\0${session.accountSessionId}`)
+    .digest("base64url");
 }
 
 export function portalCallbackUri(origin: URL): string {
@@ -710,152 +950,10 @@ function normalizedApexDomain(value: string): string {
 }
 
 /**
- * The portal renders the same Directory row as the Desktop app: what the place
- * runs on, its name, the honest explanation when it cannot be opened, and a
- * status only when the directory has evidence for one.
- */
-export function deploymentCard(
-  deployment: AccountDeploymentDirectoryEntry,
-  /**
-   * What the Account's own read of Cloud Computers says of this Home: one of them, none of them,
-   * or nothing known because the read failed.
-   * How a Home is reached never says what it is.
-   */
-  cloud: "cloud" | "not-cloud" | "unknown" = "not-cloud",
-): string {
-  const current = currentAccountDeployment(deployment);
-  const statusInfo = accountDeploymentStatus(deployment, current !== null);
-  const selectable =
-    current !== null &&
-    (statusInfo === null || deploymentStatusSelectable(statusInfo.status)) &&
-    deployment.lifecycle === "active";
-  const personal = deployment.reachability === "routed";
-  return placeRow({
-    control: !selectable
-      ? { kind: "none" }
-      : personal
-        ? statusInfo?.status === "ready"
-          ? { action: portalPersonalConnectPath(deployment.id), kind: "post" }
-          : { kind: "none" }
-        : { href: deploymentOrigin(deployment.authority.canonicalOrigin), kind: "link" },
-    id: deployment.id,
-    ...placeKind(deployment, cloud),
-    name: deployment.name,
-    status: statusInfo
-      ? {
-          label: deploymentStatusLabel(statusInfo.status),
-          reason: statusInfo.reason,
-          tone: deploymentStatusTone(statusInfo.status),
-        }
-      : null,
-  });
-}
-
-/**
- * A Home's kind on its row. A Home reached through its Mac is the person's Mac; one at its own
- * address that its signed record calls personal is a Cloud Computer when the Account lists it
- * as one, and a server of theirs otherwise. Anything else at its own address (a retired team
- * server's row the person has not removed yet), and any Home when the Account's read of its
- * Cloud Computers failed, shows no kind rather than a wrong one.
- */
-function placeKind(
-  deployment: AccountDeploymentDirectoryEntry,
-  cloud: "cloud" | "not-cloud" | "unknown",
-): {
-  readonly kind: "personal" | "cloud" | "server" | "unknown";
-  readonly kindLabel: string;
-} {
-  if (cloud === "cloud") return { kind: "cloud", kindLabel: homeKindWords("cloud").label };
-  if (deployment.reachability === "routed")
-    return { kind: "personal", kindLabel: homeKindWords("mac").label };
-  return cloud === "unknown" || !isCanonicalPersonalHome(deployment)
-    ? { kind: "unknown", kindLabel: homeKindWords("unknown").label }
-    : { kind: "server", kindLabel: homeKindWords("server").label };
-}
-
-function currentAccountDeployment(deployment: AccountDeploymentDirectoryEntry) {
-  const { authority: _authority, ...current } = deployment;
-  return AccountDeploymentSchema.safeParse(current).data ?? null;
-}
-
-/** Where an AccountDeployment currently *is*, in the one status vocabulary. */
-function accountDeploymentStatus(
-  deployment: AccountDeploymentDirectoryEntry,
-  compatible: boolean,
-): DeploymentStatusInfo | null {
-  return deploymentStatusFromAccountDirectory({
-    compatible,
-    reachability: deployment.reachability,
-    ...(deployment.reachability === "routed"
-      ? {
-          hasConnectRoute: deployment.connectRoute !== null,
-          livenessExpiresAt: deployment.lastSeenAt?.expiresAt ?? null,
-        }
-      : {}),
-  });
-}
-
-/**
  * The portal reads a linked Personal Host exactly as the Desktop directory
  * does: a signed Connect route, and a liveness observation that has not
  * expired. One rule, one answer, wherever the place is listed.
  */
-function personalConnectStatus(deployment: {
-  readonly connectRoute: unknown;
-  readonly lastSeenAt: { readonly expiresAt: string } | null;
-}): DeploymentStatusInfo {
-  return deploymentStatusFromPersonalConnect({
-    hasConnectRoute: deployment.connectRoute !== null,
-    livenessExpiresAt: deployment.lastSeenAt?.expiresAt ?? null,
-  });
-}
-
-function sendPersonalConnectHandoff(
-  reply: FastifyReply,
-  input: {
-    readonly deploymentName: string;
-    readonly fonts: BrowserPageFonts | undefined;
-    readonly grant: string;
-    readonly routeOrigin: string;
-  },
-): string {
-  const nonce = randomBytes(18).toString("base64url");
-  void reply.header("referrer-policy", "no-referrer");
-  return sendBrowserPage(reply, {
-    body: personalHandoffBody({
-      action: new URL(sessionExchangePath, input.routeOrigin).toString(),
-      deploymentName: input.deploymentName,
-      grant: input.grant,
-      nonce,
-    }),
-    fonts: input.fonts,
-    layout: "card",
-    policy: browserPagePolicyWithScript(nonce, [`form-action ${input.routeOrigin}`]),
-    title: `Opening ${input.deploymentName}`,
-  });
-}
-
-function deploymentOrigin(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new ControlPlaneError("internal", "Deployment origin is invalid");
-  }
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.pathname !== "/" ||
-    url.search ||
-    url.hash ||
-    url.origin !== value
-  ) {
-    throw new ControlPlaneError("internal", "Deployment origin is invalid");
-  }
-  return url.origin;
-}
-
 /**
  * The popup's half of linking a Personal Host. It trusts only messages from
  * the window that opened it, at the origin that window named, carrying the

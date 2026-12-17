@@ -42,6 +42,7 @@ import {
   taskStartsFreshMigrationName,
   heldRequestStopCauseMigrationName,
   unifiedPhonesMigrationName,
+  browserSessionAccountGrantMigrationName,
   taskGroupsMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -362,6 +363,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: taskStartsFreshMigrationName, direction: "Up", status: "Success" },
     { migrationName: heldRequestStopCauseMigrationName, direction: "Up", status: "Success" },
     { migrationName: unifiedPhonesMigrationName, direction: "Up", status: "Success" },
+    { migrationName: browserSessionAccountGrantMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);

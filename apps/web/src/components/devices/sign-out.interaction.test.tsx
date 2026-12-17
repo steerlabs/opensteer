@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { ShellContext } from "../app-shell.js";
+import { SignOutRequestProvider } from "../places/place-account.js";
 import { DevicesSection } from "./devices-page.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -35,15 +36,85 @@ const thisWindow = {
   lastSeenAt: "2026-11-25T00:00:00.000Z",
 };
 
-const rowButton = () =>
+/** Another browser the person signed in on, which this page signs out by its own row. */
+const otherWindow = {
+  ...thisWindow,
+  current: false,
+  deviceLabel: "Browser on Windows",
+  id: createId("authSession"),
+};
+
+const signOutButton = (label: string) =>
   [...document.querySelectorAll("button")].find(
-    (element) => element.getAttribute("aria-label") === "Sign out This browser window",
+    (element) => element.getAttribute("aria-label") === `Sign out ${label}`,
   ) as HTMLButtonElement | undefined;
+const rowButton = () => signOutButton("This browser window");
+const otherButton = () =>
+  [...document.querySelectorAll("button")].find((element) => {
+    const label = element.getAttribute("aria-label") ?? "";
+    return label.startsWith("Sign out ") && label !== "Sign out This browser window";
+  }) as HTMLButtonElement | undefined;
 /** This window's row, once the Devices page has read where the person is signed in. */
 const signedInRow = () => vi.waitFor(() => expect(rowButton()).toBeDefined());
 
-it("keeps the sign-out confirmation through a re-read of the devices, and signs this window out when confirmed", async () => {
+function shellOf(hostClient: unknown, snapshot: unknown): React.ContextType<typeof ShellContext> {
+  return {
+    hostClient,
+    snapshot,
+    desktopBridge: null,
+    desktopDeployment: null,
+    deploymentAccess: { deployments: [] },
+  } as unknown as React.ContextType<typeof ShellContext>;
+}
+
+it("signs this browser window out the one way a browser does: the app's own sign-out", async () => {
   host = new MockHostClient({ latencyMs: 0, sessions: [thisWindow] });
+  const dispatch = vi.spyOn(host, "dispatch");
+  const requestSignOut = vi.fn();
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () =>
+    root!.render(
+      <MemoryRouter>
+        <ShellContext value={shellOf(host, host!.getSnapshot())}>
+          <SignOutRequestProvider value={requestSignOut}>
+            <DevicesSection />
+          </SignOutRequestProvider>
+        </ShellContext>
+      </MemoryRouter>,
+    ),
+  );
+  await signedInRow();
+  await act(async () => rowButton()!.click());
+  // The app's one dialog asks (Sign out of this browser?): it ends this window's session, clears
+  // its drafts and ends its website sign-in. This page asks nothing and revokes nothing itself.
+  expect(requestSignOut).toHaveBeenCalledOnce();
+  expect(document.body.textContent).not.toContain("Sign out this device?");
+  expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "session.revoke" }));
+});
+
+it("offers no sign-out of this window where the app has none", async () => {
+  host = new MockHostClient({ latencyMs: 0, sessions: [thisWindow, otherWindow] });
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () =>
+    root!.render(
+      <MemoryRouter>
+        <ShellContext value={shellOf(host, host!.getSnapshot())}>
+          <DevicesSection />
+        </ShellContext>
+      </MemoryRouter>,
+    ),
+  );
+  await vi.waitFor(() => expect(otherButton()).toBeDefined());
+  expect(document.body.textContent).toContain("This browser window");
+  expect(rowButton()).toBeUndefined();
+});
+
+it("keeps another browser's sign-out confirmation through a re-read of the devices, and signs it out when confirmed", async () => {
+  host = new MockHostClient({ latencyMs: 0, sessions: [thisWindow, otherWindow] });
   const dispatch = vi.spyOn(host, "dispatch");
   // The page's client, counting its reads of where the person is signed in.
   let reads = 0;
@@ -69,19 +140,13 @@ it("keeps the sign-out confirmation through a re-read of the devices, and signs 
     ...window.location,
     assign,
   } as Location);
-  const shell = (machineRevision: number) =>
-    ({
-      hostClient: counted,
-      snapshot: { ...host!.getSnapshot(), machineRevision },
-      desktopBridge: null,
-      desktopDeployment: null,
-      deploymentAccess: { deployments: [] },
-    }) as unknown as React.ContextType<typeof ShellContext>;
   const draw = (machineRevision: number) =>
     root!.render(
       <MemoryRouter>
-        <ShellContext value={shell(machineRevision)}>
-          <DevicesSection />
+        <ShellContext value={shellOf(counted, { ...host!.getSnapshot(), machineRevision })}>
+          <SignOutRequestProvider value={() => undefined}>
+            <DevicesSection />
+          </SignOutRequestProvider>
         </ShellContext>
       </MemoryRouter>,
     );
@@ -89,33 +154,34 @@ it("keeps the sign-out confirmation through a re-read of the devices, and signs 
   document.body.append(container);
   root = createRoot(container);
   await act(async () => draw(1));
-  await signedInRow();
-  // The person asks to sign out this browser window and is asked to confirm.
-  await act(async () => rowButton()!.click());
+  await vi.waitFor(() => expect(otherButton()).toBeDefined());
+  // The person asks to sign out the other browser and is asked to confirm.
+  await act(async () => otherButton()!.click());
   expect(document.body.textContent).toContain("Sign out this device?");
   // Meanwhile the devices are read again, as every machine read and every reconnection does.
   const before = reads;
   await act(async () => draw(2));
   await vi.waitFor(() => expect(reads).toBeGreaterThan(before));
   await act(async () => undefined);
-  // The confirmation is still there, and confirming it signs this window out.
+  // The confirmation is still there, and confirming it signs that browser out.
   expect(document.body.textContent).toContain("Sign out this device?");
   const confirm = [...document.querySelectorAll(".dialog button")].find(
     (element) => element.textContent?.trim() === "Sign out",
   ) as HTMLButtonElement | undefined;
   expect(confirm).toBeDefined();
   await act(async () => confirm!.click());
-  await vi.waitFor(() => expect(assign).toHaveBeenCalled());
-  expect(dispatch).toHaveBeenCalledWith(
-    expect.objectContaining({ type: "session.revoke", sessionId: thisWindow.id }),
+  await vi.waitFor(() =>
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "session.revoke", sessionId: otherWindow.id }),
+    ),
   );
-  expect(assign).toHaveBeenCalledWith("/");
-  // This browser stays signed out of this Opensteer until the person chooses to sign in again.
-  expect(window.localStorage.getItem("opensteer.signed-out-here")).not.toBeNull();
+  // This window stays where it is, signed in.
+  expect(assign).not.toHaveBeenCalled();
+  expect(window.localStorage.getItem("opensteer.signed-out-here")).toBeNull();
 });
 
-it("says in the confirmation when the sign-out did not reach the Home, and stays where it is", async () => {
-  host = new MockHostClient({ latencyMs: 0, sessions: [thisWindow] });
+it("says in the confirmation when another browser's sign-out did not reach the Home, and stays where it is", async () => {
+  host = new MockHostClient({ latencyMs: 0, sessions: [thisWindow, otherWindow] });
   // The Home cannot be reached: the request never gets an answer it can read.
   vi.spyOn(host, "dispatch").mockRejectedValue(new TypeError("Failed to fetch"));
   const assign = vi.fn();
@@ -129,24 +195,16 @@ it("says in the confirmation when the sign-out did not reach the Home, and stays
   await act(async () =>
     root!.render(
       <MemoryRouter>
-        <ShellContext
-          value={
-            {
-              hostClient: host,
-              snapshot: host!.getSnapshot(),
-              desktopBridge: null,
-              desktopDeployment: null,
-              deploymentAccess: { deployments: [] },
-            } as unknown as React.ContextType<typeof ShellContext>
-          }
-        >
-          <DevicesSection />
+        <ShellContext value={shellOf(host, host!.getSnapshot())}>
+          <SignOutRequestProvider value={() => undefined}>
+            <DevicesSection />
+          </SignOutRequestProvider>
         </ShellContext>
       </MemoryRouter>,
     ),
   );
-  await signedInRow();
-  await act(async () => rowButton()!.click());
+  await vi.waitFor(() => expect(otherButton()).toBeDefined());
+  await act(async () => otherButton()!.click());
   const confirm = [...document.querySelectorAll(".dialog button")].find(
     (element) => element.textContent?.trim() === "Sign out",
   ) as HTMLButtonElement;

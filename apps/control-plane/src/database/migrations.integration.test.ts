@@ -1,6 +1,10 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from "jose";
-import { createControlPlaneAuth, ControlPlaneAuthenticator } from "../auth/auth.js";
+import {
+  createControlPlaneAuth,
+  ControlPlaneAuthenticator,
+  legacyGrantName,
+} from "../auth/auth.js";
 import { sql } from "kysely";
 import type { Kysely } from "kysely";
 import { Pool } from "pg";
@@ -726,6 +730,55 @@ integration("Better Auth 1.7 Account migration", () => {
     );
     expect(revoke.status).toBe(200);
   });
+
+  it("names a 1.6 grant once its browser signs out, and renews it under that name", async () => {
+    // Added NOT VALID inside the migration, then checked against every row once it committed.
+    const constraint = await sql<{ convalidated: boolean }>`
+      select convalidated from pg_constraint where conname = 'oauth_refresh_token_session_id_fkey'
+    `.execute(database);
+    expect(constraint.rows).toEqual([{ convalidated: true }]);
+    const auth = createControlPlaneAuth(database, { authSecret: secret, publicOrigin: issuer });
+    const renewable = "ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvu";
+    await sql`
+      insert into public.auth_sessions (id, user_id, token, expires_at, created_at, updated_at)
+      values ('signing-out', ${userId}, 'signing-out-token', now() + interval '30 days', now(), now())
+    `.execute(database);
+    await sql`
+      insert into public.oauth_refresh_token
+        (id, token, client_id, session_id, user_id, expires_at, created_at, auth_time, scopes)
+      values ('signing-out-refresh', ${createHash("sha256").update(renewable).digest("base64url")},
+        'legacy-native', 'signing-out', ${userId}, now() + interval '30 days', now(), now(),
+        '["openid", "email", "offline_access", "deployments:read"]')
+    `.execute(database);
+    const grants = () =>
+      database
+        .selectFrom("oauthRefreshToken")
+        .select(["authorizationCodeId", "sessionId"])
+        .where("clientId", "=", "legacy-native")
+        .where("revoked", "is", null)
+        .where("rotatedAt", "is", null)
+        .execute();
+    // While its session lasts the grant stays exactly as a previous release reads it.
+    expect(await grants()).toEqual([{ authorizationCodeId: null, sessionId: "signing-out" }]);
+
+    await database.deleteFrom("authSessions").where("id", "=", "signing-out").execute();
+    const named = legacyGrantName("legacy-native", "signing-out");
+    expect(await grants()).toEqual([{ authorizationCodeId: named, sessionId: null }]);
+    const renewed = await auth.handler(
+      new Request(new URL("/api/auth/oauth2/token", issuer), {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: "legacy-native",
+          grant_type: "refresh_token",
+          refresh_token: renewable,
+          resource: issuer.origin,
+        }),
+      }),
+    );
+    expect(renewed.status, await renewed.clone().text()).toBe(200);
+    expect(await grants()).toEqual([{ authorizationCodeId: named, sessionId: null }]);
+  });
 });
 
 integration("Account name revision migration", () => {
@@ -903,6 +956,8 @@ integration("every Cloud Computer's browser in the pool (0040_browser_always_poo
       "0069_cloud_computer_personal_linux",
       "0070_shared_home_availability",
       "0071_cloud_computer_clock",
+      "0072_app_grants_outlive_browser_sessions",
+      "0073_browser_grants",
     ]);
 
     const computers = await sql<{ id: string; browserMode: string; slotErased: boolean }>`

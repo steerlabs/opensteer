@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { PushRegistrationState } from "../notifications/push-registration.js";
 import type { OtherDevice } from "@opensteer/protocol";
 import {
@@ -6,7 +6,6 @@ import {
   notificationSettingsModel,
   otherDevicesSettingsRows,
   passwordsSettingsModel,
-  signOutAccountInOrder,
 } from "./settings-model.js";
 
 const preferences = { approvalsEnabled: true, runOutcomesEnabled: false };
@@ -46,32 +45,6 @@ describe("settings presentation", () => {
       detail: null,
       preferences,
     });
-  });
-});
-
-describe("Account sign-out", () => {
-  it("withdraws notifications before revoking the Account credential", async () => {
-    const order: string[] = [];
-    const notifications = vi.fn(async () => {
-      order.push("notifications");
-    });
-    const accountCredential = vi.fn(async () => {
-      order.push("account");
-    });
-
-    await signOutAccountInOrder(notifications, accountCredential);
-
-    expect(order).toEqual(["notifications", "account"]);
-  });
-
-  it("keeps the credential when notification revocation fails so retry remains possible", async () => {
-    const accountCredential = vi.fn(async () => undefined);
-    await expect(
-      signOutAccountInOrder(async () => {
-        throw new Error("offline");
-      }, accountCredential),
-    ).rejects.toThrow("offline");
-    expect(accountCredential).not.toHaveBeenCalled();
   });
 });
 

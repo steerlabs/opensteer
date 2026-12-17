@@ -1,0 +1,61 @@
+/* Which AI should your agents use? Each engine is its own framed row (`OptionRow`): one that
+   works here leads with its radio, and one that doesn't yet keeps the radio's place empty, so every
+   mark and name lines up down the list. */
+
+.setup-ai,
+.setup-ai__choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.setup-ai {
+  width: min(100%, 37.5rem);
+}
+
+.setup-ai__mark > .provider-logo {
+  width: 18px;
+  height: 18px;
+}
+
+.setup-ai__ready {
+  color: var(--green);
+}
+
+.setup-ai__attention {
+  color: var(--amber-text);
+}
+
+/* A plan to sign in to is not itself a choice: only its own button acts, so the row doesn't answer
+   the pointer. On a narrow screen the button moves under the words instead of squeezing them. */
+.setup-ai__plan {
+  flex-wrap: wrap;
+  cursor: default;
+}
+
+.option-row--framed.setup-ai__plan:hover:not(:focus-within) {
+  border-color: var(--rim-plate);
+  background-color: var(--fill-plate);
+}
+
+.setup-ai__plan > .option-row__body {
+  flex: 1 1 10rem;
+}
+
+.setup-ai__plan > .option-row__trailing {
+  margin-left: auto;
+}
+
+/* More AI is a way to the rest, not an engine: a dashed outline with no plate, quieter than the
+   rows it follows. */
+.option-row--framed.setup-ai__more {
+  border-style: dashed;
+  border-color: var(--line-strong);
+  background: none;
+  box-shadow: none;
+  color: var(--text-soft);
+}
+
+.option-row--framed.setup-ai__more:hover {
+  background-color: var(--fill-quiet);
+}

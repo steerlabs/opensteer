@@ -78,7 +78,7 @@ describe("describeDeploymentRow", () => {
     );
     expect(off.status).toBe("unavailable");
     expect(deploymentStatusDetail(off)).toBe(
-      "Sign in to Opensteer on that Mac to use it from here.",
+      "Sign in to Opensteer on that computer to use it from here.",
     );
     // The account holds its route, and the Mac hasn't been seen lately: asleep, not off.
     const routed = testDeploymentConnection({ kind: "personal", route: { kind: "connect" } });
@@ -201,6 +201,6 @@ describe("what the list of Homes calls a Home", () => {
       cloud: true,
     });
     expect(listedKind({ kindLabel: "Server" }, false)).toEqual({ label: "Server", cloud: false });
-    expect(listedKind({ kindLabel: "Mac" }, false).label).toBe("Mac");
+    expect(listedKind({ kindLabel: "Computer" }, false).label).toBe("Computer");
   });
 });

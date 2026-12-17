@@ -43,6 +43,9 @@ vi.mock("../ui/primitives.js", () => ({
   PrimaryButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
     <button onClick={onPress}>{label}</button>
   ),
+  QuietButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button onClick={onPress}>{label}</button>
+  ),
   RowGroup: ({ children }: { children: readonly ReactNode[] }) => <div>{children}</div>,
   SecondaryButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
     <button onClick={onPress}>{label}</button>
@@ -54,6 +57,7 @@ vi.mock("../ui/screen.js", () => ({
   useReadingColumn: () => ({}),
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/sign-in-provider-mark.js", () => ({ SignInProviderMark: () => null }));
 
 const { Welcome } = await import("./welcome.js");
 const { accountSignInFailureText } = await import("./account-door.js");

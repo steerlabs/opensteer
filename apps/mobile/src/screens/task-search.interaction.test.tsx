@@ -12,15 +12,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  *   pushed over it, so Back skips the list;
  * - narrowing the window navigates by itself, pushing a task the reader
  *   never chose to open again or dropping the one they had;
- * - opening a result and coming back loses what was typed or the results.
+ * - opening a result and coming back loses what was typed or the results;
+ * - putting the field away (Cancel, Android's close) leaves the reader on a
+ *   list of every task with no way back but the sidebar, or takes Search from
+ *   under a task opened over it.
  */
 
 const harness = vi.hoisted(() => ({
   window: { fontScale: 1, height: 844, width: 390 },
   navigate: vi.fn(),
   dispatch: vi.fn(),
+  goBack: vi.fn(),
   setOptions: vi.fn(),
   focused: true,
+  canGoBack: true,
   queries: [] as string[],
 }));
 
@@ -37,7 +42,9 @@ vi.mock("@react-navigation/native", () => ({
   },
   useNavigation: () => ({
     addListener: () => () => undefined,
+    canGoBack: () => harness.canGoBack,
     dispatch: harness.dispatch,
+    goBack: harness.goBack,
     isFocused: () => harness.focused,
     navigate: harness.navigate,
     setOptions: harness.setOptions,
@@ -90,8 +97,10 @@ afterEach(() => {
   harness.window = { fontScale: 1, height: 844, width: 390 };
   harness.navigate.mockReset();
   harness.dispatch.mockReset();
+  harness.goBack.mockReset();
   harness.setOptions.mockReset();
   harness.focused = true;
+  harness.canGoBack = true;
   harness.queries = [];
 });
 
@@ -106,14 +115,23 @@ function mount() {
   return { container, render };
 }
 
-function typeQuery(words: string) {
+interface SearchField {
+  readonly disableBackButtonOverride?: boolean;
+  readonly onCancelButtonPress: () => void;
+  readonly onChangeText: (event: object) => void;
+  readonly onClose: () => void;
+}
+
+function searchField(): SearchField {
   const options = harness.setOptions.mock.calls
-    .map(
-      ([value]) => value as { headerSearchBarOptions?: { onChangeText: (event: object) => void } },
-    )
+    .map(([value]) => value as { headerSearchBarOptions?: SearchField })
     .findLast((value) => value.headerSearchBarOptions !== undefined);
   if (!options?.headerSearchBarOptions) throw new Error("No search field in the bar.");
-  const { onChangeText } = options.headerSearchBarOptions;
+  return options.headerSearchBarOptions;
+}
+
+function typeQuery(words: string) {
+  const { onChangeText } = searchField();
   act(() => onChangeText({ nativeEvent: { text: words } }));
 }
 
@@ -163,5 +181,62 @@ describe("search as the window changes shape", () => {
     render();
     expect(container.querySelector("section")?.dataset["query"]).toBe("contract");
     expect(harness.queries.at(-1)).toBe("contract");
+  });
+});
+
+describe("leaving search", () => {
+  // As the stack does: once Search is going, it is no longer the screen in front.
+  function leaveAsTheStackDoes() {
+    harness.goBack.mockImplementation(() => {
+      harness.focused = false;
+    });
+  }
+
+  it("returns to the screen it was opened over on iOS's Cancel, the X beside the field", () => {
+    leaveAsTheStackDoes();
+    mount();
+    typeQuery("contract");
+    act(() => searchField().onCancelButtonPress());
+    expect(harness.goBack).toHaveBeenCalledOnce();
+    expect(harness.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("returns to the screen it was opened over when Android's field closes", () => {
+    leaveAsTheStackDoes();
+    mount();
+    act(() => searchField().onClose());
+    expect(harness.goBack).toHaveBeenCalledOnce();
+    expect(harness.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("goes back once however many ways the field reports it closed", () => {
+    leaveAsTheStackDoes();
+    mount();
+    act(() => searchField().onCancelButtonPress());
+    act(() => searchField().onClose());
+    expect(harness.goBack).toHaveBeenCalledOnce();
+  });
+
+  it("stays put when nothing stands behind it to return to", () => {
+    harness.canGoBack = false;
+    mount();
+    act(() => searchField().onCancelButtonPress());
+    act(() => searchField().onClose());
+    expect(harness.goBack).not.toHaveBeenCalled();
+  });
+
+  it("leaves on Android's Back at once rather than clearing the words first", () => {
+    mount();
+    expect(searchField().disableBackButtonOverride).toBe(true);
+  });
+
+  it("stays under a task found in it when the field closes behind that task", () => {
+    const { container } = mount();
+    typeQuery("contract");
+    open(container);
+    harness.focused = false;
+    act(() => searchField().onClose());
+    act(() => searchField().onCancelButtonPress());
+    expect(harness.goBack).not.toHaveBeenCalled();
   });
 });

@@ -38,7 +38,7 @@ export async function resolveSessionSignInProvider(
   database: Database,
   input: {
     readonly accountId: ControlPlaneAccountId;
-    readonly sessionId?: string;
+    readonly sessionId?: string | null;
     readonly sessionSignInProvider?: string | null;
   },
 ): Promise<AccountSignInProvider | undefined> {

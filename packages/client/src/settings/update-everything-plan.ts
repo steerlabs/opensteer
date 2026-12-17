@@ -63,7 +63,10 @@ function outcome(
       if (compared === 0) return { tone: "none", outcome: "Up to date" };
       // Opensteer never moves a computer back: a newer one waits for the main computer.
       if (compared !== null && compared > 0)
-        return { tone: "none", outcome: "Already newer. Waits for the main computer to catch up" };
+        return {
+          tone: "none",
+          outcome: "Already newer. Waits for the computer your agents run on to catch up",
+        };
       // A disconnected computer can have no reported version even on a current build.
       if (machine.status === "offline" && version !== "0.0.0")
         return { tone: "later", outcome: "Updates when it's back online" };

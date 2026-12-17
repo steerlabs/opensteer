@@ -28,6 +28,7 @@ import {
   cloudComputerWorkspaceAnchor,
   cloudComputerWorkspacePortalPath,
   type CloudComputerLanding,
+  type CloudComputerPageAccount,
   type CloudComputerRefusal,
 } from "./portal-pages.js";
 import type { CloudComputerStore } from "./store.js";
@@ -64,6 +65,8 @@ const CheckoutQuerySchema = z.object({ checkout: z.uuid().optional() }).loose();
 export function registerCloudComputerPortal(
   app: FastifyInstance,
   options: {
+    /** The account page, each page's way back. */
+    readonly accountPath: string;
     readonly cloudComputers: CloudComputerStore | undefined;
     /** Where this person opens a Home, found by its pinned deployment; null when unknown. */
     readonly openHome?: (
@@ -78,6 +81,8 @@ export function registerCloudComputerPortal(
       reply: FastifyReply,
     ) => Promise<PortalSession | undefined>;
     readonly signInPath: string;
+    /** Signing this browser out, where "Switch account" posts. */
+    readonly signOutPath: string;
   },
 ): void {
   const { cloudComputers, fonts, guard, portalOrigin, readSession } = options;
@@ -109,7 +114,7 @@ export function registerCloudComputerPortal(
     // Nothing to buy while one is set up or running: its own page says where it stands.
     if (current ? !current.canResubscribe : !cloudComputers.offer)
       return reply.redirect(cloudComputerPortalPath, 303);
-    return renderCheckout(reply, cloudComputers, current, null);
+    return renderCheckout(reply, session, cloudComputers, current, null);
   });
 
   app.post(cloudComputerCheckoutPortalPath, async (request, reply) => {
@@ -126,6 +131,7 @@ export function registerCloudComputerPortal(
     if (!form.success || form.data.renew !== current?.id)
       return renderCheckout(
         reply.code(400),
+        session,
         cloudComputers,
         current,
         cloudComputerRefusal("bad_request", "This checkout link is incomplete. Start again."),
@@ -137,7 +143,7 @@ export function registerCloudComputerPortal(
       Boolean(personalLinux) !==
       Boolean(current ? current.personalLinux : cloudComputers.offer?.personalLinux)
     )
-      return renderCheckout(reply.code(409), cloudComputers, current, {
+      return renderCheckout(reply.code(409), session, cloudComputers, current, {
         sentence: "Review your Cloud Computer before continuing.",
         next: "Check the current offer and approve setup to continue.",
       });
@@ -152,7 +158,13 @@ export function registerCloudComputerPortal(
     } catch (error) {
       const refusal = refused(error);
       if (!refusal) throw error;
-      return renderCheckout(reply.code(refusal.status), cloudComputers, current, refusal.refusal);
+      return renderCheckout(
+        reply.code(refusal.status),
+        session,
+        cloudComputers,
+        current,
+        refusal.refusal,
+      );
     }
   });
 
@@ -289,9 +301,12 @@ export function registerCloudComputerPortal(
     )
       void reply.header("refresh", String(cloudComputerPreparingRefreshSeconds));
     return sendBrowserPage(reply, {
-      body: `${cloudComputerStyles}${cloudComputerLandingBody({ state, ...input })}`,
+      body: cloudComputerLandingBody({
+        account: session ? pageAccount(session) : null,
+        state,
+        ...input,
+      }),
       fonts,
-      layout: "card",
       title: titles,
     });
   }
@@ -301,8 +316,17 @@ export function registerCloudComputerPortal(
     return options.openHome(account, computer.deploymentId);
   }
 
+  function pageAccount(session: PortalSession): CloudComputerPageAccount {
+    return {
+      accountHref: options.accountPath,
+      email: session.email,
+      signOutAction: options.signOutPath,
+    };
+  }
+
   function renderCheckout(
     reply: FastifyReply,
+    session: PortalSession,
     store: CloudComputerStore,
     current: ReturnType<typeof currentComputer>,
     refusal: CloudComputerRefusal | null,
@@ -315,15 +339,15 @@ export function registerCloudComputerPortal(
     const nonce = plan.personalLinux && !current ? randomUUID() : undefined;
     return sendBrowserPage(reply, {
       ...(nonce ? { policy: browserPagePolicyWithScript(nonce) } : {}),
-      body: `${cloudComputerStyles}${cloudComputerCheckoutBody({
+      body: cloudComputerCheckoutBody({
+        account: pageAccount(session),
         plan,
         ...(current ? { renew: current.id } : {}),
         ...(nonce ? { nonce } : {}),
         requestId: randomUUID(),
         refusal,
-      })}`,
+      }),
       fonts,
-      layout: "card",
       title: titles,
     });
   }
@@ -332,7 +356,6 @@ export function registerCloudComputerPortal(
     return sendBrowserPage(reply.code(404), {
       body: cloudComputerUnavailableBody(),
       fonts,
-      layout: "plain",
       title: titles,
     });
   }
@@ -373,23 +396,3 @@ function refused(
 function accountOf(session: PortalSession): ControlPlaneAccountId {
   return ControlPlaneAccountIdSchema.parse(session.accountId);
 }
-
-/**
- * The few rules these pages add to the portal's stylesheet: confirmations that open in
- * place, and the danger summary. Inline styles are what the portal's policy allows.
- */
-const cloudComputerStyles = `<style>
-.cloud-computer .places{margin:0}
-.cloud-computer__price strong{color:var(--text);font-weight:600}
-.cloud-computer__consent{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
-.cloud-computer__consent input{width:18px;height:18px;flex:none;margin:3px 0}
-.cloud-computer__ready{display:flex;gap:8px;align-items:flex-start;color:var(--text)}
-.cloud-computer__ready .icon{flex:none;color:var(--green)}
-.cloud-computer__power,.cloud-computer__confirm{display:grid;gap:10px}
-.cloud-computer__confirm>summary{list-style:none;cursor:pointer}
-.cloud-computer__confirm>summary::-webkit-details-marker{display:none}
-.cloud-computer__confirm[open]>summary{opacity:.6}
-.cloud-computer__danger{color:var(--red)}
-.step[data-state="failed"]{color:color-mix(in srgb,var(--amber) 70%,var(--text))}
-.step[data-state="failed"]::before{background:var(--amber)}
-</style>`;

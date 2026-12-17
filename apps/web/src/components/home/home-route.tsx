@@ -29,7 +29,7 @@ import { useWorkspace } from "../workspace/workspace-context.js";
 import { useComposerContext } from "../workspace/composer-context.js";
 import { MainComputerHeldNotice } from "../devices/main-computer-card.js";
 import { HomeAsks } from "./home-asks.js";
-import { PhoneCard } from "./phone-card.js";
+import { AddDeviceCards } from "./add-device-cards.js";
 import { TasksHome } from "./tasks-home.js";
 import { belongsToPreviousLogin, heldTaskStart } from "./task-start.js";
 import { setAsideStagedFiles } from "../attachments/use-staged-attachments.js";
@@ -495,7 +495,7 @@ function NewTaskComposer({
         selection={selection}
       />
       <SignInInvite />
-      <PhoneCard />
+      <AddDeviceCards />
     </>
   );
 }

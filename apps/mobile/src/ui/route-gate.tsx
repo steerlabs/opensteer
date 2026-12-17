@@ -9,6 +9,7 @@ import { useIsFocused } from "@react-navigation/native";
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { phoneUpdateDetail } from "../client/deployment-rows.js";
 import { useAppUpdates, useUpdateAction } from "../updates/use-app-updates.js";
+import { CantWake } from "./cant-wake.js";
 import {
   ConnectionGate,
   type ConnectionGateButton,
@@ -69,25 +70,38 @@ export function ConnectionRouteGate(props: {
   const asleep =
     issue.code === "connection" &&
     issue.reason === "unreachable" &&
+    (state.route ?? issue.route) !== "same-computer" &&
     (state.asleep ?? issue.asleep) !== false &&
     issue.signedOut !== true &&
     state.signedOut !== true;
+  // Asleep: Try again really asks it again, and "Can't wake it?" says what to try.
+  const retry =
+    asleep && connection !== null
+      ? {
+          busy: state.trying,
+          label: clientIssueActions.tryAgain,
+          onPress: () => retryConnection(connection),
+        }
+      : null;
   return (
     <>
       {updates}
       <ConnectionGate
-        below={asleep ? (props.unreachable ?? null) : null}
+        below={
+          asleep ? (
+            <>
+              <CantWake name={name} />
+              {props.unreachable ?? null}
+            </>
+          ) : null
+        }
         detail={
           props.line ?? (issue.code === "update-app" ? phoneUpdateDetail : (words.detail ?? ""))
         }
-        primary={primaryButton(
-          issue,
-          words.action,
-          connection,
-          state.trying,
-          props.signIn ?? null,
-          update,
-        )}
+        primary={
+          retry ??
+          primaryButton(issue, words.action, connection, state.trying, props.signIn ?? null, update)
+        }
         secondary={props.secondary ?? null}
         stateKey={`${state.phase}:${connectionIssueKey(issue)}`}
         symbol={gateSymbol(issue)}

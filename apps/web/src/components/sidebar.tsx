@@ -2,7 +2,6 @@ import { TaskOriginLine } from "./agent-work.js";
 import { runAction, toastOutcome } from "./use-action.js";
 import { placeByKey } from "@opensteer/client/host";
 import type { TabGroupColor, TabId, WorkOwner } from "@opensteer/core";
-import { DesktopUpdateButton } from "./desktop-update-button.js";
 import { sameTaskRow, taskMark } from "@opensteer/client/host";
 import { TaskIconEditor } from "./task-icon-editor.js";
 import { ThreadTitleEditor } from "./thread-title-editor.js";
@@ -20,12 +19,11 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { Link, useLocation } from "react-router";
 import type { TabStrip, TabStripEntry } from "@opensteer/client/host";
 import type {
   DeploymentAccessSnapshot,
   DesktopDeploymentSummary,
-  OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
 import {
   allTabs,
@@ -152,12 +150,7 @@ import {
 import { useRowSort, type RowSortHandle } from "./workspace/use-row-sort.js";
 import { useTabSort } from "./workspace/use-tab-sort.js";
 import { useTaskSnapshot } from "./task-rows.js";
-import { useOptionalShell } from "./app-shell.js";
-import { useDesktopPlaces } from "../desktop/places-context.js";
-import { accountPortalHref } from "../portal/account-portal.js";
-import { shellPerson } from "../account/shell-person.js";
-import { PersonAvatar } from "./account/person-avatar.js";
-import { accountRoute } from "./account/account-route.js";
+import { SidebarFooter } from "./workspace/sidebar-footer.js";
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -184,6 +177,7 @@ export interface SidebarProps {
 export function Sidebar({
   collapsed,
   deploymentAccess,
+  desktopDeployment,
   desktopWindowChrome,
   hostClient,
   mobileOpen,
@@ -1129,6 +1123,7 @@ export function Sidebar({
 
       <SidebarFooter
         deploymentAccess={deploymentAccess}
+        desktopDeployment={desktopDeployment}
         hostClient={hostClient}
         onCloseMobile={onCloseMobile}
       />
@@ -1931,140 +1926,8 @@ function CloseTabButton({
   );
 }
 
-/* ---- Footer: the person, and Settings ---- */
-
-/**
- * One row: who is signed in, opening Settings › Account, then a pending update, then Settings
- * itself. With nobody signed in the person's place says Sign in and does it. A connection problem
- * is the pill's over the main column, never this row's.
- */
-function SidebarFooter({
-  deploymentAccess,
-  hostClient,
-  onCloseMobile,
-}: {
-  readonly deploymentAccess: DeploymentAccessSnapshot | null;
-  readonly hostClient: HostClient;
-  readonly onCloseMobile: () => void;
-}) {
-  const navigate = useNavigate();
-  const toast = useToast();
-  // The Desktop shell provides its places to every screen; a browser has neither.
-  const places = useDesktopPlaces();
-  const shell = useOptionalShell();
-  const desktopBridge = places?.bridge ?? shell?.desktopBridge ?? null;
-  const user = useHostSelector(hostClient, selectUser);
-  const ownerProfile = useHostSelector(hostClient, selectOwnerProfile);
-  const identityConfig = useHostSelector(hostClient, selectIdentityConfig);
-  const account = (places?.snapshot ?? deploymentAccess)?.account ?? null;
-  const person = shellPerson({
-    user,
-    ownerProfile,
-    account,
-    desktop: desktopBridge !== null,
-  });
-  // An Account sign-in that ended on its own is worth a mark, not a banner: the Opensteer in use
-  // is unaffected, and the row beside it says what to do.
-  const signInEnded = person === null && account?.status === "error";
-  const signIn = person === null ? footerSignIn({ account, desktopBridge, identityConfig }) : null;
-  const open = (path: string) => {
-    onCloseMobile();
-    void navigate(path);
-  };
-  const name = person?.name ?? "Opensteer";
-  const mark = (
-    <span aria-hidden className="sidebar__me-mark">
-      {person ? (
-        <PersonAvatar person={person} size="medium" />
-      ) : (
-        <span className="sidebar__me-brand">
-          <img alt="" decoding="async" src="/opensteer.png" />
-        </span>
-      )}
-      {signInEnded ? <span className="sidebar__me-alert" /> : null}
-    </span>
-  );
-  return (
-    <div className="sidebar__footer">
-      <div className="sidebar__me-row">
-        {signIn ? (
-          <button
-            className="sidebar__me"
-            onClick={() => {
-              onCloseMobile();
-              if (signIn.kind === "portal") {
-                window.location.assign(signIn.href);
-                return;
-              }
-              void runAction(null, {
-                label: "sign in",
-                done: "signed in",
-                happened: "you were signed in",
-                execute: () => signIn.bridge.signIn(),
-              }).then(toastOutcome(toast));
-            }}
-            type="button"
-          >
-            {mark}
-            <span className="sidebar__me-name">{signInEnded ? "Sign in again" : "Sign in"}</span>
-          </button>
-        ) : (
-          <button
-            aria-haspopup="dialog"
-            aria-label={`${name}, account`}
-            className="sidebar__me"
-            onClick={() => open(accountRoute)}
-            title={name}
-            type="button"
-          >
-            {mark}
-            <span className="sidebar__me-name">{name}</span>
-          </button>
-        )}
-        <DesktopUpdateButton />
-        <button
-          aria-haspopup="dialog"
-          aria-label="Settings"
-          className="icon-btn sidebar__settings"
-          onClick={() => open("/settings/general")}
-          title="Settings · ⌘,"
-          type="button"
-        >
-          <Icon name="settings" />
-        </button>
-      </div>
-    </div>
-  );
-}
-
-const selectUser = (snapshot: HostSnapshot) => snapshot.user;
-const selectOwnerProfile = (snapshot: HostSnapshot) => snapshot.ownerProfile;
-const selectIdentityConfig = (snapshot: HostSnapshot) => snapshot.identityConfig;
 const selectThreadRenameAvailable = (snapshot: HostSnapshot) => snapshot.threadRenameAvailable;
 const selectTaskMarksAvailable = (snapshot: HostSnapshot) => snapshot.taskMarksAvailable;
-
-/**
- * How the footer signs in when nobody is: the desktop app's own Account sign-in, or in a browser
- * the Account portal the Home advertises. Null while a sign-in is already under way or none is
- * offered; the row then opens Settings › Account like a signed-in person's.
- */
-function footerSignIn(input: {
-  readonly account: DeploymentAccessSnapshot["account"] | null;
-  readonly desktopBridge: OpensteerDesktopBridge | null;
-  readonly identityConfig: HostSnapshot["identityConfig"];
-}):
-  | { readonly kind: "desktop"; readonly bridge: OpensteerDesktopBridge }
-  | { readonly kind: "portal"; readonly href: string }
-  | null {
-  if (input.desktopBridge) {
-    const status = input.account?.status;
-    return input.account?.available && (status === "signed-out" || status === "error")
-      ? { kind: "desktop", bridge: input.desktopBridge }
-      : null;
-  }
-  const href = accountPortalHref({ desktop: false, identityConfig: input.identityConfig });
-  return href ? { kind: "portal", href } : null;
-}
 
 /** Every tab row and group header in layout order, as drag-and-drop sees them. */
 function sortRowsOf(strip: TabStrip): SortRow[] {

@@ -180,9 +180,18 @@ export class PhoneSetup {
         completed.push("notifications");
         await persist();
       }
+      const allowed = async () => {
+        await hostClient.refresh({ resources: ["machine"] });
+        return phoneAccess(hostClient, added.runnerId);
+      };
       const chosen = iphoneAppIds.filter((app) => draft.apps[app] === true);
       for (const app of chosen) {
         if (completed.includes(app)) continue;
+        // Apps turned off on this phone from elsewhere stay off, so iOS isn't asked for one.
+        if (host.devicesAvailable === true && !(await allowed()).apps) {
+          this.#set({ apps: { ...this.#state.apps, [app]: "off" } });
+          continue;
+        }
         this.#set({ phase: { kind: "asking", item: app } });
         if (controller.getState().changes[app]?.phase === "unknown") {
           await controller.check({ app, hostClient });
@@ -200,8 +209,7 @@ export class PhoneSetup {
         await persist();
       }
       if (host.devicesAvailable === true) {
-        await hostClient.refresh({ resources: ["machine"] });
-        const access = phoneAccess(hostClient, added.runnerId);
+        const access = await allowed();
         this.#set({
           browser: access.browser ? "on" : "off",
           apps: access.apps

@@ -46,7 +46,7 @@ export function deviceMembership(input: DeviceMembershipInput): DeviceMembership
     return input.membership.runnerId
       ? {
           state: "finish-setup",
-          reason: input.finishSetupReason ?? "This Mac has not finished joining",
+          reason: input.finishSetupReason ?? "This device didn’t finish joining",
         }
       : { state: "needs-setup" };
   if (input.finishSetupReason) return { state: "finish-setup", reason: input.finishSetupReason };
@@ -161,9 +161,7 @@ export function devicesView(input: {
             : null,
         status:
           deviceStoppedLabel(machine) ??
-          (isHomeDevice(machine)
-            ? deviceWords("devices.section.main")
-            : computerStatus(machine).label),
+          (isHomeDevice(machine) ? deviceWords("devices.tag.main") : computerStatus(machine).label),
         thisDevice: machine.id === input.hereId,
       })),
     alsoSignedIn: input.sessions
@@ -350,7 +348,7 @@ export function deviceCapabilitiesView(machine: MachineSummary): DeviceCapabilit
     setUp,
     notYet: notYet.length > 0 ? `Not yet: ${notYet.join(", ")} (agents ask first)` : null,
     protectedLine: entries.some((entry) => entry.protected)
-      ? `Files and Run commands on the main computer are only for agents with full access.`
+      ? `Files and Run commands on the computer your agents run on are only for agents with full access.`
       : null,
     summary: !useOn
       ? `Agents can't use this ${noun}`

@@ -87,7 +87,7 @@ export function AccessPhoneSetup(props: Props) {
       <NativeSettingsPage sections={[...(status.length ? status : [loadingAccess()]), later]} />
     );
   const saved = phoneSetups[deploymentId];
-  const home = access.view.devices.find((d) => d.main)?.name ?? "your main computer";
+  const home = access.view.devices.find((d) => d.main)?.name ?? "your computer";
   const draft = setupAccessDraft({
     deviceId: id,
     name: saved?.draft.name ?? snapshot.deviceName,

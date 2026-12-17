@@ -1,11 +1,27 @@
 import { discardAllStagedFiles } from "../attachments/use-staged-attachments.js";
 import { cleanTaskStartJournals, composerDrafts } from "../composer-drafts.js";
-import { useEffect, useId, useState } from "react";
+import { createContext, use, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
-import { Dialog } from "../dialog.js";
+import { Dialog, DialogFacts, type DialogFact, type DialogQuestion } from "../dialog.js";
+import { SetupFrame } from "../first-run/setup-frame.js";
 import { ErrorNotice } from "../onboarding-card.js";
+import { forgetAddThisMac } from "./add-this-mac.js";
 
 type AccountState = DeploymentAccessSnapshot["account"];
+
+const SignOutRequestContext = createContext<(() => void) | null>(null);
+
+/**
+ * Every way to sign out (the account menu, Settings, Switch account on a setup screen) opens the
+ * one sign-out dialog the app keeps at its top, so each asks the same question and none can be
+ * left half-open behind a screen that changed.
+ */
+export const SignOutRequestProvider = SignOutRequestContext.Provider;
+
+/** Opens the sign-out dialog; null where nobody can sign out, such as a build without accounts. */
+export function useSignOutRequest(): (() => void) | null {
+  return use(SignOutRequestContext);
+}
 
 /**
  * What stands in for the places an Account lists while that Account is not
@@ -58,85 +74,118 @@ export function PlaceSignInCard({
   );
 }
 
-/** The signed-in Account, at the foot of a list of places, with its one exit. */
-export function PlaceAccountFooter({
-  account,
-  onSignOut,
-}: {
-  readonly account: AccountState;
-  readonly onSignOut: () => void;
-}) {
-  if (account.status !== "signed-in") return null;
+type PreviewBridge = Pick<OpensteerDesktopBridge, "accountSignOutPreview">;
+type Memberships = Awaited<ReturnType<PreviewBridge["accountSignOutPreview"]>>;
+type AccountLeaves =
+  | { readonly state: "loading" }
+  | { readonly state: "error" }
+  | { readonly state: "ready"; readonly memberships: Memberships };
+
+async function readLeaves(bridge: PreviewBridge): Promise<AccountLeaves> {
+  try {
+    return { state: "ready", memberships: await bridge.accountSignOutPreview() };
+  } catch {
+    return { state: "error" };
+  }
+}
+
+function sameMemberships(before: Memberships, after: Memberships) {
   return (
-    <div className="pop-foot">
-      <span aria-hidden className="account-avatar">
-        {accountInitial(account.email ?? null)}
-      </span>
-      <span className="pop-foot__email">{account.email ?? "Signed in"}</span>
-      <button className="link-btn" onClick={onSignOut} type="button">
-        Sign out
-      </button>
-    </div>
+    before.length === after.length &&
+    before.every(({ deploymentId, name }) =>
+      after.some((entry) => entry.deploymentId === deploymentId && entry.name === name),
+    )
   );
 }
 
-type AccountLeaves =
-  | { readonly state: "loading" }
-  | { readonly state: "error"; readonly message: string }
-  | { readonly state: "ready"; readonly names: readonly string[] };
-
-function useAccountLeaves(
-  bridge: Pick<OpensteerDesktopBridge, "accountSignOutPreview"> | null,
-): AccountLeaves {
-  const [result, setResult] = useState<AccountLeaves>({ state: "loading" });
-  useEffect(() => {
-    let live = true;
-    setResult({ state: "loading" });
-    if (!bridge || typeof bridge.accountSignOutPreview !== "function") {
-      setResult({
-        state: "error",
-        message: "Update Opensteer before signing out on this Mac.",
-      });
-      return;
-    }
-    void bridge.accountSignOutPreview().then(
-      (memberships) => {
-        if (live) setResult({ state: "ready", names: memberships.map(({ name }) => name) });
-      },
-      () => {
-        if (live)
-          setResult({
-            state: "error",
-            message:
-              "Opensteer couldn’t check what signing out changes on this Mac. Close this and try again.",
-          });
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [bridge]);
-  return result;
-}
-
-/** "Home", "Home and Studio", "Home, Studio and Lab". */
-function namesInWords(names: readonly string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)!}`;
+/** What Opensteer kept in this app for the person signing out: drafts, files, a setup begun. */
+export function clearLocalDraftsAndSetup(): Promise<void> {
+  forgetAddThisMac();
+  discardAllStagedFiles();
+  return composerDrafts
+    .clearAll()
+    .then(async () => {
+      await cleanTaskStartJournals();
+    })
+    .catch(() => {});
 }
 
 /**
- * What signing out does, said before it is done. On the main computer it stops Opensteer on
- * this Mac (nothing is deleted); on a Mac that is a device of an Opensteer elsewhere it removes
- * this Mac from it and deletes the browser profiles kept here for it.
+ * Sign-out stopped this computer's Opensteer and the account's session is gone; what is left is
+ * telling the account's Opensteer this computer left. Until that is done nothing else shows, so a
+ * sign-in can't start on top of it. When it can't be done, the screen says so and tries again.
+ */
+export function SignOutProgress({
+  bridge,
+  state,
+}: {
+  readonly bridge: Pick<OpensteerDesktopBridge, "signOut">;
+  readonly state: NonNullable<DeploymentAccessSnapshot["signOutState"]>;
+}) {
+  const [pending, setPending] = useState(false);
+  const finishing = state === "finishing" || pending;
+  return (
+    <SetupFrame
+      account={false}
+      description={
+        finishing
+          ? "Removing this computer from your account."
+          : "This computer couldn’t reach your account to finish. Check its internet connection, then try again."
+      }
+      footer={
+        finishing ? null : (
+          <button
+            className="btn btn--primary"
+            onClick={() => {
+              setPending(true);
+              void bridge
+                .signOut()
+                .then(clearLocalDraftsAndSetup, () => {})
+                .finally(() => setPending(false));
+            }}
+            type="button"
+          >
+            Try again
+          </button>
+        )
+      }
+      stepKey={finishing ? "finishing" : "failed"}
+      title={finishing ? "Signing out…" : "Sign-out didn’t finish"}
+    >
+      {finishing ? <span aria-hidden className="setup-spinner" /> : null}
+    </SetupFrame>
+  );
+}
+
+/** What signing out does on this computer: pause the agents here, remove it, or neither. */
+type SignOutKind = "pause" | "remove" | "plain";
+
+const signOutQuestions = {
+  pause: { question: { icon: "pause", tone: "amber" }, title: "Sign out and pause your agents?" },
+  remove: {
+    question: { icon: "desktop", tone: "neutral" },
+    title: "Sign out and remove this computer?",
+  },
+  plain: { question: { icon: "log-out", tone: "neutral" }, title: "Sign out of Opensteer?" },
+} as const satisfies Record<SignOutKind, { question: DialogQuestion; title: string }>;
+
+/**
+ * Signing out stops Opensteer on this computer only, and says what that means before anything
+ * happens. On the computer the agents run on, they pause until the same account signs in here
+ * again, and nothing is deleted. On another computer, it leaves the account's Opensteer, which
+ * keeps running, and what Opensteer kept for it here (browser profiles, saved passwords) is
+ * deleted: the one part drawn in red. Once signed out, the plain welcome follows.
  */
 export function SignOutDialog({
   bridge = null,
+  mainName = null,
   onClose,
   onConfirm,
   snapshot = null,
 }: {
-  readonly bridge?: Pick<OpensteerDesktopBridge, "accountSignOutPreview"> | null;
+  readonly bridge?: PreviewBridge | null;
+  /** The name of the computer the agents run on, when known, for "keep running on …". */
+  readonly mainName?: string | null;
   readonly onClose: () => void;
   readonly onConfirm: () => Promise<void>;
   readonly snapshot?: DeploymentAccessSnapshot | null;
@@ -144,89 +193,216 @@ export function SignOutDialog({
   const titleId = useId();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const inventory = useAccountLeaves(bridge);
-  const leaves = inventory.state === "ready" ? inventory.names : null;
-  const email = snapshot?.account.email ?? null;
+  const [inventory, setInventory] = useState<AccountLeaves>({ state: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  const submitting = useRef(false);
+  const account = snapshot?.account;
   const main = snapshot?.mainComputer;
-  const hosts = main ? main.here === "main" : false;
+  const hosts = main?.here === "main";
+  const canCheck = typeof bridge?.accountSignOutPreview === "function";
+  const leaves = inventory.state === "ready" ? inventory.memberships : [];
+  // Until the list is read, a computer already added to the account reads as one it removes, so
+  // the question doesn't change under the person as the answer arrives.
+  const kind: SignOutKind = hosts
+    ? "pause"
+    : leaves.length > 0 || (inventory.state !== "ready" && main?.joined === true)
+      ? "remove"
+      : "plain";
+  const context = JSON.stringify([
+    account?.issuer,
+    account?.subject,
+    account?.email,
+    account?.status,
+    hosts,
+  ]);
+  const [openedFor] = useState(context);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = context === openedFor;
+    if (!active.current && !submitting.current) onClose();
+    return () => {
+      active.current = false;
+    };
+  }, [context, openedFor, onClose]);
+
+  useEffect(() => {
+    if (!bridge || !canCheck) return;
+    let live = true;
+    void readLeaves(bridge).then((result) => {
+      if (live) setInventory(result);
+    });
+    return () => {
+      live = false;
+    };
+  }, [bridge, canCheck, attempt]);
+
+  const close = () => {
+    if (!submitting.current) onClose();
+  };
+  const confirm = async () => {
+    if (!bridge || inventory.state !== "ready" || submitting.current || !active.current) return;
+    submitting.current = true;
+    setPending(true);
+    setError(null);
+    try {
+      // A device can join while this dialog is open. Never approve a different list silently.
+      const current = await readLeaves(bridge);
+      if (!active.current) {
+        onClose();
+        return;
+      }
+      if (current.state !== "ready" || !sameMemberships(leaves, current.memberships)) {
+        setInventory(current);
+        if (current.state === "ready")
+          setError("Your devices changed while this was open. Check what signing out does now.");
+        return;
+      }
+      await onConfirm();
+    } catch {
+      setError("Signing out didn’t finish. Try again.");
+      return;
+    } finally {
+      submitting.current = false;
+      setPending(false);
+    }
+    void clearLocalDraftsAndSetup();
+    onClose();
+  };
+  const where = mainName ?? "your other computer";
+  // Leaving an Opensteer deletes what it kept here, whichever kind of sign-out this is.
+  const deletes = leaves.length > 0;
+  const deleted: DialogFact = {
+    danger: true,
+    icon: "trash",
+    text: "Opensteer’s browser profiles and saved passwords on this computer are deleted.",
+  };
+  const facts: readonly DialogFact[] =
+    kind === "pause"
+      ? [
+          { icon: "pause", text: "They pause until you sign in here again." },
+          { icon: "folder", text: "Tasks and files stay on this computer." },
+          ...(deletes ? [deleted] : []),
+        ]
+      : kind === "remove"
+        ? [{ icon: "check-circle", text: `Your agents keep running on ${where}.` }, deleted]
+        : [
+            {
+              icon: "user",
+              text: account?.email ? (
+                <>
+                  You’re signed in as <span className="onboarding__address">{account.email}</span>.
+                </>
+              ) : (
+                "You can sign in again at any time."
+              ),
+            },
+            { icon: "folder", text: "Nothing on this computer is deleted." },
+          ];
+  const asked = signOutQuestions[kind];
   return (
     <Dialog
       footer={
         <>
-          <button className="btn btn--ghost" disabled={pending} onClick={onClose} type="button">
+          <button
+            autoFocus
+            className="btn btn--ghost"
+            disabled={pending}
+            onClick={close}
+            type="button"
+          >
             Cancel
           </button>
           <button
-            className={
-              hosts || (leaves && leaves.length > 0) ? "btn btn--danger" : "btn btn--primary"
-            }
-            disabled={pending || inventory.state !== "ready"}
-            onClick={() => {
-              setPending(true);
-              setError(null);
-              void onConfirm()
-                .then(() => {
-                  discardAllStagedFiles();
-                  void composerDrafts
-                    .clearAll()
-                    .then(() => cleanTaskStartJournals())
-                    .catch(() => {});
-                  onClose();
-                })
-                .catch(() => {
-                  setPending(false);
-                  setError("Signing out didn’t finish. Try again.");
-                });
-            }}
+            className={deletes || kind === "remove" ? "btn btn--destructive" : "btn btn--primary"}
+            disabled={pending || !canCheck || inventory.state !== "ready" || context !== openedFor}
+            onClick={() => void confirm()}
             type="button"
           >
-            {pending ? "Signing out…" : "Sign out"}
+            {pending ? (
+              <span role="status">Signing out…</span>
+            ) : kind === "remove" ? (
+              "Sign out and remove"
+            ) : (
+              "Sign out"
+            )}
           </button>
         </>
       }
       labelledBy={titleId}
-      onClose={onClose}
-      title={
-        <span id={titleId}>
-          {email ? (
-            <>
-              Sign out of <span className="onboarding__address">{email}</span>?
-            </>
-          ) : (
-            "Sign out on this computer?"
-          )}
-        </span>
-      }
+      onClose={close}
+      question={asked.question}
+      title={<span id={titleId}>{asked.title}</span>}
     >
-      {inventory.state === "loading" ? (
-        <p role="status">Checking what signing out changes…</p>
+      <DialogFacts facts={facts} />
+      {inventory.state === "loading" && canCheck ? (
+        <span className="visually-hidden" role="status">
+          Checking what signing out changes…
+        </span>
+      ) : null}
+      {!canCheck ? (
+        <ErrorNotice message="Update Opensteer before signing out on this computer." />
       ) : inventory.state === "error" ? (
-        <ErrorNotice message={inventory.message} />
-      ) : (
-        <>
-          {hosts ? (
-            <p>
-              Opensteer stops on this Mac. Agents, automations and your other devices wait until you
-              sign in again. Nothing is deleted.
-            </p>
-          ) : null}
-          {leaves && leaves.length > 0 ? (
-            <p>
-              This Mac is removed from {namesInWords(leaves)}, and the browser profiles kept here
-              for {leaves.length === 1 ? "it" : "them"} are deleted.
-            </p>
-          ) : null}
-          {!hosts && !(leaves && leaves.length > 0) ? (
-            <p>You’ll need to sign in again to use Opensteer on this Mac.</p>
-          ) : null}
-        </>
-      )}
+        <div className="dialog-retry">
+          <ErrorNotice message="Opensteer couldn’t check what signing out removes." />
+          <button
+            className="btn btn--small"
+            onClick={() => {
+              setInventory({ state: "loading" });
+              setAttempt((value) => value + 1);
+            }}
+            type="button"
+          >
+            Try again
+          </button>
+        </div>
+      ) : null}
       <ErrorNotice message={error} />
     </Dialog>
   );
 }
 
-function accountInitial(email: string | null): string {
-  const first = [...(email ?? "").trim()][0];
-  return first ? first.toLocaleUpperCase() : "·";
+/**
+ * Signing out of a browser ends this browser's session with Opensteer and nothing else: the
+ * agents keep running where they run, and the phone and computers stay signed in, so nothing
+ * here is red. The owner of the dialog does the signing out, and says when it didn't finish.
+ */
+export function BrowserSignOutDialog({
+  failed,
+  onClose,
+  onConfirm,
+  where,
+}: {
+  readonly failed: boolean;
+  readonly onClose: () => void;
+  readonly onConfirm: () => void;
+  /** Where the agents keep running: the computer's own name, or "your Cloud Computer". */
+  readonly where: string;
+}) {
+  const titleId = useId();
+  return (
+    <Dialog
+      footer={
+        <>
+          <button autoFocus className="btn btn--ghost" onClick={onClose} type="button">
+            Cancel
+          </button>
+          <button className="btn btn--primary" onClick={onConfirm} type="button">
+            Sign out
+          </button>
+        </>
+      }
+      labelledBy={titleId}
+      onClose={onClose}
+      question={{ icon: "globe", tone: "neutral" }}
+      title={<span id={titleId}>Sign out of this browser?</span>}
+    >
+      <DialogFacts
+        facts={[
+          { icon: "check", text: `Your agents keep running on ${where}.` },
+          { icon: "check", text: "Your phone and computers stay signed in." },
+        ]}
+      />
+      <ErrorNotice message={failed ? "Signing out didn’t finish. Try again." : null} />
+    </Dialog>
+  );
 }

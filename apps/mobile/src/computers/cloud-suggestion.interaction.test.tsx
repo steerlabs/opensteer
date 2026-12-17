@@ -82,7 +82,7 @@ describe("the asleep moment on the phone", () => {
     await show(<GateAsleepLine deploymentId="dep_1" macHome />);
     // The gate itself says it is asleep; under it, only the offer.
     expect(text()).not.toContain("asleep");
-    await act(async () => button("Keep agents working while your Mac sleeps")?.click());
+    await act(async () => button("Keep agents working while your computer sleeps")?.click());
     expect(store.navigated).toEqual(["CloudComputer"]);
     expect(JSON.parse(store.items.get(cloudSuggestionStorageKey)!)).toMatchObject({
       moment: "gate:dep_1",
@@ -110,7 +110,7 @@ describe("the asleep moment on the phone", () => {
     await show(moment({ homeKind: "mac", moment: "tool:call_2", now: start + 13 * day }));
     expect(text()).toBe("");
     await show(moment({ homeKind: "mac", moment: "tool:call_2", now: start + 14 * day }));
-    expect(text()).toContain("Keep agents working while your Mac sleeps");
+    expect(text()).toContain("Keep agents working while your computer sleeps");
   });
 
   it("shows at most once in 14 days even without Not now", async () => {
@@ -127,7 +127,7 @@ describe("the asleep moment on the phone", () => {
     expect(text()).toBe("Couldn’t reach MacBook Air: asleep");
     await show(moment({ homeKind: "mac", moment: "tool:call_1", lineAlways: true }));
     expect(text()).toContain("Couldn’t reach MacBook Air: asleep");
-    expect(text()).toContain("Keep agents working while your Mac sleeps");
+    expect(text()).toContain("Keep agents working while your computer sleeps");
   });
 
   it("never suggests a Cloud Computer while the phone doesn't offer one", async () => {

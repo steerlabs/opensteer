@@ -40,6 +40,7 @@ import {
 import { useHomeKind } from "./home-facts.js";
 import { deviceRoute, otherDeviceRoute } from "./device-routes.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
+import { useSignOutRequest } from "../places/place-account.js";
 
 export const otherDeviceIcon: Record<OtherDevice["kind"], IconName> = {
   camera: "camera",
@@ -53,6 +54,8 @@ const deviceKinds = ["machine"] as const;
 
 export function DevicesSection() {
   const { desktopBridge, hostClient, snapshot } = useShell();
+  // This browser window signs out the one way a browser does: the app's own sign-out.
+  const requestSignOut = useSignOutRequest();
   const home = useHomeKind();
   const rules = hostClient.accessRulesAvailable?.();
   const access = useAccessRead(hostClient);
@@ -125,6 +128,8 @@ export function DevicesSection() {
         }),
     )
       .then(() => {
+        // Only an app window's own session gets here: a browser window signs out through the
+        // app's sign-out, which also ends its website sign-in.
         if (row.session.current) {
           rememberSignedOutHere();
           window.location.assign("/");
@@ -181,7 +186,6 @@ export function DevicesSection() {
             <>
               {!hold ? (
                 <section className="settings-group">
-                  <h2 className="settings-group__title">Main computer</h2>
                   <ul className="card devices-list">
                     <li className="devices-list__item">
                       <MainComputerCard
@@ -270,13 +274,26 @@ export function DevicesSection() {
                     </span>
                   </span>
                   <span className="card__row-actions">
-                    <SettingsSignOut
-                      error={failedSignOut === row.session.id ? error : null}
-                      label={`Sign out ${title}`}
-                      onConfirm={() => signOut(row)}
-                      pending={signingOut !== null}
-                      warning={`${title} loses access. Your agents, files and tasks stay in Opensteer.`}
-                    />
+                    {browserWindow ? (
+                      requestSignOut ? (
+                        <button
+                          aria-label={`Sign out ${title}`}
+                          className="settings-link"
+                          onClick={requestSignOut}
+                          type="button"
+                        >
+                          Sign out
+                        </button>
+                      ) : null
+                    ) : (
+                      <SettingsSignOut
+                        error={failedSignOut === row.session.id ? error : null}
+                        label={`Sign out ${title}`}
+                        onConfirm={() => signOut(row)}
+                        pending={signingOut !== null}
+                        warning={`${title} loses access. Your agents, files and tasks stay in Opensteer.`}
+                      />
+                    )}
                   </span>
                 </li>
               );

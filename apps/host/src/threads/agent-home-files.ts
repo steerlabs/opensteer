@@ -180,7 +180,7 @@ export class AgentHomeFiles {
     )
       throw new OpensteerError({
         code: "folder_unavailable",
-        message: "Your main computer returned a file preview Opensteer can’t show",
+        message: "The computer your agents run on returned a file preview Opensteer can’t show",
       });
     return {
       bytes,

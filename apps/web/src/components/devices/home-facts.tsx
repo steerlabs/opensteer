@@ -36,7 +36,7 @@ export function HomeFacts({ machine }: { readonly machine: MachineSummary }) {
   if (home.kind === "this-mac")
     return (
       <SettingsGroup heading={null} headingId="device-home-facts">
-        <SettingsRow title={deviceWords("home.thisMac")} />
+        <SettingsRow title={deviceWords("home.thisComputer")} />
       </SettingsGroup>
     );
   if (home.kind !== "server") return null;

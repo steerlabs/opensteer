@@ -26,11 +26,33 @@ describe("receiveLoopbackOAuthCallback", () => {
 
       const good = await fetch(`${redirectUri}?code=good-code&state=st-1`);
       expect(good.status).toBe(200);
-      expect(await good.text()).toContain("Return to Opensteer");
+      const page = await good.text();
+      expect(page).toContain(">You’re signed in</h1>");
+      expect(page).toContain("Go back to Opensteer. You can close this tab.");
+      expect(page).toContain('class="frame"');
     });
 
     expect(received).toEqual({
       callbackUrl: `${redirectUri}?code=good-code&state=st-1`,
+      ok: true,
+    });
+  });
+
+  it("tells the browser when the provider's answer wasn't a sign-in", async () => {
+    const port = await freeLoopbackPort();
+    const redirectUri = `http://127.0.0.1:${port}/auth/callback`;
+    const authUrl = `https://auth.openai.com/oauth/authorize?response_type=code&state=st-2&redirect_uri=${encodeURIComponent(redirectUri)}`;
+
+    const received = await receiveLoopbackOAuthCallback(authUrl, async () => {
+      const refused = await fetch(`${redirectUri}?error=access_denied&state=st-2`);
+      expect(refused.status).toBe(200);
+      const page = await refused.text();
+      expect(page).toContain(">Sign-in didn’t finish</h1>");
+      expect(page).not.toContain("You’re signed in");
+    });
+
+    expect(received).toEqual({
+      callbackUrl: `${redirectUri}?error=access_denied&state=st-2`,
       ok: true,
     });
   });

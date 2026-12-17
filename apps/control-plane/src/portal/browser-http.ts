@@ -3,12 +3,21 @@ import { ControlPlaneError } from "../server/errors.js";
 
 export const denyFraming = "frame-ancestors 'none'";
 
+/**
+ * The referrer policy of a page whose form posts to another site that checks where it came
+ * from: an Opensteer's own address checks the handoff came from this site. A form post sends
+ * `Origin: null` across sites under `same-origin` or `no-referrer`, so such a page sends only
+ * its origin, and never its path, instead.
+ */
+export const crossSiteFormReferrerPolicy = "strict-origin-when-cross-origin";
+
 /** Shared by Account and Portal responses, including redirects and errors. */
 export function secureBrowserResponse(reply: FastifyReply): void {
-  // Same-origin form submissions need their Origin header for CSRF validation.
+  // Same-origin form submissions need their Origin header for CSRF validation. A route that
+  // chose its own policy keeps it.
+  if (!reply.hasHeader("referrer-policy")) void reply.header("referrer-policy", "same-origin");
   void reply
     .header("strict-transport-security", "max-age=31536000; includeSubDomains")
-    .header("referrer-policy", "same-origin")
     .header("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
     .header("x-content-type-options", "nosniff")
     .header("x-frame-options", "DENY");

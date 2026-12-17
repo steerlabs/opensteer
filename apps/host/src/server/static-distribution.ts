@@ -444,12 +444,19 @@ async function sendStaticFile(
  */
 const staticContentSecurityPolicy = `default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob: chrome-extension://${opensteerChromeExtensionId}; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self' https: http://*.localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
 
+/**
+ * Another site learns only this page's origin, never its path. `no-referrer` would also strip the
+ * Origin of the page's own cross-site form posts (`Origin: null`), and the Opensteer website
+ * refuses a sign-out it can't tell came from this Opensteer's address.
+ */
+export const staticReferrerPolicy = "strict-origin-when-cross-origin";
+
 export function applyStaticSecurityHeaders(reply: FastifyReply): void {
   void reply
     .header("strict-transport-security", "max-age=31536000; includeSubDomains")
     .header("content-security-policy", staticContentSecurityPolicy)
     .header("permissions-policy", "camera=(), microphone=(self), geolocation=(), payment=()")
-    .header("referrer-policy", "no-referrer")
+    .header("referrer-policy", staticReferrerPolicy)
     .header("x-content-type-options", "nosniff")
     .header("x-frame-options", "DENY");
 }

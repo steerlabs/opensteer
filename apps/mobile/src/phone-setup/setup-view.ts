@@ -54,6 +54,8 @@ export function setupSwitches(input: {
   readonly state: PhoneSetupState;
   readonly busy: boolean;
   readonly devicesAvailable: boolean;
+  /** What this phone allows, if it is already on: setup never turns anything back on there. */
+  readonly held: { readonly apps: boolean; readonly browser: boolean } | null;
   readonly noun: string;
 }): {
   readonly agent: readonly SetupSwitch[];
@@ -75,28 +77,40 @@ export function setupSwitches(input: {
     value: chosen && outcome !== "denied",
     disabled: input.busy || locked,
   });
-  const apps = (Object.keys(input.draft.apps) as IphoneAppId[]).map((app) =>
-    one(
-      app,
-      appCopy[app].title,
-      appCopy[app].detail,
-      input.draft.apps[app] === true,
-      input.state.apps[app],
-    ),
+  // While setup runs, only a switch it was asked to turn on says the phone keeps it off: the rest
+  // are off as chosen, and a phone just added holds them off for no other reason.
+  const unlessHeldOff = (row: SetupSwitch, chosen: boolean, on: boolean | undefined) =>
+    on === false && (chosen || !input.busy)
+      ? {
+          ...row,
+          detail: `Off on this ${input.noun}. Turn it on in Devices.`,
+          denied: false,
+          disabled: true,
+          value: false,
+        }
+      : row;
+  const apps = (Object.keys(input.draft.apps) as IphoneAppId[]).map((app) => {
+    const chosen = input.draft.apps[app] === true;
+    return unlessHeldOff(
+      one(app, appCopy[app].title, appCopy[app].detail, chosen, input.state.apps[app]),
+      chosen,
+      input.held?.apps,
+    );
+  });
+  // An older Host stores no switches, so its Browser stays as it always was.
+  const browser = one(
+    "browser",
+    "Browser",
+    input.devicesAvailable
+      ? `Open and use tabs on this ${input.noun}`
+      : "Update Opensteer on your Mac to choose",
+    input.draft.browser || !input.devicesAvailable,
+    input.state.browser,
+    !input.devicesAvailable,
   );
   return {
     agent: [
-      // An older Host stores no switches, so its Browser stays as it always was.
-      one(
-        "browser",
-        "Browser",
-        input.devicesAvailable
-          ? `Open and use tabs on this ${input.noun}`
-          : "Update Opensteer on your Mac to choose",
-        input.draft.browser || !input.devicesAvailable,
-        input.state.browser,
-        !input.devicesAvailable,
-      ),
+      unlessHeldOff(browser, input.draft.browser, input.held?.browser),
       ...apps.filter(({ key }) => key !== "iphone-photos"),
     ],
     photos: apps.find(({ key }) => key === "iphone-photos") ?? null,

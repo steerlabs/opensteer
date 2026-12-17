@@ -1,7 +1,7 @@
 import { NativeBrowserOverlay } from "./native-browser-overlays.js";
 import { WindowLayer } from "./window-layer.js";
 import { createContext, use, useEffect, useRef, type ReactNode } from "react";
-import { Icon } from "./icon.js";
+import { Icon, type IconName } from "./icon.js";
 import { fromLivePage } from "../ui-utils.js";
 import { useReadFailed } from "./read-gate.js";
 
@@ -15,6 +15,11 @@ interface DialogProps {
   /** Takes over from another dialog in place, so it does not enter again. */
   continued?: boolean;
   footer?: ReactNode;
+  /**
+   * A question with two answers, asked with a picture of what it is about: the mark over the title
+   * says, before any word is read, whether this pauses, removes or moves something.
+   */
+  question?: DialogQuestion;
   /**
    * Shows a one-time secret (or is about to): a failed read of the page behind it neither closes
    * it nor takes the secret away. Only the person closing it does. Draw such a dialog in its
@@ -37,6 +42,12 @@ interface DialogProps {
    * its corner. Full screen on a narrow window.
    */
   large?: boolean;
+}
+
+/** The mark over a question dialog's title, in the colour of what it does. */
+export interface DialogQuestion {
+  readonly icon: IconName;
+  readonly tone: "accent" | "amber" | "danger" | "neutral";
 }
 
 /** Whether a dialog is open around this one, which then opens in it. */
@@ -85,6 +96,7 @@ function DialogContent({
   returnFocusTo = null,
   title,
   narrow,
+  question,
   wide,
   large,
 }: Omit<DialogProps, "holdsSecret">) {
@@ -128,11 +140,13 @@ function DialogContent({
         className={
           large
             ? "dialog dialog--large"
-            : wide
-              ? "dialog dialog--wide"
-              : narrow
-                ? "dialog dialog--narrow"
-                : "dialog"
+            : question
+              ? "dialog dialog--narrow dialog--question"
+              : wide
+                ? "dialog dialog--wide"
+                : narrow
+                  ? "dialog dialog--narrow"
+                  : "dialog"
         }
         id={id}
         role="dialog"
@@ -141,6 +155,11 @@ function DialogContent({
         tabIndex={large ? -1 : undefined}
       >
         <header className="dialog__header">
+          {question ? (
+            <span aria-hidden className={`dialog__mark dialog__mark--${question.tone}`}>
+              <Icon name={question.icon} />
+            </span>
+          ) : null}
           <h2 className={large ? "dialog__title visually-hidden" : "dialog__title"} id={labelledBy}>
             {title}
           </h2>
@@ -159,6 +178,35 @@ function DialogContent({
         {footer ? <footer className="dialog__footer">{footer}</footer> : null}
       </div>
     </div>
+  );
+}
+
+/**
+ * What a question dialog's answer does, one plain line each with its own mark; a line that deletes
+ * something is the only one drawn in red.
+ */
+export interface DialogFact {
+  readonly icon: IconName;
+  readonly text: ReactNode;
+  /** It deletes something. */
+  readonly danger?: boolean;
+}
+
+export function DialogFacts({ facts }: { readonly facts: readonly DialogFact[] }) {
+  return (
+    <ul className="dialog-facts">
+      {facts.map(({ danger = false, icon, text }, index) => (
+        <li
+          className={
+            danger ? "dialog-facts__item dialog-facts__item--danger" : "dialog-facts__item"
+          }
+          key={index}
+        >
+          <Icon aria-hidden name={icon} />
+          <span>{text}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

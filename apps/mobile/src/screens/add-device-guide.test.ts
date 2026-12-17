@@ -43,7 +43,7 @@ describe("Add a device › A Mac on the phone", () => {
       "1. Install Opensteer on the Mac.",
       "Send me the Mac download",
       "2. Sign in with the same Opensteer account.",
-      "3. Choose Add this Mac there. You decide whether agents can use it.",
+      "3. Choose Add this computer there. You decide whether agents can use it.",
     ]);
     const send = rows.find((row) => row.kind === "button")!;
     if (send.kind !== "button") throw new Error("Expected the link's button");

@@ -181,7 +181,7 @@ integration("Opensteer Account host", () => {
           url: "/sign-in?login_hint=google",
         });
         expect(googleFirst.statusCode).toBe(200);
-        expect(googleFirst.body).toContain("Continue with Google, like on your Mac");
+        expect(googleFirst.body).toContain("Continue with Google, like last time.");
         expect(googleFirst.body.indexOf('action="/sign-in/google"')).toBeLessThan(
           googleFirst.body.indexOf('action="/sign-in/apple"'),
         );
@@ -191,7 +191,7 @@ integration("Opensteer Account host", () => {
           url: "/sign-in?login_hint=apple",
         });
         expect(appleFirst.statusCode).toBe(200);
-        expect(appleFirst.body).toContain("Continue with Apple, like on your Mac");
+        expect(appleFirst.body).toContain("Continue with Apple, like last time.");
         expect(appleFirst.body.indexOf('action="/sign-in/apple"')).toBeLessThan(
           appleFirst.body.indexOf('action="/sign-in/google"'),
         );
@@ -201,13 +201,45 @@ integration("Opensteer Account host", () => {
           url: "/sign-in?login_hint=unknown",
         });
         expect(invalid.statusCode).toBe(200);
-        expect(invalid.body).not.toContain("like on your Mac");
+        expect(invalid.body).not.toContain("like last time");
         expect(invalid.body.indexOf('action="/sign-in/apple"')).toBeLessThan(
           invalid.body.indexOf('action="/sign-in/google"'),
         );
       } finally {
         await enabled.close();
       }
+    });
+
+    it("leaves the sign-in page for the provider chosen in the app, offered or not", async () => {
+      const enabled = await appleServer();
+      try {
+        for (const provider of ["google", "apple"] as const) {
+          const chosen = await enabled.inject({
+            method: "GET",
+            url: `/sign-in?client_id=c&state=s&provider=${provider}`,
+          });
+          // No page of choices; this request isn't signed, so its authorization starts again.
+          expect(chosen.statusCode, chosen.body).toBe(303);
+          expect(chosen.headers.location).toBe(
+            `/api/auth/oauth2/authorize?client_id=c&state=s&provider=${provider}`,
+          );
+        }
+        // A remembered hint only orders the buttons; it never leaves the page by itself.
+        const hinted = await enabled.inject({ method: "GET", url: "/sign-in?login_hint=google" });
+        expect(hinted.statusCode).toBe(200);
+        expect(hinted.body).toContain('action="/sign-in/google"');
+        expect(hinted.body).not.toContain("<script");
+      } finally {
+        await enabled.close();
+      }
+      // Apple chosen where Apple isn't offered: the page, with the providers there are.
+      const googleOnly = await server.inject({
+        method: "GET",
+        url: "/sign-in?client_id=c&state=s&provider=apple",
+      });
+      expect(googleOnly.statusCode).toBe(200);
+      expect(googleOnly.body).toContain('action="/sign-in/google"');
+      expect(googleOnly.body).not.toContain('action="/sign-in/apple"');
     });
 
     it("accepts Apple's cross-site post even when the edge set a cookie on this host", async () => {
@@ -273,7 +305,7 @@ integration("Opensteer Account host", () => {
     const missing = await server.inject({ method: "GET", url: "/consent" });
     expect(missing.statusCode).toBe(400);
     expect(missing.headers["content-type"]).toContain("text/html");
-    expect(missing.body).toContain("Start authorization again");
+    expect(missing.body).toContain("That request expired");
     expect(missing.body).not.toContain('name="decision"');
 
     const invalidPost = await server.inject({
@@ -287,7 +319,7 @@ integration("Opensteer Account host", () => {
     });
     expect(invalidPost.statusCode).toBe(400);
     expect(invalidPost.headers["content-type"]).toContain("text/html");
-    expect(invalidPost.body).toContain("Start authorization again");
+    expect(invalidPost.body).toContain("That request expired");
   });
 
   it("answers a browser with a page and an API client with JSON when a request fails", async () => {

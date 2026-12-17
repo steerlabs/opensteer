@@ -8,6 +8,8 @@ import {
   HostInstanceIdSchema,
   HostKeyFingerprintSchema,
   opensteerAccountNativeOAuthClients,
+  opensteerAccountOAuthScopes,
+  opensteerDesktopClient,
   type DeploymentId,
 } from "@opensteer/core";
 import {
@@ -29,9 +31,12 @@ import {
 } from "../auth/auth.js";
 import type { ControlPlaneConfig } from "../config.js";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
+import { PersonalAccountLinkOperationCipher } from "../account/personal-account-link-operation-crypto.js";
+import { PersonalRemoteAccountService } from "../account/personal-remote-account.js";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import {
+  portalAccountPath,
   portalCallbackUri,
   portalDeleteAccountPath,
   portalOAuthClientId,
@@ -81,6 +86,7 @@ integration("Opensteer web portal", () => {
   let portalSessions: PortalSessionStore;
   let auth: ControlPlaneAuth;
   let server: Awaited<ReturnType<typeof createControlPlaneServer>>;
+  let connectLifecycle: ConnectLifecycleService;
 
   beforeAll(async () => {
     clone = await cloneTestDatabase("controlPlane");
@@ -92,7 +98,7 @@ integration("Opensteer web portal", () => {
     await migrateControlPlaneToLatest(database);
     store = new ControlPlaneStore(database, publicOrigin, { portalOrigin: config.portalOrigin });
     portalSessions = new PortalSessionStore(database);
-    const connectLifecycle = new ConnectLifecycleService(database, {
+    connectLifecycle = new ConnectLifecycleService(database, {
       delete: async () => undefined,
       ensure: async () => Promise.reject(new Error("Connect is not used by this test")),
       readConnectorToken: async () => Promise.reject(new Error("Connect is not used by this test")),
@@ -225,7 +231,7 @@ integration("Opensteer web portal", () => {
       url: "/",
     });
     expect(portal.statusCode, portal.body).toBe(200);
-    expect(portal.body).toContain("Your Opensteer");
+    expect(portal.body).toContain("Where should your agents run?");
     expect(portal.body).toContain("portal-owner@example.test");
     expect(portal.body).toContain(`action="${portalSignOutPath}"`);
 
@@ -236,6 +242,189 @@ integration("Opensteer web portal", () => {
       .where("clientId", "=", portalOAuthClientId)
       .executeTakeFirstOrThrow();
     expect(Number(tokens.count)).toBe(0);
+  });
+
+  it("ends this browser's earlier sign-in when it signs in again, keeping its tabs only for the same person", async () => {
+    // The account page says who is signed in; the home would open the computer instead.
+    const signedInAs = async (cookie: string) =>
+      (
+        await server.inject({
+          headers: portalHeaders({ cookie }),
+          method: "GET",
+          url: portalAccountPath,
+        })
+      ).body;
+    const otherAccountId = await otherAccount();
+    const computer = await openComputer();
+
+    // Signing in again on the same Account session changes nothing the person can see.
+    const browser = await signedSessionCookie(accountId);
+    const first = sessionCookiePair((await runSignInFlow(browser)).callback);
+    const [firstAccountSession] = await accountSessions(accountId);
+    const tab = await computer.openTab(firstAccountSession ?? "");
+    const same = await runSignInFlow(browser, undefined, first);
+    expect(same.callback.statusCode, same.callback.body).toBe(303);
+    expect(await accountSessions(accountId)).toEqual([firstAccountSession]);
+    expect(await computer.ended([tab])).toEqual([]);
+
+    // A new Account session for the same person: the earlier one ends, and the tab it opened
+    // stays open under the one that replaced it.
+    const second = sessionCookiePair(same.callback);
+    const again = await runSignInFlow(await signedSessionCookie(accountId), undefined, second);
+    expect(again.callback.statusCode, again.callback.body).toBe(303);
+    const [secondAccountSession] = await accountSessions(accountId);
+    expect(await accountSessions(accountId)).toEqual([secondAccountSession]);
+    expect(secondAccountSession).not.toBe(firstAccountSession);
+    expect(await computer.ended([tab])).toEqual([]);
+    expect(await signedInAs(second)).not.toContain("portal-owner@example.test");
+    const third = sessionCookiePair(again.callback);
+    expect(await signedInAs(third)).toContain("portal-owner@example.test");
+
+    // Another account: every sign-in of the first in this browser ends, and with it the tabs
+    // it opened on its computers.
+    const other = await runSignInFlow(await signedSessionCookie(otherAccountId), undefined, third);
+    expect(other.callback.statusCode, other.callback.body).toBe(303);
+    expect(await accountSessions(accountId)).toEqual([]);
+    expect(await computer.ended([tab])).toEqual([tab]);
+    expect(await signedInAs(third)).not.toContain("portal-owner@example.test");
+    expect(await signedInAs(sessionCookiePair(other.callback))).toContain(
+      "other-account@example.test",
+    );
+  });
+
+  it("closes the tabs a browser opened before it signed in again when it signs out", async () => {
+    const computer = await openComputer();
+    const first = await portalSessionCookie();
+    const [firstAccountSession] = await accountSessions(accountId);
+    const tab = await computer.openTab(firstAccountSession ?? "");
+    const again = await runSignInFlow(await signedSessionCookie(accountId), undefined, first);
+    expect(again.callback.statusCode, again.callback.body).toBe(303);
+    expect(await computer.ended([tab])).toEqual([]);
+
+    const signedOut = await server.inject({
+      headers: portalHeaders({
+        cookie: sessionCookiePair(again.callback),
+        origin: `https://${testDomain}`,
+      }),
+      method: "POST",
+      url: portalSignOutPath,
+    });
+    expect(signedOut.statusCode).toBe(303);
+    expect(await accountSessions(accountId)).toEqual([]);
+    expect(await computer.ended([tab])).toEqual([tab]);
+  });
+
+  it.each([
+    ["the same person signs in again", "same"],
+    ["someone else signs in", "other"],
+  ] as const)(
+    "changes everything or nothing when %s, whichever statement fails",
+    async (_, who) => {
+      const computer = await openComputer();
+      const earlierSession = await accountSession(accountId);
+      const earlier = await portalSessions.signIn({ accountId, accountSessionId: earlierSession });
+      const tab = await computer.openTab(earlierSession);
+      const signedInAs = who === "same" ? accountId : await otherAccount();
+      const laterSession = await accountSession(signedInAs);
+      const signIn = (sessions: PortalSessionStore) =>
+        sessions.signIn({
+          accountId: signedInAs,
+          accountSessionId: laterSession,
+          replacing: earlier.token,
+        });
+
+      // A process that dies before any one statement leaves the browser's sign-in as it was, so
+      // its next attempt finds it again.
+      let failures = 0;
+      while (
+        await signIn(new PortalSessionStore(failingAt(failures + 1))).then(
+          () => false,
+          () => true,
+        )
+      ) {
+        failures += 1;
+        expect((await portalSessions.read(earlier.token))?.accountSessionId).toBe(earlierSession);
+        expect(await accountSessions(accountId)).toContain(earlierSession);
+        expect(await computer.holder(tab)).toBe(earlierSession);
+      }
+      expect(failures).toBeGreaterThanOrEqual(5);
+
+      expect(await portalSessions.read(earlier.token)).toBeUndefined();
+      expect(await accountSessions(accountId)).not.toContain(earlierSession);
+      if (who === "same") {
+        expect(await computer.holder(tab)).toBe(laterSession);
+        expect(await computer.ended([tab])).toEqual([]);
+      } else expect(await computer.ended([tab])).toEqual([tab]);
+    },
+  );
+
+  it("signs this browser out in one step, whichever moment it fails", async () => {
+    const computer = await openComputer();
+    const session = await accountSession(accountId);
+    const signedIn = await portalSessions.signIn({ accountId, accountSessionId: session });
+    const tab = await computer.openTab(session);
+
+    let failures = 0;
+    while (
+      await new PortalSessionStore(failingAt(failures + 1)).signOut(signedIn.token).then(
+        () => false,
+        () => true,
+      )
+    ) {
+      failures += 1;
+      expect((await portalSessions.read(signedIn.token))?.accountSessionId).toBe(session);
+      expect(await computer.ended([tab])).toEqual([]);
+    }
+    expect(failures).toBe(1);
+    expect(await portalSessions.read(signedIn.token)).toBeUndefined();
+    expect(await accountSessions(accountId)).toEqual([]);
+    expect(await computer.ended([tab])).toEqual([tab]);
+  });
+
+  it("keeps this browser signed in to the Account when ending its session fails", async () => {
+    const cookie = await signedSessionCookie(accountId);
+    const [session] = await accountSessions(accountId);
+    const computer = await openComputer();
+    const tab = await computer.openTab(session ?? "");
+    const signOut = (target: Awaited<ReturnType<typeof createControlPlaneServer>>) =>
+      target.inject({
+        headers: { cookie, host: accountHost, origin: publicOrigin.origin },
+        method: "POST",
+        url: "/sign-out",
+      });
+    // Better Auth's own sign-out would clear the cookie and leave the session standing, so it
+    // isn't offered.
+    const raw = await server.inject({
+      headers: { cookie, host: accountHost, origin: publicOrigin.origin },
+      method: "POST",
+      url: "/api/auth/sign-out",
+    });
+    expect(raw.statusCode).toBe(404);
+    expect(await accountSessions(accountId)).toEqual([session]);
+    const failing = await createControlPlaneServer({
+      auth,
+      authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
+      connectLifecycle,
+      portalOrigin: new URL(`https://${testDomain}`),
+      portalSessions,
+      publicOrigin,
+      store: Object.assign(Object.create(store) as ControlPlaneStore, {
+        revokeAccountSession: () => Promise.reject(new Error("The database went away")),
+      }),
+    });
+    try {
+      const refused = await signOut(failing);
+      expect(refused.statusCode).toBe(500);
+      expect(String(refused.headers["set-cookie"] ?? "")).not.toContain("Max-Age=0");
+      expect(await accountSessions(accountId)).toEqual([session]);
+      expect(await computer.ended([tab])).toEqual([]);
+    } finally {
+      await failing.close();
+    }
+    const signedOut = await signOut(server);
+    expect(signedOut.statusCode, signedOut.body).toBe(303);
+    expect(await accountSessions(accountId)).toEqual([]);
+    expect(await computer.ended([tab])).toEqual([tab]);
   });
 
   it("renders the signed-out portal when no Account session answers", async () => {
@@ -322,7 +511,7 @@ integration("Opensteer web portal", () => {
     expect(offSite.callback.headers.location).toBe("/");
   });
 
-  it("lists canonical Deployments without treating directory presence as Host health", async () => {
+  it("opens the account's one Opensteer, and lists more only to choose one", async () => {
     const cookie = await portalSessionCookie();
     const empty = await server.inject({
       headers: portalHeaders({ cookie }),
@@ -330,10 +519,25 @@ integration("Opensteer web portal", () => {
       url: "/",
     });
     expect(empty.statusCode).toBe(200);
-    expect(empty.body).toContain("Where should your Opensteer live?");
-    expect(empty.body).toContain("Free. Works while your Mac is awake.");
+    expect(empty.body).toContain("Where should your agents run?");
+    expect(empty.body).toContain("While that computer is awake");
 
     await registerDeployment("First <Server>", "first-server");
+    const one = await server.inject({
+      headers: portalHeaders({ cookie }),
+      method: "GET",
+      url: "/",
+    });
+    expect(one.statusCode).toBe(303);
+    expect(one.headers.location).toBe(`https://first-server.${testDomain}`);
+    const state = await server.inject({
+      headers: portalHeaders({ cookie }),
+      method: "GET",
+      url: "/state",
+    });
+    expect(state.json()).toEqual({ ready: true });
+
+    // An account from before one Opensteer each chooses; directory presence is no health.
     await registerDeployment("Second Server", "second-server");
     const listed = await server.inject({
       headers: portalHeaders({ cookie }),
@@ -341,13 +545,47 @@ integration("Opensteer web portal", () => {
       url: "/",
     });
     expect(listed.statusCode).toBe(200);
+    expect(listed.body).toContain("Choose which Opensteer to open");
     expect(listed.body).toContain("First &lt;Server&gt;");
     expect(listed.body).not.toContain("First <Server>");
     expect(listed.body).toContain(`https://second-server.${testDomain}`);
-    expect(listed.body).not.toContain(">Needs attention<");
-    expect(listed.body).not.toContain(">Ready<");
-    expect(listed.body).not.toContain("Open this deployment to check");
-    expect(listed.body).not.toContain("Where should your Opensteer live?");
+    expect(listed.body).not.toContain("Where should your agents run?");
+
+    const account = await server.inject({
+      headers: portalHeaders({ cookie }),
+      method: "GET",
+      url: "/account",
+    });
+    expect(account.statusCode).toBe(200);
+    expect(account.body).toContain("portal-owner@example.test");
+    expect(account.body).toContain("Sign out of this browser");
+  });
+
+  it("goes straight to the provider the website's welcome chose", async () => {
+    const signIn = await server.inject({
+      headers: portalHeaders(),
+      method: "GET",
+      url: `${portalSignInPath}?provider=google&return=${encodeURIComponent("/account")}`,
+    });
+    expect(signIn.statusCode).toBe(302);
+    const authorizeUrl = new URL(location(signIn));
+    expect(authorizeUrl.searchParams.get("provider")).toBe("google");
+    expect(authorizeUrl.searchParams.get("prompt")).toBe("login");
+    // Nobody is signed in on the Account host: its sign-in page goes on to Google, not a choice.
+    const authorize = await server.inject({
+      headers: { host: accountHost },
+      method: "GET",
+      url: `${authorizeUrl.pathname}${authorizeUrl.search}`,
+    });
+    const login = new URL(location(authorize), publicOrigin);
+    expect(login.pathname).toBe("/sign-in");
+    const provider = await server.inject({
+      headers: { host: accountHost },
+      method: "GET",
+      url: `${login.pathname}${login.search}`,
+    });
+    expect(provider.statusCode, provider.body).toBe(302);
+    expect(new URL(location(provider)).origin).toBe("https://accounts.google.com");
   });
 
   it("signs out of the portal and of the Account session that proved it", async () => {
@@ -386,6 +624,181 @@ integration("Opensteer web portal", () => {
     expect(new URL(location(retry.authorize)).searchParams.get("error")).toBe("login_required");
   });
 
+  it("signs this browser out without signing out the app that signed in through it", async () => {
+    await store.ensureOfficialNativeClients({ clients: config.nativeOAuthClients });
+    // The desktop app signs in through the person's browser, which keeps that Account session...
+    const browser = await signedSessionCookie(accountId);
+    const desktop = await signInNativeApp(browser);
+    // ...and the same browser then opens the website, which signs in silently on that session.
+    const flow = await runSignInFlow(browser);
+    const signedOut = await server.inject({
+      headers: portalHeaders({
+        cookie: sessionCookiePair(flow.callback),
+        origin: `https://${testDomain}`,
+      }),
+      method: "POST",
+      url: portalSignOutPath,
+    });
+    expect(signedOut.statusCode).toBe(303);
+
+    // The browser is signed out: the next silent attempt is refused...
+    const retry = await runSignInFlow(browser);
+    expect(new URL(location(retry.authorize)).searchParams.get("error")).toBe("login_required");
+    // ...and the app keeps working, with the token it holds and the ones it renews.
+    expect((await accountDirectory(desktop.accessToken)).statusCode).toBe(200);
+    const renewed = await renewNativeApp(desktop.refreshToken);
+    expect(renewed.statusCode, renewed.body).toBe(200);
+    const renewedAccess = String(renewed.json<{ access_token?: unknown }>().access_token);
+    expect((await accountDirectory(renewedAccess)).statusCode).toBe(200);
+  });
+
+  it("signs this browser out from Opensteer at its own address, in one step on this site", async () => {
+    const flow = await runSignInFlow(await signedSessionCookie(accountId));
+    const cookie = sessionCookiePair(flow.callback);
+    const deploymentId = await registerDeployment("Sam’s Mac mini", "sams-mac-mini");
+    const hostname = `connect-${deploymentId.slice("dep_".length)}.connect.opensteer.invalid`;
+    const routeOrigin = `https://${hostname}`;
+    const now = new Date();
+    await database
+      .insertInto("deploymentConnectResources")
+      .values({
+        createdAt: now,
+        credentialGeneration: 1,
+        deploymentId,
+        dnsRecordId: "e".repeat(32),
+        hostname,
+        lastCompletedOperationId: null,
+        lastCompletedOperationKind: null,
+        localOrigin: "http://127.0.0.1:4310",
+        operationExpiresAt: null,
+        operationId: null,
+        operationKind: null,
+        provider: "cloudflare",
+        state: "ready",
+        tunnelId: "11111111-1111-4111-8111-111111111111",
+        tunnelName: "opensteer-sams-mac-mini",
+        updatedAt: now,
+      })
+      .execute();
+
+    // A post from another site leaves this site's cookie behind: the page posts again from here,
+    // naming the address it came from.
+    const bounce = await server.inject({
+      headers: portalHeaders({ origin: routeOrigin }),
+      method: "POST",
+      url: portalSignOutPath,
+    });
+    expect(bounce.statusCode).toBe(200);
+    expect(bounce.body).toContain(`action="${portalSignOutPath}"`);
+    expect(bounce.body).toContain(`name="route" value="${routeOrigin}"`);
+    expect(bounce.headers["content-security-policy"]).toContain("form-action 'self'");
+
+    // Anywhere else that isn't a registered Opensteer's address is refused.
+    for (const origin of [
+      "https://evil.example",
+      "https://connect-not-an-id.connect.opensteer.invalid",
+      `https://connect-${crypto.randomUUID()}.connect.opensteer.invalid`,
+      `${routeOrigin}:8443`,
+    ]) {
+      const refused = await server.inject({
+        headers: portalHeaders({ origin }),
+        method: "POST",
+        url: portalSignOutPath,
+      });
+      expect(refused.statusCode, origin).toBe(403);
+    }
+
+    const signedOut = await server.inject({
+      headers: {
+        ...portalHeaders({ cookie, origin: `https://${testDomain}` }),
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      method: "POST",
+      payload: new URLSearchParams({ route: routeOrigin }).toString(),
+      url: portalSignOutPath,
+    });
+    expect(signedOut.statusCode).toBe(303);
+    expect(signedOut.headers.location).toBe("/");
+    const welcome = await server.inject({
+      headers: portalHeaders({ cookie }),
+      method: "GET",
+      url: "/",
+    });
+    expect(welcome.body).toContain("Welcome to Opensteer");
+  });
+
+  it("asks an app's sign-in only to continue as this account, or to use another", async () => {
+    await store.ensureOfficialNativeClients({ clients: config.nativeOAuthClients });
+    const browser = await signedSessionCookie(accountId);
+    const authorization = new URL("/api/auth/oauth2/authorize", publicOrigin);
+    authorization.search = new URLSearchParams({
+      client_id: opensteerDesktopClient.clientId,
+      code_challenge: createHash("sha256").update(crypto.randomUUID()).digest("base64url"),
+      code_challenge_method: "S256",
+      prompt: "consent",
+      provider: "google",
+      redirect_uri: opensteerDesktopClient.accountCallback,
+      resource: publicOrigin.origin,
+      response_type: "code",
+      scope: opensteerAccountOAuthScopes.join(" "),
+      state: crypto.randomUUID(),
+    }).toString();
+    const asked = await server.inject({
+      headers: { accept: "application/json", cookie: browser, host: accountHost },
+      method: "GET",
+      url: authorization.pathname + authorization.search,
+    });
+    const consentUrl = new URL(String(asked.json<{ url?: unknown }>().url), publicOrigin);
+    const page = await server.inject({
+      headers: {
+        cookie: browser,
+        host: accountHost,
+        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      },
+      method: "GET",
+      url: consentUrl.pathname + consentUrl.search,
+    });
+    expect(page.statusCode, page.body).toBe(200);
+    expect(page.body).toContain("Continue as portal-owner@example.test?");
+    expect(page.body).toContain("Opensteer on this PC signs in with this account.");
+    expect(page.body).toContain('value="switch">Use another account</button>');
+    expect(page.body).not.toContain('value="deny"');
+
+    // Someone else: this browser signs out, and the app's request starts again at the choice.
+    const switched = await server.inject({
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: browser,
+        host: accountHost,
+        origin: publicOrigin.origin,
+      },
+      method: "POST",
+      payload: new URLSearchParams({
+        decision: "switch",
+        oauth_query: consentUrl.search.slice(1),
+      }).toString(),
+      url: "/consent",
+    });
+    expect(switched.statusCode, switched.body).toBe(303);
+    const restarted = new URL(location(switched), publicOrigin);
+    expect(restarted.pathname).toBe("/api/auth/oauth2/authorize");
+    expect(restarted.searchParams.get("client_id")).toBe(opensteerDesktopClient.clientId);
+    expect(restarted.searchParams.has("provider")).toBe(false);
+    expect(restarted.searchParams.has("sig")).toBe(false);
+    const sessions = await database
+      .selectFrom("authSessions")
+      .select("id")
+      .where("userId", "=", accountId)
+      .execute();
+    expect(sessions).toEqual([]);
+    const choice = await server.inject({
+      headers: { host: accountHost },
+      method: "GET",
+      url: restarted.pathname + restarted.search,
+    });
+    expect(new URL(location(choice), publicOrigin).pathname).toBe("/sign-in");
+  });
+
   it("keeps Account sign-out cookies host scoped", async () => {
     const response = await server.inject({
       headers: {
@@ -411,10 +824,28 @@ integration("Opensteer web portal", () => {
         .set({ createdAt: new Date(Date.now() - freshAccountSessionMilliseconds - 60_000) })
         .where("userId", "=", accountId)
         .execute();
-    const post = (cookie: string, origin = `https://${testDomain}`) =>
+    const confirmIn = (page: string) => /name="confirm" value="([^"]+)"/u.exec(page)?.[1] ?? "";
+    /** What the confirmation page shown to this sign-in carries, if it is shown. */
+    const confirmation = async (cookie: string) =>
+      confirmIn(
+        (
+          await server.inject({
+            headers: portalHeaders({ cookie }),
+            method: "GET",
+            url: portalDeleteAccountPath,
+          })
+        ).body,
+      );
+    const post = async (cookie: string, origin = `https://${testDomain}`, confirm?: string) =>
       server.inject({
-        headers: portalHeaders({ cookie, origin }),
+        headers: {
+          ...portalHeaders({ cookie, origin }),
+          "content-type": "application/x-www-form-urlencoded",
+        },
         method: "POST",
+        payload: new URLSearchParams({
+          confirm: confirm ?? (await confirmation(cookie)),
+        }).toString(),
         url: portalDeleteAccountPath,
       });
     /** Signs in as `signedInAs`, through a forced login, from the flow this page started. */
@@ -499,6 +930,29 @@ integration("Opensteer web portal", () => {
       expect(await accountExists(secondAccountId)).toBe(true);
     });
 
+    it("deletes nothing from a page shown before this browser signed in again", async () => {
+      const shown = await confirmation(await portalSessionCookie());
+      expect(shown).not.toBe("");
+      // Another tab signs this browser in as another account; the first tab's page stays open.
+      const other = await portalSessionCookie(secondAccountId);
+      const stale = await post(other, undefined, shown);
+      expect(stale.statusCode, stale.body).toBe(409);
+      expect(stale.body).toContain("Nothing was deleted.");
+      expect(stale.body).toContain("second-account@example.test");
+      expect(await accountExists(accountId)).toBe(true);
+      expect(await accountExists(secondAccountId)).toBe(true);
+      // Nor does a page shown to an earlier sign-in of the same account, or none at all.
+      const again = await portalSessionCookie();
+      expect((await post(again, undefined, shown)).statusCode).toBe(409);
+      expect((await post(again, undefined, "")).statusCode).toBe(409);
+      expect(await accountExists(accountId)).toBe(true);
+      // The page it shows instead deletes the account signed in now.
+      const deleted = await post(other, undefined, confirmIn(stale.body));
+      expect(deleted.statusCode, deleted.body).toBe(200);
+      expect(await accountExists(secondAccountId)).toBe(false);
+      expect(await accountExists(accountId)).toBe(true);
+    });
+
     it("asks a person who signed in long ago to prove it first", async () => {
       const cookie = await portalSessionCookie();
       await age();
@@ -528,7 +982,12 @@ integration("Opensteer web portal", () => {
     });
   });
 
-  async function runSignInFlow(accountCookie?: string, signInUrl = `${portalSignInPath}?silent=1`) {
+  async function runSignInFlow(
+    accountCookie?: string,
+    signInUrl = `${portalSignInPath}?silent=1`,
+    /** The portal sign-in this browser already holds. */
+    portalCookie?: string,
+  ) {
     const signIn = await server.inject({
       headers: portalHeaders(),
       method: "GET",
@@ -554,18 +1013,179 @@ integration("Opensteer web portal", () => {
     const callbackUrl = new URL(location(authorize));
     expect(callbackUrl.origin).toBe(`https://${testDomain}`);
     const callback = await server.inject({
-      headers: portalHeaders({ cookie: flowCookie }),
+      headers: portalHeaders({
+        cookie: portalCookie ? `${portalCookie}; ${flowCookie}` : flowCookie,
+      }),
       method: "GET",
       url: `${callbackUrl.pathname}${callbackUrl.search}`,
     });
     return { authorize, callback, signIn };
   }
 
-  async function portalSessionCookie(): Promise<string> {
+  /** Opensteer's desktop app signing in through this browser's Account session. */
+  async function signInNativeApp(cookie: string) {
+    const verifier = `desktop-pkce-${crypto.randomUUID()}-${crypto.randomUUID()}`;
+    const authorization = new URL("/api/auth/oauth2/authorize", publicOrigin);
+    authorization.search = new URLSearchParams({
+      client_id: opensteerDesktopClient.clientId,
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+      prompt: "consent",
+      redirect_uri: opensteerDesktopClient.accountCallback,
+      resource: publicOrigin.origin,
+      response_type: "code",
+      scope: opensteerAccountOAuthScopes.join(" "),
+      state: crypto.randomUUID(),
+    }).toString();
+    const consentPage = await server.inject({
+      headers: { accept: "application/json", cookie, host: accountHost },
+      method: "GET",
+      url: authorization.pathname + authorization.search,
+    });
+    expect(consentPage.statusCode, consentPage.body).toBe(200);
+    const page = new URL(String(consentPage.json<{ url?: unknown }>().url), publicOrigin);
+    const consent = await server.inject({
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie,
+        host: accountHost,
+        origin: publicOrigin.origin,
+      },
+      method: "POST",
+      payload: new URLSearchParams({
+        decision: "accept",
+        oauth_query: page.search.slice(1),
+      }).toString(),
+      url: "/consent",
+    });
+    expect(consent.statusCode, consent.body).toBe(302);
+    const code = new URL(String(consent.headers.location)).searchParams.get("code") ?? "";
+    const token = await server.inject({
+      headers: { "content-type": "application/x-www-form-urlencoded", host: accountHost },
+      method: "POST",
+      payload: new URLSearchParams({
+        client_id: opensteerDesktopClient.clientId,
+        code,
+        code_verifier: verifier,
+        grant_type: "authorization_code",
+        redirect_uri: opensteerDesktopClient.accountCallback,
+        resource: publicOrigin.origin,
+      }).toString(),
+      url: "/api/auth/oauth2/token",
+    });
+    expect(token.statusCode, token.body).toBe(200);
+    const body = token.json<{ access_token: string; refresh_token: string }>();
+    return { accessToken: body.access_token, refreshToken: body.refresh_token };
+  }
+
+  function renewNativeApp(refreshToken: string) {
+    return server.inject({
+      headers: { "content-type": "application/x-www-form-urlencoded", host: accountHost },
+      method: "POST",
+      payload: new URLSearchParams({
+        client_id: opensteerDesktopClient.clientId,
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        resource: publicOrigin.origin,
+      }).toString(),
+      url: "/api/auth/oauth2/token",
+    });
+  }
+
+  function accountDirectory(accessToken: string) {
+    return server.inject({
+      headers: { authorization: `Bearer ${accessToken}`, host: accountHost },
+      method: "GET",
+      url: "/v1/account/deployments",
+    });
+  }
+
+  /** A new Account session for this account, as signing in on the Account would make one. */
+  async function accountSession(owner: ControlPlaneAccountId): Promise<string> {
+    return (await (await auth.$context).internalAdapter.createSession(owner)).id;
+  }
+
+  async function otherAccount(): Promise<ControlPlaneAccountId> {
+    const id = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
+    const now = new Date();
+    await database
+      .insertInto("users")
+      .values({
+        createdAt: now,
+        displayName: "Other Account",
+        email: "other-account@example.test",
+        emailVerified: true,
+        id,
+        image: null,
+        updatedAt: now,
+      })
+      .execute();
+    return id;
+  }
+
+  /** The database, failing its `n`th statement from here on as a process that died there would. */
+  function failingAt(n: number): typeof database {
+    let seen = 0;
+    return database.withPlugin({
+      transformQuery: ({ node }) => {
+        seen += 1;
+        if (seen === n) throw new Error(`Statement ${n} failed`);
+        return node;
+      },
+      transformResult: async ({ result }) => result,
+    });
+  }
+
+  async function accountSessions(owner: ControlPlaneAccountId): Promise<string[]> {
+    const rows = await database
+      .selectFrom("authSessions")
+      .select("id")
+      .where("userId", "=", owner)
+      .execute();
+    return rows.map(({ id }) => id);
+  }
+
+  /** One of the account's computers, the tabs this browser opens on it, and which have ended. */
+  async function openComputer() {
+    const deploymentId = await registerDeployment("Sam’s Mac mini", "sams-mac-mini");
+    const browserSessions = new PersonalRemoteAccountService({
+      auth,
+      database,
+      issuer: publicOrigin,
+      operationCipher: new PersonalAccountLinkOperationCipher(
+        config.personalAccountLinkOperationKey,
+      ),
+    });
+    return {
+      ended: (grantIds: readonly string[]) =>
+        browserSessions.endedBrowserSessions({ deploymentId }, grantIds),
+      /** The Account session a tab stands on. */
+      async holder(grantId: string): Promise<string | undefined> {
+        const row = await database
+          .selectFrom("accountHostBrowserGrants")
+          .select("accountSessionId")
+          .where("grantId", "=", grantId)
+          .executeTakeFirst();
+        return row?.accountSessionId;
+      },
+      async openTab(accountSessionId: string): Promise<string> {
+        const grantId = `ahs_${crypto.randomUUID()}`;
+        await database
+          .insertInto("accountHostBrowserGrants")
+          .values({ accountSessionId, createdAt: new Date(), deploymentId, grantId })
+          .execute();
+        return grantId;
+      },
+    };
+  }
+
+  async function portalSessionCookie(
+    signedInAs: ControlPlaneAccountId = accountId,
+  ): Promise<string> {
     const context = await auth.$context;
-    const session = await context.internalAdapter.createSession(accountId);
-    const created = await portalSessions.create({
-      accountId,
+    const session = await context.internalAdapter.createSession(signedInAs);
+    const created = await portalSessions.signIn({
+      accountId: signedInAs,
       accountSessionId: session.id,
     });
     return `${portalSessionCookieName}=${encodeURIComponent(created.token)}`;

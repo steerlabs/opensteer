@@ -1,5 +1,5 @@
 diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
-index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7fff45cd0c1 100644
+index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..6657f37843bb4bbf2db4c4d048a4e556fb50e626 100644
 --- a/dist/authorize-CtcUpVnZ.mjs
 +++ b/dist/authorize-CtcUpVnZ.mjs
 @@ -403,7 +403,7 @@ function stripReservedClaims(claims) {
@@ -28,7 +28,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  	const iat = payload.iat ?? Math.floor(Date.now() / 1e3);
  	const exp = payload?.exp ?? iat + (opts.refreshTokenExpiresIn ?? 2592e3);
  	const token = opts.generateRefreshToken ? await opts.generateRefreshToken() : generateRandomString(32, "A-Z", "a-z");
-@@ -1751,29 +1752,58 @@ async function createRefreshToken(ctx, opts, user, referenceId, authorizationCod
+@@ -1751,29 +1752,71 @@ async function createRefreshToken(ctx, opts, user, referenceId, authorizationCod
  		revoked: rotatedAt,
  		rotatedAt
  	};
@@ -55,12 +55,27 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
 -		increment: {},
 -		set: rotationUpdate
 -	})) throw new APIError("BAD_REQUEST", {
--		error_description: "invalid refresh token",
--		error: "invalid_grant"
--	});
++	const refused = () => new APIError(operation ? "SERVICE_UNAVAILABLE" : "BAD_REQUEST", operation ? {
++		error: "temporarily_unavailable"
++	} : {
+ 		error_description: "invalid refresh token",
+ 		error: "invalid_grant"
+ 	});
 -	return {
 -		id: (await ctx.context.adapter.create({
 +	const rotate = async (adapter) => {
++		// The successor first: its foreign keys lock the Account and the session before the
++		// previous token is locked, the order every sign-out takes them in, so a sign-out
++		// racing this waits for it instead of deadlocking. The transaction is all or nothing.
++		let successor;
++		try {
++			successor = await adapter.create({ model: "oauthRefreshToken", data: newRow });
++		} catch (error) {
++			// A bound renewal of the same token committed its successor first. Anything else is
++			// rethrown as it is.
++			if (operation && error?.code === "23505" && error?.constraint === "oauth_refresh_rotation_parent") throw refused();
++			throw error;
++		}
 +		if (!await adapter.incrementOne({
  			model: "oauthRefreshToken",
 -			data: newRow
@@ -75,13 +90,8 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
 +			}],
 +			increment: {},
 +			set: rotationUpdate
-+		})) throw new APIError(operation ? "SERVICE_UNAVAILABLE" : "BAD_REQUEST", operation ? {
-+			error: "temporarily_unavailable"
-+		} : {
-+			error_description: "invalid refresh token",
-+			error: "invalid_grant"
-+		});
-+		return adapter.create({ model: "oauthRefreshToken", data: newRow });
++		})) throw refused();
++		return successor;
 +	};
 +	if (operation || deferCommit) return {
 +		token: await encodeRefreshToken(opts, token, sessionId),
@@ -108,7 +118,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  		token: await encodeRefreshToken(opts, token, sessionId)
  	};
  }
-@@ -1884,7 +1914,8 @@ function sameRefreshTokenRotationReplayRequest(left, right) {
+@@ -1884,7 +1927,8 @@ function sameRefreshTokenRotationReplayRequest(left, right) {
  async function encryptRefreshTokenRotationReplay(ctx, replay) {
  	return symmetricEncrypt({
  		key: ctx.context.secretConfig,
@@ -118,7 +128,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  	});
  }
  async function decryptRefreshTokenRotationReplay(ctx, value) {
-@@ -1893,6 +1924,7 @@ async function decryptRefreshTokenRotationReplay(ctx, value) {
+@@ -1893,6 +1937,7 @@ async function decryptRefreshTokenRotationReplay(ctx, value) {
  		data: value
  	});
  	const parsed = JSON.parse(decrypted);
@@ -126,7 +136,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  	if (!isRefreshTokenRotationReplay(parsed)) return;
  	return parsed;
  }
-@@ -1913,14 +1945,25 @@ async function storeRefreshTokenRotationReplay(ctx, opts, refreshToken, request,
+@@ -1913,14 +1958,25 @@ async function storeRefreshTokenRotationReplay(ctx, opts, refreshToken, request,
  		}) }
  	});
  }
@@ -154,7 +164,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  		ctx.context.logger.error("refresh token rotation replay failed", error);
  		return;
  	}
-@@ -2020,6 +2063,7 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2020,6 +2076,7 @@ async function createUserTokens(ctx, opts, params) {
  		scopes: effectiveScopes,
  		grantType,
  		sessionId,
@@ -162,7 +172,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  		resources: params.resources,
  		referenceId,
  		metadata,
-@@ -2042,7 +2086,7 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2042,7 +2099,7 @@ async function createUserTokens(ctx, opts, params) {
  		iat,
  		exp: refreshTokenExp,
  		sid: sessionId
@@ -171,7 +181,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims) : void 0;
  	const responseBody = {
  		...customFields,
-@@ -2055,14 +2099,18 @@ async function createUserTokens(ctx, opts, params) {
+@@ -2055,14 +2112,18 @@ async function createUserTokens(ctx, opts, params) {
  		scope: effectiveScopes.join(" "),
  		id_token: idToken
  	};
@@ -195,7 +205,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  	}
  	return ctx.json(responseBody);
  }
-@@ -2331,21 +2379,35 @@ async function handleRefreshTokenGrant(ctx, opts) {
+@@ -2331,21 +2392,35 @@ async function handleRefreshTokenGrant(ctx, opts) {
  		});
  	}
  	validateClientScopes(client, requestedScopes ?? scopes);
@@ -233,7 +243,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  		throw new APIError("BAD_REQUEST", {
  			error_description: "invalid refresh token",
  			error: "invalid_grant"
-@@ -2358,6 +2420,7 @@ async function handleRefreshTokenGrant(ctx, opts) {
+@@ -2358,6 +2433,7 @@ async function handleRefreshTokenGrant(ctx, opts) {
  	});
  	const authTime = refreshToken.authTime != null ? normalizeTimestampValue(refreshToken.authTime) : void 0;
  	return createUserTokens(ctx, opts, {
@@ -241,7 +251,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  		client,
  		scopes: requestedScopes ?? scopes,
  		user,
-@@ -6227,41 +6290,89 @@ async function revokeRefreshToken(ctx, opts, token, clientId) {
+@@ -6227,41 +6303,89 @@ async function revokeRefreshToken(ctx, opts, token, clientId) {
  		error_description: "token not found",
  		error: "invalid_request"
  	});
@@ -358,7 +368,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  }
  /**
  * We don't know the access token format so we try to validate it
-@@ -6339,6 +6450,11 @@ async function revokeEndpoint(ctx, opts) {
+@@ -6339,6 +6463,11 @@ async function revokeEndpoint(ctx, opts) {
  }
  //#endregion
  //#region src/schema.ts
@@ -370,7 +380,7 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..b2f6542c12b2cec8c54bfb1bf56ec7ff
  const schema = {
  	oauthClient: {
  		modelName: "oauthClient",
-@@ -7971,7 +8087,7 @@ const oauthProvider = (options) => {
+@@ -7971,7 +8100,7 @@ const oauthProvider = (options) => {
  			adminLinkClientResource: adminLinkClientResource(opts),
  			adminUnlinkClientResource: adminUnlinkClientResource(opts)
  		},

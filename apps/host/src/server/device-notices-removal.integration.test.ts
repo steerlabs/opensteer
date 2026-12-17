@@ -340,6 +340,8 @@ it("cleans up Chrome site grants, approvals, policies, notices on device removal
   });
   expect(refuseMain.ok).toBe(false);
   if (!refuseMain.ok) {
-    expect(refuseMain.error.message).toBe("Change the main computer first, or sign out.");
+    expect(refuseMain.error.message).toBe(
+      "Your agents run on this computer, so it can’t be removed.",
+    );
   }
 });

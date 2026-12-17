@@ -159,3 +159,82 @@ describe("executor shutdown", () => {
     expect(openWebSocket).not.toHaveBeenCalled();
   });
 });
+
+describe("waiting for an operation this app carries out", () => {
+  function fakeSupervisor() {
+    const listeners = new Set<(message: unknown) => void>();
+    return {
+      supervisor: {
+        subscribe: (listener: (message: unknown) => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        acknowledge: vi.fn(async () => undefined),
+      } as unknown as DesktopSupervisor,
+      deliver(operation: unknown) {
+        for (const listener of listeners) listener({ type: "remote-access.operation", operation });
+      },
+    };
+  }
+  const operationOf = (id: string) => ({
+    id,
+    executionId: id,
+    intent: { action: "configure", mode: "connect", privateOrigin: null },
+    state: "pending",
+    detail: null,
+  });
+
+  it("answers how it ended once carried out, and again for a late waiter", async () => {
+    const host = fakeSupervisor();
+    const execute = vi.fn(async () => undefined);
+    const executor = new DesktopRemoteAdministrationExecutor({
+      supervisor: host.supervisor,
+      execute,
+    });
+    const id = crypto.randomUUID();
+    const waiting = executor.settled(id, 1_000);
+    host.deliver(operationOf(id));
+    await expect(waiting).resolves.toEqual({ operationId: id, state: "succeeded", detail: null });
+    await expect(executor.settled(id, 1_000)).resolves.toMatchObject({ state: "succeeded" });
+    executor.stop();
+  });
+
+  it("answers a failure in words a person can read", async () => {
+    const host = fakeSupervisor();
+    const executor = new DesktopRemoteAdministrationExecutor({
+      supervisor: host.supervisor,
+      execute: async () => {
+        throw new Error("/Users/secret/path refused");
+      },
+    });
+    const id = crypto.randomUUID();
+    const waiting = executor.settled(id, 1_000);
+    host.deliver(operationOf(id));
+    await expect(waiting).resolves.toEqual({
+      operationId: id,
+      state: "failed",
+      detail: "Something went wrong. Try again.",
+    });
+    executor.stop();
+  });
+
+  it("gives up waiting, changing nothing, when the operation never arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = fakeSupervisor();
+      const execute = vi.fn(async () => undefined);
+      const executor = new DesktopRemoteAdministrationExecutor({
+        supervisor: host.supervisor,
+        execute,
+      });
+      const waiting = executor.settled(crypto.randomUUID(), 1_000);
+      const rejected = expect(waiting).rejects.toThrow("not carried out in time");
+      await vi.advanceTimersByTimeAsync(1_001);
+      await rejected;
+      expect(execute).not.toHaveBeenCalled();
+      executor.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

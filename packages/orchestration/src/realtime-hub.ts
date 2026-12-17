@@ -23,6 +23,8 @@ function encodeOnce(message: HostToClientMessage) {
 interface Connection {
   readonly userId: UserId;
   readonly sessionId: AuthSessionId;
+  /** The website sign-in (Account grant) behind this socket's session, when it has one. */
+  readonly accountGrantId?: string;
   readonly sink: RealtimeSink;
   readonly sync: PersonalSyncSocket;
   legacyVoiceRun?: string;
@@ -82,6 +84,14 @@ export class RealtimeHub {
       this.#releaseWorkspace(connection);
       this.#connections.delete(connection);
     };
+  }
+
+  /** The website sign-ins behind the sockets attached now: each session once, with its grant. */
+  accountGrants(): { readonly sessionId: AuthSessionId; readonly grantId: string }[] {
+    const grants = new Map<AuthSessionId, string>();
+    for (const { sessionId, accountGrantId } of this.#connections)
+      if (accountGrantId) grants.set(sessionId, accountGrantId);
+    return [...grants].map(([sessionId, grantId]) => ({ sessionId, grantId }));
   }
 
   /** Every detail scope some socket subscribes to, once each. */

@@ -3,18 +3,17 @@ import type { HostSnapshot } from "@opensteer/client/host";
 import { deviceWords } from "@opensteer/client/computers";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Alert } from "react-native";
 import { PersonAvatar } from "../account/person-avatar.js";
 import { shellPerson, type ShellPerson } from "../account/shell-person.js";
-import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { failureWords } from "../ui/client-feedback.js";
 import { useHostValue, useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { useOptionalMobileNotifications } from "../ui/notifications-context.js";
 import { useAttachedHost } from "./deployment-gate.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
-import { phoneSignsOut } from "./device-page-model.js";
-import { signOutAccountInOrder } from "./settings-model.js";
+import { useOptionalIphoneApps } from "../iphone-apps/context.js";
+import { useCloudComputerIds } from "./cloud-computer-ids.js";
+import { confirmPhoneLeaves, signOutOfAccount, thisPhoneThere } from "./phone-sign-out.js";
 
 export type DeploymentScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
@@ -37,6 +36,8 @@ export function DeploymentScreen(props: DeploymentScreenProps): ReactNode {
   const notifications = useOptionalMobileNotifications();
   const { account, rows } = useMobileState();
   const host = useAttachedHost(deploymentId);
+  const cloudIds = useCloudComputerIds();
+  const iphoneApps = useOptionalIphoneApps();
   const ownerProfile = useHostValue(host, selectOwnerProfile, null);
   const user = useHostValue(host, selectUser, null);
   const [working, setWorking] = useState(false);
@@ -85,34 +86,48 @@ export function DeploymentScreen(props: DeploymentScreenProps): ReactNode {
   }, [client, run]);
 
   const signOut = useCallback(() => {
-    Alert.alert("Sign out?", phoneSignsOut(thisPhoneNoun), [
-      { style: "cancel", text: "Cancel" },
+    if (accountSignedIn) {
+      signOutOfAccount({ client, notifications, cloudIds }, (signOutAccount) =>
+        run(signOutAccount, "Sign-out didn’t finish. Try again while this phone is online."),
+      );
+      return;
+    }
+    // With no account, signing out leaves this one Opensteer. Its agents are on the computer it
+    // runs on: running while this phone is connected to it, and waiting there otherwise.
+    confirmPhoneLeaves(
       {
-        style: "destructive",
-        text: "Sign out",
-        onPress: () => {
-          if (accountSignedIn) {
-            run(
-              () =>
-                signOutAccountInOrder(
-                  async () => {
-                    await client.clearAccountSavedViews();
-                    if (notifications) await notifications.registration.signOut();
-                  },
-                  () => client.signOutAccount(),
-                ),
-              "Sign-out didn’t finish. Try again while this phone is online.",
-            );
-          } else {
-            run(
-              () => client.signOut(deploymentId),
-              "Sign-out didn’t finish. Try again while this computer is reachable.",
-            );
-          }
-        },
+        name: currentRow?.name ?? "Opensteer",
+        phone: thisPhoneThere(
+          iphoneApps?.getState().snapshot.enrollment,
+          deploymentId,
+          host?.getSnapshot(),
+        ),
+        agents:
+          currentRow === null
+            ? null
+            : {
+                computer: currentRow.name,
+                cloud: cloudIds.has(deploymentId),
+                running: currentRow.status === "connected",
+              },
       },
-    ]);
-  }, [accountSignedIn, client, deploymentId, notifications, run]);
+      () =>
+        run(
+          () => client.signOut(deploymentId),
+          "Sign-out didn’t finish. Try again while this computer is reachable.",
+        ),
+    );
+  }, [
+    accountSignedIn,
+    client,
+    cloudIds,
+    currentRow,
+    deploymentId,
+    host,
+    iphoneApps,
+    notifications,
+    run,
+  ]);
 
   const open = (to: AccountDestination): void => {
     switch (to.name) {
@@ -228,10 +243,10 @@ export function accountScreenSections(input: {
       title: "",
       rows: [
         {
+          // Signing out deletes nothing, so it isn't red.
           key: "sign-out",
           kind: "button",
           label: input.working ? "Signing out…" : "Sign out",
-          destructive: true,
           disabled: input.working,
           onPress: input.onSignOut,
         },

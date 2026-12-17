@@ -863,7 +863,8 @@ export class DesktopUpdater {
 
   async #queryFeed(): Promise<Awaited<ReturnType<typeof autoUpdater.checkForUpdates>>> {
     // The main computer's version decides what this copy may install: until then, no feed.
-    if (this.#pending) throw new Error("Waiting for the main computer's version.");
+    if (this.#pending)
+      throw new Error("Waiting for the version on the computer your agents run on.");
     this.#lastCheckAt = Date.now();
     this.#log("desktop.update.checking", {});
     this.#applyFeed();

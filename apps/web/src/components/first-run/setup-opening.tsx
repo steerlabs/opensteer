@@ -1,47 +1,32 @@
+import { LoadingRows } from "../loading-rows.js";
 import { SetupFooter, SetupFrame } from "./setup-frame.js";
-import { SetupList, SetupRow } from "./setup-list.js";
 
 /**
- * Setup's first step while the app it set up is still opening: the same
- * frame, title and rows, waiting to fill in, so nothing jumps when this
- * computer is ready.
+ * Setup's AI step while the app it set up is still opening: the same frame, title and waiting
+ * rows `setup-ai-step.tsx` shows while it looks for AI, so nothing jumps when this computer is
+ * ready.
  */
 export function SetupOpening() {
   return (
     <SetupFrame
-      description="Sign in to the AI you already pay for, and pick one to start with."
+      description="Sign in to one you already pay for."
       footer={
         <SetupFooter
           action={
             <button className="btn btn--primary" disabled type="button">
-              Continue
+              Finish setup
             </button>
           }
         />
       }
-      title="Your AI"
+      progress={{ journey: "start", step: 2 }}
+      stepKey="ai"
+      title="Which AI should your agents use?"
+      width="wide"
     >
-      <SetupList label="AI on this computer">
-        <WaitingRow />
-        <WaitingRow />
-        <WaitingRow />
-      </SetupList>
-      <p className="setup-frame__note" role="status">
-        <span aria-hidden className="spinner" /> Looking for AI on this computer…
-      </p>
+      <div className="setup-ai">
+        <LoadingRows label="Looking for AI" rows={2} />
+      </div>
     </SetupFrame>
-  );
-}
-
-function WaitingRow() {
-  return (
-    <SetupRow
-      detail={<span aria-hidden className="skeleton setup-row__skeleton" />}
-      icon={<span aria-hidden className="skeleton setup-row__skeleton-icon" />}
-      title={
-        <span aria-hidden className="skeleton setup-row__skeleton setup-row__skeleton--title" />
-      }
-      tone="missing"
-    />
   );
 }

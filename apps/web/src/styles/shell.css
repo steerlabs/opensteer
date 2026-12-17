@@ -421,11 +421,11 @@ html.sidebar-drawer-open body {
 
 /* A reader with no task yet: what tasks are, and requests to try in Chat. */
 
-/* The foot of the sidebar: the person, opening their Account, and Settings.
-   Connection trouble is the pill's, never this row's. */
+/* The foot of the sidebar: where the agents run, then the person, whose menu holds Settings.
+   Its line is the one Tabs rises from. Connection trouble is the pill's, never this row's. */
 .sidebar__footer {
   border-top: 1px solid var(--line);
-  padding: var(--space-8) var(--space-8) var(--space-10);
+  padding: var(--space-6) 0;
 }
 
 .sidebar__me {
@@ -483,6 +483,89 @@ html.sidebar-drawer-open body {
   white-space: nowrap;
 }
 
+.sidebar__me-chevron {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--muted);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+/* The menu opens above the button, so the chevron points where it went. */
+.sidebar__me[aria-expanded="true"] .sidebar__me-chevron {
+  transform: rotate(180deg);
+}
+
+/* Where the agents run: a quiet line above the person that opens Settings › Devices. */
+.sidebar__where {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  min-height: var(--control-height);
+  margin: 0 0 var(--space-4);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.3;
+  text-align: start;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.sidebar__where:hover {
+  background: var(--fill-quiet);
+  color: var(--text-soft);
+}
+
+/* An item that opens the website says so with a small mark at its end. */
+.sidebar__me-external {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.sidebar__where-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* As wide as the person's button it opens from, however narrow the sidebar. */
+.popover.sidebar__me-menu {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: none;
+}
+
+/* Leaving: it fades back toward the button and takes no more presses. Reduced motion makes the
+   fade instant, and the menu goes when it ends. */
+.popover.sidebar__me-menu.is-leaving {
+  pointer-events: none;
+  animation: account-menu-out var(--duration-fast) var(--ease-out) forwards;
+}
+
+@keyframes account-menu-out {
+  to {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.sidebar__me-signed-in {
+  margin: 0;
+  padding: var(--space-6) var(--space-8) var(--space-8);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 /* The ember dot for news the reader has not opened. */
 .task-row__unread {
   width: 7px;
@@ -490,32 +573,6 @@ html.sidebar-drawer-open body {
   flex: none;
   border-radius: var(--radius-full);
   background: var(--ember);
-}
-
-/* The Account stays below the deployments rather than among them. */
-.pop-foot {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  padding: var(--space-10) var(--space-14);
-  border-top: 1px solid var(--line);
-}
-
-.pop-foot__label {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--text-xs);
-  color: var(--text-soft);
-}
-
-.pop-foot__email {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--text-xs);
-  color: var(--text-soft);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .account-avatar {

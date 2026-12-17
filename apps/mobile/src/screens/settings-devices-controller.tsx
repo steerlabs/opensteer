@@ -38,7 +38,8 @@ import {
 import { useMobileClient, useHostValue, useMobileState } from "../ui/mobile-client-context.js";
 import { useOpenTask } from "./open-task.js";
 import { confirmDestructive } from "./confirm.js";
-import { phoneLeaves } from "./device-page-model.js";
+import { phoneLeavesWords } from "./phone-sign-out.js";
+import { useCloudComputerIds } from "./cloud-computer-ids.js";
 import { DeviceAppSetupSheet } from "./device-app-setup-sheet.js";
 import {
   deviceListSections,
@@ -64,8 +65,10 @@ export function DevicesSettingsController(): ReactNode {
   const navigation = useNavigation();
   const client = useMobileClient();
   const { rows, selection } = useMobileState();
+  const cloudIds = useCloudComputerIds();
   const snapshot = useSettingsHost(selection.hostClient);
-  const iphone = useIphoneAppsState(useIphoneApps());
+  const iphoneApps = useIphoneApps();
+  const iphone = useIphoneAppsState(iphoneApps);
   const tasks = useOpenTask(selection.deploymentId, selection.hostClient);
   const host = selection.hostClient;
   const access = useAccessRead(host);
@@ -216,9 +219,25 @@ export function DevicesSettingsController(): ReactNode {
         return;
       case "use-here": {
         const elsewhere = opens.elsewhereName;
+        const there = rows.find((candidate) => candidate.deploymentId === opens.elsewhere);
+        // It leaves that Opensteer as any sign-out from one does, by the rule its leave follows:
+        // as that Opensteer last said while it was open here, else not known.
+        const leaving = iphoneApps.owner.leaving?.() ?? null;
+        const leaves = phoneLeavesWords({
+          name: elsewhere,
+          phone:
+            leaving?.deploymentId === opens.elsewhere && leaving.screen !== undefined
+              ? { screen: leaving.screen }
+              : {},
+          agents: {
+            computer: there?.name ?? elsewhere,
+            cloud: cloudIds.has(opens.elsewhere),
+            running: there?.status === "connected",
+          },
+        });
         confirmDestructive({
           title: `Use this ${thisPhoneNoun} here instead?`,
-          message: `${phoneLeaves(thisPhoneNoun, elsewhere)} Then you set it up here.`,
+          message: `${leaves.detail} Then you set it up here.`,
           confirm: "Use it here",
           onConfirm: () => {
             setFailure(null);

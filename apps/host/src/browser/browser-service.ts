@@ -3220,7 +3220,7 @@ export class BrowserService {
         const refusal = this.#pooledPlacementRefusal(
           homes,
           undefined,
-          "The main computer's browser is unavailable.",
+          "The browser on the computer your agents run on isn't available.",
         );
         throw this.#tabOpenRefusal(refusal.reason, refusal.message);
       }
@@ -11540,7 +11540,7 @@ export class BrowserService {
     if (this.#personal && (input.origin ?? "person") === "person") {
       const main = homes.find((home) => home.kind === "main");
       if (main) return { kind: "runner", runnerId: main.id };
-      throw unavailable("The main computer's browser is unavailable.");
+      throw unavailable("The browser on the computer your agents run on isn't available.");
     }
     const { chosenRunnerId, environmentId } = input;
     if (chosenRunnerId) {

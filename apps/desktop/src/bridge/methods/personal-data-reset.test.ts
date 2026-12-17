@@ -1,6 +1,7 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { createId } from "@opensteer/core";
 import { PersonalDataReset } from "../../supervisor/personal-data-reset.js";
+import { nativePrivateFilesForTest } from "../../test-support/native-private-files.js";
 import { desktopPersonalDataReset, type EraseTarget } from "../../app/personal-data-reset.js";
 import type { DesktopBridgeContext } from "../context.js";
 import type { IpcMainInvokeEvent } from "electron";
@@ -15,6 +16,7 @@ it("exposes the exact temp-directory reset plan and fences simultaneous bridge r
   try {
     const reset = new PersonalDataReset({
       dataDirectory: root,
+      privateFiles: await nativePrivateFilesForTest(root),
       cryptography: {
         isAsyncEncryptionAvailable: async () => true,
         getSelectedStorageBackend: () => "keychain",
@@ -74,7 +76,7 @@ it("exposes the exact temp-directory reset plan and fences simultaneous bridge r
     expect(steps).toEqual(["quiesce"]);
     release();
     await Promise.all([first, second]);
-    expect(startFresh).toHaveBeenCalledExactlyOnceWith({ restart: false });
+    expect(startFresh).toHaveBeenCalledExactlyOnceWith();
     expect(steps).toEqual(["quiesce", "supervisor-reset", "clear-session", "restart"]);
     expect(await reset.pending()).toBeNull();
     await expect(handleStartFresh(context)(event, { bridgeToken: "wrong" })).rejects.toThrow(
@@ -153,7 +155,7 @@ it("erases another account's Opensteer only after the person at this Mac confirm
   expect(await handleStartFresh(context)(event, { bridgeToken: "fixture" })).toBeUndefined();
   expect(confirmErase).toHaveBeenCalledTimes(2);
   expect(steps).toEqual(["quiesce", "clear-session", "restart"]);
-  expect(startFresh).toHaveBeenCalledExactlyOnceWith({ restart: false });
+  expect(startFresh).toHaveBeenCalledExactlyOnceWith();
 });
 
 it("asks nothing before a repair the same owner already chose", async () => {
@@ -247,7 +249,7 @@ describe("a planned Erase", () => {
     await fixture.reset.prepareErase();
     // The owner signed back in: nothing here is another account's any more.
     fixture.setTarget(null);
-    await expect(fixture.reset.startFresh()).rejects.toThrow("Nothing was erased");
+    await expect(fixture.reset.startFresh()).rejects.toThrow("Nothing was removed");
     expect(fixture.quiesce).not.toHaveBeenCalled();
     expect(fixture.startFresh).not.toHaveBeenCalled();
     expect(fixture.oldData()).toBeNull();

@@ -1,0 +1,256 @@
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { unwrapRpcResult, type HostClient, type HostSnapshot } from "@opensteer/client/host";
+import { useHostSelector } from "@opensteer/client/react";
+import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
+import { shellPerson } from "../account/shell-person.js";
+import { rememberSignedOutHere } from "../account/signed-out-here.js";
+import {
+  accountPortalAccountUrl,
+  accountPortalSignInUrl,
+  leaveThroughAccountPortal,
+  websiteSignInOrigin,
+} from "../portal/account-portal.js";
+import { agentsHomeOf } from "./agents-home.js";
+import type { GateHome } from "./connection-shell.js";
+import {
+  accountInitial,
+  SetupAccountProvider,
+  SetupFrame,
+  type SetupAccount,
+} from "./first-run/setup-frame.js";
+import {
+  BrowserSignOutDialog,
+  clearLocalDraftsAndSetup,
+  SignOutRequestProvider,
+} from "./places/place-account.js";
+import { ProviderButtons } from "./places/sign-in-screens.js";
+
+/**
+ * What this browser last knew of its Opensteer, so the screens shown before it answers (its
+ * sign-in ended, or it can't be reached as the page opens) still name the account and the
+ * computer. Signing out here forgets both.
+ */
+const accountEmailKey = "opensteer.account-email";
+const agentsHomeKey = "opensteer.agents-home";
+
+function recall(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function remember(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Without storage, those screens say "your account" and "your computer".
+  }
+}
+
+function forget(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Nothing kept, nothing to forget.
+  }
+}
+
+export function rememberedAccountEmail(): string | null {
+  return recall(accountEmailKey);
+}
+
+type AgentsHome = ReturnType<typeof agentsHomeOf>;
+
+function rememberedAgentsHome(): AgentsHome | null {
+  try {
+    const kept = JSON.parse(recall(agentsHomeKey) ?? "null") as Partial<AgentsHome> | null;
+    return kept &&
+      (kept.kind === "computer" || kept.kind === "server" || kept.kind === "cloud") &&
+      (typeof kept.name === "string" || kept.name === null)
+      ? { kind: kept.kind, name: kept.name }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The agents' computer, once the Home has said what it is; null before. */
+function knownAgentsHome(hostedHere: boolean) {
+  return (snapshot: HostSnapshot) =>
+    snapshot.identityConfig ? JSON.stringify(agentsHomeOf(snapshot, hostedHere)) : null;
+}
+
+/**
+ * The person signed in to this Opensteer, as the app shows them: the desktop app's Account, or in
+ * a browser the Account the website signed in with.
+ */
+export function useAppPerson(
+  hostClient: HostClient,
+  deploymentAccess: DeploymentAccessSnapshot | null,
+  desktop: boolean,
+) {
+  const user = useHostSelector(hostClient, selectUser);
+  const ownerProfile = useHostSelector(hostClient, selectOwnerProfile);
+  const sessionSurface = useHostSelector(hostClient, selectSessionSurface);
+  const account = deploymentAccess?.account ?? null;
+  return useMemo(
+    () => shellPerson({ user, ownerProfile, account, desktop, sessionSurface }),
+    [account, desktop, ownerProfile, sessionSurface, user],
+  );
+}
+
+/**
+ * What the app knows of the computer its agents run on, and whose it is, for the whole-window
+ * screen when it can't be reached. Read as one value, so the app redraws only when it changes.
+ */
+export function useGateHome(input: {
+  readonly hostClient: HostClient;
+  readonly desktop: boolean;
+  readonly hostedHere: boolean;
+}): GateHome {
+  const { desktop, hostedHere } = input;
+  const facts = useHostSelector(input.hostClient, knownAgentsHome(hostedHere));
+  return useMemo(() => {
+    // A browser opened before its Opensteer answers says what it knew last time.
+    const { kind, name } = (facts ? (JSON.parse(facts) as AgentsHome) : null) ??
+      (desktop ? null : rememberedAgentsHome()) ?? { kind: "computer", name: null };
+    return { kind, name, helpInPlace: !desktop };
+  }, [desktop, facts]);
+}
+
+/**
+ * The browser's own account: who is signed in, shown at the foot of every screen before the
+ * workspace with the Account's page beside it, and the one way to sign this browser out. Signing
+ * out ends this browser's session with Opensteer, then the website's, which lands on its Welcome;
+ * an Opensteer without a website shows its own signed-out screen. Nothing else signs out: not the
+ * agents, not the phone, not the computers.
+ */
+export function BrowserAccount({
+  children,
+  hostClient,
+  leaving,
+}: {
+  readonly children: ReactNode;
+  readonly hostClient: HostClient;
+  /** What shows from the moment the person confirms until the browser has left. */
+  readonly leaving: ReactNode;
+}) {
+  const session = useHostSelector(hostClient, selectSession);
+  const portalOrigin = useHostSelector(hostClient, selectPortalOrigin);
+  const where = useHostSelector(hostClient, selectWhere);
+  const home = useHostSelector(hostClient, knownAgentsHome(false));
+  const person = useAppPerson(hostClient, null, false);
+  const email = person?.email ?? null;
+  const [phase, setPhase] = useState<"idle" | "asking" | "failed" | "leaving">("idle");
+  const signedIn = session === "authenticated";
+  const request = useCallback(() => setPhase("asking"), []);
+  useEffect(() => {
+    if (email) remember(accountEmailKey, email);
+  }, [email]);
+  useEffect(() => {
+    if (home) remember(agentsHomeKey, home);
+  }, [home]);
+  const account = useMemo<SetupAccount | null>(
+    () =>
+      email
+        ? {
+            email,
+            onSwitch: null,
+            accountHref: portalOrigin ? accountPortalAccountUrl(portalOrigin) : null,
+          }
+        : null,
+    [email, portalOrigin],
+  );
+  if (phase === "leaving") return leaving;
+  const signOut = () => {
+    setPhase("leaving");
+    void endThisBrowsersSession(hostClient).then(
+      () => {
+        // A browser the website opened leaves through it, which ends its website sign-in too;
+        // one at this Opensteer's own address is simply asked to sign in here again.
+        const website = websiteSignInOrigin({ portalOrigin });
+        if (website) leaveThroughAccountPortal(website);
+        else setPhase("idle");
+      },
+      () => setPhase("failed"),
+    );
+  };
+  return (
+    <SetupAccountProvider value={account}>
+      <SignOutRequestProvider value={signedIn ? request : null}>
+        {children}
+        {signedIn && (phase === "asking" || phase === "failed") ? (
+          <BrowserSignOutDialog
+            failed={phase === "failed"}
+            onClose={() => setPhase("idle")}
+            onConfirm={signOut}
+            where={where}
+          />
+        ) : null}
+      </SignOutRequestProvider>
+    </SetupAccountProvider>
+  );
+}
+
+/** Ends only this browser's session, then forgets what this browser kept for the person. */
+async function endThisBrowsersSession(hostClient: HostClient): Promise<void> {
+  unwrapRpcResult(await hostClient.rpc["auth.signOut"]({}));
+  forget(accountEmailKey);
+  forget(agentsHomeKey);
+  rememberSignedOutHere();
+  await clearLocalDraftsAndSetup();
+}
+
+/**
+ * This browser's session with an Opensteer the website opens has ended (it expired, or was signed
+ * out elsewhere). Signing in again goes through the website with the person's provider, and the
+ * website opens this Opensteer again.
+ */
+export function SignInAgain({ portalOrigin }: { readonly portalOrigin: string }) {
+  const [email] = useState(rememberedAccountEmail);
+  const [going, setGoing] = useState(false);
+  return (
+    <SetupFrame
+      account={false}
+      art={
+        email ? (
+          <span className="account-avatar account-avatar--large">{accountInitial(email)}</span>
+        ) : null
+      }
+      description={
+        email ? (
+          <>
+            Your sign-in in this browser ended. Use{" "}
+            <span className="onboarding__address">{email}</span> to pick up where you left off.
+          </>
+        ) : (
+          "Your sign-in in this browser ended. Sign in to pick up where you left off."
+        )
+      }
+      title="Sign in again"
+    >
+      <ProviderButtons
+        disabled={going}
+        onChoose={(provider) => {
+          setGoing(true);
+          window.location.assign(accountPortalSignInUrl(portalOrigin, provider));
+        }}
+      />
+      <p className="setup-frame__note">Your agents kept running while you were away.</p>
+    </SetupFrame>
+  );
+}
+
+const selectSession = (snapshot: HostSnapshot) => snapshot.session;
+const selectPortalOrigin = (snapshot: HostSnapshot) =>
+  snapshot.identityConfig?.portalOrigin ?? null;
+const selectUser = (snapshot: HostSnapshot) => snapshot.user;
+const selectOwnerProfile = (snapshot: HostSnapshot) => snapshot.ownerProfile;
+const selectSessionSurface = (snapshot: HostSnapshot) => snapshot.sessionSurface;
+/** "Alex's Mac mini", "your Cloud Computer": where the agents keep running. */
+const selectWhere = (snapshot: HostSnapshot) => {
+  const { kind, name } = agentsHomeOf(snapshot, false);
+  return kind === "cloud" ? "your Cloud Computer" : (name ?? "your computer");
+};

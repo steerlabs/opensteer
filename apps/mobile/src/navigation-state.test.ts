@@ -31,6 +31,7 @@ import {
   threadReturn,
   threadRoot,
 } from "./navigation-state.js";
+import { openSearch } from "./top-level.js";
 
 describe("returning to a thread from a sheet", () => {
   const destination = { deploymentId: "dep_1", threadId: "thr_1" };
@@ -606,5 +607,55 @@ describe("modal work deferral", () => {
     expect(deploymentRoot("dep_new").routes).toEqual([
       { name: "Home", params: { deploymentId: "dep_new" } },
     ]);
+  });
+});
+
+describe("opening Search on the native stack router", () => {
+  it("opens over the screen in front, never over itself, and Back returns there", () => {
+    const router = StackRouter({ initialRouteName: "Home" });
+    const options = {
+      routeNames: ["Home", "Thread", "TaskSearch"],
+      routeParamList: {},
+      routeGetIdList: {},
+    };
+    let state = router.getRehydratedState(
+      {
+        index: 1,
+        routes: [
+          { name: "Home", params: { deploymentId: "d" } },
+          { name: "Thread", params: { deploymentId: "d", threadId: "task" } },
+        ],
+      },
+      options,
+    );
+    const apply = (action: NavigationAction | ReturnType<typeof CommonActions.goBack>) => {
+      const next = router.getStateForAction(
+        state,
+        action as Parameters<typeof router.getStateForAction>[1],
+        options,
+      );
+      if (next === null) throw new Error(`Router refused ${action.type}`);
+      state = router.getRehydratedState(next, options);
+    };
+    const names = () => state.routes.map((route) => route.name);
+
+    apply(openSearch("d"));
+    expect(names()).toEqual(["Home", "Thread", "TaskSearch"]);
+    const search = state.routes[2]!.key;
+
+    // A second press while Search is in front keeps that Search, words and all.
+    apply(openSearch("d"));
+    expect(names()).toEqual(["Home", "Thread", "TaskSearch"]);
+    expect(state.routes[2]!.key).toBe(search);
+
+    // Over a task found in it, Search opens afresh over that task, which Back returns to.
+    apply(StackActions.push("Thread", { deploymentId: "d", threadId: "found" }));
+    apply(openSearch("d"));
+    expect(names()).toEqual(["Home", "Thread", "TaskSearch", "Thread", "TaskSearch"]);
+    apply(CommonActions.goBack());
+    apply(CommonActions.goBack());
+    apply(CommonActions.goBack());
+    expect(names()).toEqual(["Home", "Thread"]);
+    expect(state.routes[1]!.params).toEqual({ deploymentId: "d", threadId: "task" });
   });
 });

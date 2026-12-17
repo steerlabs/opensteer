@@ -108,6 +108,12 @@ type NativeOAuthFlow =
       /** Optional advice for the sign-in screen (`apple` or `google`); never identity. */
       readonly loginHint?: AccountSignInProvider;
       /**
+       * The provider the person chose in the app (`apple` or `google`): the account server sends
+       * the browser straight to that provider's own sign-in, with no page of choices between.
+       * Never identity, and never set from a remembered hint.
+       */
+      readonly provider?: AccountSignInProvider;
+      /**
        * Present only when the flow re-verifies one already signed-in subject.
        * The pinned subject is what the callback must return; the issuer is
        * already pinned by the flow's own `issuerOrigin`.
@@ -284,11 +290,17 @@ export class NativeOAuthManager implements HostCredentialProvider {
     this.#store = options.store;
   }
 
-  async initialize(): Promise<void> {
+  /**
+   * `withholdAccount`: a Sign out on this device hasn't finished (the app saved that it began), so
+   * the saved Account credential is not used again: the account stays signed out until that
+   * sign-out finishes (`signOutAccount` removes the credential) or the person signs in here anew.
+   */
+  async initialize(options: { readonly withholdAccount?: boolean } = {}): Promise<void> {
     if (this.#initialized) return;
     this.#initialized = true;
     try {
-      this.#adoptProtectedState(await this.#store.load());
+      const state = await this.#store.load();
+      this.#adoptProtectedState(options.withholdAccount ? { ...state, account: null } : state);
       this.#storageError = null;
     } catch (error) {
       this.#storageError = nativeCredentialStorageError(error);
@@ -408,9 +420,48 @@ export class NativeOAuthManager implements HostCredentialProvider {
 
   async beginAccountSignIn(options?: {
     readonly loginHint?: AccountSignInProvider;
+    readonly provider?: AccountSignInProvider;
   }): Promise<DesktopAccountAuthState> {
-    const parsedHint = AccountSignInProviderSchema.safeParse(options?.loginHint);
-    return this.#beginAccountAuthorization(null, parsedHint.success ? parsedHint.data : undefined);
+    const provider = AccountSignInProviderSchema.safeParse(options?.provider);
+    const parsedHint = AccountSignInProviderSchema.safeParse(
+      options?.provider ?? options?.loginHint,
+    );
+    return this.#beginAccountAuthorization(
+      null,
+      parsedHint.success ? parsedHint.data : undefined,
+      undefined,
+      provider.success ? provider.data : undefined,
+    );
+  }
+
+  /** The account sign-in waiting in the browser, when one is. */
+  #pendingAccountFlow(): Extract<NativeOAuthFlow, { readonly kind: "account" }> | null {
+    this.#expirePendingFlows();
+    for (const flow of this.#pending.values()) if (flow.kind === "account") return flow;
+    return null;
+  }
+
+  /**
+   * The address the waiting account sign-in opened, for a person who wants it in another browser;
+   * null when none is waiting.
+   */
+  accountSignInUrl(): string | null {
+    const flow = this.#pendingAccountFlow();
+    if (!flow) return null;
+    return authorizationUrl(
+      accountEndpoints(flow.issuerOrigin),
+      flow,
+      accountAuthorizationScopes(flow),
+      this.#oauth.clientId,
+    );
+  }
+
+  /** Opens the waiting account sign-in in the browser again, for a tab that was closed or lost. */
+  async reopenAccountSignIn(): Promise<void> {
+    const flow = this.#pendingAccountFlow();
+    const url = this.accountSignInUrl();
+    if (!flow || !url) throw new Error("No sign-in is waiting in your browser.");
+    await this.#openExternal(url, flow.callback);
   }
 
   async beginAccountReauthorization(): Promise<DesktopAccountAuthState> {
@@ -462,6 +513,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     loginHint?: AccountSignInProvider,
     /** Told the flow's state before the browser opens, so its answer cannot arrive first. */
     started?: (state: string) => void,
+    provider?: AccountSignInProvider,
   ): Promise<DesktopAccountAuthState> {
     await this.#beforeAccountChange();
     await this.#ensureStorageReady();
@@ -478,6 +530,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
       issuerOrigin: this.#accountOrigin,
       kind: "account",
       ...(loginHint ? { loginHint } : {}),
+      ...(provider ? { provider } : {}),
       reauthorization,
       state: this.#newState(),
       verifier: this.#randomValue(64),
@@ -1919,6 +1972,8 @@ function authorizationUrl(
   const reauthorization = accountAuthorization && flow.reauthorization;
   if (accountAuthorization) url.searchParams.set("prompt", "login");
   if (accountAuthorization && flow.loginHint) url.searchParams.set("login_hint", flow.loginHint);
+  // The person already chose: the account server goes straight to that provider, asking nothing.
+  if (accountAuthorization && flow.provider) url.searchParams.set("provider", flow.provider);
   if (reauthorization) url.searchParams.set("max_age", "0");
   url.searchParams.set("redirect_uri", flow.callback);
   url.searchParams.set("resource", resource);

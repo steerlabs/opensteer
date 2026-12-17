@@ -19,31 +19,30 @@ const steps = [
   {
     id: "ai",
     file: "first-run/setup-ai-step.tsx",
-    title: "Your AI",
-    // The footer's own Skip, offered when the step passes it `onSkip`.
+    title: "Which AI should your agents use?",
+    // The footer's own Skip, offered when the step passes it `onSkip`, under the step's label.
     draws: (move: string, text: string) =>
-      /onSkip=\{(?!undefined\b)[^}]+\}/u.test(text) &&
-      source("first-run/setup-frame.tsx").includes(`skipLabel = "${move}"`),
+      /onSkip=\{(?!undefined\b)[^}]+\}/u.test(text) && text.includes(`skipLabel="${move}"`),
   },
 ] as const;
 
 describe("the first-run journey's walk through setup", () => {
   it("knows every step before Home, in a Mac's order", () => {
-    expect(setupSteps({ mac: true, onThisComputer: true })).toEqual(["ai"]);
+    expect(setupSteps({ onThisComputer: true })).toEqual(["ai"]);
     expect(Object.keys(setupMoves)).toEqual(steps.map(({ title }) => title));
   });
 
   it("reads the step's title by the class the setup frame gives it", () => {
     expect(source("first-run/setup-frame.tsx")).toContain('className="setup-frame__title"');
     expect(readFileSync(path.resolve(import.meta.dirname, "remote.ts"), "utf8")).toContain(
-      'document.querySelector(".setup-frame__title, .phone-card__title")',
+      'document.querySelector(".setup-frame__title, .add-device-card__title")',
     );
   });
 
   it("ends on the New task page's phone card, by its own title and class", () => {
-    const card = source("home/phone-card.tsx");
-    expect(card).toContain(`const title = "${phoneStepTitle}";`);
-    expect(card).toContain('className="phone-card__title"');
+    const cards = source("home/add-device-cards.tsx");
+    expect(cards).toContain(`title: "${phoneStepTitle}"`);
+    expect(cards).toContain('className="add-device-card__title"');
   });
 
   for (const step of steps)

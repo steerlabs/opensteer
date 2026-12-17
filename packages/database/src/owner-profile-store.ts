@@ -17,6 +17,9 @@ export interface OwnerNameAccount {
   readonly subject: string;
 }
 
+/** What `personal_settings.owner_name_account` holds: the Account, and its email once known. */
+type StoredOwnerNameAccount = OwnerNameAccount & { readonly email?: string };
+
 /** The exact link an Account answer was read through; it applies only while that link is live. */
 export interface OwnerNameLink extends OwnerNameAccount {
   readonly linkGeneration: string;
@@ -26,8 +29,12 @@ export interface OwnerProfile {
   readonly ownerId: UserId;
   /** Null until the person, their computer or their Account gives one; shown as "You". */
   readonly name: PersonName | null;
-  /** Set while the name is a linked Account's, with the revision this Host last verified. */
-  readonly account: (OwnerNameAccount & { readonly revision: number }) | null;
+  /**
+   * Set while the name is a linked Account's, with the revision this Host last verified and the
+   * Account's email, which an Account from before it doesn't send.
+   */
+  readonly account:
+    (OwnerNameAccount & { readonly revision: number; readonly email: string | null }) | null;
 }
 
 /** What older readers of a person's name see while they have none. */
@@ -76,11 +83,14 @@ export class OwnerProfileStore {
   /**
    * The linked Account's name, verified by the caller. A different Account always wins (it is a
    * new link); the same Account only moves forward, so a late answer never restores an old name.
+   * `email` is the Account's when the answer carried one; without it, the same Account keeps the
+   * one it had and a new Account has none.
    */
   async applyAccount(input: {
     readonly account: OwnerNameLink;
     readonly name: PersonName;
     readonly revision: number;
+    readonly email?: string | undefined;
   }): Promise<{
     readonly changed: boolean;
     /** The link changed after the answer was read: nothing was applied. */
@@ -100,25 +110,36 @@ export class OwnerProfileStore {
         link.linkGeneration !== input.account.linkGeneration
       )
         return { changed: false, stale: true, profile: current };
+      const held = current.account;
       const sameAccount =
-        current.account?.issuer === input.account.issuer &&
-        current.account.subject === input.account.subject;
-      if (sameAccount && current.account!.revision >= input.revision)
+        held?.issuer === input.account.issuer && held.subject === input.account.subject;
+      const email = input.email ?? (sameAccount ? held!.email : null);
+      // The same answer again changes nothing; an older one never wins, not even for the email.
+      if (
+        sameAccount &&
+        (held!.revision > input.revision ||
+          (held!.revision === input.revision && held!.email === email))
+      )
         return { changed: false, stale: false, profile: current };
       const account = {
         issuer: input.account.issuer,
         subject: input.account.subject,
         revision: input.revision,
+        email,
       };
       mutation.bumpResource("owner-profile");
       mutation.bumpResource("identity");
       await write(transaction, current.ownerId, {
         ownerName: name,
-        ownerNameAccount: { issuer: account.issuer, subject: account.subject },
+        ownerNameAccount: {
+          issuer: account.issuer,
+          subject: account.subject,
+          ...(email ? { email } : {}),
+        },
         ownerNameRevision: String(account.revision),
       });
       return {
-        changed: current.name !== name || !sameAccount,
+        changed: current.name !== name || !sameAccount || held!.email !== email,
         stale: false,
         profile: { ...current, name, account },
       };
@@ -200,6 +221,7 @@ async function ownerProfile(
             issuer: row.ownerNameAccount.issuer,
             subject: row.ownerNameAccount.subject,
             revision: Number(row.ownerNameRevision),
+            email: row.ownerNameAccount.email ?? null,
           }
         : null,
   };
@@ -240,7 +262,7 @@ async function write(
   ownerId: UserId,
   values: {
     readonly ownerName: PersonName | null;
-    readonly ownerNameAccount: OwnerNameAccount | null;
+    readonly ownerNameAccount: StoredOwnerNameAccount | null;
     readonly ownerNameRevision: string | null;
   },
 ): Promise<void> {

@@ -213,6 +213,7 @@ import {
   HostToShellModuleMessageSchema,
   IntegrationsModuleEventSchema,
   PersonalHostAccountUnlinkStepRequestSchema,
+  RequestPersonalHostReachRequestSchema,
   PublishPersonalConnectProjectionRequestSchema,
   RunnerAuxiliaryAuthenticateSchema,
   RunnerAuxiliaryHeartbeatSchema,
@@ -299,6 +300,7 @@ import type {
   RunnerStreamLossReason,
 } from "@opensteer/orchestration";
 import type { OwnerProfileService } from "./administration/owner-profile.js";
+import type { WebsiteSignIns } from "./access/website-sign-ins.js";
 import type { PersonalRemoteAccessService } from "./access/personal-remote-access-service.js";
 import {
   availableSessionExchangeArms,
@@ -637,6 +639,8 @@ export interface HostServerDependencies {
   readonly personalAccountLink?: { readonly service: PersonalRemoteAccessService } | undefined;
   /** The personal owner's name; absent before the Home has an owner. */
   readonly ownerProfile?: OwnerProfileService;
+  /** Browsers signed in through the Opensteer website, whose open tabs close with that sign-in. */
+  readonly websiteSignIns?: Pick<WebsiteSignIns, "tabGrant" | "attached">;
   /** What active Runs are streaming, for readers that open a Thread mid-turn. */
   readonly onPersonalScopeCut?: (
     scope: import("@opensteer/protocol/personal-sync").PersonalScope,
@@ -950,7 +954,10 @@ export async function createHostServer(
       readonly autofill: PersonFillVersion | undefined;
     }
   >();
-  const realtimeSocketSessions = new WeakMap<object, AuthenticatedHostSession>();
+  const realtimeSocketSessions = new WeakMap<
+    object,
+    AuthenticatedHostSession & { readonly accountGrantId?: string }
+  >();
   const socketServer = app.websocketServer;
   const upgradeSocket = socketServer.handleUpgrade.bind(socketServer);
   socketServer.handleUpgrade = (request, socket, head, callback) => {
@@ -1275,6 +1282,19 @@ export async function createHostServer(
     const detachAdministration = personalRemoteAccess.administration.subscribe(() =>
       dependencies.realtime.broadcast({ type: "host.personal-remote-access-changed" }),
     );
+    // The Mac app, once this computer is the account's main computer, asking to be reachable from
+    // the person's other devices: the person signed in here, so it is their command, the same
+    // `personal.remoteAccess.request` Settings sends, through the one door (AD10). Its desktop
+    // supervisor then carries it out like any other.
+    app.post("/v1/personal-remote-access/reach-request", async (request, reply) => {
+      const { idempotencyKey } = RequestPersonalHostReachRequestSchema.parse(request.body);
+      const output = (await personCommand(request, reply, {
+        type: "personal.remoteAccess.request",
+        idempotencyKey,
+        intent: { action: "configure", mode: "connect", privateOrigin: null },
+      })) as Extract<HostApiCommandOutput, { type: "personal.remoteAccess.request" }>;
+      return reply.header("cache-control", "no-store").send(output.operation);
+    });
     app.addHook("onClose", async () => detachAdministration());
     app.get("/.well-known/opensteer/personal-access-route", async (_request, reply) => {
       const route = await personalRemoteAccess.accessRoute();
@@ -3267,7 +3287,7 @@ export async function createHostServer(
         if (!mainComputer || readmit)
           throw new OpensteerError({
             code: "not_found",
-            message: "This Opensteer has no main computer to move.",
+            message: "Opensteer can’t be moved from here.",
           });
         return {
           type: command.type,
@@ -3936,50 +3956,71 @@ export async function createHostServer(
           request.headers,
           { mutation: true },
         );
-        realtimeSocketSessions.set(request.raw, authenticated);
+        // A browser signed in through the website: the hub holds its tab with that sign-in, so
+        // every check of the open tabs finds it.
+        const accountGrantId =
+          authenticated.credentialKind === "personal-remote-cookie"
+            ? await dependencies.websiteSignIns?.tabGrant(authenticated.session.id)
+            : null;
+        realtimeSocketSessions.set(
+          request.raw,
+          accountGrantId ? { ...authenticated, accountGrantId } : authenticated,
+        );
       },
       websocket: true,
     },
     (socket, request) => {
       const authenticated = realtimeSocketSessions.get(request.raw);
       if (!authenticated) return socket.close(1008, "Authentication required");
-      attachPersonalSocket({
-        socket,
-        logFailure: (error) =>
-          request.log.warn(
-            {
-              code: error instanceof OpensteerError ? error.code : "internal",
-              issuePaths:
-                error instanceof z.ZodError
-                  ? error.issues.slice(0, 12).map(({ path }) => path)
-                  : undefined,
-            },
-            "Personal scope read failed",
-          ),
-        authenticated,
-        realtime: dependencies.realtime,
-        reads: personalReads,
-        resources: personalResources,
-        ...(dependencies.liveText ? { liveText: dependencies.liveText } : {}),
-        refreshOwner: () => dependencies.ownerProfile?.refreshSoon(),
-        probeMachines: () => dependencies.runners.probeFullDiskAccess(),
-        // What each connected agent with open work is doing now and where, and where agents are
-        // working, as this socket attaches.
-        attachedNotices: (userId) => [
-          ...(dependencies.agentOperations?.liveWork?.current(userId) ?? []).map((notice) => ({
-            type: "host.agent-live" as const,
-            ...notice,
-          })),
-          // Unexpired presence, with its own sequence and expiry: the client forgot it on disconnect.
-          ...(dependencies.placePresence?.current(userId) ?? []),
-        ],
-        reauthenticate: async () =>
-          (
-            await dependencies.authenticator.authenticateSessionContext(request.headers, {
-              mutation: true,
-            })
-          ).session,
-      });
+      const { accountGrantId } = authenticated;
+      try {
+        attachPersonalSocket({
+          accountGrantId,
+          socket,
+          logFailure: (error) =>
+            request.log.warn(
+              {
+                code: error instanceof OpensteerError ? error.code : "internal",
+                issuePaths:
+                  error instanceof z.ZodError
+                    ? error.issues.slice(0, 12).map(({ path }) => path)
+                    : undefined,
+              },
+              "Personal scope read failed",
+            ),
+          authenticated,
+          realtime: dependencies.realtime,
+          reads: personalReads,
+          resources: personalResources,
+          ...(dependencies.liveText ? { liveText: dependencies.liveText } : {}),
+          refreshOwner: () => dependencies.ownerProfile?.refreshSoon(),
+          probeMachines: () => dependencies.runners.probeFullDiskAccess(),
+          // What each connected agent with open work is doing now and where, and where agents are
+          // working, as this socket attaches.
+          attachedNotices: (userId) => [
+            ...(dependencies.agentOperations?.liveWork?.current(userId) ?? []).map((notice) => ({
+              type: "host.agent-live" as const,
+              ...notice,
+            })),
+            // Unexpired presence, with its own sequence and expiry: the client forgot it on disconnect.
+            ...(dependencies.placePresence?.current(userId) ?? []),
+          ],
+          reauthenticate: async () =>
+            (
+              await dependencies.authenticator.authenticateSessionContext(request.headers, {
+                mutation: true,
+              })
+            ).session,
+        });
+      } finally {
+        // Registered now (or closing): its website sign-in is checked with the other open tabs
+        // from here on, and one that ended while the tab opened closes it at once.
+        if (accountGrantId)
+          dependencies.websiteSignIns?.attached({
+            sessionId: authenticated.session.id,
+            grantId: accountGrantId,
+          });
+      }
     },
   );
 

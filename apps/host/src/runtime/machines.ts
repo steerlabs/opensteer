@@ -520,7 +520,7 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
           : projected;
       })(),
       detail:
-        runnerUpdateDetail(runner, runner.name) ?? (personalMain ? "Your main computer." : null),
+        runnerUpdateDetail(runner, runner.name) ?? (personalMain ? "Your agents run here." : null),
       device: runner.device ? { ...runner.device } : null,
       ...(hasReportedDeviceFacts(runner.facts) &&
       !(runner.ownedByViewer === false && runner.ownerKind === "user")

@@ -11,6 +11,10 @@ import {
   NativePersonalDeploymentFilesystem,
   PersonalDeploymentManifestSchema,
 } from "../secrets/personal-deployment-store.js";
+import { nativePrivateFilesForTest } from "../test-support/native-private-files.js";
+import { ProtectedJsonFile } from "../secrets/protected-json-file.js";
+import { ProtectedAuthStateSchema } from "@opensteer/client/auth";
+import { DeploymentCatalogSchema } from "@opensteer/client/connections";
 import { PersonalDataReset, isOldDatabaseDiagnostic } from "./personal-data-reset.js";
 
 const roots: string[] = [];
@@ -35,9 +39,11 @@ async function fixture(afterRename?: (index: number) => Promise<void>) {
   const root = await mkdtemp(path.join(os.tmpdir(), "personal-reset-"));
   roots.push(root);
   const deploymentId = createId("deployment");
+  const privateFiles = await nativePrivateFilesForTest(root);
   const reset = new PersonalDataReset({
     dataDirectory: root,
     cryptography,
+    privateFiles,
     ...(afterRename ? { afterRename } : {}),
   });
   const plan = await reset.plan(deploymentId);
@@ -52,8 +58,10 @@ async function fixture(afterRename?: (index: number) => Promise<void>) {
   await writeFile(path.join(root, "account-unrelated"), "retain");
   await mkdir(path.join(root, "Opensteer"));
   await writeFile(path.join(root, "Opensteer", "AGENTS.md"), "memory");
-  return { root, deploymentId, reset, plan };
+  return { root, deploymentId, reset, plan, privateFiles };
 }
+
+const journalPath = (root: string) => path.join(root, "personal-reset.v1.json");
 
 describe("Personal old database reset", () => {
   it("reset-old-lineage-isolated-storage", async () => {
@@ -85,9 +93,14 @@ describe("Personal old database reset", () => {
     expect(await readFile(catalog.destination, "utf8")).toBe(previous);
     await expect(access(catalog.source)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await reset.pending()).toBeNull();
-    const resumed = new PersonalDataReset({ dataDirectory: root, cryptography });
+    const resumed = new PersonalDataReset({
+      dataDirectory: root,
+      cryptography,
+      privateFiles: await nativePrivateFilesForTest(root),
+    });
     expect(await resumed.pending()).toBeNull();
-    expect(await resumed.needsFreshStart()).toBe(true);
+    // Finished, its record is gone: no later launch reads it as a reason to start anything.
+    await expect(access(journalPath(root))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it.each([0, 1, 2, 3, 4])("reset-crash-after-each-rename %s", async (crashIndex) => {
@@ -136,7 +149,11 @@ describe("Personal old database reset", () => {
       { mode: 0o600 },
     );
     await expect(reset.execute(plan)).rejects.toThrow("crash");
-    const resumed = new PersonalDataReset({ dataDirectory: root, cryptography });
+    const resumed = new PersonalDataReset({
+      dataDirectory: root,
+      cryptography,
+      privateFiles: await nativePrivateFilesForTest(root),
+    });
     expect(await resumed.pending()).toEqual(plan);
     await resumed.execute(plan);
     expect(await resumed.pending()).toBeNull();
@@ -145,7 +162,81 @@ describe("Personal old database reset", () => {
     const activeEnvelope = JSON.parse(await readFile(plan.entries[3]!.source, "utf8"));
     const activeState = JSON.parse(Buffer.from(activeEnvelope.ciphertext, "base64").toString());
     expect(activeState).toEqual({ ...authState, hosts: [otherHost] });
-    expect(await resumed.needsFreshStart()).toBe(true);
+    await expect(access(journalPath(root))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("writes back the places and saved sign-ins so the next launch's private reader accepts them", async () => {
+    const { reset, plan, privateFiles } = await fixture();
+    const otherDeploymentId = createId("deployment");
+    const oauth = {
+      accessToken: "example-access-token",
+      refreshToken: "example-refresh-token",
+      accessTokenExpiresAt: "2026-11-11T20:00:00.000Z",
+      updatedAt: "2026-11-11T19:00:00.000Z",
+      grantedScopes: ["openid"],
+    };
+    const host = (deploymentId: typeof otherDeploymentId) => ({
+      ...oauth,
+      deploymentId,
+      hostInstanceId: createId("hostInstance"),
+      canonicalOrigin: "https://host.example.test",
+      hostKeyFingerprint: `sha256:${"A".repeat(43)}`,
+    });
+    const authState = {
+      schemaVersion: 2,
+      account: {
+        ...oauth,
+        issuerOrigin: "https://account.example.test",
+        subject: `acct_${crypto.randomUUID()}`,
+      },
+      hosts: [host(plan.deploymentId), host(otherDeploymentId)],
+    };
+    const authFile = (withNative: boolean) =>
+      new ProtectedJsonFile({
+        content: "critical",
+        cryptography,
+        filePath: plan.entries[3]!.source,
+        maxFileBytes: 512 * 1024,
+        maxPlaintextBytes: 384 * 1024,
+        messages: { protectedState: "auth", protectedStore: "auth store" },
+        ...(withNative ? { privateFiles } : {}),
+        schema: ProtectedAuthStateSchema,
+      });
+    // Both records exist the way the app wrote them before the reset.
+    await privateFiles.writeFileAtomic(
+      plan.entries[2]!.source,
+      JSON.stringify(emptyDeploymentCatalog()),
+    );
+    await authFile(true).write(ProtectedAuthStateSchema.parse(authState));
+
+    await reset.execute(plan);
+
+    // Read back through the reader every launch uses: it refuses a file without the protection
+    // its writer gives (the Windows failure was "ACL inheritance is not disabled").
+    const catalog = await privateFiles.readFile(plan.entries[2]!.source, 1024 * 1024);
+    expect(
+      DeploymentCatalogSchema.parse(JSON.parse(Buffer.from(catalog!).toString())),
+    ).toMatchObject({ deployments: [], selectedDeploymentId: null });
+    expect(await authFile(true).read()).toEqual({ ...authState, hosts: [authState.hosts[1]] });
+  });
+
+  it("treats a finished reset an earlier app left recorded as no reset at all", async () => {
+    const { root, reset, plan } = await fixture();
+    await writeFile(
+      journalPath(root),
+      JSON.stringify({
+        version: 1,
+        deploymentId: plan.deploymentId,
+        resetId: crypto.randomUUID(),
+        next: 5,
+        complete: true,
+      }),
+      { mode: 0o600 },
+    );
+    expect(await reset.pending()).toBeNull();
+    // A new plan starts over instead of resuming the finished one.
+    const fresh = await reset.plan(plan.deploymentId);
+    expect(fresh.entries[0]!.destination).not.toBe(plan.entries[0]!.destination);
   });
 
   it("reset-new-identity-does-not-reuse-old-credentials", async () => {

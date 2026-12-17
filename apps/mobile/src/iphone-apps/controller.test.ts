@@ -18,7 +18,7 @@ import {
 import type { RemovedFile, RemovedFrom } from "./removed-file.js";
 import type { ShownApproval, ShownApprovalsFile } from "./shown-approvals-file.js";
 import { createFakeIphoneApps, type FakeIphoneApps } from "./fake-bridge.js";
-import { addIphoneFailureText, iphoneStatusLine } from "./model.js";
+import { addIphoneFailureText, iphoneNotTold, iphoneStatusLine } from "./model.js";
 
 const deploymentId = "dep_0192f4a1-1111-4000-8000-000000000001";
 const otherDeploymentId = "dep_0192f4a1-4444-4000-8000-000000000004";
@@ -161,10 +161,38 @@ describe("adding this iPhone", () => {
     ).resolves.toMatchObject({ kind: "added" });
     expect(host.commands).toEqual([]);
     expect(opened.fake.device.calls).toEqual(["prepare"]);
+    // Cancelled from its Home's page, as that Home is open: one that doesn't keep phones.
+    opened.controller.attachHost({ deploymentId, hostClient: host.client });
     await opened.controller.remove({ hostClient: host.client });
     expect(opened.fake.device.calls).toContain("disconnect");
     expect(host.commands).toEqual(["machine.revoke"]);
   });
+  it("never adds through a Home's attachment once it ended, until that same one is open again", async () => {
+    const { controller, fake } = open({ autoConnect: true });
+    const host = fakeHost({
+      dispatch: (command) =>
+        command.type === "runner.enrollment.createPhone" ? mint(command) : undefined,
+    });
+    const input = {
+      deploymentId,
+      hostClient: host.client,
+      iphoneAppsAvailable: true,
+      name: "Alex's iPhone",
+    };
+    controller.attachHost({ deploymentId, hostClient: host.client });
+    // A sign-out detached it while the setup that holds it was saving.
+    controller.attachHost(null);
+    await expect(controller.add(input)).resolves.toEqual({
+      kind: "failed",
+      failure: { kind: "failed" },
+    });
+    expect(fake.device.calls).not.toContain("prepare");
+    expect(host.commands).toEqual([]);
+    // A sign-out that failed gives the same attachment back: it adds as before.
+    controller.attachHost({ deploymentId, hostClient: host.client });
+    await expect(controller.add(input)).resolves.toMatchObject({ kind: "added" });
+  });
+
   it("J3: never mints for a Host that does not offer iPhone apps", async () => {
     const { controller, fake } = open();
     const host = fakeHost();
@@ -1326,6 +1354,8 @@ describe("the iPhone's owner", () => {
       });
       const pending = fake.bridge.getSnapshot().enrollment;
       expect(pending?.state).toBe("pending");
+      // Cancelled from its Home's page, as that Home is open: one that doesn't keep phones.
+      controller.attachHost({ deploymentId, hostClient: host.client });
       await controller.remove({ hostClient: host.client });
       expect(host.sent).toContainEqual(
         expect.objectContaining({
@@ -1344,14 +1374,67 @@ describe("the iPhone's owner", () => {
     },
   );
 
+  it.each([
+    { state: "retired", home: "isn't read", removed: true },
+    { state: "consumed", home: "isn't read", removed: false },
+    { state: "consumed", home: "doesn't keep phones", removed: true },
+  ] as const)(
+    "recovers and retires an issuance that never enrolled, removing a phone only by its Home's word ($state, $home)",
+    async ({ state, home, removed }) => {
+      const { controller, fake } = open();
+      // Kept by an older build for a Home that can't take a signed leave: never enrolled there.
+      const leave: IphonePendingLeave = {
+        deploymentId,
+        runnerId: "rnr_legacy",
+        hostUrl: "https://legacy.example",
+        issuedAt: new Date().toISOString(),
+        signature: "S".repeat(86),
+        devicesV1: false,
+        enrolled: false,
+        enrollmentId: null,
+        mintKey: "legacy:mint-key",
+        name: "Legacy phone",
+      };
+      let pending = true;
+      const read = fake.bridge.getSnapshot.bind(fake.bridge);
+      fake.bridge.getSnapshot = () => ({ ...read(), pendingLeaves: pending ? [leave] : [] });
+      fake.bridge.completeLeave = async () => {
+        pending = false;
+      };
+      const host = fakeHost({
+        dispatch: (command) => {
+          if (command.type === "runner.enrollment.createPhone") return mint(command);
+          if (command.type === "runner.enrollment.retire") return { type: command.type, state };
+          if (command.type === "machine.revoke") return { type: command.type };
+          return undefined;
+        },
+      });
+      if (home === "isn't read")
+        Object.assign(host.client, { getSnapshot: () => ({ machines: [] }) });
+      controller.attachHost({ deploymentId, hostClient: host.client });
+      await expect(controller.retryLeave()).resolves.toBe(removed ? "removed" : "unreachable");
+      // Recovering and retiring the issuance removes no phone: it goes whatever the Home's word.
+      expect(host.sent.filter(({ type }) => type === "runner.enrollment.createPhone")).toEqual([
+        expect.objectContaining({ idempotencyKey: "legacy:mint-key" }),
+      ]);
+      expect(host.commands).toContain("runner.enrollment.retire");
+      // Once it was consumed it is an enrolled phone: removed only where the Home doesn't keep it.
+      expect(host.commands.includes("machine.revoke")).toBe(state === "consumed" && removed);
+      expect(pending).toBe(!removed);
+    },
+  );
+
   it("stops synchronously and tells the Host, bounded, without ever undoing the stop", async () => {
     vi.useFakeTimers();
     const { controller, fake } = open({ devicesV1: false });
     fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
     const runnerId = fake.device.runnerId();
+    // Its Home is open here, and doesn't keep phones when their app leaves.
+    controller.attachHost({ deploymentId, hostClient: fakeHost().client });
 
     const stopped = controller.owner.stop();
     expect(stopped).toEqual({
+      keepsPhone: false,
       deploymentId,
       deploymentName: "Mac mini",
       enrollmentId: null,
@@ -1376,6 +1459,8 @@ describe("the iPhone's owner", () => {
       deploymentId,
       deploymentName: "Mac mini",
       kind: "not-told",
+      // An older Home, which doesn't keep phones: finishing the removal there is safe.
+      leave: "removes",
       name: "Alex's iPhone",
     });
     expect(controller.owner.enrolledDeploymentId()).toBeNull();
@@ -1396,21 +1481,23 @@ describe("leaving and binding", () => {
       fake.device.enrolledTo({ deploymentId, name: "Phone" });
       const host = fakeHost();
       if (attached) controller.attachHost({ deploymentId, hostClient: host.client });
-      const read = fake.bridge.getSnapshot.bind(fake.bridge);
-      fake.bridge.getSnapshot = () => {
-        const snapshot = read();
-        const pending = (snapshot.pendingLeaves ?? []).map(
-          ({ devicesV1: _support, ...record }) => record,
-        );
-        return { ...snapshot, pendingLeave: pending[0] ?? null, pendingLeaves: pending };
-      };
+      asUpgradedIdentity(fake);
       const stopped = controller.owner.stop();
+      // A Home never read here can't say it doesn't keep the phone: only the signed leave goes,
+      // for it to apply its own rule, and nothing is removed on a guess.
+      const guessed = !attached && delivery === "missing";
       await expect(controller.owner.tellHost(stopped!, host.client.dispatch)).resolves.toBe(
-        "removed",
+        guessed ? "unconfirmed" : "removed",
       );
       expect(delivered).toHaveBeenCalledOnce();
-      expect(host.commands).toEqual(delivery === "removed" ? [] : ["machine.revoke"]);
-      expect(fake.bridge.getSnapshot().pendingLeaves).toEqual([]);
+      expect(host.commands).toEqual(delivery === "removed" || guessed ? [] : ["machine.revoke"]);
+      if (guessed) {
+        expect(fake.bridge.getSnapshot().pendingLeaves).toHaveLength(1);
+        // Once that Home is open here and says it doesn't keep phones, the leave goes as before.
+        controller.attachHost({ deploymentId, hostClient: host.client });
+        await vi.waitFor(() => expect(host.commands).toEqual(["machine.revoke"]));
+      }
+      await vi.waitFor(() => expect(fake.bridge.getSnapshot().pendingLeaves).toEqual([]));
     },
   );
 
@@ -1488,7 +1575,13 @@ describe("leaving and binding", () => {
         "unconfirmed",
       );
       expect(host.commands).toEqual([]);
-      expect(controller.getState().notice).toMatchObject({ kind: "not-told" });
+      const notice = controller.getState().notice!;
+      expect(notice).toMatchObject({ kind: "not-told", leave: "not-sent" });
+      // Nothing waits to go, and nothing tells the person to remove it.
+      expect(iphoneNotTold(notice, "Studio")).toEqual({
+        title: "Sign-out didn't reach Studio",
+        detail: "Pixel 7 stopped sharing here, but Studio couldn't be told.",
+      });
     });
 
     it("removes a phone the Home lists without screen control, as any Home would", async () => {
@@ -1511,9 +1604,446 @@ describe("leaving and binding", () => {
       controller.attachHost({ deploymentId, hostClient: host.client });
       withoutSignedLeave(fake);
       const stopped = controller.owner.stop()!;
-      expect(stopped.keepsPhone).toBeUndefined();
+      expect(stopped.keepsPhone).toBe(false);
       await controller.owner.tellHost(stopped, host.client.dispatch);
       expect(host.commands).toEqual(["machine.revoke"]);
+    });
+
+    it("reads what its leave takes, as the stop decides, without stopping", () => {
+      const { controller, fake } = open();
+      expect(controller.owner.leaving?.()).toBeNull();
+      fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+      const runnerId = fake.device.runnerId();
+      // Never attached to that Home: what it keeps isn't known here.
+      expect(controller.owner.leaving?.()).toEqual({ deploymentId, runnerId });
+      const host = keepingHost();
+      const snapshot = host.client.getSnapshot();
+      let machines: unknown[] = [];
+      Object.assign(host.client, { getSnapshot: () => ({ ...snapshot, machines }) });
+      controller.attachHost({ deploymentId, hostClient: host.client });
+      // Its list doesn't have this phone yet: never removed from here.
+      expect(controller.owner.leaving?.()).toEqual({ deploymentId, runnerId, keepsPhone: true });
+      machines = [{ id: runnerId, selfRunnerId: runnerId, drivers: [{ role: "self", runnerId }] }];
+      expect(controller.owner.leaving?.()).toEqual({
+        deploymentId,
+        runnerId,
+        keepsPhone: false,
+        screen: false,
+      });
+      machines = [
+        {
+          id: runnerId,
+          selfRunnerId: runnerId,
+          drivers: [{ role: "self", runnerId }, { role: "screen" }],
+        },
+      ];
+      expect(controller.owner.leaving?.()).toEqual({
+        deploymentId,
+        runnerId,
+        keepsPhone: true,
+        screen: true,
+      });
+      expect(controller.owner.enrolledDeploymentId()).toBe(deploymentId);
+      expect(controller.owner.stop()).toMatchObject({ keepsPhone: true });
+    });
+
+    it("keeps an iPhone whose screen control is set up while its Mac is away, and says so", () => {
+      const { controller, fake } = open();
+      fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+      const runnerId = fake.device.runnerId();
+      const host = keepingHost();
+      const snapshot = host.client.getSnapshot();
+      // Set up through a Mac that is detached right now.
+      const away = {
+        id: runnerId,
+        selfRunnerId: runnerId,
+        drivers: [
+          { role: "self", runnerId, attached: true },
+          { role: "screen", runnerId: "rnr_mac", attached: false },
+        ],
+        phoneDisplay: {
+          setup: { location: "driver-mac" },
+          drivers: [{ attached: false, runnerId: "rnr_mac" }],
+        },
+      };
+      Object.assign(host.client, { getSnapshot: () => ({ ...snapshot, machines: [away] }) });
+      controller.attachHost({ deploymentId, hostClient: host.client });
+      expect(controller.owner.leaving?.()).toMatchObject({
+        deploymentId,
+        keepsPhone: true,
+        screen: true,
+      });
+      expect(controller.owner.stop()).toMatchObject({ keepsPhone: true });
+    });
+
+    it.each(["kept for its older self", "not kept, as on an older build"] as const)(
+      "keeps what the words promised once the Home detaches, with a signed leave %s",
+      async (signedLeave) => {
+        const delivered = vi.fn(async (): Promise<LeaveDelivery> => "missing");
+        const { controller, fake } = open(
+          signedLeave === "kept for its older self"
+            ? { devicesV1: false, deliverLeave: delivered }
+            : {},
+        );
+        fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+        const runnerId = fake.device.runnerId();
+        const host = keepingHost();
+        const snapshot = host.client.getSnapshot();
+        const machines = [
+          {
+            id: runnerId,
+            selfRunnerId: runnerId,
+            drivers: [{ role: "self", runnerId }, { role: "screen" }],
+          },
+        ];
+        Object.assign(host.client, { getSnapshot: () => ({ ...snapshot, machines }) });
+        controller.attachHost({ deploymentId, hostClient: host.client });
+        await vi.waitFor(() => expect(controller.owner.sessionBound(deploymentId)).toBe(true), {
+          timeout: 1_000,
+        });
+        if (signedLeave !== "kept for its older self") withoutSignedLeave(fake);
+        // The words: it stays with screen control. The stop takes the same decision, then the
+        // sign-out detaches the Home before telling it.
+        expect(controller.owner.leaving?.()).toMatchObject({
+          deploymentId,
+          keepsPhone: true,
+          screen: true,
+        });
+        const stopped = controller.owner.stop()!;
+        expect(stopped.keepsPhone).toBe(true);
+        controller.attachHost(null);
+        await controller.owner.tellHost(stopped, host.client.dispatch);
+        expect(host.commands).not.toContain("machine.revoke");
+        if (signedLeave === "kept for its older self") expect(delivered).toHaveBeenCalled();
+        else expect(host.commands).toEqual(["session.revoke"]);
+      },
+    );
+
+    it.each(["this phone", "another phone"] as const)(
+      "stops as decided before its Home detached, only for the phone it was decided for: %s",
+      (whose) => {
+        const { controller, fake } = open();
+        fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+        const runnerId = fake.device.runnerId();
+        const host = keepingHost();
+        const snapshot = host.client.getSnapshot();
+        // This Home last said it lists this phone without screen control.
+        const machines = [
+          { id: runnerId, selfRunnerId: runnerId, drivers: [{ role: "self", runnerId }] },
+        ];
+        Object.assign(host.client, { getSnapshot: () => ({ ...snapshot, machines }) });
+        controller.attachHost({ deploymentId, hostClient: host.client });
+        // A change of account detaches the Home before the stop; the decision taken before it
+        // said kept.
+        controller.attachHost(null);
+        const decided = { deploymentId, runnerId, keepsPhone: true, screen: true };
+        const stopped = controller.owner.stop(
+          whose === "this phone" ? decided : { ...decided, runnerId: "rnr_other" },
+        )!;
+        // Another phone's decision isn't this one's: this one goes as its Home last said.
+        expect(stopped.keepsPhone).toBe(whose === "this phone");
+      },
+    );
+
+    it.each(["nothing", "kept"] as const)(
+      "never removes this phone through a Home attached before its capabilities are read, having said %s",
+      async (said) => {
+        // Kept for its older self as a leave for a Home without devices: a guess would remove it.
+        const delivered = vi.fn(async (): Promise<LeaveDelivery> => "missing");
+        const { controller, fake } = open({ devicesV1: false, deliverLeave: delivered });
+        fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+        const runnerId = fake.device.runnerId();
+        const machines = [
+          {
+            id: runnerId,
+            selfRunnerId: runnerId,
+            drivers: [{ role: "self", runnerId }, { role: "screen" }],
+          },
+        ];
+        if (said === "kept") {
+          const before = keepingHost();
+          const snapshot = before.client.getSnapshot();
+          Object.assign(before.client, { getSnapshot: () => ({ ...snapshot, machines }) });
+          controller.attachHost({ deploymentId, hostClient: before.client });
+        }
+        // The same Home attached again, its capabilities not read yet.
+        const host = fakeHost();
+        Object.assign(host.client, { getSnapshot: () => ({ machines }) });
+        controller.attachHost({ deploymentId, hostClient: host.client });
+        expect(controller.owner.leaving?.()).toEqual(
+          said === "kept"
+            ? { deploymentId, runnerId, keepsPhone: true, screen: true }
+            : { deploymentId, runnerId },
+        );
+        const stopped = controller.owner.stop()!;
+        expect(stopped.keepsPhone).toBe(said === "kept" ? true : undefined);
+        await expect(controller.owner.tellHost(stopped, host.client.dispatch)).resolves.toBe(
+          "unconfirmed",
+        );
+        // Only the signed leave, for that Home to apply its own rule.
+        expect(delivered).toHaveBeenCalled();
+        expect(host.commands).toEqual([]);
+        expect(fake.bridge.getSnapshot().pendingLeaves).toHaveLength(1);
+      },
+    );
+
+    it("decides by a Home's word once its capabilities arrive, and remembers it", () => {
+      const { controller, fake } = open();
+      fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+      const runnerId = fake.device.runnerId();
+      const machines = [
+        { id: runnerId, selfRunnerId: runnerId, drivers: [{ role: "self", runnerId }] },
+      ];
+      let unified: boolean | undefined;
+      const listeners = new Set<() => void>();
+      const host = fakeHost();
+      Object.assign(host.client, {
+        getSnapshot: () => ({
+          machines,
+          ...(unified === undefined ? {} : { unifiedPhonesAvailable: unified }),
+        }),
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      });
+      controller.attachHost({ deploymentId, hostClient: host.client });
+      expect(controller.owner.leaving?.()).toEqual({ deploymentId, runnerId });
+      // It serves unified phones, and lists this one without screen control: it goes.
+      unified = true;
+      for (const listener of listeners) listener();
+      const removed = { deploymentId, runnerId, keepsPhone: false, screen: false };
+      expect(controller.owner.leaving?.()).toEqual(removed);
+      // Detached, that word stands.
+      controller.attachHost(null);
+      expect(controller.owner.leaving?.()).toEqual(removed);
+      expect(controller.owner.stop()).toMatchObject({ keepsPhone: false });
+    });
+
+    it.each([
+      { home: "keeps it", leave: "waiting" },
+      { home: "isn't read", leave: "waiting" },
+      { home: "doesn't keep it", leave: "removes" },
+    ] as const)(
+      "tells the person what a leave its Home hasn't heard does there, as the leave decides: $home",
+      async ({ home, leave }) => {
+        let reachable = false;
+        const delivered = vi.fn(async (): Promise<LeaveDelivery> =>
+          reachable ? "removed" : "unreachable",
+        );
+        const { controller, fake } = open({ deliverLeave: delivered });
+        fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+        const runnerId = fake.device.runnerId();
+        const host = home === "keeps it" ? keepingHost() : fakeHost();
+        if (home === "keeps it") {
+          const snapshot = host.client.getSnapshot();
+          const machines = [
+            {
+              id: runnerId,
+              selfRunnerId: runnerId,
+              drivers: [{ role: "self", runnerId }, { role: "screen" }],
+            },
+          ];
+          Object.assign(host.client, { getSnapshot: () => ({ ...snapshot, machines }) });
+        }
+        if (home !== "isn't read") controller.attachHost({ deploymentId, hostClient: host.client });
+        const stopped = controller.owner.stop()!;
+        await expect(controller.owner.tellHost(stopped, null)).resolves.toBe("unconfirmed");
+        const notice = controller.getState().notice!;
+        expect(notice.leave).toBe(leave);
+        expect(iphoneNotTold(notice, "Studio")).toEqual(
+          leave === "removes"
+            ? {
+                title: "Finish removing Alex's iPhone",
+                detail:
+                  "Alex's iPhone stopped sharing, but Opensteer on Studio couldn't be told. Remove it from Devices on another device.",
+              }
+            : {
+                title: "Sign-out waiting for Studio",
+                detail:
+                  "Alex's iPhone stopped sharing. Open this app again when Studio is online to finish signing out.",
+              },
+        );
+        expect(host.commands).not.toContain("machine.revoke");
+        // Once that Home can be reached, the leave goes, and what waited for it is done.
+        reachable = true;
+        await expect(controller.retryLeave()).resolves.toBe("removed");
+        expect(controller.getState().notice).toEqual(leave === "waiting" ? null : notice);
+      },
+    );
+
+    it.each(["keeps it", "doesn't keep it"] as const)(
+      "counts a signed leave the detach's retry delivered as told, sending nothing more: its Home %s",
+      async (home) => {
+        const delivered = vi.fn(async (): Promise<LeaveDelivery> => "removed");
+        const { controller, fake } = open({ deliverLeave: delivered });
+        fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+        const host = home === "keeps it" ? keepingHost() : fakeHost();
+        controller.attachHost({ deploymentId, hostClient: host.client });
+        const stopped = controller.owner.stop()!;
+        // The sign-out detaches the Home, whose retry delivers the leave before it is told.
+        controller.attachHost(null);
+        await vi.waitFor(() => expect(fake.bridge.getSnapshot().pendingLeaves).toEqual([]));
+        await expect(controller.owner.tellHost(stopped, host.client.dispatch)).resolves.toBe(
+          "removed",
+        );
+        expect(delivered).toHaveBeenCalledOnce();
+        expect(host.commands).toEqual([]);
+        expect(controller.getState().notice).toBeNull();
+      },
+    );
+
+    it("never sends the same signed leave twice when its Home's word arrives while it is out", async () => {
+      // That Home never answers: the attempt runs out its time, and may still be out after.
+      const delivered = vi.fn(() => new Promise<LeaveDelivery>(() => undefined));
+      const { controller, fake } = open({ deliverLeave: delivered });
+      fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+      const runnerId = fake.device.runnerId();
+      controller.owner.stop();
+      // Its Home attached before its capabilities are read: the signed leave goes, undecided.
+      let unified: boolean | undefined;
+      const listeners = new Set<() => void>();
+      const machines = [
+        {
+          id: runnerId,
+          selfRunnerId: runnerId,
+          drivers: [{ role: "self", runnerId }, { role: "screen" }],
+        },
+      ];
+      const host = fakeHost();
+      Object.assign(host.client, {
+        getSnapshot: () => ({
+          machines,
+          ...(unified === undefined ? {} : { unifiedPhonesAvailable: unified }),
+        }),
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      });
+      controller.attachHost({ deploymentId, hostClient: host.client });
+      await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+      // It keeps this phone, with screen control: the signed leave alone, as already went.
+      unified = true;
+      for (const listener of listeners) listener();
+      await expect(controller.retryLeave()).resolves.toBe("unreachable");
+      expect(delivered).toHaveBeenCalledOnce();
+      expect(host.commands).toEqual([]);
+      // The next ordinary retry sends it again.
+      await controller.retryLeave();
+      expect(delivered).toHaveBeenCalledTimes(2);
+      expect(host.commands).toEqual([]);
+    });
+
+    it.each(["after", "while"] as const)(
+      "sends a leave again once its Home's word arrives %s the undecided one went out",
+      async (when) => {
+        // Kept by its older self for a Home that can't take a signed leave, after a restart.
+        const answer = deferred<LeaveDelivery>();
+        const delivered = vi.fn(() => answer.promise);
+        const first = open({ devicesV1: false });
+        first.fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+        first.controller.owner.stop();
+        first.controller.dispose();
+        const restarted = new IphoneAppsController({
+          bridge: first.fake.bridge,
+          deliverLeave: delivered,
+          shownApprovals: memoryShownFile(),
+          timing: fast,
+        });
+        controllers.push(restarted);
+        // That Home attached, its capabilities not read yet: only the signed leave goes.
+        let unified: boolean | undefined;
+        const listeners = new Set<() => void>();
+        const host = fakeHost();
+        Object.assign(host.client, {
+          getSnapshot: () => ({
+            machines: [],
+            ...(unified === undefined ? {} : { unifiedPhonesAvailable: unified }),
+          }),
+          subscribe: (listener: () => void) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        });
+        restarted.attachHost({ deploymentId, hostClient: host.client });
+        await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+        const arrive = () => {
+          // From before unified phones: it doesn't keep phones, and removes this one by command.
+          unified = false;
+          for (const listener of listeners) listener();
+        };
+        if (when === "while") arrive();
+        answer.resolve("missing");
+        if (when === "after") {
+          // The undecided one came back unanswered before the word arrived.
+          await expect(restarted.retryLeave()).resolves.toBe("missing");
+          arrive();
+        }
+        await vi.waitFor(() => expect(first.fake.bridge.getSnapshot().pendingLeaves).toEqual([]));
+        expect(host.commands).toEqual(["machine.revoke"]);
+        expect(delivered).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("removes through what the sign-out lends to the leave its detach already sent", async () => {
+      const answer = deferred<LeaveDelivery>();
+      const delivered = vi.fn(() => answer.promise);
+      const { controller, fake } = open({ deliverLeave: delivered });
+      fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+      asUpgradedIdentity(fake);
+      // A Home from before unified phones: it doesn't keep this phone.
+      const host = fakeHost();
+      controller.attachHost({ deploymentId, hostClient: host.client });
+      const stopped = controller.owner.stop()!;
+      expect(stopped.keepsPhone).toBe(false);
+      // The sign-out detaches that Home: the retry that starts has nothing to remove it with.
+      controller.attachHost(null);
+      await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+      const told = controller.owner.tellHost(stopped, host.client.dispatch);
+      // That Home can't take a signed leave: the removal goes through the sign-out's dispatcher.
+      answer.resolve("missing");
+      await expect(told).resolves.toBe("removed");
+      expect(delivered).toHaveBeenCalledOnce();
+      expect(host.commands).toEqual(["machine.revoke"]);
+      expect(fake.bridge.getSnapshot().pendingLeaves).toEqual([]);
+      expect(controller.getState().notice).toBeNull();
+    });
+
+    it("never removes a phone its Home keeps by the time the removal would go", async () => {
+      const answer = deferred<LeaveDelivery>();
+      const delivered = vi.fn(() => answer.promise);
+      const { controller, fake } = open({ deliverLeave: delivered });
+      fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
+      const runnerId = fake.device.runnerId();
+      asUpgradedIdentity(fake);
+      // Read as from before unified phones: the signed leave goes, then removal by command.
+      const older = fakeHost();
+      controller.attachHost({ deploymentId, hostClient: older.client });
+      const stopped = controller.owner.stop()!;
+      expect(stopped.keepsPhone).toBe(false);
+      const told = controller.owner.tellHost(stopped, older.client.dispatch);
+      await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+      // Before the signed leave is answered, that Home comes back updated, keeping this phone with
+      // screen control.
+      const updated = keepingHost();
+      const snapshot = updated.client.getSnapshot();
+      const machines = [
+        {
+          id: runnerId,
+          selfRunnerId: runnerId,
+          drivers: [{ role: "self", runnerId }, { role: "screen" }],
+        },
+      ];
+      Object.assign(updated.client, { getSnapshot: () => ({ ...snapshot, machines }) });
+      controller.attachHost({ deploymentId, hostClient: updated.client });
+      answer.resolve("missing");
+      await expect(told).resolves.toBe("unconfirmed");
+      expect(older.commands).toEqual([]);
+      expect(updated.commands).toEqual([]);
+      expect(fake.bridge.getSnapshot().pendingLeaves).toHaveLength(1);
+      // The person hears the sign-out waits for that Home, not to remove the phone there.
+      expect(controller.getState().notice?.leave).toBe("waiting");
     });
 
     it("delivers a leave kept for its older self by signature, never by removal", async () => {
@@ -2027,7 +2557,8 @@ function fakeHost(
   let machines: readonly unknown[] = [];
 
   const client = {
-    getSnapshot: () => ({ machines }),
+    // Read, and from before unified phones: it doesn't keep a phone when its app leaves.
+    getSnapshot: () => ({ machines, unifiedPhonesAvailable: false }),
     subscribe: (listener: () => void) => {
       const update = () => {
         machines = [];
@@ -2163,6 +2694,18 @@ function memoryShownFile(): MemoryShownFile {
     write: async (entries) => {
       stored = [...entries].sort((left, right) => left.id.localeCompare(right.id));
     },
+  };
+}
+
+/** An identity from before leaves said whether their Home takes one signed. */
+function asUpgradedIdentity(fake: FakeIphoneApps): void {
+  const read = fake.bridge.getSnapshot.bind(fake.bridge);
+  fake.bridge.getSnapshot = () => {
+    const snapshot = read();
+    const pending = (snapshot.pendingLeaves ?? []).map(
+      ({ devicesV1: _support, ...record }) => record,
+    );
+    return { ...snapshot, pendingLeave: pending[0] ?? null, pendingLeaves: pending };
   };
 }
 

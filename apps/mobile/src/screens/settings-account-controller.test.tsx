@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { clientDisplayName } from "@opensteer/client/feedback";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 const state = vi.hoisted(() => ({
@@ -14,6 +15,9 @@ const state = vi.hoisted(() => ({
   navigate: vi.fn(),
   remove: vi.fn(async () => undefined),
   host: null as MockHostClient | null,
+  rows: [] as { deploymentId: string; name: string; status: string }[],
+  removal: null as { deploymentId: string; name: string; screen?: boolean } | null,
+  enrollment: null as { state: string; deploymentId: string; runnerId?: string } | null,
 }));
 vi.mock("react-native", () => ({
   Alert: { alert: vi.fn() },
@@ -23,6 +27,9 @@ vi.mock("react-native", () => ({
 vi.mock("../iphone-apps/context.js", () => ({
   useIphoneApps: () => null,
   useIphoneAppsState: () => ({ snapshot: { enrollment: null } }),
+  useOptionalIphoneApps: () => ({
+    getState: () => ({ snapshot: { enrollment: state.enrollment } }),
+  }),
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: state.navigate, goBack: vi.fn() }),
@@ -38,7 +45,12 @@ vi.mock("@opensteer/client/react", async (original) => ({
 }));
 vi.mock("../client/mobile-client.js", () => ({ operationDetail: () => "Failed" }));
 const mobile = {
-  getSnapshot: () => ({ selection: { hostClient: state.host } }),
+  accountSignOutRemoves: () => state.removal,
+  getSnapshot: () => ({ rows: state.rows, selection: { hostClient: state.host } }),
+  signOutAccount: vi.fn(async (options?: { readonly withdraw?: () => Promise<void> }) => {
+    await options?.withdraw?.();
+    state.calls.push("account");
+  }),
   portalOrigin: "https://portal.test",
   removeHostSession: state.remove,
   signInAccount: vi.fn(async () => void state.calls.push("sign-in")),
@@ -48,12 +60,16 @@ vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => mobile,
   useMobileState: () => ({
     account: { account: state.account },
-    rows: [],
+    rows: state.rows,
     selection: { hostClient: state.host, deploymentId: "deployment" },
   }),
   useHostValue: <T,>(_host: unknown, _select: unknown, detached: T) => detached,
 }));
-vi.mock("../ui/notifications-context.js", () => ({ useMobileNotifications: () => ({}) }));
+vi.mock("../ui/notifications-context.js", () => ({
+  useMobileNotifications: () => ({
+    registration: { signOut: async () => void state.calls.push("notifications") },
+  }),
+}));
 vi.mock("./native-settings-page.js", () => ({
   NativeSettingsPage: (props: NativeSettingsPageProps) => {
     if (!props.sheet) state.page = props;
@@ -75,6 +91,9 @@ afterEach(() => {
   state.host = null;
   state.remote = null;
   state.account = { identity: null, available: false };
+  state.rows = [];
+  state.removal = null;
+  state.enrollment = null;
   state.calls = [];
   state.request.mockClear();
   mobile.signInAccount.mockClear();
@@ -113,15 +132,97 @@ it("pushes session identity only, then confirms Sign out in its detail", async (
       sessionId: first.key,
     });
     await act(async () => root.render(<AccountSettingsController sessionId={first.key} />));
+    // Signing out keeps that Opensteer listed here, with Sign in.
+    const opensteer = state.host!.getSnapshot().identityConfig!.deployment.name;
+    expect(state.page!.sections.find((section) => section.key === "session")?.footer).toEqual({
+      text: `Signing out here signs this iPhone out of ${opensteer}. ${opensteer} stays in your list to sign in again.`,
+    });
     await press(row("session", "sign-out"));
     expect(state.remove).not.toHaveBeenCalled();
     const { Alert } = await import("react-native");
-    const confirm = vi
-      .mocked(Alert.alert)
-      .mock.calls.at(-1)![2]!
-      .find((button) => button.style === "destructive")!;
+    // This phone's own session: the words every place that signs it out of one Opensteer uses.
+    // Not one of that Opensteer's devices here, it only forgets the sign-in: nothing is red.
+    const name = state.host!.getSnapshot().identityConfig!.deployment.name;
+    const [title, detail, buttons] = vi.mocked(Alert.alert).mock.calls.at(-1)!;
+    expect(title).toBe(`Sign out of ${name} on this iPhone?`);
+    expect(detail).toBe(
+      `This iPhone forgets its sign-in for ${name}. Your agents stay on ${clientDisplayName(name)}.`,
+    );
+    expect(buttons?.map((button) => [button.text, button.style ?? "default"])).toEqual([
+      ["Cancel", "cancel"],
+      ["Sign out", "default"],
+    ]);
+    const confirm = buttons!.find((button) => button.text === "Sign out")!;
     await act(async () => confirm.onPress?.());
     expect(state.remove).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("signs this phone's own session out of the Opensteer it is a device of, deleting its browser profiles", async () => {
+  state.enrollment = { state: "enrolled", deploymentId: "deployment", runnerId: "rnr_not_listed" };
+  state.rows = [{ deploymentId: "deployment", name: "Studio", status: "connected" }];
+  const root = await mount(<AccountSettingsController />);
+  try {
+    const current = state.page!.sections.find((section) => section.key === "sessions")!.rows[0]!;
+    if (!("actions" in current) || !current.actions) throw new Error("No session actions");
+    await act(async () => current.actions![0]!.onPress());
+    const { Alert } = await import("react-native");
+    const name = state.host!.getSnapshot().identityConfig!.deployment.name;
+    const [title, detail, buttons] = vi.mocked(Alert.alert).mock.calls.at(-1)!;
+    expect(title).toBe(`Sign out of ${name} on this iPhone?`);
+    // Its screen control there isn't known from this list: it says what is true either way.
+    expect(detail).toBe(
+      `The Opensteer app on this iPhone signs out of ${name}. If screen control is set up there, the iPhone stays with screen control only. Browser profiles kept on this iPhone for it are deleted. Your agents keep running on ${clientDisplayName(name)}.`,
+    );
+    expect(buttons?.map((button) => [button.text, button.style ?? "default"])).toEqual([
+      ["Cancel", "cancel"],
+      ["Sign out", "destructive"],
+    ]);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("signs this phone out of the account at once when that takes nothing from it", async () => {
+  state.account = signedIn;
+  const root = await mount(<AccountSettingsController />);
+  try {
+    const signOut = row("account-actions", "account-sign-out");
+    // Only deleting data is red.
+    expect(signOut).not.toHaveProperty("destructive", true);
+    expect(row("account-actions", "account-delete")).toHaveProperty("destructive", true);
+    const { Alert } = await import("react-native");
+    vi.mocked(Alert.alert).mockClear();
+    await press(signOut);
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(state.calls).toEqual(["notifications", "account"]);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("asks first when this phone leaves the account's Opensteer, naming where its agents keep running", async () => {
+  state.account = signedIn;
+  state.rows = [{ deploymentId: "deployment", name: "Studio", status: "connected" }];
+  state.removal = { deploymentId: "deployment", name: "Studio", screen: true };
+  const root = await mount(<AccountSettingsController />);
+  try {
+    await press(row("account-actions", "account-sign-out"));
+    const { Alert } = await import("react-native");
+    const [title, detail, buttons] = vi.mocked(Alert.alert).mock.calls.at(-1)!;
+    expect(title).toBe("Sign out of Opensteer on this iPhone?");
+    expect(detail).toBe(
+      "This iPhone stays in Studio with screen control only. Browser profiles kept on this iPhone for it are deleted. Your agents keep running on Studio.",
+    );
+    expect(buttons?.map((button) => [button.text, button.style ?? "default"])).toEqual([
+      ["Cancel", "cancel"],
+      ["Sign out", "destructive"],
+    ]);
+    expect(state.calls).toEqual([]);
+    await act(async () => buttons!.find((button) => button.text === "Sign out")!.onPress?.());
+    expect(state.calls).toEqual(["notifications", "account"]);
   } finally {
     act(() => root.unmount());
   }

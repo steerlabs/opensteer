@@ -28,13 +28,13 @@ import { cloudComputerPath, useCloudComputerAccount } from "../settings/sections
 import { act, failureWords } from "../use-action.js";
 import { deviceRoute } from "./device-routes.js";
 
-/** The main computer's own name, as its row under Computers says it. */
+/** The own name of the computer the agents run on, as its row under Computers says it. */
 export function useMainComputerName(): string {
   const { snapshot } = useShell();
   return (
     snapshot.machines.find(hostsDeployment)?.name ??
     snapshot.identityConfig?.deployment.name ??
-    "your main computer"
+    "the computer your agents run on"
   );
 }
 
@@ -63,7 +63,7 @@ export function MainComputerCard({
   const changeable = snapshot.mainComputer !== undefined;
   const body = <DeviceRowContents row={row} main={main} summary={summary} />;
   return (
-    <section aria-labelledby="devices-main-title" className="devices-main">
+    <section aria-labelledby="devices-main-lead devices-main-title" className="devices-main">
       <div className="devices-main__inner card__row devices-row">
         {main.machineId ? (
           <Link className="devices-main__open" to={deviceRoute(main.machineId)}>

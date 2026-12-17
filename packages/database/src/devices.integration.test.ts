@@ -650,7 +650,7 @@ it("keeps Home Browser fixed while allowing its Apps switch to change", async ()
     store.updateMachineAccessPolicy({ ...input, policy: { ...home.accessPolicy, agents: false } }),
   ).rejects.toMatchObject({
     code: "bad_request",
-    message: "Tasks can always run on your main computer.",
+    message: "Tasks always run on the computer your agents run on.",
   });
   await expect(
     store.updateMachineAccessPolicy({ ...input, policy: { ...home.accessPolicy, apps: false } }),

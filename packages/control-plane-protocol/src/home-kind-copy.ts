@@ -3,8 +3,8 @@
  * portal, the desktop and the phone, so a Home is called the same thing everywhere. A Home is
  * described by where it lives and who owns it; the row's title is always the Home's own name.
  *
- * - `this-mac`: the Mac this app runs on hosts it (desktop only).
- * - `mac`: a person's Mac elsewhere.
+ * - `this-mac`: the computer this app runs on hosts it (desktop only).
+ * - `mac`: a person's own computer elsewhere. It may not be a Mac, so it is not called one.
  * - `cloud`: an Opensteer Cloud Computer.
  * - `server`: a Linux server of the person's own.
  * - `unknown`: not known yet. It says no kind rather than a wrong one.
@@ -12,21 +12,12 @@
 export type HomeKindWord = "this-mac" | "mac" | "cloud" | "server" | "unknown";
 
 export const homeKindCopy = {
-  "this-mac": "This Mac",
-  mac: "Mac",
+  "this-mac": "This computer",
+  mac: "Computer",
   cloud: "Cloud Computer",
   server: "Server",
   unknown: "",
 } as const satisfies Record<HomeKindWord, string>;
-
-/** What a list of a person's Homes is titled, on the desktop, the phone and the portal. */
-export const homesListTitle = "Your Opensteers";
-
-/**
- * What a screen that asks a person to pick one of their Homes is titled. It is a question, not a
- * second list: the list it asks about is the same one, named `homesListTitle` there too.
- */
-export const homesChooserTitle = "Choose an Opensteer";
 
 export function homeKindWords(kind: HomeKindWord): { readonly label: string } {
   return { label: homeKindCopy[kind] };

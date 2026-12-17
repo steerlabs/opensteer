@@ -21,6 +21,7 @@ import {
   taskStartsFreshMigrationName,
   heldRequestStopCauseMigrationName,
   unifiedPhonesMigrationName,
+  browserSessionAccountGrantMigrationName,
   taskGroupsMigrationName,
 } from "../packages/database/src/migrations.js";
 import { deviceAccessRulesMigrationName } from "../packages/database/src/device-access-rules-migration.js";
@@ -386,6 +387,7 @@ test("carries a person's work from a database the released Home last migrated th
       taskStartsFreshMigrationName,
       heldRequestStopCauseMigrationName,
       unifiedPhonesMigrationName,
+      browserSessionAccountGrantMigrationName,
       taskGroupsMigrationName,
     ]);
     await migrateToLatest(database, {

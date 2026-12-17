@@ -3,13 +3,7 @@ import { withDeviceSwitch as withSwitch } from "@opensteer/client/computers";
 import { mockDeviceMachine } from "@opensteer/client/mock";
 import type { MachineAccessPolicy, MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
-import {
-  deviceReachChoices,
-  deviceRemoval,
-  deviceAgents,
-  phoneLeaves,
-  phoneSignsOut,
-} from "./device-page-model.js";
+import { deviceReachChoices, deviceRemoval, deviceAgents } from "./device-page-model.js";
 
 const policy: MachineAccessPolicy = {
   apps: false,
@@ -98,9 +92,9 @@ describe("a device page's Agents section", () => {
       protected: true,
     });
     expect(home.footer).toContain(
-      "Files and Run commands on the main computer are only for agents with full access.",
+      "Files and Run commands on the computer your agents run on are only for agents with full access.",
     );
-    expect(home.footer).toContain("This is your main computer, so it can’t be removed.");
+    expect(home.footer).toContain("Your agents run on this computer, so it can’t be removed.");
   });
 
   it("uses the same main-computer words for Cloud Computer and self-hosted main computers", () => {
@@ -111,7 +105,7 @@ describe("a device page's Agents section", () => {
     });
     for (const homeKind of ["cloud", "server"] as const) {
       const view = deviceAgents(home, { homeKind });
-      expect(view.footer).toContain("This is your main computer, so it can’t be removed.");
+      expect(view.footer).toContain("Your agents run on this computer, so it can’t be removed.");
       expect(view.footer).not.toContain("Mac");
     }
   });
@@ -165,14 +159,8 @@ describe("under a device's switches", () => {
 });
 
 describe("removing a device", () => {
-  it("says what removal does here and elsewhere, and never offers it for Home", () => {
-    const none = { noun: "iPhone", profiles: [], thisDevice: false };
-    expect(deviceRemoval(machine({}), { ...none, thisDevice: true })).toEqual({
-      label: "Sign out and remove this iPhone",
-      title: "Sign out and remove this iPhone?",
-      message: "Agents can no longer use this iPhone. Browser profiles kept here are deleted.",
-      confirm: "Sign out and remove",
-    });
+  it("says what removing another device does, and never offers it for Home", () => {
+    const none = { profiles: [] };
     expect(deviceRemoval(machine({ status: "offline" }), none)).toEqual({
       label: "Remove",
       title: "Remove MacBook Pro (2)?",
@@ -215,10 +203,10 @@ describe("removing a device", () => {
 });
 
 /*
- * Signing this phone out never removes it while its screen control stays on, and removing
- * another phone says what stops on it: its Opensteer app, its screen control, or both.
+ * Removing another phone says what stops on it: its Opensteer app, its screen control, or both.
+ * This phone signs itself out instead, in `phone-sign-out.ts`'s words.
  */
-describe("a phone's way out", () => {
+describe("another phone's way out", () => {
   const app = {
     role: "self" as const,
     runnerId: RunnerIdSchema.parse("rnr_c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1"),
@@ -245,22 +233,7 @@ describe("a phone's way out", () => {
       drivers: [...(has.app ? [app] : []), ...(has.screen ? [helper] : [])],
       phoneDisplay: has.screen ? { setup: { location: "android-usb" }, driver: helper } : null,
     }) as unknown as MachineSummary;
-  const here = { noun: "phone", profiles: [], thisDevice: true, deploymentName: "Alex's Mac" };
-  const there = { ...here, thisDevice: false };
-
-  it("signs this phone out and keeps it listed while its screen control stays on", () => {
-    expect(deviceRemoval(pixel({ app: true, screen: true }), here)).toEqual({
-      label: "Sign out",
-      title: "Sign out of Opensteer?",
-      message:
-        "Screen control stays on, so Pixel 7 stays in Alex's Mac with screen control only. Browser profiles kept here are deleted.",
-      confirm: "Sign out",
-    });
-    expect(deviceRemoval(pixel({ app: true, screen: false }), here)).toMatchObject({
-      label: "Sign out and remove this phone",
-      confirm: "Sign out and remove",
-    });
-  });
+  const there = { profiles: [], deploymentName: "Alex's Mac" };
 
   it("says what removing another phone stops on it", () => {
     const both = deviceRemoval(pixel({ app: true, screen: true }), there)!;
@@ -275,23 +248,5 @@ describe("a phone's way out", () => {
     expect(screenOnly.message).toContain("It finishes the next time it connects.");
     // Only the Opensteer app keeps browser profiles on a phone.
     expect(screenOnly.message).not.toContain("Browser profiles");
-  });
-
-  it("says signing out keeps a phone that has screen control", () => {
-    expect(phoneSignsOut("iPhone")).toBe(
-      "This iPhone will be removed from Opensteer’s devices, unless screen control is set up on it.",
-    );
-  });
-
-  it("says what leaving an Opensteer does to this phone there, known or not", () => {
-    expect(phoneLeaves("phone", "Alex's Mac", true)).toBe(
-      "Screen control stays on, so this phone stays in Alex's Mac with screen control only. Browser profiles kept on this phone for it are deleted.",
-    );
-    expect(phoneLeaves("phone", "Alex's Mac", false)).toBe(
-      "This phone is removed from Alex's Mac. Browser profiles kept on this phone for it are deleted.",
-    );
-    expect(phoneLeaves("iPhone", "Work")).toBe(
-      "The Opensteer app on this iPhone signs out of Work. If screen control is set up there, the iPhone stays with screen control only. Browser profiles kept on this iPhone for it are deleted.",
-    );
   });
 });

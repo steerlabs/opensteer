@@ -320,12 +320,14 @@ export const databaseLockOrder = [
   "control-plane:deployment_adoption_operations",
   "control-plane:hosted_oauth_broker_attempts",
   "control-plane:hosted_oauth_broker_refreshes",
-  "control-plane:portal_sessions",
   "control-plane:cloud_computer_provisioner_lease",
   "control-plane:cloud_computer_stripe_events",
   // Account authority precedes session, notification and Personal-link mutations.
   "control-plane:users",
   "control-plane:auth_sessions",
+  // Ending a session cascades to the website sign-ins it proved and the Opensteer tabs it opened.
+  "control-plane:portal_sessions",
+  "control-plane:account_host_browser_grants",
   "control-plane:notification_devices",
   "control-plane:notification_deliveries",
   "control-plane:notification_publications",

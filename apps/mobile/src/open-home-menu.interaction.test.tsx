@@ -35,7 +35,7 @@ const harness = vi.hoisted(() => {
   const row = {
     accountManaged: false,
     deploymentId: "dep_00000000-0000-4000-8000-000000000001",
-    kindLabel: "Mac",
+    kindLabel: "Computer",
     name: "Mock deployment",
     origin: "http://127.0.0.1",
     signIn: null,
@@ -45,7 +45,7 @@ const harness = vi.hoisted(() => {
   const secondRow = {
     accountManaged: false,
     deploymentId: "dep_00000000-0000-4000-8000-000000000002",
-    kindLabel: "Mac",
+    kindLabel: "Computer",
     name: "Studio Mac",
     origin: "http://127.0.0.2",
     signIn: null,

@@ -7,7 +7,7 @@ function row(input: Partial<DeploymentRow> = {}): DeploymentRow {
   return {
     accountManaged: true,
     deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
-    kindLabel: "Mac",
+    kindLabel: "Computer",
     name: "Studio Mac",
     origin: "https://studio.example.com",
     signIn: "host-oauth",

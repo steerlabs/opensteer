@@ -15,6 +15,7 @@ import {
   useHostSelector,
 } from "@opensteer/client/react";
 import { confirmRemoveOtherDevice, isThisPhoneDevice } from "./screens/device-removal.js";
+import { OpenComputerOverlay } from "./screens/open-computer-overlay.js";
 import {
   dropEarlierCheckpointFormats,
   fileCheckpointStorage,
@@ -60,6 +61,7 @@ import {
   useMemo,
   useState,
   useSyncExternalStore,
+  type ComponentType,
   type ReactNode,
 } from "react";
 import { AppState, Dimensions, Platform, StyleSheet, View } from "react-native";
@@ -95,6 +97,7 @@ import {
   createExpoPushPermissions,
 } from "./notifications/notification-port.js";
 import { PushRegistration } from "./notifications/push-registration.js";
+import { accountBrowser } from "./platform/account-browser.js";
 import {
   createAuthorizationBrowser,
   createIntegrationAuthorizationBrowser,
@@ -379,6 +382,7 @@ function mobileClient(): MobileRoot {
     iphoneApps: iphone.owner,
     oauthIdentity,
     openAuthorization: createAuthorizationBrowser({
+      account: accountBrowser,
       broker,
       browser: WebBrowser,
       oauth: oauthIdentity,
@@ -852,7 +856,7 @@ export function App(): ReactNode {
                               />
                               <ConnectionPill />
                             </AppLinksProvider>
-                            <OpenComputerOverlay />
+                            <OpenComputerOverlay load={loadOpenComputer} />
                             {/* Outside the navigator: a Request card on the bar still navigates. */}
                             <NavigationContainerRefContext value={navigationRef}>
                               <VoiceOverlay />
@@ -894,13 +898,10 @@ function useDeploymentName(deploymentId: string | null): string | undefined {
   return useSyncExternalStore(client.subscribe, read, read);
 }
 
-/** Deferred until a deep link opens a computer that needs sign-in or recovery. */
-function OpenComputerOverlay(): ReactNode {
-  const pending = useMobileSelector((state) => state.pendingComputer);
-  if (pending === null || pending.status === "empty-account") return null;
-  const { OpenComputer } =
-    require("./screens/open-computer.js") as typeof import("./screens/open-computer.js");
-  return <OpenComputer />;
+/** The Open your computer sheet, deferred until a deep link needs it. */
+function loadOpenComputer(): ComponentType {
+  return (require("./screens/open-computer.js") as typeof import("./screens/open-computer.js"))
+    .OpenComputer;
 }
 
 /** A request waiting on this iPhone, over whatever is open. */
@@ -932,10 +933,7 @@ function IphoneAppsNotice(props: { readonly controller: IphoneAppsController }):
   const notice = useIphoneAppsState(props.controller).notice;
   const name = useDeploymentName(notice?.deploymentId ?? null);
   if (notice === null) return null;
-  const words = iphoneNotTold(
-    notice.name,
-    opensteerOn(name ?? notice.deploymentName ?? "Opensteer"),
-  );
+  const words = iphoneNotTold(notice, name ?? notice.deploymentName ?? "your computer");
   return (
     <IntegrationNotice
       detail={words.detail}

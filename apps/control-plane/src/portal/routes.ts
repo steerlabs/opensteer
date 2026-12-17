@@ -13,6 +13,7 @@ import {
   ListAccountDeploymentsResponseSchema,
   accountDeletionPath,
   accountUnderstands,
+  ownerEmailUnderstanding,
   isCanonicalPersonalHome,
   RevokeAccountSessionsResponseSchema,
   ProvisionConnectRequestSchema,
@@ -37,11 +38,15 @@ import {
   UpdateAccountDeploymentNameRequestSchema,
   UpdateAccountDeploymentNameResponseSchema,
   AccountProfileSchema,
+  HostOwnerProfileSchema,
   AccountSessionProfileSchema,
   UpdateAccountProfileRequestSchema,
   UpdateAccountProfileResponseSchema,
   UpdateAccountSessionProfileResponseSchema,
   accountProfilePath,
+  hostBrowserSessionsPath,
+  HostBrowserSessionsRequestSchema,
+  HostBrowserSessionsResponseSchema,
   hostOwnerProfilePath,
 } from "@opensteer/control-plane-protocol";
 import { DeploymentIdSchema } from "@opensteer/core";
@@ -53,6 +58,7 @@ import { ControlPlaneError } from "../server/errors.js";
 import type { ControlPlaneStore } from "../database/store.js";
 import type { PersonalRemoteAccountService } from "../account/personal-remote-account.js";
 import type { AccountProfiles } from "../account/account-profiles.js";
+import type { CloudComputerStore } from "../cloud-computers/store.js";
 
 const DeploymentParamsSchema = z.strictObject({ deploymentId: DeploymentIdSchema });
 const AdoptionParamsSchema = z.strictObject({ proofId: HostAccountAdoptionProofIdSchema });
@@ -69,6 +75,8 @@ export function registerControlPlaneRoutes(
     readonly accountDeletion: AccountDeletionService;
     readonly accountProfiles?: AccountProfiles;
     readonly authenticator: ControlPlaneAuthenticator;
+    /** Present when this Account offers Cloud Computers. */
+    readonly cloudComputers?: { readonly store: CloudComputerStore };
     readonly connectLifecycle: ConnectLifecycleService;
     readonly personalRemoteAccount?: PersonalRemoteAccountService;
     readonly store: ControlPlaneStore;
@@ -123,11 +131,15 @@ export function registerControlPlaneRoutes(
       scope: "deployments:read",
     });
     void reply.header("cache-control", "no-store");
-    const deployments = await dependencies.store.listDeployments(principal.accountId);
+    const [deployments, cloudComputers] = await Promise.all([
+      dependencies.store.listDeployments(principal.accountId),
+      dependencies.cloudComputers?.store.listForDirectory(principal.accountId),
+    ]);
     return ListAccountDeploymentsResponseSchema.parse({
       deployments: accountUnderstands(request.url, "canonical-personal")
         ? deployments
         : deployments.filter((deployment) => !isCanonicalPersonalHome(deployment)),
+      ...(cloudComputers ? { cloudComputers } : {}),
     });
   });
 
@@ -347,12 +359,30 @@ export function registerControlPlaneRoutes(
     return PublishHostAuthorityResponseSchema.parse(response);
   });
 
+  // A computer asks which of its browser sessions were signed out on the website, so their tabs
+  // ask for sign-in again; see `PersonalRemoteAccountService.endedBrowserSessions`.
+  app.post(hostBrowserSessionsPath, async (request, reply) => {
+    const authority = await dependencies.store.authenticateHostCredential(
+      firstHeader(request.headers.authorization),
+    );
+    const { grantIds } = HostBrowserSessionsRequestSchema.parse(request.body);
+    const service = requirePersonalRemoteAccount(dependencies.personalRemoteAccount);
+    void reply.header("cache-control", "no-store");
+    return HostBrowserSessionsResponseSchema.parse({
+      ended: await service.endedBrowserSessions(authority, grantIds),
+    });
+  });
+
   app.get(hostOwnerProfilePath, async (request, reply) => {
     const authority = await dependencies.store.authenticateHostCredential(
       firstHeader(request.headers.authorization),
     );
     void reply.header("cache-control", "no-store");
-    return AccountProfileSchema.parse(await profiles().readHostOwner(authority));
+    const owner = await profiles().readHostOwner(authority);
+    // Only a Host that asks for the owner's email receives the field.
+    return accountUnderstands(request.url, ownerEmailUnderstanding)
+      ? HostOwnerProfileSchema.parse({ ...owner.profile, email: owner.email })
+      : AccountProfileSchema.parse(owner.profile);
   });
 
   app.put(hostOwnerProfilePath, async (request, reply) => {

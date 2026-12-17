@@ -23,10 +23,31 @@ describe("Desktop Personal load failure", () => {
         onAddDeployment={vi.fn()}
       />,
     );
-    expect(markup).toContain("Opensteer on this computer couldn’t be loaded.");
+    expect(markup).toContain("Opensteer on this computer couldn’t be loaded");
     expect(markup).toContain("Personal deployment manifest is incompatible or corrupt.");
-    expect(markup).toContain("Sign in to see your other computers");
+    expect(markup).toContain("Sign in to use another computer");
     expect(markup).not.toContain("Use this computer");
+  });
+
+  it("names the by-address way in as Welcome does, and only where there is no account", () => {
+    const accountless = renderToStaticMarkup(
+      <DesktopPersonalLoadFailure
+        accountAvailable={false}
+        detail="Personal deployment manifest is incompatible or corrupt."
+        onAccount={vi.fn()}
+        onAddDeployment={vi.fn()}
+      />,
+    );
+    expect(accountless).toContain("Open a computer by address");
+    expect(accountless).not.toContain("Connect to a server or another computer");
+    const signedIn = renderToStaticMarkup(
+      <DesktopPersonalLoadFailure
+        accountAvailable
+        detail="Personal deployment manifest is incompatible or corrupt."
+        onAccount={vi.fn()}
+      />,
+    );
+    expect(signedIn).not.toContain("Open a computer by address");
   });
 });
 

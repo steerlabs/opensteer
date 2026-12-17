@@ -25,7 +25,13 @@ import { searchHeaderOptions } from "../navigation-header.js";
 import { usePhoneSetup } from "../phone-setup/use-phone-setup.js";
 import { createHomePlacesNavigator } from "../shell/home-places.js";
 import { useTabDockScroll } from "../shell/tab-dock-room.js";
-import { enterTopLevel, homePlace, type HomePlace, type StackView } from "../top-level.js";
+import {
+  enterTopLevel,
+  homePlace,
+  openSearch,
+  type HomePlace,
+  type StackView,
+} from "../top-level.js";
 import { color } from "../theme.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
@@ -74,10 +80,8 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
   const place = useNavigationState((state) => placeOf(state as StackView, key));
   useLayoutEffect(() => {
     navigation.setOptions({
-      ...homeBar(place, noRow, () => {
-        // The Search the sidebar opens: a root beside Home, not a page over it.
-        enterTopLevel(navigation, { name: "TaskSearch", params: { deploymentId } });
-      }),
+      // Search opens over the new task, and its Cancel and Back return here.
+      ...homeBar(place, noRow, () => navigation.dispatch(openSearch(deploymentId))),
       ...(place === "Tabs" && !noRow ? tabHeader : null),
     });
   }, [deploymentId, navigation, noRow, place, tabHeader]);

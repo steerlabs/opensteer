@@ -840,6 +840,23 @@ integration("Opensteer Connect lifecycle PostgreSQL boundary", () => {
     await expect(
       currentLifecycle.requireCurrentRoute(fixture.deploymentId, expectedLegacyOrigin),
     ).resolves.toBeUndefined();
+    // Either address may sign its owner out of the website, the old one only through its grace.
+    expect(await currentLifecycle.routeOwner(expectedNewOrigin)).toBe(ownerAccountId);
+    expect(await currentLifecycle.routeOwner(expectedLegacyOrigin)).toBe(ownerAccountId);
+    expect(
+      await currentLifecycle.routeOwner(
+        expectedLegacyOrigin,
+        new Date(Date.parse(String(rehomed.legacyRouteOriginsExpiresAt)) + 1_000),
+      ),
+    ).toBeNull();
+    // An address shaped like one but registered to nobody, or not exactly an origin, names no one.
+    for (const origin of [
+      `https://connect-${crypto.randomUUID()}.${newDomain}`,
+      `${expectedNewOrigin}/`,
+      `${expectedNewOrigin}:443`,
+      expectedNewOrigin.replace("https:", "http:"),
+    ])
+      expect(await currentLifecycle.routeOwner(origin), origin).toBeNull();
 
     // Sweep isolates per-deployment errors and persists a recreated tunnelId if ensure() recreates it.
     const secondFixture = await deploymentFixture(database, ownerAccountId, "host-second");

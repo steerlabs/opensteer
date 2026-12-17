@@ -13,6 +13,7 @@ import {
   phoneSetupDraft,
   type PhoneSetupDraft,
 } from "./phone-setup.js";
+import { setupFailureText } from "./setup-view.js";
 
 const deploymentId = "dep_0192f4a1-1111-4000-8000-000000000001";
 
@@ -122,6 +123,94 @@ describe("Set up this phone", () => {
       notifications: "denied",
       apps: { "apple-calendar": "on", "iphone-location": "denied", "iphone-photos": "off" },
     });
+  });
+
+  it("leaves off what was turned off on a phone already on, and says so", async () => {
+    const { controller } = fakeController({});
+    const hostClient = host(true);
+    const { access } = hostClient.getSnapshot().machines[0]!;
+    await hostClient.updateMachineAccess({
+      deviceId: "rnr_phone",
+      expectedRevision: access!.revision,
+      policy: { ...access!.policy, use: true, browser: false },
+    });
+    const state = await new PhoneSetup(draft).run({
+      controller,
+      deploymentId,
+      draft,
+      hostClient,
+      notifications: { choose: async () => "on" as const },
+    });
+    expect(state.phase.kind).toBe("ready");
+    expect(state.browser).toBe("off");
+    expect(hostClient.getSnapshot().machines[0]!.access!.policy.browser).toBe(false);
+  });
+
+  it.each(["before setup", "while Notifications was asked"] as const)(
+    "asks iOS for no app once apps were turned off on the phone %s",
+    async (when) => {
+      const { calls, controller } = fakeController({});
+      const hostClient = host(true);
+      const appsOff = async () => {
+        const { access } = hostClient.getSnapshot().machines[0]!;
+        await hostClient.updateMachineAccess({
+          deviceId: "rnr_phone",
+          expectedRevision: access!.revision,
+          policy: { ...access!.policy, use: true, apps: false },
+        });
+      };
+      if (when === "before setup") await appsOff();
+      const state = await new PhoneSetup(draft).run({
+        controller,
+        deploymentId,
+        draft,
+        hostClient,
+        notifications: {
+          choose: async () => {
+            if (when !== "before setup") await appsOff();
+            return "on" as const;
+          },
+        },
+      });
+      expect(calls.filter((call) => call.startsWith("share:"))).toEqual([]);
+      expect(state.phase.kind).toBe("ready");
+      expect(state.browser).toBe("on");
+      expect(Object.values(state.apps)).toEqual(["off", "off", "off"]);
+    },
+  );
+
+  it("never shows an app as on that iOS wasn't asked for, if apps are turned back on", async () => {
+    const { calls, controller } = fakeController({});
+    const hostClient = host(true);
+    const setApps = async (apps: boolean) => {
+      const { access } = hostClient.getSnapshot().machines[0]!;
+      await hostClient.updateMachineAccess({
+        deviceId: "rnr_phone",
+        expectedRevision: access!.revision,
+        policy: { ...access!.policy, use: true, apps },
+      });
+    };
+    await setApps(false);
+    // Off as each of the two chosen apps comes up, then on again as Ready reads what holds.
+    const reads = vi.spyOn(hostClient, "refresh");
+    const state = await new PhoneSetup(draft).run({
+      controller,
+      deploymentId,
+      draft,
+      hostClient,
+      notifications: {
+        choose: async () => {
+          reads
+            .mockResolvedValueOnce(undefined)
+            .mockResolvedValueOnce(undefined)
+            .mockImplementationOnce(async () => setApps(true));
+          return "on" as const;
+        },
+      },
+    });
+    expect(hostClient.getSnapshot().machines[0]!.access!.policy.apps).toBe(true);
+    expect(calls.filter((call) => call.startsWith("share:"))).toEqual([]);
+    expect(Object.values(state.apps)).toEqual(["off", "off", "off"]);
   });
 
   it("applies Notifications Off without a prompt, and reads back how it settled", async () => {
@@ -236,6 +325,50 @@ describe("Set up this phone", () => {
       }
     },
   );
+
+  it("never enrols through an attachment a sign-out ended while the setup saved its draft", async () => {
+    const privateFiles = new MemoryPrivateFilesystem();
+    const setupFile = createPhoneSetupFile({ privateFiles, filePath: "/private/phone-setup.json" });
+    let saved!: () => void;
+    const saving = new Promise<void>((resolve) => (saved = resolve));
+    const fake = createFakeIphoneApps();
+    const controller = new Controller({
+      bridge: fake.bridge,
+      setupFile: {
+        read: () => setupFile.read(),
+        write: async (next) => {
+          await saving;
+          await setupFile.write(next);
+        },
+      },
+      shownApprovals: { read: async () => [], write: async () => undefined },
+    });
+    try {
+      await controller.load();
+      const hostClient = Object.assign(host(false), { subscribe: () => () => undefined });
+      controller.attachHost({ deploymentId, hostClient });
+      const setup = new PhoneSetup(draft);
+      const running = setup.run({
+        controller,
+        deploymentId,
+        draft,
+        hostClient,
+        notifications: { choose: vi.fn(async () => "on" as const) },
+      });
+      // Signing out of the account detaches this Opensteer while the draft is being saved.
+      controller.attachHost(null);
+      saved();
+      const state = await running;
+      expect(state.phase).toEqual({ kind: "failed", failure: { kind: "failed" } });
+      expect(setupFailureText(state, "Opensteer", "iPhone")).toBe(
+        "This iPhone wasn't added. Try again.",
+      );
+      expect(fake.device.calls).not.toContain("prepare");
+      expect(controller.owner.enrolledDeploymentId()).toBeNull();
+    } finally {
+      controller.dispose();
+    }
+  });
 
   it("durably resumes the unfinished prompt after restart without repeating completed steps", async () => {
     const privateFiles = new MemoryPrivateFilesystem();

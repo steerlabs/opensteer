@@ -162,6 +162,40 @@ it("restores the customized draft and sends the rules before enabling after a co
   expect(ask).not.toHaveBeenCalled();
   expect(await file.read()).toEqual({});
 });
+it("stops before enabling the phone when a restriction it saved is cleared elsewhere", async () => {
+  const { deviceId } = await open();
+  await tap("customize");
+  await tap("Plugins", state.sheet);
+  await tap("apple-calendar", state.sheet);
+  await tap("refuse", state.sheet);
+  await act(async () => state.sheet!.sheet!.onClose());
+  // Another device clears Calendar's refusal as soon as setup saves it, while the phone is off.
+  const dispatch = host.dispatch.bind(host);
+  vi.spyOn(host, "dispatch").mockImplementation(async (command, ...rest) => {
+    const result = await dispatch(command, ...rest);
+    if (
+      command.type === "access.set" &&
+      command.change.kind === "plugin" &&
+      command.change.rule === "refuse"
+    )
+      await dispatch({
+        type: "access.set",
+        idempotencyKey: "elsewhere",
+        change: { ...command.change, rule: null },
+      });
+    return result;
+  });
+  const read = () => host.getAccess();
+  await tap("add");
+  await vi.waitFor(() =>
+    expect(state.page?.sections.some((s) => s.footer?.text === accessCopy.conflict)).toBe(true),
+  );
+  expect((await read()).devices.find((device) => device.deviceId === deviceId)?.access).toBe(
+    "none",
+  );
+  expect(state.reset).not.toHaveBeenCalled();
+});
+
 it("defers without adding a phone or making a change", async () => {
   const { add, save } = await open();
   await tap("later");
