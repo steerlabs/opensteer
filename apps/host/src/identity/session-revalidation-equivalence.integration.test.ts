@@ -4,7 +4,6 @@ import Fastify from "fastify";
 import {
   createId,
   HostInstanceIdSchema,
-  OpensteerError,
   opensteerDesktopHostOAuthCallback,
   opensteerDesktopOAuthClientId,
   opensteerHostNativeOAuthClients,
@@ -112,14 +111,18 @@ async function createHomeHarness(options: {
   if (routeActive) {
     await database
       .updateTable("personalRemoteAccess")
-      .set({ generation: 1, mode: "connect", routeOrigin: options.routeOrigin, updatedAt: new Date() })
+      .set({
+        generation: 1,
+        mode: "connect",
+        routeOrigin: options.routeOrigin,
+        updatedAt: new Date(),
+      })
       .where("singletonKey", "=", "personal")
       .executeTakeFirstOrThrow();
   }
 
   const authenticator = new HostAuthenticator({
-    homeOrigins: () =>
-      activeRouteOrigin ? [options.origin, activeRouteOrigin] : [options.origin],
+    homeOrigins: () => (activeRouteOrigin ? [options.origin, activeRouteOrigin] : [options.origin]),
     identity,
     personalRemote,
     publicUrl: originUrl,
@@ -158,22 +161,9 @@ async function createHomeHarness(options: {
 
   registerHostApi(app, authenticator, handlers, {
     guardResponse: () => ({ current: () => true, release: () => undefined }),
-    // Mirrors apps/host/src/server.ts on both base (authenticateSession) and Fix 2 (revalidateSession).
-    revalidateResponse: async (context, authenticated) => {
-      if (!context.session) return;
-      if (
-        authenticated &&
-        "revalidateSession" in authenticator &&
-        typeof authenticator.revalidateSession === "function"
-      ) {
-        await authenticator.revalidateSession(context.headers, authenticated);
-        return;
-      }
-      const current = await authenticator.authenticateSession(context.headers);
-      if (current.id !== context.session.id || current.user.id !== context.session.user.id) {
-        throw new OpensteerError({ code: "unauthorized", message: "This session ended." });
-      }
-    },
+    // As apps/host/src/server.ts does.
+    revalidateResponse: (context, authenticated) =>
+      authenticator.revalidateSession(context.headers, authenticated),
   });
 
   // Sign up the owner so both canonical, remote, and native OAuth credentials can be issued.
@@ -268,7 +258,10 @@ async function createHomeHarness(options: {
       app,
       "auth.native.complete",
       { accept: true, oauthQuery: new URL(redirectUrl).search.slice(1) },
-      { cookie: cookieHeader(signIn.headers["set-cookie"], canonicalCookieName), origin: options.origin },
+      {
+        cookie: cookieHeader(signIn.headers["set-cookie"], canonicalCookieName),
+        origin: options.origin,
+      },
     );
     expect(consent.statusCode, consent.body).toBe(200);
     const callback = new URL(consent.json<{ data: { url: string } }>().data.url);
@@ -437,7 +430,11 @@ describe("session authentication and post-handler revalidation equivalence matri
         family: "valid",
         credential: "__Host-opensteer.session (remote cookie)",
         scenario: "HTTPS Personal remote cookie read + post-handler revalidation",
-        headers: { cookie: remoteCookie.cookie, origin: httpsRoute, "sec-fetch-site": "same-origin" },
+        headers: {
+          cookie: remoteCookie.cookie,
+          origin: httpsRoute,
+          "sec-fetch-site": "same-origin",
+        },
         expectedStatus: 200,
       });
       const remoteHeaderValid = await runCase(httpsHome, {
@@ -465,15 +462,13 @@ describe("session authentication and post-handler revalidation equivalence matri
         expectedStatus: 200,
       });
 
-      // On Fix 2 branch (when revalidateSession exists), verify SQL budget drops dramatically.
-      if ("revalidateSession" in httpsHome.authenticator) {
-        expect(httpsValid.sqlCount).toBe(2);
-        expect(httpValid.sqlCount).toBe(5);
-        expect(remoteCookieValid.sqlCount).toBe(2);
-        expect(remoteHeaderValid.sqlCount).toBe(2);
-        expect(desktopValid.sqlCount).toBe(3);
-        expect(mobileValid.sqlCount).toBe(3);
-      }
+      // Each admission and its revalidation after the handler, in statements.
+      expect(httpsValid.sqlCount).toBe(2);
+      expect(httpValid.sqlCount).toBe(5);
+      expect(remoteCookieValid.sqlCount).toBe(2);
+      expect(remoteHeaderValid.sqlCount).toBe(2);
+      expect(desktopValid.sqlCount).toBe(3);
+      expect(mobileValid.sqlCount).toBe(3);
 
       // 2. Both cookie names & cross-surface / cross-delivery fences.
       await runCase(httpHome, {
@@ -852,8 +847,8 @@ describe("session authentication and post-handler revalidation equivalence matri
         slowHttpsSignIn.headers["set-cookie"],
         httpsHome.canonicalCookieName,
       );
-      const slowHttpsId = slowHttpsSignIn.json<{ data: { session: { id: string } } }>().data
-        .session.id;
+      const slowHttpsId = slowHttpsSignIn.json<{ data: { session: { id: string } } }>().data.session
+        .id;
       await runCase(httpsHome, {
         id: "slow-handler-revoked-https-cookie",
         family: "slow-handler",
@@ -1022,7 +1017,8 @@ describe("session authentication and post-handler revalidation equivalence matri
         id: "slow-handler-native-mobile-not-before",
         family: "slow-handler",
         credential: "Mobile OAuth Bearer JWT",
-        scenario: "Mobile OAuth credentialsNotBefore bumped during slow handler (session still live)",
+        scenario:
+          "Mobile OAuth credentialsNotBefore bumped during slow handler (session still live)",
         headers: { authorization: `Bearer ${slowMobileNotBefore.accessToken}` },
         midHandler: async () => {
           await httpsHome.database
@@ -1240,9 +1236,14 @@ describe("session authentication and post-handler revalidation equivalence matri
       `${value}.${createHmac("sha256", secret).update(value).digest("base64")}`;
 
     // 1. Obtain a real session cookie issued directly by Better Auth's sign-in route.
-    const signIn = await injectRpcRequest(httpsHome.app, "auth.password.signIn", httpsHome.credentials, {
-      origin: httpsOrigin,
-    });
+    const signIn = await injectRpcRequest(
+      httpsHome.app,
+      "auth.password.signIn",
+      httpsHome.credentials,
+      {
+        origin: httpsOrigin,
+      },
+    );
     expect(signIn.statusCode, signIn.body).toBe(200);
     const issuedCookie = cookieHeader(signIn.headers["set-cookie"], "__Host-opensteer.session");
     const issuedSessionId = signIn.json<{ data: { session: { id: string } } }>().data.session.id;
@@ -1309,7 +1310,9 @@ describe("session authentication and post-handler revalidation equivalence matri
       .select("expiresAt")
       .where("id", "=", issuedSessionId as never)
       .executeTakeFirstOrThrow();
-    expect(afterRefresh.expiresAt.getTime()).toBeGreaterThan(agedExpiresAt.getTime() + 24 * 60 * 60 * 1_000);
+    expect(afterRefresh.expiresAt.getTime()).toBeGreaterThan(
+      agedExpiresAt.getTime() + 24 * 60 * 60 * 1_000,
+    );
 
     // 3. Local HTTP Home receiving a `__Host-opensteer.session` remote cookie must still preserve
     // `better-auth.dont_remember` when mapping the session cookie name to `opensteer.session`.

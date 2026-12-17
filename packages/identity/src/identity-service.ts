@@ -990,6 +990,33 @@ export class IdentityService {
       }
       return null;
     }
+    // Whether the session is a route's is decided by its remote row alone: a row missing any of
+    // its route facts admits nothing, rather than passing for the Home's own session.
+    let remote: {
+      readonly delivery: PersonalRemoteSessionDelivery;
+      readonly routeGeneration: string | number;
+      readonly routeKind: string;
+      readonly routeOrigin: string;
+      readonly accountGrantId: string | null;
+      readonly accountGrantConfirmedAt: Date | null;
+    } | null = null;
+    if (row.remoteSessionId !== null) {
+      if (
+        row.remoteDelivery === null ||
+        row.remoteRouteKind === null ||
+        row.remoteRouteGeneration === null ||
+        row.remoteRouteOrigin === null
+      )
+        return null;
+      remote = {
+        delivery: row.remoteDelivery,
+        routeGeneration: row.remoteRouteGeneration,
+        routeKind: row.remoteRouteKind,
+        routeOrigin: row.remoteRouteOrigin,
+        accountGrantId: row.remoteAccountGrantId,
+        accountGrantConfirmedAt: row.remoteAccountGrantConfirmedAt,
+      };
+    }
     let expiresAt = row.expiresAt;
     // Better Auth refreshes a sliding session once its remaining lifetime drops past updateAge (24h).
     // Delegate that once-per-day refresh to Better Auth so sliding expiry and `dont_remember` match exactly.
@@ -1043,21 +1070,6 @@ export class IdentityService {
         image: row.image,
       },
     });
-    const remote =
-      row.remoteSessionId !== null &&
-      row.remoteDelivery !== null &&
-      row.remoteRouteKind !== null &&
-      row.remoteRouteGeneration !== null &&
-      row.remoteRouteOrigin !== null
-        ? {
-            delivery: row.remoteDelivery,
-            routeGeneration: row.remoteRouteGeneration,
-            routeKind: row.remoteRouteKind,
-            routeOrigin: row.remoteRouteOrigin,
-            accountGrantId: row.remoteAccountGrantId,
-            accountGrantConfirmedAt: row.remoteAccountGrantConfirmedAt,
-          }
-        : null;
     const access =
       row.accessMode !== null && row.accessGeneration !== null
         ? {
@@ -1353,7 +1365,10 @@ export class IdentityService {
     // request did not send is a refusal rather than a reason to end a session
     // the legitimate client still holds.
     if (resolved.remote.delivery !== fence.delivery) return null;
-    if (fence.requiredOrigin !== undefined && fence.requiredOrigin !== resolved.access.routeOrigin) {
+    if (
+      fence.requiredOrigin !== undefined &&
+      fence.requiredOrigin !== resolved.access.routeOrigin
+    ) {
       return null;
     }
     if (!(await this.#accountGrantHolds(resolved.session.id, resolved.remote))) return null;

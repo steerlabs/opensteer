@@ -71,6 +71,8 @@ describe("MCP connection audience", () => {
         authenticateNativeAccessToken: native,
         requireSession: cookie,
         userSessionProfile: vi.fn(),
+        authenticateCookieSession: cookie,
+        isSessionCurrent: vi.fn(),
       },
     });
     await expect(

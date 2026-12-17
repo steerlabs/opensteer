@@ -3672,16 +3672,8 @@ export async function createHostServer(
     guardResponse: (input, context) => {
       return dependencies.realtime.guardRead(personalResponseScopes(input, context.session?.id));
     },
-    revalidateResponse: async (context, authenticated) => {
-      if (!context.session) return;
-      if (authenticated) {
-        await dependencies.authenticator.revalidateSession(context.headers, authenticated);
-        return;
-      }
-      const current = await dependencies.authenticator.authenticateSession(context.headers);
-      if (current.id !== context.session.id || current.user.id !== context.session.user.id)
-        throw new OpensteerError({ code: "unauthorized", message: "This session ended." });
-    },
+    revalidateResponse: (context, authenticated) =>
+      dependencies.authenticator.revalidateSession(context.headers, authenticated),
   });
 
   app.post(
