@@ -273,8 +273,10 @@ it.skipIf(Boolean(reportPath))(
       tracing = undefined;
       expect(shell).toMatchObject({ ok: true, data: { session: { role: "owner" } } });
       // One work read covers the shell's task windows together; one more reads the main
-      // computer's row, which the shell shows (paused, moving, moved).
-      expect(shellSql).toHaveLength(20);
+      // computer's row, which the shell shows (paused, moving, moved). Post-handler session
+      // revalidation uses single-query `isSessionCurrent` instead of re-running 4-query
+      // `requireSession` (20 -> 17).
+      expect(shellSql).toHaveLength(17);
 
       const project = () =>
         personal.runtime.tabs.project({ kind: "person", ownerId: personal.ownerId });
@@ -338,6 +340,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * A task's choice of account and model applies from its next Run: the dispatch pass names the
  * thread's account for a Run not yet started, and idle compaction passes over a task that starts fresh.
  * A person sorts their tasks into groups: the task windows also read each task's `group_id`.
+ * Post-handler session revalidation on cookie and remote sessions uses single-query
+ * `isSessionCurrent` instead of re-running 4-query `requireSession` ("home startup": 290 -> 287).
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

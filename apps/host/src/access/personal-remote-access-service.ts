@@ -42,7 +42,11 @@ import {
   type PersonalHostAccessRouteDocument,
   type PersonalHostAccessRouteEnvelope,
 } from "@opensteer/control-plane-protocol";
-import type { IdentityService, IssuedPersonalRemoteSession } from "@opensteer/identity";
+import type {
+  CookieSessionAuthentication,
+  IdentityService,
+  IssuedPersonalRemoteSession,
+} from "@opensteer/identity";
 import {
   ConfigurePersonalRemoteAccessRequestSchema,
   ApprovePersonalHostAccountLinkRequestSchema,
@@ -97,6 +101,10 @@ const connectReachLiveMaxAgeMs = 150_000;
 const connectReachOfflineDownAfterMs = 120_000;
 
 export interface PersonalRemoteSessionAuthenticator {
+  authenticateCookieSession?(
+    headers: Readonly<Record<string, string | readonly string[] | number | undefined>>,
+    options?: { readonly mutation?: boolean },
+  ): Promise<CookieSessionAuthentication | null>;
   authenticateRemoteCredential(credential: string): Promise<AuthenticatedSession | null>;
   authenticateRemoteSession(
     headers: Readonly<Record<string, string | readonly string[] | number | undefined>>,
@@ -1661,6 +1669,16 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       .where("singletonKey", "=", "personal")
       .executeTakeFirstOrThrow()
       .then((state) => (state.mode === "off" ? null : this.#signedRoute(state)));
+  }
+
+  async authenticateCookieSession(
+    headers: Readonly<Record<string, string | readonly string[] | number | undefined>>,
+    options: { readonly mutation?: boolean } = {},
+  ): Promise<CookieSessionAuthentication | null> {
+    return this.#identity.authenticateCookieSession(toWebHeaders(headers), {
+      allowRemote: true,
+      ...options,
+    });
   }
 
   async authenticateRemoteSession(

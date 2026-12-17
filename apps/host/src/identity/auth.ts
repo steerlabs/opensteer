@@ -7,7 +7,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import type { IntegrationAuthorizationSurface } from "@opensteer/integration-core/models";
-import { IdentityService } from "@opensteer/identity";
+import { type CookieSessionAuthentication, IdentityService } from "@opensteer/identity";
 
 export interface RequestHeaders {
   readonly [name: string]: string | readonly string[] | number | undefined;
@@ -30,6 +30,10 @@ export interface AuthenticatedHostSession {
 }
 
 export interface PersonalRemoteSessionAuthenticator {
+  authenticateCookieSession?(
+    headers: RequestHeaders,
+    options?: { readonly mutation?: boolean },
+  ): Promise<CookieSessionAuthentication | null>;
   authenticateRemoteCredential(credential: string): Promise<AuthenticatedSession | null>;
   authenticateRemoteSession(
     headers: RequestHeaders,
@@ -46,12 +50,14 @@ export interface PersonalRemoteSessionAuthenticator {
 export type HostAuthenticatingIdentity = Pick<
   IdentityService,
   "authenticateNativeAccessToken" | "requireSession" | "userSessionProfile"
->;
+> &
+  Partial<Pick<IdentityService, "authenticateCookieSession" | "isSessionCurrent">>;
 
 export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = IdentityService> {
   readonly #identity: Identity;
   readonly #personalRemote: PersonalRemoteSessionAuthenticator | undefined;
   readonly #publicOrigin: string;
+  readonly #httpsPublicOrigin: boolean;
   /** The Home's own configured origin is on loopback: a Mac's Home. */
   readonly #loopbackHome: boolean;
   readonly #homeOrigins: (() => readonly string[]) | undefined;
@@ -73,6 +79,7 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
     this.#identity = options.identity;
     this.#personalRemote = options.personalRemote;
     this.#publicOrigin = options.publicUrl.origin;
+    this.#httpsPublicOrigin = options.publicUrl.protocol === "https:";
     this.#loopbackHome = isLoopbackHostname(options.publicUrl.hostname);
     this.#homeOrigins = options.homeOrigins;
     this.#onAuthenticatedSession = options.onAuthenticatedSession;
@@ -184,6 +191,35 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
       !this.#homeOrigins().includes(requestOrigin(headers.origin) ?? "")
     )
       throw new OpensteerError({ code: "forbidden", message: "Request origin is not allowed" });
+    // Over HTTPS, canonical and Personal remote sessions share the same `__Host-opensteer.session`
+    // cookie name, so one lookup classifies and validates the session without checking it twice.
+    if (this.#httpsPublicOrigin && this.#personalRemote?.authenticateCookieSession) {
+      const resolved = await this.#personalRemote.authenticateCookieSession(headers, {
+        mutation: (options.mutation ?? false) || originSent,
+      });
+      if (resolved?.kind === "personal-remote-cookie") {
+        return {
+          credentialKind: "personal-remote-cookie",
+          session: resolved.session,
+          surface: "personal-remote",
+        };
+      }
+      if (options.mutation && requestOrigin(headers.origin) !== this.#publicOrigin) {
+        throw new OpensteerError({ code: "forbidden", message: "Request origin is not allowed" });
+      }
+      if (originSent && requestOrigin(headers.origin) !== this.#publicOrigin)
+        throw this.#homeOrigins
+          ? new OpensteerError({ code: "unauthorized", message: "Authentication required" })
+          : new OpensteerError({ code: "forbidden", message: "Request origin is not allowed" });
+      if (resolved?.kind === "browser-cookie") {
+        return {
+          credentialKind: "browser-cookie",
+          session: resolved.session,
+          surface: "canonical",
+        };
+      }
+      throw new OpensteerError({ code: "unauthorized", message: "Authentication required" });
+    }
     const remote = await this.#personalRemote?.authenticateRemoteSession(headers, {
       mutation: (options.mutation ?? false) || originSent,
     });
@@ -204,11 +240,84 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
       throw this.#homeOrigins
         ? new OpensteerError({ code: "unauthorized", message: "Authentication required" })
         : new OpensteerError({ code: "forbidden", message: "Request origin is not allowed" });
+    if (
+      this.#httpsPublicOrigin &&
+      !this.#personalRemote &&
+      this.#identity.authenticateCookieSession
+    ) {
+      const resolved = await this.#identity.authenticateCookieSession(toWebHeaders(headers), {
+        allowRemote: false,
+      });
+      if (resolved?.kind !== "browser-cookie") {
+        throw new OpensteerError({ code: "unauthorized", message: "Authentication required" });
+      }
+      return {
+        credentialKind: "browser-cookie",
+        session: resolved.session,
+        surface: "canonical",
+      };
+    }
     return {
       credentialKind: "browser-cookie",
       session: await this.#identity.requireSession(toWebHeaders(headers)),
       surface: "canonical",
     };
+  }
+
+  /**
+   * Re-verifies an already-authenticated request before its response leaves the Host, so a
+   * session revoked, expired, or cut off from its route during a slow handler receives no data.
+   *
+   * Native OAuth tokens keep their own single-query `authenticateNativeAccessToken` verification
+   * because `isSessionCurrent` does not inspect the JWT `exp`, `host_oauth_clients.disabled`, or
+   * the client registration's `credentialsNotBefore` line.
+   */
+  async revalidateSession(
+    headers: RequestHeaders,
+    authenticated: AuthenticatedHostSession,
+  ): Promise<void> {
+    if (authenticated.credentialKind === "native-oauth") {
+      const authorization = parseAuthorization(headers.authorization);
+      if (authorization?.scheme !== "Bearer" || authorization.credential.startsWith("ost_mcp_")) {
+        throw invalidAuthorization();
+      }
+      const claims = await this.#identity.authenticateNativeAccessToken(authorization.credential);
+      if (
+        claims.sessionId !== authenticated.session.id ||
+        claims.subject !== authenticated.session.user.id
+      ) {
+        throw new OpensteerError({ code: "unauthorized", message: "This session ended." });
+      }
+      return;
+    }
+    if (this.#identity.isSessionCurrent) {
+      const expected =
+        authenticated.credentialKind === "browser-cookie"
+          ? { remote: false }
+          : authenticated.credentialKind === "personal-remote-cookie"
+            ? { remote: true, delivery: "cookie" as const }
+            : { remote: true, delivery: "header" as const };
+      const current = await this.#identity.isSessionCurrent(
+        authenticated.session.id,
+        authenticated.session.user.id,
+        expected,
+      );
+      if (current) return;
+      if (authenticated.credentialKind === "personal-remote-header") {
+        throw new OpensteerError({
+          code: "unauthorized",
+          message: "Personal remote session credential is invalid",
+        });
+      }
+      throw new OpensteerError({ code: "unauthorized", message: "Authentication required" });
+    }
+    const current = await this.authenticateSession(headers);
+    if (
+      current.id !== authenticated.session.id ||
+      current.user.id !== authenticated.session.user.id
+    ) {
+      throw new OpensteerError({ code: "unauthorized", message: "This session ended." });
+    }
   }
 
   requireExactOrigin(headers: RequestHeaders): void {

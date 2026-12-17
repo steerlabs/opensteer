@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { digestSecret, equalSecretDigests } from "@opensteer/shared/secretDigest";
 import {
   AuthSessionIdSchema,
@@ -114,6 +114,10 @@ export interface TokenFreeAuthResponse<T> {
   readonly headers: Headers;
   readonly status: number;
 }
+
+export type CookieSessionAuthentication =
+  | { readonly kind: "browser-cookie"; readonly session: AuthenticatedSession }
+  | { readonly kind: "personal-remote-cookie"; readonly session: AuthenticatedSession };
 
 export type IssuedPersonalRemoteSession =
   | { readonly delivery: "cookie"; readonly session: AuthenticatedSession }
@@ -836,7 +840,14 @@ export class IdentityService {
     return remote ? null : session;
   }
 
-  async isSessionCurrent(sessionId: AuthSessionId, userId: UserId): Promise<boolean> {
+  async isSessionCurrent(
+    sessionId: AuthSessionId,
+    userId: UserId,
+    expected?: {
+      readonly remote?: boolean;
+      readonly delivery?: PersonalRemoteSessionDelivery;
+    },
+  ): Promise<boolean> {
     const now = new Date();
     const row = await this.#database
       .selectFrom("authSessions")
@@ -847,9 +858,12 @@ export class IdentityService {
       )
       .select([
         "personalRemoteSessions.authSessionId as remoteSessionId",
+        "personalRemoteSessions.delivery as remoteDelivery",
         "personalRemoteSessions.routeKind",
         "personalRemoteSessions.routeGeneration",
         "personalRemoteSessions.routeOrigin as sessionOrigin",
+        "personalRemoteSessions.accountGrantId",
+        "personalRemoteSessions.accountGrantConfirmedAt",
         "personalRemoteAccess.mode",
         "personalRemoteAccess.generation",
         "personalRemoteAccess.routeOrigin as currentOrigin",
@@ -860,9 +874,12 @@ export class IdentityService {
       .where("authSessions.expiresAt", ">", now)
       .where("authSessions.absoluteExpiresAt", ">", now)
       .executeTakeFirst();
-    return (
-      !!row &&
-      (row.remoteSessionId === null ||
+    if (!row) return false;
+    if (expected?.remote === false) return row.remoteSessionId === null;
+    if (expected?.remote === true) {
+      if (row.remoteSessionId === null) return false;
+      if (expected.delivery !== undefined && row.remoteDelivery !== expected.delivery) return false;
+      return (
         personalRemoteRouteIntact(
           {
             routeKind: row.routeKind,
@@ -870,8 +887,216 @@ export class IdentityService {
             routeOrigin: row.sessionOrigin,
           },
           { mode: row.mode, generation: row.generation, routeOrigin: row.currentOrigin },
-        ))
+        ) && (await this.#accountGrantHolds(sessionId, row))
+      );
+    }
+    return (
+      row.remoteSessionId === null ||
+      personalRemoteRouteIntact(
+        {
+          routeKind: row.routeKind,
+          routeGeneration: row.routeGeneration,
+          routeOrigin: row.sessionOrigin,
+        },
+        { mode: row.mode, generation: row.generation, routeOrigin: row.currentOrigin },
+      )
     );
+  }
+
+  /** Whether the Account sign-in behind a browser's session still stands; every admission asks. */
+  async #accountGrantHolds(
+    sessionId: AuthSessionId,
+    remote: {
+      readonly accountGrantId: string | null;
+      readonly accountGrantConfirmedAt: Date | null;
+    },
+  ): Promise<boolean> {
+    if (
+      !remote.accountGrantId ||
+      !remote.accountGrantConfirmedAt ||
+      !this.#options.accountGrantHolds
+    )
+      return true;
+    return this.#options.accountGrantHolds({
+      sessionId,
+      grantId: remote.accountGrantId,
+      confirmedAt: remote.accountGrantConfirmedAt,
+    });
+  }
+
+  /**
+   * Single-query lookup for a Better Auth signed session token (`<token>.<hmac-sha256-base64>`),
+   * joining user, personal-remote session binding, and current remote access route in one round
+   * trip while preserving Better Auth's HMAC signature, expiry cleanup, 24h sliding refresh, and
+   * 5m `lastSeenAt` semantics.
+   */
+  async #readSignedTokenSession(
+    signedValue: string,
+    sourceHeaders?: Headers,
+  ): Promise<{
+    readonly access: {
+      readonly generation: string | number;
+      readonly mode: string;
+      readonly routeOrigin: string | null;
+    } | null;
+    readonly remote: {
+      readonly delivery: PersonalRemoteSessionDelivery;
+      readonly routeGeneration: string | number;
+      readonly routeKind: string;
+      readonly routeOrigin: string;
+      readonly accountGrantId: string | null;
+      readonly accountGrantConfirmedAt: Date | null;
+    } | null;
+    readonly session: AuthenticatedSession;
+  } | null> {
+    const token = verifySignedSessionToken(signedValue, this.#options.secret);
+    if (!token) return null;
+    const row = await this.#database
+      .selectFrom("authSessions")
+      .innerJoin("users", "users.id", "authSessions.userId")
+      .leftJoin("personalRemoteSessions", "personalRemoteSessions.authSessionId", "authSessions.id")
+      .leftJoin("personalRemoteAccess", (join) =>
+        join.on("personalRemoteAccess.singletonKey", "=", "personal"),
+      )
+      .select([
+        "authSessions.absoluteExpiresAt",
+        "authSessions.createdAt",
+        "authSessions.expiresAt",
+        "authSessions.id",
+        "authSessions.lastSeenAt",
+        "users.disabledAt",
+        "users.displayName",
+        "users.email",
+        "users.emailVerified",
+        "users.id as userId",
+        "users.image",
+        "personalRemoteSessions.authSessionId as remoteSessionId",
+        "personalRemoteSessions.delivery as remoteDelivery",
+        "personalRemoteSessions.routeKind as remoteRouteKind",
+        "personalRemoteSessions.routeGeneration as remoteRouteGeneration",
+        "personalRemoteSessions.routeOrigin as remoteRouteOrigin",
+        "personalRemoteSessions.accountGrantId as remoteAccountGrantId",
+        "personalRemoteSessions.accountGrantConfirmedAt as remoteAccountGrantConfirmedAt",
+        "personalRemoteAccess.mode as accessMode",
+        "personalRemoteAccess.generation as accessGeneration",
+        "personalRemoteAccess.routeOrigin as accessRouteOrigin",
+      ])
+      .where("authSessions.token", "=", token)
+      .executeTakeFirst();
+    const now = new Date();
+    if (!row || row.disabledAt || row.expiresAt <= now || row.absoluteExpiresAt <= now) {
+      if (row) {
+        await this.#database.deleteFrom("authSessions").where("id", "=", row.id).execute();
+      }
+      return null;
+    }
+    let expiresAt = row.expiresAt;
+    // Better Auth refreshes a sliding session once its remaining lifetime drops past updateAge (24h).
+    // Delegate that once-per-day refresh to Better Auth so sliding expiry and `dont_remember` match exactly.
+    if (expiresAt.getTime() - idleSessionSeconds * 1_000 + 24 * 60 * 60 * 1_000 <= now.getTime()) {
+      const cookieName = this.#sessionCookieName();
+      let refreshHeaders: Headers;
+      if (sourceHeaders) {
+        const existingCookie = sourceHeaders.get("cookie");
+        if (readSignedCookieValue(existingCookie, cookieName) === signedValue) {
+          refreshHeaders = sourceHeaders;
+        } else {
+          // Local HTTP Personal remote cookie carries `__Host-opensteer.session` while Better Auth
+          // expects `opensteer.session`: keep all other request cookies (including `dont_remember`)
+          // and map only the session cookie name.
+          refreshHeaders = new Headers(sourceHeaders);
+          const preserved = (existingCookie ?? "")
+            .split(";")
+            .map((part) => part.trim())
+            .filter((part) => part.length > 0 && !part.startsWith(`${cookieName}=`));
+          preserved.push(`${cookieName}=${encodeURIComponent(signedValue)}`);
+          refreshHeaders.set("cookie", preserved.join("; "));
+        }
+      } else {
+        refreshHeaders = new Headers({
+          cookie: `${cookieName}=${encodeURIComponent(signedValue)}`,
+        });
+      }
+      const refreshed = await this.#auth.api.getSession({ headers: refreshHeaders });
+      if (!refreshed) return null;
+      expiresAt = new Date(refreshed.session.expiresAt);
+    }
+    if (now.getTime() - row.lastSeenAt.getTime() >= 5 * 60 * 1_000) {
+      await this.#database
+        .updateTable("authSessions")
+        .set({ lastSeenAt: now })
+        .where("id", "=", row.id)
+        .where("lastSeenAt", "=", row.lastSeenAt)
+        .execute();
+    }
+    const session = AuthenticatedSessionSchema.parse({
+      absoluteExpiresAt: row.absoluteExpiresAt.toISOString(),
+      createdAt: row.createdAt.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      id: row.id,
+      user: {
+        disabledAt: null,
+        displayName: row.displayName,
+        email: row.email,
+        emailVerified: row.emailVerified,
+        id: row.userId,
+        image: row.image,
+      },
+    });
+    const remote =
+      row.remoteSessionId !== null &&
+      row.remoteDelivery !== null &&
+      row.remoteRouteKind !== null &&
+      row.remoteRouteGeneration !== null &&
+      row.remoteRouteOrigin !== null
+        ? {
+            delivery: row.remoteDelivery,
+            routeGeneration: row.remoteRouteGeneration,
+            routeKind: row.remoteRouteKind,
+            routeOrigin: row.remoteRouteOrigin,
+            accountGrantId: row.remoteAccountGrantId,
+            accountGrantConfirmedAt: row.remoteAccountGrantConfirmedAt,
+          }
+        : null;
+    const access =
+      row.accessMode !== null && row.accessGeneration !== null
+        ? {
+            generation: row.accessGeneration,
+            mode: row.accessMode,
+            routeOrigin: row.accessRouteOrigin,
+          }
+        : null;
+    return { access, remote, session };
+  }
+
+  /**
+   * Single-pass cookie authentication for an HTTPS Home (where canonical and Personal remote
+   * cookies share `__Host-opensteer.session`), classifying and validating the session in one query
+   * without duplicating the lookup across the remote and canonical branches.
+   */
+  async authenticateCookieSession(
+    headers: Headers,
+    options: { readonly allowRemote?: boolean; readonly mutation?: boolean } = {},
+  ): Promise<CookieSessionAuthentication | null> {
+    const signedValue = readSignedCookieValue(headers.get("cookie"), this.#sessionCookieName());
+    if (!signedValue) return null;
+    const resolved = await this.#readSignedTokenSession(signedValue, headers);
+    if (!resolved) return null;
+    if (resolved.remote) {
+      if (!options.allowRemote) return null;
+      if (!resolved.access || !personalRemoteRouteIntact(resolved.remote, resolved.access)) {
+        await this.#database
+          .deleteFrom("authSessions")
+          .where("id", "=", resolved.session.id)
+          .execute();
+        return null;
+      }
+      if (resolved.remote.delivery !== "cookie") return null;
+      if (options.mutation && headers.get("origin") !== resolved.access.routeOrigin) return null;
+      if (!(await this.#accountGrantHolds(resolved.session.id, resolved.remote))) return null;
+      return { kind: "personal-remote-cookie", session: resolved.session };
+    }
+    return { kind: "browser-cookie", session: resolved.session };
   }
 
   async #authenticateSessionCookie(headers: Headers): Promise<AuthenticatedSession | null> {
@@ -1075,11 +1300,9 @@ export class IdentityService {
     headers: Headers,
     options: { readonly mutation?: boolean } = {},
   ): Promise<AuthenticatedSession | null> {
-    const remoteCookie = readCookie(headers.get("cookie"), personalRemoteCookieName);
-    if (!remoteCookie) return null;
-    const identityHeaders = new Headers(headers);
-    identityHeaders.set("cookie", `${this.#sessionCookieName()}=${remoteCookie}`);
-    return this.#authenticatePersonalRemoteCredential(identityHeaders, {
+    const signedValue = readSignedCookieValue(headers.get("cookie"), personalRemoteCookieName);
+    if (!signedValue) return null;
+    return this.#authenticatePersonalRemoteToken(signedValue, headers, {
       delivery: "cookie",
       // An ambient cookie is attached by the user agent whatever caused the
       // request, so a mutation still has to prove it came from the signed
@@ -1100,66 +1323,41 @@ export class IdentityService {
     if (!PersonalRemoteSessionCredentialSchema.safeParse(credential).success) return null;
     // Only the credential: nothing else the request carried — another
     // Deployment's cookie above all — may reach the session lookup.
-    const identityHeaders = new Headers({
-      cookie: `${this.#sessionCookieName()}=${encodeURIComponent(credential)}`,
-    });
-    return this.#authenticatePersonalRemoteCredential(identityHeaders, { delivery: "header" });
+    return this.#authenticatePersonalRemoteToken(credential, undefined, { delivery: "header" });
   }
 
-  async #authenticatePersonalRemoteCredential(
-    identityHeaders: Headers,
+  async #authenticatePersonalRemoteToken(
+    signedValue: string,
+    sourceHeaders: Headers | undefined,
     fence: {
       readonly delivery: PersonalRemoteSessionDelivery;
       readonly requiredOrigin?: string | null;
     },
   ): Promise<AuthenticatedSession | null> {
-    // The unfenced lookup on purpose: `authenticate` refuses exactly the
-    // sessions this method exists to honour.
-    const session = await this.#authenticateSessionCookie(identityHeaders);
-    if (!session) return null;
-    const [remote, state] = await Promise.all([
-      this.#database
-        .selectFrom("personalRemoteSessions")
-        .selectAll()
-        .where("authSessionId", "=", session.id)
-        .executeTakeFirst(),
-      this.#database
-        .selectFrom("personalRemoteAccess")
-        .selectAll()
-        .where("singletonKey", "=", "personal")
-        .executeTakeFirst(),
-    ]);
+    const resolved = await this.#readSignedTokenSession(signedValue, sourceHeaders);
+    if (!resolved) return null;
     // Route facts only. A session whose signed route is gone or has rotated is
     // dead for good, so it is deleted here rather than left to be retried.
     // A session that was never the route's is simply not this credential: an HTTPS Home's own
     // session cookie carries the same `__Host-` name, and it stays the Home's.
-    if (!remote) return null;
-    const routeIntact = personalRemoteRouteIntact(remote, state);
-    if (!state || !routeIntact) {
-      await this.#database.deleteFrom("authSessions").where("id", "=", session.id).execute();
+    if (!resolved.remote) return null;
+    if (!resolved.access || !personalRemoteRouteIntact(resolved.remote, resolved.access)) {
+      await this.#database
+        .deleteFrom("authSessions")
+        .where("id", "=", resolved.session.id)
+        .execute();
       return null;
     }
     // Presentation, not the fence: a credential minted for one family says
     // nothing about the route when it turns up in the other, and an Origin a
     // request did not send is a refusal rather than a reason to end a session
     // the legitimate client still holds.
-    if (remote.delivery !== fence.delivery) return null;
-    if (fence.requiredOrigin !== undefined && fence.requiredOrigin !== state.routeOrigin) {
+    if (resolved.remote.delivery !== fence.delivery) return null;
+    if (fence.requiredOrigin !== undefined && fence.requiredOrigin !== resolved.access.routeOrigin) {
       return null;
     }
-    // A browser's session stands only while the Account sign-in behind its grant does.
-    if (
-      remote.accountGrantId &&
-      remote.accountGrantConfirmedAt &&
-      this.#options.accountGrantHolds &&
-      !(await this.#options.accountGrantHolds({
-        sessionId: session.id,
-        grantId: remote.accountGrantId,
-        confirmedAt: remote.accountGrantConfirmedAt,
-      }))
-    )
-      return null;
-    return session;
+    if (!(await this.#accountGrantHolds(resolved.session.id, resolved.remote))) return null;
+    return resolved.session;
   }
 
   async requireSession(headers: Headers) {
@@ -3224,6 +3422,48 @@ function readCookie(header: string | null, name: string): string | null {
     if (key === name) return value.join("=");
   }
   return null;
+}
+
+/** Matches `better-call`'s `parseCookies` + `getSignedCookie` decoding semantics. */
+function readSignedCookieValue(header: string | null, name: string): string | null {
+  if (!header) return null;
+  let index = 0;
+  while (index < header.length) {
+    const eqIdx = header.indexOf("=", index);
+    if (eqIdx === -1) break;
+    let endIdx = header.indexOf(";", index);
+    if (endIdx === -1) endIdx = header.length;
+    else if (endIdx < eqIdx) {
+      index = header.lastIndexOf(";", eqIdx - 1) + 1;
+      continue;
+    }
+    const key = header.slice(index, eqIdx).trim();
+    if (key === name) {
+      let value = header.slice(eqIdx + 1, endIdx).trim();
+      if (value.codePointAt(0) === 34) value = value.slice(1, -1);
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return value;
+      }
+    }
+    index = endIdx + 1;
+  }
+  return null;
+}
+
+/** Constant-time HMAC-SHA256 verification matching `better-call`'s signed cookie format. */
+function verifySignedSessionToken(signedValue: string, secret: string): string | null {
+  const signatureStartPos = signedValue.lastIndexOf(".");
+  if (signatureStartPos < 1) return null;
+  const token = signedValue.slice(0, signatureStartPos);
+  const signature = signedValue.slice(signatureStartPos + 1);
+  if (signature.length !== 44 || !signature.endsWith("=")) return null;
+  const expected = createHmac("sha256", secret).update(token).digest("base64");
+  const actualBuf = Buffer.from(signature, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (actualBuf.byteLength !== expectedBuf.byteLength) return null;
+  return timingSafeEqual(actualBuf, expectedBuf) ? token : null;
 }
 
 /**
