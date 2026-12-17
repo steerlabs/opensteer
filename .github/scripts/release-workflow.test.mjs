@@ -107,7 +107,11 @@ test("only green main push CI and explicit dispatch can release", () => {
   });
   assert.equal(workflow.on.push, undefined);
   assert.equal(workflow.on.schedule, undefined);
-  assert.deepEqual(workflow.on.workflow_dispatch.inputs.channel.options, ["insider", "stable"]);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.channel.options, [
+    "insider",
+    "stable",
+    "preview",
+  ]);
   assert.equal(workflow.on.workflow_dispatch.inputs.publish.default, false);
   assert.ok(workflow.on.workflow_dispatch.inputs.insider_tag);
   const ci = parseDocument(
@@ -133,7 +137,7 @@ test("only green main push CI and explicit dispatch can release", () => {
     );
   assert.equal(starts("workflow_dispatch"), true);
   for (const ref of ["refs/heads/other", "refs/tags/main", "refs/tags/v1.2.4-insider"]) {
-    for (const channel of ["insider", "stable"]) {
+    for (const channel of ["insider", "stable", "preview"]) {
       const context = dispatch(channel);
       context.github.ref = ref;
       assert.equal(runInNewContext(preflight.if, context), false);
@@ -306,7 +310,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
       }[name],
     );
     for (const step of job.steps) {
-      if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+@[a-f0-9]{40}$/);
+      if (step.uses) assert.match(step.uses, /^[\w-]+\/[\w-]+(?:\/[\w-]+)*@[a-f0-9]{40}$/);
       if (step.uses?.startsWith("actions/checkout@"))
         assert.equal(step.with["persist-credentials"], false);
       if (JSON.stringify(step).includes("secrets.") && name !== "build") {
@@ -1980,6 +1984,64 @@ test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test("preview dispatch is draft-only, skips account and publication, uses its own concurrency group, and never reuses drafts", () => {
+  const f = fixture();
+  assert.equal(render(workflow.concurrency.group, dispatch("preview")), "release-desktop-preview");
+  assert.notEqual(
+    render(workflow.concurrency.group, dispatch("preview")),
+    render(workflow.concurrency.group, dispatch("insider")),
+  );
+  assert.throws(
+    () => preflight({ root: f.root, channel: "preview", publish: true }, f.run),
+    /draft-only/u,
+  );
+  assert.throws(
+    () => preflight({ root: f.root, channel: "preview", insiderTag: "v1.2.4-insider" }, f.run),
+    /insider_tag/u,
+  );
+  const plan = preflight({ root: f.root, channel: "preview" }, f.run);
+  assert.deepEqual(plan, { ...f.source, preview: "true" });
+  // Discovery returns skip=false, reuse=false without touching GitHub even when a release exists.
+  const calls = [];
+  const discovered = discover(plan, (...args) => {
+    calls.push(args);
+    throw Error("discover should not query GitHub for preview dispatches");
+  });
+  assert.deepEqual(discovered, { skip: false, reuse: false });
+  assert.deepEqual(calls, []);
+  const previewContext = {
+    github: { event_name: "workflow_dispatch" },
+    inputs: { publish: true },
+    cancelled: () => false,
+    needs: {
+      preflight: {
+        outputs: { channel: "beta", superseded: "", preview: "true", windows: "true" },
+      },
+      discover: { result: "success", outputs: { skip: "false", reuse: "false" } },
+      account: { result: "skipped" },
+      draft: { result: "success" },
+    },
+  };
+  assert.equal(runInNewContext(workflow.jobs.account.if, previewContext), false);
+  assert.equal(
+    runInNewContext(
+      workflow.jobs["publish-insider"].if.replace(/^\$\{\{\s*|\s*\}\}$/gu, ""),
+      previewContext,
+    ),
+    false,
+  );
+  const normalDraft = workflow.jobs.draft.steps.find(
+    (step) =>
+      step.run ===
+      'pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer',
+  );
+  const previewDraft = workflow.jobs.draft.steps.find((step) =>
+    step.run?.includes('--preview "$PREVIEW_ID"'),
+  );
+  assert.equal(normalDraft?.if, "needs.preflight.outputs.preview != 'true'");
+  assert.equal(previewDraft?.if, "needs.preflight.outputs.preview == 'true'");
+});
+
 test("the release workflow names no unreviewed signing tool", async () => {
   const { auditSigningInvocations } = await import("../../scripts/signing-invocation-guard.ts");
   assert.deepEqual(

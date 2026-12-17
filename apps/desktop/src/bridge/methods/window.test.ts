@@ -2,11 +2,17 @@ import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import type { DesktopBridgeContext } from "../context.js";
 import {
+  handleGetWindowFullScreen,
   handleListInstalledBrowsers,
   handleOpenExternalUrl,
   handleOpenInChrome,
   handlePickFolder,
 } from "./window.js";
+
+const fromWebContents = vi.hoisted(() => vi.fn<() => unknown>(() => null));
+vi.mock("electron", () => ({
+  BrowserWindow: { fromWebContents },
+}));
 
 describe("openExternalUrl", () => {
   it("keeps the general external-link route to HTTPS", async () => {
@@ -132,6 +138,28 @@ describe("pickFolder", () => {
       }),
     ).rejects.toThrow("Desktop bridge sender is not the bundled");
     expect(pickFolder).not.toHaveBeenCalled();
+  });
+});
+
+describe("windowFullScreen", () => {
+  it("reports the owning window's full-screen state and refuses unauthorized callers", () => {
+    const context = bridgeContext(vi.fn(async () => undefined));
+    fromWebContents.mockReturnValueOnce(null);
+    expect(handleGetWindowFullScreen(context)(event(), { bridgeToken: "b".repeat(43) })).toBe(
+      false,
+    );
+
+    fromWebContents.mockReturnValueOnce({
+      isDestroyed: () => false,
+      isFullScreen: () => true,
+    });
+    expect(handleGetWindowFullScreen(context)(event(), { bridgeToken: "b".repeat(43) })).toBe(true);
+
+    expect(() =>
+      handleGetWindowFullScreen(context)(event("https://attacker.invalid"), {
+        bridgeToken: "b".repeat(43),
+      }),
+    ).toThrow("Desktop bridge sender is not the bundled");
   });
 });
 

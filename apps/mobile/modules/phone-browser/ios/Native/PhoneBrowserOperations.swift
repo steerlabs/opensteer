@@ -184,8 +184,9 @@ import WebKit
           destination = item.url
           submitted = view.go(to: item)
         case "reload":
-          if let failed = tab.failedURL, failed != "about:blank" {
-            let target = try self.webURL(failed)
+          if let targetAddress = tab.failedURL ?? (tab.documentId.isEmpty ? tab.url?.absoluteString : nil),
+             targetAddress != "about:blank" {
+            let target = try self.webURL(targetAddress)
             destination = target
             var request = URLRequest(url: target)
             if input.ignoreCache { request.cachePolicy = .reloadIgnoringLocalCacheData }
@@ -236,12 +237,18 @@ import WebKit
     resetProgress(tab)
     tab.readiness.failed()
     let failure = error as NSError
+    let recovering = id == tab.recoveryNavigationId
     let address = failure.userInfo[NSURLErrorFailingURLStringErrorKey] as? String ??
       (failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.absoluteString ??
       tab.pendingURL ?? view.url?.absoluteString ?? tab.url?.absoluteString ?? "about:blank"
     tab.pendingURL = nil
-    tab.navigationError = BrowserNavigation.failure(failure, address: address, recovering: id == tab.recoveryNavigationId)
+    tab.navigationError = BrowserNavigation.failure(
+      failure,
+      address: recovering ? (tab.url?.absoluteString ?? address) : address,
+      recovering: recovering
+    )
     tab.recoveryNavigationId = nil
+    tab.pendingRecoveryAnchor = nil
     let waiters = tab.readyWaiters.values
     tab.readyWaiters.removeAll()
     for waiter in waiters { waiter(.failure(BrowserRefusal.notActionable)) }
@@ -262,11 +269,9 @@ import WebKit
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     guard let url = action.request.url else { decisionHandler(.cancel); return }
     let scheme = url.scheme?.lowercased() ?? ""
-    if ["http", "https"].contains(scheme) {
-      guard url.user == nil, url.password == nil else { decisionHandler(.cancel); return }
-      decisionHandler(action.shouldPerformDownload ? .download : .allow)
-    } else if scheme == "about" || scheme == "blob" { decisionHandler(.allow) }
-    else {
+    if BrowserNavigation.allowsInPageURL(url) {
+      decisionHandler(["http", "https"].contains(scheme) && action.shouldPerformDownload ? .download : .allow)
+    } else {
       decisionHandler(.cancel)
       guard foreground, action.navigationType == .linkActivated,
         let tab = tabs.values.first(where: { $0.webView === webView }), state.visible == tab.id,
@@ -303,7 +308,8 @@ import WebKit
 
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
     for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-    guard foreground, action.targetFrame == nil, let opener = tabs.values.first(where: { $0.webView === webView }),
+    guard foreground, action.targetFrame == nil, BrowserNavigation.allowsPopupURL(action.request.url),
+      let opener = tabs.values.first(where: { $0.webView === webView }),
       state.tabs[opener.id] == .live else { return nil }
     let person = opener.interactionOrigin.isPersonOwned(
       mountedInteractive: opener.mountedInteractive && state.visible == opener.id,
@@ -313,7 +319,6 @@ import WebKit
     nextGeneration += 1
     tab.generation = nextGeneration
     tab.allocationEpoch = gate.current
-    tab.pendingURL = action.request.url?.absoluteString
     do {
       // Build first so a configuration failure cannot evict any existing view.
       let view = try makeView(tab, configuration: configuration)

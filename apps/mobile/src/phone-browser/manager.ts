@@ -795,7 +795,16 @@ export class PhoneBrowserManager {
       await this.#relay(event.message, event.authorityHandle);
       return;
     }
-    if (event.epoch !== this.#epoch) return;
+    const isTabMetadataEvent =
+      event.type === "tabChanged" ||
+      event.type === "documentChanged" ||
+      event.type === "geometry" ||
+      event.type === "navigationCommitted" ||
+      event.type === "navigationFailed";
+    if (event.epoch > this.#epoch) return;
+    // Older-epoch tab metadata snapshots are strictly gated by generation and revision below so a
+    // lifecycle epoch fence does not strand `loading: true` on return from an app switch.
+    if (event.epoch < this.#epoch && !isTabMetadataEvent) return;
     if (event.type === "memoryPressure") {
       const retained = [...this.#tabs.values()]
         .filter((tab) => tab.state === "retained")
@@ -925,6 +934,12 @@ export class PhoneBrowserManager {
       event.type === "navigationCommitted" ||
       event.type === "navigationFailed"
     ) {
+      if (
+        event.epoch < this.#epoch &&
+        event.metadata.revision <= tab.metadata.revision &&
+        event.metadata.geometryRevision <= tab.metadata.geometryRevision
+      )
+        return;
       if (!this.#acceptMetadata(tab, navigationMetadata(event))) return;
       if (
         tab.deviceOwned &&
@@ -934,6 +949,7 @@ export class PhoneBrowserManager {
       this.#publishTab(tab);
       await this.#publish(session);
       if (
+        event.epoch === this.#epoch &&
         event.type === "navigationCommitted" &&
         !tab.metadata.navigationFailed &&
         event.metadata.documentId &&

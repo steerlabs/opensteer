@@ -2631,6 +2631,10 @@ export interface OpensteerDesktopBridge {
   reportRendererFailure?(record: RendererFailureDiagnostic): Promise<void>;
   getLocalVisibility(): Promise<boolean>;
   onLocalVisibilityChanged(listener: (visible: boolean) => void): () => void;
+  /** Whether the host desktop window is currently in native full screen. Absent on older shells. */
+  isWindowFullScreen?(): Promise<boolean>;
+  /** Fires whenever the host desktop window enters or leaves native full screen. Absent on older shells. */
+  onWindowFullScreenChanged?(listener: (fullScreen: boolean) => void): () => void;
   /** The Agent Phone app this build carries, or null when it carries none. */
   readAgentPhoneArtifact(): Promise<DesktopAgentPhoneArtifact | null>;
   agentPhoneAdb?: DesktopAgentPhoneAdbBridge;
