@@ -125,6 +125,9 @@ async function settingsVersion(path: string): Promise<string> {
   }
 }
 
+const activeWatcherFallbackMs = 30_000;
+const recoveryFallbackMs = 2_000;
+
 export function watchAgentHomeSettings(agentHomePath: string, changed: () => void): () => void {
   const path = join(agentHomePath, agentHomeSettingsFileName);
   let version = settingsVersion(path);
@@ -132,6 +135,7 @@ export function watchAgentHomeSettings(agentHomePath: string, changed: () => voi
   let checking = false;
   let timer: NodeJS.Timeout | undefined;
   let watcher: FSWatcher | undefined;
+  let fallback: NodeJS.Timeout | undefined;
   const check = async () => {
     if (checking || stopped) return;
     checking = true;
@@ -141,22 +145,46 @@ export function watchAgentHomeSettings(agentHomePath: string, changed: () => voi
     checking = false;
     if (!stopped && before !== after) changed();
   };
-  try {
-    watcher = watch(agentHomePath, { persistent: false }, (_event, name) => {
-      if (stopped || (name !== agentHomeSettingsFileName && name !== null)) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => void check(), 200);
-    });
-    watcher.on("error", () => watcher?.close());
-  } catch {
-    // The metadata check also covers a temporarily unavailable directory.
-  }
-  const fallback = setInterval(() => void check(), 2000);
-  fallback.unref();
+  const resetFallback = () => {
+    if (fallback) {
+      clearInterval(fallback);
+      fallback = undefined;
+    }
+    if (stopped) return;
+    const intervalMs = watcher ? activeWatcherFallbackMs : recoveryFallbackMs;
+    fallback = setInterval(() => {
+      if (!watcher) attachWatcher();
+      void check();
+    }, intervalMs);
+    fallback.unref();
+  };
+  const attachWatcher = () => {
+    if (stopped || watcher) return;
+    try {
+      const next = watch(agentHomePath, { persistent: false }, (_event, name) => {
+        if (stopped || (name !== agentHomeSettingsFileName && name !== null)) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => void check(), 200);
+      });
+      next.on("error", () => {
+        next.close();
+        if (watcher === next) {
+          watcher = undefined;
+          resetFallback();
+        }
+      });
+      watcher = next;
+    } catch {
+      // The metadata check also covers a temporarily unavailable directory.
+    }
+    resetFallback();
+  };
+  attachWatcher();
   return () => {
     stopped = true;
-    clearInterval(fallback);
+    if (fallback) clearInterval(fallback);
     clearTimeout(timer);
     watcher?.close();
+    watcher = undefined;
   };
 }

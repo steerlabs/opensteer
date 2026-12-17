@@ -1,8 +1,25 @@
 import { mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const lstatSpy = vi.hoisted(() => vi.fn());
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    lstat: ((...args: Parameters<typeof actual.lstat>) => {
+      lstatSpy(...args);
+      return actual.lstat(...args);
+    }) as typeof actual.lstat,
+  };
+});
+
 import { readAgentHomeSettings, watchAgentHomeSettings } from "./agent-home-settings.js";
+
+beforeEach(() => {
+  lstatSpy.mockClear();
+});
 
 const homes: string[] = [];
 afterEach(async () => {
@@ -100,5 +117,30 @@ it("notices settings.json replaced the way editors and agents write it, and noth
     );
   } finally {
     stop();
+  }
+});
+
+it("does not poll settings.json every 2 seconds while the directory watcher is active", async () => {
+  const path = await home();
+  const changed = vi.fn();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  lstatSpy.mockClear();
+  const stop = watchAgentHomeSettings(path, changed);
+  try {
+    // Allow initial version read to settle.
+    await vi.waitFor(() => expect(lstatSpy).toHaveBeenCalledTimes(1));
+    lstatSpy.mockClear();
+
+    // 10 seconds idle while directory watcher is attached must not trigger 2 s fallback polls.
+    vi.advanceTimersByTime(10_000);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(lstatSpy).toHaveBeenCalledTimes(0);
+
+    // The slow resume-safety check still runs at 30 s.
+    vi.advanceTimersByTime(20_000);
+    await vi.waitFor(() => expect(lstatSpy).toHaveBeenCalledTimes(1));
+  } finally {
+    stop();
+    vi.useRealTimers();
   }
 });

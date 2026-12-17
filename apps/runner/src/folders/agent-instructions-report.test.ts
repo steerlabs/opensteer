@@ -2,8 +2,25 @@ import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentInstructionsMaxBytes, type RunnerAgentInstructionsReport } from "@opensteer/protocol";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+
+const fsWatchFileSpy = vi.hoisted(() => vi.fn());
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    watchFile: ((...args: Parameters<typeof actual.watchFile>) => {
+      fsWatchFileSpy(...args);
+      return actual.watchFile(...args);
+    }) as typeof actual.watchFile,
+  };
+});
+
 import { watchAgentHomeInstructions } from "./agent-instructions-report.js";
+
+beforeEach(() => {
+  fsWatchFileSpy.mockClear();
+});
 
 type Result = RunnerAgentInstructionsReport["result"];
 
@@ -76,6 +93,37 @@ it("watches a nested symlink target and applies the live reader's safety limits"
       message: "Agent home instructions must be a regular file",
     });
     expect(report.mock.calls).not.toContainEqual([{ status: "present", text: "Private" }]);
+  } finally {
+    abort.abort();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+it("does not start stat-polling watchFile when directory watches cover Agent home and symlink targets", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-idle-")));
+  const home = join(root, "home");
+  const target = join(home, "nested", "rules.md");
+  const file = join(home, "AGENTS.md");
+  const abort = new AbortController();
+  const report = vi.fn(async (_result: Result) => undefined);
+  try {
+    await mkdir(join(home, "nested"), { recursive: true });
+    await watchAgentHomeInstructions(home, abort.signal, report);
+    expect(fsWatchFileSpy).not.toHaveBeenCalled();
+
+    await writeFile(file, "# Regular file\n");
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenLastCalledWith({ status: "present", text: "# Regular file\n" }),
+    );
+    expect(fsWatchFileSpy).not.toHaveBeenCalled();
+
+    await rm(file);
+    await writeFile(target, "# Linked rules\n");
+    await symlink("nested/rules.md", file);
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenLastCalledWith({ status: "present", text: "# Linked rules\n" }),
+    );
+    expect(fsWatchFileSpy).not.toHaveBeenCalled();
   } finally {
     abort.abort();
     await rm(root, { force: true, recursive: true });
