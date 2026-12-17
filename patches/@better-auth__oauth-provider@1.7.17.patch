@@ -1,5 +1,5 @@
 diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
-index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..6657f37843bb4bbf2db4c4d048a4e556fb50e626 100644
+index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..c1b52f26efa3895ebb99a3f71804b181de4bd6da 100644
 --- a/dist/authorize-CtcUpVnZ.mjs
 +++ b/dist/authorize-CtcUpVnZ.mjs
 @@ -403,7 +403,7 @@ function stripReservedClaims(claims) {
@@ -380,7 +380,19 @@ index f49f7295d3599ca56268e0707de1a7a1ca94cf0d..6657f37843bb4bbf2db4c4d048a4e556
  const schema = {
  	oauthClient: {
  		modelName: "oauthClient",
-@@ -7971,7 +8100,7 @@ const oauthProvider = (options) => {
+@@ -7213,8 +7342,9 @@ const oauthProvider = (options) => {
+ 					const acceptHeader = ctx.request?.headers?.get("accept")?.toLowerCase() ?? "";
+ 					if (!(secFetchMode === "navigate" || !secFetchMode && (acceptHeader.includes("text/html") || acceptHeader.includes("application/xhtml+xml")))) ctx.headers?.set("accept", "application/json");
+ 					const signedQueryIssuedAt = oauthRequest?.signedQueryIssuedAt ?? getServerContextSignedQueryIssuedAt(serverContext?.[signedQueryIssuedAtMsKey]);
+-					let authorizationQuery = removePromptFromQuery(query, "login");
+-					if (isSessionFreshForSignedQuery(session.session.createdAt, signedQueryIssuedAt)) authorizationQuery = removeMaxAgeFromQuery(authorizationQuery);
++					// Renewing an old session sets this cookie too, and is not the sign-in `prompt=login` asks for.
++					let authorizationQuery = query;
++					if (isSessionFreshForSignedQuery(session.session.createdAt, signedQueryIssuedAt)) authorizationQuery = removeMaxAgeFromQuery(removePromptFromQuery(query, "login"));
+ 					ctx.query = searchParamsToQuery(authorizationQuery);
+ 					return await runOAuth2Authorize(ctx);
+ 				})
+@@ -7971,7 +8101,7 @@ const oauthProvider = (options) => {
  			adminLinkClientResource: adminLinkClientResource(opts),
  			adminUnlinkClientResource: adminUnlinkClientResource(opts)
  		},

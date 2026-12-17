@@ -29,6 +29,7 @@ import {
   freshAccountSessionMilliseconds,
   type ControlPlaneAuth,
 } from "../auth/auth.js";
+import { appAnswer } from "../auth/app-answer.test-support.js";
 import type { ControlPlaneConfig } from "../config.js";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { PersonalAccountLinkOperationCipher } from "../account/personal-account-link-operation-crypto.js";
@@ -1058,8 +1059,7 @@ integration("Opensteer web portal", () => {
       }).toString(),
       url: "/consent",
     });
-    expect(consent.statusCode, consent.body).toBe(302);
-    const code = new URL(String(consent.headers.location)).searchParams.get("code") ?? "";
+    const code = appAnswer(consent).searchParams.get("code") ?? "";
     const token = await server.inject({
       headers: { "content-type": "application/x-www-form-urlencoded", host: accountHost },
       method: "POST",

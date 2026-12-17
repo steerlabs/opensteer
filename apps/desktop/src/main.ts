@@ -445,7 +445,8 @@ app.on("open-url", (event, url) => {
     event.preventDefault();
     return;
   }
-  if (!webLinks.accept(url)) return;
+  // A web link, or only our own address, which a page with no sign-in to hand over opens.
+  webLinks.accept(url);
   if (!shutdown.requested) void activeMainProcess?.activate().catch(reportFatal);
   event.preventDefault();
 });
@@ -3422,9 +3423,8 @@ async function runDesktop(
   menuBar.start();
   const detachOAuthDeepLinks = oauthDeepLinks.attach(async (url) => {
     const handled = await nativeAuth.handleCallback(url);
-    if (handled && !shutdown.requested) {
-      mainProcess.focus();
-    }
+    // The window may have been closed while the person signed in, or the sign-in over already.
+    if (handled && !shutdown.requested) void mainProcess.activate().catch(reportFatal);
     return handled;
   });
 

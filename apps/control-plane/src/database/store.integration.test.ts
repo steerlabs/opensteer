@@ -37,6 +37,7 @@ import {
   ControlPlaneAuthenticator,
   type ControlPlaneAuth,
 } from "../auth/auth.js";
+import { appAnswer } from "../auth/app-answer.test-support.js";
 import type { HostAccountAdoptionProofVerification } from "../adoption/adoption-verifier.js";
 import type { ControlPlaneConfig } from "../config.js";
 import {
@@ -1735,8 +1736,7 @@ async function authorizeNativeClient(
     }).toString(),
     url: "/consent",
   });
-  expect(consent.statusCode, consent.body).toBe(302);
-  const callback = new URL(String(consent.headers.location));
+  const callback = appAnswer(consent);
   expect(`${callback.protocol}${callback.pathname}`).toBe(redirectUri);
   const token = await server.inject({
     headers: { "content-type": "application/x-www-form-urlencoded" },

@@ -23,6 +23,7 @@ import {
   legacyGrantName,
   type ControlPlaneAuth,
 } from "./auth.js";
+import { appAnswer } from "./app-answer.test-support.js";
 import type { ControlPlaneConfig } from "../config.js";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { createControlPlaneDatabase } from "../database/database.js";
@@ -309,7 +310,7 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         });
         const result = new URL(finish.headers.location!, publicOrigin);
         expect(result.searchParams.get("error")).toBe(
-          accepted ? "provider_sign_in_failed" : "state_mismatch",
+          accepted ? "access_denied" : "state_mismatch",
         );
       }
     } finally {
@@ -557,7 +558,7 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       const unreadable = await post("/sign-in/google", { oauth_query: "sig=invalid&exp=1" });
       expect(unreadable.statusCode).toBe(400);
       expect(unreadable.headers["content-type"]).toContain("text/html");
-      expect(unreadable.body).toContain("That request expired");
+      expect(unreadable.body).toContain("This sign-in page expired");
       expect(unreadable.body).not.toContain("invalid_signature");
     } finally {
       vi.useRealTimers();
@@ -1984,8 +1985,7 @@ async function consentAndExchange(
     }).toString(),
     url: "/consent",
   });
-  expect(consent.statusCode, consent.body).toBe(302);
-  const callback = new URL(String(consent.headers.location));
+  const callback = appAnswer(consent);
   expect(`${callback.protocol}${callback.pathname}`).toBe(client.accountCallback);
   expect(callback.searchParams.get("iss")).toBe(publicOrigin.origin);
   const code = callback.searchParams.get("code");
