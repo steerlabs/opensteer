@@ -69,6 +69,7 @@ export const postgresProofSchema = z.strictObject({
   arch: z.string().min(1),
   outDir: z.string().min(1),
   cppflags: z.string(),
+  cppflagsDigest: digestSchema.optional(),
   toolchain: z.record(z.string(), z.string()),
   sources: z.strictObject({
     postgres: digestSchema,
@@ -165,9 +166,10 @@ export async function buildRelocatablePostgres(options: {
   const { out, root, run, spec } = options;
   const prefix = path.join(out, spec.directoryName);
   const archive = path.join(out, spec.archiveName);
+  const source = path.join(out, spec.sourceDirName);
+  await rm(source, { recursive: true, force: true });
   await downloadVerified(run, spec.url, archive, spec.sha256);
   await run("tar", ["-xjf", archive, "-C", out]);
-  const source = path.join(out, spec.sourceDirName);
   await run(path.join(source, "configure"), [`--prefix=${prefix}`, ...spec.configureFlags], source);
   await run("make", ["-j4"], source);
   await run("make", ["install"], source);
@@ -198,6 +200,28 @@ async function resolveCanonicalOut(out: string): Promise<string> {
   return realpath(out);
 }
 
+async function hashCppflagsIncludeRoots(cppflags: string): Promise<string | undefined> {
+  const flags = cppflags.trim().split(/\s+/u).filter(Boolean);
+  if (flags.length === 0) return undefined;
+  const roots: Array<{ readonly name: string; readonly path: string }> = flags.map(
+    (flag, index) => ({
+      name: `include-${index}`,
+      path: flag.slice(2),
+    }),
+  );
+  for (const [index, flag] of flags.entries()) {
+    const include = flag.slice(2);
+    if (/^\/opt\/homebrew\/opt\/openjdk(?:@\d+)?\/include\/?$/u.test(include)) {
+      roots.push({
+        name: `include-${index}-jdk-headers`,
+        path: path.join(include, "../libexec/openjdk.jdk/Contents/Home/include"),
+      });
+    }
+  }
+  const hashed = await hashNativeInputs(roots, { cppflags });
+  return hashed.digest;
+}
+
 export async function computePostgresProof(options: {
   readonly out: string;
   readonly recipePath: string;
@@ -207,6 +231,7 @@ export async function computePostgresProof(options: {
 }): Promise<PostgresProof> {
   const canonicalOut = await resolveCanonicalOut(options.out);
   const recipeSha256 = await sha256File(options.recipePath);
+  const cppflagsDigest = await hashCppflagsIncludeRoots(options.cppflags);
   const postgresDir = path.join(canonicalOut, "postgres");
   const postgres17Dir = path.join(canonicalOut, "postgres-17");
   const hashed = await hashNativeInputs(
@@ -223,6 +248,7 @@ export async function computePostgresProof(options: {
     arch: options.arch,
     outDir: canonicalOut,
     cppflags: options.cppflags,
+    ...(cppflagsDigest ? { cppflagsDigest } : {}),
     toolchain: { ...options.toolchain },
     sources: {
       postgres: MACOS_POSTGRES_SPECS[0].sha256,
@@ -277,6 +303,18 @@ export async function verifyCachedPostgres(options: {
   }
   if (stored.cppflags !== options.cppflags) {
     return { valid: false, reason: "CPPFLAGS mismatch" };
+  }
+  let currentCppflagsDigest: string | undefined;
+  try {
+    currentCppflagsDigest = await hashCppflagsIncludeRoots(options.cppflags);
+  } catch (error) {
+    return {
+      valid: false,
+      reason: `failed to hash CPPFLAGS include roots: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  if (stored.cppflagsDigest !== currentCppflagsDigest) {
+    return { valid: false, reason: "CPPFLAGS include tree digest mismatch" };
   }
   if (canonicalJson(stored.toolchain) !== canonicalJson(options.toolchain)) {
     return { valid: false, reason: "toolchain identity mismatch" };
@@ -334,6 +372,9 @@ export async function prepareMacosPostgres(options: {
     await Promise.all([
       rm(path.join(canonicalOut, "postgres"), { recursive: true, force: true }),
       rm(path.join(canonicalOut, "postgres-17"), { recursive: true, force: true }),
+      ...MACOS_POSTGRES_SPECS.map((spec) =>
+        rm(path.join(canonicalOut, spec.sourceDirName), { recursive: true, force: true }),
+      ),
       rm(proofPath, { force: true }),
     ]);
     for (const spec of MACOS_POSTGRES_SPECS) await buildSpec(spec);
@@ -362,6 +403,9 @@ export async function prepareMacosPostgres(options: {
   await Promise.all([
     rm(path.join(canonicalOut, "postgres"), { recursive: true, force: true }),
     rm(path.join(canonicalOut, "postgres-17"), { recursive: true, force: true }),
+    ...MACOS_POSTGRES_SPECS.map((spec) =>
+      rm(path.join(canonicalOut, spec.sourceDirName), { recursive: true, force: true }),
+    ),
     rm(proofPath, { force: true }),
   ]);
   for (const spec of MACOS_POSTGRES_SPECS) await buildSpec(spec);

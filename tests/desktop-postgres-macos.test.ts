@@ -75,7 +75,11 @@ describe("macOS PostgreSQL release cache", () => {
     expect(second).toEqual({ cacheHit: true, cacheable: true });
     expect(builtSpecs).toEqual(["postgres", "postgres-17"]);
 
-    // Tampering with a cached binary invalidates the proof and triggers a fresh rebuild.
+    // Tampering with a cached binary invalidates the proof and triggers a clean rebuild
+    // that also clears any previously extracted source trees so stale objects are not reused.
+    const staleObjDir = path.join(out, "postgresql-18.7");
+    await mkdir(staleObjDir, { recursive: true });
+    await writeFile(path.join(staleObjDir, "stale.o"), "old", "utf8");
     await writeFile(path.join(out, "postgres", "bin", "postgres"), "tampered", "utf8");
     const tamperCheck = await verifyCachedPostgres({
       out,
@@ -96,6 +100,7 @@ describe("macOS PostgreSQL release cache", () => {
       buildSpec,
     });
     expect(rebuiltAfterTamper).toEqual({ cacheHit: false, cacheable: true });
+    await expect(readFile(path.join(staleObjDir, "stale.o"), "utf8")).rejects.toThrow();
     expect(builtSpecs).toEqual(["postgres", "postgres-17", "postgres", "postgres-17"]);
     expect(await readFile(path.join(out, "postgres", "bin", "postgres"), "utf8")).toBe(
       "fake-postgres-v1",
@@ -123,6 +128,44 @@ describe("macOS PostgreSQL release cache", () => {
           toolchain,
           arch: "arm64",
           cppflags: "",
+        })
+      ).valid,
+    ).toBe(false);
+
+    // Changing a header under an allowed CPPFLAGS include root invalidates the proof.
+    const includeDir = path.join(scratch, "include");
+    await mkdir(includeDir, { recursive: true });
+    await writeFile(path.join(includeDir, "header.h"), "#define V 1\n", "utf8");
+    const cppflags = `-I${includeDir}`;
+    await prepareMacosPostgres({
+      out,
+      root: scratch,
+      env: { CPPFLAGS: cppflags },
+      recipePath,
+      arch: "arm64",
+      readToolchain: async () => toolchain,
+      buildSpec,
+    });
+    expect(
+      (
+        await verifyCachedPostgres({
+          out,
+          recipePath,
+          toolchain,
+          arch: "arm64",
+          cppflags,
+        })
+      ).valid,
+    ).toBe(true);
+    await writeFile(path.join(includeDir, "header.h"), "#define V 2\n", "utf8");
+    expect(
+      (
+        await verifyCachedPostgres({
+          out,
+          recipePath,
+          toolchain,
+          arch: "arm64",
+          cppflags,
         })
       ).valid,
     ).toBe(false);
