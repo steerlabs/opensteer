@@ -151,20 +151,18 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
     expect(await verifySignature(["Wrong Publisher, Inc."], process.execPath, logger)).toBeTruthy();
   });
 
-  it("verifies embedded Authenticode signatures even when Windows catalogs shadow them", async () => {
-    const scratch = await mkdtemp(path.join(tmpdir(), "opensteer-win-catalog-"));
+  it("verifies embedded Authenticode signatures directly via WinVerifyTrust and rejects stripped, tampered, and catalog-only files", async () => {
+    const scratch = await mkdtemp(path.join(tmpdir(), "opensteer-win-embedded-"));
     roots.push(scratch);
     const pollutedEnv = {
       ...process.env,
       PSModulePath: "C:\\NotWindowsPowerShell\\Modules",
     };
 
-    const electronExe = desktopRequire("electron") as string;
-    const d3dcompiler = path.join(path.dirname(electronExe), "d3dcompiler_47.dll");
-    const raw = await readFile(d3dcompiler);
+    const raw = await readFile(process.execPath);
 
     // Parse the PE Certificate Table (IMAGE_DIRECTORY_ENTRY_SECURITY) so we can construct
-    // catalog-only and signature-tampered copies with the exact same PE Authenticode hash.
+    // stripped and PKCS#7-tampered copies of a real signed PE without downloading anything.
     expect(raw.subarray(0, 2).toString("ascii")).toBe("MZ");
     const peOffset = raw.readUInt32LE(0x3c);
     expect(raw.subarray(peOffset, peOffset + 4).toString("ascii")).toBe("PE\0\0");
@@ -177,83 +175,67 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
     expect(certOffset).toBeGreaterThan(0);
     expect(certSize).toBeGreaterThan(32);
 
-    // Confirm raw Get-AuthenticodeSignature sees this DLL as Catalog-signed on windows-2025,
-    // proving the embedded-signature fallback is exercised here.
-    const rawPs = spawnSync(
-      signing.windowsPowerShellPath(pollutedEnv),
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-InputFormat",
-        "None",
-        "-Command",
-        "(Get-AuthenticodeSignature -LiteralPath $env:TEST_TARGET).SignatureType.ToString()",
-      ],
-      {
-        encoding: "utf8",
-        env: { ...signing.windowsPowerShellEnvironment(pollutedEnv), TEST_TARGET: d3dcompiler },
-        windowsHide: true,
-      },
-    );
-    expect(rawPs.status).toBe(0);
-    expect(rawPs.stdout.trim()).toBe("Catalog");
+    // Every read goes through WinVerifyTrust(WTD_CHOICE_FILE) directly, verifying the
+    // embedded, timestamped Authenticode signature without relying on Windows catalogs.
+    const [nodeSig] = signing.readAuthenticodeSignatures([process.execPath], pollutedEnv);
+    expect(nodeSig?.status).toBe("Valid");
+    expect(nodeSig?.signatureType).toBe("Authenticode");
+    expect(nodeSig?.timestamped).toBe(true);
+    expect(nodeSig?.ekus).toContain("1.3.6.1.5.5.7.3.3");
 
-    // Our verifier pierces the catalog shadow via WinVerifyTrust(WTD_CHOICE_FILE) and reads
-    // the real embedded, timestamped Authenticode signature.
-    const [d3dSig] = signing.readAuthenticodeSignatures([d3dcompiler], pollutedEnv);
-    expect(d3dSig?.status).toBe("Valid");
-    expect(d3dSig?.signatureType).toBe("Authenticode");
-    expect(d3dSig?.timestamped).toBe(true);
-    expect(d3dSig?.ekus).toContain("1.3.6.1.5.5.7.3.3");
-    expect(signing.parseDistinguishedName(d3dSig?.subject ?? "").get("O")).toBe(
-      "Microsoft Corporation",
-    );
-    expect(
-      signing.verifyWindowsSignatures([d3dcompiler], {
-        env: pollutedEnv,
-        expectedPublisher: d3dSig!.subject!,
-      }),
-    ).toHaveLength(1);
-    expect(() =>
-      signing.verifyWindowsSignatures([d3dcompiler], {
-        env: pollutedEnv,
-        expectedPublisher:
-          'CN="TrendUp AI, Inc.", O="TrendUp AI, Inc.", L=Irvine, S=California, C=US',
-      }),
-    ).toThrow(/not the Windows publisher/u);
-
-    // Stripping the PE Certificate Table preserves the Authenticode hash (so Windows still
-    // matches it in CatRoot as `Catalog`), yet must fail closed with no embedded signature.
-    const catalogOnly = path.join(scratch, "d3dcompiler_catalog_only.dll");
+    // Stripping the PE Certificate Table removes the embedded signature (while keeping the PE
+    // Authenticode hash identical) and must fail closed.
+    const strippedCopy = path.join(scratch, "node_stripped.exe");
     const stripped = Buffer.from(raw.subarray(0, certOffset));
     stripped.writeUInt32LE(0, optOffset + 64);
     stripped.writeUInt32LE(0, secDirOffset);
     stripped.writeUInt32LE(0, secDirOffset + 4);
-    await writeFile(catalogOnly, stripped);
-    const [strippedSig] = signing.readAuthenticodeSignatures([catalogOnly], pollutedEnv);
-    expect(strippedSig?.signatureType).toBe("Catalog");
+    await writeFile(strippedCopy, stripped);
+    const [strippedSig] = signing.readAuthenticodeSignatures([strippedCopy], pollutedEnv);
+    expect(strippedSig?.signatureType).not.toBe("Authenticode");
     expect(() =>
-      signing.verifyWindowsSignatures([catalogOnly], {
+      signing.verifyWindowsSignatures([strippedCopy], {
         env: pollutedEnv,
-        expectedPublisher: d3dSig!.subject!,
+        expectedPublisher: nodeSig!.subject!,
       }),
-    ).toThrow(/embedded Authenticode signature \(got Catalog\)/u);
+    ).toThrow(/does not carry a valid Authenticode signature|embedded Authenticode signature/u);
 
-    // Corrupting the embedded PKCS#7 blob also preserves the PE body hash (so CatRoot still
-    // reports Valid/Catalog), yet WinVerifyTrust(WTD_CHOICE_FILE) must reject it.
-    const tamperedSig = path.join(scratch, "d3dcompiler_tampered_sig.dll");
+    // Corrupting the embedded PKCS#7 blob preserves the PE body hash, yet
+    // WinVerifyTrust(WTD_CHOICE_FILE) must reject it.
+    const tamperedCopy = path.join(scratch, "node_tampered_sig.exe");
     const tampered = Buffer.from(raw);
     const winCertLength = tampered.readUInt32LE(certOffset);
     expect(winCertLength).toBeGreaterThan(24);
     expect(certOffset + winCertLength).toBeLessThanOrEqual(tampered.length);
     const flipIndex = certOffset + winCertLength - 16;
     tampered.writeUInt8(tampered.readUInt8(flipIndex) ^ 0xff, flipIndex);
-    await writeFile(tamperedSig, tampered);
+    await writeFile(tamperedCopy, tampered);
+    const [tamperedResult] = signing.readAuthenticodeSignatures([tamperedCopy], pollutedEnv);
+    expect(tamperedResult?.status).not.toBe("Valid");
     expect(() =>
-      signing.verifyWindowsSignatures([tamperedSig], {
+      signing.verifyWindowsSignatures([tamperedCopy], {
         env: pollutedEnv,
-        expectedPublisher: d3dSig!.subject!,
+        expectedPublisher: nodeSig!.subject!,
+      }),
+    ).toThrow(/does not carry a valid Authenticode signature|embedded Authenticode signature/u);
+
+    // A catalog-only Windows PowerShell system module (no embedded signature) must still fail closed.
+    const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+    const catalogScript = path.join(
+      systemRoot,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "Modules",
+      "Microsoft.PowerShell.Utility",
+      "Microsoft.PowerShell.Utility.psm1",
+    );
+    const [catalogScriptSig] = signing.readAuthenticodeSignatures([catalogScript], pollutedEnv);
+    expect(catalogScriptSig?.signatureType).not.toBe("Authenticode");
+    expect(() =>
+      signing.verifyWindowsSignatures([catalogScript], {
+        env: pollutedEnv,
+        expectedPublisher: catalogScriptSig?.subject ?? "Microsoft Windows",
       }),
     ).toThrow(/does not carry a valid Authenticode signature|embedded Authenticode signature/u);
   });

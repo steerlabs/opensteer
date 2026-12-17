@@ -379,7 +379,17 @@ async function signAzureBatch(files, env) {
       const result = await runPowerShell(trustedSigningScript, signingEnvironment, {
         timeout: azureSigningTimeoutMs,
       });
-      if (result.ok) return;
+      if (result.ok) {
+        const combined = `${result.stdout}\n${result.stderr}`;
+        if (
+          /(?:SignTool\s+(?:Warning|Error)|Number of (?:warnings|errors):\s*[1-9])/iu.test(combined)
+        ) {
+          process.stderr.write(
+            `Azure Artifact Signing reported warnings for ${files.length} Windows program(s):\n${diagnostics(result, env)}\n`,
+          );
+        }
+        return;
+      }
       failure = new Error(
         `Azure Artifact Signing failed for ${files.length} Windows program(s) (${result.reason}).\n${diagnostics(result, env)}`,
       );
@@ -542,15 +552,12 @@ function diagnostics(result, env, extraSecrets = []) {
   ].join("\n");
 }
 
-// `Get-AuthenticodeSignature` checks Windows system catalogs before embedded PE signatures
-// (PowerShell#8401 / #23820). For files like Electron's `d3dcompiler_47.dll`, whose PE body
-// hash matches a Windows inbox catalog even after we embed our own Authenticode signature,
-// `Get-AuthenticodeSignature` reports `SignatureType = Catalog` and shadows our embedded
-// signer. When `SignatureType` is `Catalog`, verify the file's embedded Authenticode
-// signature directly through `WinVerifyTrust` (`WTD_CHOICE_FILE`, no catalog lookup):
-// - If an embedded signature is present and valid, report that embedded signature.
-// - If an embedded signature is present and invalid, report its non-Valid status (fail closed).
-// - If no embedded signature exists (`TRUST_E_NOSIGNATURE`), keep `Catalog` (fail closed).
+// Verify embedded Authenticode signatures directly through Win32 `WinVerifyTrust`
+// (`WTD_CHOICE_FILE`, no catalog lookup) so Windows system catalogs (`CatRoot`) never
+// shadow or override an embedded signature (PowerShell#8401 / #23820). Only when no
+// embedded signature exists (`TRUST_E_NOSIGNATURE`) do we fall back to
+// `Get-AuthenticodeSignature` to classify unsigned vs catalog-only vs malformed files
+// (and never allow that fallback to report `Authenticode`).
 const embeddedAuthenticodeSource = [
   "using System;",
   "using System.Collections.Generic;",
@@ -731,37 +738,33 @@ const authenticodeScript = [
   "$embeddedSource = @'",
   embeddedAuthenticodeSource,
   "'@",
-  "$embeddedTypeLoaded = $false",
+  "Add-Type -TypeDefinition $embeddedSource -ErrorAction Stop",
   "$files = [IO.File]::ReadAllText($env:OPENSTEER_AUTHENTICODE_INPUT, [Text.Encoding]::UTF8) | ConvertFrom-Json",
   "$results = foreach ($file in $files) {",
-  "  $signature = Get-AuthenticodeSignature -LiteralPath $file",
-  "  $status = [string]$signature.Status",
-  "  $signatureType = [string]$signature.SignatureType",
-  "  $certificate = $signature.SignerCertificate",
-  "  $ekus = [string[]]@()",
-  "  $subject = $null",
-  "  $issuer = $null",
-  "  $timestamped = ($null -ne $signature.TimeStamperCertificate)",
-  "  if ($null -ne $certificate) {",
-  "    $subject = $certificate.Subject",
-  "    $issuer = $certificate.Issuer",
-  "    $ekus = [string[]]@($certificate.Extensions |",
-  "      Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] } |",
-  "      ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value })",
-  "  }",
-  "  if ($signatureType -eq 'Catalog') {",
-  "    if (-not $embeddedTypeLoaded) {",
-  "      Add-Type -TypeDefinition $embeddedSource -ErrorAction Stop",
-  "      $embeddedTypeLoaded = $true",
-  "    }",
-  "    $embedded = [OpensteerEmbeddedAuthenticode]::Read([string]$file)",
-  "    if (-not $embedded.NoEmbeddedSignature) {",
-  "      $status = [string]$embedded.Status",
-  "      $signatureType = if ($null -ne $embedded.Subject) { 'Authenticode' } else { 'None' }",
-  "      $subject = $embedded.Subject",
-  "      $issuer = $embedded.Issuer",
-  "      $timestamped = [bool]$embedded.Timestamped",
-  "      $ekus = [string[]]@($embedded.Ekus)",
+  "  $embedded = [OpensteerEmbeddedAuthenticode]::Read([string]$file)",
+  "  if (-not $embedded.NoEmbeddedSignature) {",
+  "    $status = [string]$embedded.Status",
+  "    $signatureType = if ($null -ne $embedded.Subject) { 'Authenticode' } else { 'None' }",
+  "    $subject = $embedded.Subject",
+  "    $issuer = $embedded.Issuer",
+  "    $timestamped = [bool]$embedded.Timestamped",
+  "    $ekus = [string[]]@($embedded.Ekus)",
+  "  } else {",
+  "    $signature = Get-AuthenticodeSignature -LiteralPath $file",
+  "    $status = [string]$signature.Status",
+  "    $signatureType = [string]$signature.SignatureType",
+  "    if ($signatureType -eq 'Authenticode') { $signatureType = 'None' }",
+  "    $certificate = $signature.SignerCertificate",
+  "    $ekus = [string[]]@()",
+  "    $subject = $null",
+  "    $issuer = $null",
+  "    $timestamped = ($null -ne $signature.TimeStamperCertificate)",
+  "    if ($null -ne $certificate) {",
+  "      $subject = $certificate.Subject",
+  "      $issuer = $certificate.Issuer",
+  "      $ekus = [string[]]@($certificate.Extensions |",
+  "        Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] } |",
+  "        ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value })",
   "    }",
   "  }",
   "  [pscustomobject]@{ path = [string]$file; status = $status; signatureType = $signatureType; subject = $subject; issuer = $issuer; timestamped = $timestamped; ekus = $ekus }",
