@@ -259,6 +259,12 @@ export const HostCapabilitySchema = z.enum([
    * Home pages the list in that order, and `thread.place` moves or pins a task.
    */
   "task-arrangement-v1",
+  /**
+   * A person sorts their open tasks into named groups: the `settings` resource lists them in
+   * order, each task carries `groupId`, `task.group.*` and `thread.group.set` change them,
+   * and `thread.place` and `thread.create` take `groupId`.
+   */
+  "task-groups-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

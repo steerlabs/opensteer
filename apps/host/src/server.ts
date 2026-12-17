@@ -2224,6 +2224,19 @@ export async function createHostServer(
           type: command.type,
         };
       }
+      case "thread.group.set": {
+        const thread = await dependencies.store.getThreadForOwner(command.threadId, userId);
+        if (!thread) throw new OpensteerError({ code: "not_found", message: "Task not found" });
+        return {
+          ...(await dependencies.commands.setThreadGroup({
+            idempotencyKey: command.idempotencyKey,
+            requestedBy: userId,
+            threadId: command.threadId,
+            groupId: command.groupId,
+          })),
+          type: command.type,
+        };
+      }
       case "thread.access.update": {
         const thread = await dependencies.store.getThreadForOwner(command.threadId, userId);
         if (!thread) throw new OpensteerError({ code: "not_found", message: "Task not found" });
@@ -2734,6 +2747,7 @@ export async function createHostServer(
           threadId: command.threadId,
           pinned: command.pinned,
           after: command.after,
+          ...(command.groupId === undefined ? {} : { groupId: command.groupId }),
           requestedBy: userId,
           idempotencyKey: command.idempotencyKey,
         });
@@ -4132,6 +4146,7 @@ export function advertisedCapabilities(
     "workspace-v1",
     "quiet-tasks-v1",
     "task-arrangement-v1",
+    "task-groups-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
     "iphone-apps-v1",

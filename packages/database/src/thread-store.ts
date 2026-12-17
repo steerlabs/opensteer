@@ -7,7 +7,12 @@ import {
 import { refreshInputQueue } from "./waiting-inputs.js";
 import { compactionReturnHint } from "./compaction-eligibility.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
-import { type TaskMessageModel, type TaskPurpose, type ThreadDoneBy } from "@opensteer/core";
+import {
+  type TaskMessageModel,
+  type TaskPurpose,
+  type TaskGroupId,
+  type ThreadDoneBy,
+} from "@opensteer/core";
 import { changedTasksSubquery } from "./changed-tasks.js";
 import { connectionRequests } from "./request-agent-response.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
@@ -149,7 +154,8 @@ import {
   readThreadInputQueue,
 } from "./thread-inbox.js";
 import { connectionTaskReadScope, lineagePersonalContext } from "./resource-access.js";
-import { sidebarTaskSql } from "./sidebar-task.js";
+import { isSidebarTask, sidebarTaskSql } from "./sidebar-task.js";
+import { notAListedTask, requireTaskGroup } from "./task-groups.js";
 import { personTaskReader, readerSees, type TaskReader } from "./task-reader.js";
 import {
   projectThreadState,
@@ -165,6 +171,8 @@ export interface CreateThreadInput {
   readonly createdBy: UserId;
   readonly environmentId: EnvironmentId;
   readonly folder?: string;
+  /** The group of the person's that a new sidebar task goes in. */
+  readonly groupId?: TaskGroupId;
   readonly harnessInstanceId: HarnessInstanceId;
   readonly purpose?: TaskPurpose;
   readonly generateTitle?: true;
@@ -429,6 +437,7 @@ interface AgentThreadListEntry {
   readonly color: ThreadRow["color"];
   readonly createdAt: string;
   readonly folder: ThreadRow["folder"];
+  readonly groupId: ThreadRow["groupId"];
   readonly icon: ThreadRow["icon"];
   readonly parentThreadId: ThreadId | null;
   readonly pendingRequests: number;
@@ -513,6 +522,7 @@ function canonicalCreateThreadInput(input: CreateThreadInput): Readonly<Record<s
     createdBy: input.createdBy,
     environmentId: input.environmentId,
     ...(input.folder ? { folder: input.folder } : {}),
+    ...(input.groupId ? { groupId: input.groupId } : {}),
     harnessInstanceId: input.harnessInstanceId,
     ...(input.generateTitle
       ? {
@@ -616,6 +626,7 @@ export async function listThreadsForOwner(
     readonly openOnly?: true;
     readonly query?: string;
     readonly folder?: string;
+    readonly groupId?: TaskGroupId;
   },
 ): Promise<readonly Thread[]> {
   const read = async (db: Kysely<DatabaseSchema>) => {
@@ -641,6 +652,7 @@ export async function listThreadsForOwner(
         query = query.where("threads.originConnectionId", "=", options.authority.connectionId);
       if (options.openOnly) query = query.where("threads.doneAt", "is", null);
       if (options.folder) query = query.where("threads.folder", "=", options.folder);
+      if (options.groupId) query = query.where("threads.groupId", "=", options.groupId);
       if (options.query?.trim())
         query = query.where(
           "threads.title",
@@ -925,6 +937,7 @@ export async function agentThreadPageForOwner(
     readonly ownerId: UserId;
     readonly query?: string;
     readonly folder?: string;
+    readonly groupId?: TaskGroupId;
     readonly listedOnly?: boolean;
     readonly scope: AgentThreadListScope;
     readonly scopeId: string;
@@ -943,7 +956,7 @@ export async function agentThreadPageForOwner(
   const since = input.changedSince ?? null;
   // A changed page orders by recent activity, so its cursor is bound to that order and that time.
   const cursorKind = since ? "agent-thread-changed" : "agent-thread";
-  const filterKey = `${input.done === undefined ? "" : `:done=${input.done}`}${input.hasPendingRequests === undefined ? "" : `:pending=${input.hasPendingRequests}`}${input.folder ? `:folder=${JSON.stringify(input.folder)}` : ""}`;
+  const filterKey = `${input.done === undefined ? "" : `:done=${input.done}`}${input.hasPendingRequests === undefined ? "" : `:pending=${input.hasPendingRequests}`}${input.folder ? `:folder=${JSON.stringify(input.folder)}` : ""}${input.groupId ? `:group=${input.groupId}` : ""}`;
   const cursorScope = since
     ? `${input.scopeId}${filterKey}@${since.toISOString()}`
     : `${input.scopeId}${filterKey}`;
@@ -976,6 +989,7 @@ export async function agentThreadPageForOwner(
         .selectFrom("threads")
         .where("threads.removedAt", "is", null)
         .$if(input.folder !== undefined, (q) => q.where("threads.folder", "=", input.folder!))
+        .$if(input.groupId !== undefined, (q) => q.where("threads.groupId", "=", input.groupId!))
         .$if(input.listedOnly === true, (q) => q.where(sidebarTaskSql()))
         .$if(input.reader.kind === "work", (query) =>
           query.where(readerSees(input.reader, sql.ref("threads.origin_connection_id"))),
@@ -1094,6 +1108,7 @@ export async function agentThreadPageForOwner(
             "threads.color",
             "threads.createdAt",
             "threads.folder",
+            "threads.groupId",
             "threads.icon",
             "threads.status",
             "threads.title",
@@ -1395,6 +1410,10 @@ export async function createThreadInTransaction(
     : null;
   const actorPrincipalId = await principalIdForUser(transaction, input.createdBy);
   const purpose = input.purpose ?? "task";
+  if (input.groupId) {
+    if (purpose !== "task" || input.parentThreadId) throw notAListedTask();
+    await requireTaskGroup(transaction, input.createdBy, input.groupId);
+  }
   // Lineage is fixed at creation: the creator's connection, otherwise the parent task's.
   const originConnectionId =
     (input.authority ? await threadCallerLineageId(transaction, input.authority) : null) ??
@@ -1416,6 +1435,7 @@ export async function createThreadInTransaction(
     icon: input.icon ?? null,
     iconSource: input.icon ? "chosen" : "provisional",
     ...(resolvedInput.folder ? { folder: resolvedInput.folder } : {}),
+    ...(input.groupId ? { groupId: input.groupId } : {}),
   });
   // Work in a lineage without the person's personal context never has a personal session.
   await createProviderSession(transaction, {
@@ -1975,28 +1995,38 @@ export async function resumeThreadInputQueue(
     }),
   );
 }
-export async function renameThread(
+interface ThreadEditInput {
+  readonly authority?: ThreadCallerAuthority;
+  readonly idempotencyKey: string;
+  readonly requestedBy: UserId;
+  readonly actorRunId?: RunId;
+  readonly admission?: RunToolAdmissionInput;
+  readonly threadId: ThreadId;
+}
+
+/**
+ * One edit of a task's own row, by its person or by an agent admitted to write it: its title,
+ * icon or group. `apply` writes the row and publishes what the edit changed; a replay of the same
+ * command writes nothing.
+ */
+async function editThread(
   database: Kysely<DatabaseSchema>,
-  input: {
-    readonly authority?: ThreadCallerAuthority;
-    readonly idempotencyKey: string;
-    readonly requestedBy: UserId;
-    readonly actorRunId?: RunId;
-    readonly admission?: RunToolAdmissionInput;
-    readonly threadId: ThreadId;
-    readonly title: string;
+  input: ThreadEditInput,
+  edit: {
+    readonly type: "thread.rename" | "thread.icon.set" | "thread.group.set";
+    readonly payload: Readonly<Record<string, unknown>>;
+    readonly action: Parameters<typeof requireThreadWriteAuthority>[3];
+    readonly apply: (
+      transaction: Transaction<DatabaseSchema>,
+      thread: ThreadRow,
+    ) => Promise<ThreadRow>;
   },
 ): Promise<ThreadUpdateResult> {
-  const title = ThreadTitleSchema.parse(input.title);
   return commitPersonalMutation(
     database,
     async (transaction) => {
       await lockCommandIdempotency(transaction, input.requestedBy, input.idempotencyKey);
       await lockThreadCaller(transaction, input.authority);
-      const payload = {
-        threadId: input.threadId,
-        title,
-      };
       const existing = await findCommandByIdempotency(
         transaction,
         input.requestedBy,
@@ -2004,7 +2034,7 @@ export async function renameThread(
       );
       if (
         existing &&
-        (existing.type !== "thread.rename" || !isDeepStrictEqual(existing.payload, payload))
+        (existing.type !== edit.type || !isDeepStrictEqual(existing.payload, edit.payload))
       ) {
         throw idempotencyConflict(input.idempotencyKey);
       }
@@ -2044,12 +2074,56 @@ export async function renameThread(
           code: "not_found",
           message: "Task not found",
         });
-      await requireThreadWriteAuthority(transaction, thread, input, "rename");
+      await requireThreadWriteAuthority(transaction, thread, input, edit.action);
       if (existing)
         return {
           asOfSequence: await threadMutationHead(transaction, thread.id),
           thread: threadFromRow(thread),
         };
+      const row = await edit.apply(transaction, thread);
+      const actorPrincipalId = await principalIdForUser(transaction, input.requestedBy);
+      await transaction
+        .insertInto("commands")
+        .values({
+          actorPrincipalId,
+          authoritySource: jsonValue({
+            kind: "user-session",
+            userId: input.requestedBy,
+          }),
+          dispatcherId: null,
+          environmentId: thread.environmentId,
+          id: createId("command"),
+          idempotencyKey: input.idempotencyKey,
+          lastError: null,
+          payload: edit.payload,
+          requestedBy: input.requestedBy,
+          runId: null,
+          status: "succeeded",
+          threadId: thread.id,
+          type: edit.type,
+        })
+        .executeTakeFirstOrThrow();
+      return {
+        asOfSequence: await threadMutationHead(transaction, row.id),
+        thread: threadFromRow({
+          ...thread,
+          ...row,
+        }),
+      };
+    },
+    (error) => error instanceof TransactionScopeChanged,
+  );
+}
+export async function renameThread(
+  database: Kysely<DatabaseSchema>,
+  input: ThreadEditInput & { readonly title: string },
+): Promise<ThreadUpdateResult> {
+  const title = ThreadTitleSchema.parse(input.title);
+  return editThread(database, input, {
+    type: "thread.rename",
+    payload: { threadId: input.threadId, title },
+    action: "rename",
+    async apply(transaction, thread) {
       const row = await transaction
         .updateTable("threads")
         .set({
@@ -2065,114 +2139,20 @@ export async function renameThread(
         await refreshAssignmentWorkerSummaries(transaction, row.id);
         await republishPendingRequestsShowing(transaction, row.id, "title");
       }
-      const actorPrincipalId = await principalIdForUser(transaction, input.requestedBy);
-      await transaction
-        .insertInto("commands")
-        .values({
-          actorPrincipalId,
-          authoritySource: jsonValue({
-            kind: "user-session",
-            userId: input.requestedBy,
-          }),
-          dispatcherId: null,
-          environmentId: thread.environmentId,
-          id: createId("command"),
-          idempotencyKey: input.idempotencyKey,
-          lastError: null,
-          payload,
-          requestedBy: input.requestedBy,
-          runId: null,
-          status: "succeeded",
-          threadId: thread.id,
-          type: "thread.rename",
-        })
-        .executeTakeFirstOrThrow();
-      return {
-        asOfSequence: await threadMutationHead(transaction, row.id),
-        thread: threadFromRow({
-          ...thread,
-          ...row,
-        }),
-      };
+      return row;
     },
-    (error) => error instanceof TransactionScopeChanged,
-  );
+  });
 }
 export async function setThreadIcon(
   database: Kysely<DatabaseSchema>,
-  input: {
-    readonly authority?: ThreadCallerAuthority;
-    readonly idempotencyKey: string;
-    readonly requestedBy: UserId;
-    readonly actorRunId?: RunId;
-    readonly admission?: RunToolAdmissionInput;
-    readonly threadId: ThreadId;
-    readonly icon: IconName | null;
-  },
+  input: ThreadEditInput & { readonly icon: IconName | null },
 ): Promise<ThreadUpdateResult> {
   const icon = IconNameSchema.parse(input.icon ?? defaultTaskSymbol);
-  return commitPersonalMutation(
-    database,
-    async (transaction) => {
-      await lockCommandIdempotency(transaction, input.requestedBy, input.idempotencyKey);
-      await lockThreadCaller(transaction, input.authority);
-      const payload = {
-        threadId: input.threadId,
-        icon: input.icon,
-      };
-      const existing = await findCommandByIdempotency(
-        transaction,
-        input.requestedBy,
-        input.idempotencyKey,
-      );
-      if (
-        existing &&
-        (existing.type !== "thread.icon.set" || !isDeepStrictEqual(existing.payload, payload))
-      ) {
-        throw idempotencyConflict(input.idempotencyKey);
-      }
-      if (input.admission && !input.authority)
-        await lockLineageConnection(
-          transaction,
-          await bindingAgentConnectionId(transaction, `run:${input.admission.runId}`),
-        );
-      if (input.actorRunId)
-        await transaction
-          .selectFrom("runs")
-          .select("id")
-          .where("id", "=", input.actorRunId)
-          .forNoKeyUpdate()
-          .executeTakeFirstOrThrow();
-      await admitThreadWrite(transaction, input);
-      const destination = await lockThreadNameDestinations(transaction, input.threadId);
-      if (!destination)
-        throw new OpensteerError({
-          code: "not_found",
-          message: "Task not found",
-        });
-      const thread = await transaction
-        .selectFrom("threads")
-        .selectAll()
-        .select([
-          threadPendingRequestsSelection,
-          threadVisitSelection,
-          threadProviderSessionSelection,
-          threadContinuationIdentitySelection,
-        ])
-        .where("id", "=", input.threadId)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (!thread)
-        throw new OpensteerError({
-          code: "not_found",
-          message: "Task not found",
-        });
-      await requireThreadWriteAuthority(transaction, thread, input, "set_icon");
-      if (existing)
-        return {
-          asOfSequence: await threadMutationHead(transaction, thread.id),
-          thread: threadFromRow(thread),
-        };
+  return editThread(database, input, {
+    type: "thread.icon.set",
+    payload: { threadId: input.threadId, icon: input.icon },
+    action: "set_icon",
+    async apply(transaction, thread) {
       const row = await transaction
         .updateTable("threads")
         .set({
@@ -2187,38 +2167,38 @@ export async function setThreadIcon(
         await publishThreadSummary(transaction, row.id);
         await refreshAssignmentWorkerSummaries(transaction, row.id);
       }
-      const actorPrincipalId = await principalIdForUser(transaction, input.requestedBy);
-      await transaction
-        .insertInto("commands")
-        .values({
-          actorPrincipalId,
-          authoritySource: jsonValue({
-            kind: "user-session",
-            userId: input.requestedBy,
-          }),
-          dispatcherId: null,
-          environmentId: thread.environmentId,
-          id: createId("command"),
-          idempotencyKey: input.idempotencyKey,
-          lastError: null,
-          payload,
-          requestedBy: input.requestedBy,
-          runId: null,
-          status: "succeeded",
-          threadId: thread.id,
-          type: "thread.icon.set",
-        })
-        .executeTakeFirstOrThrow();
-      return {
-        asOfSequence: await threadMutationHead(transaction, row.id),
-        thread: threadFromRow({
-          ...thread,
-          ...row,
-        }),
-      };
+      return row;
     },
-    (error) => error instanceof TransactionScopeChanged,
-  );
+  });
+}
+/**
+ * Puts a task in one of its person's groups, or in none. It stays where it stands in their order,
+ * Pinned and Done tasks included: their group is where they return to. `thread.place` is the
+ * person moving it to a place in a group.
+ */
+export async function setThreadGroup(
+  database: Kysely<DatabaseSchema>,
+  input: ThreadEditInput & { readonly groupId: TaskGroupId | null },
+): Promise<ThreadUpdateResult> {
+  return editThread(database, input, {
+    type: "thread.group.set",
+    payload: { threadId: input.threadId, groupId: input.groupId },
+    action: "set_group",
+    async apply(transaction, thread) {
+      if (!isSidebarTask(thread)) throw notAListedTask();
+      if (input.groupId !== null)
+        await requireTaskGroup(transaction, thread.createdBy, input.groupId);
+      if (thread.groupId === input.groupId) return thread;
+      const row = await transaction
+        .updateTable("threads")
+        .set({ groupId: input.groupId, updatedAt: new Date() })
+        .where("id", "=", thread.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await publishThreadSummary(transaction, row.id);
+      return row;
+    },
+  });
 }
 export async function applyGeneratedThreadName(
   database: Kysely<DatabaseSchema>,

@@ -88,7 +88,7 @@ try {
         active: await header.getAttribute("aria-current"),
         pageHeld: await page.locator('.place[data-journey-held="true"]').count(),
       };
-      await header.locator(".side-tab-group__chevron").evaluate(async (node) => {
+      await header.locator(".side-chevron").evaluate(async (node) => {
         await Promise.all(node.getAnimations().map((animation) => animation.finished));
       });
       await shot("collapsed-group.png");
@@ -158,7 +158,7 @@ try {
     return { submenus: 2 };
   });
   await check("the chevron respects reduced motion", async () => {
-    const chevron = header.locator(".side-tab-group__chevron");
+    const chevron = header.locator(".side-chevron");
     const normal = await chevron.evaluate((node) => getComputedStyle(node).transitionDuration);
     await page.emulateMedia({ reducedMotion: "reduce" });
     const reduced = await chevron.evaluate((node) => ({

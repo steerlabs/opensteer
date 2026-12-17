@@ -22,7 +22,10 @@ import {
 import type { TabServicePort } from "../../tabs/ports.js";
 import { liveWorkspace } from "./workspace.js";
 type DelegationCall = ToolCall<"opensteer_task_delegate"> & {
-  input: ToolCall<"opensteer_task_delegate">["input"] & { create?: true };
+  input: ToolCall<"opensteer_task_delegate">["input"] & {
+    create?: true;
+    groupId?: ToolCall<"opensteer_task_create">["input"]["groupId"];
+  };
 };
 import type { DeviceAccessService } from "../../administration/device-access-service.js";
 import { threadWaitMaxMs, type AccessAskOf } from "@opensteer/agent-tools/tools";
@@ -171,10 +174,11 @@ const computerUnavailable = () =>
   new OpensteerError({ code: "not_found", message: "That computer is not available" });
 
 function taskDetail(caller: AgentCaller, thread: Thread) {
-  const { folder, icon, color, listed, ...task } = thread;
+  const { folder, groupId, icon, color, listed, ...task } = thread;
   const plugin = caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin";
   return {
     ...task,
+    ...(groupId ? { groupId } : {}),
     ...(plugin ? { folder, icon, color, listed } : {}),
     link: formatReferenceLink(thread.id, thread.title),
   };
@@ -673,6 +677,7 @@ export class ProductToolHandlers {
       ownerId: claims.requestedBy,
       ...(input.query ? { query: input.query } : {}),
       ...(folder ? { folder } : {}),
+      ...(input.groupId ? { groupId: input.groupId } : {}),
       ...(plugin && !parentThreadId ? { listedOnly: true } : {}),
       ...(input.changedSince ? { changedSince: new Date(input.changedSince) } : {}),
       ...(input.done === undefined ? {} : { done: input.done }),
@@ -707,6 +712,7 @@ export class ProductToolHandlers {
               icon: summary.icon ?? undefined,
             }
           : {}),
+        ...(summary.groupId ? { groupId: summary.groupId } : {}),
         work: work?.get(summary.id) ?? idleTaskWork,
         link: formatReferenceLink(summary.id, summary.title ?? "Task"),
         parentThreadId: summary.parentThreadId,
@@ -1620,6 +1626,7 @@ export class ProductToolHandlers {
       ...(input.model === undefined ? {} : { modelSelection: input.model }),
       ...(input.title === undefined ? {} : { title: input.title }),
       ...(input.accessMode === undefined ? {} : { accessMode: input.accessMode }),
+      ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
     };
     if (
       prior.type !== "thread.create" ||
@@ -1679,6 +1686,7 @@ export class ProductToolHandlers {
       modelSelection,
       accessMode: delegatedAccessMode(caller, input.accessMode),
       ...(normalizedFolder ? { folder: normalizedFolder } : {}),
+      ...(input.groupId ? { groupId: input.groupId } : {}),
       title: input.title ?? provisionalThreadTitle(input.message),
       ...(!input.title ? { generateTitle: true as const } : {}),
       idempotencyKey: idempotencyKey(caller, requestId, "create"),
@@ -1742,6 +1750,7 @@ export class ProductToolHandlers {
       modelSelection: placement.modelSelection,
       accessMode: delegatedAccessMode(caller, input.accessMode),
       ...(normalizedFolder ? { folder: normalizedFolder } : {}),
+      ...(input.groupId ? { groupId: input.groupId } : {}),
       title: input.title ?? provisionalThreadTitle(input.message),
       ...(!input.title ? { generateTitle: true as const } : {}),
       idempotencyKey: idempotencyKey(caller, requestId, "create"),

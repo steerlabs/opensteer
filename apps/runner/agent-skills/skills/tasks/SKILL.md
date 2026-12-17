@@ -12,6 +12,7 @@ A task is durable work with its own private history. A delegation gives a task w
 - Tasks nested under or delegated by yours: `opensteer_task_list` with `parentTaskId`. A nested task can have a null `delegationId`. What one did and where: `opensteer_task_read`, with `view: "activity"` for its tools. One delegation's state: `opensteer_delegation_status`.
 - Pause work: `opensteer_task_interrupt`, resumable with `opensteer_task_resume`. Stop a delegation for good: `opensteer_delegation_cancel`.
 - AI account or model: `opensteer_task_configure`. Waiting inputs: `opensteer_task_queue`. Rename, done or reopen: `opensteer_task_update`.
+- Groups: the person's named sections of their task list ("Sales"), in `opensteer_state` `settings` `taskGroups`. A group is not a folder on disk. Put a new task in one with `groupId` on `opensteer_task_create`, and a task in or out with the `thread.group.set` command; `task.group.create`, `task.group.rename` and `task.group.delete` change the groups themselves. Reuse a group that fits before making one.
 
 Runs and programs get a delegation's final result automatically unless they read it first through `opensteer_delegation_status` or a settled wait. Waits (`opensteer_delegation_wait`, `opensteer_task_wait`, `opensteer_task_delegate` mode `wait`) last at most 100 seconds, and a timeout or disconnect stops nothing. An empty result still settles the delegation. Connections get no delegation: they wait on `taskId`.
 

@@ -355,6 +355,121 @@
       }
     },
     {
+      "type": "thread.group.set",
+      "family": "tasks",
+      "governs": "task ← `threadId`,`groupId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "now",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "filing a task changes where it is listed, never its place in the person's order or what it may do",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:2227 → thread-store.ts:2179: one personal mutation",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "task.group.create",
+      "family": "tasks",
+      "governs": "the person's task groups ← `name`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "a name the person already uses returns that group",
+      "effect": {
+        "where": "database",
+        "why": "administration-service.ts:374 → task-groups.ts:104: one personal mutation",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "task.group.rename",
+      "family": "tasks",
+      "governs": "the person's task groups ← `groupId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "",
+      "effect": {
+        "where": "database",
+        "why": "administration-service.ts:383 → task-groups.ts:139: one personal mutation",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "task.group.move",
+      "family": "tasks",
+      "governs": "the order of the person's task groups ← `groupId`,`after`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "the person arranges their own list, as with `thread.place`",
+      "effect": {
+        "where": "database",
+        "why": "administration-service.ts:393 → task-groups.ts:162: one personal mutation",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "task.group.delete",
+      "family": "tasks",
+      "governs": "the person's task groups ← `groupId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "its tasks stay and leave the group; nothing is lost but the name",
+      "effect": {
+        "where": "database",
+        "why": "administration-service.ts:403 → task-groups.ts:196: one personal mutation",
+        "ongoing": false
+      }
+    },
+    {
       "type": "thread.done.set",
       "family": "tasks",
       "governs": "task ← `threadId`; `done:true` narrow / `done:false` widen-self",
@@ -4318,6 +4433,7 @@
     "thread.create modelSelection.nativeModelId": "same class; omitted: the engine's default model (schema only)",
     "thread.create parentThreadId": "same class; omitted: a new top-level task (thread-service.ts create)",
     "thread.create folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts create)",
+    "thread.create groupId": "same class; omitted: the task is in no group (thread-service.ts create)",
     "thread.create generateTitle": "same class; omitted: the title as given (schema only)",
     "thread.icon.set icon": "same class",
     "thread.sendMessage content.[].auto": "same class; omitted: as the content says (schema only)",
@@ -4340,6 +4456,7 @@
     "thread.input.edit leaseId": "same class; omitted: the edit without a lease, refused to agents today (thread-service.ts:339-347)",
     "thread.done.set done": "face: true narrow, false widen-self",
     "thread.place pinned": "person-view: not an agent's",
+    "thread.place groupId": "person-view: not an agent's; omitted: the task keeps its group",
     "settings.idleCompaction.set policy.mode": "same class",
     "viewer.quietTasks.update quietTaskDays": "same class",
     "thread.execution.update continuation": "same class; omitted: no continuation change (schema only)",

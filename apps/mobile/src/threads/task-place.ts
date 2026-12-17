@@ -1,10 +1,24 @@
 import type { ActionOutcome } from "@opensteer/client/actions";
-import type { HostClient, TaskPlacement, TaskRow } from "@opensteer/client/host";
+import {
+  sameTaskListSource,
+  type HostSnapshot,
+  type HostClient,
+  type TaskPlacement,
+  type TaskRow,
+} from "@opensteer/client/host";
 import * as Haptics from "expo-haptics";
 import { useCallback, useMemo } from "react";
 import { AccessibilityInfo } from "react-native";
 import { actOnce, outcomeLine } from "../ui/client-feedback.js";
 import type { TaskMenuItem } from "./task-row.js";
+
+export function sameMobileTaskList(left: HostSnapshot, right: HostSnapshot): boolean {
+  return left.taskGroupsAvailable === right.taskGroupsAvailable && sameTaskListSource(left, right);
+}
+
+export function moveToGroupItem(threadId: string, move: (threadId: string) => void): TaskMenuItem {
+  return { title: "Move to group", icon: "list.bullet", onPress: () => move(threadId) };
+}
 
 const placeWords = { label: "move this task", done: "moved", happened: "this task moved" } as const;
 
@@ -30,43 +44,40 @@ function pin(hostClient: HostClient, row: TaskRow): void {
   });
 }
 
-/**
- * The menu items an open task's row adds on a Home that arranges lists (`arranges`): Pin or
- * Unpin, and the sheet that arranges every task. Each row keeps the same items while it stays
- * pinned or not, as rows compare their menus by identity.
- */
+/** A row compares its menu by identity, so keep it while its actions stay the same. */
 export function useTaskPlaceMenus(
   hostClient: HostClient | null,
   arranges: boolean,
   onArrange: (() => void) | null,
+  onMove: ((threadId: string) => void) | null,
 ): (row: TaskRow) => readonly TaskMenuItem[] | undefined {
   const held = useMemo(
     () => ({
-      hostClient: arranges ? hostClient : null,
+      hostClient,
+      arranges,
+      onMove,
       onArrange,
       menus: new Map<string, readonly TaskMenuItem[]>(),
     }),
-    [arranges, hostClient, onArrange],
+    [arranges, hostClient, onArrange, onMove],
   );
   return useCallback(
     (row: TaskRow) => {
-      const { hostClient, onArrange, menus } = held;
-      if (hostClient === null || row.done) return undefined;
+      const { hostClient, onArrange, onMove, arranges, menus } = held;
+      if (hostClient === null || row.done || (!arranges && !onMove)) return undefined;
       const key = `${row.threadId}:${row.pinned}`;
       const kept = menus.get(key);
       if (kept !== undefined) return kept;
-      const menu: readonly TaskMenuItem[] = [
-        {
+      const menu: TaskMenuItem[] = [];
+      if (arranges)
+        menu.push({
           title: row.pinned ? "Unpin" : "Pin",
           icon: row.pinned ? "pin.slash" : "pin",
           onPress: () => pin(hostClient, row),
-        },
-        ...(onArrange === null
-          ? []
-          : [
-              { title: "Arrange Tasks…", icon: "arrow.up.arrow.down" as const, onPress: onArrange },
-            ]),
-      ];
+        });
+      if (onMove) menu.push(moveToGroupItem(row.threadId, onMove));
+      if (arranges && onArrange)
+        menu.push({ title: "Arrange Tasks…", icon: "arrow.up.arrow.down", onPress: onArrange });
       menus.set(key, menu);
       return menu;
     },

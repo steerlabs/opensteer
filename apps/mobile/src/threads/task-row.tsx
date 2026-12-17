@@ -364,7 +364,7 @@ export function TaskRowState(
 }
 
 /** Something asked of the reader, beside the amber words that say what. */
-function AskingDot(): ReactNode {
+export function AskingDot(): ReactNode {
   return <View style={styles.asking} />;
 }
 
@@ -373,7 +373,10 @@ function AskingDot(): ReactNode {
  * Motion or once the connection is interrupted) while it works or waits on its work, an ember dot
  * once it finished unread, and nothing once it has been read.
  */
-function PlainMark(props: { readonly live: boolean; readonly row: TaskRow }): ReactNode {
+export function PlainMark(props: {
+  readonly live: boolean;
+  readonly row: Pick<TaskRow, "tone" | "unread">;
+}): ReactNode {
   const { live, row } = props;
   const reducedMotion = useReducedMotion();
   const foreground = useAppForeground();

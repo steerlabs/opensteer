@@ -86,6 +86,15 @@ export class SideMemory {
     const { chain, place } = arrival(target);
     const samePlace = place === homePlace(home);
     if (chain.length === 0) {
+      // Home stays mounted. A group chosen here belongs to its existing draft.
+      if (
+        target.name === "Home" &&
+        "groupId" in target.params &&
+        target.params.groupId !== (isRecord(home.params) ? home.params["groupId"] : undefined)
+      ) {
+        this.#chain = [];
+        return this.#reset(state, [], place, { ...home.params, ...target.params });
+      }
       if (samePlace && state.index === 0) return null;
       this.#chain = [];
       return samePlace ? StackActions.popToTop() : this.#reset(state, [], place);
@@ -119,11 +128,15 @@ export class SideMemory {
     state: StackView,
     chain: readonly SideRoute[],
     place?: HomePlace,
+    params?: object,
   ): NavigationAction | null {
     const home = state.routes[0];
     if (home?.name !== "Home") return null;
     const shown = place === undefined || place === homePlace(home) ? home : showing(home, place);
-    const action = CommonActions.reset({ index: chain.length, routes: [shown, ...chain] });
+    const action = CommonActions.reset({
+      index: chain.length,
+      routes: [params ? { ...shown, params } : shown, ...chain],
+    });
     return { type: action.type, payload: action.payload ?? {} };
   }
 }

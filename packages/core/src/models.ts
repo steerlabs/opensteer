@@ -20,6 +20,7 @@ import {
   RunIdSchema,
   RunnerIdSchema,
   SequenceSchema,
+  TaskGroupIdSchema,
   ThreadIdSchema,
   TriggerIdSchema,
   TriggerOccurrenceIdSchema,
@@ -498,6 +499,11 @@ export const ThreadSchema = z.object({
    * newest asked first: absent reads as `taskOrderKeyAt(askedAt)`.
    */
   orderKey: TaskOrderKeySchema.optional(),
+  /**
+   * The person's task group it is in (`task-groups.ts`), kept while Pinned or Done; null in none.
+   * Only a top-level task is in one. Absent from older Homes, whose lists have no groups.
+   */
+  groupId: TaskGroupIdSchema.nullable().optional(),
   updatedAt: IsoDateTimeSchema,
   lastVisitedAt: IsoDateTimeSchema.nullable().default(null),
   latestRunCompletedAt: IsoDateTimeSchema.nullable().default(null),
@@ -509,6 +515,7 @@ export const ThreadViewSchema = z.object({
   color: MarkColorSchema.optional().catch(undefined),
   pinned: z.boolean().optional().catch(undefined),
   orderKey: TaskOrderKeySchema.optional().catch(undefined),
+  groupId: TaskGroupIdSchema.nullable().optional().catch(null),
   doneReason: ThreadDoneReasonSchema.nullable().default(null).catch(null),
   doneBy: ThreadDoneBySchema.nullable().optional().catch(null),
   folder: ThreadFolderSchema.nullable().optional().catch(null),

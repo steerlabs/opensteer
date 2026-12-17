@@ -50,6 +50,7 @@ export function taskView(
     color: task.color,
     pinned: task.pinned,
     orderKey: task.orderKey,
+    groupId: task.groupId,
     ...(task.folder ? { folder: task.folder } : {}),
     revision: task.revision,
     status: task.status,

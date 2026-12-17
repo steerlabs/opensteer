@@ -160,6 +160,13 @@ export * from "./device-driver-store.js";
 export { deviceOwnershipIn } from "./machine-ownership.js";
 
 export type { DeviceRemovalEffects } from "./device-removal-store.js";
+export {
+  createTaskGroup,
+  deleteTaskGroup,
+  moveTaskGroup,
+  readTaskGroups,
+  renameTaskGroup,
+} from "./task-groups.js";
 export { placeThread, type PlaceThreadInput, type PlaceThreadResult } from "./task-placement.js";
 export {
   decodeTaskCursor,

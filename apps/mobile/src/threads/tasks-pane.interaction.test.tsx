@@ -2,12 +2,22 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { phoneSentence, type SentencePart } from "@opensteer/client/host";
+import { taskList, phoneSentence, type SentencePart } from "@opensteer/client/host";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 
 vi.mock("react-native-reanimated", async () => ({
   default: { FlatList: (await import("react-native")).FlatList },
 }));
+vi.mock("../ui/mobile-client-context.js", async () => {
+  const { createCollapsedTaskGroups } = await import("../client/collapsed-task-groups.js");
+  const { MemoryPrivateFilesystem } = await import("@opensteer/client/test-support");
+  const collapsedTaskGroups = createCollapsedTaskGroups(
+    new MemoryPrivateFilesystem(),
+    "/groups.json",
+  );
+  return { useMobileClient: () => ({ collapsedTaskGroups }) };
+});
+vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
 vi.mock("../ui/motion.js", () => ({ move: undefined }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 vi.mock("@opensteer/client/react", async (load) => ({
@@ -35,8 +45,13 @@ vi.mock("react-native", () => ({
       {props.ListFooterComponent}
     </div>
   ),
-  Pressable: (props: { children?: ReactNode; onPress?: () => void; disabled?: boolean }) => (
-    <button disabled={props.disabled} onClick={props.onPress}>
+  Pressable: (props: {
+    accessibilityLabel?: string;
+    children?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+  }) => (
+    <button aria-label={props.accessibilityLabel} disabled={props.disabled} onClick={props.onPress}>
       {props.children}
     </button>
   ),
@@ -56,6 +71,8 @@ vi.mock("../ui/screen.js", () => ({
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("./task-row.js", () => ({
+  AskingDot: () => null,
+  PlainMark: () => null,
   setTaskDone: vi.fn(),
   TaskRowView: ({ row, origin }: { row: { title: string }; origin?: readonly SentencePart[] }) => (
     <span data-task>
@@ -198,6 +215,43 @@ it("keeps direct tasks out of Tasks, keeps them searchable, and names a person's
     expect(node.textContent).toContain("Find flights to Lisbon");
   } finally {
     await act(async () => root.unmount());
+    client.dispose();
+  }
+});
+
+it("opens only groups with matches and restores the collapsed list after search", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  await client.load();
+  const sales = await client.createTaskGroup("Sales");
+  await client.createTaskGroup("Hiring");
+  const first = taskList(client.getSnapshot()).open.find((row) => !row.done)!;
+  await client.placeTask(first.threadId, { pinned: false, groupId: sales, after: null });
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const draw = (query: string) =>
+    act(async () =>
+      root.render(
+        <TasksPane deploymentId="test" hostClient={client} query={query} onOpenTask={() => {}} />,
+      ),
+    );
+  try {
+    await draw("");
+    expect(node.textContent).toContain("Hiring");
+    expect(node.textContent).toContain("No open tasks");
+    const header = node.querySelector<HTMLButtonElement>('[aria-label^="Sales, 1 task"]')!;
+    act(() => header.click());
+    expect(node.textContent).not.toContain(first.title);
+    await draw(first.title);
+    expect(node.textContent).toContain(first.title);
+    expect(node.textContent).toContain("Sales");
+    expect(node.textContent).not.toContain("Hiring");
+    await draw("sales");
+    expect(node.textContent).toContain(first.title);
+    await draw("");
+    expect(node.textContent).not.toContain(first.title);
+    expect(node.textContent).toContain("Hiring");
+  } finally {
+    act(() => root.unmount());
     client.dispose();
   }
 });

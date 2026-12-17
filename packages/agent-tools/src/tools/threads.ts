@@ -11,6 +11,7 @@ import {
   MessageIdSchema,
   PhoneContentPartSchema,
   RunIdSchema,
+  TaskGroupIdSchema,
   ModelSelectionSchema,
   ProviderSessionIdSchema,
   ThreadAccessModeSchema,
@@ -105,6 +106,7 @@ export const opensteer_task_list = defineAgentTool({
     cursor: CursorSchema.optional(),
     done: z.boolean().optional(),
     folder: ThreadFolderSchema.optional(),
+    groupId: TaskGroupIdSchema.optional(),
     hasPendingRequests: z.boolean().optional(),
     limit: z.number().int().min(1).max(50).default(25),
     parentTaskId: ThreadIdSchema.optional(),
@@ -359,7 +361,12 @@ export const opensteer_task_create = defineAgentTool({
   input: z
     .strictObject(opensteer_task_delegate.input.shape)
     .omit({ taskId: true, places: true, topLevel: true })
-    .safeExtend({ operationKey: OperationKeySchema.optional() }),
+    .safeExtend({
+      groupId: TaskGroupIdSchema.optional().describe(
+        "The person's group it is listed in: opensteer_state settings → taskGroups[].id.",
+      ),
+      operationKey: OperationKeySchema.optional(),
+    }),
   output: opensteer_task_delegate.output,
   access: "write",
   callers: ["run", "program", "connection"] as const,

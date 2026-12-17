@@ -968,6 +968,7 @@ type OpensteerRootParamList = {
     readonly deploymentId: string;
     readonly compose?: boolean | undefined;
     readonly folder?: string | undefined;
+    readonly groupId?: string | undefined;
   };
   readonly Deployment: { readonly deploymentId: string };
   readonly NotificationsIntro: undefined;

@@ -157,7 +157,7 @@ export function connectionStateAreas(
 const stateAreaWords: Readonly<Record<StateArea, string>> = {
   view: "view: the foreground app during a live call.",
   settings:
-    "settings: owner name, model and access defaults, quietTaskDays and idleCompactionPolicy.",
+    "settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy and taskGroups.",
   ui: "ui: Home source revision and interface builds.",
   connections:
     "connections: connected agents (other AI apps the person connected) and what each may use.",

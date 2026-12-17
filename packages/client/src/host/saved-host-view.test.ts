@@ -78,6 +78,22 @@ it("bounds Unicode subjects and keeps the first fifty as the list draws them: pi
     client.dispose();
   }
 });
+it("saves each task under the heading it stood under, the person's groups after the rest", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    await client.load();
+    const [first, second] = projectSavedTasks(client.getSnapshot()).filter(
+      ({ group }) => group === "open",
+    );
+    const sales = await client.createTaskGroup("Sales");
+    await client.placeTask(first!.id, { pinned: false, groupId: sales, after: null });
+    const open = projectSavedTasks(client.getSnapshot()).filter(({ group }) => group === "open");
+    expect(open[0]).toEqual(second);
+    expect(open.at(-1)).toEqual({ ...first, groupName: "Sales" });
+  } finally {
+    client.dispose();
+  }
+});
 it("binds saved rows to the expected Host, epoch and login", () => {
   const scope = {
     schema: 3 as const,

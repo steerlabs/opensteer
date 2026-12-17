@@ -18,6 +18,7 @@ import {
   CompactionSendChoiceSchema,
   MessageContentSchema,
   ModelSelectionSchema,
+  TaskGroupIdSchema,
   ThreadAccessModeSchema,
   ThreadFolderSchema,
 } from "@opensteer/core";
@@ -51,6 +52,7 @@ export const SavedTaskStartSchema = z.strictObject({
     environmentId: z.string().min(1).max(200),
     folder: ThreadFolderSchema.optional(),
     generateTitle: z.literal(true),
+    groupId: TaskGroupIdSchema.optional(),
     harnessInstanceId: z.string().min(1).max(200),
     idempotencyKey: z.string().min(1).max(200),
     modelSelection: ModelSelectionSchema,
@@ -184,9 +186,13 @@ export async function startTask(input: {
   let threadId = start.threadId;
   if (threadId === undefined) {
     try {
-      const { folder, ...restCreation } = start.creation;
+      const { folder, groupId, ...creation } = start.creation;
       threadId = (
-        await input.createThread(folder !== undefined ? { ...restCreation, folder } : restCreation)
+        await input.createThread({
+          ...creation,
+          ...(folder === undefined ? {} : { folder }),
+          ...(groupId === undefined ? {} : { groupId }),
+        })
       ).id;
     } catch (error) {
       const failure = classifyClientFailure(error);

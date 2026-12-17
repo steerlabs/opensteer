@@ -290,6 +290,7 @@ vi.mock("../threads/task-row.js", () => ({
   ),
 }));
 vi.mock("../ui/mobile-client-context.js", () => {
+  const empty = new Set();
   const quiet = { getSnapshot: () => null, subscribe: () => () => undefined };
   const rows = [{ deploymentId: "dep_1", signIn: null, status: "connected" }];
   const client = {
@@ -299,6 +300,7 @@ vi.mock("../ui/mobile-client-context.js", () => {
       getSummaryVersion: () => 0,
     },
     getSnapshot: () => ({ rows }),
+    collapsedTaskGroups: { ...quiet, getSnapshot: () => empty },
     quietSeen: quiet,
     subscribe: () => () => undefined,
   };
@@ -399,6 +401,7 @@ async function panel(host: HostClient, visible = true) {
     close: vi.fn(),
     onDeployment: vi.fn(),
     onHome: vi.fn(),
+    onNewTaskInGroup: vi.fn(),
     onOpenDone: vi.fn(),
     onOpenScheduled: vi.fn(),
     onAgents: vi.fn(),

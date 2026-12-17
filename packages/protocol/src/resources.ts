@@ -2,6 +2,7 @@ import {
   BrowserSessionIdSchema,
   ExecutionPreferencesViewSchema,
   QuietTaskDaysSchema,
+  TaskGroupListSchema,
   TabIdSchema,
   utf8ByteLength,
 } from "@opensteer/core";
@@ -109,6 +110,8 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
     settings: PersonalSettingsViewSchema,
     quietTaskDays: QuietTaskDaysSchema,
     executionPreferences: ExecutionPreferencesViewSchema,
+    /** The person's task groups in their order. Absent from Homes without `task-groups-v1`. */
+    taskGroups: TaskGroupListSchema.optional(),
   }),
   z.object({ kind: z.literal("identity"), identity: IdentityConfigViewSchema }),
   z.object({

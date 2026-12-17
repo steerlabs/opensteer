@@ -17,6 +17,7 @@ import type { Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import { personalDeploymentOwner } from "./machine-store.js";
 import { systemPrincipalId } from "./store-primitives.js";
+import { readTaskGroups } from "./task-groups.js";
 
 export async function insertPersonalSettings(
   transaction: Kysely<DatabaseSchema>,
@@ -109,6 +110,7 @@ export async function findPersonalSettings(database: Kysely<DatabaseSchema>) {
 export async function readPersonalSettings(database: Kysely<DatabaseSchema>, owner: UserId) {
   const row = await settingsRow(database).where("ownerId", "=", owner).executeTakeFirst();
   return {
+    taskGroups: await readTaskGroups(database, owner),
     settings: settingsOf(row),
     executionPreferences: row
       ? ExecutionPreferencesSchema.parse(row.executionPreferences)

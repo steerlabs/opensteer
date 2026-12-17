@@ -3957,6 +3957,88 @@ describe("task lists from the shell and its pages", () => {
     }
   });
 
+  it("reads the whole open list once the person has groups, and only then", async () => {
+    const settled = Array.from({ length: 25 }, (_, index) => ({
+      ...task,
+      id: createId("thread"),
+      status: "idle" as const,
+      askedAt: minutesBefore(index),
+    }));
+    const host = scriptedHost({
+      tasks: settled,
+      lists: { recentTaskIds: settled.map(({ id }) => id), nextBefore: "page-0" },
+    });
+    const seed = new MockHostClient({ latencyMs: 0 }).getSnapshot();
+    let taskGroups: readonly object[] = [];
+    let revision = 0;
+    const reads: string[] = [];
+    const pages = [0, 1, 2].map((page) =>
+      Array.from({ length: 50 }, (_, index) => ({
+        id: createId("thread"),
+        askedAt: minutesBefore(1_000 + page * 50 + index),
+      })),
+    );
+    const client = scriptedClient(host, async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/resources.detail.get"))
+        return Response.json({
+          ok: true,
+          data: {
+            revision: String(++revision),
+            data: {
+              kind: "settings",
+              settings: seed.personalSettings,
+              quietTaskDays: seed.quietTaskDays,
+              executionPreferences: seed.executionPreferences,
+              taskGroups,
+            },
+            next: null,
+          },
+        });
+      if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
+      const before = JSON.parse(url.searchParams.get("input") ?? "{}").before as string;
+      reads.push(before);
+      const page = Number(before.split("-")[1]);
+      return taskPageResponse(host, pages[page]!, {
+        nextBefore: page < 2 ? `page-${page + 1}` : null,
+        totalItems: 175,
+      });
+    });
+    const listed = () => client.getSnapshot().tasks?.entries.length;
+    try {
+      await client.load();
+      await client.refresh({ resources: ["settings"] });
+      expect(client.getSnapshot().taskGroups).toEqual([]);
+      expect(reads).toEqual([]);
+      taskGroups = [{ id: createId("taskGroup"), name: "Sales" }];
+      await client.refresh({ resources: ["settings"] });
+      await vi.waitFor(() =>
+        expect(client.getSnapshot().tasks?.entries, "the list was never read whole").toHaveLength(
+          175,
+        ),
+      );
+      expect(reads).toEqual(["page-0", "page-1", "page-2"]);
+      expect(client.getSnapshot().tasks?.window.hasMore).toBe(false);
+
+      // The Host repairs the shell: the list is read whole again, and never shrinks meanwhile.
+      reads.length = 0;
+      const lengths = new Set<number | undefined>();
+      const stop = client.subscribe(() => lengths.add(listed()));
+      host.repairShell(settled);
+      await vi.waitFor(() => expect(reads).toEqual(["page-0", "page-1", "page-2"]));
+      await vi.waitFor(() => expect(client.getSnapshot().tasks?.window.hasMore).toBe(false));
+      stop();
+      expect([...lengths]).toEqual([175]);
+
+      // Another device finished all but five of them: the rest leave, with no page to replace them.
+      const left = settled.slice(0, 5);
+      host.repairShell(left, { recentTaskIds: left.map(({ id }) => id), nextBefore: null });
+      await vi.waitFor(() => expect(listed(), "finished tasks stayed listed").toBe(5));
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("lists every running task, paging those past the shell's active window", async () => {
     const shown = Array.from({ length: 2 }, (_, index) => ({
       ...task,
@@ -6321,6 +6403,120 @@ test("a person's moves reach the Home one at a time, in the order they made them
     await vi.waitFor(() => expect(client.getSnapshot().taskPlacements).toBeUndefined());
     // Where the person last put it, as the Home keeps it.
     expect(open().slice(0, 3)).toEqual([first, second, task]);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
+test("a person's groups change at once, go to the Home in turn, and step back when refused", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(mock);
+  let refuse = false;
+  let holding: PromiseWithResolvers<void> | null = null;
+  const sent: string[] = [];
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-arrangement-v1", "task-groups-v1"],
+    fetch: async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const command =
+        new URL(url).pathname.endsWith("/commands.dispatch") && typeof init?.body === "string"
+          ? (/"type":"(task\.group\.[a-z]+)"/u.exec(init.body)?.[1] ?? null)
+          : null;
+      if (command) {
+        sent.push(command);
+        if (holding) await holding.promise;
+        if (refuse)
+          return Response.json(
+            { ok: false, error: { code: "conflict", message: "No.", retryable: false } },
+            { status: 409 },
+          );
+      }
+      return host.fetch(input, init);
+    },
+    webSocketFactory: host.connect,
+  });
+  const names = () => client.getSnapshot().taskGroups?.map(({ name }) => name);
+  const inGroup = (groupId: string) =>
+    taskList(client.getSnapshot())
+      .groups.find(({ id }) => id === groupId)
+      ?.rows.map(({ threadId }) => threadId);
+  try {
+    await client.load();
+    expect(client.getSnapshot().taskGroupsAvailable).toBe(true);
+    await vi.waitFor(() => expect(names()).toEqual([]));
+    const sales = await client.createTaskGroup("  Sales  ");
+    const hiring = await client.createTaskGroup("Hiring");
+    expect(names()).toEqual(["Sales", "Hiring"]);
+    // A name already in use is that group, not a second one.
+    expect(await client.createTaskGroup("sales")).toBe(sales);
+    expect(names()).toEqual(["Sales", "Hiring"]);
+
+    const [task] = taskList(client.getSnapshot()).open.map(({ threadId }) => threadId);
+    const placed = client.placeTask(task!, { pinned: false, groupId: sales, after: null });
+    expect(inGroup(sales)).toEqual([task]);
+    await placed;
+    await vi.waitFor(() => expect(client.getSnapshot().taskPlacements).toBeUndefined());
+    expect(inGroup(sales)).toEqual([task]);
+
+    // Two quick changes both show; the second waits for the Home to answer the first.
+    sent.length = 0;
+    holding = Promise.withResolvers<void>();
+    const release = holding;
+    const renamed = client.renameTaskGroup(sales, " Deals ");
+    const moved = client.moveTaskGroup(hiring, null);
+    expect(names()).toEqual(["Hiring", "Deals"]);
+    await vi.waitFor(() => expect(sent).toEqual(["task.group.rename"]));
+    holding = null;
+    release.resolve();
+    await Promise.all([renamed, moved]);
+    expect(sent).toEqual(["task.group.rename", "task.group.move"]);
+    expect(names()).toEqual(["Hiring", "Deals"]);
+
+    // Refused, the group is back, with its task still in it.
+    refuse = true;
+    const refused = client.deleteTaskGroup(sales);
+    expect(names()).toEqual(["Hiring"]);
+    expect(taskList(client.getSnapshot()).open[0]?.threadId).toBe(task);
+    await expect(refused).rejects.toThrow();
+    expect(names()).toEqual(["Hiring", "Deals"]);
+    expect(inGroup(sales)).toEqual([task]);
+
+    refuse = false;
+    await client.deleteTaskGroup(sales);
+    expect(names()).toEqual(["Hiring"]);
+    expect(taskList(client.getSnapshot()).open.map(({ threadId }) => threadId)).toContain(task);
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
+test("a Home from before groups is never sent one", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(mock);
+  const places: string[] = [];
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["task-arrangement-v1"],
+    fetch: async (input, init) => {
+      if (typeof init?.body === "string" && init.body.includes('"thread.place"'))
+        places.push(init.body);
+      return host.fetch(input, init);
+    },
+    webSocketFactory: host.connect,
+  });
+  try {
+    await client.load();
+    expect(client.getSnapshot().taskGroupsAvailable).toBe(false);
+    const last = taskList(client.getSnapshot()).open.at(-1)!.threadId;
+    await client.placeTask(last, { pinned: false, groupId: null, after: null });
+    expect(places).toHaveLength(1);
+    expect(places[0]).not.toContain("groupId");
+    await expect(client.createTaskGroup("Sales")).rejects.toThrow(
+      "This Home does not support groups",
+    );
   } finally {
     client.dispose();
     host.dispose();

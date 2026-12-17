@@ -70,6 +70,21 @@ export interface TaskRow {
   readonly askedAt: string;
   /** In the person's Pinned list, or put there and not yet answered. */
   readonly pinned: boolean;
+  /** The person's group it is in, or was just put in. A Pinned or Done task keeps its group. */
+  readonly groupId: string | null;
+}
+
+/** One of the person's groups, and its tasks of the open list. */
+export interface TaskGroupRows {
+  readonly id: string;
+  readonly name: string;
+  readonly rows: readonly TaskRow[];
+}
+
+/** The part of a list a task stands in: Pinned, one group, or the open tasks in none. */
+export interface TaskSection {
+  readonly pinned: boolean;
+  readonly groupId: string | null;
 }
 
 export interface TaskList {
@@ -77,10 +92,12 @@ export interface TaskList {
   readonly pinned: readonly TaskRow[];
   /**
    * Every other open task, working or not, in the order the person put them, each new one on
-   * top. Nothing moves a task but the person. A Done task with something unread, or open on this
-   * screen, keeps its place until it is read.
+   * top: those in no group first, then each group's. Nothing moves a task but the person. A Done
+   * task with something unread, or open on this screen, keeps its place until it is read.
    */
   readonly open: readonly TaskRow[];
+  /** Every one of the person's groups, in their order, empty ones too. */
+  readonly groups: readonly TaskGroupRows[];
   /** Done tasks the reader has seen and closed, newest Done first. */
   readonly done: readonly TaskRow[];
   /** How many tasks are working right now. */
@@ -110,6 +127,7 @@ const taskListSourceKeys = [
   "harnesses",
   "runQueue",
   "taskPlacements",
+  "taskGroups",
 ] as const satisfies readonly (keyof HostSnapshot)[];
 
 export type TaskListSource = Pick<HostSnapshot, (typeof taskListSourceKeys)[number]>;
@@ -255,13 +273,14 @@ function arrange(
       lastVisitedAt: snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt,
     }),
   );
+  const groups = new Map<string, TaskRow[]>((snapshot.taskGroups ?? []).map(({ id }) => [id, []]));
   // Merged in list order, which the sections below keep.
   const entries = mergeTaskEntries(tasks?.entries ?? [], activeTasks, unreadDone).filter(
     ({ thread }) => thread.listed && thread.purpose === "task",
   );
   const asks = attributedRequests(snapshot, entries);
   const pinned: TaskRow[] = [];
-  const open: TaskRow[] = [];
+  const ungrouped: TaskRow[] = [];
   const done: TaskRow[] = [];
   const { openThreadId, previous } = options;
   const previousRows = taskRows.get(snapshot.tabs);
@@ -271,39 +290,62 @@ function arrange(
     previous?.open.some(({ threadId, done }) => done && threadId === openThreadId) === true;
   let running = 0;
   for (const entry of entries) {
-    const next = rowOf(snapshot, entry, asks.get(entry.thread.id) ?? []);
+    const next = rowOf(snapshot, entry, asks.get(entry.thread.id) ?? [], groups);
     const held = previousRows?.get(next.threadId);
     const row = held && sameTaskRow(held, next) ? held : next;
     nextRows.set(row.threadId, row);
     if (row.tone === "working") running++;
+    const section = (row.groupId === null ? undefined : groups.get(row.groupId)) ?? ungrouped;
     if (row.done)
-      (row.unread || (holdOpen && row.threadId === openThreadId) ? open : done).push(row);
-    else (row.pinned ? pinned : open).push(row);
+      (row.unread || (holdOpen && row.threadId === openThreadId) ? section : done).push(row);
+    else (row.pinned ? pinned : section).push(row);
   }
   taskRows.set(snapshot.tabs, nextRows);
-  placePending(pinned, open, snapshot.taskPlacements);
+  placePending([pinned, ungrouped, ...groups.values()], snapshot.taskPlacements);
   // `sort` mutates the fresh array above, which Hermes needs because it lacks the change-by-copy
   // array methods.
   done.sort(newestDone);
-  return { pinned, open, done, running, hasMore: tasks?.window.hasMore ?? false };
+  return {
+    pinned,
+    open: groups.size === 0 ? ungrouped : [...ungrouped, ...[...groups.values()].flat()],
+    groups: (snapshot.taskGroups ?? []).map(({ id, name }) => ({
+      id,
+      name,
+      rows: groups.get(id)!,
+    })),
+    done,
+    running,
+    hasMore: tasks?.window.hasMore ?? false,
+  };
+}
+
+/** The rows of one section, in the order it draws them. */
+export function taskSection(
+  list: Pick<TaskList, "pinned" | "open" | "groups">,
+  section: TaskSection,
+): readonly TaskRow[] {
+  if (section.pinned) return list.pinned;
+  if (section.groupId !== null)
+    return list.groups.find(({ id }) => id === section.groupId)?.rows ?? [];
+  return list.groups.length === 0 ? list.open : list.open.filter(({ groupId }) => groupId === null);
 }
 
 /**
  * Shows each placement the Home has not answered yet exactly where the person put it: directly
- * below its `after`, or atop its section, in the order they were made. A row already in its
- * section by its pending `pinned` (`rowOf`) moves within it. One whose `after` has left that
- * section stays where its key puts it until the Home answers, as the Home refuses it then.
+ * below its `after`, or atop its section, in the order they were made. A row is already in its
+ * section by its pending `pinned` and `groupId` (`rowOf`), so it moves within it. One whose
+ * `after` has left that section stays where its key puts it until the Home answers, as the Home
+ * refuses it then.
  */
 function placePending(
-  pinned: TaskRow[],
-  open: TaskRow[],
+  sections: readonly TaskRow[][],
   placements: ReadonlyMap<string, TaskPlacement> | undefined,
 ): void {
   if (placements === undefined || placements.size === 0) return;
   for (const [threadId, placement] of placements) {
-    const section = placement.pinned ? pinned : open;
+    const section = sections.find((rows) => rows.some((row) => row.threadId === threadId));
+    if (!section) continue;
     const from = section.findIndex((row) => row.threadId === threadId);
-    if (from < 0) continue;
     const [row] = section.splice(from, 1);
     const after =
       placement.after === null
@@ -320,28 +362,17 @@ function newestDone(left: TaskRow, right: TaskRow): number {
   );
 }
 
-/** Whether a person may move this row: an open task, on a Home that arranges lists. */
-export function taskArrangeable(
-  snapshot: Pick<HostSnapshot, "taskArrangementAvailable">,
-  row: Pick<TaskRow, "done">,
-): boolean {
-  return snapshot.taskArrangementAvailable === true && !row.done;
-}
-
 /**
- * Where dropping `threadId` at `index` of a section puts it. `index` counts that section's rows
- * as drawn, the dropped task left out; it goes below the nearest open task above that place.
+ * Whether a person may put their open tasks in order: on a Home that arranges lists, once their
+ * groups have arrived. Before then the list cannot say which group a task is in.
  */
-export function taskPlacement(
-  list: Pick<TaskList, "pinned" | "open">,
-  threadId: string,
-  pinned: boolean,
-  index: number,
-): TaskPlacement {
-  const rows = (pinned ? list.pinned : list.open).filter((row) => row.threadId !== threadId);
-  for (let at = Math.min(index, rows.length) - 1; at >= 0; at--)
-    if (!rows[at]!.done) return { pinned, after: rows[at]!.threadId };
-  return { pinned, after: null };
+export function tasksArrangeable(
+  snapshot: Pick<HostSnapshot, "taskArrangementAvailable" | "taskGroupsAvailable" | "taskGroups">,
+): boolean {
+  return (
+    snapshot.taskArrangementAvailable === true &&
+    (snapshot.taskGroupsAvailable !== true || snapshot.taskGroups !== null)
+  );
 }
 
 /**
@@ -349,17 +380,19 @@ export function taskPlacement(
  * between; null at the section's end or for a task no section can move.
  */
 export function taskStep(
-  list: Pick<TaskList, "pinned" | "open">,
+  list: Pick<TaskList, "pinned" | "open" | "groups">,
   threadId: string,
   step: -1 | 1,
 ): TaskPlacement | null {
-  const pinned = list.pinned.some((row) => row.threadId === threadId);
-  if (!pinned && !list.open.some((row) => row.threadId === threadId && !row.done)) return null;
-  const rows = (pinned ? list.pinned : list.open).filter((row) => !row.done);
+  const moved = [...list.pinned, ...list.open].find((row) => row.threadId === threadId);
+  if (!moved || moved.done) return null;
+  const rows = taskSection(list, moved).filter((row) => !row.done);
   const at = rows.findIndex((row) => row.threadId === threadId) + step;
   if (at < 0 || at >= rows.length) return null;
   const others = rows.filter((row) => row.threadId !== threadId);
-  return { pinned, after: at === 0 ? null : others[at - 1]!.threadId };
+  const after = at === 0 ? null : others[at - 1]!.threadId;
+  // Pinned says nothing of the task's group, which is where it goes back to.
+  return moved.pinned ? { pinned: true, after } : { pinned: false, groupId: moved.groupId, after };
 }
 
 function listedTasks(entries: readonly TaskEntry[]): ReadonlySet<string> {
@@ -397,8 +430,11 @@ function rowOf(
   snapshot: TaskListSource,
   entry: TaskEntry,
   asks: readonly WaitingRequest[],
+  groups: Pick<ReadonlySet<string>, "has">,
 ): TaskRow {
   const { thread } = entry;
+  const pending = snapshot.taskPlacements?.get(thread.id);
+  const groupId = (pending?.groupId === undefined ? thread.groupId : pending.groupId) ?? null;
   const held = snapshot.threads.find(({ id }) => id === thread.id) ?? thread;
   const originConnectionId = thread.originConnectionId ?? held.originConnectionId;
   const work = taskWorkView(thread);
@@ -439,7 +475,9 @@ function rowOf(
     quiet: stopped && !unread,
     askedAt: thread.askedAt,
     // Done takes a task out of Pinned, whatever a stale copy says.
-    pinned: !done && (snapshot.taskPlacements?.get(thread.id)?.pinned ?? place.pinned),
+    pinned: !done && (pending?.pinned ?? place.pinned),
+    // A group the person no longer has was deleted, and its tasks are in none.
+    groupId: groupId !== null && groups.has(groupId) ? groupId : null,
   };
 }
 
@@ -575,7 +613,8 @@ export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
     left.quietlyDone === right.quietlyDone &&
     left.canBeDone === right.canBeDone &&
     left.askedAt === right.askedAt &&
-    left.pinned === right.pinned
+    left.pinned === right.pinned &&
+    left.groupId === right.groupId
   );
 }
 
@@ -788,9 +827,10 @@ export function doneTaskList(snapshot: TaskListSource, deploymentId?: string): D
   if (!snapshot.quietTasksAvailable) return null;
   const list = snapshot.doneTasks[deploymentId ?? mainDoneTasks];
   if (!list) return null;
+  const groups = new Set<string>(snapshot.taskGroups?.map(({ id }) => id));
   const rows = list.entries
     .filter(({ thread }) => thread.listed && thread.doneAt !== null)
-    .map((entry) => rowOf(snapshot, entry, []))
+    .map((entry) => rowOf(snapshot, entry, [], groups))
     .filter((row) => row.done && !row.unread)
     // Pages merge in asked order; Done reads newest Done first.
     .sort(

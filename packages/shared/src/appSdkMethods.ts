@@ -23,6 +23,7 @@ export const appSdkMethods = `
     done:task.doneAt!=null,
     accessMode:task.accessMode??'approval-required',
     folder:task.folder??null,
+    groupId:task.groupId??null,
     icon:task.icon??null,
     color:task.color??'slate',
     pendingRequestCount:task.pendingRequests,
@@ -49,7 +50,7 @@ export const appSdkMethods = `
     options?.idempotencyKey?{idempotencyKey:options.idempotencyKey,idempotencyStep:command.type}:undefined,
   );
   const typedMethods=Object.freeze({
-    'tasks.list':async({limit=50,includeDone,query,folder})=>{
+    'tasks.list':async({limit=50,includeDone,query,folder,groupId})=>{
       if(!Number.isInteger(limit)||limit<1||limit>200)throw sdkError('bad_request','Use a task limit from 1 to 200.');
       const tasks=await pageItems(async(cursor,count)=>{
         const page=await homeToolValue('opensteer_task_list',{
@@ -58,6 +59,7 @@ export const appSdkMethods = `
           ...(includeDone?{}:{done:false}),
           ...(query?.trim()?{query}:{}),
           ...(folder?{folder}:{}),
+          ...(groupId?{groupId}:{}),
         });
         return {items:page.tasks,cursor:page.nextCursor};
       },limit);
@@ -83,13 +85,14 @@ export const appSdkMethods = `
       const result=await command({type:'thread.sendMessage',threadId:taskId,delivery:'queue',content:[{type:'text',text}]},options);
       return result.status==='done'?{accepted:true}:result;
     },
-    'tasks.update':async({taskId,title,done,icon},options)=>{
+    'tasks.update':async({taskId,title,done,icon,groupId},options)=>{
       const updates=[
         ...(title===undefined?[]:[{type:'thread.rename',threadId:taskId,title}]),
         ...(done===undefined?[]:[{type:'thread.done.set',threadId:taskId,done}]),
         ...(icon===undefined?[]:[{type:'thread.icon.set',threadId:taskId,icon}]),
+        ...(groupId===undefined?[]:[{type:'thread.group.set',threadId:taskId,groupId}]),
       ];
-      if(!updates.length)throw sdkError('bad_request','Specify at least one field to update (title, done, or icon).');
+      if(!updates.length)throw sdkError('bad_request','Specify at least one field to update (title, done, icon, or groupId).');
       for(const update of updates){
         const result=await command(update,options);
         if(result.status!=='done')return result;

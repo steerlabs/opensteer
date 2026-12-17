@@ -101,6 +101,8 @@ import {
   type PersonName,
   RunIdSchema,
   SequenceSchema,
+  TaskGroupIdSchema,
+  normalizeTaskGroupName,
   ThreadIdSchema,
   ThreadTitleSchema,
   TimeZoneSchema,
@@ -188,6 +190,7 @@ import {
 import { PlaceActivityStore } from "./place-activity.js";
 import { placeByKey } from "./places.js";
 import { compareTaskOrder, mergeTaskEntries } from "./task-entries.js";
+import { movedTaskGroup, TaskGroupChanges, type TaskGroupChange } from "./task-groups.js";
 import { FencedReads, type FencedRead } from "./fenced-reads.js";
 import { threadStopTarget } from "./thread-activity.js";
 import { isThreadUnread } from "./thread-unread.js";
@@ -371,13 +374,7 @@ export class HttpHostClient {
   /** Counts shell cuts: a repair or a new attach replaces the rows pages were read against. */
   #shellCut = 0;
   /** Open tasks read past the shell's settled window, the cut they extend, and where they go on. */
-  #openPages:
-    | {
-        readonly cut: number;
-        readonly entries: readonly TaskEntry[];
-        readonly window: { readonly nextBefore: string | null; readonly hasMore: boolean };
-      }
-    | undefined;
+  #openPages: OpenTaskPages | undefined;
   /** Running and waiting tasks past the shell's active window, and where they go on. */
   #activePages: readonly TaskEntry[] = [];
   #activeCursor: string | null = null;
@@ -907,6 +904,7 @@ export class HttpHostClient {
    * the list the one before it made, so a later move must not reach the Home first.
    */
   #placing: Promise<unknown> = Promise.resolve();
+  readonly #taskGroups = new TaskGroupChanges();
 
   #activeThreadId: string | null = null;
   readonly #random: () => number;
@@ -946,7 +944,7 @@ export class HttpHostClient {
           { signal },
         );
       },
-      apply: (pages) => this.#applyResource(pages),
+      apply: (pages, revision) => this.#applyResource(pages, revision),
       // Signed out, nothing can be read; signing in attaches, which reads what is watched.
       canRead: () =>
         this.#visibility !== "background" && this.#snapshot.session !== "authentication-required",
@@ -1431,6 +1429,14 @@ export class HttpHostClient {
       !this.#capabilities?.includes("task-message-model-v1")
     ) {
       const { taskModel: _taskModel, ...rest } = command;
+      return rest;
+    }
+    if (
+      (command.type === "thread.create" || command.type === "thread.place") &&
+      command.groupId !== undefined &&
+      !this.#capabilities?.includes("task-groups-v1")
+    ) {
+      const { groupId: _groupId, ...rest } = command;
       return rest;
     }
     if (!this.#capabilities?.includes("unified-phones-v1")) {
@@ -2076,6 +2082,7 @@ export class HttpHostClient {
     this.#threadIcons.clear();
     this.#taskPlacements.clear();
     this.#taskPlacementView = undefined;
+    this.#taskGroups.clear();
     this.#environmentCatalogs.clear();
     this.#bodies.clear();
     this.#clearAttachmentReads();
@@ -2316,9 +2323,11 @@ export class HttpHostClient {
     const replaced = old?.snapshot?.recentTaskIds !== shell.recentTaskIds;
     if (replaced) {
       // Pages were read against the old rows: they are read again, to the depth the person had
-      // loaded, from the new cut's cursors. Until then the old pages stay on screen.
+      // loaded, from the new cut's cursors. Until then the old pages stay on screen; where this
+      // cut needs no page, nothing would replace them, so they go now.
       this.#shellCut++;
       this.#removedTasks.clear();
+      if (!this.#needsOpenPage(undefined, shell)) this.#openPages = undefined;
       this.#activePages = [];
       this.#activeCursor = shell.activeNextBefore;
     }
@@ -2381,6 +2390,7 @@ export class HttpHostClient {
               ...(row.folder === undefined ? {} : { folder: row.folder }),
               ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
               ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
+              ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
               status: row.status,
               work: row.work ?? idleTaskWork,
               doneAt: row.doneAt,
@@ -2736,13 +2746,14 @@ export class HttpHostClient {
     pages: readonly import("zod").infer<
       typeof import("@opensteer/protocol/resources").PersonalResourceDataSchema
     >[],
+    revision: string,
   ) {
     const first = pages[0];
     if (!first) return;
     if (first.kind === "tab" || first.kind === "tab-layout") return this.#applyTabResource(pages);
     let snapshot = this.#snapshot;
     pages.forEach((data, index) => {
-      snapshot = this.#resourcePage(snapshot, data, index > 0);
+      snapshot = this.#resourcePage(snapshot, data, index > 0, revision);
     });
     if (first.kind === "harness-catalog")
       snapshot = {
@@ -2784,6 +2795,8 @@ export class HttpHostClient {
       snapshot.personalSettings !== null &&
       snapshot.can?.createTasks === false;
     if (snapshot !== this.#snapshot) this.#update(snapshot);
+    // The person's groups arrive with their settings, and ask for more of the list (`#openTarget`).
+    if (first.kind === "settings") this.#requestTaskReads();
     if (justOpened) this.#stream.repairShell();
   }
 
@@ -2894,6 +2907,7 @@ export class HttpHostClient {
       typeof import("@opensteer/protocol/resources").PersonalResourceDataSchema
     >,
     append: boolean,
+    revision: string,
   ): HostSnapshot {
     switch (data.kind) {
       case "plugin-engine":
@@ -2904,6 +2918,8 @@ export class HttpHostClient {
           ...snapshot,
           personalSettings: data.settings,
           quietTaskDays: data.quietTaskDays,
+          // A revision is the sequence the kind last changed at, with a boot's own count after it.
+          taskGroups: this.#taskGroups.read(data.taskGroups ?? null, revision.split(".", 1)[0]!),
           executionPreferences: data.executionPreferences,
           voiceThreadId: data.settings?.voiceThreadId ?? null,
         };
@@ -3894,6 +3910,7 @@ export class HttpHostClient {
         accessMode: input.accessMode,
         environmentId: input.environmentId,
         ...(input.folder ? { folder: input.folder } : {}),
+        ...(input.groupId ? { groupId: TaskGroupIdSchema.parse(input.groupId) } : {}),
         harnessInstanceId: input.harnessInstanceId,
         idempotencyKey: input.idempotencyKey ?? mutationIdempotencyKey("thread"),
         modelSelection: input.modelSelection,
@@ -4692,15 +4709,22 @@ export class HttpHostClient {
   readonly #tasksObserved = () =>
     !this.#disposed && this.#stream.ready && this.#visibility !== "background";
 
+  /**
+   * How many settled open tasks the list reads. A group shows its own tasks from anywhere in the
+   * person's order, so a person who has groups is read their whole open list, up to a bound only
+   * a list nothing ever leaves would reach.
+   */
+  #openTarget() {
+    return this.#snapshot.taskGroups?.length
+      ? Math.max(this.#openDepth, groupedTaskDepth)
+      : this.#openDepth;
+  }
+
   /** Starts the task reads the lists still need; each is one fenced job that reads to its depth. */
   #requestTaskReads() {
-    if (!this.#stream.shell.getSnapshot().synchronized || !this.#tasksObserved()) return;
-    const tasks = this.#snapshot.tasks;
-    if (
-      tasks?.window.hasMore &&
-      this.#settledInCut() < this.#openDepth &&
-      !this.#taskReads.busy("open")
-    )
+    const { snapshot: shell, synchronized } = this.#stream.shell.getSnapshot();
+    if (!shell || !synchronized || !this.#tasksObserved()) return;
+    if (!this.#taskReads.busy("open") && this.#needsOpenPage(this.#pagesInCut(), shell))
       void this.#requestOpen().catch(() => undefined);
     if (this.#activeCursor !== null && !this.#taskReads.busy("active"))
       void this.#taskReads
@@ -4812,39 +4836,59 @@ export class HttpHostClient {
     return `${this.#viewerGeneration}:${this.#shellCut}:${this.#doneOpens}`;
   }
 
-  /** Reads open tasks past the shell's settled window until `#openDepth` settled rows, or the end. */
+  /** Reads open tasks past the shell's settled window until `#openTarget` settled rows, or the end. */
   async #readOpen(read: FencedRead) {
+    let pages = this.#pagesInCut();
+    // An earlier cut's pages give way once this cut's are all read, so a long list never shrinks
+    // and grows again; with none on screen, each page shows as it arrives.
+    const replaces = pages === undefined && this.#openPages !== undefined;
     for (;;) {
-      const shell = this.#stream.shell.getSnapshot().snapshot;
-      if (!shell) return;
-      const pages = this.#openPages?.cut === this.#shellCut ? this.#openPages : undefined;
-      const window = pages?.window ?? {
-        nextBefore: shell.nextBefore,
-        hasMore: shell.nextBefore !== null,
-      };
-      if (!window.hasMore || window.nextBefore === null || this.#settledInCut() >= this.#openDepth)
-        return;
-      const page = await this.#taskPage({ before: window.nextBefore }, read);
+      const { snapshot: shell } = this.#stream.shell.getSnapshot();
+      const before = shell && this.#needsOpenPage(pages, shell);
+      if (!before) break;
+      const page = await this.#taskPage({ before }, read);
       if (!read.current()) return;
-      this.#openPages = {
+      pages = {
         cut: this.#shellCut,
         entries: mergeTaskEntries(pages?.entries ?? [], page.entries),
         window: { nextBefore: page.window.nextBefore, hasMore: page.window.hasMore },
       };
-      this.#publishTasks();
+      if (!replaces) this.#showOpenPages(pages);
     }
+    if (replaces && pages) this.#showOpenPages(pages);
   }
 
-  /** Settled open rows this cut holds: the shell's own and the pages read against it. */
-  #settledInCut() {
+  #showOpenPages(pages: OpenTaskPages) {
+    this.#openPages = pages;
+    this.#publishTasks();
+  }
+
+  /** The open pages read against this cut. */
+  #pagesInCut() {
+    return this.#openPages?.cut === this.#shellCut ? this.#openPages : undefined;
+  }
+
+  /**
+   * Where the next page of open tasks goes on from, after the shell's own rows and `pages` of its
+   * cut; null where the list has what it needs, or the Home has no more.
+   */
+  #needsOpenPage(
+    pages: OpenTaskPages | undefined,
+    shell: { readonly nextBefore: string | null },
+  ): string | null {
+    const next = pages ? (pages.window.hasMore ? pages.window.nextBefore : null) : shell.nextBefore;
+    return next !== null && this.#settledRows(pages) < this.#openTarget() ? next : null;
+  }
+
+  /** Settled open rows this cut holds: the shell's own and `pages` read against it. */
+  #settledRows(pages: OpenTaskPages | undefined) {
     const state = this.#stream.shell.getSnapshot();
     const ids = new Set<string>();
     const settled = (thread: OpenTaskFacts) => isOpenTask(thread, "settled");
     for (const row of state.tasks.values()) if (settled(row)) ids.add(row.id);
-    if (this.#openPages?.cut === this.#shellCut)
-      for (const { thread } of this.#openPages.entries)
-        if (!state.tasks.has(thread.id) && !this.#removedTasks.has(thread.id) && settled(thread))
-          ids.add(thread.id);
+    for (const { thread } of pages?.entries ?? [])
+      if (!state.tasks.has(thread.id) && !this.#removedTasks.has(thread.id) && settled(thread))
+        ids.add(thread.id);
     return ids.size;
   }
 
@@ -4964,10 +5008,10 @@ export class HttpHostClient {
   ): Pick<HostSnapshot, "tasks" | "activeTasks" | "doneTasks"> {
     const shell = state.snapshot!;
     const { open, active } = this.#openLists(state, delta);
-    const window =
-      this.#openPages?.cut === this.#shellCut
-        ? this.#openPages.window
-        : { nextBefore: shell.nextBefore, hasMore: shell.nextBefore !== null };
+    const window = this.#pagesInCut()?.window ?? {
+      nextBefore: shell.nextBefore,
+      hasMore: shell.nextBefore !== null,
+    };
     const done = this.#donePages;
     return {
       tasks: {
@@ -5150,17 +5194,18 @@ export class HttpHostClient {
     this.#viewTaskPlacements();
     this.#update(this.#snapshot);
     const sent = this.#placing.then(() => {
-      if (this.#disposed || generation !== this.#viewerGeneration)
-        throw new ClientOperationError("This move belongs to another sign-in.", "blocked", {
-          kind: "session",
-          reason: "session-changed",
-          retryable: false,
-        });
+      this.#requireViewer(generation);
       return this.dispatch({
         type: "thread.place",
         threadId: ThreadIdSchema.parse(threadId),
         pinned: placement.pinned,
         after: placement.after === null ? null : ThreadIdSchema.parse(placement.after),
+        ...(placement.groupId === undefined
+          ? {}
+          : {
+              groupId:
+                placement.groupId === null ? null : TaskGroupIdSchema.parse(placement.groupId),
+            }),
         idempotencyKey: mutationIdempotencyKey(`place:${threadId}`),
       });
     });
@@ -5182,6 +5227,85 @@ export class HttpHostClient {
         }
       }
     }
+  }
+
+  /** Refuses a change that waited its turn past the sign-in it was made in. */
+  #requireViewer(generation: number): void {
+    if (this.#disposed || generation !== this.#viewerGeneration)
+      throw new ClientOperationError("This change belongs to another sign-in.", "blocked", {
+        kind: "session",
+        reason: "session-changed",
+        retryable: false,
+      });
+  }
+
+  async createTaskGroup(name: string): Promise<string> {
+    const result = await this.#changeTaskGroups(
+      { type: "task.group.create", name, idempotencyKey: mutationIdempotencyKey("task-group") },
+      // It has no ID until the Home makes it.
+      (groups) => groups,
+    );
+    if (result.type !== "task.group.create") throw new Error("Group command mismatch.");
+    return result.group.id;
+  }
+
+  async renameTaskGroup(groupId: string, to: string): Promise<void> {
+    const name = normalizeTaskGroupName(to);
+    await this.#changeTaskGroups(
+      {
+        type: "task.group.rename",
+        groupId: TaskGroupIdSchema.parse(groupId),
+        name,
+        idempotencyKey: mutationIdempotencyKey(`task-group:${groupId}`),
+      },
+      (groups) => groups.map((group) => (group.id === groupId ? { ...group, name } : group)),
+    );
+  }
+
+  async moveTaskGroup(groupId: string, after: string | null): Promise<void> {
+    await this.#changeTaskGroups(
+      {
+        type: "task.group.move",
+        groupId: TaskGroupIdSchema.parse(groupId),
+        after: after === null ? null : TaskGroupIdSchema.parse(after),
+        idempotencyKey: mutationIdempotencyKey(`task-group:${groupId}`),
+      },
+      (groups) => movedTaskGroup(groups, groupId, after),
+    );
+  }
+
+  async deleteTaskGroup(groupId: string): Promise<void> {
+    await this.#changeTaskGroups(
+      {
+        type: "task.group.delete",
+        groupId: TaskGroupIdSchema.parse(groupId),
+        idempotencyKey: mutationIdempotencyKey(`task-group:${groupId}`),
+      },
+      (groups) => groups.filter((group) => group.id !== groupId),
+    );
+  }
+
+  /** One change to the person's groups: shown at once, then made on the Home in turn. */
+  async #changeTaskGroups(
+    command: Extract<HostApiCommandInput, { type: `task.group.${string}` }>,
+    change: TaskGroupChange,
+  ): Promise<HostApiCommandOutput> {
+    if (!this.#snapshot.taskGroupsAvailable)
+      throw new Error("This Home does not support groups of tasks.");
+    const generation = this.#viewerGeneration;
+    const show = () => {
+      if (generation !== this.#viewerGeneration || this.#disposed) return;
+      this.#update({ ...this.#snapshot, taskGroups: this.#taskGroups.view() });
+      this.#requestTaskReads();
+    };
+    const result = this.#taskGroups.make(change, async () => {
+      this.#requireViewer(generation);
+      const result = await this.dispatch(command);
+      if (!("taskGroups" in result)) throw new Error("Group command mismatch.");
+      return result;
+    });
+    show();
+    return result.finally(show);
   }
 
   /** Drops each placement whose answer the shell now carries, through `through`. */
@@ -6257,6 +6381,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
 
       quietTasksAvailable: available.has("quiet-tasks-v1"),
       taskArrangementAvailable: available.has("task-arrangement-v1"),
+      taskGroupsAvailable: available.has("task-groups-v1"),
       harnessUpdateAvailable: available.has("harness-update-v1"),
       agentImagesAvailable: available.has("agent-images-v1"),
       tabReopenAvailable: available.has("tab-reopen-v1"),
@@ -6334,6 +6459,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
 
     quietTasksAvailable: false,
     taskArrangementAvailable: false,
+    taskGroupsAvailable: false,
     harnessUpdateAvailable: false,
     agentImagesAvailable: false,
     iphoneAppsAvailable: false,
@@ -6368,6 +6494,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
 
     doneTasks: {},
     quietTaskDays: null,
+    taskGroups: null,
     identityConfig: null,
     machines: [],
     deviceConnectedNotices: [],
@@ -6468,6 +6595,7 @@ function compactThread(
     color: row.color ?? null,
     ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
     ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
+    ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
     ...(row.folder ? { folder: row.folder } : {}),
   };
 }
@@ -6519,6 +6647,7 @@ function toThreadSummary(
     color: thread.color ?? null,
     ...(thread.pinned === undefined ? {} : { pinned: thread.pinned }),
     ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
+    ...(thread.groupId === undefined ? {} : { groupId: thread.groupId }),
     ...(thread.folder ? { folder: thread.folder } : {}),
     unread: false,
     updatedAt: thread.updatedAt,
@@ -6533,6 +6662,14 @@ function settledEntries(list: TaskListState | null) {
 
 /** Rows a task page asks for: the Host's page size, within its response budget. */
 const taskPageSize = 50;
+/** How many settled open tasks a person with groups is read (`#openTarget`). */
+const groupedTaskDepth = 1_000;
+/** Open tasks read past the shell's settled window, the shell cut they extend, and where they go on. */
+interface OpenTaskPages {
+  readonly cut: number;
+  readonly entries: readonly TaskEntry[];
+  readonly window: { readonly nextBefore: string | null; readonly hasMore: boolean };
+}
 type OpenTaskFacts = Pick<ThreadSummary, "doneAt" | "status"> & {
   readonly work?: ThreadSummary["work"] | undefined;
 };

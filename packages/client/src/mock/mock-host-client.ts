@@ -8,6 +8,7 @@ import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { chatParityProvider } from "./chat-parity.js";
 import { ItemTextStore } from "../host/item-text-store.js";
+import { movedTaskGroup } from "../host/task-groups.js";
 import { taskOriginEndedMessage } from "../host/connected-agents-copy.js";
 import { scopedPersonalApiVersion } from "@opensteer/protocol/personal-sync";
 import {
@@ -124,6 +125,11 @@ import {
 import {
   taskOrderKeyAt,
   taskOrderKeyBetween,
+  compareTaskPlace,
+  normalizeTaskGroupName,
+  taskGroupNameKey,
+  TaskGroupIdSchema,
+  type TaskGroupView,
   taskOrderKeyFirst,
   taskOrderKeyMaxLength,
   taskOrderKeysRespaced,
@@ -253,6 +259,7 @@ import {
   RunSchema,
   RunnerIdSchema,
   SequenceSchema,
+  type Sequence,
   ThreadAccessModeSchema,
   ThreadIdSchema,
   AgentLiveSchema,
@@ -1586,6 +1593,12 @@ export interface MockComputerUseSessionPatch {
   readonly owner?: WorkOwner;
   readonly apps?: readonly ComputerAppIdentity[];
   readonly actingAppKeys?: readonly string[];
+}
+
+/** A person's groups after a change to them, as the Home answers it. */
+interface MockTaskGroups {
+  readonly asOfSequence: Sequence;
+  readonly taskGroups: TaskGroupView[];
 }
 
 interface MockTaskScript {
@@ -3319,6 +3332,7 @@ async function executeMockCommand(
         accessMode: command.accessMode ?? parent?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE,
         environmentId: command.environmentId,
         ...(command.folder ? { folder: command.folder } : {}),
+        ...(command.groupId ? { groupId: command.groupId } : {}),
         harnessInstanceId: command.harnessInstanceId,
         modelSelection: command.modelSelection,
         ...(command.generateTitle ? { generateTitle: true } : {}),
@@ -3411,6 +3425,7 @@ async function executeMockCommand(
       const thread = client.placeTask(command.threadId, {
         pinned: command.pinned,
         after: command.after,
+        ...(command.groupId === undefined ? {} : { groupId: command.groupId }),
       });
       return rpcSuccess({
         type: command.type,
@@ -3419,6 +3434,28 @@ async function executeMockCommand(
         wasDuplicate: false,
       });
     }
+    case "thread.group.set": {
+      const thread = client.setTaskGroup(command.threadId, command.groupId);
+      return rpcSuccess({
+        type: command.type,
+        thread: mockThread(thread),
+        asOfSequence: SequenceSchema.parse(String(client.getSnapshot().revision)),
+      });
+    }
+    case "task.group.create":
+      return rpcSuccess({ type: command.type, ...client.createTaskGroup(command.name) });
+    case "task.group.rename":
+      return rpcSuccess({
+        type: command.type,
+        ...client.renameTaskGroup(command.groupId, command.name),
+      });
+    case "task.group.move":
+      return rpcSuccess({
+        type: command.type,
+        ...client.moveTaskGroup(command.groupId, command.after),
+      });
+    case "task.group.delete":
+      return rpcSuccess({ type: command.type, ...client.deleteTaskGroup(command.groupId) });
     case "thread.done.set": {
       await client.setTaskDone(command.threadId, command.done);
       return rpcSuccess({
@@ -4148,6 +4185,7 @@ function mockThread(thread: ThreadSummary): Thread {
     ...(thread.color === null ? {} : { color: thread.color }),
     ...(thread.pinned === undefined ? {} : { pinned: thread.pinned }),
     ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
+    ...(thread.groupId === undefined ? {} : { groupId: thread.groupId }),
     updatedAt: thread.updatedAt,
   });
 }
@@ -4282,6 +4320,7 @@ function mockBootstrap(
     harnesses: snapshot.harnesses.map((harness) => mockHarnessRecord(harness, sourceConfigs)),
     executionPreferences: snapshot.executionPreferences,
     quietTaskDays: snapshot.quietTaskDays,
+    taskGroups: snapshot.taskGroups ?? [],
     identityConfig: requiredMockIdentityConfig(snapshot),
     machines: snapshot.machines,
     ownerProfile: snapshot.ownerProfile,
@@ -6039,11 +6078,50 @@ export class MockHostClient implements HostClient {
         threadId: ThreadIdSchema.parse(threadId),
         pinned: place.pinned,
         after: place.after === null ? null : ThreadIdSchema.parse(place.after),
+        ...(place.groupId === undefined
+          ? {}
+          : { groupId: place.groupId === null ? null : TaskGroupIdSchema.parse(place.groupId) }),
         idempotencyKey: crypto.randomUUID(),
       });
     } finally {
       this.#state.settleTaskPlacement(threadId, token);
     }
+  }
+
+  async createTaskGroup(name: string): Promise<string> {
+    const result = await this.dispatch({
+      type: "task.group.create",
+      name,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    if (result.type !== "task.group.create") throw new Error("Group command mismatch.");
+    return result.group.id;
+  }
+
+  async renameTaskGroup(groupId: string, name: string): Promise<void> {
+    await this.dispatch({
+      type: "task.group.rename",
+      groupId: TaskGroupIdSchema.parse(groupId),
+      name,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  }
+
+  async moveTaskGroup(groupId: string, after: string | null): Promise<void> {
+    await this.dispatch({
+      type: "task.group.move",
+      groupId: TaskGroupIdSchema.parse(groupId),
+      after: after === null ? null : TaskGroupIdSchema.parse(after),
+      idempotencyKey: crypto.randomUUID(),
+    });
+  }
+
+  async deleteTaskGroup(groupId: string): Promise<void> {
+    await this.dispatch({
+      type: "task.group.delete",
+      groupId: TaskGroupIdSchema.parse(groupId),
+      idempotencyKey: crypto.randomUUID(),
+    });
   }
 
   /** The preview's task lists always hold every task, so there is no earlier page. */
@@ -14104,19 +14182,27 @@ class MockHostState {
     if (!thread?.listed || thread.purpose !== "task") throw mockNotFound("Task not found");
     if (thread.doneAt !== null)
       throw mockConflict("This task is Done. Reopen it to put it in your list.");
+    const threads = new Map(this.snapshot.threads.map((item) => [item.id, item]));
+    const placeOf = (row: TaskRow) =>
+      taskPlaceOf(threads.get(row.threadId) ?? { ...row, id: row.threadId });
     // The Home's own order, by key: the person's unanswered placements are not its.
     const list = arrangedTasks({ ...this.snapshot, taskPlacements: undefined });
-    const section = (place.pinned ? list.pinned : list.open).filter(
-      (row) => !row.done && row.threadId !== threadId,
-    );
+    if (place.groupId) this.requireTaskGroup(place.groupId);
+    // One order under every group: a group shows its own tasks of it.
+    const section = (place.pinned ? list.pinned : [...list.open])
+      .filter((row) => !row.done && row.threadId !== threadId)
+      .sort((left, right) => compareTaskPlace(placeOf(left), placeOf(right)));
     const at =
       place.after === null ? 0 : section.findIndex((row) => row.threadId === place.after) + 1;
-    if (place.after !== null && at === 0) throw mockConflict("Your list changed.");
-    const threads = new Map(this.snapshot.threads.map((item) => [item.id, item]));
-    const keyOf = (row: TaskRow | undefined) =>
-      row === undefined
-        ? null
-        : taskPlaceOf(threads.get(row.threadId) ?? { ...row, id: row.threadId }).orderKey;
+    if (
+      place.after !== null &&
+      (at === 0 ||
+        (!place.pinned &&
+          place.groupId !== undefined &&
+          section[at - 1]!.groupId !== place.groupId))
+    )
+      throw mockConflict("Your list changed.");
+    const keyOf = (row: TaskRow | undefined) => (row ? placeOf(row).orderKey : null);
     const upper = at === 0 ? null : keyOf(section[at - 1]);
     const lower = keyOf(section[at]);
     const now = this.now().getTime();
@@ -14143,7 +14229,13 @@ class MockHostState {
               {
                 ...item,
                 orderKey: keys.get(item.id)!,
-                ...(item.id === threadId ? { pinned: place.pinned, updatedAt } : {}),
+                ...(item.id === threadId
+                  ? {
+                      pinned: place.pinned,
+                      updatedAt,
+                      ...(place.groupId === undefined ? {} : { groupId: place.groupId }),
+                    }
+                  : {}),
               },
               SequenceSchema.parse(String(this.sequence)),
               item,
@@ -14152,6 +14244,75 @@ class MockHostState {
       ),
     });
     return this.snapshot.threads.find((item) => item.id === threadId)!;
+  }
+
+  requireTaskGroup(groupId: string): TaskGroupView {
+    const group = this.snapshot.taskGroups?.find(({ id }) => id === groupId);
+    if (!group) throw mockNotFound("Group not found. It may have been deleted.");
+    return group;
+  }
+
+  setTaskGroup(threadId: string, groupId: string | null): ThreadSummary {
+    const thread = this.snapshot.threads.find((item) => item.id === threadId);
+    if (!thread?.listed || thread.purpose !== "task") throw mockNotFound("Task not found");
+    if (groupId !== null) this.requireTaskGroup(groupId);
+    this.sequence = Math.max(this.sequence, this.snapshot.revision) + 1;
+    this.update({
+      ...this.snapshot,
+      threads: this.snapshot.threads.map((item) =>
+        item.id === threadId
+          ? this.#threadState.reconcile(
+              { ...item, groupId },
+              SequenceSchema.parse(String(this.sequence)),
+              item,
+            )
+          : item,
+      ),
+    });
+    return this.snapshot.threads.find((item) => item.id === threadId)!;
+  }
+
+  createTaskGroup(input: string): MockTaskGroups & { group: TaskGroupView } {
+    const name = normalizeTaskGroupName(input);
+    const groups = this.snapshot.taskGroups ?? [];
+    const group = groups.find((item) => taskGroupNameKey(item.name) === taskGroupNameKey(name)) ?? {
+      id: createId("taskGroup"),
+      name,
+    };
+    return {
+      group,
+      ...this.#showTaskGroups(groups.includes(group) ? groups : [...groups, group]),
+    };
+  }
+
+  renameTaskGroup(groupId: string, input: string): MockTaskGroups {
+    this.requireTaskGroup(groupId);
+    const name = normalizeTaskGroupName(input);
+    const groups = this.snapshot.taskGroups ?? [];
+    const taken = groups.find((item) => taskGroupNameKey(item.name) === taskGroupNameKey(name));
+    if (taken && taken.id !== groupId)
+      throw mockConflict(`You already have a group called ${taken.name}.`);
+    return this.#showTaskGroups(
+      groups.map((group) => (group.id === groupId ? { ...group, name } : group)),
+    );
+  }
+
+  moveTaskGroup(groupId: string, after: string | null): MockTaskGroups {
+    this.requireTaskGroup(groupId);
+    if (after !== null) this.requireTaskGroup(after);
+    return this.#showTaskGroups(movedTaskGroup(this.snapshot.taskGroups ?? [], groupId, after));
+  }
+
+  deleteTaskGroup(groupId: string): MockTaskGroups {
+    return this.#showTaskGroups(
+      (this.snapshot.taskGroups ?? []).filter((group) => group.id !== groupId),
+    );
+  }
+
+  #showTaskGroups(groups: readonly TaskGroupView[]): MockTaskGroups {
+    const taskGroups = [...groups];
+    this.update({ ...this.snapshot, taskGroups });
+    return { asOfSequence: SequenceSchema.parse(String(this.snapshot.revision)), taskGroups };
   }
 
   setThreadIcon(threadId: string, icon: IconName | null): ThreadSummary {
@@ -14326,6 +14487,7 @@ class MockHostState {
       providerSessionId: createId("providerSession"),
       environmentId: placement.environmentId,
       ...(input.folder ? { folder: input.folder } : {}),
+      ...(input.groupId ? { groupId: this.requireTaskGroup(input.groupId).id } : {}),
       harnessInstanceId: placement.harnessInstanceId,
       harnessLabel: placement.accountName,
       modelLabel: input.modelSelection.modelId,
@@ -17469,6 +17631,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
 
     doneTasks: {},
     quietTaskDays: 3,
+    taskGroups: [],
     // The mock stands in for a Personal Deployment on the computer running it:
     // its only identity is the implicit machine owner, so nothing about this
     // fixture names a person.
@@ -17508,6 +17671,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     threadRenameAvailable: true,
     taskMarksAvailable: true,
     taskArrangementAvailable: true,
+    taskGroupsAvailable: true,
     harnessUpdateAvailable: true,
 
     tabReopenAvailable: true,

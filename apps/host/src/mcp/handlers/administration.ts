@@ -50,15 +50,17 @@ export class AdministrationToolHandlers {
   async settingsView(caller: AgentCaller) {
     const store = this.service.dependencies.store;
     await this.service.actor(caller);
-    const [{ executionPreferences, settings, quietTaskDays }, owner] = await Promise.all([
-      readPersonalSettings(store.database, caller.userId),
-      store.ownerProfile.read(),
-    ]);
+    const [{ executionPreferences, settings, quietTaskDays, taskGroups }, owner] =
+      await Promise.all([
+        readPersonalSettings(store.database, caller.userId),
+        store.ownerProfile.read(),
+      ]);
     return DefaultsReadOutputSchema.parse({
       ...defaultsView(executionPreferences),
       ownerName: owner?.name ?? null,
       ownerNameVersion: owner ? ownerProfileView(owner).version : null,
       quietTaskDays,
+      taskGroups,
       idleCompactionPolicy: settings?.idleCompactionPolicy ?? defaultIdleCompactionPolicy,
     });
   }

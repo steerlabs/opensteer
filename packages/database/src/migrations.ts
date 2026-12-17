@@ -147,6 +147,8 @@ export const taskStartsFreshMigrationName = "0215_task_starts_fresh";
 export const heldRequestStopCauseMigrationName = "0216_held_request_stop_cause";
 import { applyUnifiedPhones, unifiedPhonesMigrationName } from "./unified-phones-migration.js";
 export { unifiedPhonesMigrationName } from "./unified-phones-migration.js";
+import { applyTaskGroups, taskGroupsMigrationName } from "./task-groups-migration.js";
+export { taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
@@ -1685,6 +1687,7 @@ export function migrationProvider(options?: {
                 },
               },
               [unifiedPhonesMigrationName]: { up: applyUnifiedPhones },
+              [taskGroupsMigrationName]: { up: applyTaskGroups },
             }
           : {}),
       };

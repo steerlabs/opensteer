@@ -1,4 +1,9 @@
-import type { TaskList, TaskPlacement, TaskRow } from "@opensteer/client/host";
+import {
+  taskSection,
+  type TaskList,
+  type TaskPlacement,
+  type TaskRow,
+} from "@opensteer/client/host";
 
 /**
  * The arrange sheet's model: its lines in the person's order, where a drop
@@ -16,17 +21,22 @@ export type ArrangeLine =
       readonly kind: "heading";
       readonly key: string;
       readonly pinned: boolean;
+      readonly groupId: string | null;
       readonly title: string;
     }
   | {
       readonly kind: "task";
       readonly key: string;
       readonly pinned: boolean;
+      readonly groupId: string | null;
       readonly row: TaskRow;
+      readonly index: number;
+      readonly size: number;
+      readonly title: string;
     };
 
 /** The sections a person arranges: Pinned, then the rest of their open tasks. */
-export type ArrangeList = Pick<TaskList, "pinned" | "open">;
+export type ArrangeList = Pick<TaskList, "pinned" | "open" | "groups">;
 
 const pinnedHeading = "arrange:pinned";
 const recentHeading = "arrange:recent";
@@ -34,24 +44,53 @@ const recentHeading = "arrange:recent";
 /** What a person can arrange of a list: its open tasks, Pinned first; Done ones are not theirs to move. */
 export function arrangeable(list: ArrangeList): ArrangeList {
   return {
+    groups: list.groups.map((group) => ({ ...group, rows: group.rows.filter((row) => !row.done) })),
     pinned: list.pinned.filter((row) => !row.done),
     open: list.open.filter((row) => !row.done),
   };
 }
 
-/** The sheet's lines: Pinned's heading and tasks, then Recent's. Pinned shows even when empty. */
+/** Every heading is a drop target, even when there is nothing under it. */
 export function arrangeLines(list: ArrangeList): readonly ArrangeLine[] {
-  return [
-    { kind: "heading", key: pinnedHeading, pinned: true, title: "Pinned" },
-    ...list.pinned.map((row) => ({ kind: "task" as const, key: row.threadId, pinned: true, row })),
-    { kind: "heading", key: recentHeading, pinned: false, title: "Recent" },
-    ...list.open.map((row) => ({ kind: "task" as const, key: row.threadId, pinned: false, row })),
-  ];
+  const lines: ArrangeLine[] = [];
+  function section(
+    key: string,
+    title: string,
+    rows: readonly TaskRow[],
+    groupId: string | null,
+    pinned = false,
+  ) {
+    lines.push({ kind: "heading", key, title, groupId, pinned });
+    rows.forEach((row, index) =>
+      lines.push({
+        kind: "task",
+        key: row.threadId,
+        row,
+        index,
+        size: rows.length,
+        title,
+        pinned,
+        groupId,
+      }),
+    );
+  }
+  section(pinnedHeading, "Pinned", list.pinned, null, true);
+  section(recentHeading, "Recent", taskSection(list, { pinned: false, groupId: null }), null);
+  for (const group of list.groups)
+    section(`arrange:group:${group.id}`, group.name, group.rows, group.id);
+  return lines;
 }
 
-/** Where a task dropped directly below `above` goes: atop a heading's section, or below a task. */
+/**
+ * Where a task dropped directly below `above` goes: atop a heading's section, or below a task.
+ * Pinned says nothing of the task's group, which is where it goes back to.
+ */
 export function placementBelow(above: ArrangeLine): TaskPlacement {
-  return { pinned: above.pinned, after: above.kind === "task" ? above.key : null };
+  return {
+    pinned: above.pinned,
+    ...(above.pinned ? {} : { groupId: above.groupId }),
+    after: above.kind === "task" ? above.key : null,
+  };
 }
 
 /**
@@ -66,7 +105,8 @@ export function dropPlacement(
   const from = lines.findIndex((line) => line.key === threadId);
   const above = lines.find((line) => line.key === aboveKey);
   if (from < 1 || above === undefined || above.key === threadId) return null;
-  return lines[from - 1]!.key === aboveKey ? null : placementBelow(above);
+  if (lines[from - 1]!.key === aboveKey) return null;
+  return lines[from]!.kind === "task" ? placementBelow(above) : null;
 }
 
 /** How a placement reads: its section, and the task's place in it, counted from 1. */
@@ -75,12 +115,17 @@ export function placementWords(
   threadId: string,
   placement: TaskPlacement,
 ): string {
-  const rows = (placement.pinned ? list.pinned : list.open).filter(
+  const groupId =
+    placement.groupId === undefined
+      ? ([...list.pinned, ...list.open].find((row) => row.threadId === threadId)?.groupId ?? null)
+      : placement.groupId;
+  const group = list.groups.find((item) => item.id === groupId);
+  const rows = taskSection(list, { pinned: placement.pinned, groupId }).filter(
     (row) => row.threadId !== threadId,
   );
   const at =
     placement.after === null ? 0 : rows.findIndex((row) => row.threadId === placement.after) + 1;
-  return `In ${placement.pinned ? "Pinned" : "Recent"}, ${at + 1} of ${rows.length + 1}`;
+  return `In ${placement.pinned ? "Pinned" : (group?.name ?? "Recent")}, ${at + 1} of ${rows.length + 1}`;
 }
 
 /** The lines' keys and heights, as the UI thread holds them. */

@@ -399,6 +399,8 @@ export interface OpensteerTaskSummary {
   readonly done: boolean;
   readonly accessMode: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
   readonly folder: string | null;
+  /** The person's group it is listed in. */
+  readonly groupId: string | null;
   readonly icon: string | null;
   readonly color: string;
   readonly pendingRequestCount: number;
@@ -558,6 +560,7 @@ export interface OpensteerSdk {
       readonly includeDone?: boolean;
       readonly query?: string;
       readonly folder?: string;
+      readonly groupId?: string;
     }): Promise<{ readonly tasks: readonly OpensteerTaskSummary[] }>;
     get(
       taskId: string,
@@ -571,7 +574,12 @@ export interface OpensteerSdk {
     }): boolean;
     /** Creates a Supervised task in Agent home, subject to the plugin connection's mode. */
     create(
-      params: { readonly message: string; readonly title?: string; readonly folder?: string },
+      params: {
+        readonly message: string;
+        readonly title?: string;
+        readonly folder?: string;
+        readonly groupId?: string;
+      },
       options?: { readonly idempotencyKey?: string },
     ): Promise<{ readonly task: OpensteerTaskSummary } | OpensteerCommandReceipt>;
     /** Sends a message through the Home command door using the plugin's connection. */
@@ -580,13 +588,14 @@ export interface OpensteerSdk {
       params: { readonly text: string },
       options?: { readonly idempotencyKey?: string },
     ): Promise<{ readonly accepted: true } | OpensteerCommandReceipt>;
-    /** Updates the title, done state or icon through the command door. */
+    /** Updates the title, done state, icon or group (null for none) through the command door. */
     update(
       taskId: string,
       params: {
         readonly title?: string;
         readonly done?: boolean;
         readonly icon?: string | null;
+        readonly groupId?: string | null;
       },
       options?: { readonly idempotencyKey?: string },
     ): Promise<{ readonly task: OpensteerTaskSummary } | OpensteerCommandReceipt>;

@@ -145,6 +145,10 @@ import {
   RunViewSchema,
   RunnerIdSchema,
   SequenceSchema,
+  TaskGroupIdSchema,
+  TaskGroupListSchema,
+  TaskGroupNameSchema,
+  TaskGroupViewSchema,
   ThreadAccessModeSchema,
   ThreadIdSchema,
   ThreadInputEditLeaseViewSchema,
@@ -714,6 +718,11 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     environmentId: EnvironmentIdSchema,
     /** Optional working folder for this task (relative to Agent home, or absolute). */
     folder: ThreadFolderSchema.optional(),
+    /**
+     * The person's group a new top-level task starts in; a task under another has none. Sent
+     * only to a Home advertising `task-groups-v1`.
+     */
+    groupId: TaskGroupIdSchema.optional(),
     harnessInstanceId: HarnessInstanceIdSchema,
     idempotencyKey: idempotencyKeySchema,
     modelSelection: ModelSelectionSchema,
@@ -855,6 +864,50 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     threadId: ThreadIdSchema,
     pinned: z.boolean(),
     after: ThreadIdSchema.nullable(),
+    /**
+     * The group it goes in, or null for none; absent keeps its group. With a group, `after` is a
+     * task of that group outside Pinned. Sent only to a Home advertising `task-groups-v1`.
+     */
+    groupId: TaskGroupIdSchema.nullable().optional(),
+  }),
+  /**
+   * Files a task in one of its person's groups, or in none (null); its place in the list and in
+   * Pinned stay. Sent only to a Home advertising `task-groups-v1`.
+   */
+  z.strictObject({
+    type: z.literal("thread.group.set"),
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
+    groupId: TaskGroupIdSchema.nullable(),
+  }),
+  /**
+   * A new group at the foot of its person's groups; a name they already have (case and spacing
+   * aside) answers with that group. Sent only to a Home advertising `task-groups-v1`.
+   */
+  z.strictObject({
+    type: z.literal("task.group.create"),
+    idempotencyKey: idempotencyKeySchema,
+    name: TaskGroupNameSchema,
+  }),
+  /** Renames a group; another of its person's groups may not already have the name. */
+  z.strictObject({
+    type: z.literal("task.group.rename"),
+    idempotencyKey: idempotencyKeySchema,
+    groupId: TaskGroupIdSchema,
+    name: TaskGroupNameSchema,
+  }),
+  /** Puts a group directly below `after` among its person's groups, or first when null. */
+  z.strictObject({
+    type: z.literal("task.group.move"),
+    idempotencyKey: idempotencyKeySchema,
+    groupId: TaskGroupIdSchema,
+    after: TaskGroupIdSchema.nullable(),
+  }),
+  /** Deletes a group. Its tasks stay, in no group. */
+  z.strictObject({
+    type: z.literal("task.group.delete"),
+    idempotencyKey: idempotencyKeySchema,
+    groupId: TaskGroupIdSchema,
   }),
   // The epoch-48 personal-placement command is accepted only to return a typed
   // update-required refusal. It must never reach shared Done or receipt lookup.
@@ -1604,6 +1657,9 @@ const commandInputSchema = z.union([
   ...otherCommandInputSchema.options,
 ]);
 
+/** Every group of a person, in their order, as of the change that a command made to them. */
+const taskGroupsChanged = { asOfSequence: SequenceSchema, taskGroups: TaskGroupListSchema };
+
 const commandOutputSchema = z.discriminatedUnion("type", [
   IphoneScreenAttachResultSchema,
   IphoneScreenDetachResultSchema,
@@ -1684,6 +1740,19 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     asOfSequence: SequenceSchema,
     wasDuplicate: z.boolean(),
   }),
+  z.object({
+    type: z.literal("thread.group.set"),
+    thread: ThreadViewSchema,
+    asOfSequence: SequenceSchema,
+  }),
+  z.object({
+    type: z.literal("task.group.create"),
+    group: TaskGroupViewSchema,
+    ...taskGroupsChanged,
+  }),
+  z.object({ type: z.literal("task.group.rename"), ...taskGroupsChanged }),
+  z.object({ type: z.literal("task.group.move"), ...taskGroupsChanged }),
+  z.object({ type: z.literal("task.group.delete"), ...taskGroupsChanged }),
   z.object({
     type: z.literal("thread.done.set"),
     thread: ThreadViewSchema,
@@ -2802,6 +2871,11 @@ export const hostFeatureCapabilities: Readonly<
   "command plugins.hosted.inspect": "plugin-account-access-v1",
   "command plugins.account.update": "plugin-account-access-v1",
   "command thread.place": "task-arrangement-v1",
+  "command thread.group.set": "task-groups-v1",
+  "command task.group.create": "task-groups-v1",
+  "command task.group.rename": "task-groups-v1",
+  "command task.group.move": "task-groups-v1",
+  "command task.group.delete": "task-groups-v1",
   "rpc access.get": "access-rules-v1",
   "command access.set": "access-rules-v1",
   "command harness.automaticUpdates.set": "automatic-engine-updates-v1",

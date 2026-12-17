@@ -114,6 +114,7 @@ import {
   personalSessionFrom,
   type PersonalSessionStore,
 } from "./personal-session-store.js";
+import { createCollapsedTaskGroups } from "./collapsed-task-groups.js";
 import { createQuietSeen, type QuietSeen } from "./quiet-seen-file.js";
 import { createUsageNoticesFile } from "./usage-notices-file.js";
 import { createSelectionFile, type SelectionFile } from "./selection-file.js";
@@ -278,6 +279,7 @@ export class MobileClient {
   readonly cloudComputers: CloudComputerAccount;
   readonly catalog: DeploymentCatalogStore;
   readonly directoryRefresh: AccountDirectoryRefreshService<void>;
+  readonly collapsedTaskGroups: ReturnType<typeof createCollapsedTaskGroups>;
   /** The quiet moves to Done this phone has shown, behind the sidebar's "+N". */
   readonly quietSeen: QuietSeen;
   /** Usage-limit notices dismissed on this phone, shared by every composer. */
@@ -532,6 +534,10 @@ export class MobileClient {
         }
       },
     });
+    this.collapsedTaskGroups = createCollapsedTaskGroups(
+      options.privateFiles,
+      `${options.selectionFilePath}.collapsed-task-groups.json`,
+    );
     this.quietSeen = createQuietSeen({
       filePath: options.quietSeenFilePath,
       privateFiles: options.privateFiles,

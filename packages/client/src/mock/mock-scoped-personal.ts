@@ -72,6 +72,7 @@ export function mockScopedTask(
     color: thread.color ?? null,
     ...(thread.pinned === undefined ? {} : { pinned: thread.pinned }),
     ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
+    ...(thread.groupId === undefined ? {} : { groupId: thread.groupId }),
     id: thread.id,
     revision,
     status: thread.status,
@@ -698,6 +699,7 @@ export function mockScopedResource(
   bootstrap: Record<
     | "personalSettings"
     | "quietTaskDays"
+    | "taskGroups"
     | "executionPreferences"
     | "identityConfig"
     | "environments"
@@ -725,6 +727,7 @@ export function mockScopedResource(
         kind,
         settings: bootstrap.personalSettings,
         quietTaskDays: bootstrap.quietTaskDays,
+        taskGroups: bootstrap.taskGroups,
         executionPreferences: bootstrap.executionPreferences,
       };
     case "identity":

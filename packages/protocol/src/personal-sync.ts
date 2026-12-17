@@ -16,6 +16,7 @@ import {
   RunRetryViewSchema,
   RunStartHoldReasonSchema,
   TaskOrderKeySchema,
+  TaskGroupIdSchema,
   TaskPurposeSchema,
   TaskWorkSchema,
   ThreadFolderSchema,
@@ -224,6 +225,8 @@ export const PersonalShellTaskSchema = z.object({
    * newest asked first (`taskOrderKeyAt(askedAt)`).
    */
   orderKey: TaskOrderKeySchema.optional().catch(undefined),
+  /** Its person's group, or null in none. Absent from Homes without `task-groups-v1`. */
+  groupId: TaskGroupIdSchema.nullable().optional().catch(undefined),
   revision: PersonalRevisionSchema,
   status: ThreadStatusSchema,
   inputQueuePaused: z.boolean().optional(),

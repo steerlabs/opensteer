@@ -104,10 +104,7 @@ export const TabGroupHeader = memo(function TabGroupHeader({
         ref={setAnchor}
         type="button"
       >
-        <span
-          aria-hidden
-          className={`side-tab-group__chevron${group.collapsed ? "" : " is-expanded"}`}
-        >
+        <span aria-hidden className={group.collapsed ? "side-chevron" : "side-chevron is-expanded"}>
           <Icon name="chevron-right" />
         </span>
         <span className="side-tab-group__chip">{group.name}</span>

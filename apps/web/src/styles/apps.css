@@ -558,6 +558,13 @@ a.app-tile__origin:hover {
   color: var(--text);
 }
 
+.task-folder-pill__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
 .task-folder-pill__clear {
   display: inline-grid;
   place-items: center;

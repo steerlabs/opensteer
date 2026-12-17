@@ -11,7 +11,8 @@ export function SurfaceSubmenuRow({
 }: {
   readonly children: ReactNode;
   readonly disabled?: boolean;
-  readonly icon: IconName;
+  /** None in a menu whose rows are words alone. */
+  readonly icon?: IconName;
   readonly label: string;
   readonly menuLabel?: string;
 }) {
@@ -48,9 +49,11 @@ export function SurfaceSubmenuRow({
         role="menuitem"
         type="button"
       >
-        <span className="picker__check picker__check--icon">
-          <Icon name={icon} />
-        </span>
+        {icon ? (
+          <span className="picker__check picker__check--icon">
+            <Icon name={icon} />
+          </span>
+        ) : null}
         <span className="picker__label">{label}</span>
         <Icon className="picker__submenu-mark" name="chevron-right" />
       </button>

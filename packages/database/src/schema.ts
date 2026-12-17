@@ -16,6 +16,7 @@ import type {
   DevicePlatform,
   DeviceForm,
   DeviceDriverRole,
+  TaskGroupId,
 } from "@opensteer/core";
 import type { TaskMessageModel, TaskPurpose } from "@opensteer/core";
 import type { z } from "zod";
@@ -822,6 +823,8 @@ export interface ThreadTable {
   /** Where it stands in its list (`TaskOrderKeySchema`, `collate "C"`); the top when written. */
   orderKey: Generated<string>;
   folder: Generated<string | null>;
+  /** The person's group it is in (`task_groups`). Kept while it is Pinned or Done. */
+  groupId: Generated<TaskGroupId | null>;
   environmentId: EnvironmentId;
   /**
    * The task's choice: the account, model and access mode its next Run starts on. Choosing
@@ -2432,6 +2435,7 @@ export interface DatabaseSchema {
   };
 
   personalSettings: PersonalSettingsTable;
+  taskGroups: TaskGroupTable;
   clientSyncState: ClientSyncStateTable;
   clientChanges: ClientChangesTable;
   toolCalls: ToolCallTable;
@@ -2852,6 +2856,15 @@ export interface PersonalSettingsTable {
     { readonly issuer: string; readonly subject: string } | null | undefined,
     { readonly issuer: string; readonly subject: string } | null
   >;
+}
+/** A person's named groups of tasks, in `position` order; see `task-groups.ts`. */
+export interface TaskGroupTable {
+  id: TaskGroupId;
+  ownerId: UserId;
+  name: string;
+  position: number;
+  createdAt: Generated<Date>;
+  updatedAt: Generated<Date>;
 }
 export interface PersonalTabTable {
   id: import("@opensteer/core").TabId;

@@ -271,6 +271,7 @@ function baseSnapshot(): TranscriptFixtureSnapshot {
     loadedResources: [],
     doneTasks: {},
     quietTaskDays: null,
+    taskGroups: null,
     threadRenameAvailable: true,
     taskMarksAvailable: true,
     iphoneAppsAvailable: true,

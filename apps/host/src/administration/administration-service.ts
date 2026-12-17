@@ -6,6 +6,10 @@ import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { createHash } from "node:crypto";
 import {
   commandAdmission,
+  createTaskGroup,
+  deleteTaskGroup,
+  moveTaskGroup,
+  renameTaskGroup,
   type AdministrationCommandIdentity,
   type AuthoritySubject,
   requirePersonalOwner,
@@ -67,6 +71,10 @@ export type AdministrationDependencies = Pick<
 const coreTypes = [
   "viewer.timeZone.update",
   "viewer.quietTasks.update",
+  "task.group.create",
+  "task.group.rename",
+  "task.group.move",
+  "task.group.delete",
   "viewer.name.update",
   "settings.idleCompaction.set",
   "execution.preferences.remember",
@@ -266,6 +274,8 @@ export class AdministrationService {
           fields = {
             quietTaskDays: result,
           };
+        if (command.type.startsWith("task.group."))
+          fields = z.record(z.string(), z.unknown()).parse(result);
         if (command.type === "integration.disconnect")
           fields = {
             notice: null,
@@ -359,6 +369,44 @@ export class AdministrationService {
             quietTaskDays: command.quietTaskDays,
             userId,
           }),
+          type: command.type,
+        };
+      case "task.group.create":
+        return {
+          ...(await createTaskGroup(dependencies.store.database, {
+            administration,
+            name: command.name,
+            ownerId: userId,
+          })),
+          type: command.type,
+        };
+      case "task.group.rename":
+        return {
+          ...(await renameTaskGroup(dependencies.store.database, {
+            administration,
+            groupId: command.groupId,
+            name: command.name,
+            ownerId: userId,
+          })),
+          type: command.type,
+        };
+      case "task.group.move":
+        return {
+          ...(await moveTaskGroup(dependencies.store.database, {
+            administration,
+            after: command.after,
+            groupId: command.groupId,
+            ownerId: userId,
+          })),
+          type: command.type,
+        };
+      case "task.group.delete":
+        return {
+          ...(await deleteTaskGroup(dependencies.store.database, {
+            administration,
+            groupId: command.groupId,
+            ownerId: userId,
+          })),
           type: command.type,
         };
       case "viewer.name.update": {

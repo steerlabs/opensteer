@@ -5,6 +5,7 @@ import {
   sameTaskRow,
   taskAttention,
   taskList,
+  tasksArrangeable,
   threadMark,
   type HostClient,
   type HostSnapshot,
@@ -48,7 +49,16 @@ function sameTaskList(left: TaskList, right: TaskList): boolean {
       left.hasMore === right.hasMore &&
       sameRows(left.pinned, right.pinned) &&
       sameRows(left.open, right.open) &&
+      sameGroups(left.groups, right.groups) &&
       sameRows(left.done, right.done))
+  );
+}
+
+/** Groups alike by name and place; their tasks are compared with the open list, which holds them. */
+function sameGroups(left: TaskList["groups"], right: TaskList["groups"]): boolean {
+  return (
+    left.length === right.length &&
+    left.every(({ id, name }, index) => id === right[index]!.id && name === right[index]!.name)
   );
 }
 
@@ -88,7 +98,8 @@ function sameTaskDirectory(left: TaskDirectory, right: TaskDirectory): boolean {
     a.doneTasks === b.doneTasks &&
     a.quietTasksAvailable === b.quietTasksAvailable &&
     a.taskMarksAvailable === b.taskMarksAvailable &&
-    a.taskArrangementAvailable === b.taskArrangementAvailable &&
+    tasksArrangeable(a) === tasksArrangeable(b) &&
+    a.taskGroupsAvailable === b.taskGroupsAvailable &&
     a.voiceThreadId === b.voiceThreadId &&
     sameRecordKeys(a.assignments, b.assignments) &&
     sameTaskList(left.list, right.list) &&

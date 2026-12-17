@@ -55,7 +55,7 @@ export interface ResourceInterest {
 export interface PersonalResourceReadOptions {
   read(kind: PersonalResourceKind, cursor: string | undefined, signal: AbortSignal): Promise<Page>;
   /** Install a kind's complete inventory, every page of one read, as one change. */
-  apply(pages: readonly Detail["data"][]): void;
+  apply(pages: readonly Detail["data"][], revision: string): void;
   /** The app is in front; a background app reads nothing. */
   canRead(): boolean;
   /** The watched kinds changed. */
@@ -455,7 +455,10 @@ export class PersonalResourceReads implements PersonalResourcePort {
       return;
     }
     this.#behind.delete(kind);
-    this.#options.apply(pages.map((page) => page.data));
+    this.#options.apply(
+      pages.map((page) => page.data),
+      revision,
+    );
     if (this.#unreadableKinds.delete(kind)) this.#options.unreadable?.(kind, false);
     const first = !this.#installed.has(kind);
     this.#installed.set(kind, revision);

@@ -70,7 +70,7 @@ import {
   type TaskStartRecord,
 } from "../client/thread-drafts.js";
 import type { FirstMessageAttachmentDraftScope } from "../platform/attachment-draft-files.js";
-import { color, space } from "../theme.js";
+import { color, radius, space, touchTarget } from "../theme.js";
 import {
   attachmentKey,
   draftAttachmentPart,
@@ -88,6 +88,7 @@ import {
 } from "../thread/first-message.js";
 import { FirstMessageStarted, type FirstMessageSent } from "../thread/first-message-started.js";
 import { useDraftPlaces } from "../thread/shelf/use-composer-shelf.js";
+import { Symbol } from "../ui/symbol.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import { bubbleSettleMs } from "../ui/motion.js";
@@ -121,6 +122,8 @@ interface NewTaskProps {
   readonly deploymentId: string;
   /** Optional drafted task folder (relative to Agent home or absolute path). */
   readonly folder?: string | null | undefined;
+  readonly groupId?: string | undefined;
+  readonly onClearGroup?: () => void;
   readonly hostClient: HostClient | null;
   /** The selected computer's connection while only its saved view is available. */
   readonly savedConnection?: ClientConnection | null | undefined;
@@ -183,7 +186,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
   const drafts = client.drafts;
-  const { deploymentId, hostClient, onClearFolder, onStarted, userId } = props;
+  const { deploymentId, hostClient, onClearFolder, onClearGroup, onStarted, userId } = props;
   const snapshot = useHostSelectorWhen(
     hostClient,
     true,
@@ -197,6 +200,15 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   useDraftVersion(drafts, deploymentId, userId, draftKey);
   const draft = drafts.readDraft(deploymentId, userId, draftKey);
   const { agentHome } = snapshot;
+  const group = useHostSelectorWhen(
+    hostClient,
+    !!props.groupId,
+    (state) =>
+      state.taskGroupsAvailable
+        ? (state.taskGroups?.find(({ id }) => id === props.groupId) ?? null)
+        : null,
+    null,
+  );
   const activeFolder = props.folder ? normalizeThreadFolder(props.folder) : null;
   const normalizedAgentHome = agentHome ? normalizeThreadFolder(agentHome) : null;
   const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
@@ -328,7 +340,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
           task:
             !hold && !away && !needsOutsideConfirm && snapshot.canCreate
               ? {
-                  key: draftKey,
+                  key: group ? JSON.stringify([draftKey, group.id]) : draftKey,
                   folder: activeFolder ?? null,
                   mode: snapshot.executionPreferences.accessMode,
                   execution,
@@ -519,6 +531,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
             start: {
               accessMode: live.executionPreferences.accessMode,
               environmentId: chosen.environmentId,
+              ...(group ? { groupId: group.id } : {}),
               ...(activeFolder ? { folder: activeFolder } : {}),
               harnessInstanceId: chosen.harnessInstanceId,
               modelSelection: chosen.modelSelection,
@@ -557,10 +570,11 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
           const start = claimed.start;
           if (start === undefined)
             throw new NotStarted("This saved message is missing its task details.");
-          const { generateTitle, folder, ...creation } = start;
+          const { generateTitle, folder, groupId, ...creation } = start;
           const thread = await hostClient.createThread(
             {
               ...creation,
+              ...(groupId ? { groupId } : {}),
               ...(folder ? { folder } : {}),
               ...(generateTitle ? { generateTitle: true } : {}),
             },
@@ -573,6 +587,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
             .recordTaskStarted(deploymentId, userId, draftKey, claimed.idempotencyKey, threadId)
             .catch(() => undefined);
           onClearFolder?.();
+          if (groupId) onClearGroup?.();
         }
         created = true;
         const startedId = threadId;
@@ -687,6 +702,8 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       files,
       hostClient,
       normalizedAgentHome,
+      group,
+      onClearGroup,
       onClearFolder,
       onStarted,
       places,
@@ -814,48 +831,65 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
           </View>
         </View>
       ) : null}
-      {activeFolder ? (
-        <View style={styles.folderCard}>
-          <View style={styles.folderRow}>
-            <AppText
-              ellipsizeMode="middle"
-              numberOfLines={1}
-              role="caption"
-              style={styles.folderPath}
-              tone={folderOutsideHome ? "default" : "muted"}
+      {group || activeFolder ? (
+        <View style={styles.context}>
+          {group ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Remove group ${group.name}`}
+              onPress={onClearGroup}
+              style={styles.group}
             >
-              {`Folder: ${activeFolder}`}
-            </AppText>
-            {onClearFolder ? (
-              <Pressable
-                accessibilityLabel="Clear folder"
-                accessibilityRole="button"
-                onPress={onClearFolder}
-                style={styles.folderAction}
-              >
-                <AppText role="caption" tone="muted">
-                  Clear
-                </AppText>
-              </Pressable>
-            ) : null}
-          </View>
-          {needsOutsideConfirm ? (
-            <View style={styles.folderConfirmRow}>
-              <AppText role="caption" style={styles.folderWarning} tone="muted">
-                Outside Agent home. Review this path before starting.
+              <AppText role="caption" numberOfLines={1} style={{ flexShrink: 1 }}>
+                {`Group: ${group.name}`}
               </AppText>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  setConfirmedOutsideFolder(folderConfirmKey);
-                  setLine(null);
-                }}
-                style={styles.folderConfirmButton}
-              >
-                <AppText role="caption" tone="default">
-                  Confirm folder
+              <Symbol name="xmark" size={14} tint={color.muted} />
+            </Pressable>
+          ) : null}
+          {activeFolder ? (
+            <View style={[styles.folderCard, styles.folderInContext]}>
+              <View style={styles.folderRow}>
+                <AppText
+                  ellipsizeMode="middle"
+                  numberOfLines={1}
+                  role="caption"
+                  style={styles.folderPath}
+                  tone={folderOutsideHome ? "default" : "muted"}
+                >
+                  {`Folder: ${activeFolder}`}
                 </AppText>
-              </Pressable>
+                {onClearFolder ? (
+                  <Pressable
+                    accessibilityLabel="Clear folder"
+                    accessibilityRole="button"
+                    onPress={onClearFolder}
+                    style={styles.folderAction}
+                  >
+                    <AppText role="caption" tone="muted">
+                      Clear
+                    </AppText>
+                  </Pressable>
+                ) : null}
+              </View>
+              {needsOutsideConfirm ? (
+                <View style={styles.folderConfirmRow}>
+                  <AppText role="caption" style={styles.folderWarning} tone="muted">
+                    Outside Agent home. Review this path before starting.
+                  </AppText>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setConfirmedOutsideFolder(folderConfirmKey);
+                      setLine(null);
+                    }}
+                    style={styles.folderConfirmButton}
+                  >
+                    <AppText role="caption" tone="default">
+                      Confirm folder
+                    </AppText>
+                  </Pressable>
+                </View>
+              ) : null}
             </View>
           ) : null}
         </View>
@@ -1033,6 +1067,18 @@ function sameNewTaskHost(
 }
 
 const styles = StyleSheet.create({
+  context: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space[8] },
+  folderInContext: { flexGrow: 1, flexShrink: 1, flexBasis: 240 },
+  group: {
+    maxWidth: "100%",
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: touchTarget,
+    gap: space[8],
+    paddingHorizontal: space[12],
+    backgroundColor: color.surfaceElevated,
+    borderRadius: radius.full,
+  },
   folderAction: { paddingHorizontal: space[8], paddingVertical: space[4] },
   folderCard: {
     backgroundColor: color.surfaceElevated,

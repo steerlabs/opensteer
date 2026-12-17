@@ -296,7 +296,7 @@ describe("the arrange sheet", () => {
       expect(drawnOrder().slice(-open.length)).toEqual([second, third, first, ...open.slice(3)]);
       await vi.waitFor(() => expect(place).toHaveBeenCalledTimes(1));
     });
-    expect(place).toHaveBeenCalledWith(first, { pinned: false, after: third });
+    expect(place).toHaveBeenCalledWith(first, { pinned: false, groupId: null, after: third });
     // Shown there at once, before the Home answers, and never anywhere else after.
     await act(async () =>
       vi.waitFor(() => expect(order().open.slice(0, 3)).toEqual([second, third, first])),
@@ -307,6 +307,36 @@ describe("the arrange sheet", () => {
     land();
     expect(drawnOrder().slice(-open.length)).toEqual([second, third, first, ...open.slice(3)]);
     expect(harness.announced.at(-1)).toBe(`In Recent, 3 of ${open.length}`);
+  });
+
+  it("drops into an empty group, then into another group and back to Recent", async () => {
+    const task = order().open.at(-1)!;
+    const [sales, hiring] = await act(
+      async () =>
+        [await host.createTaskGroup("Sales"), await host.createTaskGroup("Hiring")] as const,
+    );
+    const place = vi.spyOn(host, "placeTask");
+    const drag = async (distance: number, groupId: string | null, after: string | null) => {
+      land();
+      const pan = harness.pans.get(titleOf(task))!;
+      act(() => pan.onActivate());
+      act(() => pan.onUpdate({ translationY: distance }));
+      await act(async () => {
+        pan.onDeactivate({ canceled: false });
+        await vi.waitFor(() =>
+          expect(place).toHaveBeenLastCalledWith(task, { pinned: false, after, groupId }),
+        );
+      });
+      await settle();
+      land();
+      expect(taskList(host.getSnapshot()).open.find((row) => row.threadId === task)?.groupId).toBe(
+        groupId,
+      );
+    };
+    await drag(50, sales, null);
+    expect(harness.announced.at(-1)).toBe("In Sales, 1 of 1");
+    await drag(50, hiring, null);
+    await drag(-96, null, order().open.at(-2)!);
   });
 
   it("pins a task dragged above Recent's heading", async () => {
