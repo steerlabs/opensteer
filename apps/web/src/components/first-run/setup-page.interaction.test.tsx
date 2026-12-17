@@ -970,6 +970,26 @@ it("keeps what was chosen for this computer's plugins whichever preset is picked
   });
 });
 
+it("asks macOS for nothing while it can't read what this computer allows", async () => {
+  const { host } = await onHomeWithRules("denied");
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Open System Settings"), loaded);
+  });
+  const reads = vi.spyOn(host, "getAccess").mockRejectedValue(new Error("No answer"));
+  await act(async () => accessRead(host).refresh());
+  await act(async () => {
+    await vi.waitFor(() => expect(button("Try again")).toBeTruthy(), loaded);
+  });
+  expect(container.textContent).toContain("Allow Computer Use");
+  expect(container.textContent).not.toContain("Open System Settings");
+  reads.mockRestore();
+  await act(async () => button("Try again").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Open System Settings"), loaded);
+  });
+});
+
 it("offers no macOS permission once the Home stops listing this computer", async () => {
   const { host } = await onHomeWithRules("denied");
   await act(async () => button("Continue").click());

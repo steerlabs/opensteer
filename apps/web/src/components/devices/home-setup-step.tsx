@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import {
   accessCopy as words,
@@ -99,6 +99,9 @@ export function HomeSetupStep({
   }, [bridge.telemetry, emitTelemetry, phase]);
 
   const held = read.data?.devices.find((device) => device.deviceId === home?.id);
+  const unread = read.issue ? (
+    <SettingsUnreadable label={words.read} onRetry={read.refresh} />
+  ) : null;
   // Apps turned off elsewhere meanwhile need nothing from macOS: what holds now shows instead.
   if (phase === "macos" && held && allowsApps(held))
     return (
@@ -110,6 +113,7 @@ export function HomeSetupStep({
           onNext();
         }}
         progress={progress}
+        unread={unread}
       />
     );
 
@@ -118,11 +122,7 @@ export function HomeSetupStep({
   if (!current)
     return (
       <SetupFrame progress={progress} stepKey="home-access" title={title} width="wide">
-        {read.issue ? (
-          <SettingsUnreadable label={words.read} onRetry={read.refresh} />
-        ) : (
-          <LoadingRows label="Loading access settings" rows={4} />
-        )}
+        {unread ?? <LoadingRows label="Loading access settings" rows={4} />}
       </SetupFrame>
     );
   const device = current.devices[0]!;
@@ -230,11 +230,14 @@ function MacosPhase({
   onBack,
   onNext,
   progress,
+  unread,
 }: {
   readonly bridge: OpensteerDesktopBridge;
   readonly onBack: () => void;
   readonly onNext: (granted: boolean) => void;
   readonly progress: SetupProgress;
+  /** Shown instead of asking, while what this computer allows can't be read. */
+  readonly unread: ReactNode;
 }) {
   const { grants, reload } = useMacosGrants(bridge);
   return (
@@ -258,9 +261,17 @@ function MacosPhase({
       stepKey="home-macos"
       title="Allow Computer Use"
     >
-      <SetupList label="macOS permissions">
-        <MacosPermissionRows apps bridge={bridge} files={false} grants={grants} onAsked={reload} />
-      </SetupList>
+      {unread ?? (
+        <SetupList label="macOS permissions">
+          <MacosPermissionRows
+            apps
+            bridge={bridge}
+            files={false}
+            grants={grants}
+            onAsked={reload}
+          />
+        </SetupList>
+      )}
       <p className="setup-frame__note">You can finish this later in Devices.</p>
     </SetupFrame>
   );

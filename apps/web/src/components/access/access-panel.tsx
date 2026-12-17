@@ -9,6 +9,7 @@ import {
 import type { ClientSession } from "@opensteer/client/connections";
 import { createClientRead } from "@opensteer/client/reads";
 import { useClientRead, useDebouncedValue } from "@opensteer/client/react";
+import { desktopAppKey, type DesktopAppIdentity } from "@opensteer/core";
 import type { MachineAccessShare } from "@opensteer/protocol";
 import { computerUseMaxInstalledApps } from "@opensteer/protocol";
 import { AppMark } from "../computer-apps/app-icons.js";
@@ -238,7 +239,11 @@ function Tabs({
   );
 }
 
-/** Installed apps, searched and paged as the listing returns them. */
+/**
+ * Installed apps, searched and paged as the listing returns them, after the apps set on their own:
+ * every choice a preset would replace comes first, installed or not, and its row stays to show
+ * what it became.
+ */
 function AppList({
   device,
   disabled,
@@ -266,10 +271,20 @@ function AppList({
   const read = useClientRead(resource);
   const list = useRef<HTMLDivElement>(null);
   const page = read.data;
-  const rows = page ? [...page.apps, ...(page.desktopApps ?? [])] : [];
   const loading = query !== text.trim() || (!page && !read.issue);
+  const listed = page ? [...page.apps, ...(page.desktopApps ?? [])] : [];
+  const installed = loading || read.issue || page?.unavailableReason ? [] : listed;
+  const first = useChosenApps(device);
+  const search = text.trim().toLowerCase();
+  const found = new Map(installed.map((app) => [desktopAppKey(app.identity), app]));
+  const chosen: InstalledAppPage["apps"] = offset
+    ? []
+    : first(found)
+        .filter((app) => app.displayName.toLowerCase().includes(search))
+        .map((identity) => found.get(desktopAppKey(identity)) ?? { identity, running: false });
+  const rows = [...chosen, ...installed.filter((app) => !chosen.includes(app))];
   const next =
-    page && rows.length && offset + rows.length < page.total ? offset + rows.length : null;
+    page && listed.length && offset + listed.length < page.total ? offset + listed.length : null;
   const turn = (to: number) => {
     setOffset(to);
     if (list.current) {
@@ -296,24 +311,7 @@ function AppList({
         />
       </div>
       <div aria-busy={loading} className="access-list" ref={list} tabIndex={-1}>
-        {loading ? (
-          <LoadingRows label="Loading apps" rows={5} />
-        ) : read.issue ? (
-          <div className="access-empty">
-            <SettingsUnreadable label="apps" onRetry={read.refresh} />
-          </div>
-        ) : page?.unavailableReason ? (
-          <div className="access-empty">
-            <p role="status">This computer isn’t ready to list its apps yet.</p>
-            <button className="btn btn--small" onClick={read.refresh} type="button">
-              Try again
-            </button>
-          </div>
-        ) : !rows.length ? (
-          <p className="access-empty" role="status">
-            {query ? `No app called “${query}” on this computer.` : "No apps found."}
-          </p>
-        ) : (
+        {rows.length ? (
           <ul aria-label="Apps" className="access-rows">
             {rows.map((app) => {
               const choice = appChoice(device, app.identity);
@@ -332,6 +330,24 @@ function AppList({
               );
             })}
           </ul>
+        ) : null}
+        {loading ? (
+          <LoadingRows label="Loading apps" rows={5} />
+        ) : read.issue ? (
+          <div className="access-empty">
+            <SettingsUnreadable label="apps" onRetry={read.refresh} />
+          </div>
+        ) : page?.unavailableReason ? (
+          <div className="access-empty">
+            <p role="status">This computer isn’t ready to list its apps yet.</p>
+            <button className="btn btn--small" onClick={read.refresh} type="button">
+              Try again
+            </button>
+          </div>
+        ) : rows.length ? null : (
+          <p className="access-empty" role="status">
+            {query ? `No app called “${query}” on this computer.` : "No apps found."}
+          </p>
         )}
         {page && !loading && (offset || next !== null) ? (
           <div className="access-pager">
@@ -344,7 +360,7 @@ function AppList({
               Previous
             </button>
             <span role="status">
-              {offset + 1}–{offset + rows.length} of {page.total}
+              {offset + 1}–{offset + listed.length} of {page.total}
             </span>
             <button
               className="btn btn--ghost btn--small"
@@ -359,6 +375,23 @@ function AppList({
       </div>
     </>
   );
+}
+
+/**
+ * Which apps lead the list: those with a choice of their own when the panel opened, and any set
+ * since that the listing on screen doesn't have. One set on screen stays where it is.
+ */
+function useChosenApps(device: AccessDeviceView) {
+  const own = (device.apps?.set ?? []).map(({ app }) => app);
+  const [opened] = useState(() => new Set(own.map(desktopAppKey)));
+  const [chosen, setChosen] = useState<readonly DesktopAppIdentity[]>(own);
+  const known = new Set(chosen.map(desktopAppKey));
+  const added = own.filter((app) => !known.has(desktopAppKey(app)));
+  if (added.length) setChosen([...chosen, ...added]);
+  return (found: ReadonlyMap<string, unknown>) =>
+    chosen
+      .filter((app) => opened.has(desktopAppKey(app)) || !found.has(desktopAppKey(app)))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
 function OtherApps({
@@ -404,6 +437,7 @@ function FileRules({
   const [problem, setProblem] = useState<string | null>(null);
   const files = fileChoices(device);
   if (!files) return null;
+  const { runTasks } = files;
   const add = async () => {
     setProblem(null);
     try {
@@ -482,6 +516,19 @@ function FileRules({
           </button>
           <SettingsError message={problem} />
         </div>
+      ) : null}
+      {runTasks ? (
+        <label className="access-tasks">
+          {runTasks.title}
+          <input
+            checked={runTasks.on}
+            className="switch"
+            disabled={disabled}
+            onChange={(event) => onChange([runTasks.change(event.currentTarget.checked)])}
+            role="switch"
+            type="checkbox"
+          />
+        </label>
       ) : null}
     </div>
   );

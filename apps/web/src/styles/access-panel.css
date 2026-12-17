@@ -484,6 +484,20 @@
   margin: 0 var(--space-12);
 }
 
+/* Beside all files and commands only, so it sits under them, in line with their labels. */
+.access-tasks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  min-height: 50px;
+  padding: var(--space-4) var(--space-20);
+  border-top: 1px solid var(--line);
+  color: var(--text);
+  font-size: var(--text-2xl);
+  cursor: pointer;
+}
+
 .access-add {
   display: inline-flex;
   align-self: flex-start;

@@ -246,6 +246,8 @@ try {
           await choose.getByRole("combobox", { name: "Figma", exact: true }).selectOption("allow");
           await shot("draft-apps");
           await choose.getByRole("tab", { name: /^Files and commands/ }).click();
+          assert(await choose.getByRole("switch", { name: "Run tasks here" }).isChecked());
+          await shot("draft-files");
           await choose.getByRole("radio", { name: /^Only these folders/ }).check();
           await choose.getByRole("button", { name: /Add a folder/ }).click();
           await choose.getByRole("combobox", { name: "Documents" }).waitFor();

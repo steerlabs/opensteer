@@ -77,22 +77,25 @@ export function setupSwitches(input: {
     value: chosen && outcome !== "denied",
     disabled: input.busy || locked,
   });
-  const keptOff = (row: SetupSwitch): SetupSwitch => ({
-    ...row,
-    detail: `Off on this ${input.noun}. Turn it on in Devices.`,
-    denied: false,
-    disabled: true,
-    value: false,
-  });
+  // While setup runs, only a switch it was asked to turn on says the phone keeps it off: the rest
+  // are off as chosen, and a phone just added holds them off for no other reason.
+  const unlessHeldOff = (row: SetupSwitch, chosen: boolean, on: boolean | undefined) =>
+    on === false && (chosen || !input.busy)
+      ? {
+          ...row,
+          detail: `Off on this ${input.noun}. Turn it on in Devices.`,
+          denied: false,
+          disabled: true,
+          value: false,
+        }
+      : row;
   const apps = (Object.keys(input.draft.apps) as IphoneAppId[]).map((app) => {
-    const row = one(
-      app,
-      appCopy[app].title,
-      appCopy[app].detail,
-      input.draft.apps[app] === true,
-      input.state.apps[app],
+    const chosen = input.draft.apps[app] === true;
+    return unlessHeldOff(
+      one(app, appCopy[app].title, appCopy[app].detail, chosen, input.state.apps[app]),
+      chosen,
+      input.held?.apps,
     );
-    return input.held?.apps === false ? keptOff(row) : row;
   });
   // An older Host stores no switches, so its Browser stays as it always was.
   const browser = one(
@@ -107,7 +110,7 @@ export function setupSwitches(input: {
   );
   return {
     agent: [
-      input.held?.browser === false ? keptOff(browser) : browser,
+      unlessHeldOff(browser, input.draft.browser, input.held?.browser),
       ...apps.filter(({ key }) => key !== "iphone-photos"),
     ],
     photos: apps.find(({ key }) => key === "iphone-photos") ?? null,

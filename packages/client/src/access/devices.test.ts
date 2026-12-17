@@ -302,6 +302,28 @@ describe("Setup", () => {
       AccessSetCommandSchema.parse({ type: "access.set", change, idempotencyKey: "test" });
     expect(draft.devices[0]?.changed).toBe(0);
   });
+  it("sets whether tasks run here only beside all files, where setup shows it", () => {
+    const draft = setupAccessDraft({
+      deviceId: studio.deviceId,
+      name: "Air",
+      platform: "macos",
+      main: false,
+    });
+    const files = (...chose: AccessChange[]) => {
+      const chosen = chose.reduce<AccessView>(previewAccessChange, draft);
+      return setupAccessChanges(chosen, chosen.devices[0]!).find(
+        (change) => change.kind === "files",
+      );
+    };
+    const { deviceId } = studio;
+    const off = { kind: "files", deviceId, rule: null, runTasks: false } as const;
+    expect(files()).toMatchObject({ rule: null, runTasks: true });
+    // Saved as off, so it replaces what an earlier attempt left on.
+    expect(files(off)).toMatchObject({ rule: null, runTasks: false });
+    expect(files({ kind: "files", deviceId, rule: "selected" })).not.toHaveProperty("runTasks");
+    expect(files({ kind: "device", deviceId, access: "ask" })).toBeUndefined();
+    expect(files({ kind: "device", deviceId, access: "none" })).toBeUndefined();
+  });
   it("clears only what the device holds and the draft's changes don't set", () => {
     const slack = studio.apps!.set.find((row) => row.app.displayName === "Slack")!.app;
     const draft = previewAccessChange(view, {

@@ -410,7 +410,6 @@ it("keeps the Mac off until a retried setup has replaced partially saved choices
   // What turns it on comes last, after everything the earlier attempt left is replaced.
   expect(save.mock.calls.map(([change]) => change)).toMatchObject([
     { kind: "app", app: { displayName: "Keynote" }, rule: null },
-    { kind: "files" },
     { kind: "apps", rule: null },
     { kind: "device", access: "ask" },
   ]);

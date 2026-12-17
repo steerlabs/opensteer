@@ -186,7 +186,8 @@ const fileLabels = {
 
 /**
  * Files and commands, where the person chooses them: not on the computer the tasks run on, which
- * always has them. Commands come only with all files; a folder is read only or read and change.
+ * always has them. Commands come only with all files, and so do tasks that run here; a folder is
+ * read only or read and change.
  */
 export function fileChoices(device: AccessDeviceView) {
   if (!device.files || device.files.alwaysOn) return null;
@@ -207,6 +208,7 @@ export function fileChoices(device: AccessDeviceView) {
       change: row.change,
     })),
     add: page.add,
+    runTasks: page.runTasks,
   };
 }
 

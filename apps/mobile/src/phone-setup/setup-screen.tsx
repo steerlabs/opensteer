@@ -85,7 +85,7 @@ function SetUpPhone(props: { readonly deploymentId: string; readonly hostClient:
       null,
     null,
   );
-  const access = devicesAvailable && !busy && policy ? deviceAccess(policy) : null;
+  const access = devicesAvailable && policy ? deviceAccess(policy) : null;
   const switches = setupSwitches({
     busy,
     devicesAvailable,

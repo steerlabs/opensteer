@@ -56,6 +56,23 @@ describe("the switches on Set up this phone", () => {
     const browser = setupSwitches({ ...input, held: { apps: true, browser: false } });
     expect(browser.agent).toMatchObject([off, { key: "apple-calendar", denied: true }]);
   });
+
+  it("keeps saying so while a retry runs, and of nothing that was only left off", () => {
+    const held = { apps: false, browser: true };
+    const retry = setupSwitches({ ...input, busy: true, held });
+    expect(retry.agent[1]).toMatchObject({
+      detail: "Off on this iPhone. Turn it on in Devices.",
+      denied: false,
+      value: false,
+    });
+    // A phone just added with no apps chosen holds them off for no other reason.
+    const draft = { ...input.draft, apps: { "apple-calendar": false } };
+    const state = { ...input.state, apps: { "apple-calendar": "off" } } as const;
+    expect(setupSwitches({ ...input, busy: true, draft, held, state }).agent[1]).toMatchObject({
+      detail: "Read and add events",
+      value: false,
+    });
+  });
 });
 
 describe("the phone its Opensteer removed", () => {

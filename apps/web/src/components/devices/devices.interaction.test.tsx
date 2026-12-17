@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthSessionIdSchema, DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
+import { accessRead } from "@opensteer/client/access";
 import { HttpHostClient, unwrapRpcResult } from "@opensteer/client/host";
 import { MockHostClient, MockPersonalHost, mockIphoneScreenDeviceId } from "@opensteer/client/mock";
 import {
@@ -258,6 +259,29 @@ it("applies what was chosen in the access dialog when this computer is added", a
   expect(access.devices.find((device) => device.deviceId === joined?.id)?.access).toBe("ask");
 });
 
+it.each([true, false])("lets tasks run on an added computer as chosen: %s", async (on) => {
+  const setup = await attach({ remote: "connect", runnerId: null, rules: true });
+  await render(setup);
+  await waitForText("What agents can use on this computer", "the access picker");
+  await act(async () =>
+    container().querySelector<HTMLButtonElement>(".join-access__pick")!.click(),
+  );
+  const named = (name: string) =>
+    [...document.querySelectorAll("button")].find((el) => el.textContent === name)!;
+  await act(async () => named("Files and commands").click());
+  const tasks = document.querySelector<HTMLInputElement>('input[role="switch"]')!;
+  expect(tasks.closest("label")?.textContent).toBe("Run tasks here");
+  expect(tasks.checked).toBe(true);
+  if (!on) await act(async () => tasks.click());
+  await act(async () => named("Done").click());
+  await act(async () => button("Add this computer").click());
+  await waitForText("Allow Computer Use", "the macOS step");
+  const joined = joinedComputer(setup).id;
+  expect(
+    (await setup.host.getAccess()).devices.find((device) => device.deviceId === joined),
+  ).toMatchObject({ access: "allow", files: { rule: "allow", runTasks: on } });
+});
+
 it("keeps Add and Change off while a retry on a joined computer saves its choices", async () => {
   const setup = await attach({ remote: "connect", runnerId: null, rules: true });
   const save = setup.host.setAccess.bind(setup.host);
@@ -397,7 +421,16 @@ it("offers no macOS permission until it knows what the computer allows", async (
   expect(container().textContent).not.toContain("Open System Settings");
   reads.mockRestore();
   await act(async () => button("Try again").click());
-  await waitForText("Allow Computer Use", "the macOS step");
+  await waitForText("Open System Settings", "the macOS step");
+  // Nor once a later read fails: what it last read may no longer hold.
+  const later = vi.spyOn(client!, "getAccess").mockRejectedValue(new Error("No answer"));
+  await act(async () => accessRead(client!).refresh());
+  await waitForText("Couldn't load access settings.", "the failed refresh");
+  expect(container().textContent).toContain("Allow Computer Use");
+  expect(container().textContent).not.toContain("Open System Settings");
+  later.mockRestore();
+  await act(async () => button("Try again").click());
+  await waitForText("Open System Settings", "the macOS step again");
 });
 
 it("says when it can't read what an added computer allows, and reads it again", async () => {

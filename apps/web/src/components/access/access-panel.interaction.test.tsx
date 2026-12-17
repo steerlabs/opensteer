@@ -322,6 +322,86 @@ describe("the panel", () => {
     expect(text()).not.toContain("of 150");
   });
 
+  it("shows every app set on its own before a preset replaces it, listed or not", async () => {
+    const messages = { ...keynote, bundleId: "com.apple.MobileSMS", displayName: "Messages" };
+    const blocked = applied(draft(), {
+      kind: "app",
+      deviceId: macBook,
+      app: messages,
+      rule: "refuse",
+    });
+    // Not installed: the listing has other apps only.
+    const { apps } = await mount(blocked);
+    await wait("App 001");
+    const rows = () =>
+      [...document.querySelectorAll(".access-row__name")].map((name) => name.textContent);
+    expect(rows().slice(0, 2)).toEqual(["Messages", "App 001"]);
+    expect(text()).toContain("1–100 of 150");
+    expect(select("Messages").value).toBe("refuse");
+    // One the listing has on a later page shows here too, once it is set.
+    await act(async () => button("Next").click());
+    await wait("App 150");
+    expect(rows()).not.toContain("Messages");
+    await choose("App 150", "ask");
+    await act(async () => button("Previous").click());
+    await wait("App 001");
+    expect(rows().slice(0, 3)).toEqual(["App 150", "Messages", "App 001"]);
+    // The preset shows what became of them.
+    await act(async () => radio("Full access").click());
+    expect(select("Messages").value).toBe("allow");
+    expect(select("App 150").value).toBe("allow");
+    act(() => root?.unmount());
+    document.body.replaceChildren();
+
+    // One set here keeps its place; set when the panel opened, it comes first.
+    await mount(draft(), apps);
+    await wait("App 003");
+    await choose("App 003", "refuse");
+    expect(rows().slice(0, 3)).toEqual(["App 001", "App 002", "App 003"]);
+    act(() => root?.unmount());
+    document.body.replaceChildren();
+    const [, , third] = appsOf(3);
+    await mount(
+      applied(draft(), {
+        kind: "app",
+        deviceId: macBook,
+        app: third!.identity,
+        rule: "refuse",
+      }),
+      apps,
+    );
+    await wait("App 002");
+    expect(rows().slice(0, 4)).toEqual(["App 003", "App 001", "App 002", "App 004"]);
+    act(() => root?.unmount());
+    document.body.replaceChildren();
+
+    // Nor does it matter when the apps can't be listed.
+    const read = vi.fn(async () => {
+      throw new Error("No answer");
+    });
+    await mount(blocked, { session: localSession, read });
+    await wait("Couldn't load apps.");
+    expect(select("Messages").value).toBe("refuse");
+    await act(async () => radio("Full access").click());
+    expect(select("Messages").value).toBe("allow");
+  });
+
+  it("lets tasks run here only beside all files and commands, and keeps that choice", async () => {
+    await mount(draft());
+    await act(async () => button("Files and commands").click());
+    const tasks = () => document.querySelector<HTMLInputElement>('input[role="switch"]');
+    expect(tasks()?.closest("label")?.textContent).toBe("Run tasks here");
+    expect(tasks()?.checked).toBe(true);
+    await act(async () => tasks()!.click());
+    expect(tasks()?.checked).toBe(false);
+    for (const rule of ["Only these folders", "Off"]) {
+      await act(async () => radio(rule).click());
+      expect(tasks()).toBeNull();
+    }
+    await act(async () => radio("All files and commands").click());
+    expect(tasks()?.checked).toBe(false);
+  });
+
   it("adds a folder read only with the picker, lets it change, and refuses one inside it", async () => {
     const pickFolder = vi.fn(async () => "/Users/Alex/Taxes" as string | null);
     await mount(draft(), null, pickFolder);

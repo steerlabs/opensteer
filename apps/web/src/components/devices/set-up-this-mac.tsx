@@ -87,7 +87,19 @@ export function SetUpThisMac({
       ? held && { apps: allowsApps(held), files: false }
       : homeAllows(device.machine);
   if (device.step === "macos" && allowed && (allowed.apps || allowed.files))
-    return <MacosStep apps={allowed.apps} bridge={bridge} device={device} files={allowed.files} />;
+    return (
+      <MacosStep
+        apps={allowed.apps}
+        bridge={bridge}
+        device={device}
+        files={allowed.files}
+        unread={
+          device.rulesAvailable === true && access.issue ? (
+            <SettingsUnreadable label={words.read} onRetry={access.refresh} />
+          ) : null
+        }
+      />
+    );
   return <AddComputer bridge={bridge} device={device} />;
 }
 
@@ -311,11 +323,14 @@ function MacosStep({
   bridge,
   device,
   files,
+  unread,
 }: {
   readonly apps: boolean;
   readonly bridge: OpensteerDesktopBridge;
   readonly device: ThisDevice;
   readonly files: boolean;
+  /** Shown instead of asking, while what this computer allows can't be read. */
+  readonly unread: ReactNode;
 }) {
   const { grants, reload } = useMacosGrants(bridge);
   return (
@@ -340,15 +355,17 @@ function MacosStep({
       stepKey="device-macos"
       title={apps ? "Allow Computer Use" : "Allow Full Disk Access"}
     >
-      <SetupList label="macOS permissions">
-        <MacosPermissionRows
-          apps={apps}
-          bridge={bridge}
-          files={files}
-          grants={grants}
-          onAsked={reload}
-        />
-      </SetupList>
+      {unread ?? (
+        <SetupList label="macOS permissions">
+          <MacosPermissionRows
+            apps={apps}
+            bridge={bridge}
+            files={files}
+            grants={grants}
+            onAsked={reload}
+          />
+        </SetupList>
+      )}
       <p className="setup-frame__note">You can finish this later in Devices.</p>
     </SetupFrame>
   );

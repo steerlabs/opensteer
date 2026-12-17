@@ -257,13 +257,15 @@ export function setupAccessChanges(
   if (apps?.own) changes.push({ kind: "apps", deviceId, rule: apps.own });
   for (const { app, rule } of apps?.set ?? []) changes.push({ kind: "app", deviceId, app, rule });
   if (screen?.own) changes.push({ kind: "screen", deviceId, rule: screen.own });
-  if (files && !files.alwaysOn && (files.own || files.folders.length || files.runTasks)) {
+  // Tasks can run here only beside all files and commands, so only then is that chosen, on or off.
+  const tasks = files?.rule === "allow";
+  if (files && !files.alwaysOn && (files.own || files.folders.length || tasks)) {
     changes.push({
       kind: "files",
       deviceId,
       rule: files.own,
       folders: files.folders,
-      runTasks: files.runTasks,
+      ...(tasks ? { runTasks: files.runTasks } : {}),
     });
   }
   for (const plugin of view.plugins) {
