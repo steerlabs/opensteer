@@ -1,6 +1,6 @@
 import { unwatchFile, watch, watchFile, type FSWatcher } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { lstat, readlink, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { RunnerAgentInstructionsReport } from "@opensteer/protocol";
 import { agentInstructionsErrorMessage, readAgentHomeInstructions } from "./agent-home.js";
 
@@ -10,6 +10,54 @@ const recoveryPollIntervalMs = 2_000;
 
 function isOutsideRoot(rel: string): boolean {
   return rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || isAbsolute(rel);
+}
+
+/**
+ * Resolves the deepest existing ancestor of `candidate` via `realpath` and
+ * reattaches the missing suffix so symlinked intermediate directories that
+ * escape Agent home are still detected when the leaf file does not exist yet.
+ */
+async function canonicalCandidatePath(candidate: string): Promise<string | null> {
+  let cursor = candidate;
+  const missing: string[] = [];
+  for (;;) {
+    const resolved = await realpath(cursor).catch(() => null);
+    if (resolved !== null) {
+      return missing.length === 0 ? resolved : join(resolved, ...missing.reverse());
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) return null;
+    missing.push(basename(cursor));
+    cursor = parent;
+  }
+}
+
+/**
+ * Checks whether a currently dangling symlink at `linkPath` targets a path
+ * inside `canonicalHome` (following chained symlinks up to 8 hops). Dangling
+ * links escaping Agent home stay unwatched.
+ */
+async function isDanglingTargetInsideHome(
+  canonicalHome: string,
+  linkPath: string,
+): Promise<boolean> {
+  let current = linkPath;
+  for (let hop = 0; hop < 8; hop += 1) {
+    const rawTarget = await readlink(current).catch(() => null);
+    if (rawTarget === null) return false;
+    const baseDir = await canonicalCandidatePath(dirname(current));
+    if (baseDir === null) return false;
+    const next = resolve(baseDir, rawTarget);
+    const canonicalNext = await canonicalCandidatePath(next);
+    if (canonicalNext === null) return false;
+    const rel = relative(canonicalHome, canonicalNext);
+    if (rel === "" || isOutsideRoot(rel)) return false;
+    const nextStat = await lstat(next).catch(() => null);
+    if (!nextStat) return true;
+    if (!nextStat.isSymbolicLink()) return true;
+    current = next;
+  }
+  return false;
 }
 
 /** Reports the initial read and watches Agent home until the Host connection ends. */
@@ -108,7 +156,9 @@ export function watchAgentHomeInstructions(
     if (signal.aborted) return;
     if (!canonicalHome || !resolved) {
       closeTargetWatcher();
-      targetWatchFailed = false;
+      targetWatchFailed =
+        canonicalHome !== null && (await isDanglingTargetInsideHome(canonicalHome, path));
+      if (signal.aborted) return;
       syncFallbackTimers();
       return;
     }
@@ -162,6 +212,11 @@ export function watchAgentHomeInstructions(
           message: agentInstructionsErrorMessage(error),
         }),
       );
+      // If a dangling target appeared between syncTargetWatcher() and the read,
+      // re-sync now so we upgrade from watchFile polling to fs.watch immediately.
+      if (!signal.aborted && result.status === "present" && pollingTargetFallback) {
+        await syncTargetWatcher();
+      }
       if (!signal.aborted) await report(result).catch(() => undefined);
     });
     return reports;

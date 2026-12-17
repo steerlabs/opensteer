@@ -340,19 +340,50 @@ export class LinuxExecutionCgroups {
   }
 
   /**
-   * Lists the live PIDs currently inside the execution's cgroup leaf. Returns
-   * `[]` when the leaf does not exist, and `null` when it exists but cannot be
-   * read so callers fail closed.
+   * Every known parent directory that may hold execution leaves: the active
+   * `leafRoot`, `<root>/runs` (even if the current boot fell back to `root`),
+   * and `<root>` itself.
+   */
+  #leafParents(): readonly string[] {
+    const parents: string[] = [];
+    const add = (dir: string) => {
+      if (!parents.includes(dir)) parents.push(dir);
+    };
+    add(this.#leafRoot);
+    add(path.posix.join(this.#root, "runs"));
+    add(this.#root);
+    return parents;
+  }
+
+  /**
+   * Lists the live PIDs currently inside the execution's cgroup leaf across
+   * both `<root>/runs` and `<root>` regardless of where new launches place
+   * leaves. Returns `[]` when no matching leaf exists, and `null` when a
+   * parent or leaf exists but cannot be read so callers fail closed.
    */
   readProcs(bootId: string, executionId: string): readonly number[] | null {
-    const dir = this.directoryPath(bootId, executionId);
-    if (!this.#fs.exists(dir)) return [];
-    try {
-      return parseProcs(this.#fs.readFile(path.posix.join(dir, "cgroup.procs")));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-      return null;
+    const name = this.directoryName(bootId, executionId);
+    const pids = new Set<number>();
+    for (const parent of this.#leafParents()) {
+      if (parent !== this.#root && !this.#fs.exists(parent)) continue;
+      try {
+        this.#fs.readdir(parent);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT" && parent !== this.#root) continue;
+        return null;
+      }
+      const dir = path.posix.join(parent, name);
+      if (!this.#fs.exists(dir)) continue;
+      try {
+        for (const pid of parseProcs(this.#fs.readFile(path.posix.join(dir, "cgroup.procs")))) {
+          pids.add(pid);
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+        return null;
+      }
     }
+    return [...pids];
   }
 
   /**
@@ -430,7 +461,12 @@ export class LinuxExecutionCgroups {
       result.set(dir, parseProcs(procsText));
       for (const name of entries) {
         const child = path.posix.join(dir, name);
-        if (!this.#fs.exists(path.posix.join(child, "cgroup.procs"))) continue;
+        if (
+          !(depth === 0 && name === "runs") &&
+          !this.#fs.exists(path.posix.join(child, "cgroup.procs"))
+        ) {
+          continue;
+        }
         if (!walk(child, depth + 1)) return false;
       }
       return true;
@@ -442,9 +478,24 @@ export class LinuxExecutionCgroups {
     bootId: string,
     executionId: string,
   ): Promise<"proven" | "unknown" | "unavailable"> {
-    const dir = this.directoryPath(bootId, executionId);
-    if (!this.#fs.exists(dir)) return "unavailable";
-    return this.#killDirectory(dir);
+    const name = this.directoryName(bootId, executionId);
+    let found = false;
+    let outcome: "proven" | "unknown" = "proven";
+    for (const parent of this.#leafParents()) {
+      if (parent !== this.#root && !this.#fs.exists(parent)) continue;
+      try {
+        this.#fs.readdir(parent);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT" && parent !== this.#root) continue;
+        return "unknown";
+      }
+      const dir = path.posix.join(parent, name);
+      if (!this.#fs.exists(dir)) continue;
+      found = true;
+      const result = await this.#killDirectory(dir);
+      if (result === "unknown") outcome = "unknown";
+    }
+    return found ? outcome : "unavailable";
   }
 
   async reapBoot(bootId: string): Promise<"proven" | "unknown"> {
@@ -460,13 +511,17 @@ export class LinuxExecutionCgroups {
   }
 
   async #reapMatching(matches: (name: string) => boolean): Promise<"proven" | "unknown"> {
-    const parents = this.#leafRoot === this.#root ? [this.#root] : [this.#leafRoot, this.#root];
     let outcome: "proven" | "unknown" = "proven";
-    for (const parent of parents) {
+    for (const parent of this.#leafParents()) {
+      if (parent !== this.#root && !this.#fs.exists(parent)) continue;
       let entries: readonly string[];
       try {
         entries = this.#fs.readdir(parent);
-      } catch {
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT" && parent !== this.#root) {
+          continue;
+        }
+        outcome = "unknown";
         continue;
       }
       for (const name of entries) {

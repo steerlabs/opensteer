@@ -300,6 +300,74 @@ describe("LinuxExecutionCgroups", () => {
     });
   });
 
+  it("scans runs/ on reap, readProcs, and killAndVerify even when domain setup falls back to leafRoot === root, and fails closed when runs/ is unreadable", async () => {
+    const fs = new FakeCgroupFs();
+    fs.addDir("/unit");
+    fs.addDir("/unit/runs");
+
+    // Current boot fell back to leafRoot === root (e.g. enableRunsMemoryDomain refused).
+    const cgroups = new LinuxExecutionCgroups({
+      fs,
+      installation: "inst-1",
+      killSettleMs: 120,
+      leafRoot: "/unit",
+      pollMs: 10,
+      root: "/unit",
+    });
+
+    const staleInRuns = path.posix.join("/unit/runs", cgroups.directoryName("rbt_old", "run_old"));
+    fs.addDir(staleInRuns);
+    fs.files.set(path.posix.join(staleInRuns, "cgroup.procs"), "6101\n");
+    fs.files.set(path.posix.join(staleInRuns, "cgroup.events"), "populated 1\nfrozen 0\n");
+    fs.onWrite.set(path.posix.join(staleInRuns, "cgroup.kill"), (data) => {
+      if (data.trim() === "1") {
+        fs.files.set(path.posix.join(staleInRuns, "cgroup.procs"), "");
+        fs.files.set(path.posix.join(staleInRuns, "cgroup.events"), "populated 0\nfrozen 0\n");
+      }
+    });
+
+    // Live process reader and killAndVerify also see leaves under runs/ regardless of leafRoot.
+    const curInRuns = path.posix.join("/unit/runs", cgroups.directoryName("rbt_cur", "run_cur"));
+    fs.addDir(curInRuns);
+    fs.files.set(path.posix.join(curInRuns, "cgroup.procs"), "6202\n");
+    fs.files.set(path.posix.join(curInRuns, "cgroup.events"), "populated 1\nfrozen 0\n");
+    fs.onWrite.set(path.posix.join(curInRuns, "cgroup.kill"), (data) => {
+      if (data.trim() === "1") {
+        fs.files.set(path.posix.join(curInRuns, "cgroup.procs"), "");
+        fs.files.set(path.posix.join(curInRuns, "cgroup.events"), "populated 0\nfrozen 0\n");
+      }
+    });
+
+    expect(cgroups.readProcs("rbt_old", "run_old")).toEqual([6101]);
+    expect(cgroups.readProcs("rbt_cur", "run_cur")).toEqual([6202]);
+
+    await expect(cgroups.reapEarlierBoots("rbt_cur")).resolves.toBe("proven");
+    expect(fs.dirs.has(staleInRuns)).toBe(false);
+    expect(fs.dirs.has(curInRuns)).toBe(true);
+
+    await expect(cgroups.killAndVerify("rbt_cur", "run_cur")).resolves.toBe("proven");
+    expect(fs.dirs.has(curInRuns)).toBe(false);
+
+    // An existing runs/ that cannot be read must fail closed ("unknown" / null), never "proven".
+    const origReaddir = fs.readdir.bind(fs);
+    const eacces = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    fs.readdir = (target) => {
+      if (target === "/unit/runs") throw eacces;
+      return origReaddir(target);
+    };
+    const origReadFile = fs.readFile.bind(fs);
+    fs.readFile = (target) => {
+      if (target === "/unit/runs/cgroup.procs") throw eacces;
+      return origReadFile(target);
+    };
+
+    await expect(cgroups.reapEarlierBoots("rbt_cur")).resolves.toBe("unknown");
+    await expect(cgroups.reapBoot("rbt_cur")).resolves.toBe("unknown");
+    expect(cgroups.readProcs("rbt_cur", "run_any")).toBeNull();
+    await expect(cgroups.killAndVerify("rbt_cur", "run_any")).resolves.toBe("unknown");
+    expect(cgroups.readSubtreeProcs()).toBeNull();
+  });
+
   it("integrates with ExecutionContainment for wrap, terminate, and reapEarlierBoots", async () => {
     const fs = new FakeCgroupFs();
     fs.addDir("/sys/fs/cgroup/opensteer", { writable: true });

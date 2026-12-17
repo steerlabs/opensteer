@@ -129,3 +129,68 @@ it("does not start stat-polling watchFile when directory watches cover Agent hom
     await rm(root, { force: true, recursive: true });
   }
 });
+
+it("recovers dangling in-home symlink targets (created later, deleted/recreated, missing folder, replaced link) without watching outside home", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-dangling-")));
+  const home = join(root, "home");
+  const file = join(home, "AGENTS.md");
+  const abort = new AbortController();
+  const report = vi.fn(async (_result: Result) => undefined);
+  const waitForReport = (result: Result) =>
+    vi.waitFor(() => expect(report).toHaveBeenLastCalledWith(result), { timeout: 3_000 });
+  try {
+    await mkdir(join(home, "nested"), { recursive: true });
+
+    // 1. Target created later (nested/ exists, nested/rules.md missing).
+    const rules = join(home, "nested", "rules.md");
+    await symlink("nested/rules.md", file);
+    await watchAgentHomeInstructions(home, abort.signal, report);
+    expect(report).toHaveBeenLastCalledWith({ status: "missing" });
+    expect(fsWatchFileSpy).toHaveBeenCalled();
+
+    await writeFile(rules, "# Created later\n");
+    await waitForReport({ status: "present", text: "# Created later\n" });
+
+    // 2. Target deleted and recreated.
+    await rm(rules);
+    await waitForReport({ status: "missing" });
+    await writeFile(rules, "# Recreated\n");
+    await waitForReport({ status: "present", text: "# Recreated\n" });
+
+    // 3. Intermediate folder missing and created later.
+    await rm(file);
+    await symlink("deep/sub/rules.md", file);
+    await waitForReport({ status: "missing" });
+    await mkdir(join(home, "deep", "sub"), { recursive: true });
+    await writeFile(join(home, "deep", "sub", "rules.md"), "# Deep rules\n");
+    await waitForReport({ status: "present", text: "# Deep rules\n" });
+
+    // 4. Link replaced by a link to another file (and subsequent edits observed).
+    await mkdir(join(home, "other"), { recursive: true });
+    const other = join(home, "other", "second.md");
+    await writeFile(other, "# Second target\n");
+    await rm(file);
+    await symlink("other/second.md", file);
+    await waitForReport({ status: "present", text: "# Second target\n" });
+    await writeFile(other, "# Second target edited\n");
+    await waitForReport({ status: "present", text: "# Second target edited\n" });
+
+    // 5. Dangling symlink pointing outside Agent home stays unwatched (no watchFile polling).
+    fsWatchFileSpy.mockClear();
+    await rm(file);
+    await symlink("../outside-missing.md", file);
+    await waitForReport({ status: "missing" });
+    expect(fsWatchFileSpy).not.toHaveBeenCalled();
+
+    // 6. Dangling symlink traversing an in-home symlink that escapes Agent home stays unwatched.
+    await mkdir(join(root, "outside-dir"), { recursive: true });
+    await symlink("../outside-dir", join(home, "escape"));
+    await rm(file);
+    await symlink("escape/missing.md", file);
+    await waitForReport({ status: "missing" });
+    expect(fsWatchFileSpy).not.toHaveBeenCalled();
+  } finally {
+    abort.abort();
+    await rm(root, { force: true, recursive: true });
+  }
+});
