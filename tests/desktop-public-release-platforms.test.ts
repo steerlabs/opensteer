@@ -27,6 +27,7 @@ import {
   notesFor,
   prepareWindows,
   publicFeedURL,
+  publish,
   verifyAssets,
   windowsPartManifestSchema,
   type WindowsPreparationTools,
@@ -1057,6 +1058,35 @@ describe("merge", () => {
     expect(uploads.map((file) => path.basename(file)).sort()).toEqual(
       [...assetsFor("beta", COMBINED_PLATFORMS), "release.json"].sort(),
     );
+
+    // Preview drafts write to preview-<tag>-<run>-<attempt> and remain unpublishable via publish().
+    const previewArgs: string[][] = [];
+    await draft(
+      out,
+      "steerlabs/opensteer",
+      async (exe, args) => {
+        expect(exe).toBe("gh");
+        if (args[1] === "graphql") return "";
+        previewArgs.push([...args]);
+        return "";
+      },
+      undefined,
+      { preview: "98765-1" },
+    );
+    expect(previewArgs).toHaveLength(1);
+    expect(previewArgs[0]!.slice(0, 3)).toEqual([
+      "release",
+      "create",
+      `preview-${manifest.tag}-98765-1`,
+    ]);
+    expect(previewArgs[0]).toContain("--draft");
+    expect(previewArgs[0]).toContain("--prerelease");
+    expect(previewArgs[0]).toContain("--latest=false");
+    await expect(
+      publish("steerlabs/opensteer", `preview-${manifest.tag}-98765-1`, async () => {
+        throw new Error("publish must reject preview tags before calling gh");
+      }),
+    ).rejects.toThrow();
   });
 });
 
