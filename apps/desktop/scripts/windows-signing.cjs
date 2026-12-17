@@ -379,7 +379,17 @@ async function signAzureBatch(files, env) {
       const result = await runPowerShell(trustedSigningScript, signingEnvironment, {
         timeout: azureSigningTimeoutMs,
       });
-      if (result.ok) return;
+      if (result.ok) {
+        const combined = `${result.stdout}\n${result.stderr}`;
+        if (
+          /(?:SignTool\s+(?:Warning|Error)|Number of (?:warnings|errors):\s*[1-9])/iu.test(combined)
+        ) {
+          process.stderr.write(
+            `Azure Artifact Signing reported warnings for ${files.length} Windows program(s):\n${diagnostics(result, env)}\n`,
+          );
+        }
+        return;
+      }
       failure = new Error(
         `Azure Artifact Signing failed for ${files.length} Windows program(s) (${result.reason}).\n${diagnostics(result, env)}`,
       );
@@ -542,29 +552,226 @@ function diagnostics(result, env, extraSecrets = []) {
   ].join("\n");
 }
 
+// Verify embedded Authenticode signatures directly through Win32 `WinVerifyTrust`
+// (`WTD_CHOICE_FILE`, no catalog lookup) so Windows system catalogs (`CatRoot`) never
+// shadow or override an embedded signature (PowerShell#8401 / #23820). Only when no
+// embedded signature exists (`TRUST_E_NOSIGNATURE`) do we fall back to
+// `Get-AuthenticodeSignature` to classify unsigned vs catalog-only vs malformed files
+// (and never allow that fallback to report `Authenticode`).
+const embeddedAuthenticodeSource = [
+  "using System;",
+  "using System.Collections.Generic;",
+  "using System.Runtime.InteropServices;",
+  "using System.Security.Cryptography;",
+  "using System.Security.Cryptography.X509Certificates;",
+  "",
+  "public sealed class OpensteerEmbeddedSignature {",
+  "  public bool NoEmbeddedSignature;",
+  "  public string Status;",
+  "  public string Subject;",
+  "  public string Issuer;",
+  "  public bool Timestamped;",
+  "  public string[] Ekus;",
+  "}",
+  "",
+  "public static class OpensteerEmbeddedAuthenticode {",
+  '  private static readonly Guid WINTRUST_ACTION_GENERIC_VERIFY_V2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");',
+  "  private const uint WTD_UI_NONE = 2;",
+  "  private const uint WTD_REVOKE_NONE = 0;",
+  "  private const uint WTD_CHOICE_FILE = 1;",
+  "  private const uint WTD_STATEACTION_VERIFY = 1;",
+  "  private const uint WTD_STATEACTION_CLOSE = 2;",
+  "  private const uint TRUST_E_NOSIGNATURE = 0x800B0100u;",
+  "  private const uint TRUST_E_BAD_DIGEST = 0x80096010u;",
+  "  private const uint TRUST_E_EXPLICIT_DISTRUST = 0x800B0111u;",
+  "  private const uint TRUST_E_SUBJECT_NOT_TRUSTED = 0x800B0004u;",
+  "  private const uint CERT_E_UNTRUSTEDROOT = 0x800B0109u;",
+  "  private const uint CERT_E_UNTRUSTEDTESTROOT = 0x800B010Du;",
+  "  private const uint CERT_E_CHAINING = 0x800B010Au;",
+  "",
+  "  [StructLayout(LayoutKind.Sequential)]",
+  "  private struct WINTRUST_FILE_INFO {",
+  "    public uint cbStruct;",
+  "    public IntPtr pcwszFilePath;",
+  "    public IntPtr hFile;",
+  "    public IntPtr pgKnownSubject;",
+  "  }",
+  "",
+  "  [StructLayout(LayoutKind.Sequential)]",
+  "  private struct WINTRUST_DATA {",
+  "    public uint cbStruct;",
+  "    public IntPtr pPolicyCallbackData;",
+  "    public IntPtr pSIPClientData;",
+  "    public uint dwUIChoice;",
+  "    public uint fdwRevocationChecks;",
+  "    public uint dwUnionChoice;",
+  "    public IntPtr pFile;",
+  "    public uint dwStateAction;",
+  "    public IntPtr hWVTStateData;",
+  "    public IntPtr pwszURLReference;",
+  "    public uint dwProvFlags;",
+  "    public uint dwUIContext;",
+  "  }",
+  "",
+  "  [StructLayout(LayoutKind.Sequential)]",
+  "  private struct CRYPT_PROVIDER_CERT {",
+  "    public uint cbStruct;",
+  "    public IntPtr pCert;",
+  "  }",
+  "",
+  '  [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]',
+  "  private static extern uint WinVerifyTrust(IntPtr hWnd, ref Guid pgActionID, ref WINTRUST_DATA pWVTData);",
+  "",
+  '  [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]',
+  "  private static extern IntPtr WTHelperProvDataFromStateData(IntPtr hStateData);",
+  "",
+  '  [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]',
+  "  private static extern IntPtr WTHelperGetProvSignerFromChain(",
+  "    IntPtr pProvData,",
+  "    uint idxSigner,",
+  "    [MarshalAs(UnmanagedType.Bool)] bool fCounterSigner,",
+  "    uint idxCounterSigner",
+  "  );",
+  "",
+  '  [DllImport("wintrust.dll", CharSet = CharSet.Unicode)]',
+  "  private static extern IntPtr WTHelperGetProvCertFromChain(IntPtr pSgnr, uint idxCert);",
+  "",
+  "  private static string MapStatus(uint code) {",
+  '    if (code == 0u) return "Valid";',
+  '    if (code == TRUST_E_NOSIGNATURE) return "NotSigned";',
+  '    if (code == TRUST_E_BAD_DIGEST) return "HashMismatch";',
+  "    if (",
+  "      code == TRUST_E_EXPLICIT_DISTRUST ||",
+  "      code == TRUST_E_SUBJECT_NOT_TRUSTED ||",
+  "      code == CERT_E_UNTRUSTEDROOT ||",
+  "      code == CERT_E_UNTRUSTEDTESTROOT ||",
+  "      code == CERT_E_CHAINING",
+  '    ) return "NotTrusted";',
+  '    return "UnknownError";',
+  "  }",
+  "",
+  "  private static X509Certificate2 ReadCert(IntPtr pSigner) {",
+  "    if (pSigner == IntPtr.Zero) return null;",
+  "    IntPtr pProvCert = WTHelperGetProvCertFromChain(pSigner, 0u);",
+  "    if (pProvCert == IntPtr.Zero) return null;",
+  "    CRYPT_PROVIDER_CERT provCert = (CRYPT_PROVIDER_CERT)Marshal.PtrToStructure(pProvCert, typeof(CRYPT_PROVIDER_CERT));",
+  "    if (provCert.pCert == IntPtr.Zero) return null;",
+  "    return new X509Certificate2(provCert.pCert);",
+  "  }",
+  "",
+  "  public static OpensteerEmbeddedSignature Read(string filePath) {",
+  "    IntPtr pathPtr = Marshal.StringToHGlobalUni(filePath);",
+  "    IntPtr fileInfoPtr = IntPtr.Zero;",
+  "    WINTRUST_DATA data = new WINTRUST_DATA();",
+  "    bool hasState = false;",
+  "    try {",
+  "      WINTRUST_FILE_INFO fileInfo = new WINTRUST_FILE_INFO();",
+  "      fileInfo.cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_FILE_INFO));",
+  "      fileInfo.pcwszFilePath = pathPtr;",
+  "      fileInfoPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WINTRUST_FILE_INFO)));",
+  "      Marshal.StructureToPtr(fileInfo, fileInfoPtr, false);",
+  "",
+  "      data.cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_DATA));",
+  "      data.dwUIChoice = WTD_UI_NONE;",
+  "      data.fdwRevocationChecks = WTD_REVOKE_NONE;",
+  "      data.dwUnionChoice = WTD_CHOICE_FILE;",
+  "      data.pFile = fileInfoPtr;",
+  "      data.dwStateAction = WTD_STATEACTION_VERIFY;",
+  "",
+  "      Guid action = WINTRUST_ACTION_GENERIC_VERIFY_V2;",
+  "      uint error = WinVerifyTrust(IntPtr.Zero, ref action, ref data);",
+  "      hasState = data.hWVTStateData != IntPtr.Zero;",
+  "",
+  "      OpensteerEmbeddedSignature result = new OpensteerEmbeddedSignature();",
+  "      result.NoEmbeddedSignature = (error == TRUST_E_NOSIGNATURE);",
+  "      result.Status = MapStatus(error);",
+  "      result.Ekus = new string[0];",
+  "",
+  "      if (hasState) {",
+  "        IntPtr pProvData = WTHelperProvDataFromStateData(data.hWVTStateData);",
+  "        if (pProvData != IntPtr.Zero) {",
+  "          IntPtr pSigner = WTHelperGetProvSignerFromChain(pProvData, 0u, false, 0u);",
+  "          if (pSigner != IntPtr.Zero) {",
+  "            using (X509Certificate2 signer = ReadCert(pSigner)) {",
+  "              if (signer != null) {",
+  "                result.Subject = signer.Subject;",
+  "                result.Issuer = signer.Issuer;",
+  "                List<string> ekus = new List<string>();",
+  "                foreach (X509Extension ext in signer.Extensions) {",
+  "                  X509EnhancedKeyUsageExtension ekuExt = ext as X509EnhancedKeyUsageExtension;",
+  "                  if (ekuExt != null) {",
+  "                    foreach (Oid oid in ekuExt.EnhancedKeyUsages) {",
+  "                      if (!string.IsNullOrEmpty(oid.Value)) ekus.Add(oid.Value);",
+  "                    }",
+  "                  }",
+  "                }",
+  "                result.Ekus = ekus.ToArray();",
+  "              }",
+  "            }",
+  "            IntPtr pCounter = WTHelperGetProvSignerFromChain(pProvData, 0u, true, 0u);",
+  "            using (X509Certificate2 timestamper = ReadCert(pCounter)) {",
+  "              result.Timestamped = (timestamper != null);",
+  "            }",
+  "          }",
+  "        }",
+  "      }",
+  "      return result;",
+  "    } finally {",
+  "      if (hasState) {",
+  "        data.dwStateAction = WTD_STATEACTION_CLOSE;",
+  "        Guid closeAction = WINTRUST_ACTION_GENERIC_VERIFY_V2;",
+  "        WinVerifyTrust(IntPtr.Zero, ref closeAction, ref data);",
+  "      }",
+  "      if (fileInfoPtr != IntPtr.Zero) Marshal.FreeHGlobal(fileInfoPtr);",
+  "      if (pathPtr != IntPtr.Zero) Marshal.FreeHGlobal(pathPtr);",
+  "    }",
+  "  }",
+  "}",
+].join("\r\n");
+
 // Paths go to PowerShell in a file and results come back in one: no command line limit, and
 // no console code page between Node and a path or a certificate name.
 const authenticodeScript = [
   "$ErrorActionPreference = 'Stop'",
   "$ProgressPreference = 'SilentlyContinue'",
   "Remove-TypeData System.Array -ErrorAction SilentlyContinue",
+  "$embeddedSource = @'",
+  embeddedAuthenticodeSource,
+  "'@",
+  "Add-Type -TypeDefinition $embeddedSource -ErrorAction Stop",
   "$files = [IO.File]::ReadAllText($env:OPENSTEER_AUTHENTICODE_INPUT, [Text.Encoding]::UTF8) | ConvertFrom-Json",
-  "$results = foreach ($file in $files) { " +
-    "$signature = Get-AuthenticodeSignature -LiteralPath $file; " +
-    "$certificate = $signature.SignerCertificate; " +
-    "$ekus = [string[]]@(); $subject = $null; $issuer = $null; " +
-    "if ($null -ne $certificate) { " +
-    "$subject = $certificate.Subject; $issuer = $certificate.Issuer; " +
-    "$ekus = [string[]]@($certificate.Extensions | " +
-    "Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] } | " +
-    "ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value }) }; " +
-    "[pscustomobject]@{ path = [string]$file; status = [string]$signature.Status; " +
-    "signatureType = [string]$signature.SignatureType; " +
-    "subject = $subject; issuer = $issuer; " +
-    "timestamped = ($null -ne $signature.TimeStamperCertificate); ekus = $ekus } }",
+  "$results = foreach ($file in $files) {",
+  "  $embedded = [OpensteerEmbeddedAuthenticode]::Read([string]$file)",
+  "  if (-not $embedded.NoEmbeddedSignature) {",
+  "    $status = [string]$embedded.Status",
+  "    $signatureType = if ($null -ne $embedded.Subject) { 'Authenticode' } else { 'None' }",
+  "    $subject = $embedded.Subject",
+  "    $issuer = $embedded.Issuer",
+  "    $timestamped = [bool]$embedded.Timestamped",
+  "    $ekus = [string[]]@($embedded.Ekus)",
+  "  } else {",
+  "    $signature = Get-AuthenticodeSignature -LiteralPath $file",
+  "    $status = [string]$signature.Status",
+  "    $signatureType = [string]$signature.SignatureType",
+  "    if ($signatureType -eq 'Authenticode') { $signatureType = 'None' }",
+  "    $certificate = $signature.SignerCertificate",
+  "    $ekus = [string[]]@()",
+  "    $subject = $null",
+  "    $issuer = $null",
+  "    $timestamped = ($null -ne $signature.TimeStamperCertificate)",
+  "    if ($null -ne $certificate) {",
+  "      $subject = $certificate.Subject",
+  "      $issuer = $certificate.Issuer",
+  "      $ekus = [string[]]@($certificate.Extensions |",
+  "        Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] } |",
+  "        ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value })",
+  "    }",
+  "  }",
+  "  [pscustomobject]@{ path = [string]$file; status = $status; signatureType = $signatureType; subject = $subject; issuer = $issuer; timestamped = $timestamped; ekus = $ekus }",
+  "}",
   "$json = ConvertTo-Json -InputObject ([object[]]@($results)) -Depth 4 -Compress",
   "[IO.File]::WriteAllText($env:OPENSTEER_AUTHENTICODE_OUTPUT, $json, [Text.UTF8Encoding]::new($false))",
-].join("; ");
+].join("\r\n");
 
 /** Each file's Authenticode signature as Windows reports it, in one PowerShell run. */
 function readAuthenticodeSignatures(files, env = process.env) {
@@ -583,18 +790,34 @@ function readAuthenticodeSignatures(files, env = process.env) {
   try {
     const input = path.join(directory, "files.json");
     const output = path.join(directory, "signatures.json");
+    const scriptFile = path.join(directory, "read-signatures.ps1");
     writeFileSync(input, JSON.stringify(files));
-    const result = spawnSync(windowsPowerShellPath(env), powershellArguments(authenticodeScript), {
-      encoding: "utf8",
-      env: {
-        ...windowsPowerShellEnvironment(env),
-        OPENSTEER_AUTHENTICODE_INPUT: input,
-        OPENSTEER_AUTHENTICODE_OUTPUT: output,
+    writeFileSync(scriptFile, authenticodeScript, "utf8");
+    const result = spawnSync(
+      windowsPowerShellPath(env),
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-InputFormat",
+        "None",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        scriptFile,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...windowsPowerShellEnvironment(env),
+          OPENSTEER_AUTHENTICODE_INPUT: input,
+          OPENSTEER_AUTHENTICODE_OUTPUT: output,
+        },
+        maxBuffer: outputLimit,
+        timeout: verificationTimeoutMs,
+        windowsHide: true,
       },
-      maxBuffer: outputLimit,
-      timeout: verificationTimeoutMs,
-      windowsHide: true,
-    });
+    );
     if (result.error) throw result.error;
     if (result.status !== 0)
       throw new Error(
