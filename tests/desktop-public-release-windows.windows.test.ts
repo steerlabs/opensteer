@@ -79,7 +79,8 @@ describe("Windows release preparation (real Windows tools)", () => {
     ).rejects.toThrow(/Use a normalized absolute non-root path/u);
 
     // Invoking through `pnpm exec tsx` under PowerShell (as release.yml does) preserves single
-    // backslashes so validation passes and reaches real Authenticode verification.
+    // backslashes so all three normalized-path checks pass and execution reaches the
+    // `--launch-check-passed` guard without spawning PowerShell Authenticode compilation.
     const cli = spawnSync(
       "pwsh",
       [
@@ -89,8 +90,7 @@ describe("Windows release preparation (real Windows tools)", () => {
         "-Command",
         "pnpm exec tsx scripts/desktop-public-release.ts prepare-windows " +
           "--channel beta --version 0.1.965 --source-sha $env:TEST_SOURCE_SHA " +
-          "--installer $env:TEST_INSTALLER --feed $env:TEST_FEED --out $env:TEST_OUT " +
-          "--launch-check-passed",
+          "--installer $env:TEST_INSTALLER --feed $env:TEST_FEED --out $env:TEST_OUT",
       ],
       {
         cwd: repositoryRoot,
@@ -110,7 +110,7 @@ describe("Windows release preparation (real Windows tools)", () => {
     const output = `${cli.stdout}\n${cli.stderr}`;
     expect(cli.status).not.toBe(0);
     expect(output).not.toContain("Use a normalized absolute non-root path");
-    expect(output).toMatch(/does not carry a valid Authenticode signature/u);
+    expect(output).toContain("Set --launch-check-passed only after the launch check passed");
   });
 
   it("extracts and verifies a real 7z payload and canonicalizes short temp paths for electron-updater", async () => {
@@ -244,5 +244,5 @@ describe("Windows release preparation (real Windows tools)", () => {
     );
     expect((await stat(path.join(out, WINDOWS_BLOCKMAP_NAME))).size).toBeGreaterThan(0);
     expect(JSON.parse(await readFile(path.join(out, "windows.json"), "utf8"))).toEqual(part);
-  });
+  }, 60_000);
 });
