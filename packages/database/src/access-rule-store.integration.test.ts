@@ -345,12 +345,14 @@ it.each(["android", "ios"] as const)(
       .where("id", "=", deviceId)
       .execute();
     await save({ kind: "device", deviceId, access: "ask" });
-    const appsOff = () =>
-      db.transaction().execute(async (tx) =>
+    const appsOff = async () => {
+      const { accessPolicy } = await policy();
+      await db.transaction().execute((tx) =>
         compileDeviceAccess(tx, deviceId, {
-          policy: editedDevicePolicy((await policy()).accessPolicy, { apps: false }),
+          policy: editedDevicePolicy(accessPolicy, { apps: false }),
         }),
       );
+    };
     await appsOff();
     const widens = vi.fn(async () => {});
     const allowed = await save({ kind: "screen", deviceId, rule: "allow" }, { widens });
