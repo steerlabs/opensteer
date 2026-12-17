@@ -65,6 +65,8 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch mobile release records
+        run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version-file: package.json
@@ -118,6 +120,8 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch mobile release records
+        run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version-file: package.json
@@ -260,7 +264,11 @@ jobs:
               tail="${tag#"$prefix"}"
               (( ${tail%%/*} <= 2100000000 )) || { echo "::error::Invalid Play versionCode"; exit 1; }
             fi
-            if ref=$(gh api "repos/$REPO/git/ref/tags/$tag" --jq '[.object.type, .object.sha] | join(" ")' 2>/dev/null); then
+            ref=""
+            if ! ref=$(gh api "repos/$REPO/git/ref/mobile-releases/$tag" --jq '[.object.type, .object.sha] | join(" ")' 2>/dev/null); then
+              ref=$(gh api "repos/$REPO/git/ref/tags/$tag" --jq '[.object.type, .object.sha] | join(" ")' 2>/dev/null) || ref=""
+            fi
+            if [[ -n "$ref" ]]; then
               read -r kind old <<< "$ref"
               if [[ "$kind" == tag ]]; then
                 old=$(gh api "repos/$REPO/git/tags/$old" --jq .object.sha)
@@ -269,11 +277,13 @@ jobs:
               continue
             fi
             # An update rollback can republish an older commit. Record publication time.
+            # Store under refs/mobile-releases/ rather than refs/tags/ so mobile bookkeeping
+            # does not crowd GitHub's 10-entry releases.atom feed used by desktop auto-updates.
             object="$SHA"
             if [[ "$tag" == "$UPDATE" ]]; then
               object="$(gh api "repos/$REPO/git/tags" -f tag="$tag" -f message="Published $tag" \
                 -f object="$SHA" -f type=commit --jq .sha)"
             fi
-            gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$object" >/dev/null
+            gh api "repos/$REPO/git/refs" -f ref="refs/mobile-releases/$tag" -f sha="$object" >/dev/null
             echo "Recorded $tag" >> "$GITHUB_STEP_SUMMARY"
           done
