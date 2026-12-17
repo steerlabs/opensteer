@@ -488,8 +488,10 @@ test("real browser journeys run for their owners, their dependencies and their r
     "packages/client/src/index.ts",
   ])
     assert.equal(real([file]).lanes["browser-journeys"], true, file);
-  // The control plane reaches no browser-journey owner.
-  assert.equal(real(["apps/control-plane/src/main.ts"]).lanes["browser-journeys"], false);
+  // The control plane owns one: the portal's handoff origin in a real browser.
+  assert.equal(real(["apps/control-plane/src/main.ts"]).lanes["browser-journeys"], true);
+  // The marketing site reaches no browser-journey owner.
+  assert.equal(real(["apps/marketing/package.json"]).lanes["browser-journeys"], false);
   // Identity does: root journeys import Host source by path, and the Host depends on identity.
   assert.equal(real(["packages/identity/src/index.ts"]).lanes["browser-journeys"], true);
 });

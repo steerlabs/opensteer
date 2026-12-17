@@ -49,6 +49,7 @@ vi.mock("../ui/connection-gate.js", () => ({
     ) : null,
 }));
 vi.mock("../ui/connection-pill.js", () => ({ ConnectionPillView: () => null }));
+vi.mock("../ui/cant-wake.js", () => ({ CantWake: () => null }));
 vi.mock("../navigation-ref.js", () => ({ navigationRef: {} }));
 vi.mock("../screens/deployment-recovery.js", () => ({ runDeploymentRecovery: vi.fn() }));
 vi.mock("../threads/deployment-identity.js", () => ({ deploymentMark: vi.fn() }));

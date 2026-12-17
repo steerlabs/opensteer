@@ -615,6 +615,12 @@ async function openWork(window: Window, origin: string) {
   await window.page.locator(".workspace--work .place .surface-row").waitFor();
 }
 
+/** Settings, as a signed-in person opens it: from their account menu at the sidebar's foot. */
+async function openSettings(page: Page) {
+  await page.locator(".sidebar__me[aria-haspopup='menu']").click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+}
+
 /** Settings' Devices, and the dialog that adds one, drawn inside Settings. */
 async function openAddDevice(
   window: Window,
@@ -665,7 +671,7 @@ const scenarios: readonly Scenario[] = [
     band: true,
     async open(window, origin) {
       await openWork(window, origin);
-      await window.page.getByRole("button", { name: "Settings", exact: true }).click();
+      await openSettings(window.page);
       await window.page.locator(".dialog--large").waitFor();
     },
   },
@@ -681,7 +687,7 @@ const scenarios: readonly Scenario[] = [
         .first()
         .click();
       await window.page.locator(".sidebar--open").waitFor();
-      await window.page.getByRole("button", { name: "Settings", exact: true }).click();
+      await openSettings(window.page);
       await window.page.locator(".dialog--large").waitFor();
     },
   },

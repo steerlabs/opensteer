@@ -422,8 +422,9 @@ html.sidebar-drawer-open body {
 /* A reader with no task yet: what tasks are, and requests to try in Chat. */
 
 /* The foot of the sidebar: where the agents run, then the person, whose menu holds Settings.
-   Connection trouble is the pill's, never this row's. */
+   Its line is the one Tabs rises from. Connection trouble is the pill's, never this row's. */
 .sidebar__footer {
+  border-top: 1px solid var(--line);
   padding: var(--space-6) 0;
 }
 
