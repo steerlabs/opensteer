@@ -402,6 +402,15 @@ test("release native proof and release builds share a toolchain; release caches 
   assert.equal(workflow.jobs["native-mac"].strategy["max-parallel"], undefined);
   const caches = release.jobs.build.steps.filter((step) => step.uses?.startsWith("actions/cache@"));
   assert.equal(caches.length, 5);
+  const fingerprint = release.jobs.build.steps.find((step) => step.id === "native-cache");
+  assert.equal(fingerprint?.env?.OPENSTEER_APPLE_TEAM_ID, "${{ vars.APPLE_TEAM_ID }}");
+  const builderBase = parse(readFileSync("apps/desktop/electron-builder.base.yml", "utf8"));
+  assert.ok(builderBase.mac.signIgnore.includes("\\.pak$"));
+  assert.ok(
+    new RegExp(builderBase.mac.signIgnore.at(-1)).test(
+      "Electron Framework/Resources/en.lproj/locale.pak",
+    ),
+  );
   for (const cache of caches) {
     assert.match(cache.with.key, /^release-only-/u);
     if (cache.with.key.startsWith("release-only-native-")) {
