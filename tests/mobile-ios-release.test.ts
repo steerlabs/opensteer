@@ -910,9 +910,9 @@ describe("the workflow", () => {
         `
       gh() {
         case "$2" in
-          */git/ref/tags/*) return 1 ;;
-          */git/tags) echo "$*" >&3; echo tag-object ;;
-          */git/refs) return 0 ;;
+          */git/ref/mobile-releases/*|*/git/ref/tags/*) return 1 ;;
+          */git/tags) echo "TAG:$*" >&3; echo tag-object ;;
+          */git/refs) echo "REF:$*" >&3; return 0 ;;
           *) exit 2 ;;
         esac
       }
@@ -934,11 +934,53 @@ describe("the workflow", () => {
         },
       },
     );
-    const writes = result.split("\n").filter((line) => line.startsWith("api "));
-    expect(writes).toHaveLength(3);
+    const tagWrites = result.split("\n").filter((line) => line.startsWith("TAG:api "));
+    const refWrites = result.split("\n").filter((line) => line.startsWith("REF:api "));
+    expect(tagWrites).toHaveLength(3);
+    expect(refWrites).toHaveLength(3);
     for (const [index, tag] of [upload, binary, ota].entries()) {
-      expect(writes[index]).toContain(`tag=${tag} `);
-      expect(writes[index]).toContain(`object=${index === 2 ? sha(947) : sha(945)} `);
+      expect(tagWrites[index]).toContain(`tag=${tag} `);
+      expect(tagWrites[index]).toContain(`object=${index === 2 ? sha(947) : sha(945)} `);
+      expect(refWrites[index]).toContain(`ref=refs/mobile-releases/${tag} `);
+    }
+  });
+
+  it("fetches refs/mobile-releases/mobile-* with --no-prune in every workflow job that reads mobile release records", () => {
+    const fetchCmd =
+      "git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'";
+    const workflowJobs: Array<{ file: string; jobs: string[] }> = [
+      {
+        file: ".github/workflows/mobile-ios-release.yml",
+        jobs: ["plan", "beta", "beta_publish", "stable_build", "stable_publish"],
+      },
+      {
+        file: ".github/workflows/mobile-android-release.yml",
+        jobs: ["plan", "release"],
+      },
+      {
+        file: ".github/workflows/ci.yml",
+        jobs: ["lint"],
+      },
+      {
+        file: ".github/workflows/released-api.yml",
+        jobs: ["live"],
+      },
+    ];
+    for (const { file, jobs } of workflowJobs) {
+      const parsed = parseYaml(readFileSync(path.join(root, file), "utf8")) as {
+        jobs: Record<string, { steps: Array<{ uses?: string; run?: string }> }>;
+      };
+      for (const jobName of jobs) {
+        const steps = parsed.jobs[jobName]?.steps ?? [];
+        const checkoutIdx = steps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
+        const fetchIdx = steps.findIndex((step) => step.run?.includes(fetchCmd));
+        expect(checkoutIdx, `${file}#${jobName} checkout`).toBeGreaterThanOrEqual(0);
+        expect(fetchIdx, `${file}#${jobName} mobile ref fetch`).toBeGreaterThan(checkoutIdx);
+        const detachIdx = steps.findIndex((step) => step.run?.includes("git checkout --detach"));
+        if (detachIdx >= 0) {
+          expect(fetchIdx, `${file}#${jobName} fetch before detach`).toBeLessThan(detachIdx);
+        }
+      }
     }
   });
 

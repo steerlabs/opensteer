@@ -82,6 +82,8 @@ jobs:
           persist-credentials: false
           # The test-lint baseline must be compared with its merge base on main.
           fetch-depth: 0
+      - name: Fetch mobile release records
+        run: git fetch --no-tags --no-prune origin '+refs/mobile-releases/mobile-*:refs/tags/mobile-*'
       - uses: ./.github/actions/ci-setup
         with:
           go: "false"
