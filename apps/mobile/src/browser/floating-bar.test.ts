@@ -8,7 +8,14 @@ import {
   miniPillWidth,
   phaseProgress,
 } from "./bar-collapse.js";
-import { barFloats, barShown, edgeSwipe, nextBar, type BarScroll } from "./floating-bar.js";
+import {
+  barFloats,
+  barShown,
+  edgeSwipe,
+  nextBar,
+  travelBar,
+  type BarScroll,
+} from "./floating-bar.js";
 
 const end = 4000;
 function scroll(ys: readonly number[], person = true, from: BarScroll = barShown): BarScroll {
@@ -43,7 +50,23 @@ describe("the floating bar", () => {
     expect(scroll([2030], true, moved).shrunk).toBe(true);
   });
 
-  it("floats on every unpaired local page across screen sizes, and stands when paired", () => {
+  it("follows the person's travel alone over a page whose ends it cannot see", () => {
+    const read = (steps: readonly number[], from: BarScroll = barShown) => {
+      let at = 0;
+      return steps.reduce((state, dy) => travelBar(state, (at += dy)), from);
+    };
+    expect(read([10, 10]).shrunk).toBe(false);
+    const shrunk = read([10, 10, 10]);
+    expect(shrunk.shrunk).toBe(true);
+    // Reading on keeps it shrunk; heading back less than the travel changes nothing.
+    expect(read([10, 10, 10, 300, -20]).shrunk).toBe(true);
+    expect(read([10, 10, 10, 300, -20, -10]).shrunk).toBe(false);
+    // Heading up first, from wherever the page was, never pins the bar open: no end is assumed.
+    expect(read([-500, 30]).shrunk).toBe(true);
+    expect(travelBar(barShown, 0)).toBe(barShown);
+  });
+
+  it("floats on every unpaired page across screen sizes, and stands when paired", () => {
     expect(barFloats({ paired: false })).toBe(true);
     expect(barFloats({ paired: true })).toBe(false);
   });

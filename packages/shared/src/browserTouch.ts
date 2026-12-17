@@ -23,6 +23,11 @@ interface TouchOptions<Point> {
   readonly contact: (contact: Contact | null) => void;
   readonly onTap?: () => void;
   readonly onScroll?: () => void;
+  /**
+   * How far the person's own scrolling carried the page, in local screen points as it goes:
+   * each drag sample, then each step of its fling. Positive reads down the page.
+   */
+  readonly onTravel?: (dy: number) => void;
   readonly onDragEnd?: () => void;
   readonly schedule?: (callback: () => void) => () => void;
 }
@@ -94,7 +99,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
   let stopFrame: (() => void) | null = null;
   let stopMotionFrame: (() => void) | null = null;
   let pendingDrag = false;
-  let pendingWheel: { point: Point; dx: number; dy: number } | null = null;
+  let pendingWheel: { point: Point; dx: number; dy: number; travel?: number[] } | null = null;
   let lastWheelSentAt = -Infinity;
   const schedule =
     options.schedule ??
@@ -132,6 +137,11 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
           Math.max(-100000, Math.min(100000, queued.dy)),
         );
     if (!ok) cancel();
+    // A paced wheel may wait for the next frame, or be discarded before it goes out.
+    // Keep its individual screen samples in order, but only count them once accepted.
+    else if (queued?.travel && options.onTravel) {
+      for (const dy of queued.travel) options.onTravel(dy);
+    }
     return ok;
   };
   const sendMotion = () => {
@@ -168,7 +178,8 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
     options.cancelPointer(point);
     return false;
   };
-  const fling = (point: Point, vx: number, vy: number) => {
+  /** `scale` turns the page's own pixels back into the screen's points the person travelled. */
+  const fling = (point: Point, vx: number, vy: number, scale: number) => {
     if (!Number.isFinite(vx) || !Number.isFinite(vy)) return;
     const speed = Math.hypot(vx, vy);
     if (!Number.isFinite(speed) || speed < 0.05) return;
@@ -196,6 +207,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
       const distance =
         decayMs * (Math.exp(-(previous - start) / decayMs) - Math.exp(-elapsed / decayMs));
       if (!options.wheel(point, vx * distance, vy * distance)) return;
+      if (scale > 0) options.onTravel?.((vy * distance) / scale);
       previous = now;
       if (elapsed < 1200 && speed * bound * Math.exp(-elapsed / decayMs) >= 0.02)
         stopFrame = schedule(step);
@@ -269,8 +281,9 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
         options.contact(null);
         options.onScroll?.();
       }
+      const travel = current.lastY - next.y;
       const dx = (current.lastX - next.x) * current.scale;
-      const dy = (current.lastY - next.y) * current.scale;
+      const dy = travel * current.scale;
       if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
         cancel();
         return;
@@ -350,6 +363,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
       } else {
         pendingWheel = { point: current.point, dx, dy };
       }
+      if (options.onTravel) (pendingWheel.travel ??= []).push(travel);
       sendMotion();
     },
     release() {
@@ -373,7 +387,7 @@ export function createBrowserTouchGesture<Point>(options: TouchOptions<Point>) {
           options.cancelPointer(current.lastPoint);
         options.onDragEnd?.();
       } else if (current.mode === "scroll" && performance.now() - current.received <= 80)
-        fling(current.point, current.vx, current.vy);
+        fling(current.point, current.vx, current.vy, current.scale);
     },
   };
 }
