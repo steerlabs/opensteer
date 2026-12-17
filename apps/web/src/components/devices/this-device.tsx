@@ -1,7 +1,7 @@
 import { AlreadyOn, applySetupRules } from "../access/setup.js";
 import type { AccessView } from "@opensteer/client/access";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import type { DeviceInitialAccess, MachineSummary } from "@opensteer/protocol";
+import { deviceAccess, type DeviceInitialAccess, type MachineSummary } from "@opensteer/protocol";
 import type {
   DesktopDeploymentSummary,
   DesktopDeviceMembership,
@@ -40,6 +40,15 @@ export const localEnrollmentModules = [
   "messaging",
   "shell",
 ] as const;
+
+/** What a Home without access rules allows on a computer that joins; the person changes it later. */
+export const homeDefaults: DeviceInitialAccess = { browser: true, apps: true, files: true };
+
+/** What such a Home lets agents use on a computer now: its defaults until it lists the computer. */
+export function homeAllows(machine: MachineSummary | null | undefined): DeviceInitialAccess {
+  const policy = machine?.access?.policy;
+  return policy ? deviceAccess(policy) : homeDefaults;
+}
 
 export interface DeviceSetupChoice {
   readonly name: string;
@@ -191,8 +200,6 @@ export function useThisDeviceLifecycle(input: {
       setNotice(null);
       // Held until setup lands on its next screen, so nothing on this one changes meanwhile.
       setSettingUp(true);
-      // What decides the macOS step: a Home without access rules answers with what it allows.
-      let allowed = next.access;
       let alreadyOn = false;
       try {
         const result = await setUpThisDevice(
@@ -229,7 +236,7 @@ export function useThisDeviceLifecycle(input: {
             },
             applyAccess: async (runnerId, access) => {
               if (!next.rules) {
-                allowed = await applyDeviceAccess(hostClient, runnerId, access);
+                await applyDeviceAccess(hostClient, runnerId, access);
                 return;
               }
               await applySetupRules(hostClient, next.rules, runnerId).catch((error: unknown) => {
@@ -258,6 +265,9 @@ export function useThisDeviceLifecycle(input: {
         }
         // macOS's own permissions follow only where they are still missing for what was allowed.
         const target = next.rules?.devices[0];
+        const allowed = homeAllows(
+          hostClient.getSnapshot().machines.find((entry) => entry.id === result.runnerId),
+        );
         const apps = target
           ? target.access !== "none" && target.apps?.rule !== "refuse"
           : allowed.apps;

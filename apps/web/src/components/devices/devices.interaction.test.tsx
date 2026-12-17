@@ -13,6 +13,7 @@ import {
 } from "@opensteer/client/computers";
 import { setPhoneScreenAccess } from "@opensteer/client/integrations";
 import { useHostSnapshot } from "@opensteer/client/react";
+import type { MachineAccessPolicy } from "@opensteer/protocol";
 import type { DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
 import { desktopPreviewBridge } from "../../desktop/desktop-preview-bridge.js";
 import { desktopSummaryFromAccess } from "../../desktop/desktop-deployment-selection.js";
@@ -321,9 +322,40 @@ it("changes nothing on a joined computer it finds already on, and says where to 
   expect(container().textContent).not.toContain("Allow Computer Use");
 });
 
-it("keeps what was turned off on a computer already on, on a Home without access rules", async () => {
-  const setup = await attach({ remote: "connect", runnerId: null });
-  // The first attempt joins, then can't read what the computer allows.
+it("says when it can't read what an added computer allows, and reads it again", async () => {
+  const setup = await attach({ remote: "connect", runnerId: null, rules: true });
+  setup.bridge.computerUsePermissionsGet = async () => ({
+    accessibility: "granted",
+    screenRecording: "granted",
+  });
+  // Every choice saves; the read that follows the last one, which turns it on, fails.
+  const { getAccess, setAccess } = setup.host;
+  const reads = vi.spyOn(setup.host, "getAccess");
+  vi.spyOn(setup.host, "setAccess").mockImplementation(async (change, revision) => {
+    if (change.kind === "device") reads.mockRejectedValue(new Error("No answer"));
+    return setAccess.call(setup.host, change, revision);
+  });
+  await render(setup);
+  await waitForText("What agents can use on this computer", "the access picker");
+  await act(async () => button("Add this computer").click());
+  await waitForText("Added", "the computer added in place");
+  await waitForText("Couldn't load access settings.", "the failed read");
+  expect(container().querySelector(".join-access__summary")).toBeNull();
+  reads.mockImplementation(getAccess.bind(setup.host));
+  await act(async () => button("Try again").click());
+  await vi.waitFor(() =>
+    expect(container().querySelector(".join-access__summary")?.textContent).toBe("Full access"),
+  );
+});
+
+/**
+ * On a Home without access rules: a first attempt joins but can't confirm access, the computer is
+ * turned on from Devices with `switches`, then setup is retried. Answers with its access before.
+ */
+async function retryOnceTurnedOn(
+  setup: Awaited<ReturnType<typeof attach>>,
+  switches: Partial<MachineAccessPolicy>,
+) {
   const refresh = setup.host.refresh.bind(setup.host);
   const reads = vi.spyOn(setup.host, "refresh").mockRejectedValue(new Error("No answer"));
   await render(setup);
@@ -331,32 +363,58 @@ it("keeps what was turned off on a computer already on, on a Home without access
   await act(async () => button("Add this computer").click());
   await waitForText("This computer isn’t added yet", "the setup bar");
   reads.mockImplementation(refresh);
-  const joined = () =>
-    setup.host.getSnapshot().machines.find((machine) => machine.name === "Preview MacBook")!;
-  // Meanwhile it is turned on from Devices with only the browser.
   await act(async () => {
-    const { policy, revision } = joined().access!;
+    const { access, id } = joinedComputer(setup);
     await setup.host.updateMachineAccess({
-      deviceId: joined().id,
-      expectedRevision: revision,
-      policy: {
-        ...policy,
-        use: true,
-        browser: true,
-        apps: false,
-        reach: "nobody",
-        commands: false,
-      },
+      deviceId: id,
+      expectedRevision: access!.revision,
+      policy: { ...access!.policy, use: true, browser: true, commands: false, ...switches },
     });
   });
-  const before = joined().access;
+  const before = joinedComputer(setup).access;
   await act(async () => button("Add this computer").click());
   await waitForText("Add this computer to", "the setup step again");
   await act(async () => button("Add this computer").click());
+  return before;
+}
+
+const joinedComputer = (setup: Awaited<ReturnType<typeof attach>>) =>
+  setup.host.getSnapshot().machines.find((machine) => machine.name === "Preview MacBook")!;
+
+it("keeps what was turned off on a computer already on, on a Home without access rules", async () => {
+  const setup = await attach({ remote: "connect", runnerId: null });
+  const before = await retryOnceTurnedOn(setup, { apps: false, reach: "nobody" });
   await waitForText("Added", "the computer added in place");
-  expect(joined().access).toEqual(before);
-  expect(container().textContent).not.toContain("Allow Computer Use");
+  expect(joinedComputer(setup).access).toEqual(before);
+  expect(container().textContent).not.toContain("macOS needs");
 });
+
+it.each([
+  {
+    on: "files",
+    switches: { apps: false, reach: "owner" },
+    title: "Allow Full Disk Access",
+    asks: ["Full Disk Access"],
+  },
+  {
+    on: "apps",
+    switches: { apps: true, reach: "nobody" },
+    title: "Allow Computer Use",
+    asks: ["Accessibility", "Screen Recording"],
+  },
+] as const)(
+  "asks macOS only for $on where only $on is on, on a Home without access rules",
+  async ({ asks, switches, title }) => {
+    const setup = await attach({ remote: "connect", runnerId: null });
+    setup.bridge.checkFullDiskAccess = async () => ({ granted: false });
+    const before = await retryOnceTurnedOn(setup, switches);
+    await waitForText(title, "the macOS step");
+    expect(joinedComputer(setup).access).toEqual(before);
+    expect(
+      [...container().querySelectorAll(".setup-row__title")].map((row) => row.textContent),
+    ).toEqual(asks);
+  },
+);
 
 it("opens the workspace with the fix when Home's Remote access is off, minting nothing", async () => {
   const setup = await attach({ remote: "off", runnerId: null });

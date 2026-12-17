@@ -1,9 +1,12 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { DeviceIdSchema, type DevicePlatform } from "@opensteer/core";
-import type { DeviceInitialAccess } from "@opensteer/protocol";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
-import { setupAccessDraft, setupEnrollmentAccess } from "@opensteer/client/access";
+import {
+  accessCopy as words,
+  setupAccessDraft,
+  setupEnrollmentAccess,
+} from "@opensteer/client/access";
 import {
   computerGlyph,
   deviceWords,
@@ -23,10 +26,11 @@ import { Icon } from "../icon.js";
 import { SetupFooter, SetupFrame } from "../first-run/setup-frame.js";
 import { SetupList, SetupRow } from "../first-run/setup-list.js";
 import { ErrorNotice } from "../onboarding-card.js";
+import { SettingsUnreadable } from "../settings/primitives.js";
 import { MacosPermissionRows, useMacosGrants } from "./macos-permission-rows.js";
 import { finishSetupLine } from "./device-setup.js";
 import { useHomeKind } from "./home-facts.js";
-import type { ThisDevice } from "./this-device.js";
+import { homeAllows, homeDefaults, type ThisDevice } from "./this-device.js";
 
 const progress = { journey: "join", step: 1 } as const;
 
@@ -75,9 +79,6 @@ export function SetUpThisMac({
   if (device.step === "macos") return <MacosStep bridge={bridge} device={device} />;
   return <AddComputer bridge={bridge} device={device} />;
 }
-
-/** A Home without access rules takes what it allows by default; the person chooses later. */
-const homeDefaults: DeviceInitialAccess = { browser: true, apps: true, files: true };
 
 /**
  * Add this computer: the account's devices with this one among them, what agents may use here,
@@ -212,19 +213,25 @@ function AddComputer({
           <h2 className="join-access__title" id={accessId}>
             What agents can use on this computer
           </h2>
-          <button
-            aria-describedby={accessId}
-            aria-haspopup="dialog"
-            className="join-access__pick"
-            disabled={phase !== "new"}
-            onClick={() => setChoosing(true)}
-            type="button"
-          >
-            <Icon name="shield" />
-            <span className="join-access__summary">{shown ? accessSummary(shown) : null}</span>
-            <span className="join-access__change">Change</span>
-            <Icon name="chevron-right" />
-          </button>
+          {phase === "added" && access.issue ? (
+            <SettingsUnreadable label={words.read} onRetry={access.refresh} />
+          ) : (
+            <button
+              aria-describedby={accessId}
+              aria-haspopup="dialog"
+              className="join-access__pick"
+              disabled={phase !== "new"}
+              onClick={() => setChoosing(true)}
+              type="button"
+            >
+              <Icon name="shield" />
+              <span className="join-access__summary">
+                {shown ? accessSummary(shown) : "Checking…"}
+              </span>
+              <span className="join-access__change">Change</span>
+              <Icon name="chevron-right" />
+            </button>
+          )}
         </section>
       ) : (
         <p className="setup-frame__note">
@@ -297,12 +304,18 @@ function MacosStep({
 }) {
   const { grants, reload } = useMacosGrants(bridge);
   const rules = device.rulesAvailable === true;
+  // Access rules ask only for apps. A Home without them asks for what it lets agents use here.
+  const allowed = homeAllows(device.machine);
+  const apps = rules || allowed.apps;
+  const files = !rules && allowed.files;
   return (
     <SetupFrame
       description={
-        rules
-          ? "macOS needs two permissions before agents can see and control apps on this Mac."
-          : "macOS needs these permissions before agents can use apps and files on this Mac."
+        apps && files
+          ? "macOS needs these permissions before agents can use apps and files on this Mac."
+          : apps
+            ? "macOS needs two permissions before agents can see and control apps on this Mac."
+            : "macOS needs one permission before agents can use files on this Mac."
       }
       footer={
         <SetupFooter
@@ -315,10 +328,16 @@ function MacosStep({
       }
       progress={progress}
       stepKey="device-macos"
-      title="Allow Computer Use"
+      title={apps ? "Allow Computer Use" : "Allow Full Disk Access"}
     >
       <SetupList label="macOS permissions">
-        <MacosPermissionRows apps bridge={bridge} files={!rules} grants={grants} onAsked={reload} />
+        <MacosPermissionRows
+          apps={apps}
+          bridge={bridge}
+          files={files}
+          grants={grants}
+          onAsked={reload}
+        />
       </SetupList>
       <p className="setup-frame__note">You can finish this later in Devices.</p>
     </SetupFrame>

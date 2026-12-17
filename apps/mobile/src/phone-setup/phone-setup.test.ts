@@ -146,6 +146,39 @@ describe("Set up this phone", () => {
     expect(hostClient.getSnapshot().machines[0]!.access!.policy.browser).toBe(false);
   });
 
+  it.each(["before setup", "while Notifications was asked"] as const)(
+    "asks iOS for no app once apps were turned off on the phone %s",
+    async (when) => {
+      const { calls, controller } = fakeController({});
+      const hostClient = host(true);
+      const appsOff = async () => {
+        const { access } = hostClient.getSnapshot().machines[0]!;
+        await hostClient.updateMachineAccess({
+          deviceId: "rnr_phone",
+          expectedRevision: access!.revision,
+          policy: { ...access!.policy, use: true, apps: false },
+        });
+      };
+      if (when === "before setup") await appsOff();
+      const state = await new PhoneSetup(draft).run({
+        controller,
+        deploymentId,
+        draft,
+        hostClient,
+        notifications: {
+          choose: async () => {
+            if (when !== "before setup") await appsOff();
+            return "on" as const;
+          },
+        },
+      });
+      expect(calls.filter((call) => call.startsWith("share:"))).toEqual([]);
+      expect(state.phase.kind).toBe("ready");
+      expect(state.browser).toBe("on");
+      expect(Object.values(state.apps)).toEqual(["off", "off", "off"]);
+    },
+  );
+
   it("applies Notifications Off without a prompt, and reads back how it settled", async () => {
     const { controller } = fakeController({});
     const off = { ...draft, apps: {}, notifications: false };
