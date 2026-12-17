@@ -349,6 +349,7 @@ async function signWithCertificate(files, env) {
 const trustedSigningScript = [
   "$ErrorActionPreference = 'Stop'",
   "$ProgressPreference = 'SilentlyContinue'",
+  "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12",
   `Import-Module TrustedSigning -RequiredVersion ${trustedSigningModuleVersion} -ErrorAction Stop`,
   "Invoke-TrustedSigning -Endpoint $env:OPENSTEER_AZURE_SIGNING_ENDPOINT " +
     "-CodeSigningAccountName $env:OPENSTEER_AZURE_SIGNING_ACCOUNT " +
