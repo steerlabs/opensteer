@@ -782,7 +782,9 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 </AppText>
               </View>
               {title === "Recent" && createGroup ? (
-                <ListOptions onArrange={arranges ? arrange : null} onNewGroup={createGroup} />
+                <View style={styles.headMenu}>
+                  <ListOptions onArrange={arranges ? arrange : null} onNewGroup={createGroup} />
+                </View>
               ) : null}
             </View>
           </Arrive>
@@ -1597,6 +1599,8 @@ const styles = StyleSheet.create({
   railFoot: { alignItems: "center", position: "absolute" },
   railHead: { alignItems: "center", position: "absolute" },
   headRow: { flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between" },
+  // Its 44pt target is centred on the heading's words, which stand at the row's foot.
+  headMenu: { marginBottom: -space[6] },
   recentHead: {
     paddingBottom: space[6],
     paddingStart: plainTaskTextInset,

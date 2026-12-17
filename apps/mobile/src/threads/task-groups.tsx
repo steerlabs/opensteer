@@ -426,7 +426,9 @@ function GroupSheet({
             label="Group name"
             input={{
               autoFocus: true,
-              selectTextOnFocus: true,
+              // Android selects again after a first letter typed in an empty field, and the next
+              // letter takes its place: only a name already there is selected.
+              selectTextOnFocus: group !== undefined,
               maxLength: taskGroupNameMaxLength,
               value,
               editable: !busy,
