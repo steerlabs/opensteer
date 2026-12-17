@@ -155,7 +155,7 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
     const workflow = (
       await readFile(path.join(repositoryRoot, ".github", "workflows", "release.yml"), "utf8")
     ).replace(/\r\n/gu, "\n");
-    const start = workflow.indexOf("          $root = (Resolve-Path -LiteralPath");
+    const start = workflow.indexOf("          $queue = New-Object");
     const endMarker = '            throw "TrustedSigning 0.5.8 content digest mismatch:';
     const endLine = workflow.indexOf(endMarker, start);
     expect(start).toBeGreaterThan(0);

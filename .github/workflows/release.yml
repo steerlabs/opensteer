@@ -572,19 +572,31 @@ jobs:
           # Pin the SHA-256 tree of all 15 module files (catalog.cat + the 14 files hashed inside that
           # Microsoft-signed catalog), failing closed on any missing, modified, or unexpected file.
           $expectedTreeHash = 'd9952b76523978a408e98aea229256bdb3653ace9296a8dbc057edb05d79dba0'
-          $root = (Resolve-Path -LiteralPath $module.ModuleBase).ProviderPath.TrimEnd('\') + '\'
+          $queue = New-Object 'System.Collections.Generic.Queue[object]'
+          $queue.Enqueue([pscustomobject]@{ Path = (Resolve-Path -LiteralPath $module.ModuleBase).ProviderPath; Prefix = '' })
           $entries = New-Object 'System.Collections.Generic.List[string]'
-          foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -File -Force) {
-            $rel = $file.FullName.Substring($root.Length).Replace('\', '/').ToLowerInvariant()
-            if ($rel -eq 'psgetmoduleinfo.xml') { continue }
-            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($rel -eq 'trustedsigning.nuspec') {
-              if ($hash -ne '0b37286ac8425fb6e08961e82491a170307dd8b3a820edb2a73af44ac81a2d26') {
-                throw "TrustedSigning.nuspec digest mismatch: $hash"
+          while ($queue.Count -gt 0) {
+            $current = $queue.Dequeue()
+            foreach ($item in @(Get-ChildItem -LiteralPath $current.Path -Force)) {
+              $rel = if ($current.Prefix) { "$($current.Prefix)/$($item.Name)" } else { $item.Name }
+              $rel = $rel.ToLowerInvariant()
+              if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Unexpected reparse point in TrustedSigning 0.5.8: $rel"
               }
-              continue
+              if ($item.PSIsContainer) {
+                $queue.Enqueue([pscustomobject]@{ Path = $item.FullName; Prefix = $rel })
+                continue
+              }
+              if ($rel -eq 'psgetmoduleinfo.xml') { continue }
+              $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($rel -eq 'trustedsigning.nuspec') {
+                if ($hash -ne '0b37286ac8425fb6e08961e82491a170307dd8b3a820edb2a73af44ac81a2d26') {
+                  throw "TrustedSigning.nuspec digest mismatch: $hash"
+                }
+                continue
+              }
+              $entries.Add("$rel=$hash")
             }
-            $entries.Add("$rel=$hash")
           }
           $entries.Sort([Collections.Generic.IComparer[string]][StringComparer]::Ordinal)
           $manifest = ($entries -join "`n") + "`n"

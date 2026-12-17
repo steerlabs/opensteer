@@ -1825,8 +1825,8 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     module.run,
     /\$expectedTreeHash = 'd9952b76523978a408e98aea229256bdb3653ace9296a8dbc057edb05d79dba0'/,
   );
-  assert.match(module.run, /Get-ChildItem -LiteralPath \$root -Recurse -File -Force/);
-  assert.match(module.run, /Get-FileHash -LiteralPath \$file\.FullName -Algorithm SHA256/);
+  assert.match(module.run, /Get-ChildItem -LiteralPath \$current\.Path -Force/);
+  assert.match(module.run, /Get-FileHash -LiteralPath \$item\.FullName -Algorithm SHA256/);
   assert.match(module.run, /if \(\$treeHash -ne \$expectedTreeHash\)/);
   const login = index((step) => step.uses?.startsWith("azure/login@"));
   assert.deepEqual(steps[login].with, {
