@@ -144,3 +144,35 @@ it("does not poll settings.json every 2 seconds while the directory watcher is a
     vi.useRealTimers();
   }
 });
+
+it("recovers and re-attaches promptly when Agent home is moved away and replaced with a new folder", async () => {
+  const root = await home();
+  const dir = join(root, "home");
+  const movedAway = join(root, "home-old");
+  const replacement = join(root, "home-new");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "settings.json"), JSON.stringify({ theme: "old" }));
+  await mkdir(replacement, { recursive: true });
+  await writeFile(join(replacement, "settings.json"), JSON.stringify({ theme: "restored" }));
+
+  const changed = vi.fn();
+  const stop = watchAgentHomeSettings(dir, changed);
+  try {
+    // Allow initial lstat baseline to settle.
+    await vi.waitFor(() => expect(lstatSpy).toHaveBeenCalledTimes(1));
+
+    // Move Agent home away and swap in a new folder containing a new settings.json.
+    // Must fire within a few seconds (not waiting for the 30 s safety poll).
+    await rename(dir, movedAway);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+
+    await rename(replacement, dir);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2), { timeout: 4_000 });
+
+    // Subsequent edit in the new folder must also be noticed quickly via the re-attached watcher.
+    await writeFile(join(dir, "settings.json"), JSON.stringify({ theme: "edited" }));
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(3), { timeout: 2_000 });
+  } finally {
+    stop();
+  }
+});

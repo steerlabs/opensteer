@@ -1,12 +1,21 @@
-import { unwatchFile, watch, watchFile, type FSWatcher, type Stats } from "node:fs";
+import { statSync, unwatchFile, watch, watchFile, type FSWatcher, type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { RunnerAgentInstructionsReport } from "@opensteer/protocol";
 import { agentInstructionsErrorMessage, readAgentHomeInstructions } from "./agent-home.js";
 
 type Result = RunnerAgentInstructionsReport["result"];
 
 const recoveryPollIntervalMs = 2_000;
+
+function dirIdentity(dirPath: string): string | null {
+  try {
+    const stat = statSync(dirPath, { bigint: true });
+    return stat.isDirectory() ? `${stat.dev}/${stat.ino}` : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Reports the initial read and watches Agent home until the Host connection ends. */
 export function watchAgentHomeInstructions(
@@ -18,11 +27,13 @@ export function watchAgentHomeInstructions(
   let timer: NodeJS.Timeout | undefined;
   let recoveryTimer: NodeJS.Timeout | undefined;
   let homeWatcher: FSWatcher | undefined;
+  let watchedHomeKey: string | undefined;
   let pollingSymlink = false;
   let polledPresent: boolean | undefined;
   let reports = Promise.resolve();
 
   const path = join(agentHomePath, "AGENTS.md");
+  const homeBase = basename(agentHomePath);
 
   const onSymlinkStat = (curr: Stats, prev: Stats) => {
     if (
@@ -61,7 +72,6 @@ export function watchAgentHomeInstructions(
       if (!recoveryTimer) {
         recoveryTimer = setInterval(() => {
           if (signal.aborted) return;
-          attachHomeWatcher();
           void readAndReport();
         }, recoveryPollIntervalMs);
         recoveryTimer.unref();
@@ -72,23 +82,48 @@ export function watchAgentHomeInstructions(
     }
   };
 
+  const dropHomeWatcherIfReplaced = (): boolean => {
+    if (!homeWatcher || dirIdentity(agentHomePath) === watchedHomeKey) return false;
+    homeWatcher.close();
+    homeWatcher = undefined;
+    watchedHomeKey = undefined;
+    syncRecoveryTimer();
+    return true;
+  };
+
   const attachHomeWatcher = () => {
     if (signal.aborted || homeWatcher) return;
     // The directory watch sees editors replace the entry, including replacements of a symlink.
-    try {
-      const watcher = watch(agentHomePath, { persistent: false }, (_event, name) => {
-        if (name === null || name === "AGENTS.md") schedule();
-      });
-      watcher.on("error", () => {
-        watcher.close();
-        if (homeWatcher === watcher) {
-          homeWatcher = undefined;
-          syncRecoveryTimer();
+    const identity = dirIdentity(agentHomePath);
+    if (identity !== null) {
+      try {
+        const watcher = watch(agentHomePath, { persistent: false }, (event, name) => {
+          if (name === null || name === "AGENTS.md") {
+            dropHomeWatcherIfReplaced();
+            schedule();
+            return;
+          }
+          if ((event === "rename" || name === homeBase) && dropHomeWatcherIfReplaced()) {
+            schedule();
+          }
+        });
+        if (dirIdentity(agentHomePath) !== identity) {
+          watcher.close();
+        } else {
+          watcher.on("error", () => {
+            watcher.close();
+            if (homeWatcher === watcher) {
+              homeWatcher = undefined;
+              watchedHomeKey = undefined;
+              syncRecoveryTimer();
+            }
+          });
+          homeWatcher = watcher;
+          watchedHomeKey = identity;
         }
-      });
-      homeWatcher = watcher;
-    } catch {
-      // A missing directory is covered by recovery polling until it returns.
+      } catch {
+        // A missing directory is covered by recovery polling until it returns.
+      }
     }
     syncRecoveryTimer();
   };
@@ -96,6 +131,7 @@ export function watchAgentHomeInstructions(
   const readAndReport = () => {
     reports = reports.then(async () => {
       if (signal.aborted) return;
+      if (dropHomeWatcherIfReplaced() || !homeWatcher) attachHomeWatcher();
       const entry = await lstat(path).catch(() => null);
       if (signal.aborted) return;
       const result = await readAgentHomeInstructions(agentHomePath).then(
@@ -125,6 +161,7 @@ export function watchAgentHomeInstructions(
       if (recoveryTimer) clearInterval(recoveryTimer);
       homeWatcher?.close();
       homeWatcher = undefined;
+      watchedHomeKey = undefined;
       if (pollingSymlink) {
         pollingSymlink = false;
         polledPresent = undefined;

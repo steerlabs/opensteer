@@ -206,3 +206,37 @@ it("recovers symlink targets (created later, deleted/recreated, missing folder, 
     await rm(root, { force: true, recursive: true });
   }
 });
+
+it("recovers and re-attaches when Agent home is moved away and replaced with a new folder", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-replace-")));
+  const home = join(root, "home");
+  const movedAway = join(root, "home-old");
+  const replacement = join(root, "home-new");
+  const abort = new AbortController();
+  const report = vi.fn(async (_result: Result) => undefined);
+  const waitForReport = (result: Result) =>
+    vi.waitFor(() => expect(report).toHaveBeenLastCalledWith(result), { timeout: 4_000 });
+  try {
+    await mkdir(home, { recursive: true });
+    await writeFile(join(home, "AGENTS.md"), "# Original home\n");
+    await watchAgentHomeInstructions(home, abort.signal, report);
+    expect(report).toHaveBeenLastCalledWith({ status: "present", text: "# Original home\n" });
+
+    // Prepare replacement folder outside home with a new AGENTS.md already inside it.
+    await mkdir(replacement, { recursive: true });
+    await writeFile(join(replacement, "AGENTS.md"), "# Restored home\n");
+
+    // Move Agent home away, wait for the missing-folder report, then move the new folder in.
+    await rename(home, movedAway);
+    await waitForReport({ status: "unusable", message: `${home} is missing` });
+    await rename(replacement, home);
+    await waitForReport({ status: "present", text: "# Restored home\n" });
+
+    // Editing AGENTS.md in the new folder is seen promptly by the re-attached watcher.
+    await writeFile(join(home, "AGENTS.md"), "# Edited in restored home\n");
+    await waitForReport({ status: "present", text: "# Edited in restored home\n" });
+  } finally {
+    abort.abort();
+    await rm(root, { force: true, recursive: true });
+  }
+});
