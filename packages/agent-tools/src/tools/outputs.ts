@@ -24,6 +24,7 @@ import {
   MessageIdSchema,
   AllowedModelsSchema,
   QuietTaskDaysSchema,
+  TaskGroupListSchema,
   IdleCompactionPolicyViewSchema,
   ModelIdSchema,
   ModelProviderIdSchema,
@@ -146,6 +147,7 @@ export const DefaultsOutputSchema = z.object({
 });
 export const DefaultsReadOutputSchema = DefaultsOutputSchema.extend({
   quietTaskDays: QuietTaskDaysSchema,
+  taskGroups: TaskGroupListSchema,
   idleCompactionPolicy: IdleCompactionPolicyViewSchema,
   /** Null until the person sets one in Settings → Account. */
   ownerName: PersonNameSchema.nullable(),
@@ -180,6 +182,7 @@ export const ThreadDetailSchema = z.object({
   pendingRequests: task.pendingRequests,
   inputQueuePaused: task.inputQueuePaused,
   folder: task.folder,
+  groupId: task.groupId,
   icon: task.icon,
   color: task.color.optional(),
   listed: task.listed.optional(),
@@ -201,6 +204,7 @@ export const ThreadSummarySchema = z.object({
   color: task.color.optional(),
   createdAt: task.createdAt.optional(),
   folder: task.folder,
+  groupId: task.groupId,
   icon: task.icon,
   parentTaskId: task.parentThreadId,
   pendingRequests: task.pendingRequests,

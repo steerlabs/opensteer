@@ -1690,6 +1690,121 @@
   content: "";
 }
 
+/* A person's group: a heading over its tasks, which stand where every other
+   task does. Its chevron takes the marks' column and its name the titles', so
+   the list keeps one edge however it is grouped. */
+.side-group {
+  --ring-bg: var(--ground);
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  margin-top: var(--space-6);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.side-list > .side-group:first-child {
+  margin-top: 0;
+}
+
+.side-group:hover {
+  --ring-bg: var(--cutout-quiet);
+  background-color: var(--fill-quiet);
+}
+
+.side-group__title {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+}
+
+.side-group__main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  min-height: var(--control-height-sm);
+  padding: var(--space-2) var(--space-6) var(--space-2) var(--space-8);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+  text-align: left;
+}
+
+.side-group:hover .side-group__main {
+  color: var(--text-soft);
+}
+
+.side-group__main:focus-visible {
+  outline-offset: -2px;
+}
+
+.side-group__main .side-chevron {
+  flex: 0 0 20px;
+  justify-content: center;
+  margin-right: var(--space-4);
+}
+
+.side-group__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-group__count {
+  flex: 1 0 auto;
+  color: var(--muted-dim);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.side-group__empty {
+  flex: none;
+  padding: var(--space-4) var(--space-10) var(--space-8) 39px;
+  color: var(--muted-dim);
+  font-size: var(--text-sm);
+}
+
+/* A collapsed group a task would drop into. */
+.side-group[data-sort="target"] {
+  border-color: var(--rim-selected);
+  background: var(--sheen) var(--fill-plate-hover);
+  box-shadow: var(--edge-plate);
+}
+
+.popover.popover--group-name {
+  width: min(270px, calc(100vw - 20px));
+  min-width: 0;
+}
+
+.group-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-4);
+}
+
+.group-name .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.group-name__note {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
 /* The card the "+N" opens: what moved, why, and the way back. */
 .popover.popover--quiet-moved {
   width: min(300px, calc(100vw - 20px));
@@ -1875,7 +1990,7 @@
     opacity var(--duration-fast) var(--ease-out);
 }
 
-:is(.side-task, .side-tab):is(:hover, :focus-within) .side-row-action {
+:is(.side-task, .side-tab, .side-group):is(:hover, :focus-within) .side-row-action {
   width: var(--row-action-size);
   margin-right: var(--space-4);
   opacity: 1;
@@ -4495,6 +4610,7 @@
   }
   .side-task__main,
   .side-tab__main,
+  .side-group__main,
   .side-new__main {
     min-height: var(--touch-target);
   }
@@ -4616,16 +4732,16 @@ html[data-row-sorting] * {
 .side-tab-group__main {
   gap: var(--space-8);
 }
-.side-tab-group__chevron {
+.side-chevron {
   display: flex;
   color: var(--muted);
   transition: transform var(--duration-fast) var(--ease-out);
 }
-.side-tab-group__chevron svg {
+.side-chevron svg {
   width: var(--space-12);
   height: var(--space-12);
 }
-.side-tab-group__chevron.is-expanded {
+.side-chevron.is-expanded {
   transform: rotate(90deg);
 }
 .side-tab-group__chip {
@@ -4700,7 +4816,7 @@ html[data-row-sorting] * {
 @media (prefers-reduced-motion: reduce) {
   .side-tab,
   .side-list[data-sorting] > [data-motion-key],
-  .side-tab-group__chevron,
+  .side-chevron,
   .workspace--work:not(.workspace--phone-stage) .workspace__conversation,
   .workspace--work.workspace--dock-closed .workspace__conversation,
   .workspace--work:not(.workspace--phone-stage) .workspace__middle {

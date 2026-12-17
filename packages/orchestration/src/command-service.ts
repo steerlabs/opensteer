@@ -112,6 +112,14 @@ export class CommandService {
       };
     });
   }
+  /** A task goes in one of the person's groups, or out of it, where it stands in their order. */
+  setThreadGroup(
+    input: Parameters<OpensteerStore["setThreadGroup"]>[0],
+  ): ReturnType<OpensteerStore["setThreadGroup"]> {
+    return this.#admission.execute([threadKey(input.threadId)], byteSize(input), () =>
+      this.#store.setThreadGroup(input),
+    );
+  }
   /** A person puts a task in their list: one personal write, admitted under that task. */
   placeThread(
     input: Parameters<OpensteerStore["placeThread"]>[0],

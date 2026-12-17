@@ -43,6 +43,7 @@ import {
   heldRequestStopCauseMigrationName,
   unifiedPhonesMigrationName,
   browserSessionAccountGrantMigrationName,
+  taskGroupsMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -363,6 +364,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: heldRequestStopCauseMigrationName, direction: "Up", status: "Success" },
     { migrationName: unifiedPhonesMigrationName, direction: "Up", status: "Success" },
     { migrationName: browserSessionAccountGrantMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskGroupsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   const store = new PluginAgentStore(database);

@@ -2,6 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createId } from "@opensteer/core";
 import { MockHostClient } from "@opensteer/client/mock";
 import { layoutTextSizes } from "../../test-support/layout-phones.js";
 import { touchTarget } from "../theme.js";
@@ -123,6 +124,7 @@ vi.mock("../ui/mobile-client-context.js", () => {
       status: "connected",
     },
   ];
+  const empty = new Set();
   const quiet = { getSnapshot: () => null, subscribe: () => () => undefined };
   const client = {
     drafts: {
@@ -130,6 +132,7 @@ vi.mock("../ui/mobile-client-context.js", () => {
       subscribeSummary: () => () => undefined,
       getSummaryVersion: () => 0,
     },
+    collapsedTaskGroups: { ...quiet, getSnapshot: () => empty },
     quietSeen: quiet,
   };
   return {
@@ -261,11 +264,12 @@ const stages: readonly Stage[] = [
   },
 ];
 
-function host(): MockHostClient {
+function host(groupName?: string): MockHostClient {
   const client = new MockHostClient({ latencyMs: 0 });
   const base = client.getSnapshot();
   vi.spyOn(client, "getSnapshot").mockReturnValue({
     ...base,
+    taskGroups: groupName ? [{ id: createId("taskGroup"), name: groupName }] : [],
     ownerProfile: { accountBacked: true, name: "Alexandra Montgomery-Whitfield", version: "1" },
     session: "authenticated",
   });
@@ -276,10 +280,10 @@ function host(): MockHostClient {
 async function draw(
   stage: Stage,
   fontScale: number,
-  options: { readonly deploymentId?: string | null } = {},
+  options: { readonly deploymentId?: string | null; readonly groupName?: string } = {},
 ) {
   geometry.insets = stage.insets;
-  geometry.host = options.deploymentId === null ? null : host();
+  geometry.host = options.deploymentId === null ? null : host(options.groupName);
   I18nManager.isRTL = stage.rtl === true;
   Object.assign(layoutWindow, stage.window, { fontScale });
   const container = document.createElement("div");
@@ -296,6 +300,7 @@ async function draw(
             onAgents: noop,
             onDeployment: noop,
             onHome: noop,
+            onNewTaskInGroup: noop,
             onOpenDone: noop,
             onOpenLayoutPage: noop,
             onOpenScheduled: noop,
@@ -352,6 +357,24 @@ function capsuleOf(container: Element): Element {
 }
 
 describe("the drawer's layout", () => {
+  for (const stage of [stages[0]!, stages.find((stage) => stage.docked)!])
+    it(`keeps the count and both controls beside a long group name on ${stage.name}`, async () => {
+      const groupName = "Sales ".repeat(13).trim();
+      const { container, frames } = await draw(stage, 2, { groupName });
+      const heading = labelled(container, /^Sales .*0 tasks$/u);
+      const name = textElement(heading, groupName);
+      const total = textElement(heading, "0");
+      const more = labelled(container, /^More actions for Sales/u);
+      expect(frames.cut(name)).toBe(true);
+      expect(frames.cut(total)).toBe(false);
+      expect(inside(frames.frame(total), frames.frame(heading))).toBe(true);
+      expect(overlaps(frames.frame(heading), frames.frame(more))).toBe(false);
+      for (const control of [heading, more]) {
+        const box = frames.frame(control);
+        expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+      }
+    });
+
   for (const stage of stages)
     for (const fontScale of layoutTextSizes)
       it(`keeps its places whole, its edges aligned and its controls clear on ${stage.name} at text size ${fontScale}`, async () => {

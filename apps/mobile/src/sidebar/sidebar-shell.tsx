@@ -386,6 +386,11 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       close,
       onDeployment: () => show("Deployment"),
       onHome: () => show("Home"),
+      onNewTaskInGroup: (groupId) => {
+        const deploymentId = homeDeployment();
+        if (!deploymentId) return leave();
+        go({ name: "Home", params: { deploymentId, groupId } });
+      },
       onOpenDone: () => show("DoneTasks"),
       onOpenScheduled: () => show("Schedules"),
       onOpenQuietlyMoved: (targetDeploymentId) =>

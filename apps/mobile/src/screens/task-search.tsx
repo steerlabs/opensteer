@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { StyleSheet, View, type NativeSyntheticEvent } from "react-native";
 import type { SearchBarCommands, SearchBarTextEventData } from "react-native-screens";
 import type { RootParamList } from "../navigation.js";
+import { enterTopLevel } from "../top-level.js";
 import { color } from "../theme.js";
 import { TasksPane } from "../threads/tasks-pane.js";
 import { Gated } from "../ui/connection-gate.js";
@@ -32,6 +33,12 @@ export function TaskSearchScreen(props: TaskSearchScreenProps): ReactNode {
   const [query, setQuery] = useState("");
   const searchBar = useRef<SearchBarCommands>(null);
 
+  const newTask = useCallback(
+    (groupId: string) => {
+      enterTopLevel(navigation, { name: "Home", params: { deploymentId, groupId } });
+    },
+    [deploymentId, navigation],
+  );
   const openTask = useCallback(
     (threadId: string): void =>
       navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId })),
@@ -99,6 +106,7 @@ export function TaskSearchScreen(props: TaskSearchScreenProps): ReactNode {
             <TasksPane
               deploymentId={deploymentId}
               hostClient={hostClient}
+              onNewTask={newTask}
               onOpenTask={openTask}
               query={query}
             />

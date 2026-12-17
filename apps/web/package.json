@@ -25,6 +25,7 @@
     "test:browser-navigation": "tsx scripts/browser-navigation-journey.ts",
     "test:tab-drag": "tsx scripts/tab-drag-journey.ts",
     "test:task-arrange": "tsx scripts/task-arrange-journey.ts",
+    "test:task-groups": "tsx scripts/task-groups-journey.ts",
     "test:tab-groups": "tsx scripts/tab-groups-journey.ts",
     "test:task-done": "tsx scripts/task-done-journey.ts",
     "test:task-marks": "tsx scripts/task-marks-journey.ts",

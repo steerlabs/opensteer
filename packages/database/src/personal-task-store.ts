@@ -117,6 +117,7 @@ const taskFields = [
   "originConnectionId",
   "pinned",
   "orderKey",
+  "groupId",
 ] as const;
 
 /** A Run of this thread waits to start and none is executing (the task row's `runQueued`). */

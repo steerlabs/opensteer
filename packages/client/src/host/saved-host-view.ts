@@ -1,11 +1,12 @@
 import type { HostSnapshot } from "./client.js";
-import { taskList } from "./task-list.js";
+import { taskList, taskSection } from "./task-list.js";
 import {
   CanonicalOriginSchema,
   DeploymentIdSchema,
   HostInstanceIdSchema,
   IsoDateTimeSchema,
   MarkColorSchema,
+  TaskGroupViewSchema,
   ThreadIdSchema,
   UserIdSchema,
   IconNameSchema,
@@ -48,6 +49,8 @@ export const SavedTaskSchema = z.strictObject({
   }),
   /** The list it stood in: Pinned, the rest of the open list, or Done. */
   group: z.enum(["pinned", "open", "done"]),
+  /** The person's own group in the open list, by the name it had. */
+  groupName: TaskGroupViewSchema.shape.name.optional(),
 });
 export type SavedTask = z.infer<typeof SavedTaskSchema>;
 export const SavedHostViewSchema = SavedViewScopeSchema.extend({
@@ -96,17 +99,21 @@ export function projectSavedTasks(snapshot: HostSnapshot): SavedTask[] {
     runQueue: [],
     machines: [],
   });
-  // The first rows as the list draws them, each under the list it stood in.
-  const groups = ["pinned", "open", "done"] as const;
-  return groups
-    .flatMap((group) => list[group].map((row) => ({ row, group })))
+  // The first rows as the list draws them, each under the heading it stood under.
+  return [
+    { group: "pinned" as const, rows: list.pinned },
+    { group: "open" as const, rows: taskSection(list, { pinned: false, groupId: null }) },
+    ...list.groups.map(({ name, rows }) => ({ group: "open" as const, groupName: name, rows })),
+    { group: "done" as const, rows: list.done },
+  ]
+    .flatMap(({ rows, ...heading }) => rows.map((row) => ({ row, heading })))
     .slice(0, 50)
-    .map(({ row, group }) =>
+    .map(({ row, heading }) =>
       SavedTaskSchema.parse({
         id: row.threadId,
         title: boundedSavedText(row.title, 512),
         glyph: { icon: row.icon, color: row.color ?? null },
-        group,
+        ...heading,
       }),
     );
 }

@@ -7,6 +7,7 @@ import {
   taskOrderKeyMaxLength,
   taskOrderKeysRespaced,
   type Sequence,
+  type TaskGroupId,
   type Thread,
   type ThreadId,
   type UserId,
@@ -24,6 +25,7 @@ import {
   lockCommandIdempotency,
   principalIdForUser,
 } from "./store-primitives.js";
+import { requireTaskGroup } from "./task-groups.js";
 import {
   threadContinuationIdentitySelection,
   threadFromRow,
@@ -41,6 +43,8 @@ export interface PlaceThreadInput {
   readonly pinned: boolean;
   /** The task it goes directly below in that section; null for the section's top. */
   readonly after: ThreadId | null;
+  /** The group it goes in, or null for none; absent, it keeps its own. */
+  readonly groupId?: TaskGroupId | null;
 }
 
 export interface PlaceThreadResult {
@@ -99,7 +103,12 @@ export async function placeThread(
     database,
     async (tx) => {
       await lockCommandIdempotency(tx, input.requestedBy, input.idempotencyKey);
-      const payload = { threadId: input.threadId, pinned: input.pinned, after: input.after };
+      const payload = {
+        threadId: input.threadId,
+        pinned: input.pinned,
+        after: input.after,
+        ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
+      };
       const existing = await findCommandByIdempotency(tx, input.requestedBy, input.idempotencyKey);
       if (
         existing &&
@@ -119,6 +128,8 @@ export async function placeThread(
           code: "conflict",
           message: "This task is Done. Reopen it to put it in your list.",
         });
+      if (input.groupId) await requireTaskGroup(tx, input.requestedBy, input.groupId);
+      const groupId = input.groupId === undefined ? read.groupId : input.groupId;
       const now = Date.now();
       const plan = await placement(tx, input, read, now);
       let thread = read;
@@ -146,7 +157,12 @@ export async function placeThread(
             .updateTable("threads")
             .set(
               write.id === thread.id
-                ? { pinned: input.pinned, orderKey: write.orderKey, updatedAt: new Date(now) }
+                ? {
+                    pinned: input.pinned,
+                    orderKey: write.orderKey,
+                    groupId,
+                    updatedAt: new Date(now),
+                  }
                 : { orderKey: write.orderKey },
             )
             .where("id", "=", write.id)
@@ -175,7 +191,7 @@ export async function placeThread(
         .execute();
       return {
         asOfSequence: await threadMutationHead(tx, thread.id),
-        thread: threadFromRow({ ...thread, pinned: input.pinned, orderKey }),
+        thread: threadFromRow({ ...thread, pinned: input.pinned, orderKey, groupId }),
         wasDuplicate: false,
       };
     },
@@ -207,27 +223,39 @@ async function placedTask(tx: PersonalMutationTransaction, input: PlaceThreadInp
 function placeOf(thread: {
   readonly pinned: boolean;
   readonly orderKey: string;
+  readonly groupId: TaskGroupId | null;
   readonly doneAt: Date | null;
 }) {
-  return { pinned: thread.pinned, orderKey: thread.orderKey, doneAt: thread.doneAt };
+  return {
+    pinned: thread.pinned,
+    orderKey: thread.orderKey,
+    groupId: thread.groupId,
+    doneAt: thread.doneAt,
+  };
 }
 
 /**
  * Where a placement puts its task, read from its section: the neighbours the key goes between,
- * and the keys it writes, in id order; null when the task already stands there.
+ * and the keys it writes, in id order; null when the task already stands there. A person has one
+ * order, which each group shows its own tasks of, so a place in a group is a place in that order.
  */
 async function placement(
   tx: PersonalMutationTransaction,
   input: PlaceThreadInput,
-  thread: Place & { readonly pinned: boolean },
+  thread: Place & { readonly pinned: boolean; readonly groupId: TaskGroupId | null },
   now: number,
 ) {
   const section = () => sectionTasks(tx, input.requestedBy, input.pinned, thread.id);
   let upper: Place | null = null;
   if (input.after !== null) {
+    const { groupId } = input;
     upper =
-      (await section().where("id", "=", input.after).executeTakeFirst()) ??
-      changedList(input.pinned);
+      (await section()
+        .where("id", "=", input.after)
+        .$if(!input.pinned && groupId !== undefined, (query) =>
+          query.where("groupId", "is not distinct from", groupId!),
+        )
+        .executeTakeFirst()) ?? changedList(input.pinned);
   }
   const lower: Place | null =
     (await (
@@ -237,13 +265,13 @@ async function placement(
     )
       .limit(1)
       .executeTakeFirst()) ?? null;
-  if (
+  const stands =
     thread.pinned === input.pinned &&
     (upper === null || above(upper, thread)) &&
-    (lower === null || above(thread, lower))
-  )
-    return null;
-  const orderKey = keyBetween(upper, lower, now);
+    (lower === null || above(thread, lower));
+  const regrouped = input.groupId !== undefined && input.groupId !== thread.groupId;
+  if (stands && !regrouped) return null;
+  const orderKey = stands ? thread.orderKey : keyBetween(upper, lower, now);
   const writes =
     orderKey === null
       ? respaced(await section().execute(), upper, thread.id, now)

@@ -74,6 +74,7 @@ const harness = vi.hoisted(() => ({
       onOpenTask: (deploymentId: string, threadId: string) => void;
       onTabs: () => void;
       onHome: () => void;
+      onNewTaskInGroup: (id: string) => void;
     };
     scroll: { offset: number };
     shelves: { list: unknown };
@@ -239,6 +240,7 @@ vi.mock("./sidebar-panel.js", () => ({
         <button onClick={props.actions.onDeployment}>Home page</button>
         <button onClick={props.actions.onSettings}>Settings</button>
         <button onClick={props.actions.onSearch}>Search tasks</button>
+        <button onClick={() => props.actions.onNewTaskInGroup("sales")}>In Sales</button>
         <button onClick={props.actions.onHome}>Home</button>
       </nav>
     );
@@ -464,6 +466,15 @@ describe("the sidebar as the window changes shape", () => {
     harness.i18n.isRTL = true;
     await mount([home, threadA]);
     expect(harness.drawer.side).toBe("right");
+  });
+
+  it("carries the chosen group to the existing Home draft, even when already there", async () => {
+    const { container } = await mount([home]);
+    press(container, "In Sales");
+    expect(harness.dispatch).toHaveBeenLastCalledWith({
+      type: "RESET",
+      payload: { index: 0, routes: [{ ...home, params: { ...home.params, groupId: "sales" } }] },
+    });
   });
 
   it("opens a row's place over the same mounted Home, from wherever the reader is", async () => {

@@ -14,9 +14,11 @@ import {
 } from "./task-arrangement.js";
 
 const row = (threadId: string, extra: Partial<TaskRow> = {}) =>
-  ({ threadId, title: threadId, pinned: false, done: false, ...extra }) as TaskRow;
+  ({ threadId, title: threadId, groupId: null, pinned: false, done: false, ...extra }) as TaskRow;
 
+const recent = { pinned: false, groupId: null };
 const list = {
+  groups: [],
   pinned: [row("p1", { pinned: true }), row("p2", { pinned: true })],
   open: [row("a"), row("held", { done: true }), row("b"), row("c")],
 };
@@ -41,22 +43,45 @@ describe("the arrange sheet's lines", () => {
   });
 
   it("keeps Pinned's heading with nothing pinned, so a task can be dragged into it", () => {
-    const lines = arrangeLines({ pinned: [], open: [row("a")] });
+    const lines = arrangeLines({ groups: [], pinned: [], open: [row("a")] });
     expect(lines.map((line) => line.key)).toEqual(["arrange:pinned", "arrange:recent", "a"]);
   });
 
   it("drops a task below the line above its gap, and nowhere for its own place", () => {
     const lines = arrangeLines(arrangeable(list));
-    expect(dropPlacement(lines, "c", "a")).toEqual({ pinned: false, after: "a" });
-    expect(dropPlacement(lines, "c", "arrange:recent")).toEqual({ pinned: false, after: null });
+    expect(dropPlacement(lines, "c", "a")).toEqual({ ...recent, after: "a" });
+    expect(dropPlacement(lines, "c", "arrange:recent")).toEqual({ ...recent, after: null });
     expect(dropPlacement(lines, "a", "arrange:pinned")).toEqual({ pinned: true, after: null });
     expect(dropPlacement(lines, "a", "p2")).toEqual({ pinned: true, after: "p2" });
-    expect(dropPlacement(lines, "p1", "c")).toEqual({ pinned: false, after: "c" });
+    expect(dropPlacement(lines, "p1", "c")).toEqual({ ...recent, after: "c" });
     // Its own place, and lines that are gone, are no move.
     expect(dropPlacement(lines, "b", "a")).toBeNull();
     expect(dropPlacement(lines, "a", "arrange:recent")).toBeNull();
     expect(dropPlacement(lines, "gone", "a")).toBeNull();
     expect(dropPlacement(lines, "a", "gone")).toBeNull();
+  });
+
+  it("keeps grouped tasks together and keeps their group when pinned", () => {
+    const sales = [row("s1", { groupId: "sales" }), row("s2", { groupId: "sales" })];
+    const grouped = arrangeable({
+      pinned: [row("p", { groupId: "sales", pinned: true })],
+      open: [row("r"), ...sales],
+      groups: [{ id: "sales", name: "Sales", rows: sales }],
+    });
+    const lines = arrangeLines(grouped);
+    expect(dropPlacement(lines, "s1", "s2")).toEqual({
+      pinned: false,
+      groupId: "sales",
+      after: "s2",
+    });
+    expect(dropPlacement(lines, "s1", "p")).toEqual({ pinned: true, after: "p" });
+    expect(dropPlacement(lines, "p", "r")).toEqual({ ...recent, after: "r" });
+    expect(dropPlacement(lines, "r", "s1")).toEqual({
+      pinned: false,
+      groupId: "sales",
+      after: "s1",
+    });
+    expect(placementWords(grouped, "p", { pinned: false, after: null })).toBe("In Sales, 1 of 3");
   });
 
   it("says a placement as its section and place, counted from one", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { idleTaskWork, ModelSelectionSchema } from "@opensteer/core";
+import { createId, idleTaskWork, ModelSelectionSchema } from "@opensteer/core";
 
 import { filterThreads, formatRelativeTime } from "./thread-list-model.js";
 import type { ThreadSummary } from "./client.js";
@@ -131,6 +131,17 @@ describe("thread search", () => {
       );
     },
   );
+
+  it("finds a group's tasks by its name, and by nothing once the group is gone", () => {
+    const group = { id: createId("taskGroup"), name: "Sales" };
+    const grouped = threads.map((thread) =>
+      thread.id === "thread_older" ? { ...thread, groupId: group.id } : thread,
+    );
+    const found = (groups: readonly (typeof group)[]) =>
+      filterThreads(grouped, "sales", [], groups).map(({ id }) => id);
+    expect(found([group])).toEqual(["thread_older"]);
+    expect(found([])).toEqual([]);
+  });
 });
 
 describe("display formatting", () => {

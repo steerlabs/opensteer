@@ -38,6 +38,7 @@ import {
   heldRequestStopCauseMigrationName,
   unifiedPhonesMigrationName,
   browserSessionAccountGrantMigrationName,
+  taskGroupsMigrationName,
   guestTabTombstonesMigrationName,
 } from "./migrations.js";
 import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
@@ -354,6 +355,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     { migrationName: heldRequestStopCauseMigrationName, direction: "Up", status: "Success" },
     { migrationName: unifiedPhonesMigrationName, direction: "Up", status: "Success" },
     { migrationName: browserSessionAccountGrantMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskGroupsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database
@@ -423,6 +425,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: heldRequestStopCauseMigrationName, direction: "Up", status: "Success" },
     { migrationName: unifiedPhonesMigrationName, direction: "Up", status: "Success" },
     { migrationName: browserSessionAccountGrantMigrationName, direction: "Up", status: "Success" },
+    { migrationName: taskGroupsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   expect(

@@ -169,6 +169,7 @@ export class ThreadService {
       createdBy: actor.userId,
       environmentId: command.environmentId,
       ...(normalizedFolder ? { folder: normalizedFolder } : {}),
+      ...(command.groupId ? { groupId: command.groupId } : {}),
       harnessInstanceId: command.harnessInstanceId,
       idempotencyKey: command.idempotencyKey,
       modelSelection: command.modelSelection,

@@ -11,6 +11,7 @@ export const ownerCoreTypes = [
   "settings.plugin.enabled.set",
   "assignment.cancel",
   "thread.icon.set",
+  "thread.group.set",
   "thread.access.update",
   "node.stop",
   "harness.create",

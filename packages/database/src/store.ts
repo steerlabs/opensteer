@@ -1785,6 +1785,11 @@ export class OpensteerStore {
   ): Promise<ThreadUpdateResult> {
     return threadStore.setThreadIcon(this.#database, input);
   }
+  setThreadGroup(
+    input: Parameters<typeof threadStore.setThreadGroup>[1],
+  ): Promise<ThreadUpdateResult> {
+    return threadStore.setThreadGroup(this.#database, input);
+  }
   getThreadNamingInput(threadId: ThreadId) {
     return executionStore.getThreadNamingInput(this.#database, threadId);
   }

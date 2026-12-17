@@ -30,8 +30,8 @@ import {
   listedRowThreadId,
   quietlyMoved,
   quietSeenScope,
-  sameTaskListSource,
   taskList,
+  tasksArrangeable,
   doneTime,
   taskTime,
   type DoneTaskList,
@@ -106,7 +106,13 @@ import {
   type TaskShelf,
 } from "../threads/task-row.js";
 import { tabsGlanceLabel, useTabsGlance } from "../tabs/use-tabs-at-work.js";
-import { useTaskPlaceMenus } from "../threads/task-place.js";
+import {
+  taskSections,
+  ListOptions,
+  TaskGroupHeader,
+  useTaskGroups,
+} from "../threads/task-groups.js";
+import { moveToGroupItem, sameMobileTaskList, useTaskPlaceMenus } from "../threads/task-place.js";
 import { useContentInsets, usePaneClearance, useTopBand } from "../ui/pane.js";
 import { physicalPadding, physicalSide } from "../ui/physical-edges.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
@@ -135,6 +141,7 @@ export interface SidebarActions {
   readonly onDeployment: () => void;
   /** Home: a new task's composer. */
   readonly onHome: () => void;
+  readonly onNewTaskInGroup: (groupId: string) => void;
   /** The agents connected to this Home, each with what it last did. */
   readonly onAgents: (deploymentId: string) => void;
   /** The Done page: every task in Done, newest Done first. */
@@ -170,6 +177,7 @@ interface SidebarModel {
   readonly loaded: boolean;
   /** The Home keeps the person's own order, so a row can be pinned and arranged. */
   readonly arranges: boolean;
+  readonly groupsAvailable: boolean;
   readonly quietScope: string | null;
   readonly selectedRowId: string | null;
 }
@@ -212,9 +220,9 @@ function useSidebarModel(
     if (
       current !== null &&
       current.openThreadId === openThreadId &&
-      sameTaskListSource(current.snapshot, snapshot) &&
+      sameMobileTaskList(current.snapshot, snapshot) &&
       current.snapshot.user === snapshot.user &&
-      current.snapshot.taskArrangementAvailable === snapshot.taskArrangementAvailable
+      tasksArrangeable(current.snapshot) === tasksArrangeable(snapshot)
     ) {
       return current.model;
     }
@@ -224,7 +232,8 @@ function useSidebarModel(
       previous: shelves.list,
     });
     const model = {
-      arranges: snapshot.taskArrangementAvailable === true,
+      arranges: tasksArrangeable(snapshot),
+      groupsAvailable: snapshot.taskGroupsAvailable === true,
       done: doneTaskList(snapshot),
       list,
       loaded: snapshot.tasks !== null,
@@ -547,7 +556,21 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const arrange = useCallback(() => {
     if (deploymentId !== null) actions.onArrangeTasks(deploymentId);
   }, [actions, deploymentId]);
-  const menuFor = useTaskPlaceMenus(hostClient, model?.arranges === true, arrange);
+  const showListEnd = useCallback(
+    () => retained.ref.current?.scrollToEnd({ animated: true }),
+    [retained.ref],
+  );
+  const groupsAvailable = model?.groupsAvailable === true;
+  const arranges = model?.arranges === true;
+  const {
+    collapsed,
+    toggle,
+    select,
+    move: moveGroup,
+    create: createGroup,
+    sheet,
+  } = useTaskGroups(hostClient, list, groupsAvailable, actions.onNewTaskInGroup, showListEnd);
+  const menuFor = useTaskPlaceMenus(hostClient, arranges, arrange, moveGroup);
   const origins = useTaskOrigins(
     hostClient,
     shown.some((row) => row.originConnectionId !== undefined),
@@ -725,27 +748,44 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             </Arrive>
           </View>
         ),
-      // A task that asks something rises to the top of Recent with its amber dot instead.
+      // Tasks asking something carry their own amber dot.
       needsYou: null,
-      // Pinned, then Recent, in the person's own order; or what stands in for them while the
+      // Pinned, Recent and the person’s groups, or what stands in for them while the
       // Host's tasks are saved or still on their way.
       tasks: (exclude, nested) => {
         const saved = savedTasks.source === "saved";
         if (loaded === null && !saved && !waitingModel) return null;
-        const kept = (rows: readonly TaskRow[]) =>
-          exclude === undefined ? rows : rows.filter((task) => !exclude.includes(task.threadId));
-        const pinned = kept(loaded?.list.pinned ?? []);
-        const rows = kept(loaded?.list.open ?? []);
+        const omitted = exclude?.length ? new Set(exclude) : null;
+        const {
+          pinned,
+          recent: rows,
+          groups,
+        } = loaded
+          ? taskSections(
+              loaded.list,
+              groupsAvailable,
+              collapsed,
+              selectedRowId ?? props.viewedThreadId,
+              omitted ? (row) => !omitted.has(row.threadId) : undefined,
+            )
+          : { pinned: [], recent: [], groups: [] };
         const heading = (title: string) => (
           <Arrive order={3} progress={progress}>
-            <View accessibilityRole="header" style={styles.recentHead}>
-              <AppText
-                maxFontSizeMultiplier={controlFontScaleLimit}
-                role="secondaryMedium"
-                tone="muted"
-              >
-                {title}
-              </AppText>
+            <View style={styles.headRow}>
+              <View accessibilityRole="header" style={styles.recentHead}>
+                <AppText
+                  maxFontSizeMultiplier={controlFontScaleLimit}
+                  role="secondaryMedium"
+                  tone="muted"
+                >
+                  {title}
+                </AppText>
+              </View>
+              {title === "Recent" && createGroup ? (
+                <View style={styles.headMenu}>
+                  <ListOptions onArrange={arranges ? arrange : null} onNewGroup={createGroup} />
+                </View>
+              ) : null}
             </View>
           </Arrive>
         );
@@ -782,7 +822,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 {heading("Recent")}
                 {rows.length > 0 ? (
                   listed(rows, pinned.length)
-                ) : pinned.length > 0 ? null : (
+                ) : pinned.length > 0 || groups.length > 0 ? null : (
                   <Arrive order={4} progress={progress}>
                     <AppText role="secondary" style={styles.empty} tone="muted">
                       {doneCount === 0 && !loaded.list.hasMore
@@ -791,6 +831,18 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                     </AppText>
                   </Arrive>
                 )}
+                {groups.map((group) => (
+                  <Animated.View layout={move} key={group.key}>
+                    <TaskGroupHeader
+                      {...group.header}
+                      inset={plainTaskTextInset}
+                      live={rowLive}
+                      toggle={toggle}
+                      select={select}
+                    />
+                    {listed(group.rows, rowArrives.length)}
+                  </Animated.View>
+                ))}
                 {!loaded.list.hasMore ? null : (
                   <Pressable
                     accessibilityRole="button"
@@ -826,7 +878,12 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       // something; Scheduled is always offered, since scheduled work does not wait on Done.
       done:
         loaded === null ? null : (
-          <Arrive order={arrival.deepest} progress={progress}>
+          <Arrive
+            order={arrival.deepest}
+            progress={progress}
+            // Not one more row of the last group.
+            style={loaded.list.groups.length > 0 && styles.afterGroups}
+          >
             {doneCount === 0 && movedCount === 0 ? null : (
               <DoneLine
                 count={doneCount}
@@ -854,7 +911,9 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               title === undefined ? task : { ...task, title },
               open === undefined ? "done" : "open",
               nested,
-              menu,
+              moveGroup && open && !task.done
+                ? [...(menu ?? []), moveToGroupItem(task.threadId, moveGroup)]
+                : menu,
             )}
           </Arrive>
         );
@@ -873,6 +932,17 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       loaded,
       loadingEarlier,
       menuFor,
+      collapsed,
+      arrange,
+      arranges,
+      createGroup,
+      groupsAvailable,
+      toggle,
+      select,
+      selectedRowId,
+      props.viewedThreadId,
+      rowLive,
+      moveGroup,
       movedCount,
       progress,
       rowArrives,
@@ -989,6 +1059,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           )}
         </Pressable>
       </ScrollView>
+      {sheet}
       {scrolled ? <EdgeFade edge="top" height={top} tint={fadeTint} /> : null}
       <EdgeFade edge="bottom" height={bottom + footRoom + space[8]} tint={fadeTint} />
 
@@ -1433,6 +1504,7 @@ const styles = StyleSheet.create({
   disc: { height: touchTarget, width: touchTarget },
   // Docked, it is a column of the screen, on the page's own ground.
   docked: { backgroundColor: color.background },
+  afterGroups: { marginTop: space[12] },
   done: {
     alignItems: "center",
     borderRadius: radius.md,
@@ -1526,6 +1598,9 @@ const styles = StyleSheet.create({
   pressed: { ...material.quiet },
   railFoot: { alignItems: "center", position: "absolute" },
   railHead: { alignItems: "center", position: "absolute" },
+  headRow: { flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between" },
+  // Its 44pt target is centred on the heading's words, which stand at the row's foot.
+  headMenu: { marginBottom: -space[6] },
   recentHead: {
     paddingBottom: space[6],
     paddingStart: plainTaskTextInset,

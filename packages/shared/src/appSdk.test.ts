@@ -82,6 +82,7 @@ const summary = {
   done: false,
   accessMode: "approval-required",
   folder: null,
+  groupId: null,
   icon: null,
   color: "slate",
   pendingRequestCount: 2,
@@ -281,14 +282,17 @@ it("routes typed writes through the Home and reuses each command's retry identit
   body.mockClear();
   for (let attempt = 0; attempt < 2; attempt++)
     await expect(
-      sdk.tasks.update("task", { title: "Updated", done: false }, retry),
+      sdk.tasks.update("task", { title: "Updated", done: false, groupId: null }, retry),
     ).resolves.toEqual({ task: summary });
-  const [rename, done, read, renameRetry, doneRetry] = body.mock.calls.map(([call]) => call);
+  const [rename, done, group, read, renameRetry, doneRetry] = body.mock.calls.map(([call]) => call);
   expect(rename?.params.input).toEqual({
     command: { type: "thread.rename", threadId: "task", title: "Updated" },
   });
   expect(done?.params.input).toEqual({
     command: { type: "thread.done.set", threadId: "task", done: false },
+  });
+  expect(group?.params.input).toEqual({
+    command: { type: "thread.group.set", threadId: "task", groupId: null },
   });
   expect(read?.params.name).toBe("opensteer_task_read");
   expect(rename).toMatchObject({ idempotencyKey: "retry", idempotencyStep: "thread.rename" });

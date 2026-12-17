@@ -21,7 +21,7 @@ import {
 } from "../desktop/web-links.js";
 import { lastBrowsingChoice, openWorkspaceWebLink } from "./workspace/start-page.js";
 import { DownloadFeedback } from "./browser/browser-downloads.js";
-import { provisionalThreadTitle, RequestIdSchema } from "@opensteer/core";
+import { provisionalThreadTitle, RequestIdSchema, type TaskGroupId } from "@opensteer/core";
 import { useNativeBrowserOverlay } from "./native-browser-overlays.js";
 import {
   createContext,
@@ -168,6 +168,8 @@ interface TaskStartDraft {
   readonly draftRevision: string | undefined;
   readonly confirmLegacy: boolean;
   readonly folder?: string | null;
+  /** The group of the person's it starts in. */
+  readonly groupId?: TaskGroupId | null;
   readonly scope: ClientScope | null;
 }
 
@@ -773,7 +775,7 @@ export function AppShell({
       message: PendingSubmission,
       selection: ExecutionSelection | null,
       accessMode: ThreadAccessMode,
-      { draftKey, confirmLegacy, draftRevision, folder, scope }: TaskStartDraft,
+      { draftKey, confirmLegacy, draftRevision, folder, groupId, scope }: TaskStartDraft,
     ) => {
       // The first message is kept, under the login the Host confirmed, before
       // anything sends it; the new task's composer is no part of its delivery.
@@ -816,6 +818,7 @@ export function AppShell({
           accessMode,
           environmentId: selection.environmentId,
           ...(folder ? { folder } : {}),
+          ...(groupId ? { groupId } : {}),
           harnessInstanceId: selection.harnessInstanceId,
           modelSelection: selection.modelSelection,
           generateTitle: true,

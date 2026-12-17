@@ -35,6 +35,7 @@ import {
   assertLineageCompatibleReuse,
   commandAdmission,
   commandSubject,
+  createTaskGroup,
   openAgentWork,
   type OpensteerStore,
 } from "@opensteer/database";
@@ -332,6 +333,18 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
       },
     });
     expect(errorText(conflicting)).toMatch(/idempotency|different input/i);
+    const group = async (name: string) =>
+      (await createTaskGroup(storeFixture.database, { ownerId: f.userId, name })).group.id;
+    const [sales, hiring] = [await group("Sales"), await group("Hiring")];
+    const inGroup = (groupId: string) =>
+      agent.client.callTool({
+        name: "opensteer_task_create",
+        arguments: { message: "Write to the lead", groupId, operationKey: "in-a-group" },
+      });
+    const filed = await inGroup(sales);
+    expect(filed.isError, JSON.stringify(filed.content)).not.toBe(true);
+    expect((await inGroup(sales)).structuredContent).toEqual(filed.structuredContent);
+    expect(errorText(await inGroup(hiring))).toMatch(/idempotency|different input/i);
     const message = await agent.client.callTool({
       name: "opensteer_task_send",
       arguments: {

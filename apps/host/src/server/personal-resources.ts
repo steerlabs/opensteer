@@ -569,10 +569,8 @@ export class PersonalResources {
     const { authenticator, ownerProfile } = this.#dependencies;
     switch (kind) {
       case "settings": {
-        const { settings, executionPreferences, quietTaskDays } = await readPersonalSettings(
-          tx,
-          ownerId,
-        );
+        const { settings, executionPreferences, quietTaskDays, taskGroups } =
+          await readPersonalSettings(tx, ownerId);
         return {
           kind,
           settings: settings?.voiceThreadId
@@ -594,6 +592,7 @@ export class PersonalResources {
             : settings,
           executionPreferences,
           quietTaskDays,
+          taskGroups,
         };
       }
       case "owner-profile":

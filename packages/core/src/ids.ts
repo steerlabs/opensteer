@@ -21,6 +21,7 @@ const idPrefixes = {
   browserTabGroup: "btg",
   tab: "tab",
   tabGroup: "tgp",
+  taskGroup: "tkg",
   window: "win",
   causalChain: "cch",
   command: "cmd",
@@ -61,6 +62,8 @@ type Brand<T, Name extends string> = T & { readonly __brand: Name };
 export type BrowserProfileId = Brand<string, "BrowserProfileId">;
 export type AttachmentId = Brand<string, "AttachmentId">;
 export type BrowserTabGroupId = Brand<string, "BrowserTabGroupId">;
+/** A named section of a person's task list (`task_groups`). */
+export type TaskGroupId = Brand<string, "TaskGroupId">;
 export type BrowserSourceId = Brand<string, "BrowserSourceId">;
 export type CausalChainId = Brand<string, "CausalChainId">;
 export type AuthAccountId = Brand<string, "AuthAccountId">;
@@ -138,6 +141,7 @@ export interface IdByKind {
   readonly browserTabGroup: BrowserTabGroupId;
   readonly tab: TabId;
   readonly tabGroup: TabGroupId;
+  readonly taskGroup: TaskGroupId;
   readonly window: WindowId;
   readonly browserSource: BrowserSourceId;
   readonly causalChain: CausalChainId;
@@ -200,6 +204,7 @@ export const BrowserProfileIdSchema = idSchema("browserProfile");
 export const AgentConnectionIdSchema = idSchema("agentConnection");
 export const AgentOperationIdSchema = idSchema("agentOperation");
 export const BrowserTabGroupIdSchema = idSchema("browserTabGroup");
+export const TaskGroupIdSchema = idSchema("taskGroup");
 export const BrowserSourceIdSchema = idSchema("browserSource");
 export const CausalChainIdSchema = idSchema("causalChain");
 export const CommandIdSchema = idSchema("command");

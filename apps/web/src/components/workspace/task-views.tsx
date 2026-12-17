@@ -18,6 +18,7 @@ import { Icon, type IconName } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";
 import { Popover } from "../popover.js";
 import type { WorkspaceNavigation } from "./navigation.js";
+import { TaskGroupNamer } from "./task-group.js";
 
 /** What the Tasks list shows: work under way, work scheduled to happen on its own, or work done. */
 export type TaskView = "active" | "scheduled" | "done";
@@ -48,15 +49,19 @@ export function taskViewLabel(view: TaskView): string {
 export function TaskViewSwitch({
   counts,
   onChange,
+  onNewGroup,
   view,
 }: {
   /** How many each view holds, where known. */
   readonly counts: Partial<Record<TaskView, number>>;
   readonly onChange: (view: TaskView) => void;
+  /** Makes a group of this name; null where this Home keeps no groups. */
+  readonly onNewGroup: ((name: string) => void) | null;
   readonly view: TaskView;
 }) {
   const anchor = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
+  const [naming, setNaming] = useState(false);
   const choose = (next: TaskView) => {
     setOpen(false);
     onChange(next);
@@ -112,7 +117,36 @@ export function TaskViewSwitch({
               </button>
             ))}
           </div>
+          {onNewGroup ? (
+            <div className="picker__section">
+              <button
+                className="picker__row"
+                data-action="new-group"
+                onClick={() => {
+                  setOpen(false);
+                  setNaming(true);
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <span className="picker__check picker__check--icon">
+                  <Icon name="plus" />
+                </span>
+                <span className="picker__label">New group…</span>
+              </button>
+            </div>
+          ) : null}
         </Popover>
+      ) : null}
+      {naming && onNewGroup && anchor.current ? (
+        <TaskGroupNamer
+          action="Create group"
+          align="end"
+          anchor={anchor.current}
+          below
+          onClose={() => setNaming(false)}
+          onName={onNewGroup}
+        />
       ) : null}
     </>
   );

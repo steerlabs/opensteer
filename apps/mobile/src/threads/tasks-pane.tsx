@@ -8,9 +8,9 @@ import {
   doneTime,
   filterThreads,
   mainDoneTasks,
-  sameTaskListSource,
   taskAttention,
   taskList,
+  tasksArrangeable,
   taskTime,
   type HostClient,
   type TaskRow,
@@ -43,17 +43,18 @@ import { useListContentInsets } from "../ui/screen.js";
 import { useTaskOrigins } from "./use-task-origins.js";
 import { Symbol } from "../ui/symbol.js";
 import { setTaskDone, TaskRowView, taskTextInset, type TaskShelf } from "./task-row.js";
-import { useTaskPlaceMenus } from "./task-place.js";
+import { taskSections, TaskGroupHeader, useTaskGroups, type GroupSection } from "./task-groups.js";
+import { sameMobileTaskList, useTaskPlaceMenus } from "./task-place.js";
 
 /**
  * The reader's tasks as a full screen: every one on the Deployment, for
  * Search. The rows and groups are the sidebar's, read from the same shared
- * model — Working, Ready, then Done — and a search narrows each to what
- * matches. With `done` it is the Done page:
+ * model. Search narrows each section to its matches. With `done` it shows
  * Done alone, by the day each task was put there.
  */
 
 type TasksRow =
+  | GroupSection
   | { readonly key: string; readonly kind: "empty"; readonly text: string }
   | { readonly key: string; readonly kind: "loading" }
   | {
@@ -78,6 +79,7 @@ export function TasksPane(props: {
   /** Content above the list, scrolling with it. */
   readonly header?: ReactNode;
   readonly hostClient: HostClient;
+  readonly onNewTask?: (groupId: string) => void;
   readonly onOpenTask: (threadId: string) => void;
   /** What the screen's search bar holds; the pane shows matches while it is not empty. */
   readonly query: string;
@@ -108,7 +110,7 @@ export function TasksPane(props: {
   const { hostClient, query } = props;
   const doneOnly = props.done === true;
   const insets = useListContentInsets(space[32]);
-  const { snapshot } = useHostSnapshot(hostClient, sameTaskListSource);
+  const { snapshot } = useHostSnapshot(hostClient, sameMobileTaskList);
   const { width } = useSafeAreaFrame();
   const paddingLeft = Math.max(0, insets.paddingLeft - space[12]);
   const paddingRight = Math.max(0, insets.paddingRight - space[12]);
@@ -145,6 +147,14 @@ export function TasksPane(props: {
   const read = snapshot.tasks;
   const searching = query.trim() !== "";
   const list = useMemo(() => taskList(snapshot), [snapshot]);
+  const available = snapshot.taskGroupsAvailable === true && !doneOnly;
+  const {
+    collapsed,
+    toggle,
+    select,
+    move: moveGroup,
+    sheet,
+  } = useTaskGroups(hostClient, list, available, props.onNewTask);
   const doneAlone = doneOnly && keepsDone;
   const loaded = doneAlone ? doneList !== null : read !== null;
   const doneRows = keepsDone ? (doneList?.rows ?? []) : list.done;
@@ -159,47 +169,42 @@ export function TasksPane(props: {
           ),
           query,
           taskAttention(snapshot),
+          available ? list.groups : [],
         ).map(({ id }) => id),
       )
     : null;
   const shown = (row: TaskRow): boolean => matches === null || matches.has(row.threadId);
-  const byDay = (title: (day: string) => string) =>
-    doneDays(doneRows.filter(shown), now).map((day) => ({
-      rows: day.rows,
-      shelf: "done" as const,
-      time: doneTime,
-      title: title(day.title),
-    }));
-  const groups: readonly {
-    readonly rows: readonly TaskRow[];
-    readonly shelf: TaskShelf;
-    readonly time: (row: TaskRow, now: number) => string | null;
-    readonly title: string;
-  }[] = doneOnly
-    ? byDay((day) => day)
-    : [
-        // In the person's own order, Pinned first: nothing here sorts by state.
-        {
-          rows: list.pinned.filter(shown),
-          shelf: "open" as const,
-          time: taskTime,
-          title: "Pinned",
-        },
-        { rows: list.open.filter(shown), shelf: "open" as const, time: taskTime, title: "Recent" },
-        ...(keepsDone
-          ? byDay((day) => `Done ${day.toLocaleLowerCase()}`)
-          : [
-              {
-                rows: list.done.filter(shown),
-                shelf: "done" as const,
-                time: taskTime,
-                title: "Done",
-              },
-            ]),
-      ];
-
   const rows: TasksRow[] = [];
-  if (groups.every((group) => group.rows.length === 0)) {
+  const append = (
+    heading: string | GroupSection,
+    tasks: readonly TaskRow[],
+    shelf: TaskShelf,
+    time = taskTime,
+  ) => {
+    if (typeof heading === "string") {
+      if (tasks.length === 0) return;
+      rows.push({ key: `section:${heading}`, kind: "section", title: heading });
+    } else rows.push(heading);
+    for (const row of tasks)
+      rows.push({ key: row.threadId, kind: "task", row, shelf, time: time(row, now) });
+  };
+  if (doneOnly) {
+    for (const day of doneDays(doneRows.filter(shown), now))
+      append(day.title, day.rows, "done", doneTime);
+  } else {
+    const { pinned, recent, groups } = taskSections(
+      list,
+      available,
+      collapsed,
+      null,
+      searching ? shown : undefined,
+    );
+    append("Pinned", pinned, "open");
+    append("Recent", recent, "open");
+    for (const group of groups) append(group, group.rows, "open");
+    append("Done", list.done.filter(shown), "done");
+  }
+  if (rows.length === 0) {
     // A Host that has not sent its task list has said nothing, so "none" is
     // not yet a claim this screen is entitled to make.
     if (!loaded) {
@@ -223,20 +228,6 @@ export function TasksPane(props: {
       });
     }
   }
-  for (const group of groups) {
-    if (group.rows.length === 0) continue;
-    rows.push({ key: `section:${group.title}`, kind: "section", title: group.title });
-    for (const row of group.rows) {
-      rows.push({
-        key: row.threadId,
-        kind: "task",
-        row,
-        shelf: group.shelf,
-        time: group.time(row, now),
-      });
-    }
-  }
-
   const loadEarlier = (): void => {
     if (loadingEarlierRef.current) return;
     loadingEarlierRef.current = true;
@@ -259,9 +250,9 @@ export function TasksPane(props: {
   );
   const origins = useTaskOrigins(
     hostClient,
-    groups.some((group) => group.rows.some((row) => row.originConnectionId !== undefined)),
+    rows.some((item) => item.kind === "task" && item.row.originConnectionId !== undefined),
   );
-  const menuFor = useTaskPlaceMenus(hostClient, snapshot.taskArrangementAvailable === true, null);
+  const menuFor = useTaskPlaceMenus(hostClient, tasksArrangeable(snapshot), null, moveGroup);
   const { onOpenTask } = props;
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<TasksRow>): ReactElement => {
@@ -290,6 +281,16 @@ export function TasksPane(props: {
               </AppText>
             </View>
           );
+        case "group":
+          return (
+            <TaskGroupHeader
+              {...item.header}
+              inset={taskTextInset}
+              live={live}
+              toggle={toggle}
+              select={select}
+            />
+          );
         case "section":
           return (
             <View style={styles.section}>
@@ -315,72 +316,75 @@ export function TasksPane(props: {
           );
       }
     },
-    [hostClient, live, menuFor, moveTask, onOpenTask, origins, rowWidth, warmTask],
+    [hostClient, live, select, toggle, menuFor, moveTask, onOpenTask, origins, rowWidth, warmTask],
   );
 
   return (
-    <Animated.FlatList
-      itemLayoutAnimation={move}
-      onViewableItemsChanged={reportTasks}
-      // Rows carry their own inset, so the list's gutter is where their mark
-      // column begins rather than where their words do.
-      contentContainerStyle={[
-        styles.content,
-        {
-          paddingBottom: insets.paddingBottom,
-          paddingLeft,
-          paddingRight,
-        },
-      ]}
-      contentInsetAdjustmentBehavior="automatic"
-      data={rows}
-      keyboardDismissMode="on-drag"
-      keyboardShouldPersistTaps="handled"
-      keyExtractor={keyOfRow}
-      ListFooterComponent={
-        moreAsked || moreDone ? (
-          <View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ busy: loadingEarlier }}
-              disabled={loadingEarlier}
-              onPress={loadEarlier}
-              style={({ pressed }) => [styles.more, pressed && styles.pressed]}
-            >
-              {loadingEarlier ? (
-                <ActivityIndicator color={color.muted} size="small" />
-              ) : (
-                <AppText role="secondaryMedium" tone="muted">
-                  Show more
+    <>
+      <Animated.FlatList
+        itemLayoutAnimation={move}
+        onViewableItemsChanged={reportTasks}
+        // Rows carry their own inset, so the list's gutter is where their mark
+        // column begins rather than where their words do.
+        contentContainerStyle={[
+          styles.content,
+          {
+            paddingBottom: insets.paddingBottom,
+            paddingLeft,
+            paddingRight,
+          },
+        ]}
+        contentInsetAdjustmentBehavior="automatic"
+        data={rows}
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
+        keyExtractor={keyOfRow}
+        ListFooterComponent={
+          moreAsked || moreDone ? (
+            <View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ busy: loadingEarlier }}
+                disabled={loadingEarlier}
+                onPress={loadEarlier}
+                style={({ pressed }) => [styles.more, pressed && styles.pressed]}
+              >
+                {loadingEarlier ? (
+                  <ActivityIndicator color={color.muted} size="small" />
+                ) : (
+                  <AppText role="secondaryMedium" tone="muted">
+                    Show more
+                  </AppText>
+                )}
+              </Pressable>
+              {earlierFailed ? (
+                <AppText role="caption" style={styles.earlier} tone="muted">
+                  {presentClientIssue({ code: "read-failed", resource: "earlier tasks" }).title}
                 </AppText>
-              )}
-            </Pressable>
-            {earlierFailed ? (
-              <AppText role="caption" style={styles.earlier} tone="muted">
-                {presentClientIssue({ code: "read-failed", resource: "earlier tasks" }).title}
-              </AppText>
-            ) : null}
-          </View>
-        ) : undefined
-      }
-      ListHeaderComponent={<View style={styles.header}>{props.header}</View>}
-      refreshControl={
-        <RefreshControl
-          onRefresh={() => {
-            setRefreshing(true);
-            void refreshNow(hostClient).finally(() => setRefreshing(false));
-          }}
-          refreshing={refreshing}
-          tintColor={color.muted}
-        />
-      }
-      onScroll={scrolling.onScroll}
-      onScrollBeginDrag={scrolling.onScrollBeginDrag}
-      onScrollEndDrag={scrolling.onScrollEndDrag}
-      onTouchCancel={scrolling.onTouchCancel}
-      renderItem={renderItem}
-      scrollEventThrottle={16}
-    />
+              ) : null}
+            </View>
+          ) : undefined
+        }
+        ListHeaderComponent={<View style={styles.header}>{props.header}</View>}
+        refreshControl={
+          <RefreshControl
+            onRefresh={() => {
+              setRefreshing(true);
+              void refreshNow(hostClient).finally(() => setRefreshing(false));
+            }}
+            refreshing={refreshing}
+            tintColor={color.muted}
+          />
+        }
+        onScroll={scrolling.onScroll}
+        onScrollBeginDrag={scrolling.onScrollBeginDrag}
+        onScrollEndDrag={scrolling.onScrollEndDrag}
+        onTouchCancel={scrolling.onTouchCancel}
+        renderItem={renderItem}
+        scrollEventThrottle={16}
+      />
+      {sheet}
+    </>
   );
 }
 

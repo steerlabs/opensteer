@@ -44,6 +44,7 @@ import type {
   ThreadAccessMode,
   ThreadDoneReason,
   QuietTaskDays,
+  TaskGroupView,
   PersonName,
   ThreadInputPolicy,
   ThreadInputQueue,
@@ -248,6 +249,11 @@ export interface ThreadSummary {
    * `task-arrangement-v1`, whose lists stand newest asked first.
    */
   orderKey?: string | undefined;
+  /**
+   * The person's group it is in, or null for none. Read it against `HostSnapshot.taskGroups`: one
+   * that no longer lists it was deleted. Absent from a Home without `task-groups-v1`.
+   */
+  groupId?: string | null | undefined;
   doneAt: string | null;
   /** "quiet" when the Host moved it to Done because nothing touched it. */
   doneReason: ThreadDoneReason | null;
@@ -323,12 +329,14 @@ export interface TaskEntry {
 }
 
 /**
- * Where a person puts a task in their list: Pinned or the rest of the open list, and the open
- * task directly above it there, or null for that section's top.
+ * Where a person puts a task in their list: Pinned, a group or neither, and the open task
+ * directly above it there, or null for that section's top.
  */
 export interface TaskPlacement {
   readonly pinned: boolean;
   readonly after: string | null;
+  /** The group it goes in, or null for none; absent, it keeps its own. */
+  readonly groupId?: string | null;
 }
 
 export const mainDoneTasks = "*";
@@ -1010,6 +1018,8 @@ export interface HostSnapshot {
   doneTasks: Record<string, TaskListState>;
   /** Days untouched before the reader's tasks move to Done; null until the Host says. */
   quietTaskDays: QuietTaskDays | null;
+  /** The person's groups of tasks, in their order; null until the Host says, or without any. */
+  taskGroups: readonly TaskGroupView[] | null;
   identityConfig: IdentityConfig | null;
   machines: MachineSummary[];
   /** Active "new device connected" notices, ordered newest first. */
@@ -1056,6 +1066,8 @@ export interface HostSnapshot {
    * once, whatever keys the Home then gives it. A refused placement leaves, and its task goes back.
    */
   taskPlacements?: ReadonlyMap<string, TaskPlacement> | undefined;
+  /** The Home serves `task-groups-v1`: a person sorts their open tasks into named groups. */
+  taskGroupsAvailable?: boolean;
   /** The Host accepts installed-engine update commands. */
   harnessUpdateAvailable?: boolean;
   /** The Host serves `agent-images-v1`: transcript images load from the hosting computer. */
@@ -1104,6 +1116,8 @@ export interface CreateThreadInput {
   accessMode: ThreadAccessMode;
   environmentId: string;
   folder?: string;
+  /** The group of the person's it starts in. */
+  groupId?: string;
   harnessInstanceId: string;
   /**
    * The key a caller holds across attempts, so a creation whose answer was
@@ -1409,9 +1423,16 @@ export interface HostClient extends TabsClient {
   /**
    * Puts an open task in the person's list, at once on screen and then on the Home: into Pinned
    * or out of it (`pinned`), directly below `after` in that section, or at its top when `after`
-   * is null (`taskPlacement` reads both from a drop). Only while `taskArrangementAvailable`.
+   * is null. Only while `tasksArrangeable`.
    */
   placeTask(threadId: string, place: TaskPlacement): Promise<void>;
+  /** Adds a group below the person's others, or finds theirs of this name. Returns its ID. */
+  createTaskGroup(name: string): Promise<string>;
+  renameTaskGroup(groupId: string, name: string): Promise<void>;
+  /** Puts a group directly below `after`, or first when `after` is null. */
+  moveTaskGroup(groupId: string, after: string | null): Promise<void>;
+  /** Deletes a group. Its tasks stay in the list, in no group. */
+  deleteTaskGroup(groupId: string): Promise<void>;
   /**
    * Stops a connected agent: its work ends, its pending asks close, and every call it makes is
    * refused until `agentResume`. True when this stopped it; false when it was already stopped.
@@ -1730,6 +1751,7 @@ export function isHostRefusal(error: unknown): boolean {
 export const resourceBackedFields = {
   personalSettings: ["settings"],
   quietTaskDays: ["settings"],
+  taskGroups: ["settings"],
   executionPreferences: ["settings"],
   voiceThreadId: ["settings"],
   identityConfig: ["identity"],

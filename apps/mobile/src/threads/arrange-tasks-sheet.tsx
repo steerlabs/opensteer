@@ -1,8 +1,8 @@
 import { presentClientIssue } from "@opensteer/client/feedback";
 import {
-  sameTaskListSource,
   taskList,
   taskMark,
+  tasksArrangeable,
   taskStep,
   type HostClient,
   type TaskPlacement,
@@ -50,7 +50,7 @@ import { color, controlFontScaleLimit, material, radius, space, touchTarget } fr
 import { outcomeLine } from "../ui/client-feedback.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
-import { AppText, Notice, SectionLabel } from "../ui/primitives.js";
+import { AppText, Notice } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { Symbol } from "../ui/symbol.js";
 import { TaskMark } from "../ui/task-mark.js";
@@ -67,10 +67,9 @@ import {
   topsWith,
   type ArrangeLayout,
   type ArrangeLine,
-  type ArrangeList,
   type ArrangeRest,
 } from "./task-arrangement.js";
-import { placeTask } from "./task-place.js";
+import { placeTask, sameMobileTaskList } from "./task-place.js";
 import { plainRowHeight } from "./task-row.js";
 
 export type ArrangeTasksScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
@@ -118,9 +117,12 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const { hostClient } = props;
   const navigation = useNavigation();
   const insets = useContentInsets();
-  const { snapshot } = useHostSnapshot(hostClient, sameTaskListSource);
+  const { snapshot } = useHostSnapshot(hostClient, sameMobileTaskList);
   const tasks = useMemo(() => taskList(snapshot), [snapshot]);
-  const list = useMemo(() => arrangeable(tasks), [tasks]);
+  const list = useMemo(
+    () => arrangeable(snapshot.taskGroupsAvailable ? tasks : { ...tasks, groups: [] }),
+    [tasks, snapshot.taskGroupsAvailable],
+  );
   const lines = useMemo(() => arrangeLines(list), [list]);
   const { fontScale } = useWindowDimensions();
   const scale = Math.min(Math.max(fontScale, 1), controlFontScaleLimit);
@@ -414,7 +416,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
             title={title}
           />
         </View>
-        {snapshot.taskArrangementAvailable === true ? (
+        {tasksArrangeable(snapshot) ? (
           <>
             <View
               onLayout={(event) => {
@@ -435,20 +437,27 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
                     top={tops0[line.key]!}
                   >
                     <View accessibilityRole="header" style={styles.heading}>
-                      <SectionLabel>{line.title}</SectionLabel>
+                      <AppText
+                        maxFontSizeMultiplier={controlFontScaleLimit}
+                        role="secondaryMedium"
+                        tone="muted"
+                        numberOfLines={1}
+                      >
+                        {line.title}
+                      </AppText>
                     </View>
                   </Line>
                 ) : (
                   <TaskLine
-                    canDown={taskStep(list, line.key, 1) !== null}
-                    canUp={taskStep(list, line.key, -1) !== null}
+                    canDown={line.index + 1 < line.size}
+                    canUp={line.index > 0}
                     drag={drag}
                     height={lineHeight}
                     key={line.key}
                     line={line}
                     onAction={onAction}
                     top={tops0[line.key]!}
-                    words={placementWords(list, line.key, positionOf(list, line))}
+                    words={`In ${line.title}, ${line.index + 1} of ${line.size}`}
                   />
                 ),
               )}
@@ -501,16 +510,6 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
       <FloatingToast notice={notice} />
     </View>
   );
-}
-
-/** A task's place as it stands, as a placement: below the task above it in its section. */
-function positionOf(
-  list: ArrangeList,
-  line: Extract<ArrangeLine, { kind: "task" }>,
-): TaskPlacement {
-  const rows = line.pinned ? list.pinned : list.open;
-  const at = rows.findIndex((row) => row.threadId === line.key);
-  return { pinned: line.pinned, after: at > 0 ? rows[at - 1]!.threadId : null };
 }
 
 function tick(): void {

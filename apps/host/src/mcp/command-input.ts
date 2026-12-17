@@ -95,6 +95,13 @@ export function commandInputSources(
       "Replaces the entire queued message. Omitted files and places are removed. Only existing files and places can be kept.",
     );
   }
+  if (type.startsWith("thread.") || type.startsWith("task.group."))
+    from(
+      "groupId",
+      scope === "selected"
+        ? "opensteer_task_read → task.groupId"
+        : "opensteer_state settings → taskGroups[].id",
+    );
   if (type === "thread.create" || type === "thread.execution.update") {
     if (scope === "selected") from("harnessInstanceId", "opensteer_task_read → task.aiAccountId");
     from(

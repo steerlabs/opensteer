@@ -48,6 +48,8 @@ import type { SentencePart } from "@opensteer/client/host";
 export interface SidebarSearchSources {
   /** Every task row the sidebar has loaded, in its order: Working, Ready, Done. */
   readonly tasks: readonly TaskRow[];
+  /** The person's groups by ID, which name the tasks in them. */
+  readonly groups: ReadonlyMap<string, string>;
   readonly attention: ReadonlyMap<string, TaskAttention>;
   readonly origins: ReadonlyMap<string, readonly SentencePart[]>;
   /** Where each task's harness and runner labels come from. */
@@ -136,7 +138,7 @@ export function SidebarSearch({
   });
   const words = useMemo(() => searchQuery(query), [query]);
   const showing = open && words.length > 0;
-  const { attention, snapshot, tasks } = sources;
+  const { attention, groups: taskGroups, snapshot, tasks } = sources;
   // Tabs are read live, and only while there is a query: the lists underneath arrange slots.
   const places = usePlaceList(hostClient, showing);
   const layout = useTabLayout(hostClient);
@@ -146,8 +148,8 @@ export function SidebarSearch({
   const loadingTabs = useSyncingPlaceholder(showing && syncing, places.length);
   // Prepared once each time what it reads changes, and only while there is a query.
   const index = useMemo(
-    () => (showing ? searchIndex(tasks, attention, snapshot, places, layout) : null),
-    [showing, tasks, attention, snapshot, places, layout],
+    () => (showing ? searchIndex(tasks, taskGroups, attention, snapshot, places, layout) : null),
+    [showing, tasks, taskGroups, attention, snapshot, places, layout],
   );
   const groups = useMemo(() => (index ? rankedGroups(index, words) : []), [index, words]);
   const results = groups.flat();
@@ -352,6 +354,7 @@ interface Index {
 
 function searchIndex(
   tasks: readonly TaskRow[],
+  taskGroups: ReadonlyMap<string, string>,
   attention: ReadonlyMap<string, TaskAttention>,
   snapshot: Pick<HostSnapshot, "tasks">,
   places: readonly PlaceItem[],
@@ -382,6 +385,7 @@ function searchIndex(
             runnerLabel: thread?.runnerLabel ?? "",
           },
           ask,
+          taskGroups.get(row.groupId ?? "") ?? null,
         ),
       };
     }),

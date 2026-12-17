@@ -26,6 +26,7 @@ import {
   type RunUsage,
   type Thread,
   type ThreadAccessMode,
+  type TaskGroupId,
   type ThreadId,
   type ThreadInput,
   type ThreadRunQueueEntry,
@@ -87,6 +88,7 @@ type ThreadReadRow = {
   readonly pinned?: boolean;
   readonly orderKey?: string;
   readonly folder?: string | null;
+  readonly groupId?: TaskGroupId | null;
   readonly environmentId: EnvironmentId;
   readonly harnessInstanceId: HarnessInstanceId;
   readonly modelSelection: ModelSelection;

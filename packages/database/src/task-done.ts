@@ -65,7 +65,7 @@ export async function requireThreadWriteAuthority(
   transaction: Transaction<DatabaseSchema>,
   thread: Pick<ThreadRow, "id" | "createdBy">,
   actor: ThreadWriteActor,
-  _action: "rename" | "set_icon" | "done" | "reopen",
+  _action: "rename" | "set_icon" | "set_group" | "done" | "reopen",
 ): Promise<void> {
   await requirePersonalOwner(transaction, actor.requestedBy);
   await assertThreadCaller(transaction, actor.authority, {

@@ -32,6 +32,7 @@ export type ThreadView = Pick<ThreadSummary, "title" | "icon" | "work"> &
       | "inputQueuePaused"
       | "pinned"
       | "orderKey"
+      | "groupId"
     >
   >;
 
@@ -57,6 +58,7 @@ type ThreadState = OptionalThreadContext &
     readonly color?: ThreadSummary["color"] | undefined;
     readonly pinned?: boolean | undefined;
     readonly orderKey?: string | undefined;
+    readonly groupId?: string | null | undefined;
     readonly latestRunCompletedAt?: string | null | undefined;
     readonly latestDirectMessageAt?: string | null | undefined;
     readonly stateSequence: Sequence;
@@ -71,6 +73,7 @@ const stateFields = [
   "color",
   "pinned",
   "orderKey",
+  "groupId",
   "latestRunCompletedAt",
   "latestDirectMessageAt",
   ...contextFields,
@@ -100,10 +103,12 @@ type AcceptedThreadState = ThreadState & {
 function placeOf(state: {
   readonly pinned?: boolean | undefined;
   readonly orderKey?: string | undefined;
-}): Pick<ThreadSummary, "pinned" | "orderKey"> {
+  readonly groupId?: string | null | undefined;
+}): Pick<ThreadSummary, "pinned" | "orderKey" | "groupId"> {
   return {
     ...(state.pinned === undefined ? {} : { pinned: state.pinned }),
     ...(state.orderKey === undefined ? {} : { orderKey: state.orderKey }),
+    ...(state.groupId === undefined ? {} : { groupId: state.groupId }),
   };
 }
 
@@ -146,6 +151,7 @@ export class ThreadStateProjection {
       color: accepted.color === undefined ? summary.color : accepted.color,
       pinned: accepted.pinned ?? summary.pinned,
       orderKey: accepted.orderKey ?? summary.orderKey,
+      groupId: accepted.groupId === undefined ? summary.groupId : accepted.groupId,
     };
     const updatedAt = [state.updatedAt, current?.updatedAt ?? ""].reduce(
       (latest, timestamp) => (timestamp > latest ? timestamp : latest),
@@ -207,6 +213,7 @@ export class ThreadStateProjection {
       ...placeOf({
         pinned: state?.pinned ?? thread.pinned,
         orderKey: state?.orderKey ?? thread.orderKey,
+        groupId: state?.groupId === undefined ? thread.groupId : state.groupId,
       }),
       // A page counts only the Requests its reader may see, so the count stays the page's.
       ...(state && {
@@ -264,6 +271,7 @@ export class ThreadStateProjection {
       color: incoming.color === undefined ? previous?.color : incoming.color,
       pinned: incoming.pinned ?? previous?.pinned,
       orderKey: incoming.orderKey ?? previous?.orderKey,
+      groupId: incoming.groupId === undefined ? previous?.groupId : incoming.groupId,
       latestRunCompletedAt:
         incoming.latestRunCompletedAt === undefined
           ? previous?.latestRunCompletedAt

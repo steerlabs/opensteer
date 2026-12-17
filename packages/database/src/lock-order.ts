@@ -194,6 +194,8 @@ export const databaseLockOrder = [
   "bridge_conversations",
   // Threads precede Trigger/watch selection and provider-session projection.
   "threads",
+  // A group is deleted after its tasks leave it.
+  "task_groups",
   "triggers",
   "trigger_watch_activations",
   // Provider history and causal budgets precede Request and Assignment settlement.

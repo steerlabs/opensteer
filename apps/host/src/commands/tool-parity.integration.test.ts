@@ -202,6 +202,14 @@ const withoutTool: Readonly<Record<string, string>> = {
     "opensteer_plugin_stop sends this command through the door itself: there is no other tool path to compare",
   "viewer.quietTasks.update":
     "only opensteer_command sends it, with readback through opensteer_state settings",
+  "thread.group.set":
+    "only opensteer_command sends it, with readback through opensteer_task_read; opensteer_task_create starts a task in a group",
+  "task.group.create":
+    "only opensteer_command sends it, with readback through opensteer_state settings",
+  "task.group.rename":
+    "only opensteer_command sends it, with readback through opensteer_state settings",
+  "task.group.delete":
+    "only opensteer_command sends it, with readback through opensteer_state settings",
   "viewer.timeZone.update": "no tool sets the time zone; only the person's apps send it",
   "integration.grant.revoke":
     "no tool revokes a device grant: computer_apps lists, access_request asks for more",

@@ -279,10 +279,17 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
   document.body.append(container);
   const view = createRoot(container);
   root = view;
-  const render = (homeRoot?: HomeRoot, savedUserId: UserId | null = null) =>
+  const render = (
+    homeRoot?: HomeRoot,
+    savedUserId: UserId | null = null,
+    groupId?: string,
+    onClearGroup = vi.fn(),
+  ) =>
     act(async () => {
       view.render(
         <NewTaskPane
+          groupId={groupId}
+          onClearGroup={onClearGroup}
           autoFocus={false}
           avoidKeyboard={false}
           deploymentId={deploymentId}
@@ -327,6 +334,28 @@ function runOnMenu(): readonly MenuOption[] {
   if (!trigger) throw new Error("Expected a computer picker");
   return harness.menus.get(trigger)!.flat();
 }
+
+it("shows the chosen group, lets the person remove it and saves it with the creation", async () => {
+  const { host, container, render, drafts } = await loadHome();
+  attachOutbox(host, drafts);
+  const groupId = await host.createTaskGroup("Sales");
+  const clear = vi.fn();
+  const create = vi.spyOn(host, "createThread");
+  await render(undefined, null, groupId, clear);
+  const pill = container.querySelector<HTMLElement>('[aria-label="Remove group Sales"]')!;
+  expect(pill.textContent).toContain("Sales");
+  act(() => pill.click());
+  expect(clear).toHaveBeenCalledOnce();
+  await render();
+  expect(container.textContent).not.toContain("Sales");
+  await render(undefined, null, groupId, clear);
+  await act(async () => harness.composerProps!.onChangeText("Check leads"));
+  await act(async () => harness.composerProps!.onSend(null, "Check leads"));
+  await vi.waitFor(() =>
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ groupId }), expect.anything()),
+  );
+  await vi.waitFor(() => expect(clear).toHaveBeenCalledTimes(2));
+});
 
 describe("NewTaskPane computer selection", () => {
   it.each([

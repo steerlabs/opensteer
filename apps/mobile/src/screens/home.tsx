@@ -50,6 +50,7 @@ export type HomeScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
   readonly compose?: boolean | undefined;
   readonly folder?: string | undefined;
+  readonly groupId?: string | undefined;
 }>;
 
 const Places = createHomePlacesNavigator<{ NewTask: undefined; Tabs: undefined }>();
@@ -69,7 +70,7 @@ const Places = createHomePlacesNavigator<{ NewTask: undefined; Tabs: undefined }
  * place clears it again. Both places have the same bar either way, so a switch moves nothing.
  */
 export function HomeScreen(props: HomeScreenProps): ReactNode {
-  const { deploymentId, compose, folder: rawFolder } = props.route.params;
+  const { deploymentId, compose, groupId, folder: rawFolder } = props.route.params;
   const navigation = useNavigation();
   const noRow = useVerticalBar();
   const [tabHeader, setTabHeader] = useState<NativeStackNavigationOptions | null>(null);
@@ -87,13 +88,18 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
   const folder = rawFolder ? normalizeThreadFolder(rawFolder) : null;
   const composing = compose === true || folder !== null;
   const setHomeParams = useCallback(
-    (next: { readonly compose?: boolean | undefined; readonly folder?: string | undefined }) => {
+    (next: {
+      readonly groupId?: string | undefined;
+      readonly compose?: boolean | undefined;
+      readonly folder?: string | undefined;
+    }) => {
       if (typeof navigation.setParams === "function") {
         (navigation.setParams as (params: Record<string, unknown>) => void)(next);
       }
     },
     [navigation],
   );
+  const onClearGroup = useCallback(() => setHomeParams({ groupId: undefined }), [setHomeParams]);
   const onClearFolder = useMemo(
     () => (folder === null ? undefined : () => setHomeParams({ folder: undefined })),
     [folder, setHomeParams],
@@ -114,6 +120,8 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
           <NewTaskPlace
             deploymentId={deploymentId}
             folder={folder}
+            groupId={groupId}
+            onClearGroup={onClearGroup}
             onClearFolder={onClearFolder}
             onStarted={onStarted}
           />
@@ -184,6 +192,8 @@ function homeBar(
 const NewTaskPlace = memo(function NewTaskPlace(props: {
   readonly deploymentId: string;
   readonly folder: string | null;
+  readonly groupId: string | undefined;
+  readonly onClearGroup: () => void;
   readonly onClearFolder: (() => void) | undefined;
   /** Opens the task just sent, and says whether it did. */
   readonly onStarted: (threadId: string) => boolean;
@@ -246,6 +256,8 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
         hostClient={hostClient}
         key={deploymentId}
         onClearFolder={props.onClearFolder}
+        groupId={props.groupId}
+        onClearGroup={props.onClearGroup}
         onStarted={onStarted}
         root={root}
         savedConnection={held?.connection}

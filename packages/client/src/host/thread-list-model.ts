@@ -15,29 +15,36 @@ export function filterThreads(
   threads: readonly ThreadSummary[],
   query: string,
   attention: readonly Pick<TaskAttention, "threadId" | "title">[],
+  groups: readonly { readonly id: string; readonly name: string }[] = [],
 ): ThreadSummary[] {
   const listed = threads.filter((thread) => thread.listed);
   const words = searchQuery(query);
   if (words.length === 0) return listed;
 
   const asks = new Map(attention.map((ask) => [ask.threadId, ask.title]));
-  return listed.filter(
-    (thread) =>
-      matchSearch(threadSearchFields(thread, asks.get(thread.id) ?? null), words) !== null,
-  );
+  const names = new Map(groups.map((group) => [group.id, group.name]));
+  return listed.filter((thread) => {
+    const group = thread.groupId ? names.get(thread.groupId) : undefined;
+    return (
+      matchSearch(threadSearchFields(thread, asks.get(thread.id) ?? null, group ?? null), words) !==
+      null
+    );
+  });
 }
 
 /**
  * What a task is found by: its title most, then the question it is asking,
- * then where and how it runs.
+ * then the group it is in, then where and how it runs.
  */
 export function threadSearchFields(
   thread: Pick<ThreadSummary, "title" | "harnessLabel" | "runnerLabel">,
   ask: string | null = null,
+  groupName: string | null = null,
 ): SearchField[] {
   return [
     { text: searchText(thread.title), weight: 1, inside: true, name: "title" },
     { text: searchText(ask ?? ""), weight: 0.7, name: "ask" },
+    { text: searchText(groupName ?? ""), weight: 0.6, name: "group" },
     { text: searchText(thread.harnessLabel), weight: 0.4, name: "harness" },
     { text: searchText(thread.runnerLabel), weight: 0.4, name: "runner" },
   ];

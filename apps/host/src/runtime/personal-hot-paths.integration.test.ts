@@ -337,6 +337,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * files. No other path adds a statement.
  * A task's choice of account and model applies from its next Run: the dispatch pass names the
  * thread's account for a Run not yet started, and idle compaction passes over a task that starts fresh.
+ * A person sorts their tasks into groups: the task windows also read each task's `group_id`.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

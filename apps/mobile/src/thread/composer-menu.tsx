@@ -30,6 +30,9 @@ import { MenuView } from "./menu-view.js";
 /** SF Symbol names this app's menus draw. Android's menus are words alone. */
 export type NativeMenuIcon =
   | "arrow.clockwise"
+  | "arrow.down"
+  | "arrow.up"
+  | "arrow.up.arrow.down"
   | "arrow.up.left.and.arrow.down.right"
   | "arrow.uturn.backward"
   | "bubble.left"
@@ -61,6 +64,7 @@ export type NativeMenuIcon =
   | "square.grid.2x2"
   | "stop.circle"
   | "stop.fill"
+  | "trash"
   | "waveform"
   | "xmark.circle";
 

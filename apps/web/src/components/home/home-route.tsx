@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { isAbsoluteThreadFolder, normalizeThreadFolder } from "@opensteer/core";
+import { isAbsoluteThreadFolder, normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
   accessModeConflict,
   accountGettingReady,
@@ -47,17 +47,22 @@ export function HomeRoute() {
   });
   const rawFolderParam = params.get("folder");
   const initialFolder = rawFolderParam ? normalizeThreadFolder(rawFolderParam) : null;
-  const clearFolderParam = () => {
+  const groupId = params.get("group");
+  // A group deleted since the address was made is no group.
+  const group = snapshot.taskGroups?.find(({ id }) => id === groupId) ?? null;
+  const clearParam = (name: "folder" | "group") => {
     const next = new URLSearchParams(params);
-    next.delete("folder");
+    next.delete(name);
     setParams(next, { replace: true });
   };
   return (
     <HomeDraft
       draftKey={draftKey}
       folder={initialFolder}
+      group={group}
       key={draftKey ?? draftId}
-      onClearFolder={clearFolderParam}
+      onClearFolder={() => clearParam("folder")}
+      onClearGroup={() => clearParam("group")}
     />
   );
 }
@@ -65,7 +70,10 @@ export function HomeRoute() {
 interface HomeDraftProps {
   readonly draftKey: string | null;
   readonly folder: string | null;
+  /** The group of the person's the task starts in. */
+  readonly group: TaskGroupView | null;
   readonly onClearFolder: () => void;
+  readonly onClearGroup: () => void;
 }
 
 function HomeDraft(props: HomeDraftProps) {
@@ -133,7 +141,9 @@ function placeholderFor(
 function NewTaskComposer({
   draftKey,
   folder,
+  group,
   onClearFolder,
+  onClearGroup,
   onSuggestionApplied,
   suggestion,
 }: HomeDraftProps & {
@@ -333,6 +343,7 @@ function NewTaskComposer({
             confirmLegacy: legacyStart,
             draftRevision,
             ...(folder ? { folder } : {}),
+            ...(group ? { groupId: group.id } : {}),
             scope: submittingScope,
           }),
       );
@@ -400,6 +411,22 @@ function NewTaskComposer({
                   <span>Allow running in this folder outside Agent home</span>
                 </label>
               ) : null}
+            </div>
+          ) : null}
+          {group ? (
+            <div className="task-folder-bar" role="region" aria-label="Task group">
+              <span className="task-folder-pill" title={group.name}>
+                <span className="task-folder-pill__label">Group:</span>
+                <span className="task-folder-pill__name">{group.name}</span>
+                <button
+                  aria-label="Start it in no group"
+                  className="task-folder-pill__clear"
+                  onClick={onClearGroup}
+                  type="button"
+                >
+                  ×
+                </button>
+              </span>
             </div>
           ) : null}
           <Composer
