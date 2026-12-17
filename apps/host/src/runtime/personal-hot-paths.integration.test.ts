@@ -324,7 +324,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * when it looks for due and upcoming tasks. Memory provisioning reads the rebind flag and checks
  * each existing worker's computer in the same read as its schedule.
  * Tab membership locks read icon references without fetching favicon bytes. The existing startup
- * preview inventory read also flags unverified browser pictures for cleanup on upgrade.
+ * preview inventory read also flags unverified non-phone browser pictures for cleanup on upgrade.
  * Shared apps follow their active versions, so Home startup reads the shared apps whose links are
  * behind.
  * A person arranges their own tasks: the task windows read each task's `pinned` and `order_key`,

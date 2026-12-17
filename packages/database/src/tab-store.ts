@@ -1823,17 +1823,9 @@ export class TabStore {
     const unchecked = eb.and([
       eb("kind", "=", "page"),
       sql<boolean>`preview_ref !~ ${`^${checkedPagePreviewPrefix}[A-Za-z0-9_-]{32}$`}`,
-      eb.or([
-        eb.and([
-          eb("pageBinding", "is not", null),
-          eb.or([
-            eb("profileId", "is", null),
-            eb("profileId", "not in", phoneProfiles(this.database)),
-          ]),
-        ]),
-        // Closed and reopened browser tabs have already released their bindings.
-        eb.and([eb("generation", ">", 1), eb("profileId", "not in", phoneProfiles(this.database))]),
-      ]),
+      // Closed and reopened browser tabs have already released their bindings.
+      eb.or([eb("pageBinding", "is not", null), eb("generation", ">", 1)]),
+      eb.or([eb("profileId", "is", null), eb("profileId", "not in", phoneProfiles(this.database))]),
     ]);
     const rows = await this.database
       .selectFrom("personalTabs")
