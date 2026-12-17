@@ -18,8 +18,12 @@ import {
 } from "react-router";
 import { z } from "zod";
 import {
+  bindLocalTabPreviewRef,
+  forgetLocalTabPreview,
   parseNavigationInput,
   machineSelfRunnerId,
+  releaseLocalTabPreviewUpload,
+  rememberLocalTabPreview,
   type HostClient,
   type TabDestination as SurfaceDestination,
 } from "@opensteer/client/host";
@@ -895,8 +899,17 @@ interface LocalOpening {
   retry?: ReturnType<typeof setTimeout>;
   nextUrl?: string;
   lastSynced?: string;
+  settledUrl?: string;
+  documentRevision?: number;
+  previewTimer?: ReturnType<typeof setTimeout>;
+  previewInFlight?: boolean;
+  previewPending?: { readonly delayMs: number; readonly force: boolean };
+  lastPreviewUrl?: string;
+  lastPreviewRevision?: number;
+  lastPreviewAt?: number;
 }
 interface LocalTabs {
+  readonly bridge: DesktopBrowserPresentationBridge;
   readonly openings: Map<TabId, LocalOpening>;
   sync(opening: LocalOpening): Promise<void>;
   dispose(): void;
@@ -991,10 +1004,30 @@ function observeLocalTabs(client: HostClient, bridge: DesktopBrowserPresentation
       security: deriveBrowserSecurityState(event.pendingUrl ?? committed, event.navigationError),
       ...(event.history !== undefined ? { history: event.history ?? undefined } : {}),
     });
+    if (
+      !event.loading &&
+      !event.pendingUrl &&
+      !event.navigationError &&
+      /^https?:\/\//u.test(committed)
+    ) {
+      if (opening.settledUrl !== committed) {
+        opening.documentRevision = (opening.documentRevision ?? 0) + 1;
+        forgetLocalTabPreview(client, tabId);
+      }
+      opening.settledUrl = committed;
+    } else {
+      opening.documentRevision = (opening.documentRevision ?? 0) + 1;
+      forgetLocalTabPreview(client, tabId);
+      delete opening.settledUrl;
+      delete opening.previewPending;
+      clearTimeout(opening.previewTimer);
+      delete opening.previewTimer;
+    }
     if (opening.sessionId && (popup || !event.loading)) syncOpening(client, opening);
     if (popup && !event.background) popupFollowers.get(client)?.(popup, tabId);
   });
   const state = {
+    bridge,
     openings,
     sync: localSyncQueue(client),
     dispose() {
@@ -1127,6 +1160,8 @@ function projectLocalPage(
   const dispose = () => {
     if (!openings.delete(tabId)) return;
     clearTimeout(opening.retry);
+    clearTimeout(opening.previewTimer);
+    delete opening.previewTimer;
     unsubscribe();
     if (!openings.size) state.dispose();
   };
@@ -1294,6 +1329,9 @@ function syncOpening(client: HostClient, opening: LocalOpening) {
   opening.registration ??= synced;
   opening.syncing = synced;
   void synced
+    .then(() => {
+      if (opening.settledUrl && !opening.closed) scheduleLocalDesktopPreview(client, opening, 400);
+    })
     .catch(() => {
       if (opening.registration === synced) delete opening.registration;
       delete opening.lastSynced;
@@ -1306,6 +1344,171 @@ function syncOpening(client: HostClient, opening: LocalOpening) {
         syncOpening(client, opening);
       }
     });
+}
+
+function decodeBase64Bytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function currentPreviewableDesktopRow(client: HostClient, opening: LocalOpening) {
+  const { tabId, profileId } = opening.input;
+  const settledUrl = opening.settledUrl;
+  if (
+    !profileId ||
+    opening.closed ||
+    !opening.sessionId ||
+    !settledUrl ||
+    localOpening(client, tabId) !== opening ||
+    client.tabViewer(tabId)?.kind === "page"
+  )
+    return null;
+  const snapshot = client.getSnapshot();
+  if (
+    snapshot.connection !== "connected" ||
+    snapshot.session !== "authenticated" ||
+    snapshot.deploymentId !== opening.deploymentId ||
+    (snapshot.user?.id ?? null) !== opening.userId
+  )
+    return null;
+  const row = snapshot.tabs.get(tabId);
+  if (
+    row?.kind !== "page" ||
+    row.state === "unavailable" ||
+    row.unavailableCode ||
+    row.loading ||
+    row.pendingUrl ||
+    row.navigationError ||
+    row.profile?.profileId !== profileId ||
+    row.url !== settledUrl
+  )
+    return null;
+  return { row, sessionId: opening.sessionId, tabId, url: settledUrl };
+}
+
+function scheduleLocalDesktopPreview(
+  client: HostClient,
+  opening: LocalOpening,
+  delayMs: number,
+  force = false,
+): void {
+  const state = localTabs.get(client);
+  if (
+    !state ||
+    !opening.input.profileId ||
+    typeof state.bridge.update !== "function" ||
+    typeof client.uploadTabPreview !== "function"
+  )
+    return;
+  if (opening.previewInFlight) {
+    const existing = opening.previewPending;
+    opening.previewPending = {
+      delayMs: existing ? Math.min(existing.delayMs, delayMs) : delayMs,
+      force: Boolean(existing?.force || force),
+    };
+    return;
+  }
+  clearTimeout(opening.previewTimer);
+  delete opening.previewTimer;
+  const run = async () => {
+    delete opening.previewTimer;
+    const ready = currentPreviewableDesktopRow(client, opening);
+    if (!ready) return;
+    const capturedUrl = ready.url;
+    const capturedSessionId = ready.sessionId;
+    const capturedGeneration = ready.row.generation;
+    const capturedRevision = opening.documentRevision ?? 0;
+    const now = Date.now();
+    const minIntervalMs = force ? 500 : 3_000;
+    if (
+      opening.previewInFlight ||
+      (opening.lastPreviewUrl === capturedUrl &&
+        opening.lastPreviewRevision === capturedRevision &&
+        opening.lastPreviewAt !== undefined &&
+        now - opening.lastPreviewAt < minIntervalMs)
+    )
+      return;
+    const stillCurrent = () => {
+      const latest = currentPreviewableDesktopRow(client, opening);
+      return (
+        latest !== null &&
+        latest.url === capturedUrl &&
+        latest.sessionId === capturedSessionId &&
+        latest.row.generation === capturedGeneration &&
+        (opening.documentRevision ?? 0) === capturedRevision
+      );
+    };
+    opening.previewInFlight = true;
+    try {
+      const response = await state.bridge.update!({
+        localPage: {
+          type: "capturePreview",
+          sessionId: capturedSessionId,
+          tabId: ready.tabId,
+          url: capturedUrl,
+        },
+      });
+      const preview = response?.preview ?? null;
+      if (!preview || preview.url !== capturedUrl || !stillCurrent()) return;
+      let origin: string | null = null;
+      try {
+        origin = new URL(capturedUrl).origin;
+      } catch {
+        return;
+      }
+      opening.lastPreviewUrl = capturedUrl;
+      opening.lastPreviewRevision = capturedRevision;
+      opening.lastPreviewAt = Date.now();
+      const bytes = decodeBase64Bytes(preview.base64);
+      const localCacheKey = rememberLocalTabPreview(client, ready.tabId, {
+        uri: `data:image/jpeg;base64,${preview.base64}`,
+        width: preview.width,
+        height: preview.height,
+        origin,
+        url: capturedUrl,
+        ...(capturedGeneration === undefined ? {} : { generation: capturedGeneration }),
+        documentKey: `${capturedSessionId}:${capturedRevision}`,
+      });
+      if (!localCacheKey) return;
+      let uploaded: Awaited<ReturnType<NonNullable<HostClient["uploadTabPreview"]>>> | null = null;
+      try {
+        uploaded =
+          (await client.uploadTabPreview?.(ready.tabId, bytes, "image/jpeg", {
+            ...(capturedGeneration === undefined ? {} : { generation: capturedGeneration }),
+            url: capturedUrl,
+          })) ?? null;
+      } finally {
+        if (uploaded && stillCurrent()) {
+          bindLocalTabPreviewRef(client, ready.tabId, uploaded, localCacheKey);
+        } else {
+          releaseLocalTabPreviewUpload(client, ready.tabId, localCacheKey, uploaded?.ref ?? null);
+        }
+      }
+    } catch {
+      // Best-effort thumbnail upload; never disrupts local browsing.
+    } finally {
+      opening.previewInFlight = false;
+      const next = opening.previewPending;
+      delete opening.previewPending;
+      if (next && !opening.closed && opening.settledUrl) {
+        scheduleLocalDesktopPreview(client, opening, next.delayMs, next.force);
+      }
+    }
+  };
+  if (delayMs <= 0) {
+    void run();
+    return;
+  }
+  opening.previewTimer = setTimeout(() => void run(), delayMs);
+}
+
+/** Captures a fresh preview before leaving a live local Desktop tab. */
+export function captureLocalDesktopPreview(client: HostClient, tabId: TabId): void {
+  const opening = localOpening(client, tabId);
+  if (!opening || !opening.settledUrl) return;
+  scheduleLocalDesktopPreview(client, opening, 0, true);
 }
 
 export function closeLocalTab(client: HostClient, tabId: TabId) {

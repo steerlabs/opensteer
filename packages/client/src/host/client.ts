@@ -1591,14 +1591,23 @@ export interface HostClient extends TabsClient {
     preview: import("@opensteer/core").TabPreview,
   ): import("./tab-preview.js").TabPreviewSource | null;
   /**
+   * Refreshes the cached Authorization header (coalesced across cards) when a persisted preview
+   * image fails to load with a stale or unprimed credential. Returns the current header if any.
+   */
+  refreshTabPreviewAuth?(): Promise<string | null>;
+  /**
    * Uploads a tab preview image (JPEG/WebP/PNG) captured on this device (e.g. local phone WebView
-   * tab) to the Host's persistent preview store.
+   * or desktop tab) to the Host's persistent preview store.
    */
   uploadTabPreview?(
     tabId: string,
     bytes: Uint8Array,
     mediaType: "image/webp" | "image/jpeg" | "image/png",
-    options?: { readonly generation?: number },
+    options?: {
+      readonly generation?: number;
+      readonly url?: string;
+      readonly documentId?: string;
+    },
   ): Promise<import("@opensteer/core").TabPreview | null>;
   /**
    * Only a person's explicit Retry may reopen a terminal realtime refusal.

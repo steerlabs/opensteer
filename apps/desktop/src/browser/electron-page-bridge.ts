@@ -85,6 +85,36 @@ interface PageBridgeSlot {
   disposeListeners: () => void;
 }
 
+export interface PreviewFrameCheckState {
+  readonly mainContextId: number;
+  readonly frames: ReadonlyMap<string, { readonly contextId: number; readonly url: string }>;
+}
+
+const previewFrameConcurrency = 6;
+
+async function runBounded<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<boolean>,
+): Promise<boolean> {
+  if (items.length === 0) return true;
+  let index = 0;
+  let failed = false;
+  const runWorker = async () => {
+    while (!failed) {
+      const current = index++;
+      if (current >= items.length) return;
+      const ok = await worker(items[current]!);
+      if (!ok) {
+        failed = true;
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => runWorker()));
+  return !failed;
+}
+
 /**
  * Main-process IPC coordinator for Electron browser pages' isolated preload world.
  * Keeps human browsing 100% debugger-free: titles, favicons, dialogs, editing/autofill,
@@ -1331,6 +1361,265 @@ export class ElectronPageBridge {
     };
   }
 
+  /**
+   * Debugger-free multi-frame privacy check for tab previews across the main frame and all
+   * subframes/OOPIFs in `webContents.mainFrame.framesInSubtree`.
+   *
+   * - When `before === true`: returns a map of verified child `frameId -> contextId` (empty on the
+   *   fast path when no visible cross-origin iframes exist), or `null` to fail closed.
+   * - When `before === false`: re-verifies the exact same frames and fails closed if any frame
+   *   became sensitive, received focus, navigated, or gained an unverified cross-origin child.
+   */
+  async checkPreviewAllowed(
+    webContents: WebContents,
+    token: string,
+    before: boolean,
+    timeoutMs: number,
+    options?: {
+      readonly previous?: PreviewFrameCheckState;
+      readonly signal?: AbortSignal;
+      readonly deadlineMs?: number;
+    },
+  ): Promise<PreviewFrameCheckState | null> {
+    const slot = this.#slots.get(webContents.id);
+    if (!slot || webContents.isDestroyed()) return null;
+    const signal = options?.signal;
+    const deadlineMs = options?.deadlineMs ?? Date.now() + timeoutMs;
+    const remainingMs = () => deadlineMs - Date.now();
+    if (signal?.aborted || remainingMs() <= 0) return null;
+    this.#pruneDestroyedFrames(slot);
+    const main = webContents.mainFrame;
+    if (!main || main.isDestroyed() || !this.hasMainFrame(webContents)) return null;
+    const mainId = frameKey(main);
+    const mainTracked = slot.frames.get(mainId);
+    if (!mainTracked || mainTracked.frame.isDestroyed()) return null;
+    const phase = before ? "before" : "after";
+    const evalOne = async (
+      frame: WebFrameMain,
+      frameId: string,
+      contextId: number,
+    ): Promise<boolean | "cross-origin"> => {
+      const budget = remainingMs();
+      if (signal?.aborted || budget <= 0) return false;
+      try {
+        const result = await this.#frameRpc(
+          slot,
+          frame,
+          frameId,
+          "opensteer:editing-rpc",
+          "previewAllowed",
+          [token, phase, Math.max(1, budget)],
+          contextId,
+          Math.min(budget, 1_500),
+          signal,
+        );
+        return result === true || result === "cross-origin" ? result : false;
+      } catch {
+        return false;
+      }
+    };
+    const cleanupFrames = (
+      targets: readonly { readonly frame: WebFrameMain; readonly contextId: number }[],
+    ) => {
+      for (const target of targets) {
+        if (target.frame.isDestroyed() || typeof target.frame.send !== "function") continue;
+        this.#safeSend(target.frame, "opensteer:editing-rpc", {
+          requestId: 0,
+          contextId: target.contextId,
+          method: "previewAllowed",
+          args: [token, "cleanup", 0],
+        });
+      }
+    };
+
+    const previous = options?.previous;
+    if (!before && (!previous || mainTracked.contextId !== previous.mainContextId)) {
+      if (previous) this.releasePreviewGuard(webContents, token, previous);
+      return null;
+    }
+
+    const mainVerdict = await evalOne(mainTracked.frame, mainId, mainTracked.contextId);
+    if (mainVerdict === false) {
+      if (!before && previous) this.releasePreviewGuard(webContents, token, previous);
+      return null;
+    }
+
+    if (before) {
+      const installed: { readonly frame: WebFrameMain; readonly contextId: number }[] = [
+        { frame: mainTracked.frame, contextId: mainTracked.contextId },
+      ];
+      const failBefore = (): null => {
+        cleanupFrames(installed);
+        return null;
+      };
+      if (mainVerdict === true) {
+        return { mainContextId: mainTracked.contextId, frames: new Map() };
+      }
+      const subtree = Array.isArray(main.framesInSubtree) ? main.framesInSubtree : [];
+      if (subtree.length > 65) return failBefore();
+      const verifiedOrCovered = new Set<string>([mainId]);
+      const toInspect: {
+        readonly frameId: string;
+        readonly tracked: TrackedFrame;
+        readonly url: string;
+      }[] = [];
+      for (const frame of subtree) {
+        if (frame === main || frame.isDestroyed()) continue;
+        const frameId = frameKey(frame);
+        const tracked = slot.frames.get(frameId);
+        if (tracked && !tracked.frame.isDestroyed()) {
+          toInspect.push({
+            frameId,
+            tracked,
+            url: typeof frame.url === "string" ? frame.url : "",
+          });
+          verifiedOrCovered.add(frameId);
+          continue;
+        }
+        const parent = frame.parent;
+        const sameOriginCovered =
+          typeof frame.origin === "string" &&
+          frame.origin.length > 0 &&
+          frame.origin !== "null" &&
+          parent !== null &&
+          !parent.isDestroyed() &&
+          frame.origin === parent.origin &&
+          verifiedOrCovered.has(frameKey(parent));
+        if (sameOriginCovered) {
+          verifiedOrCovered.add(frameId);
+          continue;
+        }
+        // Unverified cross-origin or opaque-origin frame: fail closed.
+        return failBefore();
+      }
+      if (toInspect.length === 0) return failBefore();
+      const checked = new Map<string, { readonly contextId: number; readonly url: string }>();
+      const allClean = await runBounded(toInspect, previewFrameConcurrency, async (item) => {
+        const verdict = await evalOne(item.tracked.frame, item.frameId, item.tracked.contextId);
+        if (verdict === false) return false;
+        installed.push({ frame: item.tracked.frame, contextId: item.tracked.contextId });
+        checked.set(item.frameId, { contextId: item.tracked.contextId, url: item.url });
+        return true;
+      });
+      if (!allClean || signal?.aborted || remainingMs() <= 0) return failBefore();
+      return { mainContextId: mainTracked.contextId, frames: checked };
+    }
+
+    const expected = options?.previous?.frames ?? new Map();
+    if (expected.size === 0) {
+      return mainVerdict === true
+        ? { mainContextId: mainTracked.contextId, frames: new Map() }
+        : null;
+    }
+    const subtree = Array.isArray(main.framesInSubtree) ? main.framesInSubtree : [];
+    const verifiedOrCovered = new Set<string>([mainId, ...expected.keys()]);
+    const currentUrls = new Map<string, string>();
+    for (const frame of subtree) {
+      if (frame === main || frame.isDestroyed()) continue;
+      const frameId = frameKey(frame);
+      if (expected.has(frameId)) {
+        currentUrls.set(frameId, typeof frame.url === "string" ? frame.url : "");
+        continue;
+      }
+      const parent = frame.parent;
+      const sameOriginCovered =
+        typeof frame.origin === "string" &&
+        frame.origin.length > 0 &&
+        frame.origin !== "null" &&
+        parent !== null &&
+        !parent.isDestroyed() &&
+        frame.origin === parent.origin &&
+        verifiedOrCovered.has(frameKey(parent));
+      if (sameOriginCovered) {
+        verifiedOrCovered.add(frameId);
+        continue;
+      }
+      // A new cross-origin frame appeared mid-capture.
+      return null;
+    }
+    const entries = [...expected.entries()];
+    const allClean = await runBounded(entries, previewFrameConcurrency, async ([frameId, info]) => {
+      const tracked = slot.frames.get(frameId);
+      if (
+        !tracked ||
+        tracked.contextId !== info.contextId ||
+        tracked.frame.isDestroyed() ||
+        currentUrls.get(frameId) !== info.url
+      )
+        return false;
+      const verdict = await evalOne(tracked.frame, frameId, info.contextId);
+      return verdict !== false;
+    });
+    if (!allClean) return null;
+    return { mainContextId: mainTracked.contextId, frames: new Map(expected) };
+  }
+
+  /** Waits for two painted compositor frames inside the guarded main frame so capturePage cannot read stale pixels. */
+  async waitPreviewPaint(
+    webContents: WebContents,
+    state: PreviewFrameCheckState,
+    options?: {
+      readonly signal?: AbortSignal;
+      readonly deadlineMs?: number;
+    },
+  ): Promise<boolean> {
+    const slot = this.#slots.get(webContents.id);
+    if (!slot || webContents.isDestroyed()) return false;
+    const signal = options?.signal;
+    const budget = options?.deadlineMs === undefined ? 500 : options.deadlineMs - Date.now();
+    if (signal?.aborted || budget <= 0) return false;
+    const main = webContents.mainFrame;
+    if (!main || main.isDestroyed()) return false;
+    const mainId = frameKey(main);
+    const tracked = slot.frames.get(mainId);
+    if (!tracked || tracked.frame.isDestroyed() || tracked.contextId !== state.mainContextId)
+      return false;
+    const timeoutMs = Math.min(budget, 1_000);
+    try {
+      const result = await this.#frameRpc(
+        slot,
+        tracked.frame,
+        mainId,
+        "opensteer:editing-rpc",
+        "previewPaint",
+        [timeoutMs],
+        state.mainContextId,
+        timeoutMs + 100,
+        signal,
+      );
+      return result === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Releases renderer-side preview mutation observers if capture aborts before the post-check. */
+  releasePreviewGuard(
+    webContents: WebContents,
+    token: string,
+    state: PreviewFrameCheckState,
+  ): void {
+    const slot = this.#slots.get(webContents.id);
+    if (!slot || webContents.isDestroyed()) return;
+    const sendCleanup = (frame: WebFrameMain, contextId: number) => {
+      if (frame.isDestroyed() || typeof frame.send !== "function") return;
+      this.#safeSend(frame, "opensteer:editing-rpc", {
+        requestId: 0,
+        contextId,
+        method: "previewAllowed",
+        args: [token, "cleanup", 0],
+      });
+    };
+    const main = webContents.mainFrame;
+    if (main && !main.isDestroyed()) sendCleanup(main, state.mainContextId);
+    for (const [frameId, info] of state.frames) {
+      const tracked = slot.frames.get(frameId);
+      if (tracked && tracked.contextId === info.contextId) {
+        sendCleanup(tracked.frame, info.contextId);
+      }
+    }
+  }
+
   #findFrame(slot: PageBridgeSlot, frameId: string): WebFrameMain | null {
     const tracked = slot.frames.get(frameId);
     if (tracked && !tracked.frame.isDestroyed()) return tracked.frame;
@@ -1385,19 +1674,36 @@ export class ElectronPageBridge {
     args: readonly unknown[],
     contextId: number | undefined,
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(new Error(`Preload RPC ${method} aborted.`));
     if (this.#closed || slot.webContents.isDestroyed() || frame.isDestroyed())
       return Promise.reject(new Error("Target frame is unavailable."));
     if (typeof frame.send !== "function")
       return Promise.reject(new Error("Target frame does not support IPC."));
     const requestId = this.#nextRpcId++;
     return new Promise((resolve, reject) => {
+      const finish = (fn: () => void) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        fn();
+      };
+      const onAbort = () => {
+        if (!slot.pendingRpcs.delete(requestId)) return;
+        finish(() => reject(new Error(`Preload RPC ${method} aborted.`)));
+      };
       const timer = setTimeout(() => {
         if (!slot.pendingRpcs.delete(requestId)) return;
-        reject(new Error(`Preload RPC ${method} timed out.`));
+        finish(() => reject(new Error(`Preload RPC ${method} timed out.`)));
       }, timeoutMs);
       timer.unref?.();
-      slot.pendingRpcs.set(requestId, { frameId, resolve, reject, timer });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      slot.pendingRpcs.set(requestId, {
+        frameId,
+        resolve: (value) => finish(() => resolve(value)),
+        reject: (error) => finish(() => reject(error)),
+        timer,
+      });
       try {
         frame.send(channel, {
           requestId,
@@ -1407,8 +1713,7 @@ export class ElectronPageBridge {
         });
       } catch (error) {
         slot.pendingRpcs.delete(requestId);
-        clearTimeout(timer);
-        reject(error instanceof Error ? error : new Error(String(error)));
+        finish(() => reject(error instanceof Error ? error : new Error(String(error))));
       }
     });
   }

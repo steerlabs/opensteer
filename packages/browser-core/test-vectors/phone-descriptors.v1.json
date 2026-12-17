@@ -22,11 +22,12 @@
       "navigationAttributionVersion": 1,
       "tabRestoreVersion": 1,
       "popupFollowVersion": 1,
+      "actorClaim": 1,
+      "personTransportReattach": 1,
       "sharedControl": 1,
       "basicInput": 1,
       "surfaceState": 1,
-      "actorClaim": 1,
-      "personTransportReattach": 1,
+      "tabPreview": 1,
       "agentActions": 1,
       "fileStaging": true
     }
@@ -53,11 +54,12 @@
       "navigationAttributionVersion": 1,
       "tabRestoreVersion": 1,
       "popupFollowVersion": 1,
+      "actorClaim": 1,
+      "personTransportReattach": 1,
       "sharedControl": 1,
       "basicInput": 1,
       "surfaceState": 1,
-      "actorClaim": 1,
-      "personTransportReattach": 1,
+      "tabPreview": 1,
       "cdpBoundary": 1,
       "fileStaging": true
     }

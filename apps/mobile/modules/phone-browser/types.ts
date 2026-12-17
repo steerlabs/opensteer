@@ -242,7 +242,7 @@ export interface PhoneBrowserNativePort extends Pick<
       readonly expectedDocumentId?: string;
       readonly expectedUrl?: string;
     },
-  ): Promise<{ base64: string; width: number; height: number } | null>;
+  ): Promise<{ base64: string; width: number; height: number } | { protected: true } | null>;
   stageChunk(
     input: Epoch & {
       sessionId: string;

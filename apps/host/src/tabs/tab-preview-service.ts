@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { BrowserSessionId } from "@opensteer/protocol";
 import type { TabId, TabPreview, UserId } from "@opensteer/core";
 import { checkedPagePreviewPrefix, type TabPreviewTarget } from "@opensteer/database";
 import { browserTabPreviewLimits } from "@opensteer/protocol/browser";
@@ -126,6 +127,8 @@ export class TabPreviewService {
   readonly #blobs: TabPreviewBlobStore;
   readonly #now: () => number;
   readonly #throttleMs: number;
+  readonly #isBoundDocumentCurrent:
+    ((sessionId: BrowserSessionId, tabId: TabId, documentId: string) => boolean) | undefined;
   readonly #suppressed = new Set<string>();
   readonly #clearEpoch = new Map<string, number>();
   readonly #tabQueue = new Map<string, Promise<void>>();
@@ -140,6 +143,11 @@ export class TabPreviewService {
     readonly blobs?: TabPreviewBlobStore;
     readonly now?: () => number;
     readonly throttleMs?: number;
+    readonly isBoundDocumentCurrent?: (
+      sessionId: BrowserSessionId,
+      tabId: TabId,
+      documentId: string,
+    ) => boolean;
   }) {
     this.#repository = options.repository;
     this.#blobs =
@@ -151,6 +159,7 @@ export class TabPreviewService {
       })();
     this.#now = options.now ?? Date.now;
     this.#throttleMs = options.throttleMs ?? TAB_PREVIEW_DEFAULT_THROTTLE_MS;
+    this.#isBoundDocumentCurrent = options.isBoundDocumentCurrent;
   }
 
   #scopeKey(ownerId: UserId, tabId: TabId): string {
@@ -266,9 +275,22 @@ export class TabPreviewService {
       // fences any capture that started before it.
       return await this.#serializeTab(key, async () => {
         if (!current()) return null;
+        const isBoundDocumentCurrent =
+          input.isBoundDocumentCurrent ??
+          (this.#isBoundDocumentCurrent
+            ? (sessionId: BrowserSessionId, documentId: string) =>
+                this.#isBoundDocumentCurrent!(sessionId, tabId, documentId)
+            : undefined);
+        const target: TabPreviewTarget = {
+          generation: input.generation,
+          url: input.url,
+          documentId: input.documentId,
+          page: input.page,
+          isBoundDocumentCurrent,
+        };
         if (
           this.#repository.allowsPreview &&
-          !(await this.#repository.allowsPreview(ownerId, tabId, input))
+          !(await this.#repository.allowsPreview(ownerId, tabId, target))
         ) {
           return null;
         }
@@ -282,8 +304,7 @@ export class TabPreviewService {
         }
 
         const result = await this.#repository.setPreview(ownerId, tabId, {
-          generation: input.generation,
-          page: input.page,
+          ...target,
           isCurrent: current,
           ref,
           width: normalized.width,

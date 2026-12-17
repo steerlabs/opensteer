@@ -18,7 +18,12 @@ import {
   type DesktopBrowserPresentationBridge,
 } from "@opensteer/protocol/desktop";
 import { TabSyncLocalInputSchema } from "@opensteer/protocol/tabs";
-import { beginLocalPage, localOpening, reconcileClose } from "./navigation.js";
+import {
+  beginLocalPage,
+  captureLocalDesktopPreview,
+  localOpening,
+  reconcileClose,
+} from "./navigation.js";
 import { rememberBrowsingChoice } from "./start-page.js";
 import {
   click,
@@ -878,5 +883,171 @@ it("keeps place and agent consumers asleep during address and pointer updates", 
     expect(placeRender).toHaveBeenLastCalledWith("New display title");
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it("captures and uploads a preview when a local saved Desktop tab settles or leaves, and never for Guest", async () => {
+  await mount("/");
+  const snapshot = client.getSnapshot();
+  const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
+  const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
+  const { sessionId, listeners, bridge } = nativeBridge();
+  bridge.update = vi.fn<NonNullable<DesktopBrowserPresentationBridge["update"]>>(async (input) => {
+    if ("localPage" in input && input.localPage.type === "open") {
+      return { revision: 0, sessionId };
+    }
+    if ("localPage" in input && input.localPage.type === "capturePreview") {
+      return {
+        revision: 0,
+        preview: {
+          base64: btoa("jpeg-bytes"),
+          width: 512,
+          height: 288,
+          url: input.localPage.url,
+        },
+      };
+    }
+    return { revision: 0 };
+  });
+  vi.stubGlobal("opensteerDesktop", {
+    browserPresentation: bridge,
+    setBadgeCount: async () => undefined,
+  });
+  const uploadTabPreview = vi
+    .spyOn(client, "uploadTabPreview")
+    .mockResolvedValue({ ref: "desktop-ref", width: 512, height: 288 });
+  vi.spyOn(client, "syncLocalTabs").mockResolvedValue({
+    tabs: [],
+    closeTabIds: [],
+    layout: snapshot.tabs.layout,
+  });
+  const savedTarget = TabTargetSchema.parse({
+    kind: "page",
+    profileId: profile.id,
+    url: "https://saved-desktop.test/",
+  });
+  const guestTarget = TabTargetSchema.parse({
+    kind: "page",
+    guest: true,
+    computerId: machine.id,
+    url: "https://guest-desktop.test/",
+  });
+  let savedId!: TabId;
+  let guestId!: TabId;
+  await act(async () => {
+    savedId = beginLocalPage(client, savedTarget, machine.id)!;
+    guestId = beginLocalPage(client, guestTarget, machine.id)!;
+    await Promise.all([localOpening(client, savedId)!.ready, localOpening(client, guestId)!.ready]);
+    for (const listener of listeners) {
+      listener({
+        type: "local-tab",
+        sessionId,
+        tabId: savedId,
+        title: "Saved Page",
+        url: "https://saved-desktop.test/",
+        loading: false,
+        pendingUrl: null,
+        navigationError: null,
+      });
+      listener({
+        type: "local-tab",
+        sessionId,
+        tabId: guestId,
+        title: "Guest Page",
+        url: "https://guest-desktop.test/",
+        loading: false,
+        pendingUrl: null,
+        navigationError: null,
+      });
+    }
+  });
+  await until("Expected local Desktop tab preview upload after settle", () =>
+    expect(uploadTabPreview).toHaveBeenCalledOnce(),
+  );
+  expect(uploadTabPreview).toHaveBeenCalledWith(savedId, expect.any(Uint8Array), "image/jpeg", {
+    url: "https://saved-desktop.test/",
+  });
+  // Guest local page must never trigger capturePreview or upload.
+  expect(
+    bridge.update.mock.calls.some(
+      ([req]) =>
+        "localPage" in req &&
+        req.localPage.type === "capturePreview" &&
+        req.localPage.tabId === guestId,
+    ),
+  ).toBe(false);
+  // Leaving the saved tab after >500ms captures a fresh frame cleanly.
+  const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600);
+  try {
+    await act(async () => {
+      captureLocalDesktopPreview(client, savedId);
+    });
+    await until("Expected second preview upload on tab leave", () =>
+      expect(uploadTabPreview).toHaveBeenCalledTimes(2),
+    );
+  } finally {
+    nowSpy.mockRestore();
+  }
+
+  // Navigating A -> B while A's capturePreview IPC is still in flight must discard A and capture B.
+  const delayedA = Promise.withResolvers<{
+    revision: number;
+    preview: { base64: string; width: number; height: number; url: string };
+  }>();
+  const baseUpdate = bridge.update.getMockImplementation()!;
+  bridge.update.mockImplementation(async (input) => {
+    if (
+      "localPage" in input &&
+      input.localPage.type === "capturePreview" &&
+      input.localPage.url === "https://saved-desktop.test/"
+    ) {
+      return delayedA.promise;
+    }
+    return baseUpdate(input);
+  });
+  const nowSpy2 = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5_000);
+  try {
+    await act(async () => {
+      captureLocalDesktopPreview(client, savedId);
+    });
+    // Navigate to page B while page A's capture IPC is in flight.
+    await act(async () => {
+      for (const listener of listeners) {
+        listener({
+          type: "local-tab",
+          sessionId,
+          tabId: savedId,
+          title: "Page B",
+          url: "https://saved-desktop.test/page-b",
+          loading: false,
+          pendingUrl: null,
+          navigationError: null,
+        });
+      }
+    });
+    // Resolve A's stale IPC response late: must NOT upload A, and must flush queued capture for B.
+    await act(async () => {
+      delayedA.resolve({
+        revision: 0,
+        preview: {
+          base64: btoa("stale-page-a"),
+          width: 512,
+          height: 288,
+          url: "https://saved-desktop.test/",
+        },
+      });
+    });
+    await until(
+      "Expected queued capture for page B after stale page A response was discarded",
+      () => expect(uploadTabPreview).toHaveBeenCalledTimes(3),
+    );
+    expect(uploadTabPreview).toHaveBeenLastCalledWith(
+      savedId,
+      expect.any(Uint8Array),
+      "image/jpeg",
+      { url: "https://saved-desktop.test/page-b" },
+    );
+  } finally {
+    nowSpy2.mockRestore();
   }
 });

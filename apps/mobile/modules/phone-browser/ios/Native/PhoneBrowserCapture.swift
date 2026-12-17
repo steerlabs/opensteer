@@ -28,6 +28,21 @@ public struct PhoneBrowserAgentCapture {
   func receiveAction(_ capture: PhoneBrowserAgentCapture) async -> Bool
 }
 
+/// Outcome of a privacy-checked local WebView preview capture.
+enum PreviewCaptureOutcome {
+  case captured(base64: String, width: Int, height: Int)
+  case protected
+  case unavailable
+}
+
+private struct PreviewFrameVerdict {
+  let verdict: String
+  let visibleCrossOriginCount: Int
+  let totalCrossOriginCount: Int
+  let isCrossOriginFromParent: Bool
+  let href: String
+}
+
 /// Pictures of a tab's WebView, one at a time: the local picture views, an agent's one-off
 /// capture, and the media producer's JPEGs (PhoneBrowserMedia).
 @available(iOS 17, *)
@@ -36,6 +51,7 @@ public struct PhoneBrowserAgentCapture {
   private unowned let pool: PhoneBrowserPool
   private var timer: Timer?
   private var outstanding = false
+  private var previewInFlight = false
   private var captureGeneration = UUID()
   private var lastTab: String?
   let pictures = NSHashTable<PhoneBrowserPictureView>.weakObjects()
@@ -63,7 +79,12 @@ public struct PhoneBrowserAgentCapture {
   private func tick() {
     guard !outstanding, pool.foreground else { return }
     let ordered = pool.tabs.values.sorted { $0.id < $1.id }
-    let candidates = ordered.filter { $0.id != lastTab } + ordered.filter { $0.id == lastTab }
+    let candidates: [PhoneBrowserTab]
+    if let lastTab {
+      candidates = ordered.filter { $0.id > lastTab } + ordered.filter { $0.id <= lastTab }
+    } else {
+      candidates = ordered
+    }
     for tab in candidates {
       let local = pictures.allObjects.filter { $0.window != nil && $0.tabId == tab.id && $0.bounds.width > 0 }
       guard !local.isEmpty, capturable(tab) else { continue }
@@ -150,13 +171,86 @@ public struct PhoneBrowserAgentCapture {
   private func previewable(_ tab: PhoneBrowserTab, url: String?) -> Bool {
     guard pool.foreground, capturable(tab), pool.stores.held[tab.storeHandle]?.binding != nil,
       tab.navigationError == nil, tab.pendingURL == nil, tab.chooser == nil, tab.externalPrompt == nil,
-      !tab.secureInput,
       let view = tab.webView, !view.isLoading, let current = view.url,
       ["http", "https"].contains(current.scheme?.lowercased()) else { return false }
     return url == nil || current.absoluteString == url
   }
 
-  /// Lightweight JPEG snapshot of a live local WebView tab for the Tabs switcher.
+  private enum PreviewFrameEvalResult {
+    case verdict(PreviewFrameVerdict)
+    case timedOut
+    case failed
+  }
+
+  private func evaluatePreviewFrame(
+    _ view: WKWebView,
+    frame: WKFrameInfo?,
+    expectedHelperToken: String,
+    previewToken: String,
+    phase: String,
+    ttlMs: Int,
+    timeoutMs: Int
+  ) async -> PreviewFrameEvalResult {
+    let clampedTimeout = max(50, min(timeoutMs, 1_500))
+    let evalOutcome: (timedOut: Bool, raw: Any?) = await withCheckedContinuation { continuation in
+      var finished = false
+      view.callAsyncJavaScript(
+        "if(typeof phoneBrowserHelper!=='object'||phoneBrowserHelper.token!==expectedToken||typeof phoneBrowserHelper.previewAllowed!=='function')return null;return phoneBrowserHelper.previewAllowed(payload)",
+        arguments: [
+          "expectedToken": expectedHelperToken,
+          "payload": ["token": previewToken, "phase": phase, "ttlMs": ttlMs],
+        ],
+        in: frame,
+        in: pool.world
+      ) { result in
+        guard !finished else { return }
+        finished = true
+        switch result {
+        case .success(let value): continuation.resume(returning: (false, value))
+        case .failure: continuation.resume(returning: (false, nil))
+        }
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(clampedTimeout)) {
+        guard !finished else { return }
+        finished = true
+        continuation.resume(returning: (true, nil))
+      }
+    }
+    if evalOutcome.timedOut { return .timedOut }
+    guard let dict = evalOutcome.raw as? [String: Any],
+      let verdict = dict["verdict"] as? String,
+      let visibleCrossOriginCount = (dict["visibleCrossOriginCount"] as? NSNumber)?.intValue,
+      let totalCrossOriginCount = (dict["totalCrossOriginCount"] as? NSNumber)?.intValue,
+      let isCrossOriginFromParent = (dict["isCrossOriginFromParent"] as? NSNumber)?.boolValue,
+      let href = dict["href"] as? String else { return .failed }
+    return .verdict(PreviewFrameVerdict(
+      verdict: verdict,
+      visibleCrossOriginCount: visibleCrossOriginCount,
+      totalCrossOriginCount: totalCrossOriginCount,
+      isCrossOriginFromParent: isCrossOriginFromParent,
+      href: href
+    ))
+  }
+
+  private func releasePreviewGuards(
+    _ view: WKWebView,
+    previewToken: String,
+    targets: [(frame: WKFrameInfo?, helperToken: String)]
+  ) {
+    for target in targets {
+      view.callAsyncJavaScript(
+        "if(typeof phoneBrowserHelper==='object'&&phoneBrowserHelper.token===expectedToken&&typeof phoneBrowserHelper.previewAllowed==='function'){phoneBrowserHelper.previewAllowed(payload)}",
+        arguments: [
+          "expectedToken": target.helperToken,
+          "payload": ["token": previewToken, "phase": "cleanup", "ttlMs": 0],
+        ],
+        in: target.frame,
+        in: pool.world
+      ) { _ in }
+    }
+  }
+
+  /// Lightweight privacy-checked JPEG snapshot of a live local WebView tab for the Tabs switcher.
   func preview(
     tabId: String,
     maxWidth: Double,
@@ -165,9 +259,9 @@ public struct PhoneBrowserAgentCapture {
     expectedGeneration: Int? = nil,
     expectedDocumentId: String? = nil,
     expectedUrl: String? = nil
-  ) async throws -> (base64: String, width: Int, height: Int)? {
-    let captured = try pool.gate.perform(epoch) { () -> (tab: PhoneBrowserTab, generation: Int, documentId: String, url: String)? in
-      guard !outstanding, let tab = pool.tabs[tabId], previewable(tab, url: expectedUrl),
+  ) async throws -> PreviewCaptureOutcome {
+    let initial = try pool.gate.perform(epoch) { () -> (tab: PhoneBrowserTab, generation: Int, documentId: String, url: String, mainToken: String, secure: Bool)? in
+      guard let tab = pool.tabs[tabId], previewable(tab, url: expectedUrl),
         let url = tab.webView?.url?.absoluteString,
         PreviewCapturePolicy.matches(
           actualGeneration: tab.generation,
@@ -175,29 +269,205 @@ public struct PhoneBrowserAgentCapture {
           expectedGeneration: expectedGeneration,
           expectedDocumentId: expectedDocumentId
         ) else { return nil }
-      return (tab, tab.generation, tab.documentId, url)
+      if tab.secureInput {
+        return (tab, tab.generation, tab.documentId, url, "", true)
+      }
+      guard !outstanding, !previewInFlight, let mainToken = try? tab.readiness.require(frame: "main") else { return nil }
+      previewInFlight = true
+      return (tab, tab.generation, tab.documentId, url, mainToken, false)
     }
-    guard let captured, let view = captured.tab.webView, let scale = view.window?.screen.scale,
+    guard let initial else { return .unavailable }
+    if initial.secure { return .protected }
+    defer { previewInFlight = false }
+    let tab = initial.tab
+    guard let view = tab.webView, let scale = view.window?.screen.scale,
       let layout = PreviewCapturePolicy.layout(bounds: view.bounds, screenScale: scale, maxWidth: maxWidth)
-      else { return nil }
+      else { return .unavailable }
+
+    let stillMatches = { () -> Bool in
+      (try? self.pool.gate.perform(epoch) {
+        self.pool.tabs[tabId] === tab && tab.webView === view &&
+          tab.generation == initial.generation && tab.documentId == initial.documentId &&
+          self.previewable(tab, url: initial.url)
+      }) ?? false
+    }
+
+    let previewToken = UUID().uuidString
+    let deadline = DispatchTime.now() + .milliseconds(4_000)
+    let remainingMs = { () -> Int in
+      let now = DispatchTime.now().uptimeNanoseconds
+      let end = deadline.uptimeNanoseconds
+      return end > now ? Int((end - now) / 1_000_000) : 0
+    }
+
+    var cleanupTargets: [(frame: WKFrameInfo?, helperToken: String)] = []
+    defer {
+      if !cleanupTargets.isEmpty {
+        releasePreviewGuards(view, previewToken: previewToken, targets: cleanupTargets)
+      }
+    }
+
+    let mainBefore: PreviewFrameVerdict
+    switch await evaluatePreviewFrame(
+      view,
+      frame: tab.frames["main"],
+      expectedHelperToken: initial.mainToken,
+      previewToken: previewToken,
+      phase: "before",
+      ttlMs: 4_500,
+      timeoutMs: remainingMs()
+    ) {
+    case .verdict(let verdict): mainBefore = verdict
+    case .timedOut: return .unavailable
+    case .failed: return stillMatches() ? .protected : .unavailable
+    }
+    if mainBefore.verdict == "blocked" { return .protected }
+    cleanupTargets.append((frame: tab.frames["main"], helperToken: initial.mainToken))
+    guard stillMatches() else { return .unavailable }
+    if tab.secureInput { return .protected }
+
+    struct CheckedChildFrame {
+      let frameId: String
+      let frameInfo: WKFrameInfo
+      let helperToken: String
+      let isCrossOriginFromParent: Bool
+      let totalCrossOriginCount: Int
+      let href: String
+    }
+
+    var checkedChildren: [CheckedChildFrame] = []
+    var beforeChildIds = Set<String>()
+    if mainBefore.visibleCrossOriginCount > 0 {
+      let childSnapshot = tab.frames.filter { $0.key != "main" }
+      if childSnapshot.count > 64 { return .protected }
+      var expectedCrossOrigin = mainBefore.totalCrossOriginCount
+      var verifiedCrossOrigin = 0
+      for (frameId, frameInfo) in childSnapshot {
+        beforeChildIds.insert(frameId)
+        guard let childToken = try? tab.readiness.require(frame: frameId) else { continue }
+        guard remainingMs() > 0 else { return .unavailable }
+        let verdict: PreviewFrameVerdict
+        switch await evaluatePreviewFrame(
+          view,
+          frame: frameInfo,
+          expectedHelperToken: childToken,
+          previewToken: previewToken,
+          phase: "before",
+          ttlMs: 4_500,
+          timeoutMs: remainingMs()
+        ) {
+        case .verdict(let value):
+          verdict = value
+        case .timedOut:
+          // Never prune live frame bookkeeping on a transient evaluation timeout.
+          return .unavailable
+        case .failed:
+          // Prune detached/navigated child frames cleanly; live cross-origin coverage is enforced below.
+          if tab.frames[frameId] === frameInfo {
+            tab.frames.removeValue(forKey: frameId)
+            tab.frameDocuments.removeValue(forKey: frameId)
+            tab.readiness.remove(frame: frameId)
+          }
+          continue
+        }
+        if verdict.verdict == "blocked" { return .protected }
+        cleanupTargets.append((frame: frameInfo, helperToken: childToken))
+        checkedChildren.append(CheckedChildFrame(
+          frameId: frameId,
+          frameInfo: frameInfo,
+          helperToken: childToken,
+          isCrossOriginFromParent: verdict.isCrossOriginFromParent,
+          totalCrossOriginCount: verdict.totalCrossOriginCount,
+          href: verdict.href
+        ))
+        if verdict.isCrossOriginFromParent {
+          verifiedCrossOrigin += 1
+          expectedCrossOrigin += verdict.totalCrossOriginCount
+        }
+      }
+      // Fail closed unless every cross-origin iframe in the page tree was affirmatively verified.
+      guard verifiedCrossOrigin > 0, verifiedCrossOrigin <= 64, verifiedCrossOrigin == expectedCrossOrigin else {
+        return .protected
+      }
+    }
+
+    guard stillMatches() else { return .unavailable }
+    if tab.secureInput { return .protected }
+
     let clip = BrowserClip()
     clip.x = layout.rect.minX; clip.y = layout.rect.minY
     clip.width = layout.rect.width; clip.height = layout.rect.height
     let q = quality.isFinite ? max(0.2, min(0.9, quality / 100.0)) : 0.6
-    let image = try await snapshot(captured.tab, width: layout.width, clip: clip, maxPixels: 512 * 1024, epoch: epoch)
+    let image = try await snapshot(tab, width: layout.width, clip: clip, maxPixels: 512 * 1024, epoch: epoch)
     let encoded = try await encode(image, format: "jpeg", quality: q)
-    guard encoded.count <= 2 * 1024 * 1024 else { return nil }
+    guard encoded.count <= 2 * 1024 * 1024 else { return .unavailable }
     let base64 = await withCheckedContinuation { continuation in
       encoder.async { continuation.resume(returning: encoded.base64EncodedString()) }
     }
-    let stillValid = (try? pool.gate.perform(epoch) {
-      let current = captured.tab
-      return pool.tabs[tabId] === current && current.webView === view &&
-        current.generation == captured.generation && current.documentId == captured.documentId &&
-        previewable(current, url: captured.url)
-    }) ?? false
-    guard stillValid else { return nil }
-    return (base64: base64, width: image.width, height: image.height)
+
+    guard stillMatches() else { return .unavailable }
+    if tab.secureInput { return .protected }
+    guard (try? tab.readiness.require(frame: "main")) == initial.mainToken else { return .unavailable }
+
+    let mainAfter: PreviewFrameVerdict
+    switch await evaluatePreviewFrame(
+      view,
+      frame: tab.frames["main"],
+      expectedHelperToken: initial.mainToken,
+      previewToken: previewToken,
+      phase: "after",
+      ttlMs: 0,
+      timeoutMs: remainingMs()
+    ) {
+    case .verdict(let verdict): mainAfter = verdict
+    case .timedOut: return .unavailable
+    case .failed: return stillMatches() ? .protected : .unavailable
+    }
+    if mainAfter.verdict == "blocked" ||
+      mainAfter.href != mainBefore.href ||
+      mainAfter.visibleCrossOriginCount != mainBefore.visibleCrossOriginCount ||
+      mainAfter.totalCrossOriginCount != mainBefore.totalCrossOriginCount {
+      return .protected
+    }
+
+    if mainBefore.visibleCrossOriginCount > 0 {
+      // Reject if any new unverified child frame appeared during snapshot/encode.
+      for frameId in tab.frames.keys where frameId != "main" && !beforeChildIds.contains(frameId) {
+        return .protected
+      }
+      for child in checkedChildren {
+        guard tab.frames[child.frameId] === child.frameInfo,
+          (try? tab.readiness.require(frame: child.frameId)) == child.helperToken else {
+          return .protected
+        }
+        switch await evaluatePreviewFrame(
+          view,
+          frame: child.frameInfo,
+          expectedHelperToken: child.helperToken,
+          previewToken: previewToken,
+          phase: "after",
+          ttlMs: 0,
+          timeoutMs: remainingMs()
+        ) {
+        case .verdict(let afterVerdict)
+          where afterVerdict.verdict != "blocked"
+            && afterVerdict.href == child.href
+            && afterVerdict.isCrossOriginFromParent == child.isCrossOriginFromParent
+            && afterVerdict.totalCrossOriginCount == child.totalCrossOriginCount:
+          break
+        case .timedOut:
+          return .unavailable
+        default:
+          return .protected
+        }
+      }
+    }
+
+    guard stillMatches() else { return .unavailable }
+    if tab.secureInput { return .protected }
+    // All "after" checks succeeded and cleaned up their own guards.
+    cleanupTargets.removeAll()
+    return .captured(base64: base64, width: image.width, height: image.height)
   }
 
   /// The WebView drawn `width` pixels wide (its `clip` only, when given), one snapshot at a time.
@@ -238,7 +508,10 @@ public struct PhoneBrowserAgentCapture {
         else { continuation.resume(throwing: BrowserRefusal.notActionable) }
       }
       DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-        guard !finished else { return }; finished = true
+        guard !finished else { return }
+        finished = true
+        snapshotPending = false
+        if self.captureGeneration == generation { self.outstanding = false }
         continuation.resume(throwing: BrowserRefusal.timeout)
       }
     }

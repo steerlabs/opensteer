@@ -1065,6 +1065,17 @@ import WebKit
         "editable": body["editable"] as? Bool ?? false, "secure": tab.secureInput, "field": body["field"] ?? NSNull()]])
       return
     }
+    if kind == "frameGone", !message.frameInfo.isMainFrame, let token = body["token"] as? String {
+      let staleIds = tab.frames.keys.filter { frameId in
+        frameId != "main" && (try? tab.readiness.require(frame: frameId)) == token
+      }
+      for frameId in staleIds {
+        tab.frames.removeValue(forKey: frameId)
+        tab.frameDocuments.removeValue(forKey: frameId)
+        tab.readiness.remove(frame: frameId)
+      }
+      return
+    }
     guard kind == "ready", let token = body["token"] as? String, token.count <= 256, tab.frames.count < 256 else { return }
     let frameId = message.frameInfo.isMainFrame ? "main" : UUID().uuidString
     tab.frames[frameId] = message.frameInfo

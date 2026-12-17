@@ -334,6 +334,26 @@ export class PageEditingObserver {
     return this.#context;
   }
 
+  /** All attached out-of-process iframe CDP sessions under this observer (recursive). */
+  childCdpSessions(): CdpSession[] {
+    if (this.#native || this.#closed) return [];
+    const sessions: CdpSession[] = [];
+    for (const [session, child] of this.#children) {
+      sessions.push(session, ...child.childCdpSessions());
+    }
+    return sessions;
+  }
+
+  /** True if this observer or any attached child exceeded the OOPIF cap. */
+  childOverflowed(): boolean {
+    if (this.#native || this.#closed) return false;
+    if (this.#frames?.overflowed) return true;
+    for (const child of this.#children.values()) {
+      if (child.childOverflowed()) return true;
+    }
+    return false;
+  }
+
   async sensitive(): Promise<boolean> {
     if (this.#native) {
       for (const { frameId, contextId } of this.#native.allFrames()) {

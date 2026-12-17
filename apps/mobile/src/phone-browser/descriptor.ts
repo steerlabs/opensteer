@@ -21,6 +21,7 @@ export function phoneBrowserDescriptor(
     sharedControl: 1,
     basicInput: 1,
     surfaceState: 1,
+    tabPreview: 1,
     ...(qualification.platform === "ios" && qualification.agentActions ? { agentActions: 1 } : {}),
     ...(qualification.platform === "android" && qualification.cdpBoundary
       ? { cdpBoundary: 1 }

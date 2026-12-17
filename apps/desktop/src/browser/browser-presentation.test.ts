@@ -533,6 +533,7 @@ describe("native presentation authority (retired A01–A07)", () => {
       input.tabId,
       page as unknown as PresentedSurface["page"],
       f.source,
+      input.profileId,
     );
     const openLocalPage = vi.fn(async () => local);
     f.manager.registerSource(
@@ -610,6 +611,133 @@ describe("native presentation authority (retired A01–A07)", () => {
     expect(close).toHaveBeenCalledOnce();
     await expect(f.manager.openLocalPage(f.sender, input)).rejects.toThrow();
     await expect(f.manager.present(f.sender, request)).rejects.toThrow();
+  });
+
+  it("captures a preview for saved local Desktop tabs and refuses Guest or borrowed pages", async () => {
+    const f = fixture();
+    const deploymentId = createId("deployment");
+    const runnerId = createId("runner");
+    type Snapshot = ReturnType<Parameters<typeof f.manager.observeAccess>[0]["snapshot"]>;
+    f.manager.observeAccess({
+      snapshot: () =>
+        ({
+          selectedDeploymentId: deploymentId,
+          deployments: [{ id: deploymentId, source: "account", status: "online" }],
+          account: { status: "signed-in", subject: "person" },
+        }) as unknown as Snapshot,
+      subscribe: () => () => {},
+    });
+    const savedInput = {
+      type: "open" as const,
+      deploymentId,
+      runnerId,
+      tabId: createLocalTabId(),
+      profileId: createId("browserProfile"),
+      url: "https://saved.test/",
+    };
+    const guestInput = {
+      type: "open" as const,
+      deploymentId,
+      runnerId,
+      tabId: createLocalTabId(),
+      profileId: null,
+      url: "https://guest.test/",
+    };
+    const savedCapture = vi.fn(async () => ({
+      bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+      width: 512,
+      height: 288,
+      url: savedInput.url,
+    }));
+    const guestCapture = vi.fn(async () => ({
+      bytes: new Uint8Array([1, 2, 3]),
+      width: 512,
+      height: 288,
+      url: guestInput.url,
+    }));
+    const makePage = (url: string, capturePreview: typeof savedCapture) => ({
+      capturePreview,
+      onClose: () => {},
+      offClose: () => {},
+      isClosed: () => false,
+      close: vi.fn(async () => undefined),
+      nativeSurface: {
+        onEvent: () => () => {},
+        history: () => undefined,
+        currentDocument: () => ({
+          url,
+          title: "Page",
+          loading: false,
+          pendingUrl: null,
+          navigationError: null,
+        }),
+      },
+    });
+    const savedLocal = new LocalDesktopPage(
+      savedInput.tabId,
+      makePage(savedInput.url, savedCapture) as unknown as PresentedSurface["page"],
+      f.source,
+      savedInput.profileId,
+    );
+    const guestLocal = new LocalDesktopPage(
+      guestInput.tabId,
+      makePage(guestInput.url, guestCapture) as unknown as PresentedSurface["page"],
+      f.source,
+      null,
+    );
+    f.manager.registerSource(
+      {
+        hasSession: () => false,
+        presentSurface: () => null,
+        openLocalPage: vi.fn(async (input) =>
+          input.tabId === savedInput.tabId ? savedLocal : guestLocal,
+        ),
+      },
+      { deploymentId, runnerId: async () => runnerId },
+    );
+    const openedSaved = await f.manager.update(f.sender, { localPage: savedInput });
+    const openedGuest = await f.manager.update(f.sender, { localPage: guestInput });
+
+    const shot = await f.manager.update(f.sender, {
+      localPage: {
+        type: "capturePreview",
+        sessionId: openedSaved.sessionId!,
+        tabId: savedInput.tabId,
+        url: savedInput.url,
+      },
+    });
+    expect(shot.preview).toEqual({
+      base64: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64"),
+      width: 512,
+      height: 288,
+      url: savedInput.url,
+    });
+    expect(savedCapture).toHaveBeenCalledOnce();
+
+    // Guest local page never captures a preview.
+    const guestShot = await f.manager.update(f.sender, {
+      localPage: {
+        type: "capturePreview",
+        sessionId: openedGuest.sessionId!,
+        tabId: guestInput.tabId,
+        url: guestInput.url,
+      },
+    });
+    expect(guestShot.preview).toBeNull();
+    expect(guestCapture).not.toHaveBeenCalled();
+
+    // Borrowed/attached local page yields preview ownership to the bound Host runtime.
+    await savedLocal.borrow();
+    const borrowedShot = await f.manager.update(f.sender, {
+      localPage: {
+        type: "capturePreview",
+        sessionId: openedSaved.sessionId!,
+        tabId: savedInput.tabId,
+        url: savedInput.url,
+      },
+    });
+    expect(borrowedShot.preview).toBeNull();
+    expect(savedCapture).toHaveBeenCalledOnce();
   });
 
   it("confirms background closes only for the page this window previously showed", async () => {

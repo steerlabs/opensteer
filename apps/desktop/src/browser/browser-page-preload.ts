@@ -9,6 +9,7 @@ import {
   type FaviconOwner,
 } from "@opensteer/browser-runtime-core/favicon-dom";
 import { installBrowserPagePolicy } from "@opensteer/browser-runtime-core/page-policy";
+import { previewFrameAllowed } from "@opensteer/browser-runtime-core/preview-dom";
 import { createBoundedResponseReader } from "@opensteer/shared/boundedJson";
 import {
   parsePasskeyProviderConfig,
@@ -224,6 +225,58 @@ ipcRenderer.on(
         case "sensitive":
           value = editingOwner?.sensitive() ?? false;
           break;
+        case "previewAllowed": {
+          const phase =
+            args[1] === "cleanup" || args[1] === "before" || args[1] === "after"
+              ? args[1]
+              : args[1] === true
+                ? "before"
+                : "after";
+          if (phase === "cleanup") {
+            value = previewFrameAllowed(args[0] as string, "cleanup", 0, true);
+          } else {
+            value = editingOwner?.sensitive()
+              ? false
+              : previewFrameAllowed(
+                  args[0] as string,
+                  phase,
+                  typeof args[2] === "number" ? args[2] : 4_000,
+                  true,
+                );
+          }
+          break;
+        }
+        case "previewPaint": {
+          if (
+            document.visibilityState !== "visible" ||
+            typeof requestAnimationFrame !== "function"
+          ) {
+            ipcRenderer.send("opensteer:rpc-result", { requestId, ok: true, value: false });
+            return;
+          }
+          const timeoutMs =
+            typeof args[0] === "number" ? Math.max(1, Math.min(1_000, args[0])) : 500;
+          let settled = false;
+          let raf1 = 0;
+          let raf2 = 0;
+          const finish = (painted: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (raf1) cancelAnimationFrame(raf1);
+            if (raf2) cancelAnimationFrame(raf2);
+            ipcRenderer.send("opensteer:rpc-result", { requestId, ok: true, value: painted });
+          };
+          const timer = setTimeout(() => finish(false), timeoutMs);
+          raf1 = requestAnimationFrame(() => {
+            raf1 = 0;
+            raf2 = requestAnimationFrame(() => {
+              raf2 = 0;
+              finish(true);
+            });
+          });
+          return;
+        }
         case "release":
           editingOwner?.release(args[0] as string);
           value = true;
