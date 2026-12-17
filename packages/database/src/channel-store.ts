@@ -8,6 +8,7 @@ import {
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
 import { jsonValue } from "./store-primitives.js";
+import { openDeliveryProbe } from "./delivery-claim-reads.js";
 import { chatAccountState, connectionState, liveConnection } from "./connection-liveness.js";
 import { noticeDeadChatMessage } from "./bridge-ingress.js";
 import { createHash, randomBytes } from "node:crypto";
@@ -1050,6 +1051,10 @@ export class ChannelStore {
    * out may have happened: it becomes `unknown` and is never handed out again.
    */
   async claimDelivery(workerId: string, leaseMs = 30_000): Promise<ClaimedDeliveryRecord | null> {
+    // Skip the global personal mutation lock and write transaction when no non-terminal
+    // deliveries exist, avoiding contention on `client_sync_state` during idle or empty polls.
+    const candidate = await openDeliveryProbe(this.#database).executeTakeFirst();
+    if (!candidate) return null;
     return commitPersonalMutation(this.#database, async (transaction) => {
       // While this Home may not start work (sealed for a move, or waiting for its lease) nothing
       // leaves it: every reply waits, unclaimed, for when it may.

@@ -436,6 +436,46 @@ integration("iMessage channel", () => {
       expect(afterRestart.send.to).toBe(ownerPhone);
       record("restart resumed", { cursor: cursors[accountId], firstPoll: handled.rowId });
 
+      // 8b. With no connection assigned the Mac does not ask for deliveries, so a reply made
+      // while its messaging module is away waits, and is sent as soon as the connection is
+      // assigned again. A reply made while it is assigned is still claimed within a poll.
+      const awayExecution = waitForExecute(caller.primary.socket);
+      const asked = messages.receive(ownerPhone, "Answer me after the restart");
+      await waitForCondition(async () => (await ingressStatus(asked.guid)) === "adopted");
+      const awayRun = await startRun(caller, await awayExecution);
+      await stream.close();
+      await messaging.module.close();
+      const madeWhileAway = await awayRun.reply("Made while the Mac was away.");
+      await waitForCondition(async () => (await deliveryStatus(madeWhileAway)) === "pending");
+      expect(messages.sends.some(({ text }) => text === "Made while the Mac was away.")).toBe(
+        false,
+      );
+      messaging = prepare();
+      const assigning = Date.now();
+      stream = await attachMessaging(host.hostPort, computer.primary, messaging.module);
+      await waitForCondition(async () => (await deliveryStatus(madeWhileAway)) === "sent");
+      const sentAfterAssignMs = Date.now() - assigning;
+      expect(
+        messages.sends.filter(({ text }) => text === "Made while the Mac was away."),
+      ).toHaveLength(1);
+      const whileAssigned = waitForExecute(caller.primary.socket);
+      messages.receive(ownerPhone, "And one more while you are here");
+      const assignedRun = await startRun(caller, await whileAssigned);
+      const madeWhileAssigned = await assignedRun.reply("Made while it was assigned.");
+      const replied = Date.now();
+      await waitForCondition(
+        async () => (await deliveryStatus(madeWhileAssigned)) !== "pending",
+        5_000,
+      );
+      const claimedAfterMs = Date.now() - replied;
+      // One poll is 500 ms; allow a few for a loaded machine.
+      expect(claimedAfterMs).toBeLessThan(2_500);
+      await waitForCondition(async () => (await deliveryStatus(madeWhileAssigned)) === "sent");
+      record("waited while away, sent on assignment; claimed within a poll", {
+        claimedAfterMs,
+        sentAfterAssignMs,
+      });
+
       // 9. The Mac loses its permission: the owner is told, and nothing is lost.
       messages.withhold("Sending in Messages needs macOS Automation permission.");
       await waitForCondition(async () => (await channelStatus()) === "needs-attention");

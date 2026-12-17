@@ -73,6 +73,33 @@ describe("ChannelDeliveryWorker", () => {
       expect.objectContaining({ outcome: "dead", error: expect.stringContaining("adapter") }),
     );
   });
+
+  it("does not poll or claim while inactive with zero assigned connections, and wakes immediately when activated", async () => {
+    vi.useFakeTimers();
+    try {
+      const claimDelivery = vi.fn(async () => null);
+      const worker = new ChannelDeliveryWorker(host({ claimDelivery }), registry(adapter()), {
+        active: false,
+      });
+      worker.start();
+      worker.resume();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(claimDelivery).not.toHaveBeenCalled();
+
+      worker.setActive(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claimDelivery).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(claimDelivery).toHaveBeenCalledTimes(3);
+
+      worker.setActive(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(claimDelivery).toHaveBeenCalledTimes(3);
+      await worker.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 async function run(client: ChannelHostClient, installed: ChannelAdapter): Promise<void> {
