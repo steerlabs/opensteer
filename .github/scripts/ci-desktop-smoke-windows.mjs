@@ -13,11 +13,13 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import net from "node:net";
 import { join, win32 } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -59,7 +61,10 @@ try {
       "Opensteer.exe",
     );
     code = launchCheck(executable);
-    if (code === 0) await verifyStagedPostgres(executable);
+    if (code === 0) {
+      await verifyStagedPostgres(executable);
+      verifyUpstreamWindowsSignatures(executable);
+    }
   }
 } catch (error) {
   say(
@@ -457,6 +462,37 @@ async function freePort() {
   } finally {
     await new Promise((resolve) => server.close(() => resolve()));
   }
+}
+
+/**
+ * Verify every pinned upstream-signed PE inside the packaged app against its exact publisher DN,
+ * embedded Authenticode signature type, RFC 3161 timestamp, and code-signing EKU so vendor
+ * signature regressions fail on PR CI even before a signed release runs.
+ */
+function verifyUpstreamWindowsSignatures(executable) {
+  const appRoot = win32.dirname(executable);
+  const { verifyWindowsUpstreamSignatures } = createRequire(import.meta.url)(
+    join(spec.cwd, "apps", "desktop", "scripts", "windows-signing.cjs"),
+  );
+  const walk = (directory) =>
+    readdirSync(directory, { withFileTypes: true })
+      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+      .flatMap((entry) => {
+        const entryPath = win32.join(directory, entry.name);
+        if (entry.isSymbolicLink())
+          throw new Error(`Unexpected symlink in packaged Windows app: ${entryPath}`);
+        if (entry.isDirectory()) return walk(entryPath);
+        if (!/\.(?:exe|dll|node)$/iu.test(entry.name)) return [];
+        if (!entry.isFile()) throw new Error(`${entryPath} must be a regular file.`);
+        return [entryPath];
+      });
+  const programs = walk(appRoot);
+  const summary = verifyWindowsUpstreamSignatures(appRoot, programs, { env: environment });
+  if (summary.upstreamCount === 0)
+    throw new Error(`Found no pinned upstream Windows PE files under ${appRoot}.`);
+  say(
+    `Verified ${summary.upstreamCount} pinned upstream Windows PE signature(s) (${summary.releaseCount} release-signed PE(s)).`,
+  );
 }
 
 /**

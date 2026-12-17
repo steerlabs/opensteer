@@ -10,7 +10,10 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { sha256File } from "@opensteer/shared/fileDigest";
 import { setFileMode } from "@opensteer/shared/privateFiles";
-import { signWindowsProgram } from "../apps/desktop/scripts/windows-signing.cjs";
+import {
+  signWindowsProgram,
+  windowsVcRuntimeLibraries,
+} from "../apps/desktop/scripts/windows-signing.cjs";
 import { runBounded } from "./command-runner.js";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -58,9 +61,6 @@ const windowsPostgres = {
   url: `https://get.enterprisedb.com/postgresql/postgresql-${postgresVersion}-1-windows-x64-binaries.zip`,
   sha256: "ead0bbc27fb678fa24dcf86b738981323042abd073c744103bf7f3aed23f9a33",
 };
-
-/** The Visual C++ runtime PostgreSQL and workerd load, which the binaries archive leaves out. */
-const windowsVcRuntimeLibraries = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
 
 /** The source `build-desktop-macos.ts` builds the Mac's PostgreSQL 18 from. */
 const postgresSource = {

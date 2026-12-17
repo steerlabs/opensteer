@@ -16,6 +16,7 @@ on:
       - .github/scripts/ci-desktop-smoke-windows.mjs
       - .github/scripts/run-as-standard-user.ps1
       - .github/workflows/desktop-packages.yml
+      - pnpm-lock.yaml
   push:
     branches:
       - main
@@ -28,6 +29,7 @@ on:
       - .github/scripts/ci-desktop-smoke-windows.mjs
       - .github/scripts/run-as-standard-user.ps1
       - .github/workflows/desktop-packages.yml
+      - pnpm-lock.yaml
   schedule:
     - cron: "47 5 * * *"
   workflow_dispatch: null

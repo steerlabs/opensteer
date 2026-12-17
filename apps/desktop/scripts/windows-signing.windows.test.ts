@@ -43,10 +43,34 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
     const nodeSig = single[0]!;
     expect(nodeSig.path).toBe(process.execPath);
     expect(nodeSig.status).toBe("Valid");
+    expect(nodeSig.signatureType).toBe("Authenticode");
     expect(nodeSig.timestamped).toBe(true);
     expect(nodeSig.ekus).toContain("1.3.6.1.5.5.7.3.3");
     expect(typeof nodeSig.subject).toBe("string");
     expect(typeof nodeSig.issuer).toBe("string");
+
+    // Verify our pinned OpenJS Foundation publisher DN matches real node.exe on Windows 5.1.
+    const pinnedNodePublishers = signing.personalRuntimeUpstreamPublishers("node/bin/node.exe");
+    expect(pinnedNodePublishers).toEqual(['CN="OpenJS Foundation", O="OpenJS Foundation", C=US']);
+    expect(
+      signing.verifyWindowsSignatures([process.execPath], {
+        env: pollutedEnv,
+        expectedPublisher: pinnedNodePublishers!,
+      }),
+    ).toHaveLength(1);
+
+    // Real Windows OS catalog-signed binaries report `SignatureType === "Catalog"` and fail closed
+    // even when the expected publisher matches their signer certificate.
+    const systemCmd = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe");
+    const [cmdSig] = signing.readAuthenticodeSignatures([systemCmd], pollutedEnv);
+    expect(cmdSig?.status).toBe("Valid");
+    expect(cmdSig?.signatureType).toBe("Catalog");
+    expect(() =>
+      signing.verifyWindowsSignatures([systemCmd], {
+        env: pollutedEnv,
+        expectedPublisher: cmdSig!.subject!,
+      }),
+    ).toThrow(/embedded Authenticode signature \(got Catalog\)/u);
 
     const parsed = signing.parseDistinguishedName(nodeSig.subject!);
     const cn = parsed.get("CN");

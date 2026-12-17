@@ -14,6 +14,128 @@ const { setTimeout: sleep } = require("node:timers/promises");
 
 const pe = /\.(?:exe|dll|node)$/iu;
 const codeSigningEku = "1.3.6.1.5.5.7.3.3";
+/**
+ * The Visual C++ runtime DLLs bundled with PostgreSQL and workerd. Maintained here as the single
+ * source of truth for both staging (`build-desktop-installer.ts`) and signing policy so no VC++
+ * runtime DLL is ever claimed by an upstream vendor rule.
+ */
+const windowsVcRuntimeLibraries = Object.freeze([
+  "msvcp140.dll",
+  "vcruntime140.dll",
+  "vcruntime140_1.dll",
+]);
+const windowsVcRuntimeBasename =
+  /^(?:msvcp140(?:_\d+)?|vcruntime140(?:_\d+)?|concrt140|vccorlib140)\.dll$/iu;
+const windowsCloudflaredPublishers = Object.freeze([
+  'CN="Cloudflare, Inc.", O="Cloudflare, Inc.", C=US',
+]);
+
+/**
+ * Digest- and lockfile-pinned upstream Windows PE files that already ship with embedded,
+ * RFC 3161-timestamped Authenticode signatures from their publishers. Every rule matches an
+ * app-root-relative POSIX path (`appOutDir`). Both the rule list (paths) and each rule's
+ * `publishers` list are append-only so `launch-tooling` from `main` HEAD can always promote an
+ * older Insider build to Stable even after upstream layouts or vendor certificates change. Any PE
+ * outside this table — including all Opensteer executables, Electron, NSIS, unsigned third-party
+ * tools (`workerd`, `sharp`, `rg.exe`), and all Visual C++ runtime DLLs — must carry the release
+ * publisher (`OPENSTEER_WINDOWS_PUBLISHER_NAME`).
+ */
+const windowsUpstreamPublisherRules = Object.freeze([
+  {
+    name: "cloudflared",
+    match: /^resources\/cloudflared\/cloudflared\.exe$/iu,
+    publishers: windowsCloudflaredPublishers,
+  },
+  {
+    name: "node",
+    match: /^resources\/personal-runtime\/node\/bin\/node\.exe$/iu,
+    publishers: Object.freeze(['CN="OpenJS Foundation", O="OpenJS Foundation", C=US']),
+  },
+  {
+    name: "opencode",
+    match: /^resources\/personal-runtime\/bin\/opencode\.exe$/iu,
+    publishers: Object.freeze([
+      'CN="Anomaly Innovations, Inc https://anoma.ly/", O="Anomaly Innovations, Inc https://anoma.ly/", C=US',
+    ]),
+  },
+  {
+    name: "postgres",
+    match:
+      /^resources\/personal-runtime\/postgres\/(?:bin\/[^/]+\.(?:exe|dll)|lib\/(?:postgresql\/)?[^/]+\.dll)$/iu,
+    publishers: Object.freeze([
+      'CN="EnterpriseDB Corporation", O="EnterpriseDB Corporation", C=US',
+    ]),
+  },
+  {
+    name: "codex",
+    match:
+      /^resources\/personal-runtime\/codex\/(?:bin|codex-resources(?:\/voice\/bin)?)\/[^/]+\.(?:exe|dll)$/iu,
+    publishers: Object.freeze(['CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC", C=US']),
+  },
+]);
+
+function normalizeRelativePath(relativePath, label) {
+  if (typeof relativePath !== "string" || relativePath.length === 0)
+    throw new Error(`${label} must be a non-empty relative path.`);
+  const normalized = relativePath.replaceAll("\\", "/");
+  if (normalized.startsWith("/") || /^[A-Za-z]:/u.test(normalized))
+    throw new Error(`${label} must be relative, got ${relativePath}.`);
+  const segments = normalized.split("/");
+  if (
+    segments.some(
+      (segment) => segment === "" || segment === "." || segment === ".." || segment.includes(":"),
+    )
+  )
+    throw new Error(`${label} must not contain empty, '.', '..' or ':' segments: ${relativePath}.`);
+  return normalized;
+}
+
+/**
+ * The append-only list of pinned upstream Authenticode publisher DNs for a Windows PE path
+ * relative to `appOutDir`, or `undefined` when the file must be signed by the Desktop release
+ * identity. Visual C++ runtime DLLs are excluded before any upstream rule is consulted.
+ */
+function windowsUpstreamPublishers(appRelativePath) {
+  const normalized = normalizeRelativePath(appRelativePath, "Windows package path");
+  const basename = normalized.slice(normalized.lastIndexOf("/") + 1);
+  if (windowsVcRuntimeBasename.test(basename)) return undefined;
+  return windowsUpstreamPublisherRules.find((rule) => rule.match.test(normalized))?.publishers;
+}
+
+/**
+ * The append-only list of pinned upstream Authenticode publisher DNs for a Windows PE path
+ * relative to `personal-runtime/`, or `undefined` when `build-personal-runtime.ts` must sign it.
+ */
+function personalRuntimeUpstreamPublishers(runtimeRelativePath) {
+  const normalized = normalizeRelativePath(runtimeRelativePath, "Personal runtime path");
+  return windowsUpstreamPublishers(`resources/personal-runtime/${normalized}`);
+}
+
+/** Partition staged Personal runtime Windows PEs into release-signed vs pinned upstream-signed. */
+function partitionWindowsRuntimePrograms(programs) {
+  const releaseSigned = [];
+  const upstream = [];
+  for (const program of programs) {
+    const expectedPublishers = personalRuntimeUpstreamPublishers(program);
+    if (expectedPublishers) upstream.push({ path: program, expectedPublishers });
+    else releaseSigned.push(program);
+  }
+  return { releaseSigned, upstream };
+}
+
+function relativePackagePath(rootDirectory, file) {
+  const root = path.resolve(rootDirectory);
+  const resolved = path.resolve(file);
+  const relative = path.relative(root, resolved);
+  if (
+    relative === "" ||
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  )
+    throw new Error(`${file} is outside the Windows package root ${rootDirectory}.`);
+  return normalizeRelativePath(relative.split(path.sep).join("/"), "Windows package path");
+}
 // Reviewed and installed by the release workflow; a build never installs a module itself.
 const trustedSigningModuleVersion = "0.5.8";
 // `Invoke-TrustedSigning -Files` is one comma-separated string that the module splits into
@@ -436,6 +558,7 @@ const authenticodeScript = [
     "Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] } | " +
     "ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value }) }; " +
     "[pscustomobject]@{ path = [string]$file; status = [string]$signature.Status; " +
+    "signatureType = [string]$signature.SignatureType; " +
     "subject = $subject; issuer = $issuer; " +
     "timestamped = ($null -ne $signature.TimeStamperCertificate); ekus = $ekus } }",
   "$json = ConvertTo-Json -InputObject ([object[]]@($results)) -Depth 4 -Compress",
@@ -496,21 +619,38 @@ function canonicalSubject(subject) {
     .join(",")}`;
 }
 
+function subjectMatchesPublisher(subject, expectedPublisher) {
+  const expected = parseDistinguishedName(expectedPublisher);
+  const parsedSubject = parseDistinguishedName(subject);
+  return expected.size
+    ? [...expected].every(([key, value]) => parsedSubject.get(key) === value)
+    : parsedSubject.get("CN") === expectedPublisher;
+}
+
 /**
  * The signer a valid, timestamped code signing signature names, as its canonical subject DN.
  * Neither the leaf certificate nor its intermediate CA is pinned: Azure Artifact Signing renews
  * certificates daily and may rotate intermediate CAs mid-build, while `Status === "Valid"` and
  * the code signing EKU already validate the full trust chain. An expected publisher is a full
  * distinguished name, every part of which must match, or a bare common name, matched as
- * electron-updater matches an installer's `publisherName`.
+ * electron-updater matches an installer's `publisherName` (or an array of accepted publishers).
  */
 function authenticodeSignerIdentity(signature, file, policy = {}) {
-  const { expectedPublisher, requireCodeSigningEku = true, requireTimestamp = true } = policy;
+  const {
+    expectedPublisher,
+    requireCodeSigningEku = true,
+    requireEmbeddedSignature = true,
+    requireTimestamp = true,
+  } = policy;
   if (!signature || signature.path !== file)
     throw new Error(`No Authenticode signature was reported for ${file}.`);
   if (signature.status !== "Valid")
     throw new Error(
       `${file} does not carry a valid Authenticode signature (${signature.status || "no status"}).`,
+    );
+  if (requireEmbeddedSignature && signature.signatureType !== "Authenticode")
+    throw new Error(
+      `${file} must carry an embedded Authenticode signature (got ${signature.signatureType || "none"}).`,
     );
   if (typeof signature.subject !== "string" || typeof signature.issuer !== "string")
     throw new Error(`${file} has no Authenticode signer certificate.`);
@@ -522,45 +662,146 @@ function authenticodeSignerIdentity(signature, file, policy = {}) {
   if ((requireCodeSigningEku || ekus.length > 0) && !ekus.includes(codeSigningEku))
     throw new Error(`${file} was not signed with a code signing certificate.`);
   if (expectedPublisher !== undefined) {
-    const expected = parseDistinguishedName(expectedPublisher);
-    const subject = parseDistinguishedName(signature.subject);
-    const matches = expected.size
-      ? [...expected].every(([key, value]) => subject.get(key) === value)
-      : subject.get("CN") === expectedPublisher;
-    if (!matches)
+    const allowed = Array.isArray(expectedPublisher) ? expectedPublisher : [expectedPublisher];
+    if (
+      allowed.length === 0 ||
+      allowed.some((candidate) => typeof candidate !== "string" || candidate.trim().length === 0)
+    )
+      throw new Error(`No valid expected Windows publisher was provided for ${file}.`);
+    if (!allowed.some((candidate) => subjectMatchesPublisher(signature.subject, candidate))) {
+      const label = allowed.length === 1 ? allowed[0] : allowed.join(" or ");
       throw new Error(
-        `${file} is signed by ${signature.subject}, not the Windows publisher ${expectedPublisher}.`,
+        `${file} is signed by ${signature.subject}, not the Windows publisher ${label}.`,
       );
+    }
   }
   return canonicalSubject(signature.subject);
 }
 
+function readAndVerifySignatureSpecs(specs, options = {}) {
+  if (specs.length === 0) return [];
+  const env = options.env ?? process.env;
+  const files = specs.map((spec) => spec.file);
+  const signatures = (options.read ?? readAuthenticodeSignatures)(files, env);
+  if (signatures.length !== files.length)
+    throw new Error("Authenticode verification must report one signature per file.");
+  return specs.map((spec, index) => {
+    const signature = signatures[index];
+    const identity = authenticodeSignerIdentity(signature, spec.file, {
+      expectedPublisher: spec.expectedPublisher,
+      requireCodeSigningEku: options.requireCodeSigningEku,
+      requireEmbeddedSignature: options.requireEmbeddedSignature,
+      requireTimestamp: options.requireTimestamp,
+    });
+    return { identity, subject: signature.subject };
+  });
+}
+
+/**
+ * Check many files' Authenticode signatures against per-file expected publishers in one
+ * PowerShell run, returning each file's canonical signer identity in order.
+ */
+function verifyWindowsSignatureSpecs(specs, options = {}) {
+  return readAndVerifySignatureSpecs(specs, options).map((entry) => entry.identity);
+}
+
 /**
  * Check many files' Authenticode signatures with one PowerShell run, returning each file's
- * signer identity in order. Each must be valid, timestamped, made with a code signing
+ * signer identity in order. Each must be valid, embedded, timestamped, made with a code signing
  * certificate and, when a publisher is expected (by default the release's
  * `OPENSTEER_WINDOWS_PUBLISHER_NAME`), name that publisher.
  */
 function verifyWindowsSignatures(files, options = {}) {
   const env = options.env ?? process.env;
   const expectedPublisher =
-    (options.expectedPublisher ?? env.OPENSTEER_WINDOWS_PUBLISHER_NAME)?.trim() || undefined;
-  const signatures = (options.read ?? readAuthenticodeSignatures)(files, env);
-  if (signatures.length !== files.length)
-    throw new Error("Authenticode verification must report one signature per file.");
-  return files.map((file, index) =>
-    authenticodeSignerIdentity(signatures[index], file, {
-      expectedPublisher,
-      requireCodeSigningEku: options.requireCodeSigningEku,
-      requireTimestamp: options.requireTimestamp,
-    }),
+    options.expectedPublisher !== undefined
+      ? Array.isArray(options.expectedPublisher)
+        ? options.expectedPublisher.map((entry) => entry.trim())
+        : options.expectedPublisher.trim() || undefined
+      : env.OPENSTEER_WINDOWS_PUBLISHER_NAME?.trim() || undefined;
+  return verifyWindowsSignatureSpecs(
+    files.map((file) => ({ file, expectedPublisher })),
+    options,
   );
 }
 
 /**
- * One file's signer identity from a valid, timestamped code signing signature, whoever signed
- * it: resource staging checks Cloudflare's cloudflared with it as well as the release's own
- * programs, so it names no publisher. The packaging gates check the publisher.
+ * Verify every PE file inside a packaged Windows app root (`appOutDir` or extracted NSIS payload)
+ * in one Authenticode run: pinned upstream third-party binaries must match their exact pinned
+ * upstream publisher DN(s), and every other PE must share one identical Desktop release identity
+ * matching `expectedPublisher` (`OPENSTEER_WINDOWS_PUBLISHER_NAME`). When
+ * `allowReleaseIdentityForUpstream` is true (used by `launch-tooling` from `main` HEAD when
+ * verifying older Stable promotion builds), an allowlisted path may also carry that same Desktop
+ * release identity.
+ */
+function verifyWindowsPackageSignatures(rootDirectory, files, options = {}) {
+  const env = options.env ?? process.env;
+  const allowReleaseIdentityForUpstream = options.allowReleaseIdentityForUpstream === true;
+  const releasePublisher = (
+    options.expectedPublisher ?? env.OPENSTEER_WINDOWS_PUBLISHER_NAME
+  )?.trim();
+  if (!releasePublisher)
+    throw new Error("OPENSTEER_WINDOWS_PUBLISHER_NAME is required to verify a Windows release.");
+  const entries = files.map((file) => {
+    const relative = relativePackagePath(rootDirectory, file);
+    const upstreamPublishers = windowsUpstreamPublishers(relative);
+    const expectedPublisher = upstreamPublishers
+      ? allowReleaseIdentityForUpstream
+        ? [...upstreamPublishers, releasePublisher]
+        : upstreamPublishers
+      : releasePublisher;
+    return {
+      file,
+      relative,
+      expectedPublisher,
+      upstreamPublishers,
+    };
+  });
+  const verified = readAndVerifySignatureSpecs(entries, options);
+  const identities = verified.map((entry) => entry.identity);
+  let releaseIdentity;
+  let releaseCount = 0;
+  let upstreamCount = 0;
+  entries.forEach((entry, index) => {
+    const { identity, subject } = verified[index];
+    const matchedUpstream =
+      entry.upstreamPublishers !== undefined &&
+      entry.upstreamPublishers.some((publisher) => subjectMatchesPublisher(subject, publisher));
+    if (matchedUpstream) {
+      upstreamCount += 1;
+      return;
+    }
+    releaseCount += 1;
+    if (releaseIdentity === undefined) releaseIdentity = identity;
+    else if (identity !== releaseIdentity)
+      throw new Error(`${entry.file} was not signed by the Desktop release identity.`);
+  });
+  if (releaseCount === 0)
+    throw new Error("Windows package verification found no release-signed programs.");
+  return { identities, releaseCount, upstreamCount };
+}
+
+/**
+ * Verify only the pinned upstream-signed PE files inside a packaged Windows app root in one
+ * Authenticode run. Used by unsigned PR CI on real Windows so upstream publisher changes or
+ * broken vendor signatures fail before merging to main.
+ */
+function verifyWindowsUpstreamSignatures(rootDirectory, files, options = {}) {
+  const upstreamSpecs = [];
+  let releaseCount = 0;
+  for (const file of files) {
+    const relative = relativePackagePath(rootDirectory, file);
+    const expectedPublisher = windowsUpstreamPublishers(relative);
+    if (expectedPublisher) upstreamSpecs.push({ file, expectedPublisher });
+    else releaseCount += 1;
+  }
+  const identities = verifyWindowsSignatureSpecs(upstreamSpecs, options);
+  return { identities, releaseCount, upstreamCount: upstreamSpecs.length };
+}
+
+/**
+ * One file's signer identity from a valid, embedded, timestamped code signing signature, whoever
+ * signed it. The packaging gates check the pinned publisher.
  */
 function authenticodeIdentity(file, env = process.env) {
   return authenticodeSignerIdentity(readAuthenticodeSignatures([file], env)[0], file);
@@ -571,7 +812,7 @@ function verifyCloudflaredSignature(file, env = process.env, options = {}) {
   return verifyWindowsSignatures([file], {
     ...options,
     env,
-    expectedPublisher: "Cloudflare, Inc.",
+    expectedPublisher: windowsCloudflaredPublishers,
   })[0];
 }
 
@@ -580,6 +821,8 @@ module.exports = {
   azureSigningBatches,
   authenticodeSignerIdentity,
   parseDistinguishedName,
+  partitionWindowsRuntimePrograms,
+  personalRuntimeUpstreamPublishers,
   readAuthenticodeSignatures,
   refreshAzureOidcLogin,
   resetAzureOidcRefreshCache,
@@ -587,9 +830,14 @@ module.exports = {
   signWindowsPrograms,
   transientAzureFailure,
   verifyCloudflaredSignature,
+  verifyWindowsPackageSignatures,
+  verifyWindowsSignatureSpecs,
   verifyWindowsSignatures,
+  verifyWindowsUpstreamSignatures,
   windowsPowerShellEnvironment,
   windowsPowerShellPath,
   windowsSignedPrograms,
   windowsSigningProvider,
+  windowsUpstreamPublishers,
+  windowsVcRuntimeLibraries,
 };

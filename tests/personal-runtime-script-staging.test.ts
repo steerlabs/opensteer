@@ -320,7 +320,7 @@ async function postgresFixture(
 }
 
 it.skipIf(process.platform === "win32")(
-  "signs staged Windows programs before probing the bytes that the manifest will pin",
+  "verifies pinned upstream Windows programs and signs release-owned programs before probing",
   async () => {
     const root = await mkdtemp(path.join(tmpdir(), "runtime signed & staged-"));
     try {
@@ -328,26 +328,59 @@ it.skipIf(process.platform === "win32")(
       await writeFile(signer, '#!/bin/sh\necho "# signed" >> "$1"\n', { mode: 0o755 });
       const postgres = await postgresFixture(root, {
         "bin/postgres.exe":
-          '#!/bin/sh\ngrep -q "^# signed" ./bin/libpq.dll || exit 1\necho "postgres (PostgreSQL) 18.7"\n',
-        "bin/libpq.dll": "library\n",
+          '#!/bin/sh\ngrep -q "^# signed" ./bin/vcruntime140.dll || exit 1\necho "postgres (PostgreSQL) 18.7"\n',
+        "bin/libpq.dll": "edb-upstream-library\n",
+        "bin/vcruntime140.dll": "vc-runtime\n",
         "bin/script.js": "script",
       });
+      await mkdir(path.join(root, "bin"), { recursive: true });
+      await writeFile(path.join(root, "bin", "opensteer-host.exe"), "host-launcher\n");
       await chmod(path.join(postgres, "bin/postgres.exe"), 0o755);
       vi.stubEnv("OPENSTEER_DESKTOP_RELEASE", "1");
       vi.stubEnv("OPENSTEER_WINDOWS_SIGN_COMMAND", signer);
+      const verifiedUpstream: {
+        readonly file: string;
+        readonly expectedPublisher?: string | readonly string[];
+      }[] = [];
       await prepareStagedPrograms(
         root,
         [
+          { path: "bin/opensteer-host.exe", mode: "executable" },
           { path: "postgres/bin/postgres.exe", mode: "executable" },
           { path: "postgres/bin/libpq.dll", mode: "code" },
+          { path: "postgres/bin/vcruntime140.dll", mode: "code" },
           { path: "postgres/bin/script.js", mode: "code" },
         ],
         "win32",
         "18.7.0",
+        {
+          verifyUpstreamSignatures: (specs) => {
+            verifiedUpstream.push(...specs);
+            return specs.map(() => "upstream");
+          },
+        },
       );
-      expect(await readFile(path.join(postgres, "bin/postgres.exe"), "utf8")).toMatch(
+      // Release-owned PEs (opensteer-host.exe and vcruntime140.dll) were signed before the probe.
+      expect(await readFile(path.join(root, "bin/opensteer-host.exe"), "utf8")).toMatch(
         /# signed\n$/u,
       );
+      expect(await readFile(path.join(postgres, "bin/vcruntime140.dll"), "utf8")).toMatch(
+        /# signed\n$/u,
+      );
+      // Pinned upstream EDB PostgreSQL PEs were verified, never re-signed.
+      expect(await readFile(path.join(postgres, "bin/libpq.dll"), "utf8")).toBe(
+        "edb-upstream-library\n",
+      );
+      expect(verifiedUpstream).toEqual([
+        {
+          file: path.join(postgres, "bin", "postgres.exe"),
+          expectedPublisher: ['CN="EnterpriseDB Corporation", O="EnterpriseDB Corporation", C=US'],
+        },
+        {
+          file: path.join(postgres, "bin", "libpq.dll"),
+          expectedPublisher: ['CN="EnterpriseDB Corporation", O="EnterpriseDB Corporation", C=US'],
+        },
+      ]);
       expect(await readFile(path.join(postgres, "bin/script.js"), "utf8")).toBe("script");
     } finally {
       vi.unstubAllEnvs();

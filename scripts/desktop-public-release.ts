@@ -378,13 +378,11 @@ export const windowsPartManifestSchema = z
   });
 type WindowsPartManifest = z.infer<typeof windowsPartManifestSchema>;
 
-/** Checks Authenticode: Valid, RFC 3161 timestamped, signed by the expected publisher DN. */
-export type WindowsSignatureVerifier = (
+/** Reads Authenticode signatures for files in order; PowerShell's Get-AuthenticodeSignature by default. */
+export type AuthenticodeSignatureReader = (
   files: readonly string[],
-  options: { expectedPublisher: string; requireTimestamp: true; env: NodeJS.ProcessEnv },
-) => unknown;
-/** Checks cloudflared's Authenticode signature against Cloudflare's publisher. */
-export type CloudflaredSignatureVerifier = (file: string, env: NodeJS.ProcessEnv) => unknown;
+  env: NodeJS.ProcessEnv,
+) => readonly import("../apps/desktop/scripts/windows-signing.cjs").AuthenticodeSignature[];
 /** electron-updater's own installer check: resolves null when it would install the file. */
 export type UpdaterSignatureVerifier = (
   publisherNames: string[],
@@ -396,29 +394,17 @@ export interface WindowsPreparationTools {
   env?: NodeJS.ProcessEnv;
   /** A full 7-Zip, which reads NSIS installers (the standalone 7za does not). */
   sevenZip?: string;
-  verifySignatures?: WindowsSignatureVerifier;
-  verifyCloudflaredSignature?: CloudflaredSignatureVerifier;
+  readSignatures?: AuthenticodeSignatureReader;
   verifyUpdaterSignature?: UpdaterSignatureVerifier;
   readAsarFile?: (archive: string, file: string) => Buffer;
 }
 const scriptRequire = createRequire(import.meta.url);
 // The packaged app's own dependencies, as the desktop workspace resolves them.
 const desktopRequire = createRequire(new URL("../apps/desktop/package.json", import.meta.url));
-function defaultSignatureVerifier(): WindowsSignatureVerifier {
-  const { verifyWindowsSignatures } = scriptRequire(
+function defaultWindowsSigningModule() {
+  return scriptRequire(
     "../apps/desktop/scripts/windows-signing.cjs",
-  ) as { verifyWindowsSignatures?: WindowsSignatureVerifier };
-  if (typeof verifyWindowsSignatures !== "function")
-    throw new Error("windows-signing.cjs must export verifyWindowsSignatures");
-  return verifyWindowsSignatures;
-}
-function defaultCloudflaredSignatureVerifier(): CloudflaredSignatureVerifier {
-  const { verifyCloudflaredSignature } = scriptRequire(
-    "../apps/desktop/scripts/windows-signing.cjs",
-  ) as { verifyCloudflaredSignature?: CloudflaredSignatureVerifier };
-  if (typeof verifyCloudflaredSignature !== "function")
-    throw new Error("windows-signing.cjs must export verifyCloudflaredSignature");
-  return verifyCloudflaredSignature;
+  ) as typeof import("../apps/desktop/scripts/windows-signing.cjs");
 }
 function defaultUpdaterSignatureVerifier(): UpdaterSignatureVerifier {
   const { verifySignature } = desktopRequire(
@@ -570,9 +556,7 @@ export async function prepareWindows(
   if (input.blockmap) await requireRegularFile(absolutePath.parse(input.blockmap), "The blockmap");
   const packageVersion = windowsPackageVersion(channel, version);
   const sevenZip = tools.sevenZip ?? defaultSevenZip(env);
-  const verifySignatures = tools.verifySignatures ?? defaultSignatureVerifier();
-  const verifyCloudflared =
-    tools.verifyCloudflaredSignature ?? defaultCloudflaredSignatureVerifier();
+  const { verifyWindowsSignatures, verifyWindowsPackageSignatures } = defaultWindowsSigningModule();
   const verifyUpdaterSignature = tools.verifyUpdaterSignature ?? defaultUpdaterSignatureVerifier();
   const readAsarFile = tools.readAsarFile ?? defaultAsarReader;
   const command: Run = (exe, args, options) => run(exe, args, { timeoutMs: 600_000, ...options });
@@ -583,10 +567,11 @@ export async function prepareWindows(
       throw new Error(`The updater would refuse ${path.basename(file)}: ${refusal}`);
   };
   const signed = async (file: string) => {
-    await verifySignatures([file], {
+    verifyWindowsSignatures([file], {
       expectedPublisher: publisherName,
       requireTimestamp: true,
       env,
+      ...(tools.readSignatures ? { read: tools.readSignatures } : {}),
     });
     await checkUpdaterSignature(file);
   };
@@ -617,20 +602,20 @@ export async function prepareWindows(
     const executable = path.join(app, "Opensteer.exe");
     await requireRegularFile(executable, "The installed executable");
     const resources = path.join(app, "resources");
-    const cloudflared = path.join(resources, "cloudflared", "cloudflared.exe");
     const extracted = await extractedWindowsPrograms(app);
     // NSIS adds `resources/elevate.exe` after electron-builder's `afterSign` hook, so check
-    // every PE file the installer actually unpacks in one Authenticode run.
-    const appPrograms = [
-      executable,
-      ...extracted.filter((file) => file !== executable && file !== cloudflared),
-    ];
-    await verifySignatures(appPrograms, {
+    // every PE file the installer actually unpacks against its pinned publisher (release identity
+    // or pinned upstream vendor DN) in one Authenticode run. `launch-tooling` runs from `main`
+    // HEAD while Stable promotions rebuild an older Insider commit, so allowlisted paths also
+    // accept the Desktop release identity here without lowering trust.
+    const orderedPrograms = [executable, ...extracted.filter((file) => file !== executable)];
+    verifyWindowsPackageSignatures(app, orderedPrograms, {
       expectedPublisher: publisherName,
       requireTimestamp: true,
+      allowReleaseIdentityForUpstream: true,
       env,
+      ...(tools.readSignatures ? { read: tools.readSignatures } : {}),
     });
-    if (extracted.includes(cloudflared)) await verifyCloudflared(cloudflared, env);
     await checkUpdaterSignature(executable);
     await requireRegularFile(path.join(resources, "app-update.yml"), "The updater configuration");
     const updater = z

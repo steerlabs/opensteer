@@ -3,6 +3,8 @@ export interface AuthenticodeSignature {
   readonly path: string;
   /** `Valid`, `NotSigned`, `HashMismatch`, `NotTrusted`, `UnknownError`, ... */
   readonly status: string;
+  /** `Authenticode`, `Catalog`, `None` as reported by PowerShell 5.1. */
+  readonly signatureType: string;
   readonly subject: string | null;
   readonly issuer: string | null;
   /** Whether the signature carries a timestamp countersignature. */
@@ -12,12 +14,33 @@ export interface AuthenticodeSignature {
 }
 
 export interface AuthenticodePolicy {
-  /** A full distinguished name, every part of which must match, or a bare common name. */
-  readonly expectedPublisher?: string;
+  /** A full distinguished name, bare common name, or non-empty list of accepted publishers. */
+  readonly expectedPublisher?: string | readonly string[];
   /** Defaults to true. */
   readonly requireCodeSigningEku?: boolean;
+  /** Defaults to true; rejects Windows OS catalog-only signatures that do not travel with the PE. */
+  readonly requireEmbeddedSignature?: boolean;
   /** Defaults to true. */
   readonly requireTimestamp?: boolean;
+}
+
+export interface WindowsSignatureSpec {
+  readonly file: string;
+  readonly expectedPublisher?: string | readonly string[];
+}
+
+export interface WindowsRuntimeProgramPartition {
+  readonly releaseSigned: readonly string[];
+  readonly upstream: readonly {
+    readonly path: string;
+    readonly expectedPublishers: readonly string[];
+  }[];
+}
+
+export interface WindowsPackageSignatureSummary {
+  readonly identities: readonly string[];
+  readonly releaseCount: number;
+  readonly upstreamCount: number;
 }
 
 export interface WindowsSignatureVerification extends AuthenticodePolicy {
@@ -28,6 +51,19 @@ export interface WindowsSignatureVerification extends AuthenticodePolicy {
     files: readonly string[],
     env: NodeJS.ProcessEnv,
   ) => readonly AuthenticodeSignature[];
+}
+
+export interface WindowsPackageSignatureVerification extends Omit<
+  WindowsSignatureVerification,
+  "expectedPublisher"
+> {
+  /** Release publisher DN or bare CN (`OPENSTEER_WINDOWS_PUBLISHER_NAME` by default). */
+  readonly expectedPublisher?: string;
+  /**
+   * When true, allowlisted upstream paths also accept the Desktop release identity (used by
+   * `launch-tooling` from `main` HEAD when promoting an older Insider build). Defaults to false.
+   */
+  readonly allowReleaseIdentityForUpstream?: boolean;
 }
 
 export type WindowsSigningProvider = "azure" | "command" | "pfx";
@@ -42,6 +78,12 @@ export function authenticodeSignerIdentity(
   policy?: AuthenticodePolicy,
 ): string;
 export function parseDistinguishedName(value: string): Map<string, string>;
+export function partitionWindowsRuntimePrograms(
+  programs: readonly string[],
+): WindowsRuntimeProgramPartition;
+export function personalRuntimeUpstreamPublishers(
+  runtimeRelativePath: string,
+): readonly string[] | undefined;
 export function readAuthenticodeSignatures(
   files: readonly string[],
   env?: NodeJS.ProcessEnv,
@@ -80,11 +122,25 @@ export function verifyCloudflaredSignature(
   env?: NodeJS.ProcessEnv,
   options?: Pick<WindowsSignatureVerification, "read">,
 ): string;
+export function verifyWindowsPackageSignatures(
+  rootDirectory: string,
+  files: readonly string[],
+  options?: WindowsPackageSignatureVerification,
+): WindowsPackageSignatureSummary;
+export function verifyWindowsSignatureSpecs(
+  specs: readonly WindowsSignatureSpec[],
+  options?: Omit<WindowsSignatureVerification, "expectedPublisher">,
+): readonly string[];
 /** Each file's signer identity, in order. */
 export function verifyWindowsSignatures(
   files: readonly string[],
   options?: WindowsSignatureVerification,
 ): readonly string[];
+export function verifyWindowsUpstreamSignatures(
+  rootDirectory: string,
+  files: readonly string[],
+  options?: Omit<WindowsSignatureVerification, "expectedPublisher">,
+): WindowsPackageSignatureSummary;
 export function windowsPowerShellEnvironment(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
 export function windowsPowerShellPath(env?: NodeJS.ProcessEnv): string;
 export function windowsSignedPrograms(
@@ -97,3 +153,5 @@ export function windowsSignedPrograms(
   harnessModes?: Readonly<Record<string, string>>,
 ): readonly string[];
 export function windowsSigningProvider(env?: NodeJS.ProcessEnv): WindowsSigningProvider;
+export function windowsUpstreamPublishers(appRelativePath: string): readonly string[] | undefined;
+export const windowsVcRuntimeLibraries: readonly string[];

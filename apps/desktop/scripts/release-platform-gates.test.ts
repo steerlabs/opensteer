@@ -384,14 +384,13 @@ describe("the Windows signature gate", () => {
     }
   });
 
-  it("checks a release's programs in one Authenticode run against its publisher", async () => {
+  it("checks a release's programs in one Authenticode run against its publisher and pinned upstream publishers", async () => {
     const appOutDir = await temporary();
     const context = {
       appOutDir,
       electronPlatformName: "win32",
       packager: { appInfo: { productFilename: "Opensteer" } },
     };
-    const resources = path.join(appOutDir, "resources");
     const pinned = vi.fn();
     const afterPack = require("./after-pack.cjs") as { verifyPinnedResources: unknown };
     vi.spyOn(
@@ -400,8 +399,15 @@ describe("the Windows signature gate", () => {
     ).mockImplementation(() => {
       pinned();
       return {
-        entrypoints: { node: "bin/node.exe" },
-        files: [{ path: "bin/node.exe", mode: "executable" }],
+        entrypoints: { node: "node/bin/node.exe" },
+        files: [
+          { path: "node/bin/node.exe", mode: "executable" },
+          { path: "postgres/bin/postgres.exe", mode: "executable" },
+          { path: "postgres/bin/vcruntime140.dll", mode: "code" },
+          { path: "codex/bin/codex.exe", mode: "executable" },
+          { path: "codex/codex-path/rg.exe", mode: "executable" },
+          { path: "bin/opencode.exe", mode: "executable" },
+        ],
         harnesses: {},
       };
     });
@@ -414,25 +420,27 @@ describe("the Windows signature gate", () => {
       "resources/process-supervisor/opensteer-process-supervisor.exe",
       "resources/runner/opensteer-native-fs.exe",
       "resources/chrome-native-host/opensteer-chrome-native-host.exe",
-      "resources/personal-runtime/bin/node.exe",
+      "resources/personal-runtime/node/bin/node.exe",
+      "resources/personal-runtime/postgres/bin/postgres.exe",
+      "resources/personal-runtime/postgres/bin/vcruntime140.dll",
+      "resources/personal-runtime/codex/bin/codex.exe",
+      "resources/personal-runtime/codex/codex-path/rg.exe",
+      "resources/personal-runtime/bin/opencode.exe",
     ]) {
       await mkdir(path.dirname(path.join(appOutDir, file)), { recursive: true });
       await writeFile(path.join(appOutDir, file), pe(0x8664));
     }
-    const cloudflared = vi.spyOn(signing, "verifyCloudflaredSignature").mockReturnValue("upstream");
-    const verify = vi
-      .spyOn(signing, "verifyWindowsSignatures")
-      .mockImplementation((files) => files.map(() => "subject=CN=SteerLabs|issuer=CN=CA"));
+    const verifyPackage = vi
+      .spyOn(signing, "verifyWindowsPackageSignatures")
+      .mockReturnValue({ identities: [], releaseCount: 9, upstreamCount: 5 });
     vi.stubEnv("OPENSTEER_WINDOWS_PUBLISHER_NAME", "");
     expect(() => verifySignedWindowsDesktop(context)).toThrow(/OPENSTEER_WINDOWS_PUBLISHER_NAME/u);
     vi.stubEnv("OPENSTEER_WINDOWS_PUBLISHER_NAME", " SteerLabs ");
     verifySignedWindowsDesktop(context);
     expect(pinned).toHaveBeenCalled();
-    expect(cloudflared).toHaveBeenCalledWith(
-      path.join(resources, "cloudflared", "cloudflared.exe"),
-    );
-    expect(verify).toHaveBeenCalledTimes(1);
-    const [programs, options] = verify.mock.calls[0]!;
+    expect(verifyPackage).toHaveBeenCalledTimes(1);
+    const [rootDirectory, programs, options] = verifyPackage.mock.calls[0]!;
+    expect(rootDirectory).toBe(appOutDir);
     expect(options).toEqual({ expectedPublisher: "SteerLabs" });
     expect(programs[0]).toBe(path.join(appOutDir, "Opensteer.exe"));
     expect([...programs].sort()).toEqual(
@@ -441,24 +449,19 @@ describe("the Windows signature gate", () => {
         "ffmpeg.dll",
         "resources/elevate.exe",
         "resources/app.asar.unpacked/dist/passkeys/opensteer-passkeys.exe",
+        "resources/cloudflared/cloudflared.exe",
         "resources/process-supervisor/opensteer-process-supervisor.exe",
         "resources/runner/opensteer-native-fs.exe",
         "resources/chrome-native-host/opensteer-chrome-native-host.exe",
-        "resources/personal-runtime/bin/node.exe",
+        "resources/personal-runtime/node/bin/node.exe",
+        "resources/personal-runtime/postgres/bin/postgres.exe",
+        "resources/personal-runtime/postgres/bin/vcruntime140.dll",
+        "resources/personal-runtime/codex/bin/codex.exe",
+        "resources/personal-runtime/codex/codex-path/rg.exe",
+        "resources/personal-runtime/bin/opencode.exe",
       ]
         .map((file) => path.join(appOutDir, file))
         .sort(),
-    );
-    // Azure renews its certificate daily: one subject and issuer, whatever the certificate.
-    verify.mockImplementation((files) =>
-      files.map((file) =>
-        file.endsWith("ffmpeg.dll")
-          ? "subject=CN=Other|issuer=CN=CA"
-          : "subject=CN=SteerLabs|issuer=CN=CA",
-      ),
-    );
-    expect(() => verifySignedWindowsDesktop(context)).toThrow(
-      /ffmpeg\.dll was not signed by the Desktop release identity/u,
     );
     // Every program the package must ship has to be there to be checked.
     await rm(
@@ -733,6 +736,7 @@ describe("Windows release signing", () => {
     const signed = (file: string, overrides: Record<string, unknown> = {}) => ({
       path: file,
       status: "Valid",
+      signatureType: "Authenticode",
       subject,
       issuer,
       timestamped: true,
@@ -776,6 +780,12 @@ describe("Windows release signing", () => {
         /does not carry a valid Authenticode signature \(NotSigned\)/u,
       );
       expect(() => verify({ status: "HashMismatch" })).toThrow(/HashMismatch/u);
+      expect(() => verify({ signatureType: "Catalog" })).toThrow(
+        /embedded Authenticode signature \(got Catalog\)/u,
+      );
+      expect(() => verify({ signatureType: undefined })).toThrow(
+        /embedded Authenticode signature \(got none\)/u,
+      );
       expect(() => verify({ timestamped: false })).toThrow(/no RFC 3161 timestamp/u);
       expect(verify({ timestamped: false }, { requireTimestamp: false })).toHaveLength(1);
       expect(() => verify({ ekus: ["1.3.6.1.5.5.7.3.1"] })).toThrow(/code signing certificate/u);
@@ -833,12 +843,242 @@ describe("Windows release signing", () => {
         signing.verifyCloudflaredSignature("C:/cloudflared.exe", env, {
           read: read({ subject }),
         }),
-      ).toThrow(/not the Windows publisher Cloudflare, Inc\./u);
+      ).toThrow(/not the Windows publisher CN="Cloudflare, Inc\."/u);
       expect(() =>
         signing.verifyCloudflaredSignature("C:/cloudflared.exe", env, {
           read: read({ timestamped: false }),
         }),
       ).toThrow(/timestamp/u);
+      expect(() =>
+        signing.verifyCloudflaredSignature("C:/cloudflared.exe", env, {
+          read: read({ signatureType: "Catalog" }),
+        }),
+      ).toThrow(/embedded Authenticode signature \(got Catalog\)/u);
+    });
+
+    it("partitions pinned upstream-signed PEs from release-signed PEs and verifies packages in one run", async () => {
+      expect(signing.windowsVcRuntimeLibraries).toEqual([
+        "msvcp140.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+      ]);
+
+      // Exact upstream-signed allowlist matching (append-only publisher lists).
+      expect(signing.windowsUpstreamPublishers("resources/cloudflared/cloudflared.exe")).toEqual([
+        'CN="Cloudflare, Inc.", O="Cloudflare, Inc.", C=US',
+      ]);
+      expect(signing.personalRuntimeUpstreamPublishers("node/bin/node.exe")).toEqual([
+        'CN="OpenJS Foundation", O="OpenJS Foundation", C=US',
+      ]);
+      expect(signing.personalRuntimeUpstreamPublishers("bin/opencode.exe")).toEqual([
+        'CN="Anomaly Innovations, Inc https://anoma.ly/", O="Anomaly Innovations, Inc https://anoma.ly/", C=US',
+      ]);
+      expect(signing.personalRuntimeUpstreamPublishers("postgres/bin/postgres.exe")).toEqual([
+        'CN="EnterpriseDB Corporation", O="EnterpriseDB Corporation", C=US',
+      ]);
+      expect(signing.personalRuntimeUpstreamPublishers("postgres/lib/plpgsql.dll")).toEqual([
+        'CN="EnterpriseDB Corporation", O="EnterpriseDB Corporation", C=US',
+      ]);
+      expect(signing.personalRuntimeUpstreamPublishers("codex/bin/codex.exe")).toEqual([
+        'CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC", C=US',
+      ]);
+      expect(
+        signing.personalRuntimeUpstreamPublishers("codex/codex-resources/voice/bin/glib-2.0-0.dll"),
+      ).toEqual(['CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC", C=US']);
+
+      // Everything else (including any VC++ runtime DLL and non-existent legacy paths) must be
+      // signed by the Opensteer release identity.
+      for (const releasePath of [
+        "bin/opensteer-host.exe",
+        "bin/opensteer-native-fs.exe",
+        "postgres/bin/msvcp140.dll",
+        "postgres/bin/msvcp140_1.dll",
+        "postgres/bin/vcruntime140.dll",
+        "postgres/bin/vcruntime140_1.dll",
+        "postgres-legacy-17/bin/postgres.exe",
+        "codex/codex-path/rg.exe",
+        "codex/codex-resources/voice/bin/vcruntime140.dll",
+        "services/node_modules/@cloudflare/workerd-windows-64/bin/workerd.exe",
+        "services/node_modules/@cloudflare/workerd-windows-64/bin/msvcp140.dll",
+        "services/node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64.node",
+      ]) {
+        expect(signing.personalRuntimeUpstreamPublishers(releasePath), releasePath).toBeUndefined();
+      }
+      // Traversal and alternate-data-stream / colon paths fail closed.
+      expect(() =>
+        signing.personalRuntimeUpstreamPublishers("../cloudflared/cloudflared.exe"),
+      ).toThrow(/must not contain/u);
+      expect(() => signing.personalRuntimeUpstreamPublishers("postgres/bin/x.dll:y.dll")).toThrow(
+        /must not contain/u,
+      );
+
+      // Multi-publisher lists accept any matching member and reject empty lists.
+      expect(
+        verify({}, { expectedPublisher: ['CN="Legacy Org", C=US', 'CN="SteerLabs, Inc.", C=US'] }),
+      ).toHaveLength(1);
+      expect(() => verify({}, { expectedPublisher: [] })).toThrow(
+        /No valid expected Windows publisher/u,
+      );
+
+      const partitioned = signing.partitionWindowsRuntimePrograms([
+        "bin/opensteer-host.exe",
+        "node/bin/node.exe",
+        "postgres/bin/postgres.exe",
+        "postgres/bin/vcruntime140.dll",
+        "codex/bin/codex.exe",
+        "codex/codex-path/rg.exe",
+        "bin/opencode.exe",
+      ]);
+      expect(partitioned.releaseSigned).toEqual([
+        "bin/opensteer-host.exe",
+        "postgres/bin/vcruntime140.dll",
+        "codex/codex-path/rg.exe",
+      ]);
+      expect(partitioned.upstream.map((item) => item.path)).toEqual([
+        "node/bin/node.exe",
+        "postgres/bin/postgres.exe",
+        "codex/bin/codex.exe",
+        "bin/opencode.exe",
+      ]);
+
+      // Unified package verification checks both release and upstream publishers in one run.
+      const appRoot = await temporary();
+      const files = [
+        path.join(appRoot, "Opensteer.exe"),
+        path.join(appRoot, "ffmpeg.dll"),
+        path.join(appRoot, "resources", "cloudflared", "cloudflared.exe"),
+        path.join(appRoot, "resources", "personal-runtime", "node", "bin", "node.exe"),
+        path.join(appRoot, "resources", "personal-runtime", "postgres", "bin", "postgres.exe"),
+        path.join(appRoot, "resources", "personal-runtime", "postgres", "bin", "vcruntime140.dll"),
+        path.join(appRoot, "resources", "personal-runtime", "codex", "bin", "codex.exe"),
+        path.join(appRoot, "resources", "personal-runtime", "codex", "codex-path", "rg.exe"),
+        path.join(appRoot, "resources", "personal-runtime", "bin", "opencode.exe"),
+      ];
+      const subjectsByBasename: Record<string, string> = {
+        "Opensteer.exe": subject,
+        "ffmpeg.dll": subject,
+        "vcruntime140.dll": subject,
+        "rg.exe": subject,
+        "cloudflared.exe": 'CN="Cloudflare, Inc.", O="Cloudflare, Inc.", C=US',
+        "node.exe": "CN=OpenJS Foundation, O=OpenJS Foundation, C=US",
+        "postgres.exe": "CN=EnterpriseDB Corporation, O=EnterpriseDB Corporation, C=US",
+        "codex.exe": 'CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC", C=US',
+        "opencode.exe":
+          'CN="Anomaly Innovations, Inc https://anoma.ly/", O="Anomaly Innovations, Inc https://anoma.ly/", C=US',
+      };
+      const read = vi.fn((targets: readonly string[]) =>
+        targets.map((file) =>
+          signed(file, {
+            signatureType: "Authenticode",
+            subject: subjectsByBasename[path.basename(file)],
+          }),
+        ),
+      );
+      const summary = signing.verifyWindowsPackageSignatures(appRoot, files, {
+        env: {},
+        expectedPublisher: "SteerLabs, Inc.",
+        read,
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(summary.releaseCount).toBe(4);
+      expect(summary.upstreamCount).toBe(5);
+
+      // Upstream-only check skips release files and checks only the 5 pinned upstream PEs.
+      read.mockClear();
+      const upstreamSummary = signing.verifyWindowsUpstreamSignatures(appRoot, files, {
+        env: {},
+        read,
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(upstreamSummary.upstreamCount).toBe(5);
+      expect(upstreamSummary.releaseCount).toBe(4);
+
+      // By default (after-sign), even the release publisher on an allowlisted upstream path fails
+      // closed so a build regression cannot silently spend Azure signing quota.
+      const legacyNodeReleaseSigned = (targets: readonly string[]) =>
+        targets.map((file) =>
+          signed(file, {
+            signatureType: "Authenticode",
+            subject: file.endsWith("node.exe") ? subject : subjectsByBasename[path.basename(file)],
+          }),
+        );
+      expect(() =>
+        signing.verifyWindowsPackageSignatures(appRoot, files, {
+          env: {},
+          expectedPublisher: "SteerLabs, Inc.",
+          read: legacyNodeReleaseSigned,
+        }),
+      ).toThrow(/node\.exe is signed by .* not the Windows publisher CN="OpenJS Foundation"/u);
+
+      // With `allowReleaseIdentityForUpstream` (launch-tooling verifying an older Stable
+      // promotion), the Desktop release identity is accepted at an allowlisted path — and still
+      // must match the exact same canonical release identity as `Opensteer.exe`.
+      const promotedSummary = signing.verifyWindowsPackageSignatures(appRoot, files, {
+        env: {},
+        expectedPublisher: "SteerLabs, Inc.",
+        allowReleaseIdentityForUpstream: true,
+        read: legacyNodeReleaseSigned,
+      });
+      expect(promotedSummary.releaseCount).toBe(5);
+      expect(promotedSummary.upstreamCount).toBe(4);
+
+      expect(() =>
+        signing.verifyWindowsPackageSignatures(appRoot, files, {
+          env: {},
+          expectedPublisher: "SteerLabs, Inc.",
+          allowReleaseIdentityForUpstream: true,
+          read: (targets) =>
+            targets.map((file) =>
+              signed(file, {
+                signatureType: "Authenticode",
+                subject: file.endsWith("node.exe")
+                  ? 'CN="SteerLabs, Inc.", O="Different Org", C=US'
+                  : subjectsByBasename[path.basename(file)],
+              }),
+            ),
+        }),
+      ).toThrow(/node\.exe was not signed by the Desktop release identity/u);
+
+      // Catalog-only signature on any binary fails closed.
+      expect(() =>
+        signing.verifyWindowsPackageSignatures(appRoot, files, {
+          env: {},
+          expectedPublisher: "SteerLabs, Inc.",
+          read: (targets) =>
+            targets.map((file) =>
+              signed(file, {
+                signatureType: file.endsWith("vcruntime140.dll") ? "Catalog" : "Authenticode",
+                subject: subjectsByBasename[path.basename(file)],
+              }),
+            ),
+        }),
+      ).toThrow(/vcruntime140\.dll must carry an embedded Authenticode signature \(got Catalog\)/u);
+
+      // Mismatched release identity across two release-signed files fails closed.
+      expect(() =>
+        signing.verifyWindowsPackageSignatures(appRoot, files, {
+          env: {},
+          expectedPublisher: "SteerLabs, Inc.",
+          read: (targets) =>
+            targets.map((file) =>
+              signed(file, {
+                signatureType: "Authenticode",
+                subject: file.endsWith("ffmpeg.dll")
+                  ? 'CN="SteerLabs, Inc.", O="Different Org", C=US'
+                  : subjectsByBasename[path.basename(file)],
+              }),
+            ),
+        }),
+      ).toThrow(/ffmpeg\.dll was not signed by the Desktop release identity/u);
+
+      // A path outside appRoot fails closed.
+      expect(() =>
+        signing.verifyWindowsPackageSignatures(appRoot, [path.join(appRoot, "..", "escape.exe")], {
+          env: {},
+          expectedPublisher: "SteerLabs, Inc.",
+          read,
+        }),
+      ).toThrow(/outside the Windows package root/u);
     });
 
     it("parses quoted, escaped and bare distinguished names", () => {

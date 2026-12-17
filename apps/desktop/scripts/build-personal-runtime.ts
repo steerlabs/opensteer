@@ -71,7 +71,14 @@ import { pluginEngineExternals } from "../../../scripts/plugin-engine/node-build
 import { runnerBuildPlugins } from "../../../scripts/runner-build-options.js";
 import { stagePluginEngineRuntime } from "../../../scripts/plugin-engine/stage-runtime.js";
 import { hostProcessEntries } from "../../host/src/process-entries.js";
-import { signWindowsPrograms, windowsSignedPrograms } from "./windows-signing.cjs";
+import {
+  partitionWindowsRuntimePrograms,
+  signWindowsPrograms,
+  verifyWindowsSignatureSpecs,
+  windowsSignedPrograms,
+  windowsVcRuntimeLibraries,
+  type WindowsSignatureSpec,
+} from "./windows-signing.cjs";
 import {
   PE_MACHINE_AMD64,
   PE_MACHINE_ARM64,
@@ -534,6 +541,11 @@ export async function prepareStagedPrograms(
   artifacts: readonly StagedArtifact[],
   targetOs: TargetOperatingSystem,
   postgresVersion: string,
+  options: {
+    readonly verifyUpstreamSignatures?: (
+      specs: readonly WindowsSignatureSpec[],
+    ) => readonly string[];
+  } = {},
 ): Promise<void> {
   // Every file is staged 0644. The probes below and the bundle's own launchers execute these,
   // so they become executable before anything runs them (signing sets the same mode on macOS).
@@ -544,14 +556,28 @@ export async function prepareStagedPrograms(
   }
 
   if (targetOs === "win32" && process.env.OPENSTEER_DESKTOP_RELEASE === "1") {
-    // Every unique staged program in one call, so Azure Artifact Signing signs them in batches
-    // instead of a sign-in and service request per program, and byte-identical copies (such as
-    // the Visual C++ runtime beside PostgreSQL and workerd) are signed once and copied over.
+    const { releaseSigned, upstream } = partitionWindowsRuntimePrograms(
+      windowsSignedPrograms({ files: artifacts }),
+    );
+    if (upstream.length > 0) {
+      await timePhase("runtime.verify-upstream-signatures", async () => {
+        (options.verifyUpstreamSignatures ?? verifyWindowsSignatureSpecs)(
+          upstream.map(({ path: program, expectedPublishers }) => ({
+            file: path.join(staging, ...program.split("/")),
+            expectedPublisher: expectedPublishers,
+          })),
+        );
+      });
+      process.stdout.write(
+        `Verified ${upstream.length} pinned upstream-signed Windows runtime program(s).\n`,
+      );
+    }
+    // Every unique release-signed program in one call, so Azure Artifact Signing signs them in
+    // one batch and byte-identical copies (Visual C++ runtime beside PostgreSQL and workerd) are
+    // signed once and copied over; pinned upstream-signed binaries keep their vendor signatures.
     await timePhase("runtime.sign", () =>
       signUniqueWindowsPrograms(
-        windowsSignedPrograms({ files: artifacts }).map((program) =>
-          path.join(staging, ...program.split("/")),
-        ),
+        releaseSigned.map((program) => path.join(staging, ...program.split("/"))),
       ),
     );
   }
@@ -890,8 +916,6 @@ export function windowsVcRuntimeDirectories(
   if (explicit) return [path.resolve(explicit)];
   return [path.join(postgresSource, "bin"), path.join(postgresSource, "lib")];
 }
-
-const windowsVcRuntimeLibraries = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
 
 export async function stageWorkerdWindowsLibraries(
   directories: readonly string[],

@@ -203,8 +203,12 @@ const sha512 = (bytes: Buffer | string) => createHash("sha512").update(bytes).di
 interface FakeWindows {
   installerEntries?: string[];
   appEntries?: string[];
+  extraFiles?: readonly string[];
   appUpdate?: Record<string, unknown>;
   packageJson?: Record<string, unknown>;
+  publisherEnv?: string;
+  filePublisher?: (file: string) => string;
+  signatureType?: (file: string) => string;
   refuseSignature?: (file: string) => boolean;
   refuseCloudflaredSignature?: boolean;
   updaterRefusal?: string | null;
@@ -243,6 +247,7 @@ async function windowsBuild(root: string, channel: Channel, fake: FakeWindows = 
     opensteerBuild: { version, sourceRevision: sourceSha },
   };
   const signatures: string[] = [];
+  const signatureBatches: string[][] = [];
   const commands: string[][] = [];
   const listing = (archive: string, entries: readonly string[]) =>
     `7-Zip 26.05 (x64)\n\nListing archive: ${archive}\n\n--\nPath = ${archive}\nType = 7z\n\n----------\n` +
@@ -289,37 +294,62 @@ async function windowsBuild(root: string, channel: Channel, fake: FakeWindows = 
           .join(""),
       );
       await writeFile(path.join(output!, "resources", "app.asar"), "asar");
+      for (const relative of fake.extraFiles ?? []) {
+        const target = path.join(output!, ...relative.split("/"));
+        await mkdir(path.dirname(target), { recursive: true });
+        await writeFile(target, `binary:${relative}`);
+      }
       return "";
     }
     throw new Error(`Unexpected 7-Zip command ${args.join(" ")}`);
   };
+  const cloudflareSubject = 'CN="Cloudflare, Inc.", O="Cloudflare, Inc.", C=US';
+  const defaultSubjectFor = (file: string) => {
+    const normalized = file.replaceAll("\\", "/");
+    if (normalized.endsWith("/resources/cloudflared/cloudflared.exe")) {
+      return fake.refuseCloudflaredSignature
+        ? 'CN="Untrusted, Inc.", O="Untrusted, Inc.", C=US'
+        : cloudflareSubject;
+    }
+    return publisher;
+  };
   const tools: WindowsPreparationTools = {
     platform: "win32",
-    env: { OPENSTEER_WINDOWS_PUBLISHER_NAME: publisher },
+    env: { OPENSTEER_WINDOWS_PUBLISHER_NAME: fake.publisherEnv ?? publisher },
     sevenZip,
-    // Like windows-signing.cjs: a timestamped signature by exactly the expected publisher.
-    verifySignatures: (files, options) => {
-      for (const file of files) {
+    // Feeds the real `windows-signing.cjs` verifier (`verifyWindowsSignatures` and
+    // `verifyWindowsPackageSignatures`) so tests exercise production verification verbatim.
+    readSignatures: (files) => {
+      signatureBatches.push([...files]);
+      return files.map((file) => {
         signatures.push(file);
-        if (
-          fake.refuseSignature?.(file) ||
-          options.expectedPublisher !== publisher ||
-          options.requireTimestamp !== true
-        )
-          throw new Error(`${file} is not validly signed by ${options.expectedPublisher}`);
-      }
-      return files.map(() => ({ subject: publisher }));
-    },
-    verifyCloudflaredSignature: (file) => {
-      signatures.push(`cloudflared:${path.basename(file)}`);
-      if (fake.refuseCloudflaredSignature)
-        throw new Error(`${file} is not signed by Cloudflare, Inc.`);
-      return "subject=Cloudflare";
+        if (fake.refuseSignature?.(file)) {
+          return {
+            path: file,
+            status: "NotSigned",
+            signatureType: "None",
+            subject: null,
+            issuer: null,
+            timestamped: false,
+            ekus: [],
+          };
+        }
+        return {
+          path: file,
+          status: "Valid",
+          signatureType: fake.signatureType?.(file) ?? "Authenticode",
+          subject: fake.filePublisher?.(file) ?? defaultSubjectFor(file),
+          issuer: "CN=Microsoft ID Verified CS EOC CA 01, O=Microsoft Corporation, C=US",
+          timestamped: true,
+          ekus: ["1.3.6.1.5.5.7.3.3"],
+        };
+      });
     },
     // Like electron-updater: null when it would install the file, otherwise why not.
     verifyUpdaterSignature: async (names, file) => {
       signatures.push(`updater:${path.basename(file)}`);
-      if (names.length !== 1 || names[0] !== publisher) return `publisherNames: ${names.join()}`;
+      if (names.length !== 1 || names[0] !== (fake.publisherEnv ?? publisher))
+        return `publisherNames: ${names.join()}`;
       return fake.updaterRefusal ?? null;
     },
     readAsarFile: (archive, file) => {
@@ -328,7 +358,7 @@ async function windowsBuild(root: string, channel: Channel, fake: FakeWindows = 
       return Buffer.from(JSON.stringify(packageJson));
     },
   };
-  return { installer, feed, bytes, run, tools, signatures, commands, feedBody };
+  return { installer, feed, bytes, run, tools, signatures, signatureBatches, commands, feedBody };
 }
 
 async function windowsPart(root: string, channel: Channel, fake: FakeWindows = {}) {
@@ -356,18 +386,29 @@ describe("prepare-windows", () => {
     "freezes the %s installer, checks it and the app it installs, and writes windows.json",
     async (channel) => {
       const root = await scratch();
-      const { out, part, bytes, signatures, commands } = await windowsPart(root, channel);
+      const { out, part, bytes, signatures, signatureBatches, commands } = await windowsPart(
+        root,
+        channel,
+      );
       expect((await readdir(out)).sort()).toEqual(
         [...windowsAssetsFor(channel), "windows.json"].sort(),
       );
       expect(await readFile(path.join(out, WINDOWS_INSTALLER_NAME))).toEqual(bytes);
-      // Every check ran on the frozen copy and every PE extracted from it (including NSIS's elevate.exe).
+      // Every check ran on the frozen copy and every PE extracted from it (including NSIS's elevate.exe)
+      // in one batched Authenticode read.
+      expect(signatureBatches).toHaveLength(2);
+      expect(signatureBatches[0]).toEqual([path.join(out, WINDOWS_INSTALLER_NAME)]);
+      expect(signatureBatches[1]).toEqual([
+        expect.stringMatching(/[/\\]app[/\\]Opensteer\.exe$/u),
+        expect.stringMatching(/[/\\]app[/\\]resources[/\\]cloudflared[/\\]cloudflared\.exe$/u),
+        expect.stringMatching(/[/\\]app[/\\]resources[/\\]elevate\.exe$/u),
+      ]);
       expect(signatures).toEqual([
         path.join(out, WINDOWS_INSTALLER_NAME),
         `updater:${WINDOWS_INSTALLER_NAME}`,
         expect.stringMatching(/[/\\]app[/\\]Opensteer\.exe$/u),
+        expect.stringMatching(/[/\\]app[/\\]resources[/\\]cloudflared[/\\]cloudflared\.exe$/u),
         expect.stringMatching(/[/\\]app[/\\]resources[/\\]elevate\.exe$/u),
-        "cloudflared:cloudflared.exe",
         "updater:Opensteer.exe",
       ]);
       expect(commands.map((args) => args[0])).toEqual(["l", "e", "l", "x"]);
@@ -411,6 +452,111 @@ describe("prepare-windows", () => {
     },
   );
 
+  it("checks pinned upstream runtime binaries, enforces single release identity, and allows legacy release-signed allowlisted paths for Stable promotions", async () => {
+    const root = await scratch();
+    const expectedBySuffix: ReadonlyArray<readonly [string, string]> = [
+      [
+        "/resources/cloudflared/cloudflared.exe",
+        'CN="Cloudflare, Inc.", O="Cloudflare, Inc.", C=US',
+      ],
+      [
+        "/resources/personal-runtime/node/bin/node.exe",
+        'CN="OpenJS Foundation", O="OpenJS Foundation", C=US',
+      ],
+      [
+        "/resources/personal-runtime/postgres/bin/postgres.exe",
+        'CN="EnterpriseDB Corporation", O="EnterpriseDB Corporation", C=US',
+      ],
+      [
+        "/resources/personal-runtime/codex/bin/codex.exe",
+        'CN="OpenAI OpCo, LLC", O="OpenAI OpCo, LLC", C=US',
+      ],
+      [
+        "/resources/personal-runtime/bin/opencode.exe",
+        'CN="Anomaly Innovations, Inc https://anoma.ly/", O="Anomaly Innovations, Inc https://anoma.ly/", C=US',
+      ],
+    ];
+    const extraFiles = [
+      "resources/personal-runtime/node/bin/node.exe",
+      "resources/personal-runtime/postgres/bin/postgres.exe",
+      "resources/personal-runtime/postgres/bin/vcruntime140.dll",
+      "resources/personal-runtime/codex/bin/codex.exe",
+      "resources/personal-runtime/codex/codex-path/rg.exe",
+      "resources/personal-runtime/bin/opencode.exe",
+      "resources/personal-runtime/bin/workerd.exe",
+    ];
+    const filePublisher = (file: string) => {
+      const normalized = file.replaceAll("\\", "/");
+      const match = expectedBySuffix.find(([suffix]) => normalized.endsWith(suffix));
+      return match ? match[1] : publisher;
+    };
+    const { signatureBatches } = await windowsPart(root, "beta", {
+      extraFiles,
+      filePublisher,
+    });
+    expect(signatureBatches).toHaveLength(2);
+    expect(signatureBatches[1]).toHaveLength(3 + extraFiles.length);
+
+    // An unpinned file (e.g. vcruntime140.dll or rg.exe) signed by an upstream vendor fails closed.
+    const unpinnedRoot = await scratch();
+    await expect(
+      windowsPart(unpinnedRoot, "beta", {
+        extraFiles: ["resources/personal-runtime/postgres/bin/vcruntime140.dll"],
+        filePublisher: (file) =>
+          file.endsWith("vcruntime140.dll")
+            ? 'CN="EnterpriseDB Corporation", O="EnterpriseDB Corporation", C=US'
+            : filePublisher(file),
+      }),
+    ).rejects.toThrow(/not the Windows publisher/u);
+
+    // A pinned upstream file signed by an unrelated third party fails closed.
+    const foreignRoot = await scratch();
+    await expect(
+      windowsPart(foreignRoot, "beta", {
+        extraFiles: ["resources/personal-runtime/node/bin/node.exe"],
+        filePublisher: (file) =>
+          file.endsWith("node.exe")
+            ? 'CN="Someone Else", O="Someone Else", C=US'
+            : filePublisher(file),
+      }),
+    ).rejects.toThrow(/OpenJS Foundation/u);
+
+    // Cross-commit Stable promotion: an older Insider that signed an allowlisted path with the
+    // Desktop release identity still verifies cleanly under main's launch-tooling.
+    const legacyPromotionRoot = await scratch();
+    await windowsPart(legacyPromotionRoot, "stable", {
+      extraFiles: ["resources/personal-runtime/node/bin/node.exe"],
+      filePublisher: (file) => (file.endsWith("node.exe") ? publisher : filePublisher(file)),
+    });
+
+    // Two release-signed files with different canonical DNs (even sharing the bare CN) fail closed.
+    const mismatchedReleaseRoot = await scratch();
+    await expect(
+      windowsPart(mismatchedReleaseRoot, "beta", {
+        publisherEnv: "Steer Labs Inc.",
+        appUpdate: {
+          provider: "github",
+          owner: "steerlabs",
+          repo: "opensteer",
+          publisherName: ["Steer Labs Inc."],
+          updaterCacheDirName: "opensteer-updater",
+        },
+        filePublisher: (file) =>
+          file.endsWith("elevate.exe")
+            ? "CN=Steer Labs Inc., O=Different Org, C=US"
+            : filePublisher(file),
+      }),
+    ).rejects.toThrow(/elevate\.exe was not signed by the Desktop release identity/u);
+
+    // An OS catalog-only signature on any extracted binary fails closed.
+    const catalogRoot = await scratch();
+    await expect(
+      windowsPart(catalogRoot, "beta", {
+        signatureType: (file) => (file.endsWith("elevate.exe") ? "Catalog" : "Authenticode"),
+      }),
+    ).rejects.toThrow(/embedded Authenticode signature \(got Catalog\)/u);
+  });
+
   it("refuses before touching anything off Windows, without evidence or without a publisher", async () => {
     const root = await scratch();
     const built = await windowsBuild(root, "beta");
@@ -436,7 +582,7 @@ describe("prepare-windows", () => {
     // A publisher named on the command line wins over the environment.
     await expect(
       prepareWindows({ ...input, publisherName: "CN=Someone Else" }, built.run, built.tools),
-    ).rejects.toThrow(/not validly signed by CN=Someone Else/u);
+    ).rejects.toThrow(/not the Windows publisher CN=Someone Else/u);
     const renamed = path.join(root, "opensteer-1.2.3-x64-setup.exe");
     await copyFile(built.installer, renamed);
     await expect(
@@ -471,22 +617,22 @@ describe("prepare-windows", () => {
       [
         "unsigned installer",
         { refuseSignature: (file) => path.basename(file) === WINDOWS_INSTALLER_NAME },
-        /not validly signed/u,
+        /does not carry a valid Authenticode signature \(NotSigned\)/u,
       ],
       [
         "unsigned app",
         { refuseSignature: (file) => file.endsWith(`${path.sep}Opensteer.exe`) },
-        /not validly signed/u,
+        /does not carry a valid Authenticode signature \(NotSigned\)/u,
       ],
       [
         "unsigned NSIS elevate.exe",
         { refuseSignature: (file) => file.endsWith(`${path.sep}elevate.exe`) },
-        /not validly signed/u,
+        /does not carry a valid Authenticode signature \(NotSigned\)/u,
       ],
       [
         "untrusted cloudflared.exe",
         { refuseCloudflaredSignature: true },
-        /not signed by Cloudflare/u,
+        /not the Windows publisher CN="Cloudflare, Inc\."/u,
       ],
       ["updater refusal", { updaterRefusal: "publisherNames: wrong" }, /updater would refuse/u],
       [

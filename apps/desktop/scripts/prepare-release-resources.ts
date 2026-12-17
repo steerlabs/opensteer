@@ -1,4 +1,8 @@
-import { authenticodeIdentity, signWindowsProgram } from "./windows-signing.cjs";
+import {
+  authenticodeIdentity,
+  signWindowsProgram,
+  verifyCloudflaredSignature,
+} from "./windows-signing.cjs";
 import { verifyIphoneBridgeRelease } from "./iphone-bridge-release.cjs";
 import {
   desktopAppUpdateYaml,
@@ -200,7 +204,7 @@ async function main(): Promise<void> {
     const cloudflaredTarget = path.join(temporary, "cloudflared", cloudflaredName);
     await copyFile(cloudflaredSource, cloudflaredTarget);
     await setArtifactMode(cloudflaredTarget, "executable", targetOs);
-    if (signedWindows) authenticodeIdentity(cloudflaredTarget);
+    if (signedWindows) verifyCloudflaredSignature(cloudflaredTarget);
     await writeJson(path.join(temporary, "cloudflared", "release.json"), {
       architecture: targetArch,
       binarySha256: actualCloudflaredDigest,
