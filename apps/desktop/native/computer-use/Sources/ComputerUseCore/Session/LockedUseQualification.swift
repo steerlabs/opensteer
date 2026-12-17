@@ -13,7 +13,7 @@ struct LockedUseQualification: Sendable {
   let guardianExecutable: URL
   let guardianRequirement: String
   private let pluginRequirement: String
-  private let expectedPluginVersion: String
+  private let expectedPluginRevision: String
 
   static func current(bundle: Bundle = .main) -> LockedUseQualification? {
     let version = ProcessInfo.processInfo.operatingSystemVersion
@@ -23,15 +23,15 @@ struct LockedUseQualification: Sendable {
         teamId: team, identifiers: [guardianIdentifier]),
       let pluginRequirement = MacCodeIdentity.requirement(
         teamId: team, identifiers: [pluginIdentifier]),
-      let expectedPluginVersion = bundle.object(
-        forInfoDictionaryKey: "CFBundleVersion") as? String
+      let expectedPluginRevision = LockedUsePluginRevision.validated(
+        bundle.object(forInfoDictionaryKey: LockedUsePluginRevision.infoKey))
     else { return nil }
     let guardian = bundle.bundleURL.appendingPathComponent(
       "Contents/Helpers/Opensteer Locked Use Guardian.app/Contents/MacOS/Opensteer Locked Use Guardian"
     )
     let qualification = LockedUseQualification(
       guardianExecutable: guardian, guardianRequirement: guardianRequirement,
-      pluginRequirement: pluginRequirement, expectedPluginVersion: expectedPluginVersion)
+      pluginRequirement: pluginRequirement, expectedPluginRevision: expectedPluginRevision)
     return qualification.isCurrent() ? qualification : nil
   }
 
@@ -43,13 +43,8 @@ struct LockedUseQualification: Sendable {
     return (version.majorVersion > 14 || (version.majorVersion == 14 && version.minorVersion >= 4))
       && Self.validates(guardianExecutable, requirement: guardianRequirement)
       && Self.validates(Self.pluginURL, requirement: pluginRequirement)
-      && Self.bundleVersion(Self.pluginURL) == expectedPluginVersion
+      && LockedUsePluginRevision.read(bundleAt: Self.pluginURL) == expectedPluginRevision
       && Self.ruleIsInstalled()
-  }
-
-  private static func bundleVersion(_ url: URL) -> String? {
-    NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))?[
-      "CFBundleVersion"] as? String
   }
 
   private static func validates(_ url: URL, requirement text: String) -> Bool {

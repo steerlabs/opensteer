@@ -19,7 +19,12 @@ key event so macOS evaluates `system.login.screensaver`. If the system does not 
 attempt, unlock the Mac manually and observe the app again.
 
 Only the built-in settings in Developer ID builds on macOS 14.4 or later can request an
-administrator change. Enabling this changes the Mac’s unlock policy and may affect the lock
+administrator change. Turning it on, repairing or removing it asks for that approval once: it
+launches the signed installer tool as root, and the tool changes the authorization rules
+with its own root authorization, which macOS accepts without asking again. The installed plug-in
+carries a revision built from its own source and compiler settings, so an Opensteer update
+keeps Locked Use on unless the plug-in itself changed, which asks for a Repair.
+Enabling this changes the Mac’s unlock policy and may affect the lock
 screen and Touch ID. For one authenticated Run, a signed
 SecurityAgent mechanism may satisfy a short-lived, single-use unlock attempt without storing
 or receiving the Mac password. A separately signed guardian covers every display and relocks
@@ -67,7 +72,9 @@ the outcome before deciding on another action. No input is replayed.
    observation, then verify that the owner can still stop the task.
 4. Repeat through user switching, sleep and wake, network loss and a change of power source.
    Check that waking a display alone never reveals another user's session.
-5. On a dedicated macOS VM, enable Locked Use, lock manually, and run a harmless GUI task.
+5. On a dedicated macOS VM, enable Locked Use and check that turning it on, repairing it
+   and removing it each ask for administrator approval exactly once. Install an update whose
+   plug-in is unchanged and check that Locked Use stays on. Lock manually and run a harmless GUI task.
    Verify every display stays covered, local HID input immediately relocks and suppresses new
    attempts, session close and killed helper/guardian processes relock, and manual unlock clears
    suppression. Repeat with three failed attempts and with the authorization rule or installed

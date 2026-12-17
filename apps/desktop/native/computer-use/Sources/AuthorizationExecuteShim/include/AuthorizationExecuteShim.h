@@ -8,6 +8,4 @@ OSStatus OpensteerAuthorizationExecuteWithPrivileges(
     AuthorizationRef authorization, const char *tool, char *const *arguments,
     FILE **communications_pipe);
 
-OSStatus OpensteerAuthorizationCopyPrivilegedReference(AuthorizationRef *authorization);
-
 #endif

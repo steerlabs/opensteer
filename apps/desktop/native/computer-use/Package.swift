@@ -69,7 +69,7 @@ let package = Package(
     ),
     .executableTarget(
       name: "LockedUseInstallerTool",
-      dependencies: ["AuthorizationExecuteShim", "LockedUseCore", .product(name: "MacOSSigning", package: "macos-signing")],
+      dependencies: ["LockedUseCore", .product(name: "MacOSSigning", package: "macos-signing")],
       path: "Sources/LockedUseInstallerTool",
       swiftSettings: strictConcurrency
     ),
