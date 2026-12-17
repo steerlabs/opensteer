@@ -64,7 +64,12 @@ export interface ThreadPlacementOption {
   readonly models: readonly HarnessModelDescriptor[];
   readonly observedConnections: readonly HarnessObservedConnection[];
   readonly modelSelection: ModelSelection;
-  /** Whether this exact Runner and driver can complete authentication remotely. */
+  /**
+   * The provider refused this account's sign-in though its computer still reads it ready: a run
+   * there fails until a sign-in or a run proves otherwise, so it is no account to move work to.
+   */
+  readonly reportedSignedOut?: boolean;
+  /** Whether this exact Runner and driver can start a sign-in now: the Home's own rule. */
   readonly setupAvailable: boolean;
   readonly setupMethods: readonly HarnessSetupMethod[];
   /**
@@ -261,6 +266,7 @@ function placementOption(
     environmentKind: environment.kind,
     harnessAuthenticationAllowed: environment.harnessAuthenticationAllowed,
     harnessInstanceId: harness.id,
+    ...(harness.reportedSignedOut ? { reportedSignedOut: true } : {}),
     setupAvailable: false,
     observedConnections: [],
     setupMethods: [],
@@ -353,7 +359,10 @@ function placementOption(
       models: [],
       modelSelection: unavailableSelection,
       observedConnections: catalog?.connections ?? [],
-      setupAvailable: (catalog?.setupMethods.length ?? 0) > 0,
+      // The Home starts a sign-in only for an engine that asks for one or is ready: one still
+      // being checked, or that failed to inspect, cannot take it.
+      setupAvailable:
+        catalog?.status === "authentication-required" && catalog.setupMethods.length > 0,
       setupMethods: catalog?.setupMethods ?? [],
     };
   }

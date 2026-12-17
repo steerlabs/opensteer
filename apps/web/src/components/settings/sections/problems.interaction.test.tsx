@@ -64,7 +64,7 @@ async function mount(destination: ProblemReporting["destination"]) {
     localExecutionStatus: null,
     addHarnessAccount: null,
     openHarnessAuthentication: null,
-    refreshHarnessCatalog: async () => undefined,
+    refreshHarnessCatalog: async () => true,
     leaveSettings: noOp,
     openMobileNavigation: noOp,
     placements: [],

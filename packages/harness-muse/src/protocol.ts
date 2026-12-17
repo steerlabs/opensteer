@@ -282,8 +282,15 @@ export const MuseSubscriptionUsageSchema = z.looseObject({
   }),
 });
 
-export const MuseUsageReadResultSchema = z.looseObject({
-  usage: MuseSubscriptionUsageSchema.optional(),
+/**
+ * `usage/refresh` (experimental, ADR 32563 D6). `subscriptionActive: false` is a Meta login with no
+ * subscription — pay-as-you-go or none — so it never says the account cannot run. `usage` is read
+ * separately and leniently: an unreadable observation is simply absent.
+ */
+export const MuseUsageRefreshResultSchema = z.looseObject({
+  subscriptionActive: z.boolean().optional(),
+  tierDisplayName: z.string().optional(),
+  usage: z.unknown().optional(),
 });
 
 export interface MuseHostOptions {
@@ -293,6 +300,8 @@ export interface MuseHostOptions {
   readonly environment: Readonly<Record<string, string>>;
   readonly executable: string;
   readonly requestedCapabilities?: readonly string[];
+  /** Opts this connection into experimental MSP methods (`usage/refresh`). */
+  readonly experimentalApi?: boolean;
   readonly signal?: AbortSignal;
   readonly onNotification: (method: string, params: unknown) => void;
   readonly onProtocolError: (error: ProtocolError) => void;
@@ -349,6 +358,7 @@ export class MuseHost {
       const raw = await deadline(
         connection.request("initialize", {
           capabilities: {
+            ...(options.experimentalApi ? { experimentalApi: true } : {}),
             requestedCapabilities: [...(options.requestedCapabilities ?? ["sessionMcp"])],
           },
           clientInfo: { name: "opensteer", title: "Opensteer", version: "0.0.0" },
@@ -499,8 +509,10 @@ export function parseMuseUserInputRequest(value: unknown): UserInputRequestParam
   return MuseUserInputRequestSchema.parse(value) as unknown as UserInputRequestParams;
 }
 
-export function parseMuseSubscriptionUsage(value: unknown): SubscriptionUsage {
-  return MuseSubscriptionUsageSchema.parse(value) as SubscriptionUsage;
+/** A usage observation, or `undefined` when the value is not one: usage is optional data. */
+export function readMuseSubscriptionUsage(value: unknown): SubscriptionUsage | undefined {
+  const parsed = MuseSubscriptionUsageSchema.safeParse(value);
+  return parsed.success ? (parsed.data as SubscriptionUsage) : undefined;
 }
 
 export function isMuseMspError(error: unknown): error is MspError {

@@ -1,4 +1,10 @@
-import { DeviceIdSchema, createId, type DeviceNeed, type RequestId } from "@opensteer/core";
+import {
+  DeviceIdSchema,
+  HarnessIdSchema,
+  createId,
+  type DeviceNeed,
+  type RequestId,
+} from "@opensteer/core";
 import { expect } from "vitest";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { RequestStore } from "./request-store.js";
@@ -145,7 +151,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     const run = await f.startRunFixture("home-auth-auto-settle");
     const harnessInstanceId = createId("harnessInstance");
 
-    const created = await f.store.requests.createHomeAuthRequest({
+    const created = (await f.store.requests.createHomeAuthRequest({
       callId: `home-auth:${run.run.id}`,
       originatingThreadId: run.thread.id,
       requestedBy: run.userId,
@@ -155,7 +161,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       authReason: "signed-out",
       sourceRunId: run.run.id,
       detail: "Sign in to Claude Code to continue this task.",
-    });
+    }))!;
 
     expect(created.request.status).toBe("pending");
     expect(created.request.originatingHomeKey).toBeTruthy();
@@ -167,7 +173,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     });
 
     // Same thread + user + harnessInstanceId coalesces cleanly.
-    const duplicate = await f.store.requests.createHomeAuthRequest({
+    const duplicate = (await f.store.requests.createHomeAuthRequest({
       callId: `home-auth:${run.run.id}:retry`,
       originatingThreadId: run.thread.id,
       requestedBy: run.userId,
@@ -176,7 +182,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       harnessLabel: "Claude Code",
       authReason: "signed-out",
       sourceRunId: run.run.id,
-    });
+    }))!;
     expect(duplicate.request.id).toBe(created.request.id);
 
     // Signing back in auto-settles the ask and enqueues its continuation.
@@ -194,7 +200,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     const run = await f.startRunFixture("home-auth-usage-limit");
     const harnessInstanceId = "harness_claude_limit";
 
-    const usageLimit = await f.store.requests.createHomeAuthRequest({
+    const usageLimit = (await f.store.requests.createHomeAuthRequest({
       callId: `home-auth:${run.run.id}:limit`,
       originatingThreadId: run.thread.id,
       requestedBy: run.userId,
@@ -203,7 +209,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       harnessLabel: "Claude Code",
       authReason: "usage-limit",
       sourceRunId: run.run.id,
-    });
+    }))!;
     expect(usageLimit.request.status).toBe("pending");
 
     // Simulate Host restart: a brand-new RequestStore seeds its pending-ask cache from DB.
@@ -229,7 +235,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     ]);
 
     // Dismissing a home-auth ask declines it WITHOUT enqueuing a continuation (prevents failure loop).
-    const second = await restarted.createHomeAuthRequest({
+    const second = (await restarted.createHomeAuthRequest({
       callId: `home-auth:${run.run.id}:dismiss`,
       originatingThreadId: run.thread.id,
       requestedBy: run.userId,
@@ -238,7 +244,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       harnessLabel: "Claude Code",
       authReason: "signed-out",
       sourceRunId: run.run.id,
-    });
+    }))!;
     const declined = await restarted.answerPersonQuestion({
       requestId: second.request.id,
       expectedRevision: (await restarted.revision(second.request.id))!,
@@ -255,7 +261,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     const run = await f.startRunFixture("home-auth-guardrails");
     const harnessInstanceId = createId("harnessInstance");
 
-    const signedOut = await f.store.requests.createHomeAuthRequest({
+    const signedOut = (await f.store.requests.createHomeAuthRequest({
       callId: `home-auth:${run.run.id}:signed-out`,
       originatingThreadId: run.thread.id,
       requestedBy: run.userId,
@@ -264,9 +270,9 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       harnessLabel: "Claude Code",
       authReason: "signed-out",
       sourceRunId: run.run.id,
-    });
+    }))!;
     // A usage-limit ask on the same thread + harness must NOT coalesce into the signed-out ask.
-    const usageLimit = await f.store.requests.createHomeAuthRequest({
+    const usageLimit = (await f.store.requests.createHomeAuthRequest({
       callId: `home-auth:${run.run.id}:usage-limit`,
       originatingThreadId: run.thread.id,
       requestedBy: run.userId,
@@ -275,7 +281,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       harnessLabel: "Claude Code",
       authReason: "usage-limit",
       sourceRunId: run.run.id,
-    });
+    }))!;
     expect(usageLimit.request.id).not.toBe(signedOut.request.id);
 
     // A capture started before the ask was created must NOT settle it.
@@ -307,6 +313,159 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     expect(await continuationsFor(f, usageLimit.request.id)).toEqual([]);
   });
 
+  it("dates usage-limit asks by their Run and continues only those at the reset, telling the task why", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("home-auth-usage-reset");
+    const harnessInstanceId = createId("harnessInstance");
+    const base = {
+      originatingThreadId: run.thread.id,
+      requestedBy: run.userId,
+      harnessId: "codex",
+      harnessInstanceId,
+      harnessLabel: "Codex",
+      sourceRunId: run.run.id,
+    };
+    const signedOut = (await f.store.requests.createHomeAuthRequest({
+      ...base,
+      callId: `home-auth:${run.run.id}:signed-out`,
+      authReason: "signed-out",
+    }))!;
+    const limit = (await f.store.requests.createHomeAuthRequest({
+      ...base,
+      callId: `home-auth:${run.run.id}:usage-limit`,
+      authReason: "usage-limit",
+    }))!;
+
+    // A reset counts from when the refused Run started, however soon after the refusal it fell.
+    const started = await f.database
+      .selectFrom("runs")
+      .select(["startedAt", "createdAt"])
+      .where("id", "=", run.run.id)
+      .executeTakeFirstOrThrow();
+    const asks = await f.store.requests.pendingUsageLimitAsks();
+    expect(asks).toEqual([
+      {
+        requestId: limit.request.id,
+        threadId: run.thread.id,
+        harnessInstanceId,
+        environmentId: run.run.environmentId,
+        modelSelection: run.run.modelSelection,
+        pausedAt: new Date(started.startedAt ?? started.createdAt),
+        resumesAt: null,
+      },
+    ]);
+    expect(asks[0]!.pausedAt.getTime()).toBeLessThanOrEqual(Date.parse(limit.request.createdAt));
+
+    // The Home keeps the reset it dated, moving it only later, and every client reads it.
+    const resetAt = new Date("2100-01-01T15:00:30.000Z");
+    expect(await f.store.requests.dateUsageLimitAsk(limit.request.id, resetAt)).toBe(true);
+    expect(
+      await f.store.requests.dateUsageLimitAsk(limit.request.id, new Date("2100-01-01T09:00:00Z")),
+    ).toBe(false);
+    expect(await f.store.requests.dateUsageLimitAsk(signedOut.request.id, resetAt)).toBe(false);
+    // A provider that now says blocked with no reset withdraws the time; a later date restores it.
+    expect(await f.store.requests.dateUsageLimitAsk(limit.request.id, null)).toBe(true);
+    expect(await f.store.requests.dateUsageLimitAsk(limit.request.id, null)).toBe(false);
+    expect((await f.store.requests.get(limit.request.id))?.settlement).not.toHaveProperty(
+      "resumesAt",
+    );
+    expect(await f.store.requests.dateUsageLimitAsk(limit.request.id, resetAt)).toBe(true);
+    const dated = await f.store.requests.get(limit.request.id);
+    expect(dated?.settlement?.resumesAt).toBe(resetAt.toISOString());
+    expect((await f.store.requests.pendingUsageLimitAsks())[0]?.resumesAt).toEqual(resetAt);
+
+    // An empty list settles nothing rather than everything.
+    expect(
+      (
+        await f.store.requests.settleHomeAuthForHarness(harnessInstanceId, {
+          threadId: run.thread.id,
+          requestIds: [],
+          includeUsageLimit: true,
+        })
+      ).requests,
+    ).toEqual([]);
+    // Before its stored time, a reset settles nothing, whatever the caller read.
+    const early = await f.store.requests.settleHomeAuthForHarness(harnessInstanceId, {
+      threadId: run.thread.id,
+      requestIds: [limit.request.id, signedOut.request.id],
+      includeUsageLimit: true,
+      usageResetBy: new Date(resetAt.getTime() - 1),
+    });
+    expect(early.requests).toEqual([]);
+    const reset = await f.store.requests.settleHomeAuthForHarness(harnessInstanceId, {
+      threadId: run.thread.id,
+      requestIds: [limit.request.id, signedOut.request.id],
+      includeUsageLimit: true,
+      usageResetBy: resetAt,
+    });
+    expect(reset.requests.map((entry) => entry.id)).toEqual([limit.request.id]);
+    expect(reset.requests[0]?.response).toEqual({
+      kind: "external",
+      value: { decision: "fulfilled", harnessInstanceId, cause: "usage-reset" },
+    });
+    expect(await continuationsFor(f, limit.request.id)).toEqual([{ requestId: limit.request.id }]);
+    // A reset lifts the limit it dated and nothing else: signing in is still needed.
+    expect((await f.store.requests.get(signedOut.request.id))?.status).toBe("pending");
+    expect(await f.store.requests.pendingUsageLimitAsks()).toEqual([]);
+    // A settled ask keeps the time it continued at.
+    expect(await f.store.requests.dateUsageLimitAsk(limit.request.id, new Date("2100-02-01"))).toBe(
+      false,
+    );
+  });
+
+  it("asks nothing for a task that moved off the account its refused Run ran on", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("home-auth-moved");
+    const other = await f.store.createHarnessInstance({
+      config: {},
+      driverKind: HarnessIdSchema.parse("claude"),
+      environmentId: run.environmentId,
+      name: "Claude",
+      stateKind: "isolated",
+    });
+    const requests = new RequestStore(f.database);
+    requests.markNoPendingUnifiedAsks();
+    const ask = (authReason: "signed-out" | "usage-limit") =>
+      requests.createHomeAuthRequest({
+        callId: `home-auth:${run.run.id}:${authReason}`,
+        originatingThreadId: run.thread.id,
+        requestedBy: run.userId,
+        harnessId: run.harnessInstance.driverKind,
+        harnessInstanceId: run.harnessInstance.id,
+        harnessLabel: "Account",
+        authReason,
+        sourceRunId: run.run.id,
+      });
+    // The person moved the task while the refused Run was still running; its refusal lands after.
+    await f.database
+      .updateTable("threads")
+      .set({ harnessInstanceId: other.id })
+      .where("id", "=", run.thread.id)
+      .execute();
+    expect(await ask("usage-limit")).toBeNull();
+    expect(requests.mayNeedHomeAuth(run.harnessInstance.id)).toBe(false);
+    expect(await ask("signed-out")).toBeNull();
+    // The account's refusal still stands, for every task, until the account proves a sign-in.
+    expect(
+      await f.database
+        .selectFrom("harnessInstances")
+        .select("authRefusedRunId")
+        .where("id", "=", run.harnessInstance.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ authRefusedRunId: run.run.id });
+    expect(requests.mayNeedHomeAuth(run.harnessInstance.id)).toBe(true);
+    expect(await requests.pendingUsageLimitAsks()).toEqual([]);
+    // Back on that account, the task waits for it again.
+    await f.database
+      .updateTable("threads")
+      .set({ harnessInstanceId: run.harnessInstance.id })
+      .where("id", "=", run.thread.id)
+      .execute();
+    expect((await ask("usage-limit"))?.request.status).toBe("pending");
+  });
+
   it("retains a cancelled warning's account refusal across restart until a later successful run", async ({
     storeFixture: f,
   }) => {
@@ -322,8 +481,8 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       authReason: "signed-out",
       sourceRunId: failed.run.id,
     } as const;
-    const { request } = await f.store.requests.createHomeAuthRequest(refusal);
-    expect((await f.store.requests.createHomeAuthRequest(refusal)).replayed).toBe(true);
+    const { request } = (await f.store.requests.createHomeAuthRequest(refusal))!;
+    expect((await f.store.requests.createHomeAuthRequest(refusal))?.replayed).toBe(true);
     await commitPersonalMutation(f.database, (tx) =>
       cancelPending(tx, {
         requestIds: [request.id],
@@ -369,18 +528,16 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     const second = await f.startRunFixture("home-auth-second");
     const account = first.harnessInstance.id;
     const ask = async (run: typeof first, reason: "signed-out" | "usage-limit", id = account) =>
-      (
-        await f.store.requests.createHomeAuthRequest({
-          callId: `home-auth:${run.run.id}:${reason}:${id}`,
-          originatingThreadId: run.thread.id,
-          requestedBy: run.userId,
-          harnessId: "claude",
-          harnessInstanceId: id,
-          harnessLabel: "Claude Code",
-          authReason: reason,
-          sourceRunId: run.run.id,
-        })
-      ).request;
+      (await f.store.requests.createHomeAuthRequest({
+        callId: `home-auth:${run.run.id}:${reason}:${id}`,
+        originatingThreadId: run.thread.id,
+        requestedBy: run.userId,
+        harnessId: "claude",
+        harnessInstanceId: id,
+        harnessLabel: "Claude Code",
+        authReason: reason,
+        sourceRunId: run.run.id,
+      }))!.request;
     const own = await ask(first, "signed-out");
     const other = await ask(second, "signed-out");
     const ownLimit = await ask(first, "usage-limit");

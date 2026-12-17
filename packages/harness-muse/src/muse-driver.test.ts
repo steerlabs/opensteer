@@ -11,9 +11,15 @@ import {
   type HarnessRunInput,
   type HarnessSessionContext,
 } from "@opensteer/harness";
-import { afterEach, describe, expect, it } from "vitest";
+import { MspError } from "@muse-code/sdk";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { museModelDescriptors } from "./model-catalog.js";
-import { MuseHarnessDriver, museToolIdentity } from "./muse-driver.js";
+import {
+  MuseHarnessDriver,
+  museToolIdentity,
+  museUsageLimitResetAt,
+  readMuseAccount,
+} from "./muse-driver.js";
 
 const fakeMuse = fileURLToPath(new URL("./test-fixtures/fake-muse.mjs", import.meta.url));
 const temporaryDirectories: string[] = [];
@@ -101,20 +107,163 @@ describe("Muse Code inspection", () => {
     expect(result.models[0]).toMatchObject({ modelId: "muse-test", providerId: "meta" });
     expect(result.connections?.[0]).toMatchObject({
       authKind: "subscription",
-      billingLabel: "pro",
+      // The tier's display name, never its id.
+      billingLabel: "Pro",
       logoutSupported: true,
     });
     expect(result.connections?.[0]?.usage?.windows.map((window) => window.label)).toEqual([
       "5h",
       "weekly",
     ]);
+    // One Muse process answers models, sign-in and usage; no `muse usage` CLI runs.
+    const messages = await fixture.messages();
+    expect(messages.some((entry) => entry.argv?.includes("usage"))).toBe(false);
+    expect(
+      messages.find((entry) => entry.message?.method === "initialize")?.message?.params,
+    ).toMatchObject({ capabilities: { experimentalApi: true, requestedCapabilities: [] } });
   });
 
-  it("returns authentication-required for the signed-out usage shape", async () => {
+  it("keeps a Meta login with no subscription ready: pay-as-you-go accounts can run", async () => {
+    const fixture = await setup("no-subscription");
+    const result = await fixture.driver.inspect(fixture.inspection);
+    expect(result).toMatchObject({ status: "ready" });
+    if (result.status !== "ready") throw new Error("Expected ready inspection");
+    expect(result.connections?.[0]).toMatchObject({ status: "connected" });
+    expect(result.connections?.[0]).not.toHaveProperty("usage");
+    expect(result.connections?.[0]).not.toHaveProperty("billingLabel");
+  });
+
+  it("returns authentication-required when Muse has no Meta login", async () => {
     const fixture = await setup("logged-out");
-    expect(await fixture.driver.inspect?.(fixture.inspection)).toMatchObject({
+    expect(await fixture.driver.inspect(fixture.inspection)).toMatchObject({
+      detail: "Sign in to Muse Code or add a Meta API key",
+      setupMethods: [{ methodId: "muse-subscription" }],
       status: "authentication-required",
     });
+  });
+
+  it("never blocks on optional account data that Muse could not report", async () => {
+    for (const scenario of ["refresh-rate-limited", "refresh-malformed-usage"]) {
+      const fixture = await setup(scenario);
+      const result = await fixture.driver.inspect(fixture.inspection);
+      expect(result, scenario).toMatchObject({ status: "ready" });
+      if (result.status !== "ready") throw new Error("Expected ready inspection");
+      expect(result.connections?.[0], scenario).not.toHaveProperty("usage");
+    }
+  });
+
+  it("checks again, never claiming sign-out, when Muse lists no models and its sign-in is unknown", async () => {
+    const fixture = await setup("refresh-rate-limited-no-models");
+    // Unavailable is inspected again; a sign-in-required account would wait for its person.
+    expect(await fixture.driver.inspect(fixture.inspection)).toMatchObject({
+      detail:
+        "Muse Code reported no models and its sign-in could not be checked; Opensteer will check again",
+      status: "unavailable",
+    });
+  });
+
+  it("reads sign-in from the CLI on a Muse Code without usage/refresh", async () => {
+    const signedIn = await setup("legacy");
+    const result = await signedIn.driver.inspect(signedIn.inspection);
+    expect(result).toMatchObject({ status: "ready" });
+    if (result.status !== "ready") throw new Error("Expected ready inspection");
+    expect(result.connections?.[0]?.usage?.windows).toHaveLength(2);
+    expect(result.connections?.[0]).not.toHaveProperty("billingLabel");
+    const signedOut = await setup("legacy-logged-out");
+    expect(await signedOut.driver.inspect(signedOut.inspection)).toMatchObject({
+      status: "authentication-required",
+    });
+  });
+
+  it("reads an account the older CLI could not check as unknown, unless cancelled", async () => {
+    const broken = async () => {
+      throw new Error("Muse Code command failed");
+    };
+    const legacyHost = { initializeResult: { experimentalApi: false }, request: vi.fn() };
+    expect(await readMuseAccount(legacyHost as never, broken)).toBeUndefined();
+    const unsupported = {
+      initializeResult: { experimentalApi: true },
+      request: vi.fn(async () => {
+        throw new MspError({
+          code: -32601,
+          message: "usage/refresh is unknown",
+          data: { kind: "methodNotFound" },
+        });
+      }),
+    };
+    expect(await readMuseAccount(unsupported as never, broken)).toBeUndefined();
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await expect(readMuseAccount(legacyHost as never, broken, cancelled.signal)).rejects.toThrow(
+      "Muse Code command failed",
+    );
+  });
+
+  it("accepts the recorded Muse Code 1.5.0 `muse usage --json` envelope", async () => {
+    // The response that made every Muse 1.5.0 account unavailable.
+    const fixture = await setup("legacy-envelope");
+    const result = await fixture.driver.inspect(fixture.inspection);
+    expect(result).toMatchObject({ status: "ready" });
+    if (result.status !== "ready") throw new Error("Expected ready inspection");
+    expect(result.connections?.[0]).not.toHaveProperty("usage");
+  });
+
+  it("skips the Meta login check for a Meta API key", async () => {
+    const fixture = await setup("logged-out");
+    const context = {
+      ...fixture.inspection,
+      providerState: {
+        ...fixture.inspection.providerState,
+        kind: "isolated" as const,
+        providerHomeDirectory: join(fixture.inspection.workingDirectory, "isolated"),
+      },
+    };
+    const flow = await fixture.driver.authenticate(context, { methodId: "muse-api-key" });
+    if (flow.status !== "pending") throw new Error("Expected key setup");
+    await flow.submit?.("fake-muse-key");
+    // The fake lists no models while signed out; the key itself is what is checked here.
+    expect(await fixture.driver.inspect(context)).toMatchObject({ status: "unavailable" });
+    const messages = await fixture.messages();
+    expect(messages.some((entry) => entry.message?.method === "usage/refresh")).toBe(false);
+    expect(messages.some((entry) => entry.argv?.includes("usage"))).toBe(false);
+  });
+});
+
+describe("Muse Code usage-limit reset", () => {
+  const now = Date.parse("2026-12-16T12:00:00.000Z");
+  const usage = (windowPercent: number, weeklyPercent: number) => ({
+    observedAtMs: now,
+    tier: "tier_pro_v2",
+    weekly: { resetsAtMs: Date.parse("2026-12-20T00:00:00.000Z"), usedPercent: weeklyPercent },
+    window: {
+      resetsAtMs: Date.parse("2026-12-16T15:00:00.000Z"),
+      usedPercent: windowPercent,
+      windowDurationMins: 300,
+    },
+  });
+
+  it("waits only for exhausted windows, never a healthy window's later reset", () => {
+    expect(museUsageLimitResetAt(usage(100, 40), now)).toBe("2026-12-16T15:00:00.000Z");
+    expect(museUsageLimitResetAt(usage(100, 100), now)).toBe("2026-12-20T00:00:00.000Z");
+    expect(museUsageLimitResetAt(usage(20, 40), now)).toBeUndefined();
+  });
+
+  it("uses the refusal's own quota and named reset, ignoring resets already past", () => {
+    expect(
+      museUsageLimitResetAt(undefined, now, {
+        quotaResetsAtMs: Date.parse("2026-12-16T13:00:00.000Z"),
+      }),
+    ).toBe("2026-12-16T13:00:00.000Z");
+    expect(
+      museUsageLimitResetAt(undefined, now, {
+        message: "429 quota exceeded; resets at 2026-12-17T08:30:00Z",
+      }),
+    ).toBe("2026-12-17T08:30:00.000Z");
+    expect(
+      museUsageLimitResetAt(undefined, now, {
+        quotaResetsAtMs: Date.parse("2026-12-16T11:00:00.000Z"),
+      }),
+    ).toBeUndefined();
   });
 });
 
@@ -478,7 +627,193 @@ describe("Muse Code sessions", () => {
     expect(await observer.waitFor("run.failed")).toMatchObject({
       data: {
         code: "harness_usage_limit",
-        message: expect.stringContaining("2027-01-15T13:00:00.000Z"),
+        message: expect.stringContaining("2100-01-01T00:00:00.000Z"),
+        retryable: false,
+      },
+    });
+    await session.stop();
+    await adapter.close();
+  });
+
+  it.each([
+    {
+      scenario: "quota-typed",
+      code: "harness_usage_limit",
+      message: expect.stringContaining("2100-01-01T00:00:00.000Z"),
+    },
+    {
+      scenario: "auth-required-turn",
+      code: "authentication_required",
+      message: "Your Meta session ended.",
+    },
+    {
+      scenario: "auth-required-quota-words",
+      code: "authentication_required",
+      message: "Log in again to keep using your plan quota.",
+    },
+  ])("classifies Muse's typed $scenario refusal by its type, not its words", async (expected) => {
+    const fixture = await setup(expected.scenario);
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("try"));
+    expect(await observer.waitFor("run.failed")).toMatchObject({
+      data: { code: expected.code, message: expected.message, retryable: false },
+    });
+    await session.stop();
+    await adapter.close();
+  });
+
+  it("reports a refusal's reset in the account's next inspection until it passes", async () => {
+    const fixture = await setup("quota-typed");
+    const before = await fixture.driver.inspect(fixture.inspection);
+    if (before.status !== "ready") throw new Error("Expected ready inspection");
+    expect(before.connections?.[0]?.usage?.limitReached).toBe(false);
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("try"));
+    await observer.waitFor("run.failed");
+    await session.stop();
+    await adapter.close();
+    // Muse's own reading still looks healthy; the refusal's typed reset is the fact that dates it.
+    const after = await fixture.driver.inspect(fixture.inspection);
+    if (after.status !== "ready") throw new Error("Expected ready inspection");
+    expect(after.connections?.[0]?.usage).toMatchObject({
+      limitReached: true,
+      windows: expect.arrayContaining([
+        { label: "quota", resetsAt: "2100-01-01T00:00:00.000Z", usedPercent: 100 },
+      ]),
+    });
+    // Another account on the same computer is not touched.
+    const other = await setup("happy");
+    const elsewhere = await other.driver.inspect(other.inspection);
+    if (elsewhere.status !== "ready") throw new Error("Expected ready inspection");
+    expect(elsewhere.connections?.[0]?.usage?.limitReached).toBe(false);
+  });
+
+  it("reports a refusal's reset that passed before the next inspection, once, as the refusal saw it", async () => {
+    const fixture = await setup("quota-typed-soon");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("try"));
+    const failedAt = Date.now();
+    await observer.waitFor("run.failed");
+    await session.stop();
+    await adapter.close();
+    // The next inspection comes after the short limit has passed.
+    const later = Date.now() + 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    let first: Awaited<ReturnType<typeof fixture.driver.inspect>>;
+    try {
+      first = await fixture.driver.inspect(fixture.inspection);
+    } finally {
+      clock.mockRestore();
+    }
+    if (first.status !== "ready") throw new Error("Expected ready inspection");
+    const usage = first.connections?.[0]?.usage;
+    expect(usage).toMatchObject({ limitReached: true, windows: [{ label: "quota" }] });
+    // As of the refusal, so the reset still reads as ahead of it.
+    expect(Date.parse(usage!.observedAt)).toBeLessThanOrEqual(failedAt + 1_000);
+    expect(Date.parse(usage!.windows[0]!.resetsAt!)).toBeGreaterThan(Date.parse(usage!.observedAt));
+    const second = await fixture.driver.inspect(fixture.inspection);
+    if (second.status !== "ready") throw new Error("Expected ready inspection");
+    expect(second.connections?.[0]?.usage?.limitReached).toBe(false);
+  });
+
+  it("reports a fresh reading that finds the account still limited after a refusal's reset passed", async () => {
+    const fixture = await setup("quota-typed-soon-weekly-spent");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("try"));
+    await observer.waitFor("run.failed");
+    await session.stop();
+    await adapter.close();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    let inspection: Awaited<ReturnType<typeof fixture.driver.inspect>>;
+    try {
+      inspection = await fixture.driver.inspect(fixture.inspection);
+    } finally {
+      clock.mockRestore();
+    }
+    if (inspection.status !== "ready") throw new Error("Expected ready inspection");
+    // The week's spent window dates the pause, never the short limit that has passed.
+    const usage = inspection.connections?.[0]?.usage;
+    expect(usage?.windows.map((window) => window.label)).not.toContain("quota");
+    expect(usage?.windows).toContainEqual(
+      expect.objectContaining({
+        resetsAt: new Date(1_800_604_800_000).toISOString(),
+        usedPercent: 100,
+      }),
+    );
+  });
+
+  it("forgets a refusal once the profile signs in with something else", async () => {
+    const fixture = await setup("quota-typed");
+    const isolated = {
+      ...fixture.inspection,
+      providerState: {
+        ...fixture.inspection.providerState,
+        kind: "isolated" as const,
+        providerHomeDirectory: join(fixture.inspection.workingDirectory, "isolated"),
+      },
+    };
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("try"));
+    await observer.waitFor("run.failed");
+    await session.stop();
+    await adapter.close();
+    const refused = await fixture.driver.inspect(isolated);
+    if (refused.status !== "ready") throw new Error("Expected ready inspection");
+    expect(refused.connections?.[0]?.usage?.limitReached).toBe(true);
+    const flow = await fixture.driver.authenticate(isolated, { methodId: "muse-api-key" });
+    if (flow.status !== "pending") throw new Error("Expected key setup");
+    await flow.submit?.("fake-muse-key");
+    await fixture.driver.logout(isolated);
+    const after = await fixture.driver.inspect(isolated);
+    if (after.status !== "ready") throw new Error("Expected ready inspection");
+    expect(after.connections?.[0]?.usage?.limitReached).toBe(false);
+  });
+
+  it("keeps Muse's own account instruction when a login has no plan or payment method", async () => {
+    const fixture = await setup("payment-required");
+    const adapter = await fixture.driver.create({
+      config: {},
+      instanceId: fixture.context.harnessInstanceId,
+      sourceId: "meta",
+    });
+    const session = await adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("try"));
+    expect(await observer.waitFor("run.failed")).toMatchObject({
+      data: {
+        code: "authentication_required",
+        message:
+          "Muse Code requires a payment method; subscribe at https://accountscenter.meta.com/muse_code/?ep=no_payg, then log in again.",
         retryable: false,
       },
     });

@@ -41,6 +41,7 @@ import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
+import { UsageLimitResume } from "../agents/usage-limit-resume.js";
 import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
 import { type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PluginChange } from "@opensteer/protocol";
@@ -2508,6 +2509,8 @@ export async function createHostRuntime(
           // Every accepted capture, including a manual refresh, has already
           // reconciled its evidence with any provider refusal in the store. The account's own
           // warning settles first, so an agent told its sign-in is done reads the account clear.
+          // A new reading may date when a task paused by a usage limit can continue.
+          if (store.requests.mayNeedHomeAuth(harnessInstanceId)) deadlines?.wake();
           void (async () => {
             if (status === "ready" && store.requests.mayNeedHomeAuth(harnessInstanceId))
               await settleAccountRequests(harnessInstanceId, {
@@ -2607,6 +2610,7 @@ export async function createHostRuntime(
               catalogs: harnessCatalogs,
               environmentId: reaction.environmentId,
               failureCode: harnessUsageLimitFailureCode,
+              harnessInstanceId: reaction.harnessInstanceId,
               runners: runnerRegistry,
               signal: AbortSignal.timeout(30_000),
             }).catch((error: unknown) =>
@@ -4121,6 +4125,9 @@ export async function createHostRuntime(
       if (authReason === "signed-out") {
         // Let local status catch up. A repeated ready cannot erase a refusal.
         catalogConvergence?.owe(run.harnessInstanceId);
+      } else {
+        // Its account's reading may already date the reset.
+        deadlines?.wake();
       }
     };
     async function settleAccountRequests(
@@ -5967,14 +5974,32 @@ export async function createHostRuntime(
     );
     executionLeaseLoop = executionLeases;
     executionLeases.start();
+    // A task paused by a usage limit continues once its account's reading says the limit reset.
+    const usageLimitResume = new UsageLimitResume({
+      asks: () => store.requests.pendingUsageLimitAsks(),
+      catalog: (environmentId, harnessInstanceId) =>
+        store.getHarnessCatalog(environmentId, harnessInstanceId),
+      date: (requestId, resumesAt) => store.requests.dateUsageLimitAsk(requestId, resumesAt),
+      resume: async (harnessInstanceId, threadId, requestIds, now) => {
+        const { requests } = await store.requests.settleHomeAuthForHarness(harnessInstanceId, {
+          threadId,
+          requestIds,
+          includeUsageLimit: true,
+          usageResetBy: now,
+        });
+        if (requests.length > 0) notifyIntegrationContinuations();
+        return requests.length;
+      },
+    });
     deadlines = new RequestDeadlines({
       ...(options.executionClock ? { clock: options.executionClock } : {}),
       next: async () => {
-        const [stored, local] = [
+        const times = [
           await store.requests.nextDeadline(),
           passwordSignIns.nextDeadline(),
-        ];
-        return !local || (stored && stored <= local) ? stored : local;
+          await usageLimitResume.next(),
+        ].filter((time): time is Date => time !== null && time !== undefined);
+        return times.length > 0 ? new Date(Math.min(...times.map((time) => time.getTime()))) : null;
       },
       // Progress is what these sweeps settled, never another writer's commit.
       settle: (now) =>
@@ -5983,6 +6008,7 @@ export async function createHostRuntime(
           () => store.requests.expirePasswordSignIns(now),
           async () => (await store.expireThreadInputLeases()).settled,
           () => devices.computerAppApprovals.expireComputerAppSetupRequests(),
+          () => usageLimitResume.settle(now),
         ]),
       onError: reportMutationFailure,
     });

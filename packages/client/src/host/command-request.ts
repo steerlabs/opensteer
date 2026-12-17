@@ -200,6 +200,11 @@ export interface CommandRequestView {
     readonly action?: PersonalCommandAction;
     readonly screen: { readonly id: string; readonly label: string } | null;
   } | null;
+  /**
+   * Something only the person does in Opensteer, such as signing in or pairing Chrome: a short
+   * notice with its one action, never a proposal to review. The action's own screen shows the rest.
+   */
+  readonly notice: boolean;
   readonly state: CommandRequestState;
   /** What the buttons do while it waits; what became of it after. */
   readonly line: string;
@@ -418,7 +423,11 @@ export function commandRequestView(
             : part.proposer.kind === "program"
               ? commandRequestWords.firingOwn
               : commandRequestWords.continuesTask,
-    gives: part.gives === null ? null : outsideProse(part.gives).replace(/\n/gu, " "),
+    // Signing in is the whole of what it gives; the account is chosen on the sign-in screen.
+    gives:
+      part.gives === null || part.type === "harness.authentication.begin"
+        ? null
+        : outsideProse(part.gives).replace(/\n/gu, " "),
     agentWords: part.agentReason
       ? {
           label: `${capital(who(part.proposer))} says (its own words, not checked by Opensteer)`,
@@ -433,6 +442,7 @@ export function commandRequestView(
       meaning: meaningOf(row.path, row.value),
     })),
     personOnly,
+    notice: personal !== null,
     state,
     line:
       pending && personal

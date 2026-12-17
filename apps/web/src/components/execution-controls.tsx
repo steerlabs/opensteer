@@ -52,7 +52,7 @@ interface ExecutionControlsProps {
     reviewed?: ReviewedChoice,
   ) => Promise<boolean | void> | boolean | void;
   onAuthenticate?: ((placement: ThreadPlacementOption) => void) | undefined;
-  onRefresh?: ((placement: ThreadPlacementOption) => Promise<void>) | undefined;
+  onRefresh?: ((placement: ThreadPlacementOption) => Promise<unknown>) | undefined;
   placements: readonly ThreadPlacementOption[];
   preferences: ExecutionPreferences;
   /** True while the Host realtime connection is connecting or recovering. */

@@ -9,9 +9,18 @@ import {
   type RequestSettlement,
 } from "@opensteer/core";
 import { deviceCapabilityName } from "@opensteer/client/computers";
-import { removedDeviceForId, removedDeviceLabel, signedOutTaskHelp } from "@opensteer/client/host";
+import {
+  pausedTaskView,
+  removedDeviceForId,
+  removedDeviceLabel,
+  threadPlacementOptions,
+  type ExecutionSelection,
+  type HostClient,
+  type ThreadPlacementOption,
+} from "@opensteer/client/host";
+import { useHostSelector, useThreadRow } from "@opensteer/client/react";
 import { deviceAccess, type MachineSummary, type RemovedDeviceSummary } from "@opensteer/protocol";
-import type { ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { color, radius, space } from "../theme.js";
 import { AppText, Notice, StatusDot } from "../ui/primitives.js";
@@ -55,67 +64,105 @@ export interface UnifiedRequestBodyProps {
   readonly settlement: RequestSettlement;
   readonly onDecline: () => void;
   readonly onTurnOnSwitch?: (deviceId: string, capability: DeviceCapabilitySwitch) => void;
-  readonly onOpenAiAccounts?: () => void;
-  readonly onSwitchEngine?: (harnessInstanceId: string, label: string) => void;
 }
 
 /**
- * Unified Mobile Request sheet body driven by `request.settlement` (`device-needs` and
- * `home-auth`). Renders live checklist progress, inline switch toggles for `any-client`
- * needs, engine switching for AI auth/limit pauses, and crisp "Waiting for <Mac>" /
- * "Finish on <Mac>" status for Mac-bound steps.
+ * A task its AI account could not run: signed out, or out of usage. The sheet's title says which;
+ * `pausedTaskView` says the one line under it and the ways forward, each one pill.
+ */
+export function PausedTaskBody(props: {
+  readonly canRespond: boolean;
+  readonly hostClient: HostClient;
+  readonly pendingId: string | null;
+  readonly request: Request;
+  /** A `home-auth` settlement: the account the task could not run on, and why. */
+  readonly settlement: RequestSettlement;
+  readonly onDecline: () => void;
+  /** This client's own sign-in for the account; absent where none can run. */
+  readonly onSignIn?: () => void;
+  /** Moves the task to an account with capacity; the Home continues it once moved. */
+  readonly onSwitchAccount: (selection: ExecutionSelection) => Promise<void>;
+  /**
+   * Reads the account again, for a sign-in made outside Opensteer; answers whether it was read,
+   * a failure having been shown already.
+   */
+  readonly onCheckAgain: (placement: ThreadPlacementOption) => Promise<boolean>;
+}): ReactNode {
+  const { canRespond, hostClient, pendingId } = props;
+  const environments = useHostSelector(hostClient, (snapshot) => snapshot.environments);
+  const harnesses = useHostSelector(hostClient, (snapshot) => snapshot.harnesses);
+  const placements = useMemo(
+    () => threadPlacementOptions(environments, harnesses),
+    [environments, harnesses],
+  );
+  const thread = useThreadRow(hostClient, props.request.originatingThreadId);
+  const [checked, setChecked] = useState(false);
+  const view = pausedTaskView({
+    canSignIn: props.onSignIn !== undefined,
+    checked,
+    placements,
+    settlement: props.settlement,
+    thread,
+  });
+  const { checkAgain, switchTo } = view;
+  const blocked = !canRespond || pendingId !== null;
+  return (
+    <View style={styles.container}>
+      {view.note === null ? null : (
+        <AppText role="secondary" tone="soft">
+          {view.note}
+        </AppText>
+      )}
+      <AnswerRow>
+        {view.signIn && props.onSignIn ? (
+          <AnswerPill
+            disabled={blocked}
+            label={view.signIn.buttonLabel}
+            onPress={props.onSignIn}
+            tone="primary"
+          />
+        ) : null}
+        {switchTo ? (
+          <AnswerPill
+            busy={pendingId === "paused-switch"}
+            disabled={blocked}
+            label={`Switch to ${switchTo.accountName}`}
+            onPress={() => void props.onSwitchAccount(switchTo.selection)}
+            tone="primary"
+          />
+        ) : null}
+        {checkAgain ? (
+          <AnswerPill
+            busy={pendingId === "paused-check"}
+            disabled={blocked}
+            label="Check again"
+            onPress={() =>
+              void props.onCheckAgain(checkAgain).then((read) => {
+                if (read) setChecked(true);
+              })
+            }
+            tone="secondary"
+          />
+        ) : null}
+        <AnswerPill
+          busy={pendingId === "unified-decline"}
+          disabled={pendingId !== null}
+          label={view.declineLabel}
+          onPress={props.onDecline}
+          tone="secondary"
+        />
+      </AnswerRow>
+    </View>
+  );
+}
+
+/**
+ * Unified Mobile Request sheet body driven by a `device-needs` `request.settlement`. Renders live
+ * checklist progress, inline switch toggles for `any-client` needs, and crisp "Waiting for <Mac>"
+ * / "Finish on <Mac>" status for Mac-bound steps.
  */
 export function UnifiedRequestBody(props: UnifiedRequestBodyProps): ReactNode {
   const { canRespond, machines, pendingId, settlement } = props;
-
-  if (settlement.subjectKind === "home-auth") {
-    const isLimit = settlement.authReason === "usage-limit";
-    const fallbacks = settlement.fallbackHarnesses ?? [];
-    return (
-      <View style={styles.container}>
-        <Notice
-          title={
-            isLimit ? "Usage limit reached" : (settlement.externalAction?.label ?? "Sign in needed")
-          }
-          detail={
-            isLimit
-              ? "Your task paused until you sign in with another account or switch AI engines."
-              : signedOutTaskHelp
-          }
-          tone="neutral"
-        />
-        <AnswerRow>
-          {props.onOpenAiAccounts ? (
-            <AnswerPill
-              disabled={!canRespond || pendingId !== null}
-              label={settlement.externalAction?.label ?? "Open AI accounts"}
-              onPress={props.onOpenAiAccounts}
-              tone="primary"
-            />
-          ) : null}
-          {props.onSwitchEngine
-            ? fallbacks.map((fallback) => (
-                <AnswerPill
-                  busy={pendingId === `engine:${fallback.harnessInstanceId}`}
-                  disabled={!canRespond || pendingId !== null}
-                  key={fallback.harnessInstanceId}
-                  label={`Use ${fallback.label}`}
-                  onPress={() => props.onSwitchEngine?.(fallback.harnessInstanceId, fallback.label)}
-                  tone="secondary"
-                />
-              ))
-            : null}
-          <AnswerPill
-            busy={pendingId === "unified-decline"}
-            disabled={pendingId !== null}
-            label="Dismiss"
-            onPress={props.onDecline}
-            tone="secondary"
-          />
-        </AnswerRow>
-      </View>
-    );
-  }
 
   const deviceId = settlement.deviceId ?? null;
   const machine = deviceId ? machines.find((entry) => entry.id === deviceId) : undefined;

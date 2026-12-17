@@ -700,6 +700,11 @@ export const RequestSettlementSchema = z.object({
     .optional(),
   stepUp: z.boolean().optional(),
   expiresAt: IsoDateTimeSchema.nullable().optional(),
+  /**
+   * When the Home continues a task its usage limit paused, by the account's reading of the reset.
+   * Absent until a reading dates the reset; the time every client says is this one.
+   */
+  resumesAt: IsoDateTimeSchema.optional(),
   externalAction: RequestExternalActionSchema.optional(),
 });
 export type RequestSettlement = z.infer<typeof RequestSettlementSchema>;
