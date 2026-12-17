@@ -197,8 +197,11 @@ it("records one connected notice per joining Mac/phone, Android screen helper's 
   });
   expect(agentDecision.answer).toBe("not_found");
 
-  // Expired notices (>7 days) are excluded from reads.
-  const afterSevenDays = new Date(Date.parse(connectedAt) + deviceConnectedNoticeLifetimeMs + 1000);
+  // Expired notices (>7 days) are excluded from reads, the phone's later one included.
+  const lastConnectedAt = Math.max(
+    ...(afterAgentPhone.data.data.notices ?? []).map((notice) => Date.parse(notice.connectedAt)),
+  );
+  const afterSevenDays = new Date(lastConnectedAt + deviceConnectedNoticeLifetimeMs + 1000);
   await expect(
     host.store.listDeviceConnectedNotices(host.ownerId, afterSevenDays),
   ).resolves.toEqual([]);
