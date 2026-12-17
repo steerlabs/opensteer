@@ -27,3 +27,35 @@ export function openDeliveryProbe(database: Kysely<DatabaseSchema>) {
     .where("status", "in", literals(claimableDeliveryStatuses))
     .limit(1);
 }
+
+/**
+ * When the Host should next settle a delivery lease: just after the earliest open lease runs out,
+ * or now while a delivery waits past the attempt ceiling. Null while no lease is open and none
+ * waits past the ceiling: nothing is due. Its statuses are literals, as in the probe, so this
+ * read too probes the claimable index under any plan. The ceiling is a filter on the rows the
+ * index finds and not part of its predicate, so it may stay a parameter.
+ */
+export function deliveryLeaseDeadline(
+  database: Kysely<DatabaseSchema>,
+  now: Date,
+  attemptCeiling: number,
+) {
+  return database
+    .selectFrom("bridgeDeliveries")
+    .select(
+      sql<Date | null>`min(case
+        when status in ('leased', 'attempt-started')
+          then claim_expires_at + interval '1 millisecond'
+        else ${now}::timestamptz
+      end)`.as("deadline"),
+    )
+    .where((eb) =>
+      eb.or([
+        eb("status", "in", literals(["leased", "attempt-started"] as const)),
+        eb.and([
+          eb("status", "in", literals(["pending", "retryable-failed"] as const)),
+          eb("attempts", ">=", attemptCeiling),
+        ]),
+      ]),
+    );
+}

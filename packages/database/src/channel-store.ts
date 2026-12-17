@@ -8,7 +8,7 @@ import {
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
 import { jsonValue } from "./store-primitives.js";
-import { openDeliveryProbe } from "./delivery-claim-reads.js";
+import { deliveryLeaseDeadline, openDeliveryProbe } from "./delivery-claim-reads.js";
 import { chatAccountState, connectionState, liveConnection } from "./connection-liveness.js";
 import { noticeDeadChatMessage } from "./bridge-ingress.js";
 import { createHash, randomBytes } from "node:crypto";
@@ -1046,6 +1046,29 @@ export class ChannelStore {
   }
 
   /**
+   * Settles what a claim would settle once a lease has run out, for when no runtime is asking for
+   * work, and says when to look again: just after the next lease runs out, or now while one is
+   * past the retry limit. Nothing is settled while this Home may not start work, as at a claim.
+   */
+  async settleDeliveryLeases(asOf: Date): Promise<Date | null> {
+    const deadline = async (now: Date) =>
+      (
+        await deliveryLeaseDeadline(
+          this.#database,
+          now,
+          deliveryAttemptCeiling,
+        ).executeTakeFirstOrThrow()
+      ).deadline;
+    const due = await deadline(asOf);
+    if (!due || due.getTime() > asOf.getTime()) return due;
+    await commitPersonalMutation(this.#database, async (transaction) => {
+      if (await homeWorkHeldAtClaim(transaction)) return;
+      await settleExpiredDeliveryClaims(transaction, asOf);
+    });
+    return deadline(asOf);
+  }
+
+  /**
    * The next message a messaging runtime may send: a bridge's reply or notice, in order within
    * its conversation, while the bridge is live and its account connected. A send whose lease ran
    * out may have happened: it becomes `unknown` and is never handed out again.
@@ -1060,37 +1083,7 @@ export class ChannelStore {
       // leaves it: every reply waits, unclaimed, for when it may.
       if (await homeWorkHeldAtClaim(transaction)) return null;
       const now = new Date();
-      await transaction
-        .updateTable("bridgeDeliveries")
-        .set({
-          claimExpiresAt: null,
-          claimOwner: null,
-          claimTokenHash: null,
-          lastError: "The send's outcome is unknown: its runtime stopped answering",
-          status: "unknown",
-          updatedAt: now,
-        })
-        .where("status", "=", "attempt-started")
-        .where("claimExpiresAt", "<", now)
-        .execute();
-      await transaction
-        .updateTable("bridgeDeliveries")
-        .set({ lastError: "Channel delivery retry limit reached", status: "dead", updatedAt: now })
-        .where("status", "in", ["pending", "retryable-failed"])
-        .where("attempts", ">=", deliveryAttemptCeiling)
-        .execute();
-      await transaction
-        .updateTable("bridgeDeliveries")
-        .set({
-          claimExpiresAt: null,
-          claimOwner: null,
-          claimTokenHash: null,
-          status: "pending",
-          updatedAt: now,
-        })
-        .where("status", "=", "leased")
-        .where("claimExpiresAt", "<", now)
-        .execute();
+      await settleExpiredDeliveryClaims(transaction, now);
       const row = await transaction
         .selectFrom("bridgeDeliveries")
         .innerJoin(
@@ -1332,6 +1325,48 @@ export class ChannelStore {
       .executeTakeFirst();
     if (result.numUpdatedRows !== 1n) throw staleClaim("delivery");
   }
+}
+
+/**
+ * What a claim settles first: a send whose lease ran out after it started may have happened and
+ * becomes `unknown`; one past the retry limit is dead; a lease that ran out before its send
+ * started goes back to wait.
+ */
+async function settleExpiredDeliveryClaims(
+  transaction: Transaction<DatabaseSchema>,
+  now: Date,
+): Promise<void> {
+  await transaction
+    .updateTable("bridgeDeliveries")
+    .set({
+      claimExpiresAt: null,
+      claimOwner: null,
+      claimTokenHash: null,
+      lastError: "The send's outcome is unknown: its runtime stopped answering",
+      status: "unknown",
+      updatedAt: now,
+    })
+    .where("status", "=", "attempt-started")
+    .where("claimExpiresAt", "<", now)
+    .execute();
+  await transaction
+    .updateTable("bridgeDeliveries")
+    .set({ lastError: "Channel delivery retry limit reached", status: "dead", updatedAt: now })
+    .where("status", "in", ["pending", "retryable-failed"])
+    .where("attempts", ">=", deliveryAttemptCeiling)
+    .execute();
+  await transaction
+    .updateTable("bridgeDeliveries")
+    .set({
+      claimExpiresAt: null,
+      claimOwner: null,
+      claimTokenHash: null,
+      status: "pending",
+      updatedAt: now,
+    })
+    .where("status", "=", "leased")
+    .where("claimExpiresAt", "<", now)
+    .execute();
 }
 
 /**

@@ -1,7 +1,7 @@
 import { createChannelId, type ChannelConversationId } from "@opensteer/channel-core";
 import { CompiledQuery, sql, type Kysely } from "kysely";
 import { expect } from "vitest";
-import { openDeliveryProbe } from "./delivery-claim-reads.js";
+import { deliveryLeaseDeadline, openDeliveryProbe } from "./delivery-claim-reads.js";
 import type { DatabaseSchema } from "./schema.js";
 import { describeStore, testMessagingRunnerId } from "./store.integration.test-support.js";
 
@@ -110,5 +110,13 @@ describeStore("an empty delivery claim on a Home with a long history", (it) => {
     const probe = openDeliveryProbe(database).compile();
     expectClaimableIndex(await customPlan(database, probe));
     expectClaimableIndex(await genericPlan(database, probe));
+
+    // The Host's drain asks the same history when the next lease runs out: nothing is open, so
+    // nothing is due, and its read probes the same index under both plans too (20 is the attempt
+    // ceiling in channel-store.ts).
+    expect(await bridge.channels.settleDeliveryLeases(new Date())).toBeNull();
+    const deadline = deliveryLeaseDeadline(database, new Date(), 20).compile();
+    expectClaimableIndex(await customPlan(database, deadline));
+    expectClaimableIndex(await genericPlan(database, deadline));
   });
 });

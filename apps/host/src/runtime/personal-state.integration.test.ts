@@ -303,10 +303,12 @@ it("runs no PostgreSQL queries from idle queue and execution owners for five min
   const continuationPlanned = Promise.withResolvers<void>();
   const failuresPlanned = Promise.withResolvers<void>();
   const onError = vi.fn();
-  const nextIngressDeadline = channelStore.nextIngressDeadline.bind(channelStore);
+  // The channel drain's pass ends with this read (after the ingress deadline): the startup reads
+  // are done when it returns.
+  const settleDeliveryLeases = channelStore.settleDeliveryLeases.bind(channelStore);
   const nextContinuationDeadline = store.requests.nextContinuationDeadline.bind(store.requests);
-  vi.spyOn(channelStore, "nextIngressDeadline").mockImplementation(async (asOf) => {
-    const result = await nextIngressDeadline(asOf);
+  vi.spyOn(channelStore, "settleDeliveryLeases").mockImplementation(async (asOf) => {
+    const result = await settleDeliveryLeases(asOf);
     channelPlanned.resolve();
     return result;
   });
