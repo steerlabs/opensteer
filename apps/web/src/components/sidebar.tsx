@@ -21,10 +21,7 @@ import {
 } from "react";
 import { Link, useLocation } from "react-router";
 import type { TabStrip, TabStripEntry } from "@opensteer/client/host";
-import type {
-  DeploymentAccessSnapshot,
-  DesktopDeploymentSummary,
-} from "@opensteer/protocol/desktop";
+import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
 import {
   allTabs,
   browserSiteLabel,
@@ -155,7 +152,6 @@ import { SidebarFooter } from "./workspace/sidebar-footer.js";
 export interface SidebarProps {
   collapsed: boolean;
   deploymentAccess: DeploymentAccessSnapshot | null;
-  desktopDeployment: DesktopDeploymentSummary | null;
   desktopWindowChrome: boolean;
   hostClient: HostClient;
   mobileOpen: boolean;
@@ -177,7 +173,6 @@ export interface SidebarProps {
 export function Sidebar({
   collapsed,
   deploymentAccess,
-  desktopDeployment,
   desktopWindowChrome,
   hostClient,
   mobileOpen,
@@ -1123,7 +1118,6 @@ export function Sidebar({
 
       <SidebarFooter
         deploymentAccess={deploymentAccess}
-        desktopDeployment={desktopDeployment}
         hostClient={hostClient}
         onCloseMobile={onCloseMobile}
       />

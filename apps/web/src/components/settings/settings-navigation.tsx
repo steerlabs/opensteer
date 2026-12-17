@@ -260,7 +260,7 @@ export function SettingsNavigation({
 }
 
 /**
- * The foot of Settings: where the agents run and how that computer is, in the sidebar's words.
+ * The foot of Settings: where the agents run and how that computer is.
  * It opens Settings › Devices, where Change… moves them; nothing here switches anything. With
  * nobody signed in to the app's account it says nothing.
  */

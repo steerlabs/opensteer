@@ -1261,7 +1261,6 @@ export function AppShell({
                   <ShellSidebar
                     collapsed={!mobileNavigation && sidebarCollapsed}
                     deploymentAccess={deploymentAccess}
-                    desktopDeployment={desktopDeployment}
                     desktopWindowChrome={desktopWindowChrome}
                     hostClient={hostClient}
                     mobile={mobileNavigation}

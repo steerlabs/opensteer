@@ -421,7 +421,7 @@ html.sidebar-drawer-open body {
 
 /* A reader with no task yet: what tasks are, and requests to try in Chat. */
 
-/* The foot of the sidebar: where the agents run, then the person, whose menu holds Settings.
+/* The foot of the sidebar: the person, whose menu holds Settings.
    Its line is the one Tabs rises from. Connection trouble is the pill's, never this row's. */
 .sidebar__footer {
   border-top: 1px solid var(--line);
@@ -496,30 +496,6 @@ html.sidebar-drawer-open body {
   transform: rotate(180deg);
 }
 
-/* Where the agents run: a quiet line above the person that opens Settings › Devices. */
-.sidebar__where {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  width: 100%;
-  min-height: var(--control-height);
-  margin: 0 0 var(--space-4);
-  padding: var(--space-6) var(--space-10);
-  border-radius: var(--radius-sm);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.3;
-  text-align: start;
-  transition:
-    background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
-}
-
-.sidebar__where:hover {
-  background: var(--fill-quiet);
-  color: var(--text-soft);
-}
-
 /* An item that opens the website says so with a small mark at its end. */
 .sidebar__me-external {
   width: 12px;
@@ -527,13 +503,6 @@ html.sidebar-drawer-open body {
   flex: none;
   margin-left: auto;
   color: var(--muted);
-}
-
-.sidebar__where-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* As wide as the person's button it opens from, however narrow the sidebar. */
