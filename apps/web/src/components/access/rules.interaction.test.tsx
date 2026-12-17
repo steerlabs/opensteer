@@ -423,12 +423,18 @@ it("keeps the Mac off until a retried setup has replaced partially saved choices
 });
 
 it("finishes setup when the reply to turning the Mac on is lost but it was turned on", async () => {
-  for (const lands of [true, false]) {
+  // Only a lost reply to the last save, the Mac's own access, can be settled by reading it back.
+  // One that narrows the Mac is saved first, so its lost reply stops setup there.
+  for (const { from, lands, finishes } of [
+    { from: "none", lands: true, finishes: true },
+    { from: "none", lands: false, finishes: false },
+    { from: "allow", lands: true, finishes: false },
+  ] as const) {
     client?.dispose();
     start();
-    await client.setAccess({ kind: "device", deviceId: macBook, access: "none" });
+    await client.setAccess({ kind: "device", deviceId: macBook, access: from });
     const save = client.setAccess;
-    vi.spyOn(client, "setAccess").mockImplementation(async (change, revision) => {
+    const saves = vi.spyOn(client, "setAccess").mockImplementation(async (change, revision) => {
       if (change.kind !== "device" || change.access !== "ask") return save(change, revision);
       if (lands) await save(change, revision);
       throw new HostTransportError("unreachable", { outcomeUnknown: true });
@@ -438,10 +444,10 @@ it("finishes setup when the reply to turning the Mac on is lost but it was turne
       { kind: "device", deviceId: macBook, access: "ask" },
     );
     const setup = applySetupRules(client, draft, macBook);
-    // Turned on, every choice was saved: nothing is left for a retry to do.
-    if (lands) await expect(setup).resolves.toBeUndefined();
+    if (finishes) await expect(setup).resolves.toBeUndefined();
     else await expect(setup).rejects.toThrow();
     expect(air(await client.getAccess()).access).toBe(lands ? "ask" : "none");
+    if (from === "allow") expect(saves).toHaveBeenCalledTimes(1);
   }
 });
 

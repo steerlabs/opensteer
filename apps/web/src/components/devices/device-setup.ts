@@ -54,8 +54,6 @@ export interface DeviceSetupPorts {
   readonly applyAccess: (runnerId: string, access: DeviceInitialAccess) => Promise<void>;
 }
 
-export type DeviceSetupStage = "checking" | "joining";
-
 type DeviceSetupResult =
   | { readonly ok: true; readonly runnerId: string }
   | { readonly ok: false; readonly cause: FinishSetupCause; readonly runnerId: string | null };
@@ -71,12 +69,10 @@ export async function setUpThisDevice(
     /** Already enrolled on this Mac: apply choices and bind without minting another enrollment. */
     readonly enrolledRunnerId?: string | null;
   },
-  onStage: (stage: DeviceSetupStage) => void = () => undefined,
 ): Promise<DeviceSetupResult> {
   let runnerId: string | null = input.enrolledRunnerId ?? null;
   let bindFailure: string | null = null;
   if (runnerId === null) {
-    onStage("checking");
     const mode = await ports.remoteAccessMode().catch(() => null);
     if (mode === "off")
       return {
@@ -85,7 +81,6 @@ export async function setUpThisDevice(
         runnerId: null,
       };
     // Each step is said in the app's words; the ports' own exception text never is.
-    onStage("joining");
     const joined = await runAction(null, {
       label: "add this computer",
       done: "added",

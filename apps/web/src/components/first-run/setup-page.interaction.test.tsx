@@ -584,6 +584,41 @@ it("asks what agents can use here in one wide step, and saves it on Continue", a
   expect(bridge.testNotification).toHaveBeenCalledTimes(1);
 });
 
+it("keeps a change made on another device while the person chooses here", async () => {
+  const { host } = await onHomeWithRules("granted");
+  const main = (await host.getAccess()).devices.find((device) => device.main)!;
+  const other = container.querySelector<HTMLSelectElement>('select[aria-label="Other apps"]')!;
+  await act(async () => {
+    other.value = "ask";
+    other.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  // Meanwhile Slack, which asked first, is turned off for agents from another device.
+  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!;
+  expect(slack.rule).toBe("ask");
+  await act(async () => {
+    await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack.app, rule: "refuse" });
+  });
+  await act(async () => {
+    await vi.waitFor(
+      () =>
+        expect(
+          container.querySelector<HTMLSelectElement>('select[aria-label="Slack"]')?.value,
+        ).toBe("refuse"),
+      loaded,
+    );
+  });
+  expect(other.value).toBe("ask");
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(homeNext).toHaveBeenCalledTimes(1), loaded);
+  });
+  const apps = (await host.getAccess()).devices.find((device) => device.main)!.apps!;
+  expect(apps.own).toBe("ask");
+  expect(apps.set.find((row) => row.app.displayName === "Slack")).toMatchObject({
+    rule: "refuse",
+  });
+});
+
 it("asks macOS for Computer Use after Continue only while it is still missing", async () => {
   await onHomeWithRules("denied");
   await act(async () => button("Continue").click());

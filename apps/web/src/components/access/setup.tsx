@@ -48,8 +48,9 @@ export async function applySetupRules(client: HostClient, draft: AccessView, run
       { label: "save access", done: "saved", happened: "access changed" },
       () => saveAccess(client, latest, change),
     ).catch(async (error: unknown) => {
-      // The last save sets the computer's own access, so finding it set after a reply that never
+      // Where the last save is the computer's own access, finding it set after a reply that never
       // came means every choice was saved: setup finished, and a retry would find nothing to do.
+      // A lost reply to any earlier save, one that narrows the computer included, stops setup.
       if (
         change === changes.at(-1) &&
         change.kind === "device" &&

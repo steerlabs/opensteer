@@ -257,6 +257,35 @@ it("applies what was chosen in the access dialog when this computer is added", a
   expect(access.devices.find((device) => device.deviceId === joined?.id)?.access).toBe("ask");
 });
 
+it("keeps Add and Change off while a retry on a joined computer saves its choices", async () => {
+  const setup = await attach({ remote: "connect", runnerId: null, rules: true });
+  const save = setup.host.setAccess.bind(setup.host);
+  let release = () => undefined as void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let calls = 0;
+  vi.spyOn(setup.host, "setAccess").mockImplementation(async (change, revision) => {
+    calls += 1;
+    // The first attempt joins, then its first save is refused; the retry's first save is slow.
+    if (calls === 1) throw new Error("No answer");
+    if (calls === 2) await held;
+    return save(change, revision);
+  });
+  await render(setup);
+  await waitForText("What agents can use on this computer", "the access picker");
+  await act(async () => button("Add this computer").click());
+  await vi.waitFor(() => expect(button("Add this computer").disabled).toBe(false), {
+    timeout: 3_000,
+  });
+  await act(async () => button("Add this computer").click());
+  await vi.waitFor(() => expect(calls).toBe(2), { timeout: 3_000 });
+  const here = container().querySelector(".join-device--here [role='status']");
+  expect(here?.textContent).toBe("Adding…");
+  expect(button("Adding…").disabled).toBe(true);
+  expect(container().querySelector(".join-access__pick")?.hasAttribute("disabled")).toBe(true);
+  await act(async () => release());
+  await waitForText("Allow Computer Use", "the macOS step");
+});
+
 it("opens the workspace with the fix when Home's Remote access is off, minting nothing", async () => {
   const setup = await attach({ remote: "off", runnerId: null });
   const before = setup.host.getSnapshot().machines.length;

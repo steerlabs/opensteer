@@ -109,7 +109,7 @@ function AddComputer({
   const devicesId = useId();
   const accessId = useId();
   const dialogId = useId();
-  const phase = device.step === "ready" ? "added" : device.stage ? "adding" : "new";
+  const phase = device.step === "ready" ? "added" : device.settingUp ? "adding" : "new";
   const name = device.machine?.name ?? device.choice?.name ?? device.computerName;
   // A Cloud Computer or a server the agents run on is On or Not responding, never asleep.
   const rows = joinDeviceRows(snapshot.machines, device.machineId, {

@@ -20,12 +20,7 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import {
-  setUpThisDevice,
-  type DeviceSetupStage,
-  type DeviceStatusCause,
-  type FinishSetupCause,
-} from "./device-setup.js";
+import { setUpThisDevice, type DeviceStatusCause, type FinishSetupCause } from "./device-setup.js";
 import {
   clearLegacyBindDeferredSetup,
   deferredSetup,
@@ -69,7 +64,8 @@ export interface ThisDevice {
   readonly devicesAvailable: boolean;
   /** The full-window setup step on screen, or null while the workspace shows. */
   readonly step: DeviceSetupStep | null;
-  readonly stage: DeviceSetupStage | null;
+  /** Setup is saving, from the person's click until it lands on its next screen. */
+  readonly settingUp: boolean;
   readonly cause: DeviceStatusCause | null;
   readonly choice: DeviceSetupChoice | null;
   readonly openSetup: () => void;
@@ -131,7 +127,7 @@ export function useThisDeviceLifecycle(input: {
   const homeName = home?.name ?? opensteerName;
 
   const [step, setStep] = useState<DeviceSetupStep | null>(null);
-  const [stage, setStage] = useState<DeviceSetupStage | null>(null);
+  const [settingUp, setSettingUp] = useState(false);
   const [cause, setCause] = useState<FinishSetupCause | null>(null);
   const [choice, setChoice] = useState<DeviceSetupChoice | null>(null);
   const opened = useRef<string | null>(null);
@@ -147,7 +143,7 @@ export function useThisDeviceLifecycle(input: {
     hosting,
     authenticated: snapshot.session === "authenticated",
     membership: record,
-    settingUp: stage !== null,
+    settingUp,
     finishSetupReason: effectiveSetupCause ? effectiveSetupCause.kind : null,
   });
 
@@ -189,69 +185,75 @@ export function useThisDeviceLifecycle(input: {
       if (!bridge || !deploymentId) return;
       setChoice(next);
       setCause(null);
-      const result = await setUpThisDevice(
-        {
-          remoteAccessMode: async () =>
-            unwrapRpcResult(await hostClient.rpc["personal.remoteAccess.get"]({})).access.mode,
-          prepare: (name) => bridge.prepareDeviceSetup({ deploymentId, runnerName: name }),
-          mint: async ({ name, access, preparedIdentity }) => {
-            const enrollment = await hostClient.dispatch({
-              allowedModules: [...localEnrollmentModules],
-              idempotencyKey: mutationIdempotencyKey("local-runner"),
-              name,
-              ...(access ? { access } : {}),
-              ...(preparedIdentity ? { preparedIdentity } : {}),
-              type: "runner.enrollment.createLocal",
-            });
-            if (enrollment.type !== "runner.enrollment.createLocal")
-              throw new Error("This computer didn’t finish joining.");
-            return { token: enrollment.token };
+      // Held until setup lands on its next screen, so nothing on this one changes meanwhile.
+      setSettingUp(true);
+      try {
+        const result = await setUpThisDevice(
+          {
+            remoteAccessMode: async () =>
+              unwrapRpcResult(await hostClient.rpc["personal.remoteAccess.get"]({})).access.mode,
+            prepare: (name) => bridge.prepareDeviceSetup({ deploymentId, runnerName: name }),
+            mint: async ({ name, access, preparedIdentity }) => {
+              const enrollment = await hostClient.dispatch({
+                allowedModules: [...localEnrollmentModules],
+                idempotencyKey: mutationIdempotencyKey("local-runner"),
+                name,
+                ...(access ? { access } : {}),
+                ...(preparedIdentity ? { preparedIdentity } : {}),
+                type: "runner.enrollment.createLocal",
+              });
+              if (enrollment.type !== "runner.enrollment.createLocal")
+                throw new Error("This computer didn’t finish joining.");
+              return { token: enrollment.token };
+            },
+            setUp: async ({ token, name }) => {
+              const status = await bridge.setUpDevice({
+                deploymentId,
+                enrollmentToken: token,
+                runnerName: name,
+              });
+              onLocalStatus(status);
+              if (!devicesAvailable) await hostClient.refresh({ resources: ["machine"] });
+              return {
+                runnerId: status.membership?.runnerId ?? status.runner.runnerId,
+                sessionState: status.membership?.sessionState,
+                sessionDetail: status.membership?.sessionDetail,
+              };
+            },
+            applyAccess: async (runnerId, access) => {
+              if (next.rules) await applySetupRules(hostClient, next.rules, runnerId);
+              else await applyDeviceAccess(hostClient, runnerId, access);
+            },
           },
-          setUp: async ({ token, name }) => {
-            const status = await bridge.setUpDevice({
-              deploymentId,
-              enrollmentToken: token,
-              runnerName: name,
-            });
-            onLocalStatus(status);
-            if (!devicesAvailable) await hostClient.refresh({ resources: ["machine"] });
-            return {
-              runnerId: status.membership?.runnerId ?? status.runner.runnerId,
-              sessionState: status.membership?.sessionState,
-              sessionDetail: status.membership?.sessionDetail,
-            };
-          },
-          applyAccess: async (runnerId, access) => {
-            if (next.rules) await applySetupRules(hostClient, next.rules, runnerId);
-            else await applyDeviceAccess(hostClient, runnerId, access);
-          },
-        },
-        { name: next.name, access: next.access, devicesAvailable, homeName, enrolledRunnerId },
-        setStage,
-      );
-      setStage(null);
-      if (!result.ok) {
-        if (result.cause.kind !== "bind") rememberDeferredSetup(deploymentId, result.cause.kind);
-        setCause(result.cause.kind === "bind" ? null : result.cause);
-        goTo(next.rules && result.cause.kind === "failed" ? "choose" : null);
-        return;
+          { name: next.name, access: next.access, devicesAvailable, homeName, enrolledRunnerId },
+        );
+        if (!result.ok) {
+          if (result.cause.kind !== "bind") rememberDeferredSetup(deploymentId, result.cause.kind);
+          setCause(result.cause.kind === "bind" ? null : result.cause);
+          goTo(next.rules && result.cause.kind === "failed" ? "choose" : null);
+          return;
+        }
+        rememberDeferredSetup(deploymentId, null);
+        // Notifications start on; the first one is what asks the system to allow them.
+        if (deviceNotificationsOn(deploymentId))
+          void bridge.testNotification().catch(() => undefined);
+        // macOS's own permissions follow only where they are still missing for what was allowed.
+        const target = next.rules?.devices[0];
+        const apps = target
+          ? target.access !== "none" && target.apps?.rule !== "refuse"
+          : next.access.apps;
+        const files = !target && next.access.files;
+        const grants =
+          localStatus?.platform === "macos" && (apps || files)
+            ? await readMacosGrants(bridge)
+            : null;
+        const macos =
+          (apps && missingMacosGrant(grants, "apps")) ||
+          (files && missingMacosGrant(grants, "files"));
+        goTo(macos ? "macos" : "ready");
+      } finally {
+        setSettingUp(false);
       }
-      rememberDeferredSetup(deploymentId, null);
-      // Notifications start on; the first one is what asks the system to allow them.
-      if (deviceNotificationsOn(deploymentId))
-        void bridge.testNotification().catch(() => undefined);
-      // macOS's own permissions follow only where they are still missing for what was allowed.
-      const target = next.rules?.devices[0];
-      const apps = target
-        ? target.access !== "none" && target.apps?.rule !== "refuse"
-        : next.access.apps;
-      const files = !target && next.access.files;
-      const grants =
-        localStatus?.platform === "macos" && (apps || files) ? await readMacosGrants(bridge) : null;
-      const macos =
-        (apps && missingMacosGrant(grants, "apps")) ||
-        (files && missingMacosGrant(grants, "files"));
-      goTo(macos ? "macos" : "ready");
     },
     [
       bridge,
@@ -300,7 +302,7 @@ export function useThisDeviceLifecycle(input: {
     opensteerName,
     devicesAvailable,
     step,
-    stage,
+    settingUp,
     cause:
       mainBindFailure ??
       (record?.state === "active" &&

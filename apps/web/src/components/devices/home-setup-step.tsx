@@ -57,8 +57,9 @@ export function HomeSetupStep({
   const deploymentId = snapshot.deploymentId;
   const read = useAccessRead(hostClient);
   const [phase, setPhase] = useState<"choose" | "macos">("choose");
-  // Held here, so Back from macOS returns to the choices as they were left.
-  const [draft, setDraft] = useState<AccessView | null>(null);
+  // The person's changes, held here so Back from macOS returns to them. They are drawn over what
+  // the Home holds now, so a change made elsewhere meanwhile shows here and is kept on save.
+  const [edits, setEdits] = useState<readonly AccessChange[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const apps = useMemo(
@@ -101,7 +102,8 @@ export function HomeSetupStep({
       />
     );
 
-  const current = draft ?? (home && read.data ? startingDraft(read.data, home) : null);
+  const current =
+    home && read.data ? edits.reduce(previewAccessChange, startingDraft(read.data, home)) : null;
   if (!current)
     return (
       <SetupFrame progress={progress} stepKey="home-access" title={title} width="wide">
@@ -169,9 +171,7 @@ export function HomeSetupStep({
         apps={apps}
         device={device}
         disabled={saving}
-        onChange={(changes: readonly AccessChange[]) =>
-          setDraft((prior) => changes.reduce(previewAccessChange, prior ?? current))
-        }
+        onChange={(changes: readonly AccessChange[]) => setEdits((prior) => [...prior, ...changes])}
         pickFolder={setupFolderPicker(bridge)}
       />
       <ErrorNotice message={error} />
