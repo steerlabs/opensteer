@@ -71,11 +71,52 @@ export interface WindowsPackageSignatureVerification extends Omit<
 }
 
 export type WindowsSigningProvider = "azure" | "command" | "pfx";
+export type AzureSignerMode = "trusted-signing" | "pinned-jar";
 
 /** The canonical subject DN of a valid, timestamped code signing signature. */
 export function authenticodeIdentity(file: string, env?: NodeJS.ProcessEnv): string;
+export function azureSignerMode(env?: NodeJS.ProcessEnv): AzureSignerMode;
 /** The batches of at most 80 programs each Azure Artifact Signing call signs. */
 export function azureSigningBatches<T>(files: readonly T[]): readonly (readonly T[])[];
+export function ensurePinnedJsignJar(options?: {
+  readonly url?: string;
+  readonly expectedSha256?: string;
+  readonly jarPath?: string;
+  readonly fetch?: typeof fetch;
+}): Promise<string>;
+export function fetchAzureSigningAccessToken(
+  env?: NodeJS.ProcessEnv,
+  options?: { readonly fetch?: typeof fetch },
+): Promise<string>;
+export function pinnedJarChildEnvironment(
+  env: NodeJS.ProcessEnv,
+  accessToken: string,
+): Record<string, string>;
+export function signAzurePinnedJarBatch(
+  files: readonly string[],
+  env?: NodeJS.ProcessEnv,
+  options?: {
+    readonly url?: string;
+    readonly expectedSha256?: string;
+    readonly jarPath?: string;
+    readonly javaPath?: string;
+    readonly fetch?: typeof fetch;
+    readonly fetchToken?: (env: NodeJS.ProcessEnv) => Promise<string>;
+    readonly retryDelays?: readonly number[];
+    readonly run?: (
+      executable: string,
+      args: readonly string[],
+      env: Record<string, string>,
+      options: { readonly timeout: number },
+    ) => Promise<{
+      readonly ok: boolean;
+      readonly reason: string;
+      readonly stdout: string;
+      readonly stderr: string;
+      readonly timedOut: boolean;
+    }>;
+  },
+): Promise<void>;
 export function authenticodeSignerIdentity(
   signature: AuthenticodeSignature | undefined,
   file: string,

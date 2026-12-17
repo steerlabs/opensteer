@@ -133,6 +133,7 @@ test("Windows signers run only through the shared Windows signing module", () =>
   const file = "apps/desktop/scripts/windows-signing.cjs";
   const source = readFileSync(path.join(root, file), "utf8");
   expect(source).toMatch(/Invoke-TrustedSigning/u);
+  expect(source).toMatch(/jsign-\$\{jsignVersion\}\.jar/u);
   expect(auditSigningInvocations([{ file, source }])).toEqual([]);
   // A copy elsewhere, or the module without its fail-closed provider selection, is unreviewed.
   expect(
@@ -168,6 +169,8 @@ test.each([
   ["scripts/release-windows.ts", 'spawnSync("AzureSignTool.exe", ["sign", file]);'],
   ["scripts/release-windows.ts", 'execFile("osslsigncode", ["sign", "-in", file]);'],
   ["scripts/release-windows.ts", 'execFile("java", ["-jar", "jsign.jar", file]);'],
+  ["scripts/release-windows.ts", 'execFile("java", ["-jar", "jsign-7.6.jar", file]);'],
+  ["scripts/release-windows.ts", 'execFile("java", ["-jar", "jsign-7.7.jar", file]);'],
   ["scripts/release-windows.ts", 'exec("dotnet sign code trusted-signing " + file);'],
   [".github/workflows/release.yml", "        run: dotnet sign code trusted-signing app.exe"],
   ["apps/desktop/electron-builder.yml", "  azureSignOptions:"],

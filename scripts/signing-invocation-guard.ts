@@ -298,7 +298,7 @@ export function auditSigningInvocations(files: readonly SigningSource[]): string
 const windowsSigningPrefilter =
   /signtool|azuresigntool|osslsigncode|jsign|dotnet\s+sign\s+code|invoke-trustedsigning|invoke-artifactsigning|set-authenticodesignature|opensteer_windows_sign_command|trusted-signing-action|artifact-signing-action|azuresignoptions|signtooloptions\.certificatefile|certificatesha1|certificatesubjectname/i;
 const windowsSigningTool =
-  /(?<![\w-])(signtool(?:\.exe)?|AzureSignTool(?:\.exe)?|osslsigncode|jsign(?:\.jar)?|dotnet\s+sign\s+code|Invoke-TrustedSigning|Invoke-ArtifactSigning|Set-AuthenticodeSignature|OPENSTEER_WINDOWS_SIGN_COMMAND|azure\/(?:trusted|artifact)-signing-action|azureSignOptions|signtoolOptions\.certificateFile|certificateSha1|certificateSubjectName)(?![\w-])/giu;
+  /(?<![\w-])(signtool(?:\.exe)?|AzureSignTool(?:\.exe)?|osslsigncode|jsign(?:-\d[\w.]*)?(?:\.jar)?|dotnet\s+sign\s+code|Invoke-TrustedSigning|Invoke-ArtifactSigning|Set-AuthenticodeSignature|OPENSTEER_WINDOWS_SIGN_COMMAND|azure\/(?:trusted|artifact)-signing-action|azureSignOptions|signtoolOptions\.certificateFile|certificateSha1|certificateSubjectName)(?![\w-])/giu;
 function windowsSigningInvocations(
   source: string,
 ): Array<{ tool: string; span: string; line: number }> {

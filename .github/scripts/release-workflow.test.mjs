@@ -1848,6 +1848,12 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     steps[signed].env.OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256,
     "${{ needs.agent-phone.outputs.receipt_sha256 }}",
   );
+  assert.equal(
+    steps[signed].env.OPENSTEER_WINDOWS_SIGNER,
+    "${{ needs.preflight.outputs.preview == 'true' && 'pinned-jar' || '' }}",
+  );
+  for (const legacyStep of [module, steps[login], steps[token]])
+    assert.equal(legacyStep.if, "needs.preflight.outputs.preview != 'true'");
   assert.match(
     steps[signed].run,
     /pnpm desktop:build-release:windows --out \(Join-Path \$env:RUNNER_TEMP windows-build\)/,

@@ -1,5 +1,7 @@
 const { execFile, spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const {
+  existsSync,
   lstatSync,
   mkdtempSync,
   readFileSync,
@@ -7,10 +9,33 @@ const {
   rmSync,
   writeFileSync,
 } = require("node:fs");
-const { mkdtemp, rm } = require("node:fs/promises");
+const { mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { setTimeout: sleep } = require("node:timers/promises");
+
+const jsignVersion = "7.6";
+const jsignUrl = `https://github.com/ebourg/jsign/releases/download/${jsignVersion}/jsign-${jsignVersion}.jar`;
+const jsignSha256 = "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5";
+const jsignTokenEnvName = "OPENSTEER_AZURE_SIGNING_ACCESS_TOKEN";
+const azureSigningScope = "https://codesigning.azure.net/.default";
+const azureTimestampUrl = "http://timestamp.acs.microsoft.com";
+const jsignChildEnvKeys = new Set([
+  "PATH",
+  "PATHEXT",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "TEMP",
+  "TMP",
+  "JAVA_HOME",
+  "USERPROFILE",
+  "HOME",
+  "NUMBER_OF_PROCESSORS",
+  "OS",
+  "PROCESSOR_ARCHITECTURE",
+]);
+let cachedPinnedJarPath;
 
 const pe = /\.(?:exe|dll|node)$/iu;
 const codeSigningEku = "1.3.6.1.5.5.7.3.3";
@@ -267,16 +292,27 @@ async function signWindowsProgram(file, env = process.env) {
   await signWindowsPrograms([file], env);
 }
 
+function azureSignerMode(env = process.env) {
+  const raw = env.OPENSTEER_WINDOWS_SIGNER?.trim() ?? "";
+  if (!raw || raw === "trusted-signing") return "trusted-signing";
+  if (raw === "pinned-jar") return "pinned-jar";
+  throw new Error(`Unsupported OPENSTEER_WINDOWS_SIGNER value: ${raw}`);
+}
+
 /** Sign Windows programs in place with the release's one configured provider. */
 async function signWindowsPrograms(files, env = process.env) {
   if (env.OPENSTEER_DESKTOP_RELEASE !== "1" || files.length === 0) return;
+  const provider = windowsSigningProvider(env);
+  const signerMode = provider === "azure" ? azureSignerMode(env) : undefined;
   for (const file of files) {
     if (!pe.test(file)) throw new Error(`Not a signable Windows program: ${file}`);
-    if (file.includes(","))
+    if (provider === "azure" && signerMode === "trusted-signing" && file.includes(","))
       throw new Error(`A Windows program to sign must not have a comma in its path: ${file}`);
+    if (provider === "azure" && signerMode === "pinned-jar" && /[\r\n"]/u.test(file))
+      throw new Error(`A Windows program path cannot contain quotes or newlines: ${file}`);
   }
   const targets = files.map((file) => path.resolve(file));
-  switch (windowsSigningProvider(env)) {
+  switch (provider) {
     case "command": {
       // An executable, invoked once per file with the absolute target as its only argument.
       const command = env.OPENSTEER_WINDOWS_SIGN_COMMAND.trim();
@@ -284,7 +320,11 @@ async function signWindowsPrograms(files, env = process.env) {
       return;
     }
     case "azure":
-      for (const batch of azureSigningBatches(targets)) await signAzureBatch(batch, env);
+      if (signerMode === "pinned-jar") {
+        for (const batch of azureSigningBatches(targets)) await signAzurePinnedJarBatch(batch, env);
+      } else {
+        for (const batch of azureSigningBatches(targets)) await signAzureBatch(batch, env);
+      }
       return;
     case "pfx":
       await signWithCertificate(targets, env);
@@ -489,6 +529,261 @@ async function refreshAzureOidcLogin(env = process.env, options = {}) {
 
 function resetAzureOidcRefreshCache() {
   lastAzureOidcRefresh = undefined;
+  cachedPinnedJarPath = undefined;
+}
+
+function javaExecutablePath(env = process.env) {
+  const javaHome = environmentValue(env, "JAVA_HOME")?.trim();
+  if (javaHome) {
+    const candidate = path.join(
+      javaHome,
+      "bin",
+      process.platform === "win32" ? "java.exe" : "java",
+    );
+    if (existsSync(candidate)) return candidate;
+  }
+  return "java";
+}
+
+function pinnedJarChildEnvironment(env, accessToken) {
+  const stripped = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== undefined && jsignChildEnvKeys.has(name.toUpperCase())) stripped[name] = value;
+  }
+  stripped[jsignTokenEnvName] = accessToken;
+  return stripped;
+}
+
+function sha256Hex(buffer) {
+  return createHash("sha256").update(buffer).digest("hex");
+}
+
+/**
+ * Download jsign over HTTPS into a private temp directory and verify its pinned SHA-256
+ * digest before every signing invocation.
+ */
+async function ensurePinnedJsignJar(options = {}) {
+  const expectedSha256 = options.expectedSha256 ?? jsignSha256;
+  const fetchImpl = options.fetch ?? fetch;
+  const candidate = options.jarPath ?? cachedPinnedJarPath;
+  if (candidate && existsSync(candidate)) {
+    const digest = sha256Hex(await readFile(candidate));
+    if (digest !== expectedSha256)
+      throw new Error(
+        `Pinned Windows signing tool SHA-256 mismatch (expected ${expectedSha256}, got ${digest}).`,
+      );
+    return candidate;
+  }
+  const url = new URL(options.url ?? jsignUrl);
+  if (url.protocol !== "https:")
+    throw new Error(`Pinned Windows signing tool URL must use HTTPS: ${url.href}`);
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: { accept: "application/octet-stream" },
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch (error) {
+    throw new Error(
+      `Downloading pinned Windows signing tool failed (${error?.cause?.code ?? error?.name ?? "network error"}).`,
+    );
+  }
+  if (!response.ok)
+    throw new Error(`Downloading pinned Windows signing tool failed (HTTP ${response.status}).`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const digest = sha256Hex(bytes);
+  if (digest !== expectedSha256)
+    throw new Error(
+      `Pinned Windows signing tool SHA-256 mismatch (expected ${expectedSha256}, got ${digest}).`,
+    );
+  const directory = await mkdtemp(path.join(tmpdir(), "opensteer-win-signer-"));
+  const jarPath = path.join(directory, `jsign-${jsignVersion}.jar`);
+  await writeFile(jarPath, bytes, { mode: 0o600 });
+  if (!options.jarPath) cachedPinnedJarPath = jarPath;
+  return jarPath;
+}
+
+/**
+ * Mint a short-lived Azure Artifact Signing access token directly from GitHub Actions OIDC
+ * via Microsoft Entra's OAuth 2.0 federated client-assertion endpoint (no Azure CLI).
+ */
+async function fetchAzureSigningAccessToken(env = process.env, options = {}) {
+  const fetchImpl = options.fetch ?? fetch;
+  const requestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
+  const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN?.trim();
+  const clientId = env.AZURE_CLIENT_ID?.trim();
+  const tenantId = env.AZURE_TENANT_ID?.trim();
+  if (!requestUrl || !requestToken || !clientId || !tenantId)
+    throw new Error(
+      "Direct Azure OIDC signing requires ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN, AZURE_CLIENT_ID and AZURE_TENANT_ID.",
+    );
+  if (!/^[A-Za-z0-9.-]+$/u.test(tenantId))
+    throw new Error("AZURE_TENANT_ID must be a valid tenant GUID or domain.");
+
+  const oidcUrl = new URL(requestUrl);
+  oidcUrl.searchParams.set("audience", "api://AzureADTokenExchange");
+  let oidcResponse;
+  try {
+    oidcResponse = await fetchImpl(oidcUrl, {
+      headers: { accept: "application/json", authorization: `Bearer ${requestToken}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (error) {
+    throw new Error(
+      `GitHub's federated token request failed (${error?.cause?.code ?? error?.name ?? "network error"}).`,
+    );
+  }
+  if (!oidcResponse.ok)
+    throw new Error(`GitHub refused the federated token request (HTTP ${oidcResponse.status}).`);
+  const federatedToken = (await oidcResponse.json().catch(() => null))?.value;
+  if (typeof federatedToken !== "string" || !/^[\w-]+\.[\w-]+\.[\w-]+$/u.test(federatedToken))
+    throw new Error("GitHub returned an invalid federated token.");
+
+  const tokenUrl = new URL(
+    `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`,
+  );
+  const body = new URLSearchParams({
+    client_id: clientId,
+    client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+    client_assertion: federatedToken,
+    grant_type: "client_credentials",
+    scope: azureSigningScope,
+  });
+  let entraResponse;
+  try {
+    entraResponse = await fetchImpl(tokenUrl, {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (error) {
+    throw new Error(
+      `Azure Entra token exchange failed (${error?.cause?.code ?? error?.name ?? "network error"}).`,
+    );
+  }
+  const payload = await entraResponse.json().catch(() => null);
+  if (!entraResponse.ok) {
+    const rawDescription =
+      typeof payload?.error_description === "string" ? payload.error_description : "";
+    const aadsts = /AADSTS\d+/u.exec(rawDescription)?.[0];
+    const errorCode =
+      aadsts ??
+      (typeof payload?.error === "string" && /^[\w-]+$/u.test(payload.error)
+        ? payload.error
+        : undefined);
+    throw new Error(
+      `Azure Entra token exchange failed (HTTP ${entraResponse.status}${errorCode ? `, ${errorCode}` : ""}).`,
+    );
+  }
+  const accessToken = payload?.access_token;
+  if (typeof accessToken !== "string" || !accessToken.trim() || /\s/u.test(accessToken))
+    throw new Error("Azure Entra returned an invalid access token.");
+  return accessToken;
+}
+
+function runJavaSigner(executable, args, env, { timeout }) {
+  return new Promise((resolve) => {
+    const child = execFile(
+      executable,
+      args,
+      {
+        encoding: "utf8",
+        env,
+        maxBuffer: outputLimit,
+        timeout,
+        windowsHide: true,
+      },
+      (error, stdout, stderr) => {
+        const timedOut =
+          Boolean(error?.killed) && error?.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        resolve({
+          ok: !error,
+          reason: !error
+            ? "exit 0"
+            : timedOut
+              ? `timed out after ${Math.round(timeout / 1000)}s`
+              : typeof error.code === "number"
+                ? `exit ${error.code}`
+                : String(error.code ?? error.signal ?? error.message),
+          stderr: stderr ?? "",
+          stdout: stdout ?? "",
+          timedOut,
+        });
+      },
+    );
+    child.stdin?.end();
+  });
+}
+
+async function signAzurePinnedJarBatch(files, env = process.env, options = {}) {
+  const jarPath = await ensurePinnedJsignJar(options);
+  const endpoint = env.OPENSTEER_AZURE_SIGNING_ENDPOINT.trim();
+  const account = env.OPENSTEER_AZURE_SIGNING_ACCOUNT.trim();
+  const profile = env.OPENSTEER_AZURE_SIGNING_PROFILE.trim();
+  const directory = await mkdtemp(path.join(tmpdir(), "opensteer-win-filelist-"));
+  const filelistPath = path.join(directory, "files.txt");
+  await writeFile(filelistPath, `${files.map((file) => `"${file}"`).join("\n")}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  const args = [
+    "-jar",
+    jarPath,
+    "--storetype",
+    "TRUSTEDSIGNING",
+    "--keystore",
+    endpoint,
+    "--alias",
+    `${account}/${profile}`,
+    "--storepass",
+    `env:${jsignTokenEnvName}`,
+    "--alg",
+    "SHA-256",
+    "--tsaurl",
+    azureTimestampUrl,
+    "--tsmode",
+    "RFC3161",
+    "--replace",
+    `@${filelistPath}`,
+  ];
+  const executable = options.javaPath ?? javaExecutablePath(env);
+  const run = options.run ?? runJavaSigner;
+  const fetchToken = options.fetchToken ?? ((e) => fetchAzureSigningAccessToken(e, options));
+  const delays = options.retryDelays ?? azureRetryDelays;
+  try {
+    for (let attempt = 1; ; attempt += 1) {
+      let failure;
+      let accessToken = "";
+      try {
+        accessToken = await fetchToken(env);
+        process.stdout.write(
+          `Signing ${files.length} Windows program(s) with pinned Azure Artifact Signing jar (attempt ${attempt}).\n`,
+        );
+        const result = await run(executable, args, pinnedJarChildEnvironment(env, accessToken), {
+          timeout: azureSigningTimeoutMs,
+        });
+        if (result.ok) return;
+        failure = new Error(
+          `Azure Artifact Signing (pinned jar) failed for ${files.length} Windows program(s) (${result.reason}).\n${diagnostics(result, env, [accessToken])}`,
+        );
+        if (result.timedOut) throw failure;
+      } catch (error) {
+        if (error === failure) throw error;
+        failure = error;
+      }
+      if (attempt > delays.length || !transientAzureFailure(failure.message)) throw failure;
+      process.stderr.write(
+        `Azure Artifact Signing (pinned jar) hit a transient failure; retrying in ${delays[attempt - 1] / 1000}s.\n`,
+      );
+      await sleep(delays[attempt - 1]);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 function powershellArguments(script) {
@@ -1074,14 +1369,19 @@ function verifyCloudflaredSignature(file, env = process.env, options = {}) {
 
 module.exports = {
   authenticodeIdentity,
+  azureSignerMode,
   azureSigningBatches,
   authenticodeSignerIdentity,
+  ensurePinnedJsignJar,
+  fetchAzureSigningAccessToken,
   parseDistinguishedName,
   partitionWindowsRuntimePrograms,
   personalRuntimeUpstreamPublishers,
+  pinnedJarChildEnvironment,
   readAuthenticodeSignatures,
   refreshAzureOidcLogin,
   resetAzureOidcRefreshCache,
+  signAzurePinnedJarBatch,
   signWindowsProgram,
   signWindowsPrograms,
   transientAzureFailure,
