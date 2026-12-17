@@ -102,8 +102,10 @@ export function HomeSetupStep({
       />
     );
 
-  const current =
-    home && read.data ? edits.reduce(previewAccessChange, startingDraft(read.data, home)) : null;
+  // The person's changes over what the Home holds: drawn for the screen, and again as setup saves.
+  const drawn = (view: AccessView, computer: MachineSummary) =>
+    edits.reduce(previewAccessChange, startingDraft(view, computer));
+  const current = home && read.data ? drawn(read.data, home) : null;
   if (!current)
     return (
       <SetupFrame progress={progress} stepKey="home-access" title={title} width="wide">
@@ -116,20 +118,19 @@ export function HomeSetupStep({
     );
   const device = current.devices[0]!;
 
-  async function save(view: AccessView, runnerId: string) {
+  async function save(computer: MachineSummary) {
     setSaving(true);
     setError(null);
-    const target = view.devices[0]!;
-    const useApps = !!target.apps && target.apps.rule !== "refuse";
+    const useApps = !!device.apps && device.apps.rule !== "refuse";
     try {
-      await applySetupRules(hostClient, view, runnerId);
+      await applySetupRules(hostClient, (now) => drawn(now, computer), computer.id);
       // Notifications start on; the first one is what asks the system to allow them, so it is
       // sent now, while the person is here to answer.
       if (deploymentId && deviceNotificationsOn(deploymentId))
         void bridge.testNotification().catch(() => undefined);
       record("permissions_choose", "completed", useApps ? undefined : "apps_disabled");
       const needsMacos =
-        target.platform === "macos" &&
+        device.platform === "macos" &&
         useApps &&
         missingMacosGrant(await readMacosGrants(bridge), "apps");
       if (needsMacos) setPhase("macos");
@@ -152,7 +153,7 @@ export function HomeSetupStep({
               className="btn btn--primary"
               disabled={saving || !home}
               onClick={() => {
-                if (home) void save(current, home.id);
+                if (home) void save(home);
               }}
               type="button"
             >

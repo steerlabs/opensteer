@@ -619,6 +619,32 @@ it("keeps a change made on another device while the person chooses here", async 
   });
 });
 
+it("keeps a change made on another device as Continue is pressed, before it shows here", async () => {
+  const { host } = await onHomeWithRules("granted");
+  const main = (await host.getAccess()).devices.find((device) => device.main)!;
+  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!;
+  const other = container.querySelector<HTMLSelectElement>('select[aria-label="Other apps"]')!;
+  await act(async () => {
+    other.value = "ask";
+    other.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  // Slack is turned off elsewhere just as setup reads what to save from.
+  const read = host.getAccess.bind(host);
+  vi.spyOn(host, "getAccess").mockImplementationOnce(async (...args) => {
+    await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack.app, rule: "refuse" });
+    return read(...args);
+  });
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(homeNext).toHaveBeenCalledTimes(1), loaded);
+  });
+  const apps = (await read()).devices.find((device) => device.main)!.apps!;
+  expect(apps.own).toBe("ask");
+  expect(apps.set.find((row) => row.app.displayName === "Slack")).toMatchObject({
+    rule: "refuse",
+  });
+});
+
 it("asks macOS for Computer Use after Continue only while it is still missing", async () => {
   await onHomeWithRules("denied");
   await act(async () => button("Continue").click());

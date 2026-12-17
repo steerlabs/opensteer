@@ -21,10 +21,18 @@ import type { AppSource } from "./access-panel.js";
  * Save what was chosen in setup onto the device the Home now lists, one change at a time and each
  * against the revision it was read at, in an order where a sequence that stops leaves nothing more
  * open than before and as chosen (`setupSaveOrder`). A failed save stops it.
+ *
+ * `choose` draws the draft from the access the saves start from, so one drawn over what the Home
+ * holds keeps a change made elsewhere until the moment setup saves.
  */
-export async function applySetupRules(client: HostClient, draft: AccessView, runnerId: string) {
-  const choice = draft.devices[0]!;
+export async function applySetupRules(
+  client: HostClient,
+  choose: (current: AccessView) => AccessView,
+  runnerId: string,
+) {
   const current = await client.getAccess();
+  const draft = choose(current);
+  const choice = draft.devices[0]!;
   const target = current.devices.find((d) => d.deviceId === runnerId);
   if (!target) throw new Refusal("This computer isn’t ready yet. Try again.");
   let latest = current;

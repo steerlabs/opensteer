@@ -221,7 +221,8 @@ export function useThisDeviceLifecycle(input: {
               };
             },
             applyAccess: async (runnerId, access) => {
-              if (next.rules) await applySetupRules(hostClient, next.rules, runnerId);
+              const { rules } = next;
+              if (rules) await applySetupRules(hostClient, () => rules, runnerId);
               else await applyDeviceAccess(hostClient, runnerId, access);
             },
           },

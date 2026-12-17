@@ -80,6 +80,30 @@ describe("what the panel offers, read from the real rules", () => {
     expect(otherApps(after)?.value).toBe("refuse");
   });
 
+  it("keeps other apps Off when letting one in under a refused rule, whatever they had before", () => {
+    const slack = { ...keynote, bundleId: "com.tinyspeck.slackmacgap", displayName: "Slack" };
+    const notes = { ...keynote, bundleId: "com.apple.Notes", displayName: "Notes" };
+    // Slack was allowed and Notes asked before every app was turned Off.
+    const refused = applied(
+      draft(),
+      { kind: "app", deviceId: macBook, app: slack, rule: "allow" },
+      { kind: "app", deviceId: macBook, app: notes, rule: "ask" },
+      { kind: "apps", deviceId: macBook, rule: "refuse" },
+    );
+    expect(appChoice(device(refused), slack).value).toBe("refuse");
+    const changes = appChoice(device(refused), keynote).changes("allow");
+    expect(changes).toMatchObject([
+      { kind: "apps", rule: "selected" },
+      { kind: "app", app: { displayName: "Slack" }, rule: null },
+      { kind: "app", app: { displayName: "Notes" }, rule: null },
+      { kind: "app", app: { displayName: "Keynote" }, rule: "allow" },
+    ]);
+    const after = device(applied(refused, ...changes));
+    expect(appChoice(after, keynote).value).toBe("allow");
+    expect(appChoice(after, slack).value).toBe("refuse");
+    expect(appChoice(after, notes).value).toBe("refuse");
+  });
+
   it("shows Custom only once something differs, and a preset resets it", () => {
     const start = device(draft());
     expect(presetChoices(start).map((c) => c.value)).toEqual(["allow", "ask", "none"]);

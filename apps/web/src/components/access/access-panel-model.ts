@@ -132,9 +132,15 @@ export function appChoice(device: AccessDeviceView, identity: DesktopAppIdentity
       if (device.access === "none" || device.apps?.rule !== "refuse" || next === "refuse")
         return [row.change(next)];
       // A refused rule wins over every app, so letting one app in turns the others Off instead.
-      const opened: AccessChange = { kind: "apps", deviceId: device.deviceId, rule: "selected" };
-      const after = previewAccessChange({ devices: [device], plugins: [] }, opened).devices[0]!;
-      return [opened, appRow(after, identity).change(next)];
+      // What it overruled for other apps is cleared, never woken: they stay Off as shown.
+      const opened: AccessChange[] = [
+        { kind: "apps", deviceId: device.deviceId, rule: "selected" },
+        ...device.apps.set
+          .filter((item) => item.rule !== "refuse" && appRow(device, item.app).key !== row.key)
+          .map((item): AccessChange => ({ ...appRow(device, item.app).target, rule: null })),
+      ];
+      const after = opened.reduce(previewAccessChange, { devices: [device], plugins: [] });
+      return [...opened, appRow(after.devices[0]!, identity).change(next)];
     },
   };
 }
