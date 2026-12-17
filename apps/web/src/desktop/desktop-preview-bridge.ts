@@ -126,7 +126,8 @@ export function desktopPreviewBridge(
   // `&desktop-preview-here=unlinked|other-account|parked` gives this Mac its own Opensteer in
   // that standing; `&desktop-preview-offline=1` takes the network away; `&desktop-preview-asleep=1`
   // leaves the account's Opensteer elsewhere asleep.
-  const previewHere = query.get("desktop-preview-here");
+  // Removing another account's Opensteer from this computer clears it.
+  let previewHere = query.get("desktop-preview-here");
   const previewOffline = query.get("desktop-preview-offline") === "1";
   const previewAsleep = query.get("desktop-preview-asleep") === "1";
   const accountDeploymentIds = new Set<string>();
@@ -224,6 +225,14 @@ export function desktopPreviewBridge(
         state: "ready",
         step: "ready",
       });
+      // Hosting the account's Opensteer is what makes this its main computer.
+      personalAccountLink = {
+        account: { issuer: "https://account.opensteer.test", subject: "preview-account" },
+        deploymentId: summary.id,
+        displayName: attached.name,
+        status: "linked",
+        unlinkStep: null,
+      };
     } else {
       const runnerId = attached.runnerId ? RunnerIdSchema.parse(attached.runnerId) : null;
       const status = initialLocalExecutionStatus(
@@ -284,7 +293,6 @@ export function desktopPreviewBridge(
       here,
       hereName: here === "none" ? null : "Tim’s MacBook Pro",
       online: !previewOffline,
-      ownerEmail: here === "other-account" || here === "parked" ? "tim@example.com" : null,
     };
   };
   const accessSnapshot = () =>
@@ -452,6 +460,31 @@ export function desktopPreviewBridge(
 
   const bridge = {
     clipboard: { writeText: async (text: string) => navigator.clipboard.writeText(text) },
+    // Another account's Opensteer, removed as the app does it: five entries moved aside. The app
+    // restarts once it is done; the preview forgets that Opensteer and stays open.
+    personalDataReset: {
+      oldData: async () => null,
+      prepareErase: async () => {
+        const root = "~/Library/Application Support/Opensteer";
+        const id = "2026-12-16T10-00-00Z";
+        return {
+          kind: "old-data" as const,
+          deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000009"),
+          entries: [
+            `${root}/deployments/other`,
+            `${root}/browser-profiles/other`,
+            `${root}/deployments.v1.json`,
+            `${root}/native-auth.v1.json`,
+            `${root}/personal-deployment.v1.json`,
+          ].map((source) => ({ source, destination: `${source}.set-aside-${id}` })),
+        };
+      },
+      cancelErase: async () => undefined,
+      startFresh: async () => {
+        previewHere = null;
+        emitAccess();
+      },
+    },
     downloads: desktopPreviewDownloads(),
     onPersonalTabCommand: () => () => undefined,
     getLocalVisibility: async () => true,
@@ -486,6 +519,8 @@ export function desktopPreviewBridge(
     },
 
     cancel: async () => {
+      // Cancel ends a sign-in waiting on the browser, as the app's own does.
+      if (accountAuth.account.status === "authorizing") updateAuthAccount("signed-out", null);
       emitAccess();
     },
 
@@ -499,10 +534,21 @@ export function desktopPreviewBridge(
     signIn: async () => {
       updateAuthAccount("authorizing", "Complete authorization in your browser.");
       schedule(1, () => {
+        if (accountAuth.account.status !== "authorizing") return;
         listAccountDeployments();
         updateAuthAccount("signed-in", null);
       });
     },
+
+    // The browser the preview pretends to open: opening it again changes nothing, and its link is
+    // the account's sign-in page.
+    reopenSignIn: async () => undefined,
+    signInLink: async () => ({
+      url:
+        accountAuth.account.status === "authorizing"
+          ? "https://account.opensteer.test/sign-in"
+          : null,
+    }),
 
     // The simulated route reads the page's own Request, abort signal included.
     cancelHostRequest: async () => undefined,
@@ -721,6 +767,9 @@ export function desktopPreviewBridge(
     },
 
     signOut: async () => {
+      // Signing out where the account's Opensteer runs stops it here and keeps it for that
+      // account, as desktop main parks it; signing in with it again picks it up.
+      if (mainComputer().here === "main") previewHere = "parked";
       // Account sign-out leaves every Account-sourced Opensteer this Mac joined.
       for (const id of accountDeploymentIds) {
         const status = localExecutions.get(id);
@@ -1054,11 +1103,15 @@ export function desktopPreviewBridge(
           state: "ready",
           step: "ready",
         });
+        // Set up while signed in, it is the account's own Opensteer, as desktop main creates it.
+        const signedIn = accountAuth.account.status === "signed-in";
         personalAccountLink = {
-          account: null,
+          account: signedIn
+            ? { issuer: "https://account.opensteer.test", subject: "preview-account" }
+            : null,
           deploymentId: personalDeploymentId,
           displayName: name,
-          status: "unlinked",
+          status: signedIn ? "linked" : "unlinked",
           unlinkStep: null,
         };
         emitPersonal();
@@ -1418,15 +1471,20 @@ function inertRunner(detail: string): DesktopLocalExecutionStatus["runner"] {
   return { detail, enrolled: false, environmentId: null, runnerId: null, state: "disabled" };
 }
 
+/** The computer each listed Opensteer runs on, as its own Home names it. */
 const previewHomeNames: Readonly<Record<string, string>> = {
-  "Tim’s Opensteer": "Mac mini",
-  Home: "Mac mini",
-  Studio: "Studio",
+  "Alex’s Mac mini": "Alex’s Mac mini",
+  "Studio MacBook Pro": "Studio MacBook Pro",
 };
 
+/**
+ * One account, one Opensteer. `several` is an account from before that: two that can still be
+ * opened. A third that only its own computer can open is what desktop main leaves out, so the
+ * preview never lists one either.
+ */
 function previewAccountListing(value: string | null): readonly string[] {
-  if (value === "one") return ["Tim’s Opensteer"];
-  if (value === "several") return ["Home", "Studio"];
+  if (value === "one") return ["Alex’s Mac mini"];
+  if (value === "several") return ["Alex’s Mac mini", "Studio MacBook Pro"];
   return [];
 }
 

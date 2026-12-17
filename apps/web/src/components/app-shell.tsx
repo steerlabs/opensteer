@@ -85,6 +85,7 @@ import {
   taskList,
   taskUnderWay,
 } from "@opensteer/client/host";
+import { agentsHomeOf } from "./agents-home.js";
 import { Dialog } from "./dialog.js";
 import { useActionReview, useClientConnection, useHostSelector } from "@opensteer/client/react";
 import {
@@ -1412,15 +1413,21 @@ function ShellPill({
   readonly hostClient: HostClient;
   readonly onThisComputer: boolean;
 }) {
+  // A Cloud Computer that doesn't answer isn't responding; only a person's own computer sleeps.
+  const home = useHostSelector(
+    hostClient,
+    (snapshot) => agentsHomeOf(snapshot, onThisComputer).kind,
+  );
   const personal = useMemo<ShellConnectionSource>(
     () => ({
       key: "personal",
       connection: hostClient.connection,
-      mark: onThisComputer ? "desktop" : "server",
+      mark: onThisComputer || home === "computer" ? "desktop" : "server",
       // Asking again lands on this Opensteer's own sign-in when its session ended.
       onSignIn: () => void hostClient.refresh().catch(() => undefined),
+      home,
     }),
-    [hostClient, onThisComputer],
+    [home, hostClient, onThisComputer],
   );
   return <ShellConnectionPill current={personal} others={[]} />;
 }

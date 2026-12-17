@@ -20,7 +20,7 @@ it("restates the app's design tokens exactly", () => {
   const app = firstDeclarations(
     readFileSync(path.join(root, "apps/web/src/styles/tokens.css"), "utf8"),
   );
-  const page = renderBrowserPage({ body: "", layout: "card", title: "t" });
+  const page = renderBrowserPage({ body: "", title: "t" });
   const shell = firstDeclarations(page.match(/<style>([\s\S]*)<\/style>/u)?.[1] ?? "");
   const shared = [...shell.keys()].filter(
     (name) => app.has(name) && !(name in deliberatelyDifferent),

@@ -4,7 +4,7 @@ import type { DesktopDeviceMembership } from "@opensteer/protocol/desktop";
 import { outcomeWords, runAction } from "../use-action.js";
 
 /**
- * Why this Mac is not a finished device yet, with the one move that fixes it.
+ * Why this computer is not a finished device yet, with the one move that fixes it.
  * `use-from-anywhere`: the Opensteer it joins isn't reachable from elsewhere yet, which only
  * signing in on its main computer changes.
  */
@@ -28,11 +28,11 @@ export function finishSetupLine(cause: DeviceStatusCause): {
         action: "Try again",
       };
     case "bind":
-      return { text: "This Mac couldn’t confirm your sign-in", action: "Try again" };
+      return { text: "This computer couldn’t confirm your sign-in", action: "Try again" };
     case "failed":
-      return { text: "This Mac isn’t added yet", action: "Add this Mac" };
+      return { text: "This computer isn’t added yet", action: "Add this computer" };
     case "runner-offline":
-      return { text: "This Mac’s background connection stopped", action: "Reconnect" };
+      return { text: "This computer’s background connection stopped", action: "Reconnect" };
   }
 }
 
@@ -87,9 +87,9 @@ export async function setUpThisDevice(
     // Each step is said in the app's words; the ports' own exception text never is.
     onStage("joining");
     const joined = await runAction(null, {
-      label: "add this Mac",
+      label: "add this computer",
       done: "added",
-      happened: "this Mac was added",
+      happened: "this computer was added",
       execute: async () => {
         const preparedIdentity = input.devicesAvailable
           ? await ports.prepare(input.name)
@@ -110,20 +110,20 @@ export async function setUpThisDevice(
       };
     runnerId = joined.value.runnerId;
     if (joined.value.sessionState === "bind-failed") {
-      bindFailure = "Couldn't confirm this Mac connected.";
+      bindFailure = "Couldn’t confirm this computer connected.";
     }
     if (runnerId === null)
       return {
         ok: false,
-        cause: { kind: "failed", detail: "This Mac didn’t finish joining." },
+        cause: { kind: "failed", detail: "This computer didn’t finish joining." },
         runnerId: null,
       };
   }
   if (!input.devicesAvailable) return { ok: true, runnerId };
   const applied = await runAction(null, {
-    label: "set what this Mac allows",
+    label: "set what this computer allows",
     done: "set",
-    happened: "what this Mac allows was set",
+    happened: "what this computer allows was set",
     execute: () => ports.applyAccess(runnerId, input.access),
   });
   if (applied.kind !== "confirmed")
@@ -141,6 +141,6 @@ export async function resumeDeviceSignIn(
   deploymentId: string,
 ): Promise<void> {
   const id = DeploymentIdSchema.parse(deploymentId);
-  await bridge.setUpDevice({ deploymentId: id, runnerName: "This Mac" });
+  await bridge.setUpDevice({ deploymentId: id, runnerName: "This computer" });
   await bridge.select({ deploymentId: id });
 }

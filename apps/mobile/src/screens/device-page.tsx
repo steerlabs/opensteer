@@ -361,7 +361,7 @@ function DevicePage(props: {
     (thisDevice
       ? iphoneStatusLine(iphone.snapshot, opensteer, deviceLendsApps(machine), thisPhoneNoun).text
       : isHome(machine)
-        ? deviceWords("devices.section.main")
+        ? deviceWords("devices.tag.main")
         : [temporary, phoneScreenStatus(machine)?.label ?? computerStatus(machine).label]
             .filter(Boolean)
             .join(" · "));

@@ -264,10 +264,10 @@ describe("Opensteer Cloud Computer on the phone", () => {
     await open("none");
     expect(section("linux-workspace")).toBeUndefined();
     expect(section("points")?.rows.map((candidate) => candidate.label)).toEqual([
-      "Works while your Mac sleeps",
+      "Works while your computer sleeps",
       "A browser with a steady address",
       "A snapshot every day",
-      "Your Mac can join it",
+      "Your computer can join it",
     ]);
     // The stores' rules decide whether a phone may show a price; until then it shows none.
     expect(section("price")).toBeUndefined();
@@ -277,10 +277,10 @@ describe("Opensteer Cloud Computer on the phone", () => {
     ]);
     expect(shown.join(" ")).not.toContain("$");
     expect(shown.join(" ")).toContain(
-      "Tasks and automations assigned to your Mac still need it awake.",
+      "Tasks and automations assigned to your computer still need it awake.",
     );
     expect(section("changes")?.rows[0]?.label).toBe(
-      "If your Mac runs Opensteer, keep it awake after checkout. Opensteer moves automatically when work finishes, and your Mac stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "If Opensteer runs on one of your computers, keep it awake after checkout. Opensteer moves automatically when work finishes, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
     );
     expect(row("website-checkout", "address")).toMatchObject({
       kind: "status",
@@ -653,7 +653,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
 
   it("explains the move and links only to the source Home’s Devices", async () => {
     const { refreshDirectory, openDeployment, read } = await open("waiting");
-    expect(section("status")?.footer?.text).toContain("Change… next to Main computer");
+    expect(section("status")?.footer?.text).toContain("Change… next to Your agents run on");
     expect(section("status")?.rows.map((item) => item.key)).not.toContain("devices");
     await press(row("status", "check-status"));
     expect(read).toHaveBeenCalledTimes(2);
@@ -892,7 +892,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
           expect(section("deleted")?.footer?.text).toBe("Your Cloud Computer was deleted."),
         );
         expect(state.page!.sections.map((candidate) => candidate.key)).toEqual(["deleted"]);
-        expect(shown()).not.toMatch(/Not available yet|Works while your Mac sleeps/u);
+        expect(shown()).not.toMatch(/Not available yet|Works while your computer sleeps/u);
         await press(row("deleted", "done"));
         expect(state.goBack).toHaveBeenCalledTimes(1);
       }));

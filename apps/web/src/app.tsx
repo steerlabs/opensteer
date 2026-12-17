@@ -8,6 +8,7 @@ import {
   SetupAdmissionFailure,
 } from "./components/onboarding.js";
 import { ErrorNotice, OnboardingCard } from "./components/onboarding-card.js";
+import { useSignOutRequest } from "./components/places/place-account.js";
 import { BrandMark } from "./components/brand.js";
 import type {
   DeploymentAccessSnapshot,
@@ -44,6 +45,8 @@ import {
   subscribePluginSignInReturns,
 } from "./integrations/plugin-sign-in-surface.js";
 import { UnreachableHomeLine } from "./components/asleep-moment.js";
+import { BrowserAccount, SignInAgain, useGateHome } from "./components/browser-account.js";
+import { websiteSignInOrigin } from "./portal/account-portal.js";
 
 const McpAuthorization = lazy(() =>
   import("./components/mcp-authorization.js").then((module) => ({
@@ -60,8 +63,22 @@ const McpAuthorizationLaunch = lazy(() =>
 const autoOidcAttemptKey = "opensteer.oidc.auto-attempt";
 const autoOidcAttemptWindowMs = 2 * 60 * 1_000;
 
-export function App({
-  connectionGateSecondary = null,
+type AppProps = Parameters<typeof AppScreens>[0];
+
+/**
+ * The app for one Opensteer. In a browser it also keeps the browser's own account: who is signed
+ * in, and signing this browser out; the desktop app keeps its Account itself.
+ */
+export function App(props: AppProps) {
+  if (props.desktopBridge) return <AppScreens {...props} />;
+  return (
+    <BrowserAccount hostClient={props.hostClient} leaving={<Splash detail="Signing out…" quiet />}>
+      <AppScreens {...props} />
+    </BrowserAccount>
+  );
+}
+
+function AppScreens({
   mcpAuthorizationRequestId = null,
   onMcpAuthorizationClosed,
   deploymentAccess = null,
@@ -73,10 +90,6 @@ export function App({
   onSetupOpened,
   openSetup = false,
 }: {
-  readonly connectionGateSecondary?: {
-    readonly label: string;
-    readonly onPress: () => void;
-  } | null;
   readonly mcpAuthorizationRequestId?: string | null;
   readonly onMcpAuthorizationClosed?: (() => void) | undefined;
   /** The Desktop's single guarded access snapshot, or null in a browser. */
@@ -134,10 +147,17 @@ export function App({
   // setup's own opening screen while setup continues and nothing is wrong.
   // Only whether it's interrupted: the app never redraws for every connection publish.
   const interrupted = useConnectionInterrupted(hostClient.connection);
+  const requestSignOut = useSignOutRequest();
+  const gateHome = useGateHome({
+    hostClient,
+    desktop: desktopBridge !== null,
+    hostedHere: desktopDeployment?.onThisComputer === true,
+  });
   const appGate = useConnectionGate(hostClient.connection, {
     scope: "app",
     ready: snapshot.session !== "checking" && !interrupted,
-    secondary: connectionGateSecondary,
+    // Signing out, where this app can: the one dialog the window keeps.
+    secondary: requestSignOut ? { label: "Sign out…", onPress: requestSignOut } : null,
     // The Home this window last reached, read only if the gate says it can't be reached.
     unreachableAside: (
       <UnreachableHomeLine
@@ -156,6 +176,7 @@ export function App({
       />
     ),
     onSignIn: () => void hostClient.refresh().catch(() => undefined),
+    home: gateHome,
   });
   const gate = continuingSetup && !interrupted ? null : appGate;
   const [recoveryToken] = useState(takeRecoveryToken);
@@ -422,6 +443,18 @@ export function App({
       // actionable, so the screen stays quiet rather than flashing a form.
       return <Splash detail="Signing you in…" quiet />;
     }
+    // A browser the website opened this Opensteer in (at its Connect address) signs in again the
+    // same way, through the website. A page at this Opensteer's own address signs in here, with
+    // its own sign-in: the website would only send it back.
+    const portalOrigin = websiteSignInOrigin(snapshot.identityConfig);
+    if (
+      portalOrigin &&
+      desktopBridge === null &&
+      nativeOAuthQuery === null &&
+      snapshot.identityConfig.setupState === "complete" &&
+      !snapshot.identityConfig.localPasswordEnabled
+    )
+      return <SignInAgain portalOrigin={portalOrigin} />;
     return (
       <HostAccessOnboarding
         admitted={setupAdmission === "admitted"}

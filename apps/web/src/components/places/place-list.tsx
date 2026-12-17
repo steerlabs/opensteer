@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { deploymentStatusInfoLabel } from "@opensteer/protocol/deployment-status";
 import type { DeploymentStatusInfo } from "@opensteer/protocol/desktop";
 import type { ComputerFacts } from "../../desktop/computer-facts.js";
 import type { PlaceRow } from "../../desktop/places.js";
@@ -10,12 +9,6 @@ import { Icon } from "../icon.js";
 export interface PlaceListProps {
   /** True while a choice is being carried out; every row waits for it. */
   readonly busy?: boolean;
-  /**
-   * Whether the current row explains a problem when chosen. Only where
-   * choosing it would otherwise just close the list; elsewhere choosing it
-   * is how a person asks for the fix.
-   */
-  readonly explainCurrent?: boolean;
   readonly label: string;
   readonly onCheck: () => void;
   readonly onOpen: (row: PlaceRow) => void;
@@ -23,28 +16,21 @@ export interface PlaceListProps {
 }
 
 /**
- * The one list of places, for the sidebar's menu and for the full window alike.
+ * The list of places on the window that opens when no place is open, for an account that still
+ * has two or more.
  *
  * A place that is fine opens on one click. A place that is not — asleep,
  * remote access off, could not be checked — explains itself on that click
  * instead, with the one thing a person can do about it, so no row is ever a
  * dead end and no row ever fails silently after it was chosen.
  */
-export function PlaceList({
-  busy = false,
-  explainCurrent = false,
-  label,
-  onCheck,
-  onOpen,
-  rows,
-}: PlaceListProps) {
+export function PlaceList({ busy = false, label, onCheck, onOpen, rows }: PlaceListProps) {
   const [explained, setExplained] = useState<string | null>(null);
   return (
     <ul aria-label={label} className="place-list">
       {rows.map((row) => {
-        const explains = row.current
-          ? explainCurrent && !plainStatus(row.status) && Boolean(row.status.reason)
-          : !row.opens || !plainStatus(row.status);
+        // Choosing the place this computer is in is how a person asks for its fix.
+        const explains = !row.current && (!row.opens || !plainStatus(row.status));
         const open = explains && explained === row.id;
         return (
           <li className="place-list__item" key={row.id}>
@@ -131,33 +117,26 @@ function PlaceSignals({ facts }: { readonly facts: ComputerFacts }) {
   );
 }
 
-/** Ready says nothing but its dot; everything else names itself. */
+/**
+ * The status's dot, or a spinner while it is being checked. The words are the row's own, under
+ * its name ("Computer · Asleep"), so they are not said twice.
+ */
 function PlaceStatus({ status }: { readonly status: DeploymentStatusInfo }) {
-  const label = deploymentStatusInfoLabel(status);
-  if (status.status === "ready") {
-    return (
-      <span className="place-status" title={label}>
-        <span aria-hidden className="place-status__dot place-status__dot--ready" />
-        <span className="visually-hidden">{label}</span>
-      </span>
-    );
-  }
   if (status.status === "checking" || status.status === "starting") {
     return (
-      <span className="place-status">
-        <span aria-hidden className="spinner place-status__spinner" />
-        {label}
+      <span aria-hidden className="place-status">
+        <span className="spinner place-status__spinner" />
       </span>
     );
   }
   return (
-    <span className={`place-status place-status--${status.status}`}>
-      <span aria-hidden className={`place-status__dot place-status__dot--${status.status}`} />
-      {label}
+    <span aria-hidden className={`place-status place-status--${status.status}`}>
+      <span className={`place-status__dot place-status__dot--${status.status}`} />
     </span>
   );
 }
 
-function plainStatus(status: DeploymentStatusInfo): boolean {
+/** Ready, or on its way: nothing to explain before it opens. */
+export function plainStatus(status: DeploymentStatusInfo): boolean {
   return status.status === "ready" || status.status === "checking" || status.status === "starting";
 }

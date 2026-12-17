@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { hostsDeployment } from "@opensteer/client/computers";
 import { useNavigate } from "react-router";
 import {
   bucketTelemetryCount,
@@ -24,9 +23,13 @@ import {
 } from "./setup-memory.js";
 import { usePersonalRemoteAccess } from "@opensteer/client/react";
 
+/** What agents may use here and the AI they use are both the walk's last step: Set up. */
+const setupProgress = { journey: "start", step: 2 } as const;
+
 /**
- * Only the Mac hosting this Home chooses its rules here. Other Macs have a
- * separate enrollment and opening this route in a browser only sets up AI.
+ * Only the computer the agents run on chooses what they may use here: a Mac, a Windows or a Linux
+ * computer alike. Another computer is added on its own screen, and this route opened in a browser
+ * only sets up AI.
  */
 export function SetupPage() {
   const { desktopBridge, desktopDeployment, hostClient, placements, snapshot } = useShell();
@@ -36,19 +39,13 @@ export function SetupPage() {
     desktopDeployment?.kind === "personal" &&
     desktopDeployment.onThisComputer;
   const deploymentId = onThisComputer ? snapshot.deploymentId : null;
-  // Reaching this Mac from other devices is desktop main's to keep on; Setup only reports it.
+  // Reaching this computer from other devices is desktop main's to keep on; Setup only reports it.
   const remote = usePersonalRemoteAccess(onThisComputer ? hostClient : null);
   const emitOnboardingTelemetryRef = useRef(
     deploymentId === null || !hasCompletedSetupTelemetry(deploymentId),
   );
 
-  const macPlatform = onThisComputer
-    ? snapshot.machines.find(hostsDeployment)?.device?.platform
-    : null;
   const steps = setupSteps({
-    mac: macPlatform
-      ? macPlatform === "macos"
-      : onThisComputer && navigator.platform.startsWith("Mac"),
     onThisComputer,
     accessRules: !!hostClient.accessRulesAvailable?.(),
   });
@@ -115,14 +112,17 @@ export function SetupPage() {
         bridge={desktopBridge}
         emitTelemetry={emitOnboardingTelemetryRef.current}
         onNext={() => setStep("ai")}
-        progress={{ count: 2, index: 0 }}
+        progress={setupProgress}
       />
     );
   return (
     <SetupAiStep
       emitTelemetry={emitOnboardingTelemetryRef.current}
+      onBack={
+        steps.includes("permissions") && desktopBridge ? () => setStep("permissions") : undefined
+      }
       onNext={finish}
-      progress={{ count: steps.length, index: steps.indexOf("ai") }}
+      progress={setupProgress}
     />
   );
 }

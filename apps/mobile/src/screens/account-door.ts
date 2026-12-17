@@ -1,6 +1,8 @@
 import {
   classifyClientFailure,
   type AccountDeploymentDirectoryUnavailable,
+  type AccountDestination,
+  type AccountOpensteer,
 } from "@opensteer/client/connections";
 import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { deploymentUnavailableReasonExplanation } from "@opensteer/protocol/deployment-status";
@@ -62,11 +64,15 @@ export type DeploymentsPresentation =
  * - signed out: Welcome, whatever this phone has saved (only a build with no account service
  *   presents saved entries without a sign-in);
  * - more than one openable entry (held from before one Account had one Opensteer): a list;
+ * - the account's one Opensteer, which no phone can open now (`unopenableHere`): unreachable
+ *   state, saying why, never opened only to fail;
  * - one openable entry: short "Opening…" state while opening directly;
  * - blocked legacy entries only: list so the person can see why they cannot open;
  * - zero entries, signed in, directory still loading: "Opening…";
- * - zero entries, signed in, unreachable/error directory: unreachable state;
- * - zero entries, signed in, empty directory: empty setup state.
+ * - zero entries, signed in, unreachable/error directory, an Opensteer that can't open now, or a
+ *   Cloud Computer of theirs still being set up or stopped: unreachable state (which says which),
+ *   never first-time setup;
+ * - zero entries, signed in, the account has no Opensteer: empty setup state.
  */
 export function deploymentsPresentation(input: {
   readonly rows: readonly DeploymentRow[];
@@ -74,16 +80,56 @@ export function deploymentsPresentation(input: {
   readonly signInRequired: boolean;
   readonly directoryStatus: "error" | "idle" | "loading" | "ready";
   readonly unavailableCount: number;
+  /** Where the account's list sends the person (`MobileDirectoryState.destination`). */
+  readonly destination?: AccountDestination | undefined;
 }): DeploymentsPresentation {
   if (!input.hasAccountIdentity && input.signInRequired) return "welcome";
   const openableCount = input.rows.filter(deploymentCanOpen).length;
   if (openableCount > 1) return "list";
+  const stuck = unopenableHere(input.destination);
+  if (stuck && input.rows.every((row) => row.deploymentId === stuck.deploymentId))
+    return "unreachable";
   if (openableCount === 1) return "opening";
   if (input.rows.length > 0) return "list";
   if (!input.hasAccountIdentity) return "welcome";
   if (input.directoryStatus === "idle" || input.directoryStatus === "loading") return "opening";
-  if (input.directoryStatus === "error" || input.unavailableCount > 0) return "unreachable";
+  if (
+    input.directoryStatus === "error" ||
+    input.unavailableCount > 0 ||
+    input.destination?.kind === "cant-open" ||
+    input.destination?.kind === "cloud-setup" ||
+    input.destination?.kind === "cloud-stopped"
+  )
+    return "unreachable";
   return "signed-in-empty";
+}
+
+/**
+ * The account's one Opensteer, when it can't be opened from a phone now and opening it would only
+ * fail: nothing can reach its computer, Opensteer was signed out there, or its Cloud Computer is
+ * stopped. One that is asleep or not responding still opens, and waits there for it to answer.
+ */
+export function unopenableHere(
+  destination: AccountDestination | null | undefined,
+): AccountOpensteer | null {
+  if (destination?.kind !== "cant-open") return null;
+  const { cantOpen } = destination.opensteer;
+  return cantOpen === "unreachable" || cantOpen === "paused" || cantOpen === "cloud-stopped"
+    ? destination.opensteer
+    : null;
+}
+
+/**
+ * Which places are shown, by the one rule every app keeps: a place only its own computer can open
+ * (an account's Mac with no route a phone can use, left from before an account had one Opensteer)
+ * is left out, unless it is the one open, which stays to say why. Asleep and unreachable places
+ * stay: they open again on their own.
+ */
+export function shownDeployments(
+  rows: readonly DeploymentRow[],
+  selectedId: string | null,
+): readonly DeploymentRow[] {
+  return rows.filter((row) => row.remoteAccessOff !== true || row.deploymentId === selectedId);
 }
 
 /** Verification failures need repair before selecting them can be safe or useful. */

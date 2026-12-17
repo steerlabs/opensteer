@@ -78,6 +78,16 @@ export interface IdentityServiceOptions {
   /** Called after a durable Host session has ended. */
   readonly onSessionEnded?: (sessionId: AuthSessionId) => void;
   /**
+   * Whether a browser's remote session still stands on the Account grant it was exchanged from,
+   * asked on every request that session makes. False ends it (the answer's owner ends it): the
+   * request is then refused as a session that is gone. A session with no grant is never asked.
+   */
+  readonly accountGrantHolds?: (grant: {
+    readonly sessionId: AuthSessionId;
+    readonly grantId: string;
+    readonly confirmedAt: Date;
+  }) => Promise<boolean>;
+  /**
    * Enables the Desktop-owned, passwordless first-owner path for a Host that is
    * reachable only over loopback. The implementation may use a private
    * machine credential internally, but password signup and password login stay

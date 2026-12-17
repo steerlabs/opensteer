@@ -115,26 +115,31 @@ describe("footerStatus", () => {
       expect(
         footerStatus({
           account: signedInAccount,
-          row: { kindLabel: "Mac", status },
+          row: { kindLabel: "Computer", status },
         }),
       ).toBeNull();
     }
   });
 
-  it("returns Asleep for an unreachable Mac, Offline for non-Mac or offline, and Sign in again when auth fails", () => {
+  it("returns Asleep for an unreachable computer, Not responding for a server or Cloud Computer, Offline when offline, and Sign in again when auth fails", () => {
     expect(
       footerStatus({
         account: signedInAccount,
-        row: { kindLabel: "Mac", status: "unavailable" },
+        row: { kindLabel: "Computer", status: "unavailable" },
       }),
     ).toEqual({ label: "Asleep", tone: "muted" });
 
     expect(
       footerStatus({
         account: signedInAccount,
-        row: { kindLabel: "Mac", remoteAccessOff: true, status: "unavailable" },
+        row: { kindLabel: "Computer", remoteAccessOff: true, status: "unavailable" },
       }),
     ).toEqual({ label: "Offline", tone: "muted" });
+
+    for (const kindLabel of ["Cloud Computer", "Server"])
+      expect(
+        footerStatus({ account: signedInAccount, row: { kindLabel, status: "unavailable" } }),
+      ).toEqual({ label: "Not responding", tone: "muted" });
 
     expect(
       footerStatus({
@@ -146,14 +151,14 @@ describe("footerStatus", () => {
     expect(
       footerStatus({
         account: signedInAccount,
-        row: { kindLabel: "Mac", status: "needs-sign-in" },
+        row: { kindLabel: "Computer", status: "needs-sign-in" },
       }),
     ).toEqual({ label: "Sign in again", tone: "amber" });
 
     expect(
       footerStatus({
         account: { available: true, detail: "Expired", identity: null, status: "error" },
-        row: { kindLabel: "Mac", status: "connected" },
+        row: { kindLabel: "Computer", status: "connected" },
       }),
     ).toEqual({ label: "Sign in again", tone: "amber" });
   });

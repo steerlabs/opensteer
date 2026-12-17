@@ -1273,12 +1273,13 @@ integration("control-plane PostgreSQL boundary", () => {
       });
       expect(renderedConsent.statusCode, renderedConsent.body).toBe(200);
       expect(renderedConsent.headers["content-type"]).toContain("text/html");
-      // The page names who is asking, which Account answers, and each grant.
-      expect(renderedConsent.body).toContain("Allow Opensteer Mobile?");
-      expect(renderedConsent.body).toContain("device--app");
-      expect(renderedConsent.body).toContain(`owner-${ownerId}@example.test`);
-      expect(renderedConsent.body).toContain("See your Opensteers");
-      expect(renderedConsent.body).toContain("Delete your Account");
+      // Opensteer's own app asks one question: continue as this account, for what it asks.
+      expect(renderedConsent.body).toContain(`Continue as owner-${ownerId}@example.test?`);
+      expect(renderedConsent.body).toContain("avatar--large");
+      expect(renderedConsent.body).toContain(
+        "Opensteer on this phone asks to delete this account.",
+      );
+      expect(renderedConsent.body).not.toContain("Allow Opensteer Mobile?");
       expect(renderedConsent.headers["content-security-policy"]).toContain("font-src 'self'");
       const consent = await server.inject({
         headers: {
@@ -1360,20 +1361,21 @@ integration("control-plane PostgreSQL boundary", () => {
         .where("userId", "=", ownerId)
         .executeTakeFirstOrThrow();
       expect(refresh.scopes).toContain("offline_access");
+      // The browser session that approved the app ends; the app's offline grant outlives it.
       await database.deleteFrom("authSessions").where("id", "=", refresh.sessionId).execute();
       await expect(
         database
           .selectFrom("oauthRefreshToken")
-          .select("id")
+          .select("sessionId")
           .where("userId", "=", ownerId)
           .execute(),
-      ).resolves.toHaveLength(0);
-      const revoked = await server.inject({
+      ).resolves.toEqual([{ sessionId: null }]);
+      const kept = await server.inject({
         headers: { authorization: `Bearer ${String(tokens.access_token)}` },
         method: "GET",
         url: "/v1/account/deployments",
       });
-      expect(revoked.statusCode).toBe(401);
+      expect(kept.statusCode).toBe(200);
     } finally {
       await server.close();
     }

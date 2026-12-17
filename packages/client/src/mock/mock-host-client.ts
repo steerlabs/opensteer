@@ -125,7 +125,7 @@ import type {
   MockBrowserSource as HostSnapshot,
   MockBrowserSession as BrowserSessionSummary,
 } from "./mock-browser-source.js";
-import { BrowserSessionIdSchema } from "@opensteer/core";
+import { BrowserSessionIdSchema, localMachineOwnerEmail } from "@opensteer/core";
 import type { PersonalTabLineage } from "../host/client.js";
 import { MockTabCatalog } from "./mock-tabs.js";
 import { placeList as tabPlaceList } from "../host/places.js";
@@ -1714,7 +1714,7 @@ const mockMachines: readonly MachineSummary[] = [
       revision: 1,
     },
     allowedModules: ["agents", "browser", "integrations", "shell"],
-    detail: "The computer this deployment runs on.",
+    detail: "Your agents run here.",
     device: { form: "compact", platform: "macos" },
     enrollmentId: "ren_runner_local",
     expiresAt: null,
@@ -2039,6 +2039,20 @@ export interface MockHostClientOptions {
   portalOrigin?: string;
   /** How the Home is reached: a networked server or Cloud Computer, not this computer. */
   exposure?: "loopback" | "networked";
+  /**
+   * This browser came through the Opensteer website, signed in with the Account the Home belongs
+   * to, as `?mock-browser` previews it: the Home knows the session only as its own owner's, with
+   * the Account's email in its owner profile. `homeKind` is what the Home says it is.
+   */
+  throughWebsite?: {
+    readonly email: string;
+    readonly homeKind?: "mac" | "server" | "cloud-computer";
+  };
+  /**
+   * The Home hasn't answered this page yet, as a page opened while it can't be reached finds it:
+   * the session is still being checked, with what the page knew of the Home from before.
+   */
+  unanswered?: boolean;
 }
 
 const mockWebhookOrigin = "https://mock.opensteer.invalid";
@@ -3688,7 +3702,7 @@ async function executeMockCommand(
       const mainComputer = client.mainComputerCommand(command);
       return mainComputer
         ? rpcSuccess({ type: command.type, mainComputer })
-        : rpcNotFound("This Opensteer has no main computer to move.");
+        : rpcNotFound("Opensteer can’t be moved from here.");
     }
     case "personal.accountLink.unlink":
       client.remoteAdministration = {
@@ -8228,6 +8242,42 @@ class MockHostState {
           ? { publicOrigin: "https://opensteer.example.com" }
           : {}),
       };
+    if (options.throughWebsite) {
+      const { email, homeKind } = options.throughWebsite;
+      initial.sessionSurface = "personal-remote";
+      initial.user = initial.user && {
+        ...initial.user,
+        displayName: "You",
+        email: localMachineOwnerEmail,
+      };
+      initial.ownerProfile = { name: "Alex", accountBacked: true, version: "acct:1", email };
+      if (initial.identityConfig)
+        initial.identityConfig = {
+          ...initial.identityConfig,
+          portalOrigin: initial.identityConfig.portalOrigin ?? "https://app.opensteer.example",
+          ...(homeKind ? { homeKind } : {}),
+          ...(homeKind && homeKind !== "mac" ? { exposure: "networked" as const } : {}),
+        };
+      // The computer the agents run on is what the Home says it is, by the name it would have:
+      // a Linux server by its hostname, a Cloud Computer by the name the Account gives it.
+      const home =
+        homeKind === "server"
+          ? {
+              name: "office-server",
+              device: { form: "server" as const, platform: "linux" as const },
+            }
+          : homeKind === "cloud-computer"
+            ? {
+                name: "Cloud Computer",
+                device: { form: "server" as const, platform: "linux" as const },
+              }
+            : null;
+      if (home)
+        initial.machines = initial.machines.map((machine) =>
+          machine.kind === "home" ? { ...machine, ...home } : machine,
+        );
+    }
+    if (options.unanswered) initial.session = "checking";
     // The Home records the Suggestions it installed in Personal settings, where clients find it.
     if (options.suggestions && initial.personalSettings)
       initial.personalSettings = {
@@ -11549,7 +11599,7 @@ class MockHostState {
 
   async revokeMachine(machineId: string): Promise<void> {
     if (this.snapshot.machines.find((machine) => machine.id === machineId)?.kind === "home")
-      throw new Error("Change the main computer first, or sign out.");
+      throw new Error("Your agents run on this computer, so it can’t be removed.");
     const machine = this.snapshot.machines.find((machine) => machine.id === machineId);
     const selfRunnerId = machine ? mockDeviceMachine(machine).selfRunnerId : null;
     this.#screenConnections.delete(machineId);

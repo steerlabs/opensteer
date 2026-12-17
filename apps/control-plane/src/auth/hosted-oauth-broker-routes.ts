@@ -16,7 +16,15 @@ import {
 import { randomBytes } from "node:crypto";
 import type { IntegrationAuthorizationAppHandoff } from "@opensteer/integration-core";
 import type { FastifyInstance } from "fastify";
-import { escapeHtml, statusPageBody, type BrowserPageFonts } from "@opensteer/shared/browserPage";
+import {
+  appleMark,
+  escapeHtml,
+  frame,
+  googleMark,
+  statusMark,
+  statusPageBody,
+  type BrowserPageFonts,
+} from "@opensteer/shared/browserPage";
 import { z } from "zod";
 import type { ControlPlaneAuth, ControlPlaneAuthenticator } from "./auth.js";
 import { ControlPlaneError } from "../server/errors.js";
@@ -175,25 +183,26 @@ export function registerHostedOAuthBrokerRoutes(
           const session = await dependencies.auth?.api.getSession({
             headers: toWebHeaders(request.headers),
           });
-          const body =
-            statusPageBody({
-              mark: "person",
-              tone: "warn",
-              title: "Use the linked Opensteer Account",
-              detail: `This browser is signed in${session ? ` as ${session.user.email}` : " to another account"}. Switch to the Opensteer account linked to that Home.`,
-            }) +
-            `<form method="post" action="/sign-in/google"><input type="hidden" name="return_to" value="${escapeHtml(request.url)}"><input type="hidden" name="switch_account" value="1"><button class="btn btn--primary" type="submit">Switch account</button></form>` +
-            (dependencies.appleSignIn
-              ? `<form method="post" action="/sign-in/apple"><input type="hidden" name="return_to" value="${escapeHtml(request.url)}"><input type="hidden" name="switch_account" value="1"><button class="btn" type="submit">Switch to an Apple account</button></form>`
-              : "");
-          return reply.code(403).send(
-            sendBrowserPage(reply, {
-              body,
-              fonts: dependencies.fonts,
-              layout: "plain",
-              title: "Switch Account · Opensteer",
-            }),
-          );
+          const switchWith = (provider: "apple" | "google") =>
+            `<form method="post" action="/sign-in/${provider}"><input type="hidden" name="return_to" value="${escapeHtml(request.url)}"><input type="hidden" name="switch_account" value="1"><button class="btn${provider === "apple" ? " btn--apple" : ""}" type="submit">${provider === "apple" ? `${appleMark()}Continue with Apple` : `${googleMark()}Continue with Google`}</button></form>`;
+          const body = frame({
+            art: statusMark("warn", "person"),
+            title: "Switch to the account Opensteer uses",
+            description: `This browser is signed in${session ? ` as ${session.user.email}` : " to another account"}. Sign in with the account Opensteer uses on that computer.`,
+            content: `<div class="providers">${dependencies.appleSignIn ? switchWith("apple") : ""}${switchWith("google")}</div>`,
+          });
+          // Its forms post back to this site, which checks their origin: under no-referrer a
+          // form sends `Origin: null`.
+          return reply
+            .code(403)
+            .header("referrer-policy", "same-origin")
+            .send(
+              sendBrowserPage(reply, {
+                body,
+                fonts: dependencies.fonts,
+                title: "Switch account · Opensteer",
+              }),
+            );
         }
         return reply.code(400).send(launchFailurePage(reply, dependencies.fonts, "invalid"));
       }
@@ -224,7 +233,6 @@ export function registerHostedOAuthBrokerRoutes(
           sendBrowserPage(reply, {
             body: callbackPageBody(false),
             fonts: dependencies.fonts,
-            layout: "plain",
             title: "Sign-in didn’t finish · Opensteer",
           }),
         );
@@ -266,14 +274,13 @@ export function registerHostedOAuthBrokerRoutes(
                 ? "Open Opensteer to finish connecting."
                 : "Open Opensteer to see the result and try again.",
             action: { href: result.returnUrl, label: "Open Opensteer" },
-          }).replace('class="btn"', 'class="btn btn--primary"');
+          });
           if (handoff) {
             const nonce = randomBytes(16).toString("base64");
             return reply.code(200).send(
               sendBrowserPage(reply, {
                 body: `${body}${handoffForm(handoff, nonce)}`,
                 fonts: dependencies.fonts,
-                layout: "plain",
                 policy: browserPagePolicyWithScript(nonce, [
                   `form-action ${new URL(handoff.action).origin}`,
                 ]),
@@ -284,7 +291,6 @@ export function registerHostedOAuthBrokerRoutes(
           const html = sendBrowserPage(reply, {
             body,
             fonts: dependencies.fonts,
-            layout: "plain",
             title,
           });
           // The default policy has no navigation restriction; custom app schemes are
@@ -323,7 +329,6 @@ export function registerHostedOAuthBrokerRoutes(
         sendBrowserPage(reply, {
           body: callbackPageBody(completed),
           fonts: dependencies.fonts,
-          layout: "plain",
           title: completed ? "Signed in · Opensteer" : "Sign-in didn’t finish · Opensteer",
         }),
       );
@@ -572,7 +577,6 @@ function launchFailurePage(
         : "This link is invalid or expired";
   return sendBrowserPage(reply, {
     fonts,
-    layout: "plain",
     title,
     body: statusPageBody({
       mark: "alert",

@@ -361,7 +361,7 @@ async function panel(
   harness.rows = [
     {
       deploymentId: "dep_1",
-      kindLabel: "Mac",
+      kindLabel: "Computer",
       name: "Studio Mac",
       signIn: null,
       status: options.status ?? "connected",
@@ -466,7 +466,7 @@ it("keeps task rows mounted without remounting when reordering across the stagge
   harness.rows = [
     {
       deploymentId: "dep_1",
-      kindLabel: "Mac",
+      kindLabel: "Computer",
       name: "Studio Mac",
       signIn: null,
       status: "connected",

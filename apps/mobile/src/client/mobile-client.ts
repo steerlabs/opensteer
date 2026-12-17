@@ -60,6 +60,7 @@ import {
   resolveConnection,
   usesHostNativeOAuth,
   type AccountDeploymentDirectoryUnavailable,
+  type AccountDestination,
   type DeploymentCatalog,
   type DeploymentConnection,
   type DeploymentConnectionInput,
@@ -167,6 +168,11 @@ export interface MobileDirectoryState {
   readonly status: "idle" | "loading" | "ready" | "error";
   readonly detail: string | null;
   readonly unavailable: readonly AccountDeploymentDirectoryUnavailable[];
+  /**
+   * Where the account's list sends the person, by the rule every app shares; absent until the
+   * list is read.
+   */
+  readonly destination?: AccountDestination;
 }
 
 /** A person's own Cancel, which an app-link delivery ends on without reporting a failure. */
@@ -1372,10 +1378,24 @@ export class MobileClient {
     await (await import("@opensteer/client/host")).removeHostSession(this.#hostClient, session.id);
   }
 
-  async signInAccount(options?: { readonly providerHint?: AccountSignInProvider }): Promise<void> {
-    const explicit = AccountSignInProviderSchema.safeParse(options?.providerHint);
-    const loginHint = explicit.success ? explicit.data : (this.#signInHint ?? undefined);
-    const result = await this.oauth.beginAccountSignIn(loginHint ? { loginHint } : undefined);
+  /**
+   * Signs this phone in to the Opensteer account in the system browser.
+   *
+   * `provider` is the one the person chose here ("Continue with Apple"): the account's sign-in
+   * page goes straight on to it. `providerHint` only advises the page which to show first, and
+   * without one the hint this phone remembers from a Mac's link does.
+   */
+  async signInAccount(options?: {
+    readonly provider?: AccountSignInProvider;
+    readonly providerHint?: AccountSignInProvider;
+  }): Promise<void> {
+    const chosen = AccountSignInProviderSchema.safeParse(options?.provider);
+    const hinted = AccountSignInProviderSchema.safeParse(options?.providerHint);
+    const loginHint = hinted.success ? hinted.data : (this.#signInHint ?? undefined);
+    const result = await this.oauth.beginAccountSignIn({
+      ...(loginHint ? { loginHint } : {}),
+      ...(chosen.success ? { provider: chosen.data } : {}),
+    });
     if (result.account.status !== "signed-in" || result.account.identity === null) {
       // Signed in at the account, but this phone couldn't keep it: that, in its own words.
       throw (
@@ -3064,6 +3084,7 @@ export class MobileClient {
         detail: null,
         status: "ready",
         unavailable: result.unavailable,
+        destination: result.destination,
       };
       await this.#maybeSelectFreshSingleton();
       await this.#republish();
@@ -3183,7 +3204,7 @@ function verificationFailureDetail(verification: HostVerification): string {
     case "identity-mismatch":
       return "Sign-in was not started because this address answers as a different Opensteer.";
     case "host-too-old":
-      return homeUpdateDetail("your main computer");
+      return homeUpdateDetail("the computer your agents run on");
     case "client-too-old":
       return phoneUpdateDetail;
   }

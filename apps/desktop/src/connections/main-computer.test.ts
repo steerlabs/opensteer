@@ -1,6 +1,9 @@
+import type { AccountOpensteer } from "@opensteer/client/connections";
+import type { DeploymentId } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import {
   FileMainComputerMarks,
+  FileSignOutIntent,
   MainComputerReconciler,
   emptyMarks,
   isSecondOpensteerRefusal,
@@ -32,9 +35,11 @@ function facts(overrides: Partial<MainComputerFacts> = {}): MainComputerFacts {
   return {
     account: ada,
     accountKnown: true,
+    destination: null,
     link: linkOf("unlinked"),
     local,
     localReady: true,
+    localRunning: true,
     marks: null,
     online: true,
     ownedElsewhere: [],
@@ -42,6 +47,15 @@ function facts(overrides: Partial<MainComputerFacts> = {}): MainComputerFacts {
     refused: false,
     ...overrides,
   };
+}
+
+/** One of the account's Opensteers as the list's destination names it: open, unless overridden. */
+function listed(
+  deploymentId: string,
+  name: string,
+  kind: AccountOpensteer["kind"] = "computer",
+): AccountOpensteer {
+  return { cantOpen: null, deploymentId: deploymentId as DeploymentId, kind, name };
 }
 
 function marks(overrides: Partial<MainComputerMarks> = {}): MainComputerMarks {
@@ -83,13 +97,25 @@ describe("the next step for the computer that hosts Opensteer", () => {
       kind: "idle",
       why: "starting",
     });
+    // Another account's, running while someone else is signed in: stopped, kept for its owner.
     expect(
       nextMainComputerStep(facts({ account: bea, link: linkOf("linked", ada) }), "connect"),
-    ).toEqual({ kind: "idle", why: "other-account" });
+    ).toEqual({ kind: "park-other" });
     expect(nextMainComputerStep(facts({ link: linkOf("linked-elsewhere") }), null)).toEqual({
-      kind: "idle",
-      why: "other-account",
+      kind: "park-other",
     });
+    // Once stopped, nothing more: it waits for its owner.
+    expect(
+      nextMainComputerStep(
+        facts({
+          account: bea,
+          link: linkOf("linked", ada),
+          localReady: false,
+          localRunning: false,
+        }),
+        null,
+      ),
+    ).toEqual({ kind: "idle", why: "other-account" });
     // An Opensteer replaced by the account's one elsewhere is never touched again.
     expect(nextMainComputerStep(facts({ marks: marks({ retired: true }) }), null)).toEqual({
       kind: "idle",
@@ -134,10 +160,12 @@ describe("the next step for the computer that hosts Opensteer", () => {
       kind: "resume",
     });
     expect(nextMainComputerStep(facts({ account: null, marks: parked }), null).kind).toBe("idle");
-    expect(nextMainComputerStep(facts({ account: bea, marks: parked }), null)).toEqual({
-      kind: "idle",
-      why: "other-account",
-    });
+    expect(
+      nextMainComputerStep(
+        facts({ account: bea, localReady: false, localRunning: false, marks: parked }),
+        null,
+      ),
+    ).toEqual({ kind: "idle", why: "other-account" });
   });
 
   it("does nothing while a Sign out is still being finished, whoever is signed in", () => {
@@ -172,23 +200,115 @@ describe("the next step for the computer that hosts Opensteer", () => {
 });
 
 describe("what the entry screens read", () => {
-  it("names the account's Opensteer elsewhere, the one used most recently from this Mac", () => {
+  it("names the account's Opensteer elsewhere from the list's destination, kind and all", () => {
+    const opensteer = listed("dep_cloud", "Cloud", "cloud");
     const standing = mainComputerStanding(
       facts({
         local: null,
-        ownedElsewhere: [
-          { deploymentId: "dep_old", lastUsedAt: "2026-01-01T00:00:00.000Z", name: "Old" },
-          { deploymentId: "dep_new", lastUsedAt: "2026-06-01T00:00:00.000Z", name: "Cloud" },
-        ],
+        ownedElsewhere: [{ deploymentId: "dep_cloud", name: "Cloud" }],
+        destination: { kind: "open", opensteer },
       }),
     );
     expect(standing).toEqual({
       accountKnown: true,
-      elsewhere: { deploymentId: "dep_new", name: "Cloud" },
+      elsewhere: { deploymentId: "dep_cloud", kind: "cloud", name: "Cloud" },
       here: "none",
       hereName: null,
       online: true,
-      ownerEmail: null,
+    });
+    // One that can't open now says why, so the screen never guesses from a missing row.
+    expect(
+      mainComputerStanding(
+        facts({
+          local: null,
+          ownedElsewhere: [{ deploymentId: "dep_cloud", name: "Cloud" }],
+          destination: {
+            kind: "cant-open",
+            opensteer: { ...opensteer, cantOpen: "not-responding" },
+          },
+        }),
+      ).elsewhere,
+    ).toEqual({
+      cantOpen: "not-responding",
+      deploymentId: "dep_cloud",
+      kind: "cloud",
+      name: "Cloud",
+    });
+    // A stopped one carries what its own page says of it.
+    expect(
+      mainComputerStanding(
+        facts({
+          local: null,
+          ownedElsewhere: [{ deploymentId: "dep_cloud", name: "Cloud" }],
+          destination: {
+            kind: "cant-open",
+            opensteer: {
+              ...opensteer,
+              cantOpen: "cloud-stopped",
+              cloudReason: "You suspended this Cloud Computer.",
+            },
+          },
+        }),
+      ).elsewhere,
+    ).toMatchObject({
+      cantOpen: "cloud-stopped",
+      cloudReason: "You suspended this Cloud Computer.",
+    });
+    // A Cloud Computer still being set up, or stopped, with no Opensteer yet: nothing elsewhere
+    // to name, so the setup screen (which reads that Cloud Computer) says where it stands.
+    for (const destination of [
+      { kind: "cloud-setup" },
+      { kind: "cloud-stopped", cloudReason: "You suspended this Cloud Computer." },
+    ] as const)
+      expect(mainComputerStanding(facts({ local: null, destination })).elsewhere).toBeNull();
+  });
+
+  it("names none when a legacy account lists several: the person chooses first", () => {
+    const standing = mainComputerStanding(
+      facts({
+        local: null,
+        ownedElsewhere: [
+          { deploymentId: "dep_mini", name: "Alex’s Mac mini" },
+          { deploymentId: "dep_studio", name: "Studio" },
+        ],
+        destination: {
+          kind: "choose",
+          opensteers: [
+            { ...listed("dep_mini", "Alex’s Mac mini"), cantOpen: "asleep" },
+            listed("dep_studio", "Studio"),
+          ],
+        },
+      }),
+    );
+    expect(standing).toMatchObject({ choose: true, elsewhere: null });
+    // One forgotten since the list was read leaves one to name.
+    expect(
+      mainComputerStanding(
+        facts({
+          local: null,
+          ownedElsewhere: [{ deploymentId: "dep_studio", name: "Studio" }],
+          destination: {
+            kind: "choose",
+            opensteers: [listed("dep_mini", "Alex’s Mac mini"), listed("dep_studio", "Studio")],
+          },
+        }),
+      ),
+    ).toMatchObject({ elsewhere: { deploymentId: "dep_studio", name: "Studio" } });
+    // Not even a refusal names one then.
+    const several = {
+      destination: {
+        kind: "choose" as const,
+        opensteers: [listed("dep_mini", "Alex’s Mac mini"), listed("dep_studio", "Studio")],
+      },
+      ownedElsewhere: [
+        { deploymentId: "dep_mini", name: "Alex’s Mac mini" },
+        { deploymentId: "dep_studio", name: "Studio" },
+      ],
+    };
+    expect(mainComputerStanding(facts({ ...several, refused: true }))).toMatchObject({
+      choose: true,
+      elsewhere: null,
+      here: "unlinked",
     });
   });
 
@@ -200,12 +320,13 @@ describe("what the entry screens read", () => {
     expect(mainComputerStanding(facts({ refused: true, account: null })).elsewhere).toBeNull();
   });
 
-  it("names who this Mac's Opensteer belongs to for another account", () => {
+  it("shows nothing of another account's Opensteer, not its name nor whose it is", () => {
     const standing = mainComputerStanding(
       facts({ account: bea, link: linkOf("linked", ada), marks: owned() }),
     );
     expect(standing.here).toBe("other-account");
-    expect(standing.ownerEmail).toBe("ada@example.test");
+    expect(standing.hereName).toBeNull();
+    expect(standing).not.toHaveProperty("ownerEmail");
   });
 
   it("ignores marks for an Opensteer this Mac no longer has", () => {
@@ -237,6 +358,7 @@ describe("what the entry screens read", () => {
     const unreadable = {
       marks: "unreadable" as const,
       localReady: false,
+      localRunning: false,
       link: linkOf("unavailable"),
     };
     const elsewhere = [{ deploymentId: "dep_cloud", name: "Cloud" }];
@@ -264,7 +386,12 @@ describe("what the entry screens read", () => {
     });
 
     it("signed in, the list names the account's elsewhere and not this one: as if retired", () => {
-      const replaced = facts({ ...unreadable, ownedElsewhere: elsewhere, ownedHere: false });
+      const replaced = facts({
+        ...unreadable,
+        destination: { kind: "open", opensteer: listed("dep_cloud", "Cloud", "cloud") },
+        ownedElsewhere: elsewhere,
+        ownedHere: false,
+      });
       expect(mainComputerStanding(replaced)).toMatchObject({
         elsewhere: { deploymentId: "dep_cloud", name: "Cloud" },
         here: "none",
@@ -274,18 +401,18 @@ describe("what the entry screens read", () => {
 
     it("signed in, the list names none of the account's: another account's, whose unknown", () => {
       const theirs = facts({ ...unreadable, ownedHere: false });
-      expect(mainComputerStanding(theirs)).toMatchObject({
-        here: "other-account",
-        ownerEmail: null,
-      });
+      expect(mainComputerStanding(theirs)).toMatchObject({ here: "other-account" });
       expect(nextMainComputerStep(theirs, null)).toEqual({ kind: "idle", why: "other-account" });
-      // Its Host answering doesn't decide it either: it is not the account's list.
-      const answered = facts({ ...unreadable, link: linkOf("linked", ada), localReady: true });
-      expect(mainComputerStanding(answered).here).toBe("other-account");
-      expect(nextMainComputerStep(answered, "connect")).toEqual({
-        kind: "idle",
-        why: "other-account",
+      // Its Host answering doesn't decide it either: it is not the account's list. Running, it
+      // is stopped for its owner like any other account's.
+      const answered = facts({
+        ...unreadable,
+        link: linkOf("linked", ada),
+        localReady: true,
+        localRunning: true,
       });
+      expect(mainComputerStanding(answered).here).toBe("other-account");
+      expect(nextMainComputerStep(answered, "connect")).toEqual({ kind: "park-other" });
     });
   });
 });
@@ -333,6 +460,10 @@ function world(start: Partial<MainComputerFacts> = {}) {
         current.marks === "unreadable" ? emptyMarks(local.deploymentId) : current.marks;
       current = { ...current, marks: stored && { ...stored, parked: null } };
     }),
+    parkOther: vi.fn(async () => {
+      calls.push("park-other");
+      current = { ...current, localReady: false, localRunning: false };
+    }),
     recordOwner: vi.fn(async (owner: typeof ada, isCurrent: () => boolean) => {
       calls.push("record-owner");
       if (!isCurrent()) return;
@@ -374,6 +505,16 @@ function world(start: Partial<MainComputerFacts> = {}) {
 }
 
 describe("the reconciler", () => {
+  it("stops another account's running Opensteer once, when someone else signs in here", async () => {
+    const mac = world({ account: bea, link: linkOf("linked", ada) });
+    await mac.reconciler.nudge();
+    expect(mac.calls).toEqual(["park-other"]);
+    await mac.reconciler.nudge();
+    expect(mac.calls).toEqual(["park-other"]);
+    expect(mac.ports.link).not.toHaveBeenCalled();
+    expect(mac.ports.turnOnReach).not.toHaveBeenCalled();
+  });
+
   it("links, turns reaching on, remembers the owner, and then does nothing however often it is asked", async () => {
     const mac = world();
     await mac.reconciler.nudge();
@@ -569,8 +710,9 @@ describe("the reconciler", () => {
     mac.set({ account: bea });
     gate.resolve("off");
     await pass;
-    expect(mac.calls).toEqual([]);
+    // The stale answer turns nothing on; the fresh look stops Ada's Opensteer for her.
     expect(mac.ports.turnOnReach).not.toHaveBeenCalled();
+    expect(mac.calls).toEqual(["park-other"]);
   });
 
   it("asks for an unknown account list again, with backoff, and links only once it is known", async () => {
@@ -698,5 +840,51 @@ describe("the marks file", () => {
     expect(await marksFile.read()).toEqual(
       marks({ parked: { issuer: ada.issuer, subject: ada.subject } }),
     );
+  });
+});
+
+describe("the sign-out intent file", () => {
+  function store() {
+    const files = new Map<string, Uint8Array>();
+    const readFile = vi.fn(async (path: string) => files.get(path) ?? null);
+    const writeFileAtomic = vi.fn(async (path: string, text: string | Uint8Array) => {
+      files.set(path, typeof text === "string" ? new TextEncoder().encode(text) : text);
+    });
+    const intent = new FileSignOutIntent({
+      files: {
+        readFile,
+        removeFile: async (path: string) => files.delete(path),
+        writeFileAtomic,
+      } as never,
+      path: "/data/account-sign-out.json",
+    });
+    const put = (text: string) =>
+      files.set("/data/account-sign-out.json", new TextEncoder().encode(text));
+    return { intent, put, readFile, writeFileAtomic };
+  }
+
+  it("round-trips, and reads only a missing file as none", async () => {
+    const { intent } = store();
+    expect(await intent.read()).toBeNull();
+    await intent.write(ada);
+    expect(await intent.read()).toEqual({ issuer: ada.issuer, subject: ada.subject });
+    await intent.write(null);
+    expect(await intent.read()).toBeNull();
+  });
+
+  it("reads a damaged or unreadable file as unreadable, never as none", async () => {
+    const { intent, put, readFile } = store();
+    put("{not json");
+    expect(await intent.read()).toBe("unreadable");
+    put(JSON.stringify({ schemaVersion: 2, issuer: ada.issuer, subject: ada.subject }));
+    expect(await intent.read()).toBe("unreadable");
+    readFile.mockRejectedValueOnce(Object.assign(new Error("denied"), { code: "EACCES" }));
+    expect(await intent.read()).toBe("unreadable");
+  });
+
+  it("says when the disk refused to save it", async () => {
+    const { intent, writeFileAtomic } = store();
+    writeFileAtomic.mockRejectedValueOnce(new Error("The disk is full."));
+    await expect(intent.write(ada)).rejects.toThrow("The disk is full.");
   });
 });

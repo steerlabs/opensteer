@@ -1,5 +1,6 @@
 import { parseLoopbackOAuthAuthorizationUrl } from "@opensteer/harness/loopback-oauth";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { renderBrowserPage, statusPageBody } from "@opensteer/shared/browserPage";
 
 const callbackTimeoutMs = 10 * 60_000;
 
@@ -61,8 +62,25 @@ function validateIncomingCallback(
   return callback.toString();
 }
 
-const successHtml =
-  '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Opensteer</title><style>body{font-family:system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0}main{max-width:360px;padding:32px}h1{font-size:22px;margin:0 0 8px}p{line-height:1.5;opacity:.72;margin:0}</style></head><body><main><h1>Return to Opensteer</h1><p>Sign-in was received. Opensteer is finishing the connection — you can close this tab.</p></main></body></html>';
+/** The tab the browser lands on, in the website's frame: back to Opensteer either way. */
+const signedInPage = renderBrowserPage({
+  body: statusPageBody({
+    detail: "Go back to Opensteer. You can close this tab.",
+    mark: "check",
+    title: "You’re signed in",
+    tone: "ok",
+  }),
+  title: "You’re signed in · Opensteer",
+});
+const notSignedInPage = renderBrowserPage({
+  body: statusPageBody({
+    detail: "Go back to Opensteer to try again. You can close this tab.",
+    mark: "alert",
+    title: "Sign-in didn’t finish",
+    tone: "warn",
+  }),
+  title: "Sign-in didn’t finish · Opensteer",
+});
 
 function listenOn(server: Server, port: number, host: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -161,7 +179,11 @@ export async function receiveLoopbackOAuthCallback(
       "content-security-policy",
       "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
     );
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(successHtml);
+    // The provider's answer goes to Opensteer either way; only a code means it signed in.
+    const signedIn = new URL(callbackUrl).searchParams.has("code");
+    response
+      .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      .end(signedIn ? signedInPage : notSignedInPage);
     finish({ callbackUrl, ok: true });
   };
 

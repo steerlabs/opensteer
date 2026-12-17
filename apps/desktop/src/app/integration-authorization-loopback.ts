@@ -29,7 +29,7 @@ const refused = page({
 });
 
 function page(input: Parameters<typeof statusPageBody>[0]): string {
-  return renderBrowserPage({ body: statusPageBody(input), layout: "plain", title: input.title });
+  return renderBrowserPage({ body: statusPageBody(input), title: input.title });
 }
 
 /**

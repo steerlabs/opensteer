@@ -18,6 +18,7 @@ export const screenPresentations = {
   ArrangeTasks: "formSheet",
   ConnectionDetails: "formSheet",
   NotificationsIntro: "formSheet",
+  AsleepTips: "formSheet",
   SetupAi: "modal",
   PluginConnect: "modal",
   AgentAuthorization: "modal",

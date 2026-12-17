@@ -3194,13 +3194,24 @@ export class CloudComputerStore {
   }
 
   async listForAccount(accountId: ControlPlaneAccountId): Promise<CloudComputerView[]> {
-    const rows = await this.#db
+    return this.#views(await this.#accountRows(accountId), "read");
+  }
+
+  /**
+   * The account's Cloud Computers as its directory lists them, which apps read often: without
+   * the workspace display data, so listing them never asks the workspace provider.
+   */
+  async listForDirectory(accountId: ControlPlaneAccountId): Promise<CloudComputerView[]> {
+    return this.#views(await this.#accountRows(accountId), "directory");
+  }
+
+  #accountRows(accountId: ControlPlaneAccountId) {
+    return this.#db
       .selectFrom("cloudComputers")
       .selectAll()
       .where("accountId", "=", accountId)
       .orderBy("createdAt", "desc")
       .execute();
-    return this.#views(rows, "read");
   }
 
   async show(id: CloudComputerId, accountId?: ControlPlaneAccountId): Promise<CloudComputerView> {
@@ -3321,7 +3332,7 @@ export class CloudComputerStore {
     });
   }
 
-  async #views(rows: readonly Computer[], purpose: "read" | "mutation") {
+  async #views(rows: readonly Computer[], purpose: "directory" | "read" | "mutation") {
     if (rows.length === 0) return [];
     const endpoints = await this.#db
       .selectFrom("cloudComputerEgressEndpoints")
@@ -3336,7 +3347,7 @@ export class CloudComputerStore {
     const now = this.#now();
     const views = rows.map((row) => view(row, assigned.get(row.id), this.#options, now));
     const provider = this.#options.workspaces;
-    if (!provider) return views;
+    if (!provider || purpose === "directory") return views;
     const eligible = views.filter((v) => v.status === "ready").map((v) => v.id);
     if (!eligible.length) return views;
     // Only the optional display data can fail open. An owner must still see

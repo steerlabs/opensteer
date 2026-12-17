@@ -1,8 +1,8 @@
 import { createId } from "@opensteer/core";
 import { placeStatus } from "@opensteer/protocol/deployment-status";
-import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
+import type { DeploymentAccessSnapshot, DeploymentStatusInfo } from "@opensteer/protocol/desktop";
 import { describe, expect, it } from "vitest";
-import { placeRows } from "./places.js";
+import { placeCount, placeRows } from "./places.js";
 
 it("offers an update only where this app holds a route to the computer", () => {
   const reachable = createId("deployment");
@@ -114,10 +114,11 @@ it('calls a Home on a Mac "Mac" under its own name, from the one table of kinds'
       ]),
     },
   );
+  // A computer elsewhere may not be a Mac, so it is not called one; how it is follows its kind.
   expect(Object.fromEntries(rows.map((row) => [row.name, row.detail]))).toEqual({
-    "Tim’s Opensteer": "Mac",
-    "Mac mini": "Mac",
-    Studio: "Mac",
+    "Tim’s Opensteer": "Computer · Needs update",
+    "Mac mini": "Computer · Needs update",
+    Studio: "Computer · Needs update",
   });
 });
 
@@ -158,28 +159,108 @@ describe("what kind of Home a row is", () => {
 
   it("calls a Cloud Computer a Cloud Computer, with the cloud, never a laptop", () => {
     expect(kinds(rows(new Set([cloud, gone])))).toEqual({
-      "Mine in the cloud": ["Cloud Computer", "cloud"],
-      Studio: ["Mac", "laptop"],
-      Basement: ["Server", "server"],
-      Here: ["This Mac", "laptop"],
-      // A Home this app cannot reach is named what the Account says it is, too.
-      Away: ["Cloud Computer", "cloud"],
+      "Mine in the cloud": ["Cloud Computer · Needs update", "cloud"],
+      Studio: ["Computer · Needs update", "laptop"],
+      Basement: ["Server · Needs update", "server"],
+      Here: ["This Mac · Needs update", "laptop"],
+      // A Home this app cannot reach is named what the Account says it is, too, and a Cloud
+      // Computer that doesn't answer is not responding, never asleep or offline.
+      Away: ["Cloud Computer · Not responding", "cloud"],
     });
+  });
+
+  it("names a place it can't reach by what the list says it runs on, even without the Cloud read", () => {
+    const away = (kind: "cloud" | "computer" | "server") =>
+      placeRows(
+        {
+          account: { available: true, status: "signed-in" },
+          deployments: [],
+          selectedDeploymentId: null,
+          unavailable: [{ deploymentId: gone, kind, name: "Away", reason: "host-unavailable" }],
+        } as unknown as DeploymentAccessSnapshot,
+        { thisComputer: "This Mac", cloud: null },
+      ).map((row) => [row.detail, row.icon]);
+    expect(away("cloud")).toEqual([["Cloud Computer · Not responding", "cloud"]]);
+    expect(away("computer")).toEqual([["Computer · Asleep", "laptop"]]);
+    expect(away("server")).toEqual([["Server · Not responding", "server"]]);
   });
 
   it("gives a personal Home on a server the server icon, and no kind while the Account can't say", () => {
     expect(kinds(rows(new Set()))).toMatchObject({
-      "Mine in the cloud": ["Server", "server"],
-      Basement: ["Server", "server"],
-      Away: ["In your account", "server"],
+      "Mine in the cloud": ["Server · Needs update", "server"],
+      Basement: ["Server · Needs update", "server"],
+      Away: ["Not responding", "server"],
     });
-    // The read failed or hasn't answered: an address and no kind, never a wrong one.
+    // The read failed or hasn't answered: no kind, never a wrong one, and never its address.
     expect(kinds(rows(null))).toMatchObject({
-      "Mine in the cloud": ["w3r8.cloud.opensteer.example", "globe"],
-      Basement: ["home.example.net", "globe"],
-      // A Mac is a Mac whatever that read says.
-      Studio: ["Mac", "laptop"],
-      Here: ["This Mac", "laptop"],
+      "Mine in the cloud": ["Needs update", "globe"],
+      Basement: ["Needs update", "globe"],
+      // A computer of the person's own is one whatever that read says.
+      Studio: ["Computer · Needs update", "laptop"],
+      Here: ["This Mac · Needs update", "laptop"],
     });
+    for (const row of rows(null)) expect(row.detail).not.toMatch(/\.example|127\.0\.0\.1/u);
   });
+
+  it("says how each computer is in the words Devices says it: Awake or Asleep, On or Not responding", () => {
+    const at = (statusInfo: DeploymentStatusInfo, extra: Record<string, unknown> = {}) =>
+      placeRows(
+        {
+          account: { available: true, status: "signed-in" },
+          deployments: [
+            { ...deployment(mac, "Studio", "http://127.0.0.1:4310"), statusInfo, ...extra },
+            {
+              ...deployment(cloud, "Mine in the cloud", "https://w3r8.cloud.opensteer.example"),
+              statusInfo,
+              ...extra,
+            },
+          ],
+          selectedDeploymentId: null,
+          unavailable: [],
+        } as unknown as DeploymentAccessSnapshot,
+        { thisComputer: "This Mac", cloud: new Set([cloud]) },
+      ).map((row) => row.detail);
+    // Rows sort by name: "Mine in the cloud", then "Studio".
+    expect(at(placeStatus.ready())).toEqual(["Cloud Computer · On", "Computer · Awake"]);
+    expect(at(placeStatus.asleep("x"))).toEqual([
+      "Cloud Computer · Not responding",
+      "Computer · Asleep",
+    ]);
+    expect(at(placeStatus.notResponding("x"))).toEqual([
+      "Cloud Computer · Not responding",
+      "Computer · Asleep",
+    ]);
+    expect(at(placeStatus.signedOut("x"), { mainComputerSignedOut: true })[1]).toBe(
+      "Computer · Needs to sign in again",
+    );
+    expect(at(placeStatus.couldNotCheck())[1]).toBe("Computer · Couldn’t check");
+  });
+});
+
+it("counts what the list shows: listed places, then unavailable ones not listed again", () => {
+  const listed = createId("deployment");
+  const snapshot = {
+    account: { available: true, status: "signed-in" },
+    deployments: [
+      {
+        id: listed,
+        name: "Studio Mac",
+        kind: "personal",
+        availableActions: ["select"],
+        canonicalOrigin: "http://127.0.0.1:1",
+        onThisComputer: false,
+        source: "account",
+        status: "idle",
+        statusInfo: placeStatus.ready(),
+      },
+    ],
+    selectedDeploymentId: null,
+    unavailable: [
+      { deploymentId: listed, name: "Studio Mac", reason: "host-too-old" },
+      { deploymentId: createId("deployment"), name: "Lab", reason: "host-too-old" },
+    ],
+  } as unknown as DeploymentAccessSnapshot;
+  expect(placeCount(snapshot)).toBe(2);
+  expect(placeCount(snapshot)).toBe(placeRows(snapshot, { thisComputer: "This Mac" }).length);
+  expect(placeCount({ deployments: snapshot.deployments, unavailable: [] })).toBe(1);
 });

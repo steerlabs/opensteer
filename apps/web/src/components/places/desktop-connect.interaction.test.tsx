@@ -69,7 +69,7 @@ function discoveryAt(canonicalOrigin: string, kind: "personal") {
   );
 }
 
-describe("Add an Opensteer by address", () => {
+describe("Open a computer by address", () => {
   it.each([["a Home on its own server", "https://home.example.com", "personal"]] as const)(
     "adds %s through the bridge's own schema",
     async (_name, origin, kind) => {

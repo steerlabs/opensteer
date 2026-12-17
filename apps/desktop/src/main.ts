@@ -26,7 +26,10 @@ import {
   accountTransferClaimPath,
   accountTransferPath,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
-import type { AccountDeploymentMainComputerFacts } from "@opensteer/client/connections";
+import type {
+  AccountDeploymentMainComputerFacts,
+  AccountDestination,
+} from "@opensteer/client/connections";
 import {
   MainComputerMove,
   MoveArchiveRefusedError,
@@ -82,7 +85,7 @@ import { DesktopDownloads, desktopWindowDownloadOwner } from "./downloads/deskto
 import { DesktopBrowserPresentationManager } from "./browser/browser-presentation.js";
 import { configureElectronBrowserCommandLine } from "./browser/browser-session-policy.js";
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { ComputerAppSetupGuide, dataGrantSettingsUrls } from "./computer-app-setup-guide.js";
 import { homedir, release } from "node:os";
 import { DictationService } from "./dictation/dictation-service.js";
@@ -139,6 +142,7 @@ import {
   type LoadedDesktopConfiguration,
 } from "./config.js";
 import { ensureConfiguredDeployment } from "@opensteer/client/connections";
+import { isNetworkedHome } from "@opensteer/client/connections";
 import { DesktopLocalVisibility } from "./app/local-visibility.js";
 import { DesktopLoginSession } from "./app/login-session.js";
 import { DesktopShutdown } from "./app/desktop-shutdown.js";
@@ -234,6 +238,7 @@ import { PrivateDeploymentConnectionService } from "@opensteer/client/connection
 import { DesktopPersonalAccountLinkStore } from "./account/personal-account-link-store.js";
 import {
   FileMainComputerMarks,
+  FileSignOutIntent,
   resumesAtLaunch,
   type StoredMainComputerMarks,
 } from "./connections/main-computer.js";
@@ -683,6 +688,7 @@ async function runDesktop(
   const dataReset = new PersonalDataReset({
     dataDirectory: loaded.config.dataDirectory,
     cryptography: protectedStorage,
+    privateFiles,
   });
   const pendingReset = await dataReset.pending();
   if (pendingReset) await dataReset.execute(pendingReset);
@@ -1130,7 +1136,14 @@ async function runDesktop(
     oauth: loaded.config.release.oauth,
     store: protectedAuthStore,
   });
-  await nativeAuth.initialize();
+  // A Sign out that didn't finish before this launch is finished before the saved sign-in is
+  // used again: until then the account stays signed out here. One whose file can't be read
+  // counts as pending too; only no file at all means none.
+  const signOutIntent = new FileSignOutIntent({
+    files: privateFiles,
+    path: path.join(loaded.config.dataDirectory, "account-sign-out.json"),
+  });
+  await nativeAuth.initialize({ withholdAccount: (await signOutIntent.read()) !== null });
   shutdown.signal.throwIfAborted();
   await nativeAuth.reconcileCatalog();
   shutdown.signal.throwIfAborted();
@@ -1676,6 +1689,12 @@ async function runDesktop(
   // Which Deployments the Account says are this account's own, from the same sync. This Mac's
   // own Opensteer never becomes an account row in the catalog, so the list is held here too.
   let lastDirectoryOwned: readonly string[] = [];
+  // Where the account's Opensteer is, from the same sync, by the rule every app shares.
+  let lastDirectoryDestination: AccountDestination | null = null;
+  // What each listed Opensteer runs on, from the same sync: a Cloud Computer or a server is never
+  // said to be asleep.
+  let lastDirectoryKinds: ReadonlyMap<string, AccountDeploymentMainComputerFacts["kind"]> =
+    new Map();
   // Assigned once the move service exists: each list read tells it where Opensteer runs.
   let observeMainComputers: (facts: readonly AccountDeploymentMainComputerFacts[]) => void = () =>
     undefined;
@@ -1697,9 +1716,14 @@ async function runDesktop(
             .catch(() => undefined),
     ]);
     lastDirectoryOwned = sync.ownedDeploymentIds;
+    lastDirectoryDestination = sync.destination;
+    lastDirectoryKinds = new Map(
+      sync.mainComputers.map(({ deploymentId, kind }) => [deploymentId, kind]),
+    );
     observeMainComputers(sync.mainComputers);
-    lastDirectoryUnavailable = sync.unavailable.map(({ deploymentId, name, reason }) => ({
+    lastDirectoryUnavailable = sync.unavailable.map(({ deploymentId, kind, name, reason }) => ({
       deploymentId,
+      kind,
       name,
       reason,
     }));
@@ -1961,7 +1985,9 @@ async function runDesktop(
       available: loaded.config.accountUrl !== null,
       portalOrigin: loaded.config.portalUrl?.origin ?? null,
       beginReauthorization: () => nativeAuth.beginAccountReauthorization(),
-      beginSignIn: () => nativeAuth.beginAccountSignIn(),
+      beginSignIn: (provider) => nativeAuth.beginAccountSignIn(provider ? { provider } : undefined),
+      signInUrl: () => nativeAuth.accountSignInUrl(),
+      reopenSignIn: () => nativeAuth.reopenAccountSignIn(),
       currentState: () => nativeAuth.state(),
       signOut: () => nativeAuth.signOutAccount(),
       credentialRetained: () => nativeAuth.accountCredentialRetained,
@@ -1999,6 +2025,7 @@ async function runDesktop(
           );
           return {
             changed: true,
+            destination: lastDirectoryDestination,
             owned: lastDirectoryOwned,
             unavailable: lastDirectoryUnavailable,
           };
@@ -2008,6 +2035,7 @@ async function runDesktop(
         );
         return {
           changed: outcome === "refreshed",
+          destination: lastDirectoryDestination,
           owned: lastDirectoryOwned,
           unavailable: lastDirectoryUnavailable,
         };
@@ -2019,9 +2047,9 @@ async function runDesktop(
       establish: (deploymentId, interactive) => hostSessions.establish(deploymentId, interactive),
       subscribe: (listener) => hostSessions.subscribe(listener),
     },
-    // This Mac as the account's main computer: the one reconciler that links it and lets the
+    // This computer as the account's main computer: the one reconciler that links it and lets the
     // person's other devices reach it, and Sign out stopping it. Remote access is no longer a
-    // switch anyone sets; the reconciler turns it on whenever it is not on, which is also how an
+    // switch anyone sets; the reconciler asks for it whenever it is not on, which is also how an
     // "off" or a private network an earlier app stored becomes "on" (turning on rewrites it).
     mainComputer: {
       localHome: async () => {
@@ -2036,8 +2064,16 @@ async function runDesktop(
         const runtime = await personal.current();
         if (runtime) await personalRemoteHost.releaseMainComputerLease(runtime);
       },
+      // The person signed in on this computer, so reaching it from their other devices is their
+      // request: sent to its Host as Settings sends it, then carried out by this app's own
+      // executor, the one path the Host accepts a widening change through (AD10).
       turnOnReach: async () => {
-        await personalRemote.configure({ mode: "connect", privateOrigin: null });
+        const runtime = await personal.current();
+        if (!runtime) throw new Error("Opensteer isn’t running on this computer yet.");
+        const operation = await personalRemoteHost.requestReach(runtime, randomUUID());
+        const result = await remoteAdministrationExecutor.settled(operation.id, 2 * 60_000);
+        if (result.state === "failed")
+          throw new Error(result.detail ?? "Opensteer couldn’t connect this computer.");
       },
     },
     personal: {
@@ -2060,6 +2096,7 @@ async function runDesktop(
       online: () => net.isOnline(),
       probe: (deploymentId, signal) => deploymentProbe.probe(deploymentId, signal),
     },
+    signOutIntent,
   });
   await access.initialize({ awaitStartupRefresh: false });
   shutdown.signal.throwIfAborted();
@@ -2342,7 +2379,7 @@ async function runDesktop(
       app.relaunch();
       shutdown.request("start-fresh");
     },
-    confirmErase: () => presencePrompt("erase another account’s Opensteer on this Mac"),
+    confirmErase: () => presencePrompt("remove another account’s Opensteer from this computer"),
   });
   const detachEraseIdentity = access.subscribe(() => personalDataReset.identityChanged());
   const cloudComputersBase = new AccountCloudComputerClient({
@@ -2434,7 +2471,7 @@ async function runDesktop(
     presencePrompt: homePresencePrompt,
     mainComputerMoves: {
       startNewHere: async (deploymentId) => {
-        if ((await presencePrompt("start a new Opensteer on this Mac")) === "cancelled")
+        if ((await presencePrompt("start a new Opensteer on this computer")) === "cancelled")
           return { outcome: "cancelled" };
         const answer = await withRecentSignIn(deploymentId, () =>
           mainComputerMove.startNew(deploymentId),
@@ -2863,7 +2900,7 @@ async function runDesktop(
         ? follows.version === null
           ? {
               message: `Waiting for ${follows.name}`,
-              detail: `This computer updates to match ${follows.name}, your main computer, once it can reach it.`,
+              detail: `This computer updates to match ${follows.name}, where your agents run, once it can reach it.`,
             }
           : state.status === "ahead"
             ? {
@@ -2873,7 +2910,7 @@ async function runDesktop(
             : follows.relation === "matched"
               ? {
                   message: "You're up to date",
-                  detail: `${name} ${state.currentVersion} matches ${follows.name}, your main computer.`,
+                  detail: `${name} ${state.currentVersion} matches ${follows.name}, where your agents run.`,
                 }
               : {
                   message: `Updating to match ${follows.name}`,
@@ -2926,11 +2963,18 @@ async function runDesktop(
     return await Promise.all(
       [...(await localRunner.joinedDeploymentIds())].map(async (deploymentId) => {
         const status = await localRunner.status(deploymentId);
+        const listed = snapshot.deployments.find((deployment) => deployment.id === deploymentId);
+        const networked =
+          listed !== undefined &&
+          isNetworkedHome({
+            canonicalOrigin: listed.canonicalOrigin,
+            deploymentShape: { kind: listed.kind },
+          } as Parameters<typeof isNetworkedHome>[0]);
         return {
           deploymentId,
-          name:
-            snapshot.deployments.find((deployment) => deployment.id === deploymentId)?.name ??
-            "your Opensteer",
+          name: listed?.name ?? "your Opensteer",
+          // As the account's list says; until it has, one at its own address is a server.
+          kind: lastDirectoryKinds.get(deploymentId) ?? (networked ? "server" : "computer"),
           runner: status.runner.state,
           signedOut: status.membership?.sessionState === "sign-in-again",
           runnerId: status.runner.runnerId,

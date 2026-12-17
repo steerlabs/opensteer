@@ -50,19 +50,7 @@ function WithSearch({ showPage = true }: { readonly showPage?: boolean }) {
   const location = useLocation();
   return (
     <>
-      <SettingsNavigation
-        view={{
-          name: "Desktop",
-          deployment: null,
-          kind: "personal",
-          machineOwner: false,
-          facts: { desktop: true, onThisComputer: true, remote: false },
-        }}
-        mobile={false}
-        open={false}
-        onOpen={() => {}}
-        onDismiss={() => {}}
-      />
+      <SettingsNavigation mobile={false} open={false} onOpen={() => {}} onDismiss={() => {}} />
       <SettingsDestination value={location}>
         {showPage ? <CloudComputerPage /> : null}
       </SettingsDestination>
@@ -187,6 +175,7 @@ async function mount(
     },
     snapshot: {
       ...(options.deploymentId ? { deploymentId: options.deploymentId } : {}),
+      machines: [],
       identityConfig: {
         portalOrigin:
           options.portalOrigin === undefined
@@ -288,15 +277,15 @@ describe("Opensteer Cloud Computer on desktop", () => {
   it("says what it is, its price from the Account's plan, and what changes", async () => {
     const page = await mount(bridgeFor(scene("none")));
     expect(page.textContent).toContain("Your Opensteer, always on in the cloud.");
-    expect(page.textContent).toContain("Works while your Mac sleeps");
+    expect(page.textContent).toContain("Works while your computer sleeps");
     expect(page.textContent).toContain(
-      "Tasks and automations assigned to your Mac still need it awake.",
+      "Tasks and automations assigned to your computer still need it awake.",
     );
     expect(page.querySelector(".cloud-computer__price .card__row-title")?.textContent).toBe(
       "$20.00 a month",
     );
     expect(page.textContent).toContain(
-      "If your Mac runs Opensteer, keep it awake after checkout. Opensteer moves automatically when work finishes, and your Mac stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+      "If Opensteer runs on one of your computers, keep it awake after checkout. Opensteer moves automatically when work finishes, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
     );
   });
 
@@ -318,7 +307,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
       accountDeployments: [{ id: "dep_mac", source: "account" }],
     });
     expect(page.textContent).toContain(
-      "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
+      "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
     );
     expect(
       [...document.querySelectorAll("button")].some(
@@ -696,7 +685,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
   it("points to Devices on the current Mac Home without starting a move", async () => {
     const bridge = bridgeFor(scene("waiting"));
     const page = await mount(bridge, { deploymentId: cloudDeployment });
-    expect(page.textContent).toContain("Change… next to Main computer");
+    expect(page.textContent).toContain("Change… next to Your agents run on");
     const devices = page.querySelector<HTMLAnchorElement>('a[href="/settings/devices"]');
     expect(devices?.textContent).toBe("Open Devices");
     await act(async () => devices!.click());
@@ -710,7 +699,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     const bridge = bridgeFor(account);
     const page = await mount(bridge, { deploymentId: "other" });
     expect(page.textContent).not.toContain("Open Devices");
-    expect(page.textContent).toContain("Keep the Mac running Opensteer awake");
+    expect(page.textContent).toContain("Keep the computer Opensteer runs on awake");
     expect(page.textContent).toContain("Moving now can stop running tasks.");
     vi.spyOn(account, "read").mockResolvedValue(await scene("preparing").read());
     await act(async () => button(page, "Check status").click());
@@ -777,7 +766,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
         desktopBridge: unopened,
         hostClient: {},
         deploymentAccess: { account: { status } },
-        snapshot: {},
+        snapshot: { machines: [] },
       } as unknown as ShellContext;
       await act(async () =>
         root!.render(
@@ -829,7 +818,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
           account: owner,
           deployments: issuer === first ? [{ id: cloudDeployment }] : [],
         },
-        snapshot: {},
+        snapshot: { machines: [] },
       } as unknown as ShellContext;
       const places = { bridge, snapshot: { account: owner } } as unknown as DesktopPlaces;
       return (

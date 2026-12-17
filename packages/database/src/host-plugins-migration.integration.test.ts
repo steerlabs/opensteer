@@ -11,6 +11,7 @@ import {
   pluginAccountAccessMigrationName,
   pluginRulesMigrationName,
   heldRequestStopCauseMigrationName,
+  browserSessionAccountGrantMigrationName,
   migrateToLatest,
 } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -70,6 +71,11 @@ describeStore(
         { migrationName: deviceAccessRulesMigrationName, direction: "Up", status: "Success" },
         { migrationName: pluginRulesMigrationName, direction: "Up", status: "Success" },
         { migrationName: heldRequestStopCauseMigrationName, direction: "Up", status: "Success" },
+        {
+          migrationName: browserSessionAccountGrantMigrationName,
+          direction: "Up",
+          status: "Success",
+        },
       ]);
       await previousHomeWrites(database, { ...ids, execution: "pex_after" });
       expect((await migrateToLatest(database)).results).toEqual([]);

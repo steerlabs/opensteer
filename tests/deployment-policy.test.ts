@@ -13,7 +13,7 @@ const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const clientPolicyDerivations: Record<string, { count: number; reason: string }> = {};
 const exceptions: Record<string, { counts: Record<string, number>; reason: string }> = {
   "packages/client/src/computers/devices-screen.ts": {
-    counts: { "input.homeKind": 1, "fact.kind": 1 },
+    counts: { "input.homeKind": 1, "fact.kind": 2, "input.home.kind": 1 },
     reason:
       "The Home configuration identifies its physical host form, independently of Deployment policy.",
   },
@@ -126,9 +126,9 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
   },
 
   "apps/web/src/main.tsx": {
-    counts: { mockHome: 1 },
+    counts: { 'browserScene??""': 1, browserScene: 1, mockHome: 1 },
     reason:
-      "The web entry chooses its app from signed discovery and cached kind. The mock Home comparison only selects a local visual fixture.",
+      "The web entry chooses its app from signed discovery and cached kind. The mock Home and browser scene comparisons only select local visual fixtures.",
   },
   "apps/mobile/src/thread/integration-connect-sheet.tsx": {
     counts: {
@@ -156,12 +156,6 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     },
     reason: "The computer switcher reads each row's own kind, not Deployment policy.",
   },
-  "apps/web/src/components/settings/copy.ts": {
-    counts: {
-      "input.kind": 1,
-    },
-    reason: "The comparison reads a resource's own kind, not Deployment policy.",
-  },
   "apps/web/src/components/thread-integration-action.tsx": {
     counts: {
       "card.primary.kind": 1,
@@ -187,8 +181,24 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
       "A saved catalog row or an Account directory row for a team server a previous release kept is left out by its retired kind before either parses.",
   },
   "packages/client/src/mock/mock-host-client.ts": {
-    counts: { "request.kind": 1 },
-    reason: "The mock distinguishes server approval requests.",
+    counts: { homeKind: 1, "request.kind": 1 },
+    reason:
+      "The mock distinguishes server approval requests, and names its fixture computer by the kind of computer it pretends to be.",
+  },
+  "apps/web/src/components/agents-home.ts": {
+    counts: { "fact.kind": 1 },
+    reason:
+      "What the agents run on is named by the kind of computer (Cloud Computer, server or a person's computer), not by Deployment policy.",
+  },
+  "apps/web/src/components/browser-account.tsx": {
+    counts: { "kept.kind": 1 },
+    reason:
+      "A browser's remembered account accepts only the kinds of computer it knows, as a parse of its own stored value.",
+  },
+  "packages/client/src/computers/computers.ts": {
+    counts: { "machine.kind": 2 },
+    reason:
+      "A machine row's own kind decides whether it hosts Opensteer and whether it is always on, not Deployment policy.",
   },
   "packages/client/src/mock/mock-plugins.ts": {
     counts: { kind: 2 },

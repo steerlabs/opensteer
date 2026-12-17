@@ -4,6 +4,7 @@ import {
   menuBarStatus,
   menuBarWords,
   withDeviceSwitch,
+  type HomeRunsOn,
   type MenuBarInput,
   type MenuBarStatus,
   type MenuBarSwitchInput,
@@ -36,6 +37,8 @@ export interface MenuBarHostedHome {
 export interface MenuBarDeviceHome {
   readonly deploymentId: string;
   readonly name: string;
+  /** What its agents run on: a Cloud Computer or a server never sleeps. */
+  readonly kind?: HomeRunsOn;
   readonly runner: z.infer<typeof DesktopRunnerStateSchema>;
   readonly signedOut: boolean;
   readonly runnerId: string | null;
@@ -82,6 +85,12 @@ export class DesktopMenuBarService {
   readonly #liveNeedsYou = new Map<string, number>();
   #hostedHome: MenuBarHostedHome | null = null;
   #deviceHomes: readonly MenuBarDeviceHome[] = [];
+  /**
+   * The computer each Home's agents run on, as that Home named it when it last answered, so a
+   * line says what the app says: "Running on Alex’s Mac mini". A Home reached at its own address
+   * keeps its listed name: a Cloud Computer's machine carries a label of its own.
+   */
+  readonly #computerNames = new Map<string, string>();
   #openAtLogin: MenuBarInput["openAtLogin"] = { on: false, available: false };
   #read: ShownRead | null = null;
   #hostedRead: HomeRead | null = null;
@@ -114,7 +123,7 @@ export class DesktopMenuBarService {
 
   async status(platform: NodeJS.Platform = "darwin"): Promise<MenuBarStatus> {
     const hostedHome = this.#hostedHome;
-    const deviceHomes = this.#deviceHomes;
+    const deviceHomes = this.#namedDeviceHomes();
     const homes = new Set([
       ...(hostedHome ? [hostedHome.deploymentId] : []),
       ...deviceHomes.map((home) => home.deploymentId),
@@ -311,7 +320,7 @@ export class DesktopMenuBarService {
         name: hostedHome.name,
         state: hostedHome.state,
       },
-      deviceHomes: this.#deviceHomes,
+      deviceHomes: this.#namedDeviceHomes(),
       stop: this.#options.stop(),
       thisMac: null,
       needsYou: new Map(this.#needsYou),
@@ -320,6 +329,17 @@ export class DesktopMenuBarService {
       openAtLogin: this.#openAtLogin,
     });
     this.#unreachable = homes.length > 0 && homes.every((home) => !home.reachable);
+  }
+
+  #namedDeviceHomes(): MenuBarInput["deviceHomes"] {
+    return this.#deviceHomes.map((home) => ({
+      ...home,
+      // Only a person's computer is named by the computer; anything else by the Opensteer.
+      computer:
+        (home.kind ?? "computer") === "computer"
+          ? (this.#computerNames.get(home.deploymentId) ?? null)
+          : null,
+    }));
   }
 
   async #readNeedsYou(deploymentId: string): Promise<void> {
@@ -332,6 +352,7 @@ export class DesktopMenuBarService {
           ["attention.get"]({}, { signal: AbortSignal.timeout(homeReadTimeoutMs) }),
       );
       count = attention.needsYou;
+      if (attention.homeName) this.#computerNames.set(deploymentId, attention.homeName);
     } catch {
       count = null;
     }

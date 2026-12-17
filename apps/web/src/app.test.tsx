@@ -205,6 +205,99 @@ describe("App automatic OIDC sign-in", () => {
   });
 });
 
+describe("App when a browser's sign-in ended", () => {
+  const throughWebsite = {
+    ...identityConfig,
+    machineOwner: true,
+    oidcProviders: [],
+    portalOrigin: "https://app.opensteer.test",
+  };
+
+  it("signs in again through the website, naming the account it last showed", async () => {
+    installWindow(undefined, { "opensteer.account-email": "alex@example.test" }, connectAddress);
+    const client = createClient(throughWebsite);
+    const markup = renderApp(client);
+    expect(markup).toContain("Sign in again");
+    expect(markup).toContain("Your sign-in in this browser ended.");
+    expect(markup).toContain("alex@example.test");
+    expect(markup).toContain("Continue with Apple");
+    expect(markup).toContain("Continue with Google");
+    expect(markup).toContain("Your agents kept running while you were away.");
+    expect(markup).not.toContain("no way to sign in");
+  });
+
+  it("asks without a name when this browser never knew it", () => {
+    installWindow(undefined, {}, connectAddress);
+    const markup = renderApp(createClient(throughWebsite));
+    expect(markup).toContain("Sign in to pick up where you left off.");
+  });
+
+  it("keeps an Opensteer's own sign-in where it has no website", () => {
+    installWindow();
+    const markup = renderApp(createClient({ ...throughWebsite, portalOrigin: null }));
+    expect(markup).not.toContain("Sign in again");
+    expect(markup).toContain("no way to sign in");
+  });
+
+  it("signs a Cloud Computer's browser in at its own address, never through the website", async () => {
+    // Signed out here: its own sign-in waits for the person. The website would only send this
+    // address back here with no grant, round and round.
+    installWindow(undefined, { "opensteer.signed-out-here": "1" });
+    const cloud = { ...identityConfig, portalOrigin: "https://app.opensteer.test" };
+    const signedOut = renderApp(createClient(cloud));
+    expect(signedOut).not.toContain("Sign in again");
+    expect(signedOut).not.toContain("Signing you in…");
+    expect(signedOut).toContain("Continue with Opensteer account");
+    hooks.reset();
+    // Not signed out here: it signs itself back in.
+    installWindow();
+    expect(renderApp(createClient(cloud))).toContain("Signing you in…");
+  });
+
+  it("asks once a page the website opened lost its session while open, and never signs it in by itself", async () => {
+    // An Account server still on the older release signed the grant this page opened with, and the
+    // Account never recorded it: the Home ended the session within a check. The person is asked to
+    // sign in again and chooses when, here and after a reload; nothing starts a sign-in by itself.
+    const cloud = { ...identityConfig, portalOrigin: "https://app.opensteer.test" };
+    const browser = installWindow(undefined, {}, connectAddress);
+    const client = createClient(cloud);
+    const beginOidcSignIn = spyOnBeginOidc(client);
+    // Signed in, on the first run's moment (the workspace itself needs a browser).
+    snapshot = {
+      ...snapshot,
+      session: "authenticated",
+      personalSettings: null,
+      loadedResources: ["settings"],
+    };
+    expect(renderApp(client)).toContain("Preparing your agent’s home");
+    snapshot = { ...snapshot, session: "authentication-required" };
+    const ended = renderApp(client);
+    expect(ended).toContain("Sign in again");
+    expect(ended).not.toContain("Signing you in…");
+    await runEffectsTwice();
+    expect(browser.local.get("opensteer.signed-out-here")).toBe("1");
+
+    hooks.reset();
+    const reloaded = installWindow(undefined, Object.fromEntries(browser.local), connectAddress);
+    const reloadedClient = createClient(cloud);
+    const reloadedBegin = spyOnBeginOidc(reloadedClient);
+    const again = renderApp(reloadedClient);
+    expect(again).toContain("Sign in again");
+    expect(again).not.toContain("Signing you in…");
+    await runEffectsTwice();
+    expect(beginOidcSignIn).not.toHaveBeenCalled();
+    expect(reloadedBegin).not.toHaveBeenCalled();
+    expect(browser.assign).not.toHaveBeenCalled();
+    expect(reloaded.assign).not.toHaveBeenCalled();
+  });
+
+  it("signs a page the website opened back in through the website, even signed out here", () => {
+    installWindow(undefined, { "opensteer.signed-out-here": "1" }, connectAddress);
+    const cloud = { ...identityConfig, portalOrigin: "https://app.opensteer.test" };
+    expect(renderApp(createClient(cloud))).toContain("Sign in again");
+  });
+});
+
 describe("Host OIDC sign-in surface", () => {
   it("finishes a Desktop sign-in natively instead of through a blocked redirect", async () => {
     const client = createClient();
@@ -273,7 +366,7 @@ describe("App setup continuation", () => {
       );
     };
     snapshot = { ...snapshot, session: "checking" };
-    expect(render()).toContain("Your AI");
+    expect(render()).toContain("Which AI should your agents use?");
     expect(vi.mocked(window.history.replaceState)).toHaveBeenCalledWith(
       undefined,
       "",
@@ -283,7 +376,7 @@ describe("App setup continuation", () => {
     // Still loading: setup must not hand back, or the window flips to a spinner.
     expect(onSetupOpened).not.toHaveBeenCalled();
     snapshot = { ...snapshot, session: "authenticated", personalSettings: null };
-    expect(render()).toContain("Your AI");
+    expect(render()).toContain("Which AI should your agents use?");
     await runEffectsTwice();
     expect(onSetupOpened).not.toHaveBeenCalled();
     snapshot = { ...snapshot, personalSettings: client.getSnapshot().personalSettings };
@@ -333,11 +426,11 @@ describe("App on the shell", () => {
   });
 });
 
-function createClient(): MockHostClient {
+function createClient(identity: HostSnapshot["identityConfig"] = identityConfig): MockHostClient {
   const client = new MockHostClient({ latencyMs: 0 });
   snapshot = {
     ...client.getSnapshot(),
-    identityConfig,
+    identityConfig: identity,
     session: "authentication-required",
     user: null,
   };
@@ -366,7 +459,18 @@ async function runEffectsTwice(): Promise<void> {
   await Promise.resolve();
 }
 
-function installWindow(marker?: string, kept: Record<string, string> = {}) {
+/** This Opensteer's own address, and its Connect address, which the website opens it at. */
+const ownAddress = { hostname: "host.opensteer.test", protocol: "https:" };
+const connectAddress = {
+  hostname: "connect-0b9a7c1e-6d43-4f0a-9c51-3a2e8f1d7b64.opensteer.test",
+  protocol: "https:",
+};
+
+function installWindow(
+  marker?: string,
+  kept: Record<string, string> = {},
+  page: { readonly hostname: string; readonly protocol: string } = ownAddress,
+) {
   const values = new Map<string, string>();
   if (marker !== undefined) values.set("opensteer.oidc.auto-attempt", marker);
   const local = new Map(Object.entries(kept));
@@ -379,6 +483,7 @@ function installWindow(marker?: string, kept: Record<string, string> = {}) {
     },
     history: { replaceState: vi.fn() },
     location: {
+      ...page,
       assign,
       hash: "",
       pathname: "/",

@@ -114,7 +114,7 @@ export function ScheduleProblem(props: {
   if (state.issue?.code === "unsupported" || state.issue?.reason === "unknown-method") {
     return (
       <Notice
-        detail="Your main computer doesn’t support automations."
+        detail="The computer your agents run on doesn’t support automations yet."
         title="Automations aren’t available here"
         tone="neutral"
       />

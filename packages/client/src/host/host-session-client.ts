@@ -5473,7 +5473,7 @@ export class HttpHostClient {
           reason: "host-too-old",
           status: 426,
           retryable: false,
-          message: "Update Opensteer on your main computer.",
+          message: "Update Opensteer on the computer your agents run on.",
         });
     }
     return updateRequired();

@@ -43,6 +43,8 @@ function keeper(
     readonly state?: MemoryMainComputerState;
     readonly account?: FakeMainComputerAccount;
     readonly clock?: ManualLeaseClock;
+    readonly kind?: "mac" | "cloud-computer";
+    readonly fallbackName?: string;
   } = {},
 ) {
   const state = input.state ?? new MemoryMainComputerState();
@@ -57,8 +59,8 @@ function keeper(
     clock,
     deploymentId,
     hostInstanceId,
-    kind: "mac",
-    fallbackName: () => "host.local",
+    kind: input.kind ?? "mac",
+    fallbackName: () => input.fallbackName ?? "host.local",
     completionProof: (transfer) => ({
       authorityEnvelope: proof.authorityEnvelope,
       proof: signMainComputerTransferProof(proof.keys, {
@@ -89,6 +91,20 @@ describe("MainComputerLeaseKeeper", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("names a computer with no name of its own by what it is, never as a main computer", async () => {
+    for (const [kind, said] of [
+      ["mac", "Computer"],
+      ["cloud-computer", "Cloud Computer"],
+    ] as const) {
+      const state = new MemoryMainComputerState();
+      state.name = null;
+      const { account, keeper: lease } = keeper({ state, kind, fallbackName: " " });
+      await lease.start();
+      expect(account.leases.at(-1)?.mainComputer).toEqual({ kind, name: said });
+      lease.close();
+    }
   });
 
   it("renews at boot before work starts, counting from the send less the clock margin, and reports this computer", async () => {

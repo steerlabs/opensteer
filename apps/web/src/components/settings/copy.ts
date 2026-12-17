@@ -1,4 +1,4 @@
-import type { DeploymentDisplayKind, IdentityConfig } from "@opensteer/core";
+import type { IdentityConfig } from "@opensteer/core";
 import {
   connectedAgentsCopy,
   passwordsSettingsDescription,
@@ -156,20 +156,6 @@ export function settingsSectionForPath(pathname: string): SettingsSectionId | nu
   const section = pathname.split("/")[2];
   if (!section) return defaultSettingsSection;
   return Object.hasOwn(settingsItems, section) ? (section as SettingsSectionId) : null;
-}
-
-/** Where this Opensteer is from here, under its name at the foot of Settings. */
-export function settingsPlaceDetail(input: {
-  readonly facts: SettingsFacts;
-  readonly kind: DeploymentDisplayKind;
-  readonly publicOrigin: string | undefined;
-}): string {
-  if (input.kind === "personal") {
-    if (input.facts.remote) return "Opened remotely";
-    if (input.facts.onThisComputer) return "Running here";
-    return "Connected";
-  }
-  return originHostname(input.publicOrigin) ?? "Server";
 }
 
 export function originHostname(value: string | undefined): string | null {

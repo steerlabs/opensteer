@@ -118,7 +118,7 @@ it("gives the way to the Mac app from the Opensteer account, opening in a new ta
   expect(steps).toEqual([
     "Install Opensteer on the Mac.",
     "Sign in with the same Opensteer account.",
-    "Choose Add this Mac there. You decide whether agents can use it.",
+    "Choose Add this computer there. You decide whether agents can use it.",
   ]);
   expect(container.textContent).not.toContain("sets itself up");
   expect(container.textContent).not.toContain("Check Account settings");
@@ -148,7 +148,7 @@ it.each([
     expect(steps).toEqual([
       "Install Opensteer on the Mac.",
       "Sign in with the same Opensteer account.",
-      expect.stringContaining("Add this Mac"),
+      expect.stringContaining("Add this computer"),
     ]);
     expect(container.textContent).not.toContain("vm-7f3a");
     expect(container.textContent).not.toContain("one-time code");

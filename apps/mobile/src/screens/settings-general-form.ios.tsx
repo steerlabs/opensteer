@@ -1,5 +1,6 @@
 import { Button, HStack, LabeledContent, Picker, Section, Text, Toggle } from "@expo/ui/swift-ui";
 import { disabled, font, foregroundStyle, pickerStyle, tag } from "@expo/ui/swift-ui/modifiers";
+import { deviceWords } from "@opensteer/client/computers";
 import type { ReactNode } from "react";
 import { Linking } from "react-native";
 import {
@@ -43,7 +44,7 @@ export function GeneralSettingsForm(
   const ui = props.interface ?? null;
   return (
     <>
-      <Section title="Main computer">
+      <Section title={deviceWords("devices.section.main")}>
         <HStack alignment="center" spacing={12}>
           <IdentityMark mark={props.deployment.mark} />
           <Lines detail={props.deployment.status} title={props.deployment.title} />

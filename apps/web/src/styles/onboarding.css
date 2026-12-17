@@ -6,11 +6,9 @@
    They are the only screens with no shell around them to say which deployment
    you are looking at, so the card carries that weight itself.
 
-   One vocabulary covers both surfaces. In a browser tab the card draws its own
-   surface — a real object on the product ground rather than text floating in
-   the dark. In the packaged app the window is already that surface, so
-   `.onboarding--bare` drops the frame and widens the measure for the lists,
-   progress and identity tables those screens carry. */
+   In a browser tab the card draws its own surface — a real object on the
+   product ground rather than text floating in the dark. The packaged app's
+   window is already that surface: its screens use the setup frame (setup.css). */
 
 .onboarding {
   min-height: 100dvh;
@@ -48,19 +46,6 @@
   right: 14%;
   height: 1px;
   background: linear-gradient(90deg, transparent, var(--ember-line), transparent);
-}
-
-.onboarding--bare .onboarding__card {
-  width: min(100%, 30rem);
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
-}
-
-.onboarding--bare .onboarding__card::before {
-  content: none;
 }
 
 .onboarding__brand {
@@ -149,17 +134,6 @@
   gap: var(--space-8);
 }
 
-.onboarding__back {
-  min-height: var(--control-height);
-  align-self: center;
-}
-
-/* A way on that can't be undone: quiet like any way back, and red so it's never mistaken for
-   the primary action above it. */
-.onboarding__back.onboarding__danger {
-  color: var(--red-text);
-}
-
 /* An email address inside a title, line or button: it breaks anywhere rather than running past
    a narrow window. */
 .onboarding__address {
@@ -192,25 +166,6 @@
   width: 100%;
   height: 1px;
   background: var(--line);
-}
-
-/* The card's other door: a different account, a different deployment. Quiet
-   text with the one ember word a reader can take. */
-.onboarding__switch {
-  color: var(--muted);
-  font-size: var(--text-md);
-  text-align: center;
-}
-
-.onboarding__switch button {
-  min-height: var(--control-height);
-  color: var(--ember);
-  font-weight: var(--weight-strong);
-}
-
-.onboarding__switch button:hover:not(:disabled) {
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 
 /* Development-only failure detail. Never shown in a packaged build, so it is
@@ -260,8 +215,6 @@
     padding: var(--space-24) var(--space-16);
   }
 
-  .onboarding__switch button,
-  .onboarding__back,
   .onboarding__primary,
   .onboarding__actions .btn {
     min-height: var(--touch-target);

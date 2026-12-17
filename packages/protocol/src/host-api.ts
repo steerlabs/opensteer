@@ -375,7 +375,7 @@ export const HostApiErrorSchema = z.object({
 /** A missing feature is local to this call. Keep the error code readable by older apps. */
 export const unsupportedHostFeature = {
   code: "not_found",
-  message: "This feature isn’t available on your main computer.",
+  message: "This feature isn’t available on the computer your agents run on.",
   reason: "unsupported",
   retryable: false,
 } as const satisfies z.infer<typeof HostApiErrorSchema>;

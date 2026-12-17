@@ -8,17 +8,17 @@ import {
   CheckingAccount,
   MainComputerNotice,
   MovingHereScreen,
-  OtherAccountScreen,
 } from "./components/places/main-computer-entry.js";
+import { DesktopWelcome } from "./components/places/desktop-entry.js";
 import { desktopPreviewBridge } from "./desktop/desktop-preview-bridge.js";
 import type { DesktopPlaces } from "./desktop/places-context.js";
 
 /**
- * Visual QA for the Mac app's main-computer screens the mock can't reach by itself: Opensteer
- * moving onto this Mac (each step and each problem), Start new here, Add this Mac, another
- * account's Opensteer, and the one-time notice. `?scenario=` picks one. They stand in front of
- * everything, before any theme of the person's, so they are drawn as the app draws them. Open
- * `/main-computer-visual.html` on the web dev server.
+ * Visual QA for the desktop app's main-computer screens the mock can't reach by itself: Opensteer
+ * moving onto this computer (each step and each problem), Start new here, Add this computer, the
+ * screen that says this computer already has another account's Opensteer, and the one-time notice.
+ * `?scenario=` picks one. They stand in front of everything, before any theme of the person's, so
+ * they are drawn as the app draws them. Open `/main-computer-visual.html` on the web dev server.
  */
 type Standing = NonNullable<DeploymentAccessSnapshot["mainComputer"]>;
 
@@ -55,7 +55,7 @@ const scenarios: Readonly<Record<string, Partial<Standing>>> = {
       lastSeenAt,
     },
   } as Partial<Standing>,
-  "other-account": { here: "other-account", ownerEmail: "tim@example.com" },
+  "other-account": { here: "other-account" },
   "notice-moved": {
     here: "none",
     notice: { kind: "moved-away", computerName: "your Cloud Computer" },
@@ -73,7 +73,6 @@ async function main(): Promise<void> {
     here: "none",
     hereName: "Tim’s MacBook Pro",
     online: true,
-    ownerEmail: null,
     ...scenarios[name],
   } as Standing;
   const snapshot = {
@@ -87,7 +86,11 @@ async function main(): Promise<void> {
     mainComputer: standing,
   } as DeploymentAccessSnapshot;
   const places: DesktopPlaces = {
-    bridge: { ...bridge, dismissMainComputerNotice: async () => undefined },
+    bridge: {
+      ...bridge,
+      dismissMainComputerNotice: async () => undefined,
+      startNewHere: async () => ({ outcome: "cancelled" }),
+    },
     facts: { getSnapshot: () => noFacts, subscribe: () => () => undefined } as never,
     onAddPlace: () => undefined,
     snapshot,
@@ -95,7 +98,7 @@ async function main(): Promise<void> {
   const screen = name.startsWith("moving") ? (
     <MovingHereScreen places={places} />
   ) : name === "other-account" ? (
-    <OtherAccountScreen places={places} />
+    <DesktopWelcome error={null} onConnect={() => undefined} onSetUpHere={null} places={places} />
   ) : name === "notice-moved" ? (
     // The notice stands over whatever is open; a screen behind it gives it the app's ground.
     <>

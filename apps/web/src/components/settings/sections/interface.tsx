@@ -59,7 +59,7 @@ function interfaceDetail(platform: UiPlatform, active: UiBuild | null): string {
 }
 
 const reviewUpgradeHint =
-  "Update Opensteer on your main computer to review custom interfaces before switching.";
+  "Update Opensteer on the computer your agents run on to review custom interfaces before switching.";
 
 const settingsPath = "/settings/general#settings-general-interface";
 

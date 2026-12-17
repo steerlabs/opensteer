@@ -2,12 +2,14 @@ import { CloudComputerIdSchema, type CloudComputerView } from "@opensteer/contro
 import { DeploymentIdSchema } from "@opensteer/core";
 import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
+import type { ClientIssue } from "../feedback/client-issue.js";
 import { mockDeviceMachine } from "../mock/mock-device-machine.js";
 import { mockIphoneScreenDevice } from "../mock/mock-screen-devices.js";
 import { cloudSuggestionQuietMs } from "./cloud-computer.js";
 import { computerStatus } from "./computers.js";
 import { devicesCopy, deviceWords, homeKeptWords, type DevicesCopyId } from "./devices-copy.js";
 import {
+  agentsRunOn,
   asleepToolFailure,
   cloudSuggestionDismissed,
   cloudSuggestionShown,
@@ -134,18 +136,18 @@ describe("the Devices screen", () => {
     );
     expect(thisMac.main).toMatchObject({
       title: "Studio Mac",
-      detail: "This Mac · Running",
+      detail: "This computer · Awake",
       symbol: "laptop",
     });
-    expect(screen({ kind: "mac", from: "exposure" }).main.detail).toBe("Online");
+    expect(screen({ kind: "mac", from: "exposure" }).main.detail).toBe("Awake");
     expect(screen({ kind: "server", from: "exposure" }).main).toMatchObject({
-      detail: "Online",
+      detail: "On",
       symbol: "server",
     });
     const cloud = screen({ kind: "cloud", from: "account" });
     expect(cloud.main).toMatchObject({
       title: "Cloud Computer",
-      detail: "Always on",
+      detail: "On",
       symbol: "cloud",
     });
     expect(cloud.lead).toContain("runs on your Cloud Computer.");
@@ -168,7 +170,12 @@ describe("the Devices screen", () => {
       status: "offline",
       lastSeenAt: null,
     });
-    expect(screen({ kind: "server", from: "exposure" }, [offlineHome]).main.detail).toBe("Offline");
+    // A server never sleeps: it isn't responding. A Mac that doesn't answer is asleep.
+    expect(screen({ kind: "server", from: "exposure" }, [offlineHome]).main).toMatchObject({
+      detail: "Not responding",
+      tone: "offline",
+    });
+    expect(screen({ kind: "mac", from: "exposure" }, [offlineHome]).main.detail).toBe("Asleep");
     const stoppedHome = machine("Studio Mac", {
       kind: "home",
       ownership: "deployment",
@@ -192,7 +199,7 @@ describe("the Devices screen", () => {
 
   it("names the main computer in its summary as its row under Computers names it", () => {
     const mac = screen({ kind: "mac", from: "exposure" });
-    expect(mac.main).toMatchObject({ name: "Studio Mac", summary: "Online", tone: "online" });
+    expect(mac.main).toMatchObject({ name: "Studio Mac", summary: "Awake", tone: "online" });
     expect(mac.computers.find((row) => row.main)?.title).toBe(mac.main.name);
 
     // A Cloud Computer's machine keeps its own name; the line says what kind of computer it is.
@@ -200,19 +207,19 @@ describe("the Devices screen", () => {
     const cloud = screen({ kind: "cloud", from: "account" }, [cloudHome]);
     expect(cloud.main.name).toBe("k7q2");
     expect(cloud.computers.find((row) => row.main)?.title).toBe("k7q2");
-    expect(cloud.main.summary).toBe("Cloud Computer · Always on");
+    expect(cloud.main.summary).toBe("Cloud Computer · On");
 
     // When the name already says Cloud Computer, the line doesn't say it again.
     const named = machine("Opensteer Cloud Computer", { kind: "home", ownership: "deployment" });
     expect(screen({ kind: "cloud", from: "account" }, [named]).main).toMatchObject({
       name: "Opensteer Cloud Computer",
-      summary: "Always on",
+      summary: "On",
     });
 
     // Before the Home lists its machine, the summary falls back to the card's title.
     expect(screen({ kind: "cloud", from: "account" }, []).main).toMatchObject({
       name: "Cloud Computer",
-      summary: "Always on",
+      summary: "On",
     });
   });
 
@@ -302,7 +309,7 @@ describe("the Devices screen", () => {
     expect(view.main).toMatchObject({
       machineId: null,
       title: "Alex’s Studio",
-      detail: "Online",
+      detail: "Awake",
       symbol: "laptop",
     });
     expect(view.computers.map(({ title, main }) => [title, main])).toEqual([
@@ -347,7 +354,7 @@ describe("a Device's row", () => {
   const row = (target: MachineSummary) =>
     deviceScreenRow(target, { thisDevice: false, devicesAvailable: true, now });
 
-  it("is online, then what agents can use there, from what the Home reported", () => {
+  it("is awake, then what agents can use there, from what the Home reported", () => {
     const policy = (browser: boolean, reach: "owner" | "nobody", use = true) =>
       ({
         activeSessions: [],
@@ -356,16 +363,16 @@ describe("a Device's row", () => {
         policy: { use, apps: false, browser, reach, commands: true, forwarding: true, shares: [] },
       }) as unknown as MachineSummary["access"];
     expect(row(machine("MacBook Air", { access: policy(true, "owner") }))).toMatchObject({
-      detail: "Online · Agents can use Browser, Files, Run commands",
+      detail: "Awake · Agents can use Browser, Files, Run commands",
       tone: "online",
     });
     expect(row(machine("MacBook Air", { access: policy(true, "owner", false) })).detail).toBe(
-      "Online · Agents can't use this computer",
+      "Awake · Agents can't use this computer",
     );
-    // Without a list from the Home it says only that it is online.
+    // Without a list from the Home it says only that it is awake.
     expect(
       row({ ...machine("MacBook Air", { access: null }), capabilities: undefined }).detail,
-    ).toBe("Online");
+    ).toBe("Awake");
   });
 
   it("is asleep, with when it was seen", () => {
@@ -386,13 +393,13 @@ describe("a Device's row", () => {
     ).toMatch(/^Asleep · seen /u);
   });
 
-  it("is offline, with when it was seen, or plainly offline", () => {
+  it("is a computer that doesn't answer: asleep, with when it was seen if known", () => {
     expect(row(machine("MacBook Air", { status: "offline" }))).toMatchObject({
-      detail: expect.stringMatching(/^Offline · seen /u),
+      detail: expect.stringMatching(/^Asleep · seen /u),
       tone: "offline",
     });
     expect(row(machine("MacBook Air", { status: "offline", lastSeenAt: null })).detail).toBe(
-      "Offline",
+      "Asleep",
     );
   });
 
@@ -423,7 +430,7 @@ describe("a Device's row", () => {
     });
     expect(computerStatus(asleep, now).label).toBe(row(asleep).detail);
     expect(computerStatus(machine("x", { status: "offline", lastSeenAt: null }), now).label).toBe(
-      deviceWords("devices.status.offlineNow"),
+      deviceWords("devices.status.asleepNow"),
     );
   });
 });
@@ -614,10 +621,117 @@ describe("a server Home's page", () => {
   });
 });
 
+describe("where the agents run", () => {
+  const where = (
+    patch: Partial<MachineSummary>,
+    input: Partial<Parameters<typeof agentsRunOn>[0]> = {},
+  ) =>
+    agentsRunOn({
+      machines: [machine("MacBook Air"), { ...home, ...patch }],
+      home: kindOf({}),
+      hereId: null,
+      hostedHere: false,
+      now,
+      ...input,
+    });
+
+  it("names the computer, or this one, and says it is awake", () => {
+    expect(where({})).toMatchObject({
+      name: "Studio Mac",
+      line: "Running on Studio Mac",
+      status: "Awake",
+      tone: "online",
+      here: false,
+    });
+    expect(where({}, { hostedHere: true })).toMatchObject({
+      line: "Running on this computer",
+      here: true,
+    });
+    expect(where({}, { hereId: "Studio Mac" })?.line).toBe("Running on this computer");
+  });
+
+  it("says when it sleeps, when it was last seen", () => {
+    expect(where({ status: "offline", asleepSince: "2026-11-20T11:00:00.000Z" })).toMatchObject({
+      status: "Asleep · seen 1h",
+      tone: "asleep",
+    });
+  });
+
+  it("calls a Cloud Computer on or not responding, never asleep, and never this computer", () => {
+    const cloud = kindOf({ homeKind: "cloud-computer" });
+    expect(where({ name: "Main computer" }, { home: cloud, hostedHere: true })).toMatchObject({
+      name: "Cloud Computer",
+      line: "Running on your Cloud Computer",
+      status: "On",
+      symbol: "cloud",
+    });
+    const away = where(
+      { status: "offline", asleepSince: "2026-11-20T11:00:00.000Z" },
+      { home: cloud },
+    );
+    expect(away).toMatchObject({ status: "Not responding", tone: "offline" });
+    expect(away?.status).not.toMatch(/asleep/iu);
+  });
+
+  it("says what the pill says the moment the computer stops answering, before the list catches up", () => {
+    const unreachable = (extra: Partial<ClientIssue> = {}): ClientIssue => ({
+      code: "connection",
+      reason: "unreachable",
+      target: "computer",
+      ...extra,
+    });
+    // The Home's last list still says awake; the connection already knows better.
+    expect(where({}, { notice: unreachable() })).toMatchObject({
+      status: "Asleep · seen 1h",
+      tone: "asleep",
+    });
+    expect(where({ lastSeenAt: null }, { notice: unreachable() })?.status).toBe("Asleep");
+    expect(where({}, { notice: unreachable({ asleep: false }) })).toMatchObject({
+      status: "Not responding",
+      tone: "offline",
+    });
+    expect(where({}, { notice: unreachable({ signedOut: true }) })).toMatchObject({
+      status: "Needs to sign in again",
+      tone: "attention",
+    });
+    // Opensteer on this computer not answering is not this computer asleep.
+    expect(
+      where({}, { hostedHere: true, notice: unreachable({ route: "same-computer" }) }),
+    ).toMatchObject({ status: "Not responding", tone: "offline" });
+    for (const kind of [
+      { homeKind: "cloud-computer" as const },
+      { exposure: "networked" as const },
+    ])
+      expect(where({}, { home: kindOf(kind), notice: unreachable() })).toMatchObject({
+        status: "Not responding",
+        tone: "offline",
+      });
+    // Reconnecting, offline here, or any other notice leaves the Home's own words.
+    for (const notice of [
+      { code: "connection", reason: "reconnecting" },
+      { code: "connection", reason: "offline" },
+      { code: "sign-in" },
+      null,
+    ] as const)
+      expect(where({}, { notice })).toMatchObject({ status: "Awake", tone: "online" });
+  });
+
+  it("says nothing until the Home lists its computer", () => {
+    expect(
+      agentsRunOn({
+        machines: [machine("MacBook Air")],
+        home: kindOf({}),
+        hereId: null,
+        hostedHere: false,
+      }),
+    ).toBeNull();
+  });
+});
+
 describe("why the main computer can't be removed", () => {
-  it("says it is your main computer for every kind", () => {
+  it("says the agents run on it, for every kind", () => {
     for (const kind of ["this-mac", "mac", "server", "cloud"] as const)
-      expect(homeKeptWords(kind)).toBe("This is your main computer, so it can’t be removed.");
+      expect(homeKeptWords(kind)).toBe("Your agents run on this computer, so it can’t be removed.");
   });
 });
 
@@ -636,7 +750,7 @@ describe("the Cloud Computer row in Settings", () => {
   it("offers to keep agents working while a Mac sleeps only on a Mac", () => {
     expect(cloudComputerEntryDetail("cloud")).toBe("Its status and address");
     for (const kind of ["this-mac", "mac"] as const)
-      expect(cloudComputerEntryDetail(kind)).toBe("Keep agents working while your Mac sleeps");
+      expect(cloudComputerEntryDetail(kind)).toBe("Keep agents working while your computer sleeps");
     // A server doesn't sleep as a Mac does.
     expect(cloudComputerEntryDetail("server")).toBe("Your Opensteer, always on in the cloud.");
   });

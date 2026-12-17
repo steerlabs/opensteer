@@ -48,13 +48,16 @@ const choiceTitles: Readonly<Record<Choice, string>> = {
 
 export function AddDeviceDialog({
   homeName,
+  initial = null,
   onClose,
 }: {
   readonly homeName: string;
+  /** Straight to one kind, for a door that already said which (the New task page's cards). */
+  readonly initial?: "mac" | "phone" | null;
   readonly onClose: () => void;
 }) {
   const { desktopBridge, hostClient, snapshot } = useShell();
-  const [choice, setChoice] = useState<Choice | null>(null);
+  const [choice, setChoice] = useState<Choice | null>(initial);
   const titleId = useId();
   // Setup picks the physical phone, so only Opensteer on the Mac it plugs into offers it.
   const iphoneSetup = hostClient.iphoneSetup;

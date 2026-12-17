@@ -97,7 +97,7 @@ describe("composer connection transitions", () => {
     );
     const stopButton = node.querySelector<HTMLButtonElement>('[aria-label="Stop the run"]')!;
     expect(stopButton.disabled).toBe(true);
-    expect(stopButton.title).toBe("Studio Mac is asleep. Opensteer continues when it wakes.");
+    expect(stopButton.title).toBe("Studio Mac is asleep. Wake it to use your agents.");
     await act(async () => stopButton.click());
     expect(stop).not.toHaveBeenCalled();
     const field = textareaView(composerField(node));

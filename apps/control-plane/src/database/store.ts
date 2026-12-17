@@ -41,6 +41,7 @@ import {
   PendingNativeAuthorizationSchema,
   pendingNativeAuthorizationMarker,
   sameStringSet,
+  type AccountSignInProvider,
   type DeploymentId,
   type HostInstanceId,
   type HostKeyFingerprint,
@@ -64,6 +65,7 @@ import { lockDeploymentIdentity, lockDeploymentOrigin } from "./advisory-locks.j
 import type { HostAccountAdoptionCompletionGrantIssuer } from "../adoption/adoption-grant-issuer.js";
 import type { AdoptionOperationCipher } from "../adoption/adoption-operation-crypto.js";
 import { ControlPlaneError } from "../server/errors.js";
+import { resolveSessionSignInProvider } from "../auth/sign-in-provider.js";
 import {
   abandonAccountDeletion,
   beginAccountDeletion,
@@ -375,6 +377,14 @@ export class ControlPlaneStore {
    * `official`; a Deployment's name is whatever its owner typed, so the page
    * must not dress it in Opensteer's mark.
    */
+  /** Which provider a browser's Account session signed in with, as its pages say it. */
+  async sessionSignInProvider(
+    accountId: ControlPlaneAccountId,
+    sessionId: string,
+  ): Promise<AccountSignInProvider | undefined> {
+    return resolveSessionSignInProvider(this.#database, { accountId, sessionId });
+  }
+
   async oauthClientPresentation(
     clientId: string,
   ): Promise<{ readonly name: string | null; readonly official: boolean }> {
@@ -1264,12 +1274,14 @@ export class ControlPlaneStore {
     });
   }
 
+  /**
+   * Signs the person out everywhere: every Account session and every grant, the apps' included,
+   * end together. It locks as every session transition does: the Account, its sessions in id
+   * order, then the tokens.
+   */
   async revokeAccountSessions(accountId: ControlPlaneAccountId): Promise<void> {
     await this.#database.transaction().execute(async (transaction) => {
       await requireAccount(transaction, accountId);
-      // Revoke even offline tokens and tokens without a session binding.
-      await transaction.deleteFrom("oauthAccessTokens").where("userId", "=", accountId).execute();
-      await transaction.deleteFrom("oauthRefreshToken").where("userId", "=", accountId).execute();
       await transaction
         .selectFrom("authSessions")
         .select("id")
@@ -1278,7 +1290,6 @@ export class ControlPlaneStore {
         // FOR UPDATE: session revocation deletes these rows.
         .forUpdate()
         .execute();
-      await transaction.deleteFrom("authSessions").where("userId", "=", accountId).execute();
       // Signing every session out has to reach the phones too: a push
       // registration outliving the credential that made it is the same failure
       // as a token that outlives its session, and the person cannot see it.
@@ -1288,40 +1299,30 @@ export class ControlPlaneStore {
         .where("accountId", "=", accountId)
         .where("disabledAt", "is", null)
         .execute();
+      // Revoke even offline tokens and tokens without a session binding.
+      await transaction.deleteFrom("oauthAccessTokens").where("userId", "=", accountId).execute();
+      await lockRefreshTokens(transaction, accountId);
+      await transaction.deleteFrom("oauthRefreshToken").where("userId", "=", accountId).execute();
+      await transaction.deleteFrom("authSessions").where("userId", "=", accountId).execute();
     });
   }
 
   /**
-   * Revokes exactly one Account session and everything issued against it. The
-   * portal signs out this way: it holds no Account cookie of its own, and one
-   * sign-out has to end the Account session that proved the portal session.
-   * Direct database deletes bypass Better Auth hooks.
+   * Signs one browser out of the Account: ends exactly one Account session, in one statement, and
+   * with it (by the database's cascade) the access tokens issued to it, the portal sign-ins it
+   * proved and the Opensteer tabs it opened. The Opensteer apps that browser signed in keep their
+   * grants; the foreign keys unbind them.
    */
   async revokeAccountSession(
     accountId: ControlPlaneAccountId,
     sessionId: string,
   ): Promise<boolean> {
-    return this.#database.transaction().execute(async (transaction) => {
-      const session = await transaction
-        .selectFrom("authSessions")
-        .select("id")
-        .where("id", "=", sessionId)
-        .where("userId", "=", ControlPlaneAccountIdSchema.parse(accountId))
-        // FOR UPDATE: Revoke deletes this Account session.
-        .forUpdate()
-        .executeTakeFirst();
-      if (!session) return false;
-      await transaction
-        .deleteFrom("oauthAccessTokens")
-        .where("sessionId", "=", sessionId)
-        .execute();
-      await transaction
-        .deleteFrom("oauthRefreshToken")
-        .where("sessionId", "=", sessionId)
-        .execute();
-      await transaction.deleteFrom("authSessions").where("id", "=", sessionId).execute();
-      return true;
-    });
+    const deleted = await this.#database
+      .deleteFrom("authSessions")
+      .where("id", "=", sessionId)
+      .where("userId", "=", ControlPlaneAccountIdSchema.parse(accountId))
+      .executeTakeFirst();
+    return deleted.numDeletedRows > 0n;
   }
 
   /** What deleting this Account takes with it, for the person and for Connect teardown. */
@@ -1490,7 +1491,16 @@ export class ControlPlaneStore {
           .where("ownerAccountId", "=", accountId)
           .execute();
       }
+      await lockRefreshTokens(transaction, accountId);
       await transaction.deleteFrom("oauthRefreshToken").where("userId", "=", accountId).execute();
+      await transaction
+        .selectFrom("oauthConsents")
+        .select("id")
+        .where("userId", "=", accountId)
+        .orderBy("id", "asc")
+        // FOR UPDATE: in id order, before they are deleted.
+        .forUpdate()
+        .execute();
       await transaction.deleteFrom("oauthConsents").where("userId", "=", accountId).execute();
       await transaction.deleteFrom("authSessions").where("userId", "=", accountId).execute();
       const deleted = await transaction
@@ -1772,6 +1782,25 @@ async function requireAccount(
     .executeTakeFirst();
   if (!account) throw new ControlPlaneError("not_found", "Account was not found");
   return account;
+}
+
+/**
+ * Locks every refresh token of this Account, in id order, before they are deleted. A renewal
+ * committing while this waits wrote a successor; the delete that follows, a new statement, sees
+ * it.
+ */
+async function lockRefreshTokens(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  accountId: ControlPlaneAccountId,
+): Promise<void> {
+  await transaction
+    .selectFrom("oauthRefreshToken")
+    .select("id")
+    .where("userId", "=", accountId)
+    .orderBy("id", "asc")
+    // FOR UPDATE: the caller deletes these rows next.
+    .forUpdate()
+    .execute();
 }
 
 export async function requireCurrentAuthority(

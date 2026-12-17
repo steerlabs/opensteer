@@ -6,18 +6,12 @@ import { useDesktopPlaces } from "../../desktop/places-context.js";
 import { useDesktopPointSettings } from "../../desktop/point-store.js";
 import { useDesktopTelemetry } from "../../desktop/telemetry-store.js";
 import { useShell } from "../app-shell.js";
-import { Dialog } from "../dialog.js";
+import { useAgentsRunOn } from "../devices/agents-run-on.js";
+import { homeIcons, toneDots } from "../devices/device-row-contents.js";
 import { Icon, type IconName } from "../icon.js";
-import { PlaceMenuPlaces } from "../places/place-menu.js";
-import {
-  settingsGroups,
-  settingsItems,
-  settingsPlaceDetail,
-  type SettingsSection,
-} from "./copy.js";
+import { settingsGroups, settingsItems, type SettingsSection } from "./copy.js";
 import { useAccessRead } from "../access/editor.js";
 import { searchSettings } from "./settings-search.js";
-import type { SettingsView } from "./primitives.js";
 import { cloudComputerAccountFor } from "./sections/cloud-computer.js";
 import { workerAccessView } from "@opensteer/client/computers";
 import { linuxWorkspaceTools } from "./sections/linux-workspace.js";
@@ -110,13 +104,11 @@ function SearchResults({ query }: { query: string }) {
 }
 
 export function SettingsNavigation({
-  view,
   mobile,
   open,
   onOpen,
   onDismiss,
 }: {
-  view: SettingsView;
   mobile: boolean;
   open: boolean;
   onOpen: () => void;
@@ -127,9 +119,6 @@ export function SettingsNavigation({
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const search = query.trim();
-  const places = useDesktopPlaces();
-  const [switching, setSwitching] = useState(false);
-  const { snapshot } = useShell();
   const focusSearch = useRef(false);
 
   useEffect(() => setQuery(""), [location.key]);
@@ -210,105 +199,89 @@ export function SettingsNavigation({
       first?.focus();
     }
   }
-  const detail = settingsPlaceDetail({
-    facts: view.facts,
-    kind: view.kind,
-    publicOrigin: snapshot.identityConfig?.publicOrigin,
-  });
-  const identity = (
-    <>
-      <Icon name={view.facts.remote ? "cloud" : "desktop"} />
-      <span className="settings-navigation__identity">
-        <span className="settings-navigation__connection-name">{view.name}</span>
-        <span className="settings-navigation__connection-detail">{detail}</span>
-      </span>
-    </>
-  );
   return (
-    <>
-      <aside
-        aria-label="Settings"
-        className={`settings-navigation${open ? " settings-navigation--open" : ""}`}
-        id="settings-navigation"
-        inert={mobile && !open}
-        onKeyDown={onKeyDown}
-        ref={rail}
-      >
-        <p className="settings-navigation__title">Settings</p>
-        <div className="settings-navigation__search">
-          <Icon name="search" />
-          <input
-            ref={input}
-            type="search"
-            aria-label="Search settings"
-            placeholder="Search settings"
-            aria-keyshortcuts="/"
-            value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
-          />
-          {query ? (
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={() => {
-                setQuery("");
-                input.current?.focus();
-              }}
-            >
-              <Icon name="close" />
-            </button>
-          ) : (
-            <kbd aria-hidden="true">/</kbd>
-          )}
-        </div>
-        <nav className="settings-navigation__links" aria-label="Settings sections">
-          {showingResults ? (
-            <SearchResults query={search} />
-          ) : (
-            <>
-              {settingsGroups.map(({ label, sections }) => (
-                <div className="settings-navigation__group" key={sections[0]}>
-                  {label ? <h2>{label}</h2> : null}
-                  {sections.map((section) => (
-                    <SectionLink key={section} section={section} />
-                  ))}
-                </div>
-              ))}
-              <div className="settings-navigation__setup">
-                <SectionLink section="setup" />
+    <aside
+      aria-label="Settings"
+      className={`settings-navigation${open ? " settings-navigation--open" : ""}`}
+      id="settings-navigation"
+      inert={mobile && !open}
+      onKeyDown={onKeyDown}
+      ref={rail}
+    >
+      <p className="settings-navigation__title">Settings</p>
+      <div className="settings-navigation__search">
+        <Icon name="search" />
+        <input
+          ref={input}
+          type="search"
+          aria-label="Search settings"
+          placeholder="Search settings"
+          aria-keyshortcuts="/"
+          value={query}
+          onChange={(event) => setQuery(event.currentTarget.value)}
+        />
+        {query ? (
+          <button
+            type="button"
+            aria-label="Clear search"
+            onClick={() => {
+              setQuery("");
+              input.current?.focus();
+            }}
+          >
+            <Icon name="close" />
+          </button>
+        ) : (
+          <kbd aria-hidden="true">/</kbd>
+        )}
+      </div>
+      <nav className="settings-navigation__links" aria-label="Settings sections">
+        {showingResults ? (
+          <SearchResults query={search} />
+        ) : (
+          <>
+            {settingsGroups.map(({ label, sections }) => (
+              <div className="settings-navigation__group" key={sections[0]}>
+                {label ? <h2>{label}</h2> : null}
+                {sections.map((section) => (
+                  <SectionLink key={section} section={section} />
+                ))}
               </div>
-            </>
-          )}
-        </nav>
-        <div className="settings-navigation__account">
-          {places ? (
-            <button
-              type="button"
-              className="settings-navigation__connection"
-              aria-haspopup="dialog"
-              aria-label={`Switch Opensteer, ${view.name}, ${detail}`}
-              title={view.name}
-              onClick={() => setSwitching(true)}
-            >
-              {identity}
-              <Icon name="chevron-down" />
-            </button>
-          ) : (
-            <div className="settings-navigation__connection" title={view.name}>
-              {identity}
+            ))}
+            <div className="settings-navigation__setup">
+              <SectionLink section="setup" />
             </div>
-          )}
-        </div>
-      </aside>
-      {switching && places ? (
-        <Dialog
-          labelledBy="switch-opensteer"
-          title="Switch Opensteer"
-          onClose={() => setSwitching(false)}
-        >
-          <PlaceMenuPlaces places={places} onClose={() => setSwitching(false)} />
-        </Dialog>
-      ) : null}
-    </>
+          </>
+        )}
+      </nav>
+      <AgentsRunOnLink />
+    </aside>
+  );
+}
+
+/**
+ * The foot of Settings: where the agents run and how that computer is, in the sidebar's words.
+ * It opens Settings › Devices, where Change… moves them; nothing here switches anything. With
+ * nobody signed in to the app's account it says nothing.
+ */
+function AgentsRunOnLink() {
+  const { deploymentAccess, desktopDeployment, hostClient, snapshot } = useShell();
+  const places = useDesktopPlaces();
+  const where = useAgentsRunOn(snapshot, desktopDeployment, hostClient.connection ?? null);
+  const account = (places?.snapshot ?? deploymentAccess)?.account;
+  if (!where || (account?.available && account.status !== "signed-in")) return null;
+  return (
+    <div className="settings-navigation__account">
+      <Link className="settings-navigation__where" title={where.name} to="/settings/devices">
+        <Icon name={homeIcons[where.symbol]} />
+        <span className="settings-navigation__identity">
+          <span className="settings-navigation__where-line">{where.line}</span>
+          <span className="settings-navigation__where-status">
+            <span aria-hidden className={`status-dot status-dot--${toneDots[where.tone]}`} />
+            {where.status}
+          </span>
+        </span>
+      </Link>
+    </div>
   );
 }

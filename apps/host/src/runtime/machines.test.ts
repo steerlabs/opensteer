@@ -186,7 +186,7 @@ describe("Machines projection", () => {
     });
 
     expect(machines[0]).toMatchObject({
-      detail: "Your main computer.",
+      detail: "Your agents run here.",
       revocable: false,
     });
   });

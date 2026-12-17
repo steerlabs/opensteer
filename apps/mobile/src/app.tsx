@@ -95,6 +95,7 @@ import {
   createExpoPushPermissions,
 } from "./notifications/notification-port.js";
 import { PushRegistration } from "./notifications/push-registration.js";
+import { accountBrowser } from "./platform/account-browser.js";
 import {
   createAuthorizationBrowser,
   createIntegrationAuthorizationBrowser,
@@ -379,6 +380,7 @@ function mobileClient(): MobileRoot {
     iphoneApps: iphone.owner,
     oauthIdentity,
     openAuthorization: createAuthorizationBrowser({
+      account: accountBrowser,
       broker,
       browser: WebBrowser,
       oauth: oauthIdentity,

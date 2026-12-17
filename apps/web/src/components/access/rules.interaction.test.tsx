@@ -22,7 +22,7 @@ import { AccessEditor, type Editor } from "./editor.js";
 import { DeviceRules, ComputerRules, FileRules } from "./device.js";
 import { AgentRules } from "./agent.js";
 import { PluginRules, PluginRulesList } from "./plugins.js";
-import { applySetupRules, MacSetup } from "./setup.js";
+import { applySetupRules } from "./setup.js";
 import { searchSettings } from "../settings/settings-search.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -205,32 +205,19 @@ it("preserves an existing Auto until the person picks a new mode", async () => {
   expect(document.querySelector('[data-value="auto"]')).toBeNull();
   expect(find("Ask me").getAttribute("aria-checked")).toBe("true");
 });
-it("keeps customization local on first Mac setup and confirms only the two available presets", async () => {
+it("sets up the computer the tasks run on again from a clean slate", async () => {
   start();
-  const confirm = vi.fn();
+  await client.setAccess({ kind: "device", deviceId: macMini, access: "ask" });
+  await client.setAccess({ kind: "apps", deviceId: macMini, rule: "selected" });
   const save = vi.spyOn(client, "setAccess");
-  await mount(
-    <MacSetup
-      bridge={bridge}
-      mainId={macMini}
-      mainName="Studio Mac"
-      initialName="Studio Mac"
-      notifications
-      busy={false}
-      error={null}
-      progress={{ count: 2, index: 0 }}
-      onConfirm={confirm}
-    />,
-  );
-  await wait("Customize");
-  expect(document.querySelectorAll('input[type="radio"]')).toHaveLength(2);
-  await click("Customize");
-  await click("Ask first");
-  await click("Done");
-  expect(confirm).not.toHaveBeenCalled();
-  expect(save).not.toHaveBeenCalled();
-  await click(accessCopy.setupConfirm(true, "Mac"));
-  expect(confirm.mock.calls[0]?.[0].rules.devices[0].access).toBe("ask");
+  const draft = setupAccessDraft({ deviceId: macMini, main: true, platform: "macos", name: "Mac" });
+  await applySetupRules(client, draft, macMini);
+  expect(save.mock.calls.map(([change]) => change)).toMatchObject([
+    { kind: "device", access: "ask", reset: true },
+    { kind: "device", access: "allow" },
+  ]);
+  const main = (await client.getAccess()).devices.find((d) => d.deviceId === macMini)!;
+  expect(main).toMatchObject({ access: "allow", changed: 0 });
 });
 it("stops setup before enabling the device if any narrower rule fails", async () => {
   start();

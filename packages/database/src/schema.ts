@@ -304,6 +304,13 @@ interface PersonalRemoteSessionTable {
   routeKind: "connect" | "private";
   routeOrigin: string;
   createdAt: Timestamp;
+  /**
+   * The Account grant (its `jti`) a browser's session was exchanged from; null for an app's
+   * session. The Home ends the session once the Account says that browser's sign-in ended.
+   */
+  accountGrantId: ColumnType<string | null, string | null | undefined, string | null>;
+  /** When the Account last vouched for that grant; set exactly when the grant is. */
+  accountGrantConfirmedAt: ColumnType<Date | null, Date | null | undefined, Date | null>;
 }
 
 interface PersonalRemoteAccessTable {
@@ -2835,10 +2842,13 @@ export interface PersonalSettingsTable {
   ownerNameSetAt: Generated<Date | null>;
   /** The Account revision and binding while the name is the linked Account's. */
   ownerNameRevision: Generated<string | null>;
+  /** The linked Account's issuer and subject, and its email once the Account sent one. */
   ownerNameAccount: ColumnType<
-    { readonly issuer: string; readonly subject: string } | null,
-    { readonly issuer: string; readonly subject: string } | null | undefined,
-    { readonly issuer: string; readonly subject: string } | null
+    { readonly issuer: string; readonly subject: string; readonly email?: string } | null,
+    | { readonly issuer: string; readonly subject: string; readonly email?: string }
+    | null
+    | undefined,
+    { readonly issuer: string; readonly subject: string; readonly email?: string } | null
   >;
 }
 export interface PersonalTabTable {

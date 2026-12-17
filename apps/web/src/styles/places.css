@@ -1,8 +1,7 @@
 /* ---- Places ----
-   One list of places, drawn the same in the sidebar's place menu and in the
-   full window that opens when no place is open: a mark, the name a person
-   calls it, where it is relative to them, and a status that only speaks up
-   when there is something to say. */
+   The list of places on the full window that opens when no place is open: a
+   mark, the name a person calls it, where it is relative to them, and a status
+   that only speaks up when there is something to say. */
 
 .place-list {
   display: flex;
@@ -227,22 +226,6 @@
   line-height: 1.45;
 }
 
-.place-menu__heading {
-  justify-content: space-between;
-  white-space: nowrap;
-}
-
-.place-menu__note {
-  overflow: hidden;
-  font-weight: var(--weight-normal);
-  text-overflow: ellipsis;
-}
-
-.place-menu__note .link-btn {
-  padding: 0;
-  font: inherit;
-}
-
 /* The sidebar's button marks an Account sign-in that ended on its own. */
 .sidebar__me-alert {
   position: absolute;
@@ -255,7 +238,7 @@
   box-shadow: 0 0 0 2px var(--ground);
 }
 
-/* The same list, framed, on the full window shown when no place is open. */
+/* The list of places, framed, on the full window shown when no place is open. */
 .place-panel {
   width: 100%;
   padding: var(--space-6);
@@ -264,15 +247,6 @@
   background: var(--sheen) var(--fill-plate);
   text-align: left;
   box-shadow: var(--edge-plate);
-}
-
-.place-panel .pop-foot {
-  margin: var(--space-6) calc(-1 * var(--space-6)) calc(-1 * var(--space-6));
-}
-
-.place-panel > .pop-foot:only-child {
-  margin: calc(-1 * var(--space-6));
-  border-top: 0;
 }
 
 .place-panel__action {

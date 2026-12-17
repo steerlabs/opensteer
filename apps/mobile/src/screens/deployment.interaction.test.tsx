@@ -115,7 +115,7 @@ let host: MockHostClient | null = null;
 const primaryRow: DeploymentRow = {
   accountManaged: true,
   deploymentId: "dep_1",
-  kindLabel: "Mac",
+  kindLabel: "Computer",
   name: "Tim's MacBook Pro",
   origin: "https://mac.example.com",
   signIn: null,
@@ -238,7 +238,7 @@ describe("Account screen", () => {
     expect(rowsOf("navigation").map(({ label }) => label)).toEqual(["Devices", "Settings"]);
   });
 
-  it("confirms phone device removal and signs out even when the main computer is unreachable", async () => {
+  it("asks before signing this phone out, and signs out even when its computer is unreachable", async () => {
     await openAccount({ attachHost: false });
     expect(state.page).not.toBeNull();
     expect(rowsOf("person")[0]).toMatchObject({
@@ -254,9 +254,12 @@ describe("Account screen", () => {
       string,
       { onPress?: () => void; style?: string; text: string }[],
     ];
-    expect(title).toBe("Sign out?");
-    expect(message).toMatch(/removed from Opensteer’s devices/u);
-    const confirm = buttons.find((button) => button.style === "destructive")!;
+    expect(title).toBe("Sign out of Opensteer on this iPhone?");
+    expect(message).toBe("Your agents keep running on Tim's MacBook Pro.");
+    expect(buttons.map((button) => button.text)).toEqual(["Cancel", "Sign out"]);
+    // Signing out deletes nothing: no red.
+    expect(buttons.some((button) => button.style === "destructive")).toBe(false);
+    const confirm = buttons.find((button) => button.text === "Sign out")!;
     await act(async () => confirm.onPress?.());
     expect(state.clearSavedViews).toHaveBeenCalledOnce();
     expect(state.notificationSignOut).toHaveBeenCalledOnce();

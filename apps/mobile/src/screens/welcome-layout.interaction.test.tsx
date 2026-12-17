@@ -43,6 +43,11 @@ vi.mock("../ui/agent-orb.js", async () => {
     ),
   };
 });
+// A provider's mark is its size: its paths are not what this reads.
+vi.mock("../ui/sign-in-provider-mark.js", async () => {
+  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return { SignInProviderMark: () => <View style={{ height: 18, width: 18 }} /> };
+});
 vi.mock("../ui/screen.js", async () => {
   const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
   return {
@@ -113,7 +118,7 @@ describe("the signed-in empty state, on a phone", () => {
         ).toEqual([]);
         const words = [
           "Opensteer isn't set up yet.",
-          "It needs a Mac or a Cloud Computer.",
+          "It needs a computer or a Cloud Computer.",
           "Opensteer opens here automatically as soon as it's ready.",
         ];
         const said = words.map((text) => textElement(container, text));
@@ -121,7 +126,7 @@ describe("the signed-in empty state, on a phone", () => {
           expect(frames.cut(element), `"${words[index]}" is cut`).toBe(false);
         const controls = [...container.querySelectorAll("[data-pressable]")];
         expect(controls.map((control) => control.textContent)).toEqual([
-          "Get Opensteer for Mac",
+          "Get Opensteer for your computer",
           "Get a Cloud Computer",
           "Sign out",
         ]);
@@ -146,7 +151,7 @@ describe("the signed-in empty state, on a phone", () => {
 describe("the signed-out Welcome screen", () => {
   for (const size of sizes)
     for (const fontScale of textSizes)
-      it(`keeps Welcome to Opensteer and Sign in whole on ${size.name} at text size ${fontScale}`, async () => {
+      it(`keeps Welcome to Opensteer and both providers whole on ${size.name} at text size ${fontScale}`, async () => {
         layoutWindow.fontScale = fontScale;
         const container = document.createElement("div");
         document.body.append(container);
@@ -178,13 +183,159 @@ describe("the signed-out Welcome screen", () => {
           textFaults(frames, { column: size.width - 32 - 24 }),
           "a text a person reads is broken or cut",
         ).toEqual([]);
-        const title = textElement(container, "Welcome to Opensteer");
-        expect(frames.cut(title), "the title is cut").toBe(false);
+        const words = [
+          "Welcome to Opensteer",
+          "Sign in to reach your agents from anywhere.",
+          "Already use Opensteer? Sign in with the same account.",
+        ];
+        const said = words.map((text) => textElement(container, text));
+        for (const [index, element] of said.entries())
+          expect(frames.cut(element), `"${words[index]}" is cut`).toBe(false);
         const controls = [...container.querySelectorAll("[data-pressable]")];
-        expect(controls.map((control) => control.textContent)).toEqual(["Sign in"]);
+        expect(controls.map((control) => control.textContent)).toEqual([
+          "Continue with Apple",
+          "Continue with Google",
+          "Other ways to sign in",
+        ]);
+        const page = { height: Number.POSITIVE_INFINITY, width: size.width, x: 0, y: 0 };
+        for (const control of controls) {
+          const frame = frames.frame(control);
+          expect(inside(frame, page), `${control.textContent} runs off the screen`).toBe(true);
+          expect(
+            frame.height,
+            `${control.textContent} is smaller than a touch`,
+          ).toBeGreaterThanOrEqual(43.5);
+          for (const element of said)
+            expect(
+              overlaps(frame, frames.frame(element)),
+              `${control.textContent} covers "${element.textContent}"`,
+            ).toBe(false);
+        }
+        // The two providers are the same size: neither is the screen's choice.
+        const [apple, google] = controls.map((control) => frames.frame(control));
+        expect(apple!.width).toBe(google!.width);
+        expect(overlaps(apple!, google!)).toBe(false);
+      });
+});
+
+describe("the Welcome while the browser is open", () => {
+  for (const size of sizes)
+    for (const fontScale of textSizes)
+      it(`keeps Continue in your browser and Cancel whole on ${size.name} at text size ${fontScale}`, async () => {
+        layoutWindow.fontScale = fontScale;
+        const container = document.createElement("div");
+        document.body.append(container);
+        const root = createRoot(container);
+        roots.push(root);
+        await act(async () =>
+          root.render(
+            <View style={{ height: size.height, width: size.width }}>
+              <Welcome
+                account={
+                  {
+                    available: true,
+                    detail: null,
+                    identity: null,
+                    status: "authorizing",
+                  } as never
+                }
+                failure={null}
+                mode="signed-out"
+                onAccount={() => undefined}
+                onCancelSignIn={() => undefined}
+                portalOrigin="https://app.opensteer.com"
+                signInBrowser="open"
+                signingIn
+                signingInWith="google"
+              />
+            </View>,
+          ),
+        );
+        const frames = await layout(container, size);
+        expect(
+          textFaults(frames, { column: size.width - 32 - 24 }),
+          "a text a person reads is broken or cut",
+        ).toEqual([]);
+        const words = ["Continue in your browser", "Sign in with Google there."];
+        const said = words.map((text) => textElement(container, text));
+        for (const [index, element] of said.entries())
+          expect(frames.cut(element), `"${words[index]}" is cut`).toBe(false);
+        const controls = [...container.querySelectorAll("[data-pressable]")];
+        expect(controls.map((control) => control.textContent)).toEqual(["Cancel"]);
         const frame = frames.frame(controls[0]!);
         expect(frame.height).toBeGreaterThanOrEqual(43.5);
-        expect(overlaps(frame, frames.frame(title))).toBe(false);
-        expect(frame.x + frame.width).toBeLessThanOrEqual(size.width);
+        for (const element of said) expect(overlaps(frame, frames.frame(element))).toBe(false);
+      });
+});
+
+describe("the asleep Welcome", () => {
+  for (const size of sizes)
+    for (const fontScale of textSizes)
+      it(`keeps Try again and Can't wake it? whole on ${size.name} at text size ${fontScale}`, async () => {
+        layoutWindow.fontScale = fontScale;
+        const container = document.createElement("div");
+        document.body.append(container);
+        const root = createRoot(container);
+        roots.push(root);
+        await act(async () =>
+          root.render(
+            <View style={{ height: size.height, width: size.width }}>
+              <Welcome
+                account={
+                  {
+                    available: true,
+                    detail: null,
+                    identity: {
+                      email: "alex@example.com",
+                      issuer: "https://accounts.example.com",
+                      subject: "acct_1",
+                    },
+                    status: "signed-in",
+                  } as never
+                }
+                failure={null}
+                mode="unreachable"
+                onAccount={() => undefined}
+                onCantWake={() => undefined}
+                onRefresh={() => undefined}
+                onSignOut={() => undefined}
+                portalOrigin="https://app.opensteer.com"
+                signedInAs="alex@example.com"
+                signingIn={false}
+                unavailable={[
+                  {
+                    deploymentId: "dep_00000000-0000-4000-8000-000000000001",
+                    kind: "computer",
+                    name: "Alex's Mac mini",
+                    reason: "host-unavailable",
+                  } as never,
+                ]}
+              />
+            </View>,
+          ),
+        );
+        const frames = await layout(container, size);
+        expect(
+          textFaults(frames, { column: size.width - 32 - 24 }),
+          "a text a person reads is broken or cut",
+        ).toEqual([]);
+        const title = textElement(container, "Alex's Mac mini is asleep");
+        expect(frames.cut(title), "the title is cut").toBe(false);
+        const controls = [...container.querySelectorAll("[data-pressable]")];
+        expect(controls.map((control) => control.textContent)).toEqual([
+          "Try again",
+          "Can't wake it?",
+          "Sign out",
+        ]);
+        const page = { height: Number.POSITIVE_INFINITY, width: size.width, x: 0, y: 0 };
+        for (const control of controls) {
+          const frame = frames.frame(control);
+          expect(inside(frame, page), `${control.textContent} runs off the screen`).toBe(true);
+          expect(
+            frame.height,
+            `${control.textContent} is smaller than a touch`,
+          ).toBeGreaterThanOrEqual(43.5);
+          expect(overlaps(frame, frames.frame(title))).toBe(false);
+        }
       });
 });

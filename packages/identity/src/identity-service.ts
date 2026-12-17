@@ -945,6 +945,11 @@ export class IdentityService {
       readonly routeGeneration: number | string;
       readonly routeKind: "connect" | "private";
       readonly routeOrigin: string;
+      /**
+       * A browser's Account grant (its `jti`): the Home ends this session once the Account says
+       * the sign-in behind that grant ended. An app's session carries none.
+       */
+      readonly accountGrantId?: string;
       /** When the person last signed in to the Account, as its grant said. */
       readonly signedInAt?: Date;
       /** The exchanging client's own header, so the device list can name it. */
@@ -1003,6 +1008,10 @@ export class IdentityService {
         routeGeneration: input.routeGeneration,
         routeKind: input.routeKind,
         routeOrigin: input.routeOrigin,
+        // The Account vouched for the grant just now, as it signed it.
+        ...(input.accountGrantId
+          ? { accountGrantId: input.accountGrantId, accountGrantConfirmedAt: now }
+          : {}),
       })
       .executeTakeFirstOrThrow();
     const session = AuthenticatedSessionSchema.parse({
@@ -1138,6 +1147,18 @@ export class IdentityService {
     if (fence.requiredOrigin !== undefined && fence.requiredOrigin !== state.routeOrigin) {
       return null;
     }
+    // A browser's session stands only while the Account sign-in behind its grant does.
+    if (
+      remote.accountGrantId &&
+      remote.accountGrantConfirmedAt &&
+      this.#options.accountGrantHolds &&
+      !(await this.#options.accountGrantHolds({
+        sessionId: session.id,
+        grantId: remote.accountGrantId,
+        confirmedAt: remote.accountGrantConfirmedAt,
+      }))
+    )
+      return null;
     return session;
   }
 

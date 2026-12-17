@@ -491,7 +491,7 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
         : runner.updateRequired
           ? `Update ${runner.updateRequired === "agent-phone-outdated" ? "Agent Phone" : "Opensteer"} on ${runner.name}.`
           : personalMain
-            ? "Your main computer."
+            ? "Your agents run here."
             : null,
       device: runner.device ? { ...runner.device } : null,
       ...(hasReportedDeviceFacts(runner.facts) &&

@@ -228,6 +228,48 @@ describe("NativeOAuthManager", () => {
     fixture.manager.dispose();
   });
 
+  it("stays signed out after a relaunch when a sign-out's cleanup failed before the credential went", async () => {
+    const leaving = vi
+      .fn(async (_next: AccountDeploymentConnectionSource | null) => undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("the agents didn't stop"));
+    const fixture = await managerFixture({ beforeAccountIdentityChange: leaving });
+    await fixture.manager.initialize();
+    await fixture.signInAccount();
+    await expect(fixture.manager.signOutAccount()).rejects.toThrow("the agents didn't stop");
+    expect((await fixture.store.load()).account).not.toBeNull();
+    fixture.manager.dispose();
+
+    const relaunched = new NativeOAuthManager({
+      accountOrigin: "https://accounts.opensteer.test",
+      accountSessions: fixture.accountSessions,
+      catalog: fixture.catalog,
+      fetch: async () => {
+        throw new Error("Unexpected network");
+      },
+      now: () => fixture.clock.now,
+      oauth: {
+        accountCallback: "com.opensteer.opensteer:/oauth/account-callback",
+        application: "desktop",
+        clientId: "opensteer-desktop",
+        hostCallback: "com.opensteer.opensteer:/oauth/host-callback",
+      },
+      openExternal: async () => {
+        throw new Error("Unexpected browser");
+      },
+      store: fixture.store,
+    });
+    await relaunched.initialize({ withholdAccount: true });
+    expect((await relaunched.state()).account).toMatchObject({
+      identity: null,
+      status: "signed-out",
+    });
+    await expect(relaunched.accountAuthorizationLease()).resolves.toBeNull();
+    await relaunched.signOutAccount();
+    expect((await fixture.store.load()).account).toBeNull();
+    relaunched.dispose();
+  });
+
   it("hydrates the saved Account without retiring its browser credential", async () => {
     const fixture = await managerFixture();
     await fixture.manager.initialize();
@@ -1490,6 +1532,37 @@ describe("NativeOAuthManager credential boundaries", () => {
 
     await f.manager.signOutAccount();
     expect((await f.manager.state()).account.identity).toBeNull();
+    f.manager.dispose();
+  });
+
+  it("goes straight to the provider the person chose, and opens or names that page again", async () => {
+    const f = await managerFixture();
+    await f.manager.initialize();
+    expect(f.manager.accountSignInUrl()).toBeNull();
+    await expect(f.manager.reopenAccountSignIn()).rejects.toThrow(/No sign-in is waiting/u);
+
+    await f.manager.beginAccountSignIn({ provider: "google" });
+    const authorize = new URL(f.opened[0]!);
+    expect(authorize.searchParams.get("provider")).toBe("google");
+    expect(authorize.searchParams.get("login_hint")).toBe("google");
+    // The same page, with the same state, so its answer still finishes this sign-in.
+    expect(f.manager.accountSignInUrl()).toBe(f.opened[0]);
+    await f.manager.reopenAccountSignIn();
+    expect(f.opened).toEqual([f.opened[0], f.opened[0]]);
+
+    await f.manager.handleCallback(
+      callbackUrl("account", authorize.searchParams.get("state")!, "code"),
+    );
+    expect(f.manager.accountIdentity()).not.toBeNull();
+    expect(f.manager.accountSignInUrl()).toBeNull();
+    f.manager.dispose();
+  });
+
+  it("never sends a remembered hint as the provider", async () => {
+    const f = await managerFixture();
+    await f.manager.initialize();
+    await f.manager.beginAccountSignIn({ loginHint: "apple" });
+    expect(new URL(f.opened[0]!).searchParams.has("provider")).toBe(false);
     f.manager.dispose();
   });
 });

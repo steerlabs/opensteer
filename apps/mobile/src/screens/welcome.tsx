@@ -1,17 +1,25 @@
 import { useHeaderHeight } from "@react-navigation/elements";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { color, space } from "../theme.js";
 import { AddressText } from "../ui/address-text.js";
 import { AgentOrb } from "../ui/agent-orb.js";
-import { AppText, DisplayTitle, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
+import {
+  AppText,
+  DisplayTitle,
+  PrimaryButton,
+  QuietButton,
+  SecondaryButton,
+} from "../ui/primitives.js";
 import { Screen, useReadingColumn } from "../ui/screen.js";
 import {
   shareMacLink,
   welcomeCopy,
   welcomePresentation,
+  type WelcomePresentation,
   type WelcomeProps,
 } from "./welcome-model.js";
+import { WelcomeProviderButtons } from "./welcome-providers.js";
 
 /**
  * The root Welcome, Opening, Empty, and Unreachable states on Android (and tests).
@@ -23,6 +31,8 @@ export function Welcome(props: WelcomeProps): ReactNode {
   const headerHeight = useHeaderHeight();
   const canRefresh =
     (view.mode === "empty" || view.mode === "unreachable") && props.onRefresh !== undefined;
+  // Opening, and back from the browser while sign-in finishes: one muted line under a spinner.
+  const settling = view.mode === "opening" || view.waiting?.finishing === true;
 
   return (
     <Screen>
@@ -44,9 +54,9 @@ export function Welcome(props: WelcomeProps): ReactNode {
           ) : undefined
         }
       >
-        <View style={styles.intro}>
+        <View accessibilityLiveRegion="polite" style={styles.intro}>
           <AgentOrb size={56} />
-          {view.mode === "opening" ? (
+          {settling ? (
             <>
               {view.failure === null ? <ActivityIndicator color={color.muted} /> : null}
               <AppText role="secondary" style={styles.centred} tone="muted">
@@ -71,6 +81,7 @@ export function Welcome(props: WelcomeProps): ReactNode {
                   {view.detail}
                 </AppText>
               )}
+              {view.waiting === null ? null : <ActivityIndicator color={color.muted} />}
             </>
           )}
         </View>
@@ -81,15 +92,27 @@ export function Welcome(props: WelcomeProps): ReactNode {
           </AppText>
         )}
 
-        {view.account === null ? null : (
-          <PrimaryButton
-            busy={props.signingIn}
-            disabled={view.account.disabled}
-            label={view.account.label}
-            onPress={props.onAccount}
-            prominent
-          />
+        {view.signIn === null ? null : (
+          <View style={styles.signIn}>
+            <WelcomeProviderButtons
+              disabled={view.signIn.disabled}
+              onChoose={(provider) => props.onAccount(provider)}
+              providers={view.signIn.providers}
+            />
+            <AppText role="secondary" style={styles.centred} tone="muted">
+              {view.signIn.already}
+            </AppText>
+            <QuietButton
+              disabled={view.signIn.disabled}
+              label={view.signIn.otherWays}
+              onPress={() => props.onAccount()}
+            />
+          </View>
         )}
+
+        {view.waiting !== null && !view.waiting.finishing && props.onCancelSignIn ? (
+          <SecondaryButton label={welcomeCopy.cancel} onPress={props.onCancelSignIn} />
+        ) : null}
 
         {view.mode === "empty" ? (
           <View style={styles.actions}>
@@ -122,12 +145,24 @@ export function Welcome(props: WelcomeProps): ReactNode {
 
         {(view.mode === "unreachable" || (view.mode === "opening" && view.failure !== null)) &&
         props.onRefresh !== undefined ? (
-          <PrimaryButton
-            busy={props.refreshing === true}
-            label={welcomeCopy.tryAgain}
-            onPress={() => void props.onRefresh?.()}
-            prominent
-          />
+          <View style={styles.actions}>
+            <PrimaryButton
+              busy={props.refreshing === true}
+              label={welcomeCopy.tryAgain}
+              onPress={() => void props.onRefresh?.()}
+              prominent
+            />
+            {view.cloudComputer && props.onCloudComputer !== undefined ? (
+              <SecondaryButton
+                label={welcomeCopy.seeCloudComputer}
+                onPress={props.onCloudComputer}
+              />
+            ) : null}
+            {view.asleep && props.onCantWake !== undefined ? (
+              <QuietButton label={welcomeCopy.cantWake} onPress={props.onCantWake} tone="soft" />
+            ) : null}
+            {view.help === null ? null : <WelcomeHelp help={view.help} />}
+          </View>
         ) : null}
 
         {view.mode === "empty" || view.mode === "unreachable" ? (
@@ -165,10 +200,31 @@ export function Welcome(props: WelcomeProps): ReactNode {
   );
 }
 
+/** What else helps, behind its label ("Still not working?"), as the desktop app keeps it. */
+function WelcomeHelp(props: {
+  readonly help: NonNullable<WelcomePresentation["help"]>;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={styles.help}>
+      <QuietButton label={props.help.label} onPress={() => setOpen((was) => !was)} tone="soft" />
+      {open
+        ? props.help.tips.map((tip) => (
+            <AppText key={tip} role="secondary" style={styles.centred} tone="soft">
+              {tip}
+            </AppText>
+          ))
+        : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   accountFoot: { gap: space[12] },
   actions: { gap: space[12] },
   centred: { textAlign: "center" },
   content: { flexGrow: 1, gap: space[24], justifyContent: "center", paddingBottom: space[24] },
+  help: { gap: space[8] },
   intro: { alignItems: "center", gap: space[12] },
+  signIn: { gap: space[16] },
 });

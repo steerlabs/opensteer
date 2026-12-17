@@ -487,46 +487,221 @@ a.devices-row:focus-visible {
   align-items: center;
 }
 
-/* ---- Connecting this Mac ---- */
+/* ---- Adding this computer ---- */
 
-.device-setup__group {
+.join-devices {
+  border: 1px solid var(--rim-sheet);
+  border-radius: var(--radius-lg);
+  background: var(--sheen) var(--fill-plate);
+  box-shadow: var(--edge-plate);
+  overflow: hidden;
+}
+
+.join-devices__title {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  margin: 0;
+  padding: 0 var(--space-18);
+  color: var(--muted);
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+}
+
+.join-devices__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.join-device {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-height: 56px;
+  padding: var(--space-8) var(--space-18);
+  border-top: 1px solid var(--line);
+}
+
+.join-device__tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: var(--surface-raised);
+  box-shadow: var(--edge-plate);
+}
+
+.join-device__tile .icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* The computer being added stands out from the ones already there. */
+.join-device--here {
+  background: color-mix(in srgb, var(--ember) 5%, transparent);
+}
+
+.join-device--here .join-device__tile {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ember) 35%, transparent);
+  color: var(--ember);
+}
+
+.join-device__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.join-device__name {
+  overflow: hidden;
+  font-size: var(--text-root);
+  font-weight: var(--weight-bold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.join-device__detail {
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.join-device__status,
+.join-device__phase {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-md);
+}
+
+.join-device__status {
+  color: var(--text-soft);
+}
+
+.join-device__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.join-device__status--online .join-device__dot {
+  background: var(--green);
+}
+
+.join-device__status--asleep .join-device__dot {
+  background: var(--amber);
+}
+
+.join-device__status--offline .join-device__dot {
+  background: var(--muted);
+}
+
+.join-device__state {
+  flex: none;
+}
+
+/* Each phase is keyed, so New, Adding… and Added fade in as they change. */
+.join-device__phase {
+  font-weight: var(--weight-bold);
+  animation: fade-in var(--duration-med) var(--ease-out);
+}
+
+.join-device__phase--new {
+  padding: var(--space-4) var(--space-10);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--ember) 12%, transparent);
+  color: var(--ember);
+}
+
+.join-device__phase--adding {
+  color: var(--muted);
+}
+
+.join-device__phase--added {
+  color: var(--green);
+}
+
+.join-access {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  gap: var(--space-8);
 }
 
-.device-setup__caption {
+.join-access__title {
   margin: 0;
-  padding: 0 var(--space-2);
   color: var(--muted);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
 }
 
-.device-setup__group .setup-row__title label {
-  cursor: pointer;
-}
-
-.device-setup__state {
-  flex: none;
-  color: var(--green);
-  font-size: var(--text-sm);
-  text-align: right;
-}
-
-.device-setup__state--waiting {
-  color: var(--amber-text);
-}
-
-.device-setup__state--off {
-  color: var(--muted);
-}
-
-.device-setup__review {
-  display: inline-flex;
+.join-access__pick {
+  display: flex;
   align-items: center;
-  align-self: center;
-  gap: var(--space-4);
+  gap: var(--space-12);
+  width: 100%;
+  min-height: 50px;
+  padding: 0 var(--space-16);
+  border: 1px solid var(--rim-sheet);
+  border-radius: var(--radius-md);
+  background: var(--sheen) var(--fill-plate);
+  box-shadow: var(--edge-plate);
+  color: var(--ember);
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.join-access__pick:hover:not(:disabled) {
+  background-color: var(--fill-plate-hover);
+}
+
+.join-access__pick:disabled {
+  opacity: 0.6;
+}
+
+.join-access__pick .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.join-access__pick .icon:last-child {
+  width: 14px;
+  height: 14px;
+}
+
+.join-access__summary {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--display-xs);
+  font-weight: var(--weight-bold);
+}
+
+.join-access__change {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-strong);
+}
+
+@media (max-width: 600px) {
+  .join-device {
+    padding-inline: var(--space-14);
+  }
+
+  .join-access__pick {
+    min-height: max(50px, var(--touch-target));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .join-device__phase {
+    animation: none;
+  }
 }
 
 .device-finish-bar {
@@ -561,107 +736,7 @@ a.devices-row:focus-visible {
   margin-left: auto;
 }
 
-.device-removed__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-8);
-}
-
-/* ---- Entry: welcome, choosing an Opensteer ---- */
-
-.desktop-entry__rows {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-10);
-}
-
-/* Starting Opensteer on this Mac, with the name it will be created under
-   attached below. It weighs the same as connecting: neither is the default. */
-.desktop-entry__setup {
-  overflow: hidden;
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-md);
-  background: var(--sheen) var(--fill-plate);
-  box-shadow: var(--edge-plate);
-  transition: border-color var(--duration-fast) var(--ease-out);
-}
-
-.desktop-entry__setup:has(.desktop-entry__setup-go:hover:not(:disabled)) {
-  border-color: var(--rim-selected);
-}
-
-.desktop-entry__setup-go {
-  padding: var(--space-12) var(--space-16);
-}
-
-.desktop-entry__setup-go:hover:not(:disabled),
-.desktop-entry__setup-go:focus-visible {
-  background-color: var(--fill-quiet);
-}
-
-/* Lines up under the row's text, past its 34px glyph. */
-.desktop-entry__name {
-  min-height: 40px;
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  padding: var(--space-4) var(--space-16) var(--space-4)
-    calc(var(--space-16) + 34px + var(--space-12));
-  border-top: 1px solid var(--line);
-  font-size: var(--text-md);
-  animation: fade-in var(--duration-fast) var(--ease-out);
-}
-
-.desktop-entry__name-label {
-  flex: none;
-  color: var(--muted);
-}
-
-.desktop-entry__name-value {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-soft);
-  font-weight: var(--weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.desktop-entry__name-input {
-  flex: 1;
-  min-width: 0;
-  height: 26px;
-  padding: 0 var(--space-6);
-  border: 1px solid var(--rim-control);
-  border-radius: var(--radius-sm);
-  background: var(--fill-plate);
-  color: var(--text);
-  font: inherit;
-  font-weight: var(--weight-medium);
-}
-
-.desktop-entry__name-input:focus {
-  border-color: var(--ember-line);
-  outline: none;
-  box-shadow: 0 0 0 3px var(--ember-wash);
-}
-
-.desktop-entry__links {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--space-4) var(--space-8);
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-md);
-}
-
-/* The one line that says what starting here does: under its row, in the row's measure. */
-.desktop-entry__note {
-  margin: calc(var(--space-4) * -1) 0 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
+/* ---- Entry: adding an Opensteer by address ---- */
 
 .desktop-entry__form {
   display: flex;
@@ -961,48 +1036,6 @@ a.devices-row:focus-visible {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-8);
-}
-
-/* ---- On the New task page of a computer with no phone yet: one code to scan ---- */
-.phone-card {
-  display: flex;
-  align-items: center;
-  gap: var(--space-14);
-  margin-top: var(--space-16);
-  padding: var(--space-14) var(--space-16);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-}
-
-.phone-card .setup-scan__svg {
-  flex: none;
-  width: 96px;
-  height: 96px;
-  border-radius: var(--radius-sm);
-}
-
-.phone-card__text {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: var(--space-4);
-  min-width: 0;
-}
-
-.phone-card__title {
-  margin: 0;
-  font-size: var(--text-md);
-  font-weight: 600;
-}
-
-.phone-card__body {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-
-.phone-card__dismiss {
-  align-self: flex-start;
 }
 
 /* Opensteer moving onto this Mac: the steps in order, the one under way marked. */

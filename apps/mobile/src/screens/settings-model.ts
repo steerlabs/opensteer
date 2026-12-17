@@ -69,8 +69,8 @@ export function deploymentSettingsModel(row: DeploymentRow | null): DeploymentSe
   if (row === null) {
     return {
       mark: null,
-      status: "Choose where your work is running.",
-      title: "No main computer selected",
+      status: "Choose which Opensteer to open.",
+      title: "No Opensteer open",
     };
   }
   return {

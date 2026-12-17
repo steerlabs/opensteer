@@ -29,7 +29,7 @@ export type DeploymentAttachment = "connected" | "connecting" | "offline" | "rec
 export type HostVerification = "client-too-old" | "host-too-old" | "identity-mismatch";
 
 export const phoneUpdateDetail =
-  "Update Opensteer on this phone from the App Store, TestFlight or Google Play. If no update is available yet, use Opensteer on your main computer for now.";
+  "Update Opensteer on this phone from the App Store, TestFlight or Google Play. If no update is available yet, use Opensteer on your computer for now.";
 export function homeUpdateDetail(name: string): string {
   return `Update Opensteer on ${name}. On that computer, open the Opensteer menu and choose Check for Updates…`;
 }
@@ -165,7 +165,7 @@ export function deploymentSignInLabel(signIn: DeploymentSignIn): string {
 /**
  * The kind, from the one table of words every client reads — and only the words its own
  * data supports. A Home reached at its own address is a server until the Account says it is
- * a Cloud Computer (`listedKind`); a phone never hosts a Home, so any other is a Mac.
+ * a Cloud Computer (`listedKind`); a phone never hosts a Home, so any other is a person's own computer.
  */
 export function deploymentKindLabel(connection: DeploymentConnection): string {
   if (isNetworkedHome(connection.authority.document)) return homeKindWords("server").label;
@@ -247,7 +247,7 @@ export function deploymentStatusDetail(row: DeploymentRow): string | null {
     case "unavailable":
       return isMacHomeRow(row)
         ? row.remoteAccessOff === true
-          ? "Sign in to Opensteer on that Mac to use it from here."
+          ? "Sign in to Opensteer on that computer to use it from here."
           : "That computer is asleep or off its network."
         : "Opensteer on this computer can’t be reached right now.";
     case "unverified":

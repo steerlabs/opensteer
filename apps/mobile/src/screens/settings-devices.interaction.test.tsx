@@ -117,11 +117,11 @@ it("opens Apple Messages setup from Device data tools", async () => {
   });
 });
 
-it("leads with Main computer once, then lists other Computers and Phones", async () => {
+it("leads with where your agents run, once, then lists other Computers and Phones", async () => {
   await render({ kind: "mac", from: "exposure" }, async () => {
     const main = section("main");
-    expect(main?.title).toBe("Main computer");
-    expect(main?.rows.map(label)).toEqual(["Mac mini — Online"]);
+    expect(main?.title).toBe("Your agents run on");
+    expect(main?.rows.map(label)).toEqual(["Mac mini — Awake"]);
     expect(main?.footer?.text).toBe(
       "Opensteer runs on Mac mini. Agents reach your other devices through it.",
     );
@@ -129,8 +129,8 @@ it("leads with Main computer once, then lists other Computers and Phones", async
     expect(computers?.title).toBe("Computers");
     const lines = computers!.rows.map(label);
     expect(lines.some((line) => line.startsWith("Mac mini"))).toBe(false);
-    expect(lines.some((line) => line.startsWith("Alex's MacBook Pro — Online"))).toBe(true);
-    expect(lines.some((line) => line.startsWith("Studio iMac — Offline"))).toBe(true);
+    expect(lines.some((line) => line.startsWith("Alex's MacBook Pro — Awake"))).toBe(true);
+    expect(lines.some((line) => line.startsWith("Studio iMac — Asleep"))).toBe(true);
 
     const phones = section("phones");
     expect(phones?.title).toBe("Phones");
@@ -153,7 +153,7 @@ it("leads with Main computer once, then lists other Computers and Phones", async
 
 it("names a Cloud Computer main computer for what it is", async () => {
   await render({ kind: "cloud", from: "account" }, async () => {
-    expect(section("main")?.rows.map(label)).toEqual(["Cloud Computer — Always on"]);
+    expect(section("main")?.rows.map(label)).toEqual(["Cloud Computer — On"]);
   });
 });
 
@@ -167,7 +167,7 @@ it("groups the devices with current presets, keeping status and opening the same
       expect(section("device-data-tools")).toBeUndefined();
       expect(section("phones")?.title).toBe("Other devices");
       const air = section("phones")?.rows.find((r) => r.label === "MacBook Air");
-      expect(air).toMatchObject({ detail: "Full access, 1 changed · Online" });
+      expect(air).toMatchObject({ detail: "Full access, 1 changed · Awake" });
       if (air?.kind !== "button") throw new Error("missing Mac");
       await act(async () => air.onPress());
       expect(state.navigated.at(-1)).toMatchObject({

@@ -51,7 +51,7 @@ export function desktopPersonalDataReset(options: {
     async prepareErase() {
       if (pending) throw new Error("Opensteer is already starting fresh.");
       const target = options.eraseTarget?.() ?? null;
-      if (!target) throw new Error("This Mac holds no other account’s Opensteer.");
+      if (!target) throw new Error("This computer holds no other account’s Opensteer.");
       const plan = await options.personal.planErase();
       erasing = target;
       if (
@@ -59,7 +59,7 @@ export function desktopPersonalDataReset(options: {
         !sameTarget(target, options.eraseTarget!())
       ) {
         cancelErase();
-        throw new Error("This Mac’s Opensteer changed. Nothing was erased.");
+        throw new Error("This computer’s Opensteer changed. Nothing was removed.");
       }
       return { ...plan, entries: [...plan.entries] };
     },
@@ -85,11 +85,11 @@ export function desktopPersonalDataReset(options: {
           options.personal.oldData?.deploymentId !== erasing.deploymentId)
       ) {
         cancelErase();
-        throw new Error("This Mac’s Opensteer changed. Nothing was erased.");
+        throw new Error("This computer’s Opensteer changed. Nothing was removed.");
       }
       const operation = (async () => {
         await options.quiesce();
-        await options.personal.startFresh({ restart: false });
+        await options.personal.startFresh();
         await options.clearSession(plan.deploymentId);
         options.restart();
       })();

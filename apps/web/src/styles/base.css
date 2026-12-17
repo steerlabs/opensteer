@@ -218,6 +218,19 @@ a.btn:hover {
   background-color: var(--red-wash);
 }
 
+/* The answer that deletes something: the one red button, filled so it can't be mistaken. */
+.btn--destructive {
+  border-color: var(--red-line);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  box-shadow: none;
+  color: color-mix(in srgb, var(--red) 70%, white);
+  font-weight: var(--weight-bold);
+}
+
+.btn--destructive:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--red) 22%, transparent);
+}
+
 .btn--small {
   min-height: var(--control-height-sm);
   padding: var(--space-2) var(--space-10);
@@ -545,14 +558,6 @@ textarea.text-input {
   font-weight: var(--weight-heavy);
   letter-spacing: 0.1em;
   text-transform: uppercase;
-}
-
-/* A value inside an eyebrow, like an email address: it keeps its own case and spacing, and
-   breaks anywhere instead of overflowing. */
-.eyebrow__value {
-  letter-spacing: 0;
-  text-transform: none;
-  overflow-wrap: anywhere;
 }
 
 /* Above a page or first-run title, where the eyebrow carries the accent. */

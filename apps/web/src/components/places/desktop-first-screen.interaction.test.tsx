@@ -15,7 +15,7 @@ import { firstScreenOf, type DesktopFirstScreen } from "./desktop-first-screen.t
  * The first-run journey decides what the Mac app's first screen is with `firstScreenOf`. Here it
  * reads the real first screen in each of its three states. The signed-out welcome and the welcome
  * of a build without an account share the title "Welcome to Opensteer"; deciding by that title
- * stopped both trials of a run whose screen had Sign in on it.
+ * stopped both trials of a run whose screen had a way to sign in on it.
  */
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -77,7 +77,12 @@ const screens: ReadonlyArray<{
     account: { available: true, status: "signed-out" },
     is: "sign-in",
     name: "the signed-out welcome",
-    shows: ["Welcome to Opensteer", "Sign in", "Sign in to start."],
+    shows: [
+      "Welcome to Opensteer",
+      "Continue with Apple",
+      "Continue with Google",
+      "Sign in so your phone and other computers can reach your agents.",
+    ],
   },
   {
     account: {
@@ -94,7 +99,11 @@ const screens: ReadonlyArray<{
     account: { available: false, status: "signed-out" },
     is: "no-account",
     name: "the welcome of a build without an account",
-    shows: ["Welcome to Opensteer", "Add an Opensteer by address", "No account needed"],
+    shows: [
+      "Welcome to Opensteer",
+      "Open a computer by address",
+      "Start Opensteer on this computer",
+    ],
   },
 ];
 
@@ -107,18 +116,20 @@ describe("the first-run journey's reading of the Mac app's first screen", () => 
       expect(firstScreenOf(desktopFirstScreenWords)).toBe(screen.is);
     });
 
-  it("reads Sign in under the shared welcome title, never as a build without an account", async () => {
+  it("reads the ways to sign in under the shared welcome title, never as a build without an account", async () => {
     await mount({ available: true, status: "signed-out" });
     expect(document.body.textContent).toContain(desktopFirstScreenWords.welcomeTitle);
     expect(firstScreenOf(desktopFirstScreenWords)).toBe("sign-in");
   });
 
-  it("then reads the screen signing in leads to, and its choice of this Mac", async () => {
+  it("then reads the screen signing in leads to, with this computer chosen and its button", async () => {
     await mount({ available: true, email: "person@example.test", status: "signed-in" });
     expect(document.body.textContent).toContain(desktopFirstScreenWords.whereTitle);
-    // The journey presses the button whose name starts with this, as a person would.
+    const chosen = document.querySelector<HTMLInputElement>('input[name="where"]:checked');
+    expect(chosen?.closest("label")?.textContent).toContain(desktopFirstScreenWords.thisComputer);
+    // The journey presses this button, as a person would.
     const buttons = [...document.querySelectorAll("button")].map((b) => b.textContent ?? "");
-    expect(buttons.some((name) => name.startsWith(desktopFirstScreenWords.onThisMac))).toBe(true);
+    expect(buttons).toContain(desktopFirstScreenWords.useThisComputer);
   });
 
   it("waits while no first screen is showing", () => {

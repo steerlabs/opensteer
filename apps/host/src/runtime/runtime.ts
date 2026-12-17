@@ -263,6 +263,7 @@ import {
 } from "../identity/managed-workspace.js";
 import { ManagedHomeClaimService } from "../identity/managed-home-claim.js";
 import { PersonalRemoteAccessService } from "../access/personal-remote-access-service.js";
+import { WebsiteSignIns, databaseWebsiteSignIns } from "../access/website-sign-ins.js";
 import { ManagedConnector } from "../access/managed-connector.js";
 import type { AgentPhoneUpdateRelease } from "../agent-phone/update-release.js";
 import { runToolCapabilitiesFor } from "../agents/browser-capability.js";
@@ -613,6 +614,11 @@ export interface HostRuntimeOptions {
   readonly runCapabilityLifetimeSeconds?: number;
   /** How long a temporary computer may be gone before it is removed; tests shorten it. */
   readonly temporaryComputerGraceMs?: number;
+  /**
+   * How long the Account's word on a browser's website sign-in is taken, and how long it may go
+   * unconfirmed; tests shorten them.
+   */
+  readonly websiteSignIns?: { readonly intervalMs?: number; readonly unconfirmedMs?: number };
   /** How long a connected agent's call waits on the person before it answers pending; tests shorten it. */
   readonly agentOperationHoldMs?: number;
   /** Issue and verify Run capabilities in domain time; transport/session tokens stay real. */
@@ -1066,7 +1072,21 @@ export async function createHostRuntime(
           trustedOrigins: [],
         }
       : undefined;
+    // A browser that came through the website stays signed in only while that sign-in does:
+    // Identity asks on every request such a browser makes. Nothing asks before the Home serves.
+    let reportWebsiteSignInError: (error: unknown) => void = () => {};
+    const websiteSignIns = new WebsiteSignIns({
+      store: databaseWebsiteSignIns(database),
+      tabs: realtime,
+      // A Home with no Account link can't ask: its browsers' sign-ins go unconfirmed, and end.
+      ended: async (grantIds, timeoutMs) =>
+        (await personalAccount?.endedBrowserGrants(grantIds, timeoutMs)) ?? null,
+      announce: (sessionIds) => identity.announceSessionsEnded(sessionIds),
+      report: (error) => reportWebsiteSignInError(error),
+      ...options.websiteSignIns,
+    });
     const identity = new IdentityService(database, {
+      accountGrantHolds: (grant) => websiteSignIns.holds(grant),
       deployment: {
         kind: "personal",
         name: config.deploymentName ?? null,
@@ -5507,6 +5527,7 @@ export async function createHostRuntime(
             }
           : {}),
         ownerProfile,
+        websiteSignIns,
         realtime,
         runnerAuthenticator,
         runners,
@@ -5555,6 +5576,9 @@ export async function createHostRuntime(
       app.addHook("onClose", async () => directory.close());
       await directory.start();
     }
+    reportWebsiteSignInError = (error) =>
+      app.log.warn({ err: error }, "Checking website sign-ins failed");
+    app.addHook("onClose", async () => websiteSignIns.close());
     if (directory) {
       const directoryRefreshTimer = setInterval(() => void directory.refresh(), 30_000);
       directoryRefreshTimer.unref();

@@ -2,7 +2,7 @@ import { RunnerIdSchema } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { MockHostClient, mockDeviceMachine } from "@opensteer/client/mock";
 import { finishSetupLine, setUpThisDevice, type DeviceSetupPorts } from "./device-setup.js";
-import { appliedSetupAccess, capabilityName, waitingForMacos } from "./device-access.js";
+import { capabilityName, waitingForMacos } from "./device-access.js";
 import { deviceRemovalCopy } from "./device-page.js";
 
 const access = { browser: true, apps: false, files: true };
@@ -34,7 +34,7 @@ function ports(overrides: Partial<DeviceSetupPorts> = {}) {
   return { calls, value };
 }
 
-describe("setting up this Mac", () => {
+describe("setting up this computer", () => {
   it("mints with the chosen switches, starts the Runner, and applies device access", async () => {
     const { calls, value } = ports();
     await expect(
@@ -84,12 +84,12 @@ describe("setting up this Mac", () => {
     ).resolves.toEqual({
       ok: false,
       // The binding's own exception text is never shown.
-      cause: { kind: "bind", detail: "Couldn't confirm this Mac connected." },
+      cause: { kind: "bind", detail: "Couldn’t confirm this computer connected." },
       runnerId: "rnr_1",
     });
   });
 
-  it("skips minting and re-enrolling when this Mac is already enrolled", async () => {
+  it("skips minting and re-enrolling when this computer is already enrolled", async () => {
     const { calls, value } = ports();
     await expect(
       setUpThisDevice(value, {
@@ -105,7 +105,7 @@ describe("setting up this Mac", () => {
 
   it("offers Reconnect when an enrolled Mac's background Runner stopped", () => {
     expect(finishSetupLine({ kind: "runner-offline", detail: "Restart limit reached." })).toEqual({
-      text: "This Mac’s background connection stopped",
+      text: "This computer’s background connection stopped",
       action: "Reconnect",
     });
   });
@@ -153,29 +153,6 @@ describe("access switches", () => {
         ],
       }),
     ).toBe("Calendar");
-  });
-
-  it("reads Ready from what the Host stored, never from choices it couldn't take", () => {
-    const mac = laptop();
-    const chosen = { browser: true, apps: true, files: true };
-    const legacy = {
-      ...mac,
-      access: {
-        ...mac.access!,
-        policy: { reach: "nobody" as const, commands: false, forwarding: false, shares: [] },
-      },
-    };
-    // A policy with no Agents switch stored reads as on.
-    expect(appliedSetupAccess({ machine: legacy, chosen, devicesAvailable: false })).toEqual({
-      use: true,
-      browser: true,
-      apps: true,
-      files: false,
-      commands: false,
-      agents: true,
-    });
-    expect(appliedSetupAccess({ machine: null, chosen, devicesAvailable: false })).toBeNull();
-    expect(appliedSetupAccess({ machine: null, chosen, devicesAvailable: true })).toBe(chosen);
   });
 });
 

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { createId, emptyExecutionPreferences } from "@opensteer/core";
+import type { ClientConnectionState } from "@opensteer/client/connections";
 import type { HostSnapshot } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import {
@@ -87,7 +88,10 @@ describe("Settings over the workspace", () => {
       expect(settings).toContain(">Agents<");
       expect(settings).toContain(">Connections<");
       expect(settings).toContain('aria-label="Search settings"');
-      expect(settings).toContain("settings-navigation__connection-name");
+      expect(footerLink(settings)).toContain('href="/settings/devices"');
+      expect(footerLink(settings)).not.toContain("aria-haspopup");
+      expect(settings).toContain("Running on Mac mini");
+      expect(settings).not.toContain("Switch Opensteer");
 
       const devices = renderSettings(placementFixtures()[placement], "/settings/devices");
       expect(devices).toContain("Loading devices");
@@ -173,9 +177,64 @@ describe("Settings identity honesty", () => {
     expect(html).not.toContain(placeholderEmail);
     expect(html).not.toContain("Signed in to this deployment");
     expect(html).not.toContain("Remove from Account list");
-    expect(renderSettings(context, "/settings/general")).toContain("Running here");
+    expect(renderSettings(context, "/settings/general")).toContain("Running on this computer");
   });
 });
+
+describe("Where the agents run, at the foot of Settings", () => {
+  it("names this computer, or the one the agents run on, with how it is, and opens Devices", () => {
+    const here = renderSettings(placementFixtures()["personal-this-computer"], "/settings/general");
+    expect(footerLink(here)).toContain("Running on this computer");
+    expect(footerLink(here)).toContain("Awake");
+    expect(footerLink(here)).toContain('href="/settings/devices"');
+
+    const there = renderSettings(placementFixtures()["personal-remote"], "/settings/general");
+    expect(footerLink(there)).toContain("Running on Mac mini");
+    expect(footerLink(there)).not.toContain("Running on this computer");
+  });
+
+  it("turns with the pill the moment the computer stops answering, not when the list next arrives", () => {
+    const context = placementFixtures()["personal-remote"];
+    const awake = footerLink(renderSettings(context, "/settings/general"));
+    expect(awake).toContain("Awake");
+    expect(awake).toContain("status-dot--ok");
+
+    // The Home's last list still says awake; the connection the pill reads says it isn't answering.
+    const hostClient = new MockHostClient({ latencyMs: 0 });
+    const state = {
+      ...hostClient.connection.getSnapshot(),
+      phase: "recovering",
+      showInterruption: true,
+      issue: { code: "connection", reason: "unreachable", target: "computer" },
+      name: "Mac mini",
+      route: "connect",
+    } as ClientConnectionState;
+    Object.defineProperty(hostClient, "connection", {
+      value: { getSnapshot: () => state, subscribe: () => () => {}, retry: noOp },
+    });
+    const asleep = footerLink(renderSettings({ ...context, hostClient }, "/settings/general"));
+    expect(asleep).toContain("Running on Mac mini");
+    expect(asleep).toMatch(/Asleep/u);
+    expect(asleep).not.toContain("Awake");
+    expect(asleep).toContain("status-dot--warn");
+  });
+
+  it("says nothing about where agents run while nobody is signed in", () => {
+    const context = placementFixtures()["personal-this-computer"];
+    const deploymentAccess = {
+      ...context.deploymentAccess!,
+      account: { available: true, status: "signed-out" as const },
+    };
+    const html = renderSettings({ ...context, deploymentAccess }, "/settings/general");
+    expect(html).not.toContain("settings-navigation__where");
+    expect(html).not.toContain("Running on");
+  });
+});
+
+/** The footer's one link, from its opening tag to its close. */
+function footerLink(html: string): string {
+  return /<a [^>]*class="settings-navigation__where"[\s\S]*?<\/a>/u.exec(html)?.[0] ?? "";
+}
 
 /* ------------------------------------------------------------------------- *
  * Harness

@@ -268,6 +268,18 @@ export interface PortalSessionTable {
   updatedAt: Timestamp;
 }
 
+/**
+ * The browser session behind each browser grant: an Opensteer's workspace opened from it ends
+ * when that browser signs out. The row goes with the Account session, so a Host asking about
+ * its grant learns the browser signed out when the row is gone.
+ */
+export interface AccountHostBrowserGrantTable {
+  grantId: string;
+  deploymentId: DeploymentId;
+  accountSessionId: string;
+  createdAt: Timestamp;
+}
+
 export interface DeploymentTable {
   id: DeploymentId;
   ownerAccountId: ControlPlaneAccountId;
@@ -625,6 +637,7 @@ export interface ControlPlaneDatabaseSchema {
   oauthAccessTokens: OAuthAccessTokenTable;
   oauthConsents: OAuthConsentTable;
   portalSessions: PortalSessionTable;
+  accountHostBrowserGrants: AccountHostBrowserGrantTable;
   deployments: DeploymentTable;
   deploymentCredentials: DeploymentCredentialTable;
   deploymentFormerInstances: DeploymentFormerInstanceTable;

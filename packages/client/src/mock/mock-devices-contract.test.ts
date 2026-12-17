@@ -667,7 +667,7 @@ it("updates can.executeTasks when Run tasks is toggled on a connected computer a
         expectedRevision: home.access!.revision,
         policy: { ...home.access!.policy, agents: false },
       }),
-    ).rejects.toThrow("Tasks can always run on your main computer.");
+    ).rejects.toThrow("Tasks always run on the computer your agents run on.");
   } finally {
     client.dispose();
   }

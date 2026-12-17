@@ -910,7 +910,12 @@ async function main(): Promise<void> {
     devices: { joinedDeploymentIds: async () => new Set(), subscribe: () => () => undefined },
     direct: { addRoute: unavailable, connect: unavailable },
     directory: {
-      syncAccountDeployments: async () => ({ changed: false, owned: [], unavailable: [] }),
+      syncAccountDeployments: async () => ({
+        changed: false,
+        destination: null,
+        owned: [],
+        unavailable: [],
+      }),
     },
     hostSession: {
       abandonAuthorization: (id) => hostSessions.abandonAuthorization(id),

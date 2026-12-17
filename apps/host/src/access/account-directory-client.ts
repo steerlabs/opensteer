@@ -21,12 +21,17 @@ import {
   RevokeConnectResponseSchema,
   UnlinkPersonalHostRequestSchema,
   UnlinkPersonalHostResponseSchema,
-  AccountProfileSchema,
+  HostOwnerProfileSchema,
+  HostBrowserSessionsRequestSchema,
+  HostBrowserSessionsResponseSchema,
+  hostBrowserSessionsPath,
   UpdateAccountProfileRequestSchema,
   UpdateAccountProfileResponseSchema,
   accountPathWithUnderstanding,
+  accountUnderstandsParameter,
   hostOwnerProfilePath,
-  type AccountProfile,
+  ownerEmailUnderstanding,
+  type HostOwnerProfile,
   type UpdateAccountProfileRequest,
   type UpdateAccountProfileResponse,
   type ActivatePersonalHostAccountLinkRequest,
@@ -229,10 +234,39 @@ export class AccountDirectoryClient {
     }
   }
 
-  /** The linked owner's name, as Account holds it now. */
-  async ownerProfile(): Promise<AccountProfile> {
-    const response = await this.#request(hostOwnerProfilePath, "GET", null, "Owner profile");
-    return AccountProfileSchema.parse(await readBoundedJson(response, boundedJsonOptions));
+  /**
+   * The linked owner's name, as Account holds it now, and the Account's email, which an Account
+   * from before `owner-email` leaves out.
+   */
+  async ownerProfile(): Promise<HostOwnerProfile> {
+    const response = await this.#request(
+      `${hostOwnerProfilePath}?${accountUnderstandsParameter}=${ownerEmailUnderstanding}`,
+      "GET",
+      null,
+      "Owner profile",
+    );
+    return HostOwnerProfileSchema.parse(await readBoundedJson(response, boundedJsonOptions));
+  }
+
+  /**
+   * Which of these browser grants the Account no longer vouches for: the website sign-in behind
+   * each ended, or the Account doesn't know it. A browser's session here ends with its grant.
+   */
+  async endedBrowserSessions(
+    grantIds: readonly string[],
+    timeoutMs?: number,
+  ): Promise<readonly string[]> {
+    const response = await this.#request(
+      hostBrowserSessionsPath,
+      "POST",
+      HostBrowserSessionsRequestSchema.parse({ grantIds }),
+      "Browser sessions",
+      undefined,
+      timeoutMs,
+    );
+    return HostBrowserSessionsResponseSchema.parse(
+      await readBoundedJson(response, boundedJsonOptions),
+    ).ended;
   }
 
   async updateOwnerProfile(

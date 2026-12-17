@@ -71,7 +71,8 @@ export function nextKnownSetupStep(input: {
   readonly previous: string | null;
 }): string | null {
   const title =
-    document.querySelector(".setup-frame__title, .phone-card__title")?.textContent?.trim() ?? "";
+    document.querySelector(".setup-frame__title, .add-device-card__title")?.textContent?.trim() ??
+    "";
   return input.known.includes(title) && title !== input.previous ? title : null;
 }
 

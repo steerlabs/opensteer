@@ -320,6 +320,19 @@ it("requires a revision on reports and validates a boot-complete identity", () =
 describe("Cloud Computer view facts", () => {
   const preparing = { id: desired.id, status: "preparing", egress: "assigned" };
 
+  it("accepts a deletion with facts a newer Account adds", () => {
+    const deletion = {
+      requestedAt: "2027-01-15T00:00:00.000Z",
+      startedAt: null,
+      computerDestroyedAt: null,
+      backupsUnreadableAt: null,
+      storedBackupDataRemovedAt: null,
+    };
+    expect(
+      CloudComputerViewSchema.parse({ ...preparing, deletion: { ...deletion, newer: true } }),
+    ).toMatchObject({ deletion });
+  });
+
   it("preserves older responses and round trips known facts", () => {
     expect(CloudComputerViewSchema.parse(preparing)).toEqual(preparing);
     const current = {

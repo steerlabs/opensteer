@@ -8,6 +8,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -77,11 +78,14 @@ import {
   deploymentOpenLabel,
   deploymentsPresentation,
   eligibleSingletonDeployment,
+  shownDeployments,
 } from "./account-door.js";
 import { deploymentInitial, deploymentTone, statusTone } from "./deployment-row.js";
 import { deploymentRecoveryLabel, runDeploymentRecovery } from "./deployment-recovery.js";
 import { DeploymentMenu } from "./deployment-menu.js";
 import { phoneLeaves } from "./device-page-model.js";
+import { accountBrowser, useAccountBrowser } from "../platform/account-browser.js";
+import { confirmPhoneSignOut } from "./phone-sign-out.js";
 import { signOutAccountInOrder } from "./settings-model.js";
 import { Welcome } from "./welcome.js";
 import { useCloudComputerIds } from "./cloud-computer-ids.js";
@@ -415,9 +419,10 @@ export function deploymentsOptions({
 /**
  * The root door before Opensteer is open, and a list when this phone still holds more than one
  * openable entry from before one Account had one Opensteer:
- * - Signed out: Welcome to Opensteer with one Sign in button.
+ * - Signed out: Welcome to Opensteer with Continue with Apple and Continue with Google; while the
+ *   browser is open, Continue in your browser.
  * - Signed in, 1 openable entry (or directory loading): short "Opening…" state, then tasks.
- * - Signed in, 0 entries: "Opensteer isn't set up yet. It needs a Mac." (or a Cloud Computer,
+ * - Signed in, 0 entries: "Opensteer isn't set up yet. It needs a computer." (or a Cloud Computer,
  *   where the phone offers one).
  * - Signed in, unreachable directory / computer: unreachable state, never offering to add/create.
  * - More than one openable entry: plain list named by computer.
@@ -426,13 +431,20 @@ export function DeploymentsScreen(): ReactNode {
   const client = useMobileClient();
   const notifications = useOptionalMobileNotifications();
   const navigation = useNavigation();
-  const { account, directory, rows, selection, signInHint } = useMobileState();
+  const { account, directory, rows: everyRow, selection, signInHint } = useMobileState();
+  const rows = useMemo(
+    () => shownDeployments(everyRow, selection.deploymentId),
+    [everyRow, selection.deploymentId],
+  );
   const enrolledIn = useIphoneAppsState(useIphoneApps()).snapshot.enrollment?.deploymentId ?? null;
   const attention = useOtherComputersAttention(rows, selection.deploymentId);
   const cloudIds = useCloudComputerIds();
   const listInsets = useListContentInsets(space[32]);
   const [refreshing, setRefreshing] = useState(false);
   const [startingAccountSignIn, setStartingAccountSignIn] = useState(false);
+  // The provider the person chose for the sign-in under way, for the browser's line.
+  const [signingInWith, setSigningInWith] = useState<AccountSignInProvider | null>(null);
+  const browser = useAccountBrowser();
   const [signingOut, setSigningOut] = useState(false);
   const [failure, setFailure] = useState<ActionLineValue | null>(null);
   const accountFlowGeneration = useRef(0);
@@ -558,21 +570,26 @@ export function DeploymentsScreen(): ReactNode {
     [client, navigation],
   );
 
+  /** With the provider the person chose, the account's page goes straight on to it. */
   const signInAccount = useCallback(
-    (providerHint?: AccountSignInProvider) => {
+    (provider?: AccountSignInProvider) => {
       const generation = accountFlowGeneration.current + 1;
       accountFlowGeneration.current = generation;
       const expectedSelection = client.getSnapshot().selection.deploymentId;
       const openingComputer = client.getSnapshot().pendingComputer !== null;
       setFailure(null);
+      setSigningInWith(provider ?? null);
       setStartingAccountSignIn(true);
       void (async () => {
-        await client.signInAccount(providerHint ? { providerHint } : undefined);
+        await client.signInAccount(provider ? { provider } : undefined);
         if (!accountFlowIsCurrent(generation, expectedSelection)) return;
         await client.refreshDirectory();
         if (!accountFlowIsCurrent(generation, expectedSelection)) return;
         if (openingComputer || client.getSnapshot().pendingComputer !== null) return;
-        const singleton = eligibleSingletonDeployment(client.getSnapshot().rows);
+        const current = client.getSnapshot();
+        const singleton = eligibleSingletonDeployment(
+          shownDeployments(current.rows, current.selection.deploymentId),
+        );
         if (singleton !== null) open(singleton);
       })()
         .catch((error: unknown) => {
@@ -588,6 +605,14 @@ export function DeploymentsScreen(): ReactNode {
     },
     [accountFlowIsCurrent, client, open],
   );
+
+  // The person closed the browser from here: that sign-in's ending isn't news to them.
+  const cancelSignIn = useCallback(() => {
+    accountFlowGeneration.current += 1;
+    setStartingAccountSignIn(false);
+    setFailure(null);
+    accountBrowser.cancel();
+  }, []);
 
   const signOutAccount = useCallback(() => {
     if (signingOut) return;
@@ -708,6 +733,7 @@ export function DeploymentsScreen(): ReactNode {
     signInRequired: client.signInRequired,
     directoryStatus: directory.status,
     unavailableCount: directory.unavailable.length,
+    destination: directory.destination,
   });
   const singleton = eligibleSingletonDeployment(rows);
   const fullScreen = presentation !== "list";
@@ -739,9 +765,15 @@ export function DeploymentsScreen(): ReactNode {
         account={account.account}
         failure={failure?.text ?? null}
         mode="signed-out"
-        onAccount={() => signInAccount()}
+        onAccount={signInAccount}
+        {...(browser.phase === "open" && browser.cancellable
+          ? { onCancelSignIn: cancelSignIn }
+          : {})}
         portalOrigin={client.portalOrigin}
+        signInBrowser={browser.phase === "closed" ? null : browser.phase}
+        signInHint={signInHint}
         signingIn={startingAccountSignIn || account.account.status === "authorizing"}
+        signingInWith={startingAccountSignIn ? signingInWith : null}
       />
     );
   }
@@ -795,6 +827,18 @@ export function DeploymentsScreen(): ReactNode {
   }
 
   if (presentation === "unreachable") {
+    // The account's one Opensteer that can't open now, and why, as its list says.
+    const cantOpen =
+      directory.destination?.kind === "cant-open" ? directory.destination.opensteer : null;
+    // No Opensteer yet: the account's Cloud Computer that is being set up, or is stopped.
+    const cloudComputer =
+      directory.destination?.kind === "cloud-setup"
+        ? "setting-up"
+        : directory.destination?.kind === "cloud-stopped"
+          ? "stopped"
+          : null;
+    // The computer the agents run on, as the Account names it.
+    const computer = cantOpen?.name ?? directory.unavailable[0]?.name ?? null;
     return (
       <SignedInWaiting onRefresh={() => void refresh()}>
         <Welcome
@@ -804,10 +848,19 @@ export function DeploymentsScreen(): ReactNode {
               ? (directory.detail ?? failure?.text ?? null)
               : (failure?.text ?? null)
           }
+          cantOpen={cantOpen}
+          cloudComputer={cloudComputer}
+          cloudReason={
+            directory.destination?.kind === "cloud-stopped"
+              ? directory.destination.cloudReason
+              : null
+          }
           mode="unreachable"
           onAccount={() => signInAccount()}
+          onCantWake={() => navigation.navigate("AsleepTips", { name: computer })}
+          onCloudComputer={() => navigation.navigate("CloudComputer")}
           onRefresh={refresh}
-          onSignOut={signOutAccount}
+          onSignOut={() => confirmPhoneSignOut(computer, signOutAccount)}
           portalOrigin={client.portalOrigin}
           refreshing={refreshing}
           signedInAs={identity ? accountIdentityLabel(identity) : null}

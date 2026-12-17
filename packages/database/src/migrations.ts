@@ -145,6 +145,7 @@ export const scriptReviewMigrationName = "0214_script_review";
 export const harnessAuthRefusalMigrationName = "0211_harness_auth_refusal";
 export const taskStartsFreshMigrationName = "0215_task_starts_fresh";
 export const heldRequestStopCauseMigrationName = "0216_held_request_stop_cause";
+export const browserSessionAccountGrantMigrationName = "0217_browser_session_account_grant";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
@@ -1679,6 +1680,40 @@ export function migrationProvider(options?: {
                     alter table runs drop constraint runs_interrupted_cause_check;
                     alter table runs add constraint runs_interrupted_cause_check
                       check (interrupted_cause in ('lease-lost', 'engine-retired', 'request-hold'));
+                  `.execute(database);
+                },
+              },
+              [browserSessionAccountGrantMigrationName]: {
+                /**
+                 * The Account grant a browser's session came from, and when the Account last
+                 * vouched for it: the Home asks the Account whether the sign-in behind it has
+                 * ended, and ends the session with it.
+                 *
+                 * A browser's session from before this carries no grant, so nothing could ask
+                 * about it: each ends here, and that browser signs in once more. Which client made a
+                 * session isn't recorded (nor can its user agent tell: the desktop app's requests
+                 * have looked like Chrome's since 2026-11), so every Connect cookie session not
+                 * bound to a computer ends. What stays: a phone's (header delivery), and a computer
+                 * app's bound to its computer, as one hosting agents binds each time its session
+                 * opens or recovers. What else ends:
+                 * - a computer app's that hosts no agents, which gets a new session from its
+                 *   Opensteer account on its next request, unseen;
+                 * - a computer app's hosting agents whose bind hadn't happened yet (the seconds
+                 *   after its session opened) or had failed for good (shown as its bind failing):
+                 *   that computer asks the person to sign in once.
+                 */
+                async up(database) {
+                  await sql`
+                    alter table personal_remote_sessions
+                      add column account_grant_id text,
+                      add column account_grant_confirmed_at timestamp with time zone,
+                      add constraint personal_remote_sessions_account_grant_check
+                        check ((account_grant_id is null) = (account_grant_confirmed_at is null));
+                    delete from auth_sessions
+                      using personal_remote_sessions
+                      where personal_remote_sessions.auth_session_id = auth_sessions.id
+                        and personal_remote_sessions.delivery = 'cookie'
+                        and auth_sessions.device_id is null;
                   `.execute(database);
                 },
               },

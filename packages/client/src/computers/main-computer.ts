@@ -1,6 +1,14 @@
-import { cloudWords, type CloudComputerView } from "@opensteer/control-plane-protocol";
+import {
+  cantOpenText,
+  cloudWords,
+  type CantOpenReason,
+  type CantOpenText,
+  type CloudComputerView,
+  type Opensteer,
+} from "@opensteer/control-plane-protocol";
 import type { MachineSummary } from "@opensteer/protocol";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
+import { clientDisplayName } from "../feedback/client-issue.js";
 import { isServiceMachine } from "./computers.js";
 import { isDeviceAsleep } from "./devices.js";
 
@@ -9,7 +17,7 @@ import { isDeviceAsleep } from "./devices.js";
  * Opensteer paused. Web and phone both read these words, so they say the same thing.
  */
 export const mainComputerCopy = {
-  label: "Main computer",
+  label: "Your agents run on",
   change: "Change…",
   "export.title": "Export",
   "export.detail": "Download everything in your Opensteer",
@@ -19,19 +27,19 @@ export const mainComputerCopy = {
   "deletion.exportFirst": "Download everything in your Opensteer first. Deleting can’t be undone.",
   "here.agents":
     "Agents can run commands and use files here only if you gave them Everything Opensteer can do, because this computer holds Opensteer itself.",
-  "change.title": "Change main computer",
-  "change.lead": "Where should Opensteer live?",
-  "change.macOnline": "Mac · Online",
-  "change.windowsOnline": "Windows · Online",
-  "change.linuxOnline": "Linux · Online",
+  "change.title": "Change where your agents run",
+  "change.lead": "Where should your agents run?",
+  "change.macOnline": "Mac · Awake",
+  "change.windowsOnline": "Windows · Awake",
+  "change.linuxOnline": "Linux · Awake",
   "change.macAsleep": "Asleep. Wake it to choose it.",
-  "change.macAway": "Not connected. Open Opensteer on it to choose it.",
+  "change.macAway": "Asleep. Wake it and open Opensteer on it to choose it.",
   "change.macUpdate": "Update Opensteer on it to choose it.",
   "change.cloud": "Cloud Computer",
   "change.cloudReady": "Ready for Opensteer",
   "change.cloudPreparing": "Getting ready. You can choose it soon.",
   "change.cloudGet": "Get a Cloud Computer",
-  "change.cloudGetDetail": "Always on, even when your Mac sleeps",
+  "change.cloudGetDetail": "Always on, even when your computer sleeps",
   "change.noMacs": "Add another computer to Devices to move Opensteer there.",
   "change.whatHappens": "What happens",
   "change.pause":
@@ -55,7 +63,7 @@ export const mainComputerCopy = {
   "move.stopDetail": "Opensteer stays on {name}.",
   "move.held": "Sends when the move finishes",
   "move.heldDetail": "Sends when done",
-  "moved.title": "Opensteer now runs on {target}. This Mac is one of your devices.",
+  "moved.title": "Opensteer now runs on {target}. This computer is one of your devices.",
   "paused.title": "Opensteer is paused",
   "paused.held": "Sends when Opensteer continues",
   "paused.detail":
@@ -67,24 +75,25 @@ export const mainComputerCopy = {
   "moveHere.download":
     "Opensteer didn’t arrive intact, even after downloading it again. Try again, or cancel and it stays where it is.",
   "moveHere.space":
-    "This Mac needs at least {size} free to finish. Free up space and this continues by itself.",
-  "moveHere.spaceUnknown": "This Mac is out of space. Free up space and this continues by itself.",
+    "This computer needs at least {size} free to finish. Free up space and this continues by itself.",
+  "moveHere.spaceUnknown":
+    "This computer is out of space. Free up space and this continues by itself.",
   "moveHere.start":
-    "Opensteer couldn’t start on this Mac. It keeps trying. If this doesn’t clear up, restart this Mac.",
+    "Opensteer couldn’t start on this computer. It keeps trying. If this doesn’t clear up, restart this computer.",
   "moveHere.account":
     "Can’t reach the computer Opensteer is moving from, or your account. Keep that computer on and awake. Opensteer keeps trying.",
-  "moveHere.copying": "Copying Opensteer to this Mac",
+  "moveHere.copying": "Copying Opensteer to this computer",
   "moveHere.settingUp": "Setting it up here",
   "moveHere.starting": "Starting it",
   "moveHere.keepOn":
     "Keep both computers on while Opensteer copies. If one sleeps or Opensteer quits, this continues when it’s back.",
   "moveHere.signIn": "Sign in again to keep going",
-  "moveHere.update": "Update Opensteer on this Mac to finish. It continues after the update.",
+  "moveHere.update": "Update Opensteer on this computer to finish. It continues after the update.",
   "moveHere.tryAgain": "Try again",
   "moveHere.cancel": "Cancel",
-  "notice.moveStopped": "Opensteer didn’t move to this Mac. Nothing on this Mac changed.",
+  "notice.moveStopped": "Opensteer didn’t move to this computer. Nothing on this computer changed.",
   "target.cloud": "your Cloud Computer",
-  "target.thisMac": "this Mac",
+  "target.thisComputer": "this computer",
   "target.unknown": "another computer",
 } as const;
 
@@ -200,7 +209,7 @@ export function mainComputerMovedLine(
 }
 
 /**
- * Where Opensteer could live instead: a choice in Change main computer. `mac` is any computer
+ * Where Opensteer could live instead: a choice in Change where your agents run. `mac` is any computer
  * the Opensteer app runs on, a Mac, a Windows PC or a Linux computer, as the Account says it.
  */
 export interface MainComputerChoice {
@@ -337,4 +346,51 @@ export function mainComputerChangeConsequences(input: {
 /** The name a choice is moved to, as the consequences say it. */
 export function mainComputerChoiceName(choice: MainComputerChoice): string {
   return choice.kind === "mac" ? choice.title : mainComputerWords("target.cloud");
+}
+
+/**
+ * Why the account's Opensteer can't be opened, when only part of it is known: paused when
+ * Opensteer was signed out there; else the reason the account's list gave (`opensteerDestination`);
+ * else what it runs on says: a Cloud Computer isn't responding, a server can't be reached, and a
+ * person's computer is asleep. A Cloud Computer or a server is never called asleep.
+ */
+function cantOpenReason(why: CantOpenFacts): CantOpenReason {
+  if (why.signedOut === true) return "paused";
+  return why.cantOpen ?? guessedCantOpen[why.kind];
+}
+
+/** What an app knows of why the account's Opensteer can't be opened. */
+interface CantOpenFacts {
+  readonly cantOpen?: CantOpenReason | null | undefined;
+  readonly kind: Opensteer["kind"];
+  readonly signedOut?: boolean | null | undefined;
+  /** What a stopped Cloud Computer's own page says of it (`cloudComputerReasonSentence`). */
+  readonly cloudReason?: string | null | undefined;
+}
+
+/** Why one can't open when nothing said, from what it runs on alone. */
+const guessedCantOpen = {
+  cloud: "not-responding",
+  computer: "asleep",
+  server: "unreachable",
+} as const satisfies Record<Opensteer["kind"], CantOpenReason>;
+
+/**
+ * What every app says while the account's Opensteer can't be opened: the website's words
+ * (`cantOpenText`), from why (`cantOpenReason`) and what it runs on, with the computer named as
+ * this app safely can. The reason it settled on comes back too, so the screen can offer what
+ * helps with it.
+ */
+export function cantOpenWords(
+  name: string | null | undefined,
+  known: CantOpenFacts,
+): CantOpenText & { readonly cantOpen: CantOpenReason } {
+  const cantOpen = cantOpenReason(known);
+  return {
+    ...cantOpenText(cantOpen, known.kind, {
+      cloudReason: known.cloudReason,
+      name: { start: clientDisplayName(name, "computer", true), within: clientDisplayName(name) },
+    }),
+    cantOpen,
+  };
 }

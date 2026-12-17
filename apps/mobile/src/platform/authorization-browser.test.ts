@@ -16,6 +16,7 @@ import {
   type AuthorizationSessionOptions,
 } from "./authorization-browser.js";
 import { IntegrationAuthorizationCancelledError } from "@opensteer/client/integrations";
+import { createAccountBrowser } from "./account-browser.js";
 
 const oauth: NativeOAuthIdentity = {
   accountCallback: opensteerMobileAccountOAuthCallback,
@@ -250,5 +251,106 @@ describe("createAuthorizationBrowser", () => {
       /does not return to Opensteer/u,
     );
     expect(browser.opened).toEqual([]);
+  });
+});
+
+describe("the account sign-in's browser, as the Welcome reads it", () => {
+  /** A browser that stays open until the test answers for the person. */
+  function heldBrowser() {
+    const browser = new FakeBrowser();
+    let answer: (result: { readonly type: string; readonly url?: string }) => void = () => {};
+    browser.openAuthSessionAsync = (url, redirect, options) => {
+      browser.opened.push({ options, redirect, url });
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    };
+    browser.dismissAuthSession = () => {
+      browser.dismissed += 1;
+      answer({ type: "dismiss" });
+    };
+    return {
+      answer: (result: { readonly type: string; readonly url?: string }) => answer(result),
+      browser,
+    };
+  }
+
+  it("is open while the browser is, back while sign-in finishes, then closed", async () => {
+    const account = createAccountBrowser();
+    const { answer, browser } = heldBrowser();
+    let deliver: () => void = () => {};
+    const openExternal = createAuthorizationBrowser({
+      account,
+      broker: {
+        accept: () => true,
+        settled: () =>
+          new Promise<void>((resolve) => {
+            deliver = resolve;
+          }),
+      },
+      browser,
+      oauth,
+      platform: "ios",
+    });
+    const signingIn = openExternal(authorizeUrl(oauth.accountCallback));
+    expect(account.getSnapshot()).toEqual({ cancellable: true, phase: "open" });
+    answer({ type: "success", url: `${oauth.accountCallback}?code=abc&state=abc` });
+    await vi.waitFor(() => expect(account.getSnapshot().phase).toBe("returned"));
+    expect(account.getSnapshot().cancellable).toBe(false);
+    deliver();
+    await signingIn;
+    expect(account.getSnapshot()).toEqual({ cancellable: false, phase: "closed" });
+  });
+
+  it("closes iOS's session from the app, which ends the sign-in as cancelled", async () => {
+    const account = createAccountBrowser();
+    const { browser } = heldBrowser();
+    const openExternal = createAuthorizationBrowser({
+      account,
+      broker: { accept: () => true, settled: async () => undefined },
+      browser,
+      oauth,
+      platform: "ios",
+    });
+    const signingIn = openExternal(authorizeUrl(oauth.accountCallback));
+    account.cancel();
+    await expect(signingIn).rejects.toBeInstanceOf(IntegrationAuthorizationCancelledError);
+    expect(browser.dismissed).toBe(1);
+    expect(account.getSnapshot().phase).toBe("closed");
+  });
+
+  it("offers no Cancel on Android, whose Custom Tab only closes itself", async () => {
+    const account = createAccountBrowser();
+    const { answer, browser } = heldBrowser();
+    const openExternal = createAuthorizationBrowser({
+      account,
+      broker: { accept: () => true, settled: async () => undefined },
+      browser,
+      oauth,
+      platform: "android",
+    });
+    const signingIn = openExternal(authorizeUrl(oauth.accountCallback));
+    expect(account.getSnapshot()).toEqual({ cancellable: false, phase: "open" });
+    account.cancel();
+    expect(browser.dismissed).toBe(0);
+    answer({ type: "dismiss" });
+    await expect(signingIn).rejects.toBeInstanceOf(IntegrationAuthorizationCancelledError);
+    expect(account.getSnapshot().phase).toBe("closed");
+  });
+
+  it("says nothing about a Home's own sign-in", async () => {
+    const account = createAccountBrowser();
+    const browser = new FakeBrowser();
+    browser.result = { type: "success", url: `${oauth.hostCallback}?code=abc&state=abc` };
+    const phases: string[] = [];
+    account.subscribe(() => phases.push(account.getSnapshot().phase));
+    await createAuthorizationBrowser({
+      account,
+      broker: { accept: () => true, settled: async () => undefined },
+      browser,
+      oauth,
+      platform: "ios",
+    })(authorizeUrl(oauth.hostCallback));
+    expect(phases).toEqual([]);
   });
 });

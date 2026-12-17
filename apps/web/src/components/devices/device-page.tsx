@@ -222,8 +222,8 @@ export function deviceRemovalCopy(input: {
 }): { readonly title: string; readonly body: string; readonly confirm: string } {
   if (input.thisDevice)
     return {
-      title: "Sign out and remove this Mac?",
-      body: "Agents can no longer use this Mac. Browser profiles kept here are deleted. Your files stay.",
+      title: "Sign out and remove this computer?",
+      body: "Agents can no longer use this computer. Opensteer’s browser profiles and saved passwords here are deleted. Your files stay.",
       confirm: "Sign out and remove",
     };
   return {
@@ -396,7 +396,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         attachedMacs.slice(1).map((driver) => driver.runnerName),
       )
     : {
-        label: leavesHere ? "Sign out and remove this Mac" : "Remove",
+        label: leavesHere ? "Sign out and remove this computer" : "Remove",
         ...deviceRemovalCopy({
           machine,
           thisDevice: leavesHere,
@@ -463,7 +463,8 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
       intent.deploymentId === snapshot.deploymentId
     )
       addThisMac();
-    else setError("Open this request on the selected Mac in the same Opensteer Home.");
+    else
+      setError("Open this request on the selected Mac, signed in to the same Opensteer account.");
   }, [location.key]);
 
   // A disconnected iPhone can be set up again on any of the person's Macs; one
@@ -605,7 +606,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         // window then shows it signed out.
         await act(
           null,
-          { label: "leave on this Mac", done: "left", happened: "this Mac left" },
+          { label: "leave on this computer", done: "left", happened: "this computer left" },
           () => device?.leave(),
         );
         return;
@@ -1331,7 +1332,7 @@ function NotificationsHere({ deploymentId }: { readonly deploymentId: string }) 
   return (
     <section aria-labelledby="device-here-title" className="settings-group">
       <h2 className="settings-group__title" id="device-here-title">
-        On this Mac
+        On this computer
       </h2>
       <div className="card">
         <div className="card__row">

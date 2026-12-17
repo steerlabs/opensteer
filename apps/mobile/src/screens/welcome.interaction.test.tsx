@@ -1,11 +1,15 @@
 // @vitest-environment happy-dom
-import type { AccountDeploymentDirectoryUnavailable } from "@opensteer/client/connections";
+import type {
+  AccountDeploymentDirectoryUnavailable,
+  AccountOpensteer,
+} from "@opensteer/client/connections";
+import { mainComputerAwayWords } from "@opensteer/client/feedback";
 import { DeploymentIdSchema } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { Welcome } from "./welcome.js";
-import type { WelcomeScreenMode } from "./welcome-model.js";
+import { signInProviderOrder, type WelcomeScreenMode } from "./welcome-model.js";
 import { addressWords } from "../ui/address-words.js";
 
 const share = vi.hoisted(() => vi.fn().mockResolvedValue({ action: "sharedAction" }));
@@ -56,7 +60,7 @@ vi.mock("../ui/primitives.js", () => ({
       {label}
     </button>
   ),
-  SecondaryButton: ({
+  QuietButton: ({
     disabled,
     label,
     onPress,
@@ -65,10 +69,29 @@ vi.mock("../ui/primitives.js", () => ({
     label: string;
     onPress: () => void;
   }) => (
-    <button disabled={disabled === true} onClick={onPress}>
+    <button data-quiet disabled={disabled === true} onClick={onPress}>
       {label}
     </button>
   ),
+  SecondaryButton: ({
+    disabled,
+    label,
+    mark,
+    onPress,
+  }: {
+    disabled?: boolean;
+    label: string;
+    mark?: ReactNode;
+    onPress: () => void;
+  }) => (
+    <button disabled={disabled === true} onClick={onPress}>
+      {mark}
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../ui/sign-in-provider-mark.js", () => ({
+  SignInProviderMark: (props: { provider: string }) => <i data-mark={props.provider} />,
 }));
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
@@ -90,6 +113,8 @@ describe("Welcome and root states", () => {
   const signOut = vi.fn();
   const switchSignIn = vi.fn();
   const refresh = vi.fn();
+  const cancelSignIn = vi.fn();
+  const cantWake = vi.fn();
 
   const render = (props: {
     readonly account?:
@@ -111,27 +136,41 @@ describe("Welcome and root states", () => {
         };
     readonly failure?: string | null;
     readonly mode: WelcomeScreenMode;
+    /** Whether the platform lets the app close the sign-in's browser (iOS). */
+    readonly cancellable?: boolean;
     /** Whether the phone offers a Cloud Computer, which `deployments.tsx` decides. */
     readonly offersCloudComputer?: boolean;
     readonly portalOrigin: string | null;
+    readonly signInBrowser?: "open" | "returned" | null;
     readonly signInHint?: "apple" | "google" | null;
     readonly signedInAs?: string | null;
     readonly signingIn?: boolean;
+    readonly signingInWith?: "apple" | "google" | null;
     readonly unavailable?: readonly AccountDeploymentDirectoryUnavailable[];
+    readonly cantOpen?: AccountOpensteer;
+    readonly cloudComputer?: "setting-up" | "stopped";
+    readonly cloudReason?: string;
   }) => (
     <Welcome
       account={props.account ?? signedOut}
+      {...(props.cantOpen ? { cantOpen: props.cantOpen } : {})}
+      {...(props.cloudComputer ? { cloudComputer: props.cloudComputer } : {})}
+      {...(props.cloudReason ? { cloudReason: props.cloudReason } : {})}
       failure={props.failure ?? null}
       mode={props.mode}
       onAccount={signIn}
+      {...(props.cancellable ? { onCancelSignIn: cancelSignIn } : {})}
+      onCantWake={cantWake}
       {...(props.offersCloudComputer === false ? {} : { onCloudComputer: cloudComputer })}
       onRefresh={refresh}
       onSignOut={signOut}
       onSwitchSignIn={switchSignIn}
       portalOrigin={props.portalOrigin}
+      signInBrowser={props.signInBrowser ?? null}
       signInHint={props.signInHint ?? null}
       signedInAs={props.signedInAs ?? null}
       signingIn={props.signingIn ?? false}
+      signingInWith={props.signingInWith ?? null}
       {...(props.unavailable ? { unavailable: props.unavailable } : {})}
     />
   );
@@ -143,7 +182,7 @@ describe("Welcome and root states", () => {
     await act(async () => button(text)!.click());
   };
 
-  it("shows Opensteer mark, Welcome to Opensteer, and only one Sign in button when signed out", async () => {
+  it("welcomes a signed-out phone with Continue with Apple and Continue with Google", async () => {
     const root = createRoot(container);
     signIn.mockClear();
     try {
@@ -151,11 +190,35 @@ describe("Welcome and root states", () => {
         root.render(render({ mode: "signed-out", portalOrigin: "https://portal.example.com" })),
       );
       expect(container.querySelector("[data-opensteer-mark]")).not.toBeNull();
-      expect(container.textContent).toContain("Welcome to Opensteer");
-      expect(buttons().map((item) => item.textContent)).toEqual(["Sign in"]);
-      expect(container.textContent).not.toMatch(/scan|pair|address|other ways|home|server/iu);
-      await click("Sign in");
-      expect(signIn).toHaveBeenCalledOnce();
+      expect(container.querySelector("h1")?.textContent).toBe("Welcome to Opensteer");
+      expect(container.textContent).toContain("Sign in to reach your agents from anywhere.");
+      expect(container.textContent).toContain(
+        "Already use Opensteer? Sign in with the same account.",
+      );
+      expect(buttons().map((item) => item.textContent)).toEqual([
+        "Continue with Apple",
+        "Continue with Google",
+        "Other ways to sign in",
+      ]);
+      // Each provider's own mark, and the other way in stays quiet.
+      expect(
+        [...container.querySelectorAll("[data-mark]")].map((mark) =>
+          mark.getAttribute("data-mark"),
+        ),
+      ).toEqual(["apple", "google"]);
+      expect(button("Other ways to sign in")?.hasAttribute("data-quiet")).toBe(true);
+      expect(container.textContent).not.toMatch(
+        /scan|pair|address|home|server|host|deployment|main computer/iu,
+      );
+
+      // Each button starts signing in with its provider; the quiet one with every choice.
+      await click("Continue with Apple");
+      expect(signIn).toHaveBeenLastCalledWith("apple");
+      await click("Continue with Google");
+      expect(signIn).toHaveBeenLastCalledWith("google");
+      await click("Other ways to sign in");
+      expect(signIn).toHaveBeenLastCalledWith();
+      expect(signIn).toHaveBeenCalledTimes(3);
 
       // Sign-in cancelled returns here with one line saying why.
       await act(async () =>
@@ -168,12 +231,111 @@ describe("Welcome and root states", () => {
         ),
       );
       expect(container.textContent).toContain("Sign-in was cancelled.");
+      expect(button("Continue with Apple")?.disabled).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 
-      // While authorizing, the button is disabled so a second sign-in cannot start.
+  it("puts the provider a Mac's link named first, and Google first on Android otherwise", async () => {
+    const root = createRoot(container);
+    try {
       await act(async () =>
-        root.render(render({ mode: "signed-out", portalOrigin: null, signingIn: true })),
+        root.render(render({ mode: "signed-out", portalOrigin: null, signInHint: "google" })),
       );
-      expect(button("Finish signing in in your browser")?.disabled).toBe(true);
+      expect(buttons().map((item) => item.textContent)).toEqual([
+        "Continue with Google",
+        "Continue with Apple",
+        "Other ways to sign in",
+      ]);
+    } finally {
+      await act(async () => root.unmount());
+    }
+    expect(signInProviderOrder(null, "ios")).toEqual(["apple", "google"]);
+    expect(signInProviderOrder(null, "android")).toEqual(["google", "apple"]);
+    expect(signInProviderOrder("apple", "android")).toEqual(["apple", "google"]);
+  });
+
+  it("can't start signing in from a build without the account service", async () => {
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          render({
+            account: {
+              ...signedOut,
+              available: false,
+              detail: "This build was made without the Opensteer account service.",
+            },
+            mode: "signed-out",
+            portalOrigin: null,
+          }),
+        ),
+      );
+      expect(container.textContent).toContain(
+        "This build was made without the Opensteer account service.",
+      );
+      expect(buttons().every((item) => item.disabled)).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("waits calmly while the browser is open, and says Signing in… once it's back", async () => {
+    const root = createRoot(container);
+    cancelSignIn.mockClear();
+    try {
+      // Android: the Custom Tab closes only itself, so there's nothing here to press.
+      await act(async () =>
+        root.render(
+          render({
+            mode: "signed-out",
+            portalOrigin: null,
+            signInBrowser: "open",
+            signingIn: true,
+            signingInWith: "google",
+          }),
+        ),
+      );
+      expect(container.querySelector("h1")?.textContent).toBe("Continue in your browser");
+      expect(container.textContent).toContain("Sign in with Google there.");
+      expect(container.querySelector("[data-spinner]")).not.toBeNull();
+      expect(buttons()).toEqual([]);
+
+      // iOS: the app can close its authentication session.
+      await act(async () =>
+        root.render(
+          render({
+            cancellable: true,
+            mode: "signed-out",
+            portalOrigin: null,
+            signInBrowser: "open",
+            signingIn: true,
+          }),
+        ),
+      );
+      expect(container.textContent).toContain("Sign in there.");
+      expect(buttons().map((item) => item.textContent)).toEqual(["Cancel"]);
+      await click("Cancel");
+      expect(cancelSignIn).toHaveBeenCalledOnce();
+
+      // Back from the browser: the app is finishing, with nothing to press.
+      await act(async () =>
+        root.render(
+          render({
+            cancellable: true,
+            mode: "signed-out",
+            portalOrigin: null,
+            signInBrowser: "returned",
+            signingIn: true,
+            signingInWith: "apple",
+          }),
+        ),
+      );
+      expect(container.textContent).toContain("Signing in…");
+      expect(container.textContent).not.toContain("Continue in your browser");
+      expect(container.querySelector("[data-spinner]")).not.toBeNull();
+      expect(buttons()).toEqual([]);
     } finally {
       await act(async () => root.unmount());
     }
@@ -217,7 +379,7 @@ describe("Welcome and root states", () => {
     }
   });
 
-  it("shows the empty state with Mac share, Get a Cloud Computer, pull-to-refresh, and Sign out", async () => {
+  it("shows the empty state with the download share, Get a Cloud Computer, pull-to-refresh, and Sign out", async () => {
     const root = createRoot(container);
     share.mockClear();
     cloudComputer.mockClear();
@@ -234,16 +396,16 @@ describe("Welcome and root states", () => {
         ),
       );
       expect(container.textContent).toContain("Opensteer isn't set up yet.");
-      expect(container.textContent).toContain("It needs a Mac or a Cloud Computer.");
+      expect(container.textContent).toContain("It needs a computer or a Cloud Computer.");
       expect(container.textContent).toContain(addressWords("alex@example.com"));
       expect(container.textContent).not.toMatch(/home|pair|address|server|buy|price|\$/iu);
       expect(buttons().map((item) => item.textContent)).toEqual([
-        "Get Opensteer for Mac",
+        "Get Opensteer for your computer",
         "Get a Cloud Computer",
         "Sign out",
       ]);
 
-      await click("Get Opensteer for Mac");
+      await click("Get Opensteer for your computer");
       expect(share).toHaveBeenCalledWith({
         message: "https://portal.example.com/mac",
         url: "https://portal.example.com/mac",
@@ -261,7 +423,7 @@ describe("Welcome and root states", () => {
     }
   });
 
-  it("names only a Mac on the empty state while the phone offers no Cloud Computer", async () => {
+  it("names only a computer on the empty state while the phone offers no Cloud Computer", async () => {
     const root = createRoot(container);
     try {
       await act(async () =>
@@ -275,10 +437,10 @@ describe("Welcome and root states", () => {
         ),
       );
       expect(container.textContent).toContain("Opensteer isn't set up yet.");
-      expect(container.textContent).toContain("It needs a Mac.");
+      expect(container.textContent).toContain("It needs a computer.");
       expect(container.textContent).not.toContain("Cloud Computer");
       expect(buttons().map((item) => item.textContent)).toEqual([
-        "Get Opensteer for Mac",
+        "Get Opensteer for your computer",
         "Sign out",
       ]);
     } finally {
@@ -286,7 +448,7 @@ describe("Welcome and root states", () => {
     }
   });
 
-  it("names the sign-in provider on the empty state and explains a mismatching Mac hint", async () => {
+  it("names the sign-in provider on the empty state and explains a mismatching computer hint", async () => {
     const root = createRoot(container);
     signOut.mockClear();
     switchSignIn.mockClear();
@@ -314,9 +476,9 @@ describe("Welcome and root states", () => {
         ),
       );
       expect(container.textContent).toContain("Signed in with Google.");
-      expect(container.textContent).not.toContain("On your Mac");
+      expect(container.textContent).not.toContain("On your computer");
       expect(buttons().map((item) => item.textContent)).toEqual([
-        "Get Opensteer for Mac",
+        "Get Opensteer for your computer",
         "Get a Cloud Computer",
         "Use a different sign-in",
       ]);
@@ -336,10 +498,10 @@ describe("Welcome and root states", () => {
         ),
       );
       expect(container.textContent).toContain("Signed in with Google.");
-      expect(container.textContent).toContain("On your Mac you used Apple.");
+      expect(container.textContent).toContain("On your computer you used Apple.");
       expect(buttons().map((item) => item.textContent)).toEqual([
         "Sign in with Apple instead",
-        "Get Opensteer for Mac",
+        "Get Opensteer for your computer",
         "Get a Cloud Computer",
         "Sign out",
       ]);
@@ -350,9 +512,10 @@ describe("Welcome and root states", () => {
     }
   });
 
-  it("names an unreachable main computer without offering to add or create anything", async () => {
+  it("names an asleep computer, re-checks on Try again, and offers Can't wake it?", async () => {
     const root = createRoot(container);
     refresh.mockClear();
+    cantWake.mockClear();
     try {
       await act(async () =>
         root.render(
@@ -365,17 +528,181 @@ describe("Welcome and root states", () => {
                 deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
                 name: "Tim's MacBook Pro",
                 reason: "host-unavailable",
+                kind: "computer",
               },
             ],
           }),
         ),
       );
-      expect(container.textContent).toContain("Tim's MacBook Pro is asleep");
-      expect(container.textContent).toContain("Opensteer continues when it wakes.");
-      expect(buttons().map((item) => item.textContent)).toEqual(["Try again", "Sign out"]);
+      // The shared words every app says it in.
+      const away = mainComputerAwayWords("Tim's MacBook Pro");
+      expect(container.querySelector("h1")?.textContent).toBe(away.title);
+      expect(away.title).toBe("Tim's MacBook Pro is asleep");
+      expect(container.textContent).toContain(away.detail);
+      expect(buttons().map((item) => item.textContent)).toEqual([
+        "Try again",
+        "Can't wake it?",
+        "Sign out",
+      ]);
+      expect(button("Can't wake it?")?.hasAttribute("data-quiet")).toBe(true);
       expect(container.textContent).not.toMatch(/Get Opensteer|Cloud Computer|Add|Create/iu);
       await click("Try again");
       expect(refresh).toHaveBeenCalledOnce();
+      await click("Can't wake it?");
+      expect(cantWake).toHaveBeenCalledOnce();
+
+      // Signed out on that computer is not asleep: nothing to wake.
+      await act(async () =>
+        root.render(
+          render({
+            mode: "unreachable",
+            portalOrigin: "https://portal.example.com",
+            signedInAs: "alex@example.com",
+            unavailable: [
+              {
+                deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
+                name: "Tim's MacBook Pro",
+                reason: "host-unavailable",
+                kind: "computer",
+                signedOut: true,
+              },
+            ],
+          }),
+        ),
+      );
+      expect(container.querySelector("h1")?.textContent).toBe(
+        mainComputerAwayWords("Tim's MacBook Pro", true).title,
+      );
+      expect(button("Can't wake it?")).toBeUndefined();
+
+      // A Cloud Computer that doesn't answer isn't responding: it never sleeps.
+      await act(async () =>
+        root.render(
+          render({
+            mode: "unreachable",
+            portalOrigin: "https://portal.example.com",
+            signedInAs: "alex@example.com",
+            unavailable: [
+              {
+                deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
+                kind: "cloud",
+                name: "Cloud Computer",
+                reason: "host-unavailable",
+              },
+            ],
+          }),
+        ),
+      );
+      expect(container.querySelector("h1")?.textContent).toBe(
+        "Your Cloud Computer isn’t responding",
+      );
+      expect(button("Can't wake it?")).toBeUndefined();
+      expect(container.textContent).not.toMatch(/asleep/iu);
+      // What else helps, the website's and the desktop app's own, behind its label.
+      expect(container.textContent).not.toContain("opensteer.com/help");
+      await act(async () => button("Still not working?")!.click());
+      expect(container.textContent).toContain(
+        "If this keeps happening, contact support from opensteer.com/help.",
+      );
+
+      // The account's one Opensteer that nothing can reach says so, not "set up" and not asleep.
+      await act(async () =>
+        root.render(
+          render({
+            cantOpen: {
+              cantOpen: "unreachable",
+              deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
+              kind: "computer",
+              name: "Studio",
+            },
+            mode: "unreachable",
+            portalOrigin: "https://portal.example.com",
+            signedInAs: "alex@example.com",
+          }),
+        ),
+      );
+      expect(container.querySelector("h1")?.textContent).toBe("Studio can’t be reached");
+      expect(container.textContent).toContain("Open Opensteer on it and sign in");
+      expect(button("Can't wake it?")).toBeUndefined();
+      expect(button("See your Cloud Computer")).toBeUndefined();
+      expect(container.textContent).not.toMatch(/Get Opensteer|set up|asleep/iu);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("says a Cloud Computer is being set up, or is stopped, and offers its page, never first-time setup", async () => {
+    cloudComputer.mockClear();
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          render({
+            cloudComputer: "setting-up",
+            mode: "unreachable",
+            portalOrigin: "https://portal.example.com",
+            signedInAs: "alex@example.com",
+          }),
+        ),
+      );
+      expect(container.querySelector("h1")?.textContent).toBe("Preparing your Cloud Computer");
+      expect(container.textContent).not.toMatch(/Get Opensteer|isn’t responding|asleep/iu);
+      await act(async () => button("See your Cloud Computer")!.click());
+      expect(cloudComputer).toHaveBeenCalledOnce();
+
+      // Stopped, with no Opensteer yet or with one listed on it: the same words and the same way on.
+      for (const props of [
+        { cloudComputer: "stopped" as const },
+        {
+          cantOpen: {
+            cantOpen: "cloud-stopped" as const,
+            deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
+            kind: "cloud" as const,
+            name: "Cloud Computer",
+          },
+        },
+      ]) {
+        await act(async () =>
+          root.render(
+            render({
+              ...props,
+              mode: "unreachable",
+              portalOrigin: "https://portal.example.com",
+              signedInAs: "alex@example.com",
+            }),
+          ),
+        );
+        expect(container.querySelector("h1")?.textContent).toBe("Your Cloud Computer is stopped");
+        expect(button("See your Cloud Computer")).toBeDefined();
+        expect(button("Still not working?")).toBeDefined();
+        expect(button("Can't wake it?")).toBeUndefined();
+      }
+      // What its own page says of it, as the website says it.
+      for (const props of [
+        { cloudComputer: "stopped" as const, cloudReason: "You suspended this Cloud Computer." },
+        {
+          cantOpen: {
+            cantOpen: "cloud-stopped" as const,
+            cloudReason: "You suspended this Cloud Computer.",
+            deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
+            kind: "cloud" as const,
+            name: "Cloud Computer",
+          },
+        },
+      ]) {
+        await act(async () =>
+          root.render(
+            render({
+              ...props,
+              mode: "unreachable",
+              portalOrigin: "https://portal.example.com",
+              signedInAs: "alex@example.com",
+            }),
+          ),
+        );
+        expect(container.textContent).toContain("You suspended this Cloud Computer.");
+        expect(container.textContent).not.toContain("Its page in your account says why");
+      }
     } finally {
       await act(async () => root.unmount());
     }

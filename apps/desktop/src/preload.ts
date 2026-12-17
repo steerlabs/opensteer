@@ -220,11 +220,15 @@ import {
   DesktopNotificationTestResultSchema,
   DesktopPasswordsStatusSchema,
   DesktopSelectDeploymentInputSchema,
+  DesktopSignInInputSchema,
+  DesktopSignInLinkSchema,
   DesktopStartLocalRunnerInputSchema,
   DesktopTailscaleShareResultSchema,
   DesktopTailscaleStatusSchema,
   type DesktopCreatePersonalDeploymentInput,
   type DesktopNotificationPreferenceInput,
+  type DesktopSignInInput,
+  type DesktopSignInLink,
 } from "@opensteer/protocol/desktop";
 import {
   DictationAvailabilitySchema,
@@ -1291,7 +1295,13 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       desktopBridgeChannels.sendHostWebSocket,
       DesktopHostWebSocketCommandSchema.parse(input),
     ),
-  signIn: () => invokeAccess(desktopBridgeChannels.signIn),
+  signIn: (input?: DesktopSignInInput) =>
+    invokeAccess(desktopBridgeChannels.signIn, DesktopSignInInputSchema.parse(input ?? {})),
+  reopenSignIn: () => invokeAccess(desktopBridgeChannels.reopenSignIn),
+  signInLink: async () =>
+    DesktopSignInLinkSchema.parse(
+      await invoke<DesktopSignInLink>(desktopBridgeChannels.signInLink),
+    ),
   signOut: () => invokeAccess(desktopBridgeChannels.signOut),
   // Compatibility shim for Home UI builds published before desktop main owned
   // device session binding: main binds automatically on HostSession establishment,

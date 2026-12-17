@@ -54,7 +54,7 @@ export const accessCopy = {
       .map((value) => ({ value, label: preset[value] })),
   devices: "Devices",
   devicesNote: "Where agents can work.",
-  main: "Main computer",
+  main: "the computer your agents run on",
   others: "Other devices",
   mac: "Mac",
   iphone: "iPhone",
@@ -62,8 +62,8 @@ export const accessCopy = {
   computer: "computer",
   pc: "PC",
   thisDevice: (kind: string) => `This ${kind}`,
-  runsTasks: "Runs your tasks",
-  mainNote: "Your main computer. It runs your tasks.",
+  runsTasks: "Runs your agents",
+  mainNote: "Runs your agents",
   deviceSummary: (access: AccessDeviceView["access"], changed: number) =>
     preset[access] + (access !== "none" && changed ? `, ${changed} changed` : ""),
   deviceHeading: "What agents can use",
@@ -207,7 +207,7 @@ export const accessCopy = {
   setup: (main: boolean, name: string) => (main ? `Set up ${name}` : `Add ${name}`),
   setupNote: (main: boolean, where: string) =>
     main
-      ? "This is your main computer. It runs your tasks and Opensteer’s browser, so tasks can use its files and commands."
+      ? "Your agents and Opensteer’s browser run on this computer, so tasks can use its files and commands."
       : `Opensteer runs on ${where}. Choose what agents can use here.`,
   setupFull: (kind: string, files: boolean) =>
     `Agents can use supported ${files ? "apps, plugins, files and commands" : "apps and plugins"} on this ${kind}.`,

@@ -8,7 +8,6 @@ import { useNavigation } from "@react-navigation/native";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Linking } from "react-native";
 import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
-import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { mobileRemoteAccessPort } from "../client/remote-access-port.js";
 import {
   notDone,
@@ -22,6 +21,7 @@ import { exportSection } from "./main-computer-model.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
+import { confirmPhoneSignOut } from "./phone-sign-out.js";
 import { accountSettingsModel, signOutAccountInOrder } from "./settings-model.js";
 import { remoteAccessSections, type RemoteAccessRowAction } from "./settings-remote-access.js";
 import { homeAccountLinkSections, useHomeAccountLink } from "./settings-home-account-link.js";
@@ -48,7 +48,7 @@ function AccountSettingsContent(props: {
   const navigation = useNavigation();
   const client = useMobileClient();
   const notifications = useMobileNotifications();
-  const { account, selection } = useMobileState();
+  const { account, rows, selection } = useMobileState();
   const host = selection.hostClient;
   const snapshot = useSettingsHost(host);
   // A Home on its own server has no Remote access: its Account link has its own card.
@@ -122,25 +122,21 @@ function AccountSettingsContent(props: {
   }, []);
 
   const signOutAccount = () =>
-    Alert.alert("Sign out?", `This ${thisPhoneNoun} will be removed from Opensteer’s devices.`, [
-      { style: "cancel", text: "Cancel" },
-      {
-        style: "destructive",
-        text: "Sign out",
-        onPress: () =>
-          runAccount(
-            () =>
-              signOutAccountInOrder(
-                async () => {
-                  await client.clearAccountSavedViews();
-                  await notifications.registration.signOut();
-                },
-                () => client.signOutAccount(),
-              ),
-            "Sign-out didn’t finish. Try again while this phone is online.",
-          ),
-      },
-    ]);
+    confirmPhoneSignOut(
+      computerName ?? rows.find((row) => row.deploymentId === selection.deploymentId)?.name,
+      () =>
+        runAccount(
+          () =>
+            signOutAccountInOrder(
+              async () => {
+                await client.clearAccountSavedViews();
+                await notifications.registration.signOut();
+              },
+              () => client.signOutAccount(),
+            ),
+          "Sign-out didn’t finish. Try again while this phone is online.",
+        ),
+    );
 
   const signOutSession = (session: AuthSessionSummary) =>
     Alert.alert(
@@ -358,10 +354,10 @@ function AccountSettingsContent(props: {
       title: "",
       rows: [
         {
+          // Signing out deletes nothing: only Delete Account is red.
           key: "account-sign-out",
           kind: "button",
           label: accountWorking ? "Signing out…" : "Sign out",
-          destructive: true,
           disabled: accountModel.action.disabled,
           onPress: signOutAccount,
         },

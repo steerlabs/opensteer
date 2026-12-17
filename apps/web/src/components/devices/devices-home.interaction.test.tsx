@@ -112,10 +112,10 @@ async function render(
 }
 
 const mainRow = (container: HTMLElement) =>
-  container.querySelector('[aria-labelledby="devices-main-title"] .devices-main__inner');
+  container.querySelector("section.devices-main .devices-main__inner");
 
 describe("Devices: the main computer says what kind it is", () => {
-  it("says Main computer once in a row with the default name", async () => {
+  it("shows the computer’s own name once, whatever it is called", async () => {
     const { container } = await render(<DevicesSection />, {
       machines: (machines) =>
         machines.map((machine) =>
@@ -127,22 +127,26 @@ describe("Devices: the main computer says what kind it is", () => {
     );
   });
 
-  it("is this Mac when this window runs on the main computer", async () => {
+  it("is this computer when this window runs on the main computer", async () => {
     const { container } = await render(<DevicesSection />, { onThisComputer: true });
-    await vi.waitFor(() => expect(mainRow(container)?.textContent).toContain("This Mac · Running"));
+    await vi.waitFor(() =>
+      expect(mainRow(container)?.textContent).toContain("This computer · Awake"),
+    );
     expect(container.textContent).toContain(
-      "Agents reach your other devices through your main computer.",
+      "Agents reach your other devices through the computer they run on.",
     );
     // The summary names the computer once; it is not said again in a lead above it.
     expect(container.textContent).not.toContain("Opensteer runs on");
-    expect(container.querySelector("#devices-main-title .devices-row__tag")?.textContent).toBe(
-      "Main computer",
+    expect(container.querySelector("#devices-main-lead")?.textContent).toBe("Your agents run on");
+    expect(container.querySelector("section.devices-main")?.getAttribute("aria-labelledby")).toBe(
+      "devices-main-lead devices-main-title",
     );
+    expect(container.textContent).not.toMatch(/main computer/iu);
     const firstComputer = container.querySelector(
       '[aria-labelledby="devices-computers-title"] .devices-row',
     );
     expect(firstComputer).toBe(mainRow(container));
-    expect(firstComputer?.textContent).toContain("Main");
+    expect(firstComputer?.textContent).toContain("Your agents run on");
     const name = firstComputer?.querySelector(".devices-row__name")?.textContent;
     expect(name).toBeTruthy();
     expect(
@@ -152,15 +156,15 @@ describe("Devices: the main computer says what kind it is", () => {
     ).toHaveLength(1);
   });
 
-  it("is another Mac, online, from anywhere else", async () => {
+  it("is another Mac, awake, from anywhere else", async () => {
     const { container } = await render(<DevicesSection />);
-    await vi.waitFor(() => expect(mainRow(container)?.textContent).toContain("Online"));
+    await vi.waitFor(() => expect(mainRow(container)?.textContent).toMatch(/Awake$/u));
     expect(mainRow(container)?.textContent).not.toContain("Home");
   });
 
-  it("is a plain online computer when the Host is networked and the Account doesn't list it", async () => {
+  it("is a plain server that is On when the Host is networked and the Account doesn't list it", async () => {
     const { container } = await render(<DevicesSection />, { exposure: "networked" });
-    await vi.waitFor(() => expect(mainRow(container)?.textContent).toContain("Online"));
+    await vi.waitFor(() => expect(mainRow(container)?.textContent).toMatch(/On$/u));
     expect(mainRow(container)?.textContent).not.toMatch(/Home|Server/u);
   });
 
@@ -170,7 +174,9 @@ describe("Devices: the main computer says what kind it is", () => {
       deploymentId: mockCloudComputerDeploymentId,
       cloud: new MockCloudComputerAccount("ready"),
     });
-    await vi.waitFor(() => expect(mainRow(container)?.textContent).toContain("Always on"));
+    await vi.waitFor(() =>
+      expect(mainRow(container)?.textContent).toContain("Cloud Computer · On"),
+    );
     expect(mainRow(container)?.textContent).toContain("Cloud Computer");
     expect(mainRow(container)?.textContent).not.toContain("Home");
     expect(container.textContent).not.toContain("Opensteer runs on");
@@ -222,7 +228,8 @@ describe("Devices: Computers and Phones groups and statuses", () => {
       ].find((entry) => entry.querySelector(".devices-row__name")?.textContent === name);
     await vi.waitFor(() => expect(row(names[0]!)?.textContent).toContain("Asleep · seen 20m"));
     expect(row(names[0]!)?.querySelector(".status-dot--warn")).not.toBeNull();
-    expect(row(names[1]!)?.textContent).toMatch(/Offline · seen |Offline$/u);
+    // A computer that doesn't answer is asleep too; only the dot says it has been a while.
+    expect(row(names[1]!)?.textContent).toMatch(/Asleep · seen |Asleep$/u);
     expect(row(names[1]!)?.querySelector(".status-dot--muted")).not.toBeNull();
     expect(row(names[2]!)?.textContent).toContain(`Update Opensteer on ${names[2]}`);
     const online = [
@@ -230,8 +237,8 @@ describe("Devices: Computers and Phones groups and statuses", () => {
         '[aria-labelledby="devices-computers-title"] .devices-row__status',
       ),
     ].map((entry) => entry.textContent ?? "");
-    expect(online.some((line) => line.startsWith("Online"))).toBe(true);
-    expect(container.querySelector('[aria-labelledby="devices-main-title"]')).not.toBeNull();
+    expect(online.some((line) => line.startsWith("Awake"))).toBe(true);
+    expect(container.querySelector("section.devices-main")).not.toBeNull();
     expect(container.querySelector('[aria-labelledby="devices-phones-title"]')).not.toBeNull();
     expect(container.textContent).not.toMatch(/Agent Phone|\bServer\b/u);
   });
@@ -262,14 +269,13 @@ describe("Devices: Computers and Phones groups and statuses", () => {
 });
 
 describe("Devices: the main computer card", () => {
-  const card = (container: HTMLElement) =>
-    container.querySelector('section[aria-labelledby="devices-main-title"]');
+  const card = (container: HTMLElement) => container.querySelector("section.devices-main");
   const button = (label: string) =>
     [...document.querySelectorAll("button")].find((item) => item.textContent === label);
 
-  it("names the main computer with Change…, and says nothing about backups", async () => {
+  it("says where your agents run with Change…, and says nothing about backups", async () => {
     const { container } = await render(<DevicesSection />, { main: "ok", onThisComputer: true });
-    await vi.waitFor(() => expect(card(container)?.textContent).toContain("Main computer"));
+    await vi.waitFor(() => expect(card(container)?.textContent).toContain("Your agents run on"));
     expect(card(container)?.textContent).not.toMatch(/back(ed|ing)? ?up/iu);
     expect(button("Change…")).toBeDefined();
   });
@@ -311,7 +317,8 @@ describe("Devices: the main computer card", () => {
     const dispatch = vi.spyOn(host!, "dispatch");
     await act(async () => button("Change…")!.click());
     const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.textContent).toContain("Where should Opensteer live?");
+    expect(dialog.textContent).toContain("Change where your agents run");
+    expect(dialog.textContent).toContain("Where should your agents run?");
     const radios = [...dialog.querySelectorAll('input[type="radio"]')] as HTMLInputElement[];
     expect(radios.map((radio) => radio.closest("label")?.textContent)).toEqual([
       expect.stringContaining("MacBook Air"),
@@ -319,7 +326,7 @@ describe("Devices: the main computer card", () => {
     expect(dialog.textContent).toContain("Mac mini");
     expect(dialog.textContent).toContain("Asleep. Wake it to choose it.");
     expect(dialog.textContent).toContain("Get a Cloud Computer");
-    expect(dialog.textContent).toContain("Always on, even when your Mac sleeps");
+    expect(dialog.textContent).toContain("Always on, even when your computer sleeps");
     expect(dialog.textContent).not.toMatch(/phone/iu);
     expect(button("Move Opensteer")!.disabled).toBe(true);
     await act(async () => radios[0]!.click());
@@ -388,7 +395,7 @@ describe("Devices: the main computer card", () => {
     const { container } = await render(<DevicesSection />, { main: "moved", onThisComputer: true });
     await vi.waitFor(() =>
       expect(container.textContent).toContain(
-        "Opensteer now runs on Alex's MacBook Pro. This Mac is one of your devices.",
+        "Opensteer now runs on Alex's MacBook Pro. This computer is one of your devices.",
       ),
     );
   });
@@ -412,9 +419,11 @@ describe("the Home page's own facts", () => {
     expect(container.textContent).toContain("Signed in as owner");
   });
 
-  it("says it runs on this Mac only when it does, and nothing for a Cloud Computer", async () => {
+  it("says it runs on this computer only when it does, and nothing for a Cloud Computer", async () => {
     const here = await render(<Facts />, { onThisComputer: true });
-    await vi.waitFor(() => expect(here.container.textContent).toContain("Running on this Mac"));
+    await vi.waitFor(() =>
+      expect(here.container.textContent).toContain("Running on this computer"),
+    );
     act(() => root?.unmount());
     const cloud = await render(<Facts />, {
       exposure: "networked",
@@ -423,7 +432,7 @@ describe("the Home page's own facts", () => {
     });
     await act(async () => undefined);
     await vi.waitFor(() => expect(cloud.container.textContent).not.toContain("Signed in as owner"));
-    expect(cloud.container.textContent).not.toContain("Running on this Mac");
+    expect(cloud.container.textContent).not.toContain("Running on this computer");
   });
 
   function Facts() {
@@ -476,9 +485,11 @@ describe("the asleep moment on the gate", () => {
       />,
     );
     expect(gate.textContent).toContain("Studio Mac is asleep");
-    expect(gate.textContent).toContain("Opensteer continues when it wakes.");
-    expect(gate.textContent).not.toContain("Try again");
-    expect(gate.textContent).toContain("Keep agents working while your Mac sleeps");
+    expect(gate.textContent).toContain("Wake it to use your agents.");
+    // The whole window waits on it, so it can be asked again now, and how to wake it.
+    expect(gate.textContent).toContain("Try again");
+    expect(gate.textContent).toContain("Can’t wake it?");
+    expect(gate.textContent).toContain("Keep agents working while your computer sleeps");
     act(() => root?.unmount());
     localStorage.clear();
     const outage = await mountPlain(
@@ -562,9 +573,8 @@ describe("the asleep moment on the gate", () => {
         />,
       );
       expect(gate.textContent).toContain("Studio Mac is asleep");
-      expect(gate.textContent).toContain("Opensteer continues when it wakes.");
-      expect(gate.textContent).toContain("Keep agents working while your Mac sleeps");
-      expect(gate.textContent).not.toContain("Try again");
+      expect(gate.textContent).toContain("Wake it to use your agents.");
+      expect(gate.textContent).toContain("Keep agents working while your computer sleeps");
     } finally {
       browserClient.dispose();
       vi.useRealTimers();
@@ -587,15 +597,15 @@ describe("the asleep moment on the gate", () => {
     act(() => root?.unmount());
     vi.setSystemTime(new Date("2026-12-04T12:00:01.000Z"));
     const later = await mountPlain(line("mac", "dep_00000000-0000-4000-8000-000000000002"));
-    expect(later.textContent).toContain("Keep agents working while your Mac sleeps");
+    expect(later.textContent).toContain("Keep agents working while your computer sleeps");
   });
 
   it("shows once in 14 days even without Not now: a second moment stays quiet", async () => {
     const first = await mountPlain(line("mac"));
-    expect(first.textContent).toContain("Keep agents working while your Mac sleeps");
+    expect(first.textContent).toContain("Keep agents working while your computer sleeps");
     act(() => root?.unmount());
     const again = await mountPlain(line("mac"));
-    expect(again.textContent).toContain("Keep agents working while your Mac sleeps");
+    expect(again.textContent).toContain("Keep agents working while your computer sleeps");
     act(() => root?.unmount());
     const other = await mountPlain(line("mac", "dep_00000000-0000-4000-8000-000000000003"));
     expect(other.textContent).toBe("");
@@ -642,7 +652,7 @@ describe("the asleep line in a task's activity", () => {
     await vi.waitFor(() =>
       expect(container.textContent).toContain(`Couldn’t reach ${name}: asleep`),
     );
-    expect(container.textContent).toContain("Keep agents working while your Mac sleeps");
+    expect(container.textContent).toContain("Keep agents working while your computer sleeps");
   });
 
   it("holds the Cloud Computer back while this Mac's Opensteer is invited to sign in", async () => {
@@ -659,7 +669,7 @@ describe("the asleep line in a task's activity", () => {
     }
     await vi.waitFor(() => expect(container.textContent).toContain("asleep"));
     // One prompt at a time: the sign-in card is the one, so this says what happened only.
-    expect(container.textContent).not.toContain("Keep agents working while your Mac sleeps");
+    expect(container.textContent).not.toContain("Keep agents working while your computer sleeps");
     expect(localStorage.getItem(cloudSuggestionStorageKey)).toBeNull();
   });
 

@@ -83,7 +83,7 @@ function localStatus(
   const resolvedRunnerId =
     "runnerId" in overrides ? overrides.runnerId! : state === "none" ? null : runnerId;
   return DesktopLocalExecutionStatusSchema.parse({
-    available: (overrides.platform ?? "macos") !== "windows",
+    available: true,
     computerName: "MacBook Pro (2)",
     deploymentId,
     membership: {
@@ -96,10 +96,10 @@ function localStatus(
     platform: overrides.platform ?? "macos",
     runner: {
       detail: "Connected.",
-      enrolled: (overrides.platform ?? "macos") !== "windows" && enrolled,
+      enrolled,
       environmentId: null,
-      runnerId: (overrides.platform ?? "macos") !== "windows" ? resolvedRunnerId : null,
-      state: (overrides.platform ?? "macos") !== "windows" && enrolled ? "running" : "disabled",
+      runnerId: resolvedRunnerId,
+      state: enrolled ? "running" : "disabled",
     },
     schemaVersion: 5,
   });
@@ -125,9 +125,20 @@ describe("homeUiSystemUiRequired", () => {
     expect(
       homeUiSystemUiRequired({
         access: accessSnapshot({ onThisComputer: false }),
-        localStatus: localStatus({ platform: "windows", state: "none", enrolled: false }),
+        localStatus: localStatus({ platform: "windows", state: "active" }),
       }),
     ).toBe(false);
+  });
+
+  it("sets a Windows or Linux computer up as a device like a Mac", () => {
+    for (const platform of ["windows", "linux"] as const)
+      expect(
+        homeUiSystemUiRequired({
+          access: accessSnapshot({ onThisComputer: false }),
+          localStatus: localStatus({ platform, state: "none", enrolled: false }),
+        }),
+        platform,
+      ).toBe(true);
   });
 
   it("requires Standard Opensteer for blocking device states on a secondary Mac", () => {

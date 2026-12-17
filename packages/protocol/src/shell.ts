@@ -426,8 +426,8 @@ export function mainComputerPolicyRefusal(
 ): string | null {
   const allowed = deviceAllowed(policy);
   if (!allowed.browser) return "Your main computer’s browser is always available to your agents.";
-  if (!allowed.agents) return "Tasks can always run on your main computer.";
-  if (!allowed.use) return "Agents always use the main computer.";
+  if (!allowed.agents) return "Tasks always run on the computer your agents run on.";
+  if (!allowed.use) return "Agents can always use the computer they run on.";
   return null;
 }
 

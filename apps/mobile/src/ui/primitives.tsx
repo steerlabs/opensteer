@@ -258,7 +258,11 @@ export function SecondaryButton(props: {
   readonly disabled?: boolean;
   /** Its words; one that holds an address comes as parts (`sentence-parts.ts`). */
   readonly label: string | readonly SentencePart[];
+  /** A mark drawn before the words, such as a sign-in provider's logo; never read aloud. */
+  readonly mark?: ReactNode;
   readonly onPress: () => void;
+  /** The platform's large capsule, for the ways a whole screen leads on (`PrimaryButton`'s). */
+  readonly prominent?: boolean;
   /** Red for an act that takes something away, so the colour is the warning. */
   readonly tone?: "default" | "danger";
 }): ReactNode {
@@ -266,6 +270,33 @@ export function SecondaryButton(props: {
   const accessibilityLabel =
     props.accessibilityLabel ??
     (typeof props.label === "string" ? undefined : plainSentence(props.label));
+  const marked = props.mark !== undefined && props.mark !== null;
+  const words =
+    typeof props.label === "string" ? (
+      // A label a person reads whole: it wraps inside the button, which grows to hold it.
+      <Text
+        maxFontSizeMultiplier={controlFontScaleLimit}
+        style={[
+          styles.centredLabel,
+          props.compact === true ? type.secondaryMedium : type.action,
+          danger ? styles.secondaryButtonDangerLabel : styles.secondaryButtonLabel,
+          marked && styles.markedWords,
+        ]}
+      >
+        {props.label}
+      </Text>
+    ) : (
+      <AddressSentence
+        maxFontSizeMultiplier={controlFontScaleLimit}
+        parts={props.label}
+        role={props.compact === true ? "secondaryMedium" : "action"}
+        style={[
+          styles.centredLabel,
+          danger ? styles.secondaryButtonDangerLabel : styles.secondaryButtonLabel,
+          marked && styles.markedWords,
+        ]}
+      />
+    );
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel}
@@ -276,6 +307,7 @@ export function SecondaryButton(props: {
       style={({ pressed }) => [
         styles.secondaryButton,
         props.compact === true && styles.buttonCompact,
+        props.prominent === true && styles.buttonProminent,
         danger && styles.secondaryButtonDanger,
         pressed && (danger ? styles.secondaryButtonDangerPressed : styles.secondaryButtonPressed),
         (props.disabled === true || props.busy === true) && styles.buttonDisabled,
@@ -283,29 +315,55 @@ export function SecondaryButton(props: {
     >
       {props.busy === true ? (
         <ActivityIndicator color={danger ? color.red : color.ember} />
-      ) : typeof props.label === "string" ? (
-        // A label a person reads whole: it wraps inside the button, which grows to hold it.
-        <Text
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          style={[
-            styles.centredLabel,
-            props.compact === true ? type.secondaryMedium : type.action,
-            danger ? styles.secondaryButtonDangerLabel : styles.secondaryButtonLabel,
-          ]}
-        >
-          {props.label}
-        </Text>
+      ) : marked ? (
+        <View style={styles.markedLabel}>
+          <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            {props.mark}
+          </View>
+          {words}
+        </View>
       ) : (
-        <AddressSentence
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          parts={props.label}
-          role={props.compact === true ? "secondaryMedium" : "action"}
-          style={[
-            styles.centredLabel,
-            danger ? styles.secondaryButtonDangerLabel : styles.secondaryButtonLabel,
-          ]}
-        />
+        words
       )}
+    </Pressable>
+  );
+}
+
+/**
+ * A quiet way on beside a screen's own buttons — "Can't wake it?", "Other ways to sign in": its
+ * words only, at a full touch target, so it is easy to reach and never competes with them.
+ */
+export function QuietButton(props: {
+  readonly accessibilityHint?: string;
+  readonly disabled?: boolean;
+  readonly label: string;
+  readonly onPress: () => void;
+  /** The accent for a way on that leads somewhere; the soft ink for help beside the screen's own. */
+  readonly tone?: "ember" | "soft";
+}): ReactNode {
+  return (
+    <Pressable
+      accessibilityHint={props.accessibilityHint}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: props.disabled ?? false }}
+      disabled={props.disabled === true}
+      onPress={props.onPress}
+      style={({ pressed }) => [
+        styles.quietButton,
+        pressed && styles.rowPressed,
+        props.disabled === true && styles.buttonDisabled,
+      ]}
+    >
+      <Text
+        maxFontSizeMultiplier={controlFontScaleLimit}
+        style={[
+          type.secondaryMedium,
+          styles.centredLabel,
+          { color: props.tone === "soft" ? color.textSoft : color.ember },
+        ]}
+      >
+        {props.label}
+      </Text>
     </Pressable>
   );
 }
@@ -839,6 +897,18 @@ const styles = StyleSheet.create({
   secondaryButtonDangerLabel: { color: color.red },
   secondaryButtonDangerPressed: { backgroundColor: color.redWash },
   secondaryButtonLabel: { color: color.text },
+  quietButton: {
+    alignItems: "center",
+    alignSelf: "center",
+    borderRadius: radius.sm,
+    justifyContent: "center",
+    minHeight: touchTarget,
+    paddingHorizontal: space[12],
+    paddingVertical: space[8],
+  },
+  // A mark beside the words: the pair stays centred, and the words wrap beside the mark.
+  markedLabel: { alignItems: "center", flexDirection: "row", flexShrink: 1, gap: space[10] },
+  markedWords: { flexShrink: 1 },
   secondaryButtonPressed: { ...material.platePressed },
   statusDot: { borderRadius: radius.full, height: 8, width: 8 },
   typingDot: { backgroundColor: color.muted, borderRadius: radius.full, height: 7, width: 7 },

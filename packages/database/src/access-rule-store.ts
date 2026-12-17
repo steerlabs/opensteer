@@ -168,7 +168,8 @@ export async function setAccessRule(
       const reset = change.kind === "device" && change.reset === true;
       switch (change.kind) {
         case "device":
-          if (main && change.access === "none") invalid("Agents always use the main computer.");
+          if (main && change.access === "none")
+            invalid("Agents can always use the computer they run on.");
           off = change.access === "none";
           if (change.access !== "none") rules.preset = change.access;
           if (reset) {

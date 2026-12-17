@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { readBoundedText } from "@opensteer/shared/boundedJson";
 import {
   AccountSessionProfileSchema,
@@ -12,13 +13,19 @@ import {
   ListAccountDeploymentsResponseSchema,
   accountPathWithUnderstanding,
   accountProfilePath,
+  cloudComputerReasonSentence,
   connectLivenessLifetimeMilliseconds,
   declareAccountUnderstanding,
+  openableOpensteers,
+  opensteerDestination,
+  opensteerKind,
   UpdateAccountDeploymentNameRequestSchema,
   UpdateAccountDeploymentNameResponseSchema,
   type AccountDeployment,
   type AccountDeploymentDirectoryEntry,
   type AccountSessionProfile,
+  type CantOpenReason,
+  type CloudComputerView,
   type CompletePersonalHostAccountLinkRequest,
   type CompletePersonalHostAccountLinkResponse,
   type ControlPlaneAccountId,
@@ -27,6 +34,8 @@ import {
   type IssuePersonalHostAccountLinkChallengeRequest,
   type IssuePersonalHostAccountLinkChallengeResponse,
   type IssuePersonalAccountHostSessionGrantRequest,
+  type Opensteer,
+  type OpensteerProbe,
   type PersonalHostAccountLinkOperationId,
   type PersonalHostAccountLinkChallengeId,
 } from "@opensteer/control-plane-protocol";
@@ -113,9 +122,38 @@ interface DirectoryVerificationFailure {
 export interface AccountDeploymentDirectoryUnavailable extends DirectoryVerificationFailure {
   /** The directory's name for the place, since it never entered the local catalog. */
   readonly name: string;
+  /** What it runs on, so one that doesn't answer is said the right way: a Cloud Computer never sleeps. */
+  readonly kind: Opensteer["kind"];
   /** True when the Account says the person signed out on this main computer. */
   readonly signedOut?: boolean;
 }
+
+/** One of the account's Opensteers, as `openableOpensteers` judged it from this app. */
+export interface AccountOpensteer {
+  readonly deploymentId: DeploymentId;
+  readonly name: string;
+  readonly kind: Opensteer["kind"];
+  /** Why it can't be opened right now; null when it can. */
+  readonly cantOpen: CantOpenReason | null;
+  /** What its stopped Cloud Computer's own page says of it, when the account's answer said. */
+  readonly cloudReason?: string | null;
+}
+
+/**
+ * Where the signed-in person goes, from the account's list and what this app learned trying each
+ * record (`opensteerDestination`): nowhere yet, the one Opensteer (or why it can't open), or a
+ * choice when an account from before one Opensteer each still lists several. With no Opensteer
+ * yet, a Cloud Computer of theirs that is being set up, or is stopped, says where it stands.
+ */
+export type AccountDestination =
+  | { readonly kind: "where" | "cloud-setup" }
+  | {
+      readonly kind: "cloud-stopped";
+      /** What that Cloud Computer's own page says of it (`cloudComputerReasonSentence`). */
+      readonly cloudReason: string | null;
+    }
+  | { readonly kind: "open" | "cant-open"; readonly opensteer: AccountOpensteer }
+  | { readonly kind: "choose"; readonly opensteers: readonly AccountOpensteer[] };
 
 /** Where one listed Opensteer runs and whether it is moving, as the Account says. */
 export interface AccountDeploymentMainComputerFacts {
@@ -125,12 +163,15 @@ export interface AccountDeploymentMainComputerFacts {
   /** The Host instance the Account pins as its main computer's. */
   readonly activeHostInstanceId: string;
   readonly mainComputer: AccountDeploymentDirectoryEntry["mainComputer"];
+  /** What it runs on (`opensteerKind`), so it is never said to sleep when it can't. */
+  readonly kind: Opensteer["kind"];
   readonly leaseExpired: boolean;
   readonly transfer: AccountDeploymentDirectoryEntry["transfer"];
 }
 
 export function accountDeploymentMainComputerFacts(
   entry: AccountDeploymentDirectoryEntry,
+  cloudComputers: readonly CloudComputerView[] | null = null,
 ): AccountDeploymentMainComputerFacts {
   return {
     deploymentId: entry.id,
@@ -138,6 +179,7 @@ export function accountDeploymentMainComputerFacts(
     epoch: entry.epoch,
     activeHostInstanceId: entry.authority.hostInstanceId,
     mainComputer: entry.mainComputer,
+    kind: opensteerKind(entry, cloudComputers),
     leaseExpired: entry.leaseExpired,
     transfer: entry.transfer,
   };
@@ -150,6 +192,7 @@ export interface AccountDeploymentDirectorySync {
   readonly mainComputers: readonly AccountDeploymentMainComputerFacts[];
   readonly syncedDeploymentIds: readonly DeploymentId[];
   readonly unavailable: readonly AccountDeploymentDirectoryUnavailable[];
+  readonly destination: AccountDestination;
 }
 
 /**
@@ -221,12 +264,12 @@ export class AccountDeploymentDirectoryService {
       });
     if (credential.issuer !== accountOrigin)
       throw new Error("The signed-in Account issuer does not match this directory.");
-    const deployments = await this.#fetchDirectory(
+    const { cloudComputers, deployments } = await this.#fetchDirectory(
       accountOrigin,
       credential.authorization,
       credential.signal,
     );
-    return deployments.map(accountDeploymentMainComputerFacts);
+    return deployments.map((entry) => accountDeploymentMainComputerFacts(entry, cloudComputers));
   }
 
   get accountOrigin(): string | null {
@@ -354,7 +397,7 @@ export class AccountDeploymentDirectoryService {
       kind: "account",
       subject: credential.subject,
     };
-    const deployments = await this.#fetchDirectory(
+    const { cloudComputers, deployments } = await this.#fetchDirectory(
       accountOrigin,
       credential.authorization,
       credential.signal,
@@ -362,6 +405,9 @@ export class AccountDeploymentDirectoryService {
     const syncedDeploymentIds: DeploymentId[] = [];
     const unavailable: AccountDeploymentDirectoryUnavailable[] = [];
     const connections: ReturnType<typeof deploymentConnectionFromVerifiedEndpoints>[] = [];
+    const probes = new Map<string, OpensteerProbe>();
+    // A record whose signed identity doesn't hold up can never be opened, so no destination.
+    const untrusted = new Set<string>();
     for (let offset = 0; offset < deployments.length; offset += verificationConcurrency) {
       const batch = deployments.slice(offset, offset + verificationConcurrency);
       const results = await Promise.all(
@@ -376,11 +422,20 @@ export class AccountDeploymentDirectoryService {
           }
           connections.push(result.connection);
           syncedDeploymentIds.push(result.deploymentId);
+          if (result.probe) probes.set(result.deploymentId, result.probe);
         } else {
           const deployment = batch[index]!;
+          if (result.reason === "identity-mismatch") untrusted.add(result.deploymentId);
+          // A version mismatch answered; it opens, and says there what to update.
+          else
+            probes.set(
+              result.deploymentId,
+              result.reason === "host-unavailable" ? "silent" : "answers",
+            );
           unavailable.push({
             ...result,
             name: deployment.name,
+            kind: opensteerKind(deployment, cloudComputers),
             ...(deployment.mainComputer?.signedOut ? { signedOut: true } : {}),
           });
         }
@@ -394,9 +449,16 @@ export class AccountDeploymentDirectoryService {
     });
     return {
       ownedDeploymentIds: deployments.map(({ id }) => id),
-      mainComputers: deployments.map(accountDeploymentMainComputerFacts),
+      mainComputers: deployments.map((entry) =>
+        accountDeploymentMainComputerFacts(entry, cloudComputers),
+      ),
       syncedDeploymentIds,
       unavailable,
+      destination: accountDestination(
+        deployments.filter(({ id }) => !untrusted.has(id)),
+        cloudComputers,
+        probes,
+      ),
     };
   }
 
@@ -404,7 +466,11 @@ export class AccountDeploymentDirectoryService {
     accountOrigin: string,
     authorization: string,
     accountSignal: AbortSignal,
-  ): Promise<readonly AccountDeploymentDirectoryEntry[]> {
+  ): Promise<{
+    readonly deployments: readonly AccountDeploymentDirectoryEntry[];
+    /** The account's Cloud Computers, from the same answer; null when the Account sent none. */
+    readonly cloudComputers: readonly CloudComputerView[] | null;
+  }> {
     const url = declareAccountUnderstanding(new URL("/v1/account/deployments", accountOrigin));
     const endpoint = url.toString();
     const controller = new AbortController();
@@ -443,7 +509,16 @@ export class AccountDeploymentDirectoryService {
       ) as unknown;
       // An older Account may still list a team server: it is dropped here, by the rule the
       // saved catalog applies, before anything counts or reconciles the list.
-      return ListAccountDeploymentsResponseSchema.parse(withoutRetiredRows(decoded)).deployments;
+      const listed = DirectoryAnswerSchema.parse(withoutRetiredRows(decoded));
+      // Cloud Computers this app can't read (a state newer than it) only cost the words for
+      // one: they never cost the list.
+      const computers = ListAccountDeploymentsResponseSchema.shape.cloudComputers.safeParse(
+        listed.cloudComputers,
+      );
+      return {
+        deployments: listed.deployments,
+        cloudComputers: (computers.success ? computers.data : undefined) ?? null,
+      };
     } catch (error) {
       if (controller.signal.aborted) {
         throw controller.signal.reason instanceof Error
@@ -605,6 +680,8 @@ export class AccountDeploymentDirectoryService {
     | {
         readonly connection: ReturnType<typeof deploymentConnectionFromVerifiedEndpoints>;
         readonly deploymentId: DeploymentId;
+        /** What trying it said; absent when it wasn't tried (no route, or signed out there). */
+        readonly probe?: OpensteerProbe;
       }
     | DirectoryVerificationFailure
   > {
@@ -722,6 +799,7 @@ export class AccountDeploymentDirectoryService {
                 asleep: true,
               }),
               deploymentId,
+              probe: "silent",
             };
           }
           throw error;
@@ -751,6 +829,7 @@ export class AccountDeploymentDirectoryService {
             verified,
           }),
           deploymentId,
+          probe: "answers",
         };
       }
       const verified = await verifyAccessEndpoint({
@@ -779,6 +858,7 @@ export class AccountDeploymentDirectoryService {
           source,
         }),
         deploymentId,
+        probe: "answers",
       };
     } catch (error) {
       // A Host that answered and named a protocol epoch is not unreachable —
@@ -790,6 +870,67 @@ export class AccountDeploymentDirectoryService {
     }
   }
 }
+
+/**
+ * The shared rule (`openableOpensteers`), told what this app learned trying each record and, from
+ * the same answer, the account's Cloud Computers: a stopped one is said to be stopped, never
+ * not responding. An older Account sends none, and each record says whether it runs on one.
+ */
+function accountDestination(
+  deployments: readonly AccountDeploymentDirectoryEntry[],
+  cloudComputers: readonly CloudComputerView[] | null,
+  probes: ReadonlyMap<string, OpensteerProbe>,
+): AccountDestination {
+  const destination = opensteerDestination(
+    openableOpensteers(deployments, cloudComputers, new Date(), probes),
+    cloudComputers,
+  );
+  const opensteer = (one: Opensteer) => accountOpensteer(one, cloudComputers);
+  switch (destination.kind) {
+    case "open":
+    case "cant-open":
+      return { kind: destination.kind, opensteer: opensteer(destination.opensteer) };
+    case "choose":
+      return { kind: "choose", opensteers: destination.opensteers.map(opensteer) };
+    case "cloud-stopped":
+      return { kind: "cloud-stopped", cloudReason: stoppedReason(destination.computer) };
+    case "cloud-setup":
+    case "where":
+      return { kind: destination.kind };
+  }
+}
+
+/** What a stopped Cloud Computer's own page says of it, the website's words; else null. */
+function stoppedReason(computer: CloudComputerView | undefined): string | null {
+  if (computer?.status !== "suspended" && computer?.status !== "needs_attention") return null;
+  return cloudComputerReasonSentence(computer.reasonCode) ?? computer.reason;
+}
+
+function accountOpensteer(
+  { entry, kind, reach }: Opensteer,
+  cloudComputers: readonly CloudComputerView[] | null,
+): AccountOpensteer {
+  const cantOpen = "cant" in reach ? reach.cant : null;
+  const cloudReason =
+    cantOpen === "cloud-stopped"
+      ? ((cloudComputers ?? [])
+          .filter(({ deploymentId }) => deploymentId === entry.id)
+          .map(stoppedReason)
+          .find((reason) => reason !== null) ?? null)
+      : null;
+  return {
+    deploymentId: DeploymentIdSchema.parse(entry.id),
+    name: entry.name,
+    kind,
+    cantOpen,
+    ...(cloudReason ? { cloudReason } : {}),
+  };
+}
+
+/** The directory's answer, its Cloud Computers read on their own (`#fetchDirectory`). */
+const DirectoryAnswerSchema = ListAccountDeploymentsResponseSchema.extend({
+  cloudComputers: z.unknown().optional(),
+});
 
 function withoutRetiredRows(decoded: unknown): unknown {
   if (typeof decoded !== "object" || decoded === null || !("deployments" in decoded))

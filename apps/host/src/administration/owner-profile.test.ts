@@ -27,16 +27,26 @@ function memoryStore(initial: OwnerProfile, link: OwnerNameLink | null) {
       profile = { ...profile, name: input.name };
       return profile;
     },
-    applyAccount: async (input: { account: OwnerNameLink; name: PersonName; revision: number }) => {
+    applyAccount: async (input: {
+      account: OwnerNameLink;
+      name: PersonName;
+      revision: number;
+      email?: string;
+    }) => {
       if (input.account.linkGeneration !== state.link?.linkGeneration)
         return { changed: false, stale: true, profile };
       const same = profile.account?.subject === input.account.subject;
-      if (same && profile.account!.revision >= input.revision)
+      const email = input.email ?? (same ? profile.account!.email : null);
+      if (
+        same &&
+        (profile.account!.revision > input.revision ||
+          (profile.account!.revision === input.revision && profile.account!.email === email))
+      )
         return { changed: false, stale: false, profile };
       profile = {
         ...profile,
         name: input.name,
-        account: { ...input.account, revision: input.revision },
+        account: { ...input.account, revision: input.revision, email },
       };
       return { changed: true, stale: false, profile };
     },
@@ -71,7 +81,7 @@ it("keeps a name on this computer while no Account is linked, including clearing
   const { owner, changes } = service(memory.store, null);
   expect(await owner.update(ownerId, null, null)).toEqual({
     applied: true,
-    profile: { name: null, accountBacked: false, version: null },
+    profile: { name: null, accountBacked: false, version: null, email: null },
   });
   expect(changes()).toBe(1);
   await expect(owner.update(createId("user") as UserId, name("Mallory"), null)).rejects.toThrow(
@@ -96,14 +106,14 @@ it("saves to the linked Account first, against the version the person was editin
   // The person edited their own name, and the Host has linked since: start from the Account's.
   expect(await owner.update(ownerId, name("Ada L."), null)).toEqual({
     applied: true,
-    profile: { name: "Ada L.", accountBacked: true, version: "acct_ada:4" },
+    profile: { name: "Ada L.", accountBacked: true, version: "acct_ada:4", email: null },
   });
   // They began editing at revision 4; another device saved 5 meanwhile, and this Host caught up.
   remote = accountProfile("Ada from phone", 5);
   await owner.refresh();
   expect(await owner.update(ownerId, name("Stale draft"), "acct_ada:4")).toEqual({
     applied: false,
-    profile: { name: "Ada from phone", accountBacked: true, version: "acct_ada:5" },
+    profile: { name: "Ada from phone", accountBacked: true, version: "acct_ada:5", email: null },
   });
   expect(requests).toEqual([
     { name: "Ada L.", expectedRevision: 3 },
@@ -115,9 +125,43 @@ it("saves to the linked Account first, against the version the person was editin
   });
 });
 
+it("shows the linked Account's email, and keeps it through a rename", async () => {
+  const memory = memoryStore({ ownerId, name: name("Ada"), account: null }, linkA);
+  let remote = accountProfile("Ada", 3);
+  const linked: OwnerProfileAccount = {
+    readOwnerProfile: async () => ({
+      account: linkA,
+      profile: { ...remote, email: "ada@example.com" as never },
+    }),
+    // A rename's answer is the Account's profile alone, without the email.
+    updateOwnerProfile: async (request) => {
+      remote = accountProfile(request.name, remote.revision + 1);
+      return { account: linkA, applied: true, profile: remote };
+    },
+  };
+  const { owner, changes } = service(memory.store, linked);
+  await owner.refresh();
+  expect(await owner.view()).toEqual({
+    name: "Ada",
+    accountBacked: true,
+    version: "acct_ada:3",
+    email: "ada@example.com",
+  });
+  expect(changes()).toBe(1);
+  expect(await owner.update(ownerId, name("Ada L."), "acct_ada:3")).toEqual({
+    applied: true,
+    profile: {
+      name: "Ada L.",
+      accountBacked: true,
+      version: "acct_ada:4",
+      email: "ada@example.com",
+    },
+  });
+});
+
 it("never saves an edit begun for one Account to another", async () => {
   const memory = memoryStore(
-    { ownerId, name: name("Ada"), account: { ...linkA, revision: 3 } },
+    { ownerId, name: name("Ada"), account: { ...linkA, revision: 3, email: null } },
     linkB,
   );
   const saved: string[] = [];
@@ -141,7 +185,7 @@ it("never saves an edit begun for one Account to another", async () => {
 
 it("runs a refresh queued behind one that failed", async () => {
   const memory = memoryStore(
-    { ownerId, name: name("Ada"), account: { ...linkA, revision: 3 } },
+    { ownerId, name: name("Ada"), account: { ...linkA, revision: 3, email: null } },
     linkA,
   );
   let reads = 0;
@@ -169,7 +213,7 @@ it("runs a refresh queued behind one that failed", async () => {
 
 it("never lets an answer read through an old link change the name", async () => {
   const memory = memoryStore(
-    { ownerId, name: name("Ada"), account: { ...linkA, revision: 3 } },
+    { ownerId, name: name("Ada"), account: { ...linkA, revision: 3, email: null } },
     linkA,
   );
   let answer: (value: { account: OwnerNameLink; profile: AccountProfile } | null) => void = () =>
@@ -212,7 +256,7 @@ it("never lets an answer read through an old link change the name", async () => 
 
 it("keeps the name and drops the Account when the link ends, then saves it here", async () => {
   const memory = memoryStore(
-    { ownerId, name: name("Ada"), account: { ...linkA, revision: 3 } },
+    { ownerId, name: name("Ada"), account: { ...linkA, revision: 3, email: null } },
     null,
   );
   const linked: OwnerProfileAccount = {
@@ -225,6 +269,6 @@ it("keeps the name and drops the Account when the link ends, then saves it here"
   expect(changes()).toBe(1);
   expect(await owner.update(ownerId, name("Ada Local"), null)).toEqual({
     applied: true,
-    profile: { name: "Ada Local", accountBacked: false, version: null },
+    profile: { name: "Ada Local", accountBacked: false, version: null, email: null },
   });
 });

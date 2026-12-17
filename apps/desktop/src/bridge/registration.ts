@@ -98,6 +98,8 @@ import {
   handleRetry,
   handleSelect,
   handleSignIn,
+  handleReopenSignIn,
+  handleSignInLink,
   handleSignOut,
   handleAddThisMac,
   handleUnlinkPersonal,
@@ -618,6 +620,8 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.select, handleSelect(context));
   register(desktopBridgeChannels.sendHostWebSocket, handleSendHostWebSocket(context));
   register(desktopBridgeChannels.signIn, handleSignIn(context));
+  register(desktopBridgeChannels.reopenSignIn, handleReopenSignIn(context));
+  register(desktopBridgeChannels.signInLink, handleSignInLink(context));
   register(desktopBridgeChannels.signOut, handleSignOut(context));
   register(desktopBridgeChannels.addThisMac, handleAddThisMac(context));
   register(desktopBridgeChannels.startNewHere, handleStartNewHere(context));

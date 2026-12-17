@@ -3,11 +3,15 @@ import {
   ActivatePersonalHostAccountLinkResponseSchema,
   CancelPersonalHostAccountLinkOperationResponseSchema,
   ConnectOperationIdSchema,
+  ControlPlaneAccountIdSchema,
   PersonalHostAccountLinkChallengeIdSchema,
   PersonalHostAccountLinkOperationIdSchema,
   RevokeConnectResponseSchema,
   UnlinkPersonalHostResponseSchema,
   accountPathWithUnderstanding,
+  hostBrowserSessionsPath,
+  hostOwnerProfilePath,
+  ownerEmailUnderstanding,
 } from "@opensteer/control-plane-protocol";
 import { createId } from "@opensteer/core";
 import Fastify from "fastify";
@@ -65,6 +69,104 @@ describe("Host-authorized control-plane routes", () => {
     expect(authenticateHostCredential).toHaveBeenCalledWith(`Bearer osc_${"a".repeat(43)}`);
     expect(revokeForHost).toHaveBeenCalledWith(authority, request);
     expect(accountAuthenticate).not.toHaveBeenCalled();
+  });
+
+  it("adds the owner's email to the Host's owner profile only for a Host that asks for it", async () => {
+    const authority: HostAuthority = {
+      credentialHash: "host-credential-hash",
+      deploymentId: createId("deployment"),
+      hostInstanceId: createId("hostInstance"),
+    };
+    const profile = {
+      name: "Ada Lovelace",
+      revision: 3,
+      receipt: `${"a".repeat(32)}.${"b".repeat(32)}.${"c".repeat(32)}`,
+    };
+    const app = Fastify();
+    apps.push(app);
+    registerControlPlaneRoutes(app, {
+      accountDeletion: {} as never,
+      accountProfiles: {
+        readHostOwner: async () => ({ email: "ada@example.test", profile }),
+      } as never,
+      authenticator: {} as never,
+      connectLifecycle: {} as never,
+      store: { authenticateHostCredential: async () => authority } as never,
+    });
+    const read = (url: string) =>
+      app.inject({ headers: { authorization: `Bearer osc_${"a".repeat(43)}` }, url });
+
+    expect((await read(hostOwnerProfilePath)).json()).toEqual(profile);
+    expect(
+      (await read(`${hostOwnerProfilePath}?understands=${ownerEmailUnderstanding}`)).json(),
+    ).toEqual({ ...profile, email: "ada@example.test" });
+  });
+
+  it("lists the account's Cloud Computers beside its Opensteers, where it offers them", async () => {
+    const accountId = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
+    const computer = {
+      egress: "assigned",
+      id: `cc_${crypto.randomUUID()}`,
+      reason: "Billing needs attention.",
+      status: "suspended",
+    };
+    const listForDirectory = vi.fn(async () => [computer]);
+    const directory = async (offersCloudComputers: boolean) => {
+      const app = Fastify();
+      apps.push(app);
+      registerControlPlaneRoutes(app, {
+        accountDeletion: {} as never,
+        authenticator: { authenticate: async () => ({ accountId }) } as never,
+        ...(offersCloudComputers
+          ? { cloudComputers: { store: { listForDirectory } } as never }
+          : {}),
+        connectLifecycle: {} as never,
+        store: { listDeployments: async () => [] } as never,
+      });
+      return (await app.inject({ url: "/v1/account/deployments" })).json();
+    };
+    expect(await directory(false)).toEqual({ deployments: [] });
+    expect(await directory(true)).toEqual({ cloudComputers: [computer], deployments: [] });
+    expect(listForDirectory).toHaveBeenCalledWith(accountId);
+  });
+
+  it("tells a computer which of its browser sessions ended, by its own credential", async () => {
+    const authority: HostAuthority = {
+      credentialHash: "host-credential-hash",
+      deploymentId: createId("deployment"),
+      hostInstanceId: createId("hostInstance"),
+    };
+    const [stands, ended] = [`ahs_${crypto.randomUUID()}`, `ahs_${crypto.randomUUID()}`];
+    const endedBrowserSessions = vi.fn(async () => [ended]);
+    const app = Fastify();
+    app.setErrorHandler((_error, _request, reply) => reply.status(400).send());
+    apps.push(app);
+    registerControlPlaneRoutes(app, {
+      accountDeletion: {} as never,
+      authenticator: {} as never,
+      connectLifecycle: {} as never,
+      personalRemoteAccount: { endedBrowserSessions } as never,
+      store: { authenticateHostCredential: async () => authority } as never,
+    });
+    const ask = (grantIds: readonly string[]) =>
+      app.inject({
+        headers: {
+          authorization: `Bearer osc_${"a".repeat(43)}`,
+          "content-type": "application/json",
+        },
+        method: "POST",
+        payload: { grantIds },
+        url: hostBrowserSessionsPath,
+      });
+
+    const answer = await ask([stands, ended]);
+    expect(answer.statusCode).toBe(200);
+    expect(answer.headers["cache-control"]).toBe("no-store");
+    expect(answer.json()).toEqual({ ended: [ended] });
+    expect(endedBrowserSessions).toHaveBeenCalledWith(authority, [stands, ended]);
+    for (const grantIds of [[], ["not-a-grant"], Array.from({ length: 101 }, () => stands)])
+      expect((await ask(grantIds)).statusCode).toBe(400);
+    expect(endedBrowserSessions).toHaveBeenCalledOnce();
   });
 
   it("rejects an invalid Host revoke request before the lifecycle runs", async () => {

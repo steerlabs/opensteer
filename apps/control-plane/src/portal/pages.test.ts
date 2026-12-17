@@ -1,15 +1,55 @@
+import {
+  cloudWords,
+  type AccountDeploymentDirectoryEntry,
+  type Opensteer,
+} from "@opensteer/control-plane-protocol";
+import { escapeHtml } from "@opensteer/shared/browserPage";
 import { describe, expect, it } from "vitest";
 import {
+  accountBody,
   accountDeletedBody,
   accountFrontDoorBody,
   appReviewSignInBody,
+  cantOpenBody,
+  chooseBody,
   consentBody,
+  deleteAccountBody,
+  installBody,
+  openingBody,
+  opensteerStatus,
+  openPhoneBody,
   signInBody,
+  signingOutBody,
+  welcomeBody,
+  whereBody,
 } from "./pages.js";
+
+const account = { email: "sam@example.com", signOutAction: "/auth/sign-out" };
+const plan = { price: "$20.00", interval: "month" };
+
+/** The words a person reads: no markup, no scripts, entities decoded; " | " between blocks. */
+function words(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gu, " ")
+    .replace(/<(?:a|button|h1|li|p|summary)\b/gu, " | $&")
+    .replace(/<[^>]+>/gu, " ")
+    .replaceAll("&amp;", "&")
+    .replaceAll("&#39;", "'")
+    .replaceAll("&quot;", '"')
+    .replace(/\s+/gu, " ");
+}
+
+function opensteer(reach: Opensteer["reach"], kind: Opensteer["kind"] = "computer"): Opensteer {
+  return {
+    entry: { id: "dep_1", name: "Sam’s Mac mini" } as AccountDeploymentDirectoryEntry,
+    kind,
+    reach,
+  };
+}
 
 it("calls it an Opensteer account on sign-in and deletion pages", () => {
   const linked = signInBody({ hiddenFields: "", reauthorization: false, hostedOAuth: true });
-  expect(linked).toContain("Sign in with the Opensteer account linked to that Home.");
+  expect(linked).toContain("Sign in with the account you use in Opensteer.");
   expect(accountFrontDoorBody()).toContain(">Opensteer account</h1>");
   expect(accountDeletedBody()).toContain("Your Opensteer account is deleted");
 });
@@ -22,7 +62,7 @@ describe("sign-in provider hint", () => {
       providerHint: "apple",
       reauthorization: false,
     });
-    expect(apple).toContain("Continue with Apple, like on your Mac");
+    expect(apple).toContain("Continue with Apple, like last time.");
     expect(apple.indexOf('action="/sign-in/apple"')).toBeLessThan(
       apple.indexOf('action="/sign-in/google"'),
     );
@@ -33,14 +73,14 @@ describe("sign-in provider hint", () => {
       providerHint: "google",
       reauthorization: true,
     });
-    expect(google).toContain("Continue with Google, like on your Mac");
+    expect(google).toContain("Continue with Google, like last time.");
     expect(google.indexOf('action="/sign-in/google"')).toBeLessThan(
       google.indexOf('action="/sign-in/apple"'),
     );
 
     // Without a hint or when Apple is disabled, nothing changes.
     const plain = signInBody({ appleSignIn: true, hiddenFields: "", reauthorization: false });
-    expect(plain).not.toContain("like on your Mac");
+    expect(plain).not.toContain("like last time");
     expect(plain.indexOf('action="/sign-in/apple"')).toBeLessThan(
       plain.indexOf('action="/sign-in/google"'),
     );
@@ -51,7 +91,7 @@ describe("sign-in provider hint", () => {
       providerHint: "apple",
       reauthorization: false,
     });
-    expect(noApple).not.toContain("like on your Mac");
+    expect(noApple).not.toContain("like last time");
     expect(noApple).toContain('action="/sign-in/google"');
   });
 });
@@ -74,7 +114,7 @@ describe("App Review sign-in", () => {
       });
       expect(offered).toContain(reauthorization ? "Confirm it’s you" : "Sign in to Opensteer");
       expect(offered).toMatch(
-        /<details><summary class="fine">Sign in with email<\/summary><form class="form" method="post" action="\/sign-in\/app-review"><input type="hidden" name="oauth_query" value="q">/u,
+        /<details class="fold"><summary>.*Sign in with email<\/summary><form class="form providers" method="post" action="\/sign-in\/app-review"><input type="hidden" name="oauth_query" value="q">/u,
       );
       expect(offered).toContain('name="email"');
       expect(offered).toContain('name="password"');
@@ -101,19 +141,476 @@ describe("App Review sign-in", () => {
   });
 });
 
-describe("consent page", () => {
-  it("lends Opensteer's mark only to Opensteer's own apps", () => {
-    const page = (official: boolean) =>
-      consentBody({
-        account: { displayName: null, email: "owner@example.test" },
-        client: { name: "Opensteer", official },
-        grants: [{ icon: "person", text: "Your email address" }],
-        oauthQuery: "q",
-      });
-    expect(page(true)).toContain("device--app");
-    // A Deployment named "Opensteer" still asks beside a plain server.
-    expect(page(false)).not.toContain("device--app");
-    expect(page(false)).not.toContain('class="orb');
-    expect(page(false)).toContain("Allow Opensteer?");
+describe("the question an app's sign-in asks", () => {
+  const consent = (input: Partial<Parameters<typeof consentBody>[0]> = {}) =>
+    consentBody({
+      account: { email: "owner@example.test" },
+      client: { application: "desktop", name: "Opensteer", official: true },
+      deleting: false,
+      grants: [{ icon: "person", text: "Your email address" }],
+      oauthQuery: "q",
+      platform: "mac",
+      ...input,
+    });
+
+  it("asks Opensteer's own apps only whether to continue as the account signed in", () => {
+    const page = consent({ signInProvider: "google" });
+    expect(page).toContain("Continue as owner@example.test?");
+    expect(words(page)).toContain(
+      "Opensteer on this Mac signs in with this account. Signed in with Google.",
+    );
+    expect(page).toContain('name="decision" value="accept">Continue</button>');
+    expect(page).toContain('name="decision" value="switch">Use another account</button>');
+    expect(page).not.toContain('value="deny"');
+    expect(page).toContain('name="oauth_query" value="q"');
   });
+
+  it("names the device the asking app runs on, never a Mac that isn't one", () => {
+    expect(words(consent({ platform: "windows" }))).toContain("Opensteer on this PC signs in");
+    expect(words(consent({ platform: "linux" }))).toContain("Opensteer on this computer signs in");
+    const phone = consent({
+      client: { application: "mobile", name: "Opensteer", official: true },
+      platform: "iphone",
+    });
+    expect(words(phone)).toContain("Opensteer on this iPhone signs in");
+    expect(words(consent({ deleting: true }))).toContain(
+      "Opensteer on this Mac asks to delete this account.",
+    );
+  });
+
+  it("lends Opensteer's mark only to Opensteer's own apps", () => {
+    const other = consent({ client: { name: "Opensteer", official: false } });
+    // A Deployment named "Opensteer" still asks under its own name, beside a plain server.
+    expect(other).toContain("Allow Opensteer?");
+    expect(other).toContain("Your email address");
+    expect(other).not.toContain("avatar--large");
+    expect(consent()).toContain("avatar--large");
+  });
+});
+
+describe("the website signed out", () => {
+  it("goes straight to Apple's or Google's sign-in, offering Apple only where it's set up", () => {
+    const page = welcomeBody({ appleSignIn: true, signInPath: "/auth/sign-in" });
+    expect(page).toContain('href="/auth/sign-in?provider=apple"');
+    expect(page).toContain('href="/auth/sign-in?provider=google"');
+    expect(page).toContain("Welcome to Opensteer");
+    expect(page).not.toContain("Get the app");
+    const noApple = welcomeBody({
+      appleSignIn: false,
+      getAppHref: "https://example.com/download",
+      signInPath: "/auth/sign-in",
+    });
+    expect(noApple).not.toContain("provider=apple");
+    expect(noApple).toContain('href="https://example.com/download">Get the app</a>');
+  });
+
+  it("signs out from Opensteer's own address by posting again from this one", () => {
+    const page = signingOutBody({
+      action: "/auth/sign-out",
+      nonce: "n0",
+      route: 'https://connect-1.connect.test"<',
+    });
+    expect(page).toContain(
+      '<form id="sign-out" method="post" action="/auth/sign-out"><input type="hidden" name="route" value="https://connect-1.connect.test&quot;&lt;">',
+    );
+    expect(page).toContain('<script nonce="n0">document.getElementById("sign-out").submit()');
+    expect(page).toContain("<noscript>");
+  });
+});
+
+describe("where the agents run", () => {
+  const where = (input: Partial<Parameters<typeof whereBody>[0]> = {}) =>
+    whereBody({
+      account,
+      checkoutHref: "/cloud-computer/checkout",
+      cloudPrice: plan,
+      downloadUrl: "https://example.com/download",
+      nonce: "n0",
+      platform: "mac",
+      ...input,
+    });
+
+  it("offers this computer free and a Cloud Computer at the price checkout sells", () => {
+    const page = where();
+    expect(page).toContain("Where should your agents run?");
+    expect(words(page)).toContain("Your computer Recommended Mac, Windows or Linux");
+    expect(words(page)).toContain("$20.00 a month");
+    expect(page).toContain(
+      '<a class="btn btn--primary" data-for="computer" id="download" href="https://example.com/download" target="_blank" rel="noopener">Download for Mac</a>',
+    );
+    expect(page).toContain('data-for="cloud" href="/cloud-computer/checkout"');
+    expect(page).toContain('location.assign("/install")');
+    expect(where({ platform: "windows" })).toContain(">Download for Windows</a>");
+    expect(where({ platform: "linux" })).toContain(">Download for Linux</a>");
+  });
+
+  it("offers no Cloud Computer while checkout sells none, and no download it doesn't have", () => {
+    const page = where({ checkoutHref: null, cloudPrice: null, downloadUrl: null });
+    expect(page).not.toContain("Cloud Computer");
+    expect(page).not.toContain("Download");
+    expect(page).not.toContain("<script");
+  });
+
+  it("tells a phone how to set up a computer, and waits for it", () => {
+    const page = where({ platform: "iphone" });
+    expect(words(page)).toContain(
+      "A phone can’t run agents. On your Mac or PC, open example.com/download and sign in with sam@example.com.",
+    );
+    expect(page).toContain(">Copy download link</button>");
+    expect(page).not.toContain('id="download"');
+    expect(page).toContain('fetch("/state"');
+  });
+});
+
+describe("installing Opensteer", () => {
+  it("says how to install it on this computer and waits for it to open", () => {
+    const mac = installBody({
+      account,
+      downloadUrl: "https://example.com/download",
+      nonce: "n0",
+      platform: "mac",
+    });
+    expect(mac).toContain("Install Opensteer on this Mac");
+    expect(words(mac)).toContain("Drag Opensteer into Applications.");
+    expect(words(mac)).toContain("Open Opensteer and sign in with sam@example.com.");
+    expect(mac).toContain('fetch("/state"');
+    expect(mac).toContain('<noscript><p class="fine"><a href="/">Check again</a>');
+    const pc = installBody({ account, downloadUrl: null, nonce: "n0", platform: "windows" });
+    expect(pc).toContain("Install Opensteer on this PC");
+    expect(pc).not.toContain("Applications");
+    expect(pc).not.toContain("Download again");
+    expect(installBody({ account, downloadUrl: null, nonce: "n0", platform: "linux" })).toContain(
+      "Install Opensteer on this computer",
+    );
+  });
+});
+
+describe("opening Opensteer", () => {
+  it("posts the one-use grant to that computer, waiting for the person when they came back", () => {
+    const page = openingBody({
+      action: "https://connect-1.example.test/v1/auth/session-exchange",
+      again: "/deployments/dep_1/connect",
+      grant: 'g"<',
+      name: "Sam’s <Mac>",
+      nonce: "n0",
+    });
+    expect(page).toContain(
+      '<form id="open" method="post" action="https://connect-1.example.test/v1/auth/session-exchange">',
+    );
+    expect(page).toContain('name="grant" value="g&quot;&lt;"');
+    expect(page).toContain("on Sam’s &lt;Mac&gt;");
+    expect(page).toContain('"back_forward"');
+    expect(page).not.toContain("frame__bar");
+    // Back on this page, the spent grant is gone and its button asks this site for a new one.
+    const again = page.slice(page.indexOf('<form id="open-again"'));
+    expect(again).toMatch(
+      /^<form id="open-again" method="post" action="\/deployments\/dep_1\/connect" hidden><button[^>]*type="submit">Open Opensteer<\/button><\/form>/u,
+    );
+    expect(page).toContain('document.getElementById("open").remove()');
+  });
+
+  it("says why it can't open and what fixes it, in the apps' words", () => {
+    const cant = (
+      reason: Parameters<typeof cantOpenBody>[0]["reason"],
+      cloudHref: string | null,
+      kind: Parameters<typeof cantOpenBody>[0]["kind"] = "computer",
+      cloudReason?: string,
+    ) =>
+      words(
+        cantOpenBody({
+          account,
+          accountHref: "/account",
+          cloudHref,
+          kind,
+          name: "Sam’s Mac mini",
+          reason,
+          ...(cloudReason ? { cloudReason } : {}),
+        }),
+      );
+    expect(cant("asleep", "/cloud-computer")).toContain(
+      "Sam’s Mac mini is asleep | Wake it to use your agents. | Try again | Can’t wake it?",
+    );
+    expect(cant("asleep", "/cloud-computer")).toContain("See Cloud Computer");
+    expect(cant("asleep", null)).not.toContain("Cloud Computer");
+    expect(cant("paused", null)).toContain("Opensteer is paused on Sam’s Mac mini");
+    expect(cant("paused", null)).toContain(
+      "Your agents start again as soon as you sign in there with this same account.",
+    );
+    expect(cant("unreachable", null)).toContain(
+      "Sam’s Mac mini can’t be reached | Open Opensteer on it and sign in with this same account.",
+    );
+    // A server is never told to open Opensteer on it, or to wake.
+    const server = cant("unreachable", null, "server");
+    expect(server).toContain(
+      "Can’t reach Sam’s Mac mini | It may be off or offline. Try again in a minute.",
+    );
+    expect(server).toContain("Check that Opensteer is running on it.");
+    expect(server).not.toMatch(/asleep|wake|sign in with/iu);
+    const cloud = cant("not-responding", null, "cloud");
+    expect(cloud).toContain("Your Cloud Computer isn’t responding");
+    expect(cloud).toContain("If this keeps happening, contact support from opensteer.com/help.");
+    expect(cloud).not.toContain("asleep");
+    const stopped = cant("cloud-stopped", "/cloud-computer", "cloud", "The last payment failed.");
+    expect(stopped).toContain(
+      "Your Cloud Computer is stopped | The last payment failed. | Go to Cloud Computer",
+    );
+    expect(cant("cloud-stopped", null, "cloud")).toContain(
+      "Its page in your account says why, and how to start it again.",
+    );
+    // The account is named at the foot, never inside a sentence.
+    for (const reason of ["asleep", "paused", "unreachable"] as const) {
+      const page = cant(reason, null);
+      expect(page.split("sam@example.com")).toHaveLength(2);
+      expect(page).toContain("sam@example.com | Switch account | Account");
+    }
+  });
+});
+
+describe("choosing an Opensteer", () => {
+  it("opens a computer by posting, an address by linking, and offers nothing it can't open", () => {
+    const page = chooseBody({
+      account,
+      accountHref: "/account",
+      connectPath: (id) => `/deployments/${id}/connect`,
+      opensteers: [
+        opensteer({ open: "route" }),
+        opensteer({ open: "origin", origin: "https://studio.example.test" }, "server"),
+        opensteer({ cant: "asleep" }),
+      ],
+    });
+    expect(page).toContain("Choose which Opensteer to open");
+    expect(page).toContain(
+      '<form method="post" action="/deployments/dep_1/connect"><button class="row__name" type="submit">Sam’s Mac mini</button></form>',
+    );
+    expect(page).toContain('<a class="row__name" href="https://studio.example.test">');
+    expect(words(page)).toContain("Sam’s Mac mini Asleep");
+  });
+});
+
+describe("how an Opensteer is", () => {
+  it("says a person's computer is Awake or Asleep, and anything always on is On", () => {
+    const now = new Date("2026-12-17T12:00:00.000Z");
+    const seen = (observedAt: string) =>
+      ({
+        id: "dep_1",
+        name: "Sam’s Mac mini",
+        reachability: "routed",
+        lastSeenAt: { expiresAt: observedAt, observedAt },
+        mainComputer: null,
+      }) as unknown as AccountDeploymentDirectoryEntry;
+    const label = (one: Opensteer) => opensteerStatus(one, now).label;
+    expect(label(opensteer({ open: "route" }))).toBe("Awake");
+    expect(label(opensteer({ open: "route" }, "cloud"))).toBe("On");
+    expect(label(opensteer({ open: "origin", origin: "https://box.example.test" }, "cloud"))).toBe(
+      "On",
+    );
+    expect(label(opensteer({ open: "origin", origin: "https://box.example.test" }, "server"))).toBe(
+      "On",
+    );
+    expect(label(opensteer({ cant: "not-responding" }, "cloud"))).toBe("Not responding");
+    expect(label(opensteer({ cant: "unreachable" }, "server"))).toBe("Not responding");
+    expect(label(opensteer({ cant: "asleep" }))).toBe("Asleep");
+    const asleep = (observedAt: string) =>
+      label({ entry: seen(observedAt), kind: "computer", reach: { cant: "asleep" } });
+    expect(asleep("2026-12-17T11:55:00.000Z")).toBe("Asleep · seen 5m");
+    expect(asleep("2026-12-17T09:00:00.000Z")).toBe("Asleep · seen 3h");
+    expect(asleep("2026-09-13T09:00:00.000Z")).toBe("Asleep · seen Sep 13");
+  });
+});
+
+describe("the account page", () => {
+  const base = {
+    account,
+    connectPath: (id: string) => `/deployments/${id}/connect`,
+    cloud: null,
+    deleteHref: "/account/delete",
+  };
+
+  it("says where the agents run, opens it, and signs only this browser out", () => {
+    const page = accountBody({
+      ...base,
+      opensteer: opensteer({ open: "route" }),
+      signInProvider: "google",
+    });
+    expect(words(page)).toContain("sam@example.com Signed in with Google");
+    expect(words(page)).toContain("Your agents run on Sam’s Mac mini Awake");
+    expect(page).toContain(
+      '<form method="post" action="/deployments/dep_1/connect"><button class="btn btn--primary" type="submit">Open Opensteer</button></form>',
+    );
+    expect(words(page)).toContain(
+      "Sign out of this browser Your phone and computers stay signed in.",
+    );
+    expect(page).toContain('href="/account/delete">Delete account…</a>');
+    expect(page).not.toContain("Plan");
+  });
+
+  it("shows the Cloud Computer's plan and billing, and a computer not set up yet", () => {
+    const cloud = accountBody({
+      ...base,
+      cloud: {
+        billingHref: "/cloud-computer/billing",
+        pageHref: "/cloud-computer",
+        plan: "$20.00 a month",
+        renews: "renews January 16",
+      },
+      opensteer: opensteer({ open: "route" }, "cloud"),
+    });
+    expect(words(cloud)).toContain("Plan $20.00 a month · renews January 16");
+    expect(cloud).toContain('href="/cloud-computer/billing">Manage billing</a>');
+    expect(words(cloud)).toContain("Sam’s Mac mini On");
+    expect(words(accountBody({ ...base, opensteer: null }))).toContain(
+      "Your agents don’t run anywhere yet",
+    );
+    expect(accountBody({ ...base, opensteer: opensteer({ cant: "asleep" }) })).not.toContain(
+      "Open Opensteer",
+    );
+  });
+});
+
+describe("opening Opensteer on a phone", () => {
+  const phone = (platform: Parameters<typeof openPhoneBody>[0]["platform"]) =>
+    openPhoneBody({
+      androidAppUrl: "https://play.example.test/opensteer",
+      iosAppUrl: "https://apps.example.test/opensteer",
+      nonce: "n0",
+      platform,
+      scheme: "com.opensteer.app",
+    });
+
+  it("offers this phone's store first, and the browser second", () => {
+    expect(phone("iphone")).toContain("Get it on the App Store");
+    expect(phone("iphone")).not.toContain("Google Play");
+    expect(phone("android")).toContain("Get it on Google Play");
+    expect(phone("android")).not.toContain("App Store");
+    expect(phone("other")).toContain("App Store");
+    expect(phone("other")).toContain("Google Play");
+    expect(phone("iphone")).toContain('<a class="btn" href="/">Use it in the browser</a>');
+    expect(
+      openPhoneBody({ nonce: "n0", platform: "iphone", scheme: "com.opensteer.app" }),
+    ).not.toContain("App Store");
+  });
+});
+
+describe("the page that deletes an account", () => {
+  const base = {
+    action: "/account/delete",
+    computers: [],
+    confirm: "c0",
+    email: "sam@example.com",
+    keepHref: "/account",
+    servers: [],
+  };
+
+  it("carries what it was shown for, and says when a later sign-in stopped it", () => {
+    expect(deleteAccountBody({ ...base, confirm: 'c"<' })).toContain(
+      '<form id="delete-account" method="post" action="/account/delete"><input type="hidden" name="confirm" value="c&quot;&lt;"></form>',
+    );
+    expect(words(deleteAccountBody(base))).not.toContain("Nothing was deleted");
+    expect(words(deleteAccountBody({ ...base, again: "signed-in-again" }))).toContain(
+      "Nothing was deleted. | This browser signed in again since that page opened. Check the account below before you delete it.",
+    );
+  });
+
+  it("says before confirming what deleting its Cloud Computer with it promises", () => {
+    const body = deleteAccountBody({ ...base, cloudComputer: true });
+    for (const promise of [
+      "Your Cloud Computer is deleted with it.",
+      "If you have a Linux workspace, its files, installed software and workers are deleted too.",
+      "Save any work you need to another computer first.",
+      // The same promise as deleting only the Cloud Computer.
+      cloudWords("cloud.delete.billing"),
+      "Opensteer destroys the computer and its disk",
+      "deletes the payment details kept with Stripe for its subscription",
+      "Stripe keeps its own records of past payments.",
+      "Your account itself is deleted at once.",
+    ])
+      expect(body).toContain(escapeHtml(promise));
+    expect(cloudWords("cloud.delete.body")).toContain(cloudWords("cloud.delete.billing"));
+    expect(body).toContain('<form id="delete-account" method="post" action="/account/delete">');
+    expect(body).toContain('href="/account">Keep account</a>');
+    expect(body).toContain('form="delete-account" type="submit">Delete account</button>');
+    // Never a promise the code doesn't keep: no automatic refund, no order it doesn't enforce.
+    expect(body).not.toContain("nothing more is charged");
+    expect(body).not.toContain("refunds it in full");
+    expect(body).not.toContain("then Opensteer");
+  });
+
+  it("says what a computer keeps and what goes", () => {
+    const body = words(deleteAccountBody({ ...base, computers: ["Sam’s Mac mini"] }));
+    expect(body).toContain("Sam’s Mac mini keeps Opensteer, with its files and tasks.");
+    expect(body).toContain("Your phone and browsers can no longer reach it.");
+  });
+
+  it("says once the account is deleted that its Cloud Computer's deletion is being finished", () => {
+    const body = accountDeletedBody({ cloudComputer: true });
+    expect(body).toContain("Your Opensteer account is deleted");
+    expect(body).toContain(escapeHtml("Opensteer is finishing your Cloud Computer’s deletion."));
+    expect(body).toContain("This includes any Linux workspace, its files and its workers.");
+    expect(body).toContain(escapeHtml(cloudWords("cloud.delete.billing")));
+    expect(body).toContain(
+      escapeHtml("payment details kept with Stripe for its subscription are deleted"),
+    );
+    // Without a Cloud Computer the pages say nothing about one.
+    expect(accountDeletedBody()).not.toContain("Cloud Computer");
+    expect(deleteAccountBody(base)).not.toContain("Cloud Computer");
+    expect(accountDeletedBody()).not.toContain("Linux workspace");
+    expect(deleteAccountBody(base)).not.toContain("Linux workspace");
+  });
+});
+
+it("never says what the product doesn't call things", () => {
+  const pages = [
+    accountFrontDoorBody(),
+    signInBody({ appleSignIn: true, hiddenFields: "", hostedOAuth: true, reauthorization: true }),
+    welcomeBody({ appleSignIn: true, getAppHref: "https://x.test", signInPath: "/auth/sign-in" }),
+    whereBody({
+      account,
+      checkoutHref: "/c",
+      cloudPrice: plan,
+      downloadUrl: "https://x.test/d",
+      nonce: "n",
+      platform: "windows",
+    }),
+    installBody({ account, downloadUrl: "https://x.test/d", nonce: "n", platform: "linux" }),
+    ...(["asleep", "paused", "unreachable", "not-responding", "cloud-stopped"] as const).flatMap(
+      (reason) =>
+        (["cloud", "computer", "server"] as const).map((kind) =>
+          cantOpenBody({
+            account,
+            accountHref: "/account",
+            cloudHref: "/c",
+            kind,
+            name: "Box",
+            reason,
+          }),
+        ),
+    ),
+    accountBody({
+      account,
+      cloud: null,
+      connectPath: () => "/",
+      deleteHref: "/d",
+      opensteer: "choose",
+    }),
+    deleteAccountBody({
+      action: "/d",
+      cloudComputer: true,
+      computers: ["Box"],
+      confirm: "c0",
+      email: "sam@example.com",
+      again: "failed",
+      keepHref: "/account",
+      mainComputerCurrent: true,
+      servers: ["Server"],
+    }),
+  ].map(words);
+  for (const page of pages) {
+    expect(page).not.toMatch(/\bhomes?\b|\bhosts?\b|main computer|deployment/iu);
+    expect(page).not.toMatch(/Your Opensteers|Switch Opensteer/u);
+    // "Account" names a page; inside a sentence it's an account.
+    for (const sentence of page.split(" | ")) expect(sentence).not.toMatch(/[a-z,] Account\b/u);
+  }
+  // A PC or a Linux computer is never called a Mac.
+  expect(pages[3]).not.toMatch(/\bMac\b(?!, Windows or Linux| or PC)/u);
+  expect(pages[4]).not.toContain("Mac");
 });

@@ -1034,6 +1034,8 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         routeGeneration: state.generation,
         routeKind: "connect",
         routeOrigin: state.routeOrigin!,
+        // A browser's session lasts only as long as the website sign-in its grant came from.
+        ...(claims.clientSurface === "browser" ? { accountGrantId: claims.jti } : {}),
         // When the person last signed in, as the Account signed it: a recent one is presence.
         ...(claims.signedInAt !== undefined
           ? { signedInAt: new Date(claims.signedInAt * 1_000) }
@@ -1180,6 +1182,20 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     const link = await this.#activeLink();
     if (!link) return null;
     return { account: link.account, profile: await link.client.ownerProfile() };
+  }
+
+  /**
+   * Which of these browser grants the linked Account says ended; null while no link is active or
+   * while the Account can't say (unreachable, or older than the question), so nothing ends then
+   * and the next check asks again. Never inside a Host transaction: this waits on the Account.
+   */
+  async endedBrowserGrants(
+    grantIds: readonly string[],
+    timeoutMs?: number,
+  ): Promise<readonly string[] | null> {
+    const link = await this.#activeLink().catch(() => null);
+    if (!link) return null;
+    return link.client.endedBrowserSessions(grantIds, timeoutMs).catch(() => null);
   }
 
   /**

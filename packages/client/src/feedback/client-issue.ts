@@ -1,3 +1,4 @@
+import { cantOpenText } from "@opensteer/control-plane-protocol";
 import {
   classifyClientFailure,
   isMissingClientResource,
@@ -39,6 +40,8 @@ export interface ClientIssue {
   readonly route?: "same-computer" | "private-network" | "connect";
   readonly asleep?: boolean;
   readonly signedOut?: boolean;
+  /** What the computer the agents run on is, when the app knows: only a person's own sleeps. */
+  readonly home?: AwayHome;
   readonly resource?: string;
   /** The whole verb phrase, as "Couldn't {action}." says it: "close this tab". */
   readonly action?: string;
@@ -164,7 +167,8 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "browser-input-overload": "The page isn't responding.",
   "browser-capture-limit": "Too many pages are being watched.",
   "browser-input-owner-conflict": "Someone else is using this page.",
-  "personal-remote-access-off": "Sign in on your main computer first, then add this one.",
+  "personal-remote-access-off":
+    "Sign in on the computer your agents run on first, then add this one.",
   "device-offline": "Open Opensteer on the device and keep it open, then try again.",
   "device-asleep": "This device is asleep. Wait until it wakes, then try again.",
   "computer-app-connecting": "Opensteer on the device is still connecting. Try again in a moment.",
@@ -175,7 +179,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "computer-app-definition-changed":
     "The app or its available access changed. Review it and request access again.",
   "computer-app-installation-invalid":
-    "Opensteer couldn't read this app's installation. Update Opensteer on your main computer.",
+    "Opensteer couldn't read this app's installation. Update Opensteer on the computer your agents run on.",
   "resource-exhausted": "Too many messages waiting.",
   "plugin-key-invalid": "Check this key and its fields.",
   "plugin-consent-changed": "What this plugin asks for changed. Review it again.",
@@ -243,36 +247,49 @@ export function clientDisplayName(
 }
 
 /**
- * The one way every app says the main computer can't be reached from here: asleep, or signed out
- * when the Account says the person signed out on it. Screens never write their own words for this.
+ * What the computer the agents run on is, as far as the words for it not answering go: a person's
+ * own computer sleeps or is signed out, a server is off or offline, and a Cloud Computer is never
+ * asleep: it isn't responding.
+ */
+export type AwayHome = "computer" | "server" | "cloud";
+
+/** More help behind a quiet link under Try again: its label, and what it opens to. */
+export interface AwayHelp {
+  readonly label: string;
+  readonly tips: readonly string[];
+}
+
+/**
+ * The one way every app says the main computer can't be reached from here: asleep, or paused when
+ * the Account says the person signed out on it, and for a server or a Cloud Computer what is true
+ * of them. Screens never write their own words for this.
  */
 export interface MainComputerAwayWords {
-  /** "Studio Mac is asleep" or "Studio Mac is signed out" */
+  /** "Studio Mac is asleep", "Opensteer is paused on Studio Mac" */
   readonly title: string;
   readonly detail: string;
   /** What a message written meanwhile says instead of "Waiting to send". */
   readonly waiting: string;
+  readonly help: AwayHelp;
 }
 
-/** `name` is the main computer's own name; without a safe one, "your computer". */
+/**
+ * `name` is the main computer's own name; without a safe one, "your computer". The words are the
+ * website's and every app's (`cantOpenText`): a Cloud Computer isn't responding, a computer signed
+ * out there is paused, and otherwise a person's computer is asleep and a server can't be reached.
+ */
 export function mainComputerAwayWords(
   name: string | null | undefined,
   signedOut = false,
+  options: { readonly home?: AwayHome } = {},
 ): MainComputerAwayWords {
-  const subject = clientDisplayName(name, "computer", true);
-  const object = clientDisplayName(name);
-  if (signedOut) {
-    return {
-      title: `${subject} is signed out`,
-      detail: `Sign in on ${object} to continue.`,
-      waiting: `Sends when you sign in on ${object}`,
-    };
-  }
-  return {
-    title: `${subject} is asleep`,
-    detail: "Opensteer continues when it wakes.",
-    waiting: `Sends when ${object} wakes`,
-  };
+  const home = options.home ?? "computer";
+  const { title, detail, waiting, help } = cantOpenText(
+    home === "cloud" ? "not-responding" : signedOut ? "paused" : "asleep",
+    home,
+    { name: { start: clientDisplayName(name, "computer", true), within: clientDisplayName(name) } },
+  );
+  return { title, detail, waiting, help };
 }
 
 type AwayState = Pick<
@@ -281,11 +298,15 @@ type AwayState = Pick<
 >;
 
 /**
- * The words for this connection while its main computer is asleep or signed out (past the quiet
- * moment, and not Opensteer on this very computer failing to answer); null while it is known not
- * to be asleep (`asleep === false`) and not signed out, or otherwise healthy.
+ * The words for this connection while its main computer can't be reached (past the quiet moment,
+ * and not Opensteer on this very computer failing to answer); null while it is healthy, or while
+ * a person's computer is known not to be asleep (`asleep === false`) and not signed out. A server
+ * or a Cloud Computer has words of its own whether or not anyone saw it sleep.
  */
-export function mainComputerAwayFor(state: AwayState): MainComputerAwayWords | null {
+export function mainComputerAwayFor(
+  state: AwayState,
+  options: { readonly home?: AwayHome } = {},
+): MainComputerAwayWords | null {
   const issue = state.issue;
   const asleep = state.asleep ?? issue?.asleep;
   const away =
@@ -294,16 +315,18 @@ export function mainComputerAwayFor(state: AwayState): MainComputerAwayWords | n
     issue?.code === "connection" &&
     issue.reason === "unreachable" &&
     (state.route ?? issue.route) !== "same-computer" &&
-    (state.signedOut === true || asleep !== false);
-  return away ? mainComputerAwayWords(state.name, state.signedOut === true) : null;
+    ((options.home ?? "computer") !== "computer" || state.signedOut === true || asleep !== false);
+  return away ? mainComputerAwayWords(state.name, state.signedOut === true, options) : null;
 }
 
+/** A sleeping or paused computer comes back by itself; a server or a Cloud Computer is retried. */
 function awayPresentation(
   name: string | null | undefined,
   signedOut = false,
+  home: AwayHome = "computer",
 ): ClientIssuePresentation {
-  const { title, detail } = mainComputerAwayWords(name, signedOut);
-  return { title, detail, action: null };
+  const { title, detail } = mainComputerAwayWords(name, signedOut, { home });
+  return { title, detail, action: home === "computer" ? null : "retry" };
 }
 
 function unreachablePresentation(
@@ -312,9 +335,12 @@ function unreachablePresentation(
   options: {
     readonly asleep?: boolean;
     readonly signedOut?: boolean;
+    readonly home?: AwayHome | undefined;
     readonly detail?: string | null;
   },
 ): ClientIssuePresentation {
+  if (options.home && options.home !== "computer")
+    return awayPresentation(name, options.signedOut === true, options.home);
   if (options.signedOut) return awayPresentation(name, true);
   if (options.asleep !== false) return awayPresentation(name, false);
   const display = clientDisplayName(name, target);
@@ -343,6 +369,7 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
             : unreachablePresentation(issue.name, issue.target, {
                 ...(issue.asleep !== undefined ? { asleep: issue.asleep } : {}),
                 signedOut: issue.signedOut === true,
+                home: issue.home,
               })
           : result("Reconnecting…");
     case "sign-in":
@@ -350,13 +377,17 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
         ? result("Sign in", "sign-in")
         : result("Signed out", "sign-in");
     case "unsupported":
-      return result("This feature isn’t available on your main computer.");
+      return result("This feature isn’t available on the computer your agents run on.");
     case "update-app":
       return result("Update Opensteer", "update");
     case "update-server":
       return result(`${subject} needs an update`);
     case "web-outdated":
-      return result("Opensteer was updated", "reload");
+      return result(
+        "Opensteer was updated",
+        "reload",
+        "Reload this page to use the latest version.",
+      );
     case "access-lost":
       return result(
         "This isn't available",
@@ -383,8 +414,14 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
         : result(
             issue.reason === "offline"
               ? `Not ${issue.done ?? "changed"}. You're offline.`
-              : issue.signedOut === true || issue.asleep !== false
-                ? mainComputerAwayWords(issue.name, issue.signedOut === true).title
+              : issue.signedOut === true ||
+                  issue.asleep !== false ||
+                  (issue.home !== undefined && issue.home !== "computer")
+                ? mainComputerAwayWords(
+                    issue.name,
+                    issue.signedOut === true,
+                    issue.home ? { home: issue.home } : {},
+                  ).title
                 : `Not ${issue.done ?? "changed"}. Can't reach ${name}.`,
           );
     case "message-removed-locally":
@@ -506,8 +543,10 @@ export function presentConnectionStarting(
   return `Connecting to ${clientDisplayName(name, target)}…`;
 }
 
+/** `home` is what the computer the agents run on is, when the app knows. */
 export function presentConnectionGate(
   state: import("../connections/connection-controller.js").ClientConnectionState,
+  home?: AwayHome,
 ): ClientIssuePresentation {
   const name = clientDisplayName(state.name, state.target);
   const subject = clientDisplayName(state.name, state.target, true);
@@ -530,6 +569,7 @@ export function presentConnectionGate(
     ...issue,
     ...(state.name ? { name: state.name } : {}),
     ...(route ? { route } : {}),
+    ...(home ? { home } : {}),
     target: state.target,
   };
   if (issue.code === "connection") {
@@ -551,6 +591,7 @@ export function presentConnectionGate(
               ? { asleep: state.asleep ?? issue.asleep }
               : {}),
             signedOut: state.signedOut === true || issue.signedOut === true,
+            home: home ?? issue.home,
             detail: `Can't reach ${name} right now. Opensteer keeps trying.`,
           });
     if (state.phase === "connecting")
@@ -622,6 +663,7 @@ export function presentConnectionDetail(
             : unreachablePresentation(issue.name, issue.target, {
                 ...(issue.asleep !== undefined ? { asleep: issue.asleep } : {}),
                 signedOut: issue.signedOut === true,
+                home: issue.home,
                 detail: `This ${device} can't reach ${name} right now. Opensteer keeps trying.`,
               })
           : {

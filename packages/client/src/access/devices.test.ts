@@ -31,7 +31,7 @@ describe("Devices", () => {
     expect(
       deviceAccessRows(view, phone.deviceId).map((r) => [r.title, r.summary, r.detail]),
     ).toEqual([
-      ["Studio Mac", "Full access, 4 changed", "Runs your tasks"],
+      ["Studio Mac", "Full access, 4 changed", "Runs your agents"],
       ["Tim’s iPhone", "Full access", "This iPhone"],
       ["MacBook Air", "Full access", null],
     ]);

@@ -307,7 +307,6 @@ function resultPage(
             tone: "warn",
           },
     ),
-    layout: "plain",
     title: `${title} · Opensteer`,
   });
 }

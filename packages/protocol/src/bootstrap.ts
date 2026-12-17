@@ -2,7 +2,12 @@ import { MachineSummarySchema } from "./machines.js";
 import { HostedBrowserBootstrapSchema } from "./browser.js";
 import { TabBootstrapSchema } from "./tabs.js";
 import { IdleCompactionPolicyViewSchema, PersonalSettingsSchema } from "@opensteer/core";
-import { AuthSessionIdSchema, PersonNameSchema, QuietTaskDaysSchema } from "@opensteer/core";
+import {
+  AuthSessionIdSchema,
+  IdentityEmailSchema,
+  PersonNameSchema,
+  QuietTaskDaysSchema,
+} from "@opensteer/core";
 import {
   AuthenticatedUserSchema,
   DeploymentIdSchema,
@@ -96,6 +101,12 @@ export const OwnerProfileViewSchema = z.object({
   accountBacked: z.boolean(),
   /** Opaque, while `accountBacked`: the Account and revision of `name`. An edit sends the one it began from. */
   version: z.string().min(1).max(256).nullable(),
+  /**
+   * The linked Account's email, while `accountBacked` and the Account has sent it: the account a
+   * browser this Opensteer signed in through its website is signed in with. Absent from Hosts
+   * before it.
+   */
+  email: IdentityEmailSchema.nullable().optional(),
 });
 export type OwnerProfileView = z.infer<typeof OwnerProfileViewSchema>;
 

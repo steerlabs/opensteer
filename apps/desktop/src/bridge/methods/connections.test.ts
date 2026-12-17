@@ -15,13 +15,13 @@ const deploymentId = "dep_6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
 describe("an access operation's answer", () => {
   it("carries a refusal's sentence to the window as it is", async () => {
     const select = vi.fn(async () => {
-      throw new DeploymentAccessRefusal("Lab server is no longer in your Opensteers.");
+      throw new DeploymentAccessRefusal("Lab server is no longer in your account.");
     });
     const answer = await handleSelect(bridgeContext({ select }))(event(), {
       bridgeToken: "b".repeat(43),
       input: { deploymentId },
     });
-    expect(answer).toEqual({ refused: "Lab server is no longer in your Opensteers." });
+    expect(answer).toEqual({ refused: "Lab server is no longer in your account." });
     // What the preload throws on, and what the window reads from it.
     let thrown: unknown;
     try {
@@ -29,7 +29,7 @@ describe("an access operation's answer", () => {
     } catch (error) {
       thrown = error;
     }
-    expect(desktopRefusalWords(thrown)).toBe("Lab server is no longer in your Opensteers.");
+    expect(desktopRefusalWords(thrown)).toBe("Lab server is no longer in your account.");
   });
 
   it("answers nothing on success, and the preload throws nothing", async () => {

@@ -585,6 +585,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await client.initialize();
         if (account === "refused refresh")
@@ -651,6 +652,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await client.initialize();
         return client;
@@ -736,6 +738,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
         mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
+        destination: { kind: "where" },
       });
       await client.initialize();
       await client.catalog.upsert({
@@ -761,6 +764,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await reopened.initialize();
         await vi.waitFor(() =>
@@ -799,6 +803,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await client.initialize();
         await client.catalog.upsert({
@@ -1558,6 +1563,7 @@ describe("MobileClient startup selection", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
+      destination: { kind: "where" },
     });
     await client.initialize();
 
@@ -1640,6 +1646,7 @@ describe("MobileClient startup selection", () => {
         mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable: [],
+        destination: { kind: "where" },
       };
     });
     await client.initialize();
@@ -1738,6 +1745,7 @@ describe("MobileClient Account directory state", () => {
       readonly mainComputers: readonly never[];
       readonly syncedDeploymentIds: readonly never[];
       readonly unavailable: readonly never[];
+      readonly destination: { readonly kind: "where" };
     }>();
     vi.spyOn(client.accountDirectory, "sync").mockImplementation(() => pending.promise);
     await client.initialize();
@@ -1760,12 +1768,14 @@ describe("MobileClient Account directory state", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
+      destination: { kind: "where" },
     });
     await settle();
     expect(client.getSnapshot().directory).toEqual({
       detail: null,
       status: "ready",
       unavailable: [],
+      destination: { kind: "where" },
     });
     client.dispose();
   });
@@ -1784,6 +1794,7 @@ describe("MobileClient Account directory state", () => {
         mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
+        destination: { kind: "where" },
       });
     await client.initialize();
     await signInTestAccount(client, opened);
@@ -1800,6 +1811,7 @@ describe("MobileClient Account directory state", () => {
       detail: null,
       status: "ready",
       unavailable: [],
+      destination: { kind: "where" },
     });
     client.dispose();
   });
@@ -1815,6 +1827,7 @@ describe("MobileClient Account directory state", () => {
         deploymentId: DeploymentIdSchema.parse(serverId),
         name: "Unavailable Host",
         reason: "host-unavailable" as const,
+        kind: "computer" as const,
       },
     ];
     vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
@@ -1822,6 +1835,7 @@ describe("MobileClient Account directory state", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable,
+      destination: { kind: "where" },
     });
     await client.initialize();
     await signInTestAccount(client, opened);
@@ -1831,6 +1845,7 @@ describe("MobileClient Account directory state", () => {
       detail: null,
       status: "ready",
       unavailable,
+      destination: { kind: "where" },
     });
     client.dispose();
   });
@@ -1849,7 +1864,9 @@ describe("MobileClient Account directory state", () => {
         readonly deploymentId: ReturnType<typeof DeploymentIdSchema.parse>;
         readonly name: string;
         readonly reason: "host-unavailable";
+        readonly kind: "computer";
       }[];
+      readonly destination: { readonly kind: "where" };
     }>();
     vi.spyOn(client.accountDirectory, "sync").mockImplementation(() => pending.promise);
     await client.initialize();
@@ -1872,8 +1889,10 @@ describe("MobileClient Account directory state", () => {
           deploymentId: DeploymentIdSchema.parse(serverId),
           name: "Prior Account Host",
           reason: "host-unavailable",
+          kind: "computer",
         },
       ],
+      destination: { kind: "where" },
     });
     await settle();
 
@@ -2379,6 +2398,7 @@ describe("MobileClient cold saved launch", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
+      destination: { kind: "where" },
     });
     await client.initialize();
     await signInTestAccount(client, opened);
@@ -3846,6 +3866,7 @@ describe("MobileClient and this iPhone's apps", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await client.catalog.upsertAndSelect({
           ...connectComputer(1),
@@ -4506,12 +4527,15 @@ describe("pending computer destination", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
+      destination: { kind: "where" },
     });
     // The test fixture's openAuthorization resolves immediately before the callback runs.
     await second.client.signInAccount().catch(() => undefined);
     expect(second.opened).toHaveLength(1);
     const authorize = new URL(second.opened[0]!);
     expect(authorize.searchParams.get("login_hint")).toBe("apple");
+    // A remembered hint only orders the page's choices: it never chooses for the person.
+    expect(authorize.searchParams.has("provider")).toBe(false);
     await second.client.oauth.handleCallback(
       `${oauthIdentity.accountCallback}?code=account-code&iss=${encodeURIComponent(accountOrigin)}&state=${authorize.searchParams.get("state")!}`,
     );
@@ -4520,6 +4544,28 @@ describe("pending computer destination", () => {
       expect(second.client.getSnapshot().account.account.identity?.signInProvider).toBe("google"),
     );
     second.client.dispose();
+  });
+
+  it("sends the provider the person chose, so the account's page goes straight on to it", async () => {
+    const privateFiles = new MemoryPrivateFilesystem();
+    const first = open(testPort({ held: false }).factory, privateFiles, {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    // A Mac's link hinted Apple; the person chose Google on the Welcome.
+    first.client.openComputer(serverId, "apple");
+    await first.client.initialize();
+    await first.client.signInAccount({ provider: "google" }).catch(() => undefined);
+    const chosen = new URL(first.opened.at(-1)!);
+    expect(chosen.searchParams.get("provider")).toBe("google");
+    expect(chosen.searchParams.get("login_hint")).toBe("google");
+
+    // Other ways to sign in: no provider, so the page shows every choice.
+    await first.client.signInAccount().catch(() => undefined);
+    const every = new URL(first.opened.at(-1)!);
+    expect(every.searchParams.has("provider")).toBe(false);
+    expect(every.searchParams.get("login_hint")).toBe("apple");
+    first.client.dispose();
   });
 
   it("opens the exact Account entry after sign-in without waiting for a Host", async () => {
@@ -4548,6 +4594,7 @@ describe("pending computer destination", () => {
         mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable: [],
+        destination: { kind: "where" },
       };
     });
     await client.initialize();
@@ -4575,6 +4622,7 @@ describe("pending computer destination", () => {
         mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
+        destination: { kind: "where" },
       });
       await client.initialize();
       if (end === "signed out") await signInTestAccount(client, opened);
@@ -4613,9 +4661,11 @@ describe("pending computer destination", () => {
                   deploymentId: DeploymentIdSchema.parse(serverId),
                   name: "Mac",
                   reason: "host-unavailable",
+                  kind: "computer",
                 },
               ]
             : [],
+        destination: { kind: "where" },
       });
       await client.initialize();
       await client.catalog.upsert(asInput(testDeploymentConnection({ kind: "personal" })));
@@ -4640,6 +4690,7 @@ describe("pending computer on an account with no Opensteer", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
+      destination: { kind: "where" },
     });
     client.openComputer(serverId, "apple");
     await client.initialize();
@@ -4670,6 +4721,7 @@ describe("pending computer fencing", () => {
         mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
+        destination: { kind: "where" },
       });
       await client.initialize();
       await signInTestAccount(client, opened);
@@ -4714,6 +4766,7 @@ it("restarts a pending computer link when an earlier selection lands mid-lookup"
     mainComputers: [],
     syncedDeploymentIds: [DeploymentIdSchema.parse(otherId), thirdId],
     unavailable: [],
+    destination: { kind: "where" },
   });
   const source = { kind: "account", issuer: accountOrigin, subject: accountSubject } as const;
   await client.catalog.upsert(
@@ -4955,6 +5008,7 @@ describe("durable mobile connection admission", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await records.write(`personal.${serverId}`, JSON.stringify(personalSession()));
         if (kind === "Account")
@@ -5209,6 +5263,7 @@ describe("durable mobile connection admission", () => {
         mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable: [],
+        destination: { kind: "where" },
       };
     });
     try {
@@ -5258,6 +5313,7 @@ describe("durable mobile connection admission", () => {
         mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable: [],
+        destination: { kind: "where" },
       };
     });
     try {
@@ -5455,6 +5511,7 @@ it("does not re-apply stale mainComputerAsleep after wake and a network drop unt
       mainComputers: [],
       syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
       unavailable: [],
+      destination: { kind: "where" },
     };
   });
   try {

@@ -1,0 +1,315 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  previewAccessChange,
+  setupAccessDraft,
+  type AccessChange,
+  type AccessView,
+  type InstalledAppPage,
+} from "@opensteer/client/access";
+import { mockCoveringDevices } from "@opensteer/client/mock";
+import type { DevicePlatform } from "@opensteer/core";
+import { localSession } from "../use-action.js";
+import { AccessPanel, type AppSource } from "./access-panel.js";
+import {
+  accessSummary,
+  appChoice,
+  fileChoices,
+  otherApps,
+  presetChoices,
+} from "./access-panel-model.js";
+import { useAccessDraft } from "./setup.js";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const { macBook } = mockCoveringDevices;
+let root: Root | null = null;
+
+afterEach(() => {
+  act(() => root?.unmount());
+  root = null;
+  document.body.replaceChildren();
+});
+
+function draft(platform: DevicePlatform = "macos", main = false) {
+  return setupAccessDraft({ deviceId: macBook, main, platform, name: "Studio" });
+}
+function device(view: AccessView) {
+  return view.devices[0]!;
+}
+function applied(view: AccessView, ...changes: AccessChange[]) {
+  return changes.reduce(previewAccessChange, view);
+}
+const keynote = {
+  platform: "macos",
+  bundleId: "com.apple.iWork.Keynote",
+  displayName: "Keynote",
+  teamId: null,
+} as const;
+
+describe("what the panel offers, read from the real rules", () => {
+  it("turns Other apps Off into selected, never refused, and follows the preset where it can", () => {
+    const other = otherApps(device(draft()))!;
+    expect(other.options).toEqual(["allow", "ask", "refuse"]);
+    expect(other.change("refuse")).toMatchObject({ kind: "apps", rule: "selected" });
+    expect(other.change("allow")).toMatchObject({ kind: "apps", rule: null });
+    expect(other.change("ask")).toMatchObject({ kind: "apps", rule: "ask" });
+  });
+
+  it("never offers to allow every app where apps share the person's pointer", () => {
+    for (const platform of ["windows", "linux"] as const) {
+      const target = device(draft(platform));
+      const other = otherApps(target)!;
+      expect(other.options).toEqual(["ask", "refuse"]);
+      expect(other.value).toBe("ask");
+      expect(other.change("ask")).toMatchObject({ rule: null });
+      expect(presetChoices(target)[0]?.note).toBe("Asks only before using an app");
+    }
+  });
+
+  it("opens a refused rule to selected before letting one app in", () => {
+    const refused = applied(draft(), { kind: "apps", deviceId: macBook, rule: "refuse" });
+    const changes = appChoice(device(refused), keynote).changes("allow");
+    expect(changes).toMatchObject([
+      { kind: "apps", rule: "selected" },
+      { kind: "app", rule: "allow" },
+    ]);
+    const after = device(applied(refused, ...changes));
+    expect(appChoice(after, keynote).value).toBe("allow");
+    expect(otherApps(after)?.value).toBe("refuse");
+  });
+
+  it("shows Custom only once something differs, and a preset resets it", () => {
+    const start = device(draft());
+    expect(presetChoices(start).map((c) => c.value)).toEqual(["allow", "ask", "none"]);
+    expect(presetChoices(start).find((c) => c.checked)?.value).toBe("allow");
+    const changed = applied(draft(), otherApps(start)!.change("refuse"));
+    expect(accessSummary(device(changed))).toBe("Custom");
+    const choices = presetChoices(device(changed));
+    expect(choices.at(-1)).toMatchObject({ value: "custom", checked: true, change: null });
+    const ask = choices.find((c) => c.value === "ask")!;
+    expect(ask.change).toMatchObject({ kind: "device", access: "ask", reset: true });
+    const reset = device(applied(changed, ask.change!));
+    expect(reset).toMatchObject({ access: "ask", changed: 0 });
+    expect(accessSummary(reset)).toBe("Ask first");
+  });
+
+  it("keeps files always on where tasks run, and No access off the list there", () => {
+    const main = device(draft("macos", true));
+    expect(presetChoices(main).map((c) => c.value)).toEqual(["allow", "ask"]);
+    expect(fileChoices(main)).toBeNull();
+  });
+
+  it("offers files as four rules, with commands only beside all files", () => {
+    const files = fileChoices(device(draft()))!;
+    expect(files.options.map((o) => o.label)).toEqual([
+      "All files and commands",
+      "Ask first",
+      "Only these folders",
+      "Off",
+    ]);
+    expect(files.options.find((o) => o.value === "selected")?.note).toBe("Commands stay off");
+  });
+});
+
+function Harness({
+  apps,
+  initial,
+  pickFolder,
+}: {
+  readonly apps: AppSource | null;
+  readonly initial: AccessView;
+  readonly pickFolder: () => Promise<string | null>;
+}) {
+  const [view, change] = useAccessDraft(initial);
+  const target = device(view);
+  return (
+    <>
+      <output data-testid="summary">{accessSummary(target)}</output>
+      <AccessPanel apps={apps} device={target} onChange={change} pickFolder={pickFolder} />
+    </>
+  );
+}
+
+function appsOf(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    identity: {
+      platform: "macos" as const,
+      bundleId: `com.example.app${i}`,
+      displayName: `App ${String(i + 1).padStart(3, "0")}`,
+      teamId: null,
+    },
+    running: false,
+  }));
+}
+
+function source(all = appsOf(150)): AppSource & { read: ReturnType<typeof vi.fn> } {
+  return {
+    session: localSession,
+    read: vi.fn(async (query: string, offset: number): Promise<InstalledAppPage> => {
+      const found = all.filter((app) =>
+        app.identity.displayName.toLowerCase().includes(query.toLowerCase()),
+      );
+      return { apps: found.slice(offset, offset + 100), total: found.length };
+    }),
+  };
+}
+
+async function mount(
+  initial: AccessView,
+  apps: AppSource | null = source(),
+  pickFolder = vi.fn(async () => "/Users/Alex/Taxes" as string | null),
+) {
+  const node = document.createElement("div");
+  document.body.append(node);
+  root = createRoot(node);
+  await act(async () =>
+    root!.render(<Harness apps={apps} initial={initial} pickFolder={pickFolder} />),
+  );
+  return { apps, pickFolder };
+}
+function text() {
+  return document.body.textContent ?? "";
+}
+async function wait(expected: string) {
+  await act(async () => {
+    await vi.waitFor(() => expect(text()).toContain(expected), { interval: 10 });
+  });
+}
+function radio(label: string) {
+  const input = [...document.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((el) =>
+    el.closest("label")?.textContent?.startsWith(label),
+  );
+  if (!input) throw new Error(`Missing radio ${label} in ${text()}`);
+  return input;
+}
+function button(label: string) {
+  const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+    (el) => el.textContent === label || el.getAttribute("aria-label") === label,
+  );
+  if (!found) throw new Error(`Missing button ${label} in ${text()}`);
+  return found;
+}
+function select(label: string) {
+  const found = document.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
+  if (!found) throw new Error(`Missing select ${label} in ${text()}`);
+  return found;
+}
+async function choose(label: string, value: string) {
+  const el = select(label);
+  await act(async () => {
+    el.value = value;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+function summary() {
+  return document.querySelector('[data-testid="summary"]')?.textContent;
+}
+
+describe("the panel", () => {
+  it("picks a preset with a native radio, and shows Custom once an app is set", async () => {
+    await mount(draft());
+    await wait("App 001");
+    expect(radio("Full access").checked).toBe(true);
+    expect(text()).toContain("Recommended");
+    expect(text()).not.toContain("Custom");
+    await act(async () => radio("Ask first").click());
+    expect(summary()).toBe("Ask first");
+    expect(radio("Ask first").checked).toBe(true);
+    await choose("App 001", "refuse");
+    expect(summary()).toBe("Custom");
+    expect(radio("Custom").checked).toBe(true);
+    expect(select("App 001").value).toBe("refuse");
+    expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain(
+      "changed",
+    );
+    await act(async () => radio("Full access").click());
+    expect(summary()).toBe("Full access");
+    expect(text()).not.toContain("Custom");
+    expect(select("App 001").value).toBe("allow");
+  });
+
+  it("moves between Apps and Files with the arrow keys, as tabs do", async () => {
+    await mount(draft());
+    const apps = document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!;
+    expect(apps.textContent).toBe("Apps");
+    await act(async () => {
+      apps.focus();
+      apps.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    const files = document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!;
+    expect(files.textContent).not.toBe("Apps");
+    expect(document.activeElement).toBe(files);
+    expect(files.getAttribute("tabindex")).toBe("0");
+    expect(apps.getAttribute("tabindex")).toBe("-1");
+    const pane = document.getElementById(files.getAttribute("aria-controls")!)!;
+    expect(pane.hidden).toBe(false);
+    expect(pane.textContent).toContain("All files and commands");
+  });
+
+  it("searches and pages through apps as the listing returns them", async () => {
+    const { apps } = await mount(draft());
+    await wait("1–100 of 150");
+    await act(async () => button("Next").click());
+    await wait("101–150 of 150");
+    expect(apps!.read).toHaveBeenLastCalledWith("", 100, expect.anything());
+    expect(button("Next").disabled).toBe(true);
+    const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    // The search waits for typing to settle before it asks.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // React reads a controlled input's value through its tracker; set it the way typing does.
+      await act(async () => {
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+        set.call(search, "App 149");
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(apps!.read).not.toHaveBeenCalledWith("App 149", 0, expect.anything());
+      await act(async () => vi.advanceTimersByTime(300));
+    } finally {
+      vi.useRealTimers();
+    }
+    await wait("App 149");
+    expect(document.querySelectorAll(".access-rows li")).toHaveLength(1);
+    expect(apps!.read).toHaveBeenLastCalledWith("App 149", 0, expect.anything());
+    expect(text()).not.toContain("of 150");
+  });
+
+  it("adds a folder read only with the picker, lets it change, and refuses one inside it", async () => {
+    const pickFolder = vi.fn(async () => "/Users/Alex/Taxes" as string | null);
+    await mount(draft(), null, pickFolder);
+    await act(async () => button("Files and commands").click());
+    await act(async () => radio("Only these folders").click());
+    expect(text()).toContain("Commands stay off");
+    await act(async () => button("Add a folder").click());
+    await wait("/Users/Alex/Taxes");
+    expect(select("Taxes").value).toBe("read");
+    await choose("Taxes", "read-write");
+    expect(select("Taxes").value).toBe("read-write");
+    pickFolder.mockResolvedValueOnce("/Users/Alex/Taxes/2025");
+    await act(async () => button("Add a folder").click());
+    await act(async () => {
+      await vi.waitFor(() => expect(document.querySelector('[role="alert"]')).not.toBeNull());
+    });
+    expect(document.querySelectorAll(".access-folders li")).toHaveLength(1);
+    await act(async () => button("Remove Taxes").click());
+    expect(document.querySelectorAll(".access-folders li")).toHaveLength(0);
+  });
+
+  it("says why files have no choice on the computer the tasks run on", async () => {
+    await mount(draft("macos", true));
+    expect(document.querySelector('[role="tablist"]')).toBeNull();
+    expect(text()).toContain("Files and commands are always on here");
+    expect(text()).not.toContain("No access");
+  });
+
+  it("lists nothing under No access, and Other apps where apps can't be listed yet", async () => {
+    await mount(draft(), null);
+    expect(text()).toContain("Apps show up here once this computer is added.");
+    expect(select("Other apps").value).toBe("allow");
+    await act(async () => radio("No access").click());
+    expect(text()).toContain("Pick Full access or Ask first to choose apps and folders.");
+    expect(document.querySelector('select[aria-label="Other apps"]')).toBeNull();
+  });
+});

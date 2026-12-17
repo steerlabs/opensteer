@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { cloudComputerWebsite, cloudWords, homesChooserTitle } from "@opensteer/client/computers";
+import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { cloudComputerWebsite, cloudWords } from "@opensteer/client/computers";
 import { useCloudComputer, useCloudComputerDirectory } from "@opensteer/client/react";
 import { DeploymentIdSchema } from "@opensteer/core";
 import {
@@ -8,16 +8,18 @@ import {
 } from "@opensteer/protocol/desktop";
 import { useComputerFacts } from "../../desktop/use-computer-facts.js";
 import { usePlaceChecks, type DesktopPlaces } from "../../desktop/places-context.js";
-import { placeRows, thisComputerLabel } from "../../desktop/places.js";
+import { placeRows, thisComputerLabel, type PlaceRow } from "../../desktop/places.js";
 import { act, failureWords } from "../use-action.js";
+import { BrandMark } from "../brand.js";
+import { accountInitial, SetupFooter, SetupFrame } from "../first-run/setup-frame.js";
 import { Icon, type IconName } from "../icon.js";
-import { ErrorNotice, OnboardingCard } from "../onboarding-card.js";
-import { OptionRow } from "../option-row.js";
+import { ErrorNotice } from "../onboarding-card.js";
 import { desktopFirstScreenWords } from "./desktop-first-screen-words.js";
-import { PlaceList } from "./place-list.js";
-import { switcherTitle } from "./place-menu.js";
-import { SignedInAs } from "./main-computer-entry.js";
-import { PlaceAccountFooter, SignOutDialog } from "./place-account.js";
+import { AppUpdateAction } from "../app-update.js";
+import { PlaceList, plainStatus } from "./place-list.js";
+import { PlaceUpdate } from "./place-update.js";
+import { UseMyAccountDialog } from "./main-computer-entry.js";
+import { SignInScreen } from "./sign-in-screens.js";
 import {
   SetupSteps,
   cloudComputerAccountFor,
@@ -27,161 +29,16 @@ import {
 export type ConnectKind = "address";
 
 /**
- * Which question started this Mac's Opensteer: "Which computer should run Opensteer? › This
- * Mac", or the welcome of a build with no account to sign in to.
+ * Which question started this computer's Opensteer: "Where should your agents run? › This
+ * computer", or the welcome of a build with no account to sign in to.
  */
 export type StartedFrom = "on-this-mac" | "other";
 export type SetUpHere = (name: string | undefined, from: StartedFrom) => void;
 
-function EntryRow({
-  detail,
-  disabled = false,
-  icon,
-  onClick,
-  title,
-}: {
-  readonly detail: string;
-  readonly disabled?: boolean;
-  readonly icon: IconName;
-  readonly onClick: () => void;
-  readonly title: string;
-}) {
-  return (
-    <OptionRow
-      as="button"
-      detail={detail}
-      disabled={disabled}
-      framed
-      leading={
-        <span className="option-row__glyph option-row__glyph--outline">
-          <Icon name={icon} />
-        </span>
-      }
-      onClick={onClick}
-      title={title}
-      trailing={<Icon name="chevron-right" />}
-    />
-  );
-}
-
-/** A Home at its own address, under the keyless welcome. */
-function SecondaryPaths({ onConnect }: { readonly onConnect: (kind: ConnectKind) => void }) {
-  return (
-    <p className="desktop-entry__links">
-      <button className="link-btn" onClick={() => onConnect("address")} type="button">
-        {desktopFirstScreenWords.addByAddress}
-      </button>
-    </p>
-  );
-}
-
 /**
- * Starting an Opensteer on this Mac, with the name it will have. The name is
- * fixed when this computer's Opensteer is created, so it is chosen here, before.
- */
-function StartHere({
-  detail,
-  disabled,
-  name,
-  onRename,
-  onStart,
-  title,
-}: {
-  readonly detail: string;
-  readonly disabled: boolean;
-  readonly name: string | null;
-  readonly onRename: (name: string) => void;
-  readonly onStart: () => void;
-  /** What the row is called; by default "Start Opensteer on this Mac". */
-  readonly title?: string;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-  // Escape closes the field, and the blur that follows must not save it.
-  const discarding = useRef(false);
-  const save = () => {
-    const next = discarding.current ? "" : (draft?.trim() ?? "");
-    discarding.current = false;
-    if (next) onRename(next);
-    setDraft(null);
-  };
-  return (
-    <div className="desktop-entry__setup">
-      <OptionRow
-        as="button"
-        className="desktop-entry__setup-go"
-        detail={detail}
-        disabled={disabled || draft !== null}
-        leading={
-          <span className="option-row__glyph">
-            <Icon name="laptop" />
-          </span>
-        }
-        onClick={onStart}
-        title={title ?? `Start Opensteer on ${thisComputerLabel().replace(/^This /u, "this ")}`}
-        trailing={<Icon name="chevron-right" />}
-      />
-      {name ? (
-        draft === null ? (
-          <div className="desktop-entry__name">
-            <span className="desktop-entry__name-label">Name</span>
-            <span className="desktop-entry__name-value">{name}</span>
-            <button
-              aria-label={`Rename ${name}`}
-              className="link-btn"
-              disabled={disabled}
-              onClick={() => setDraft(name)}
-              type="button"
-            >
-              Rename
-            </button>
-          </div>
-        ) : (
-          <form
-            className="desktop-entry__name"
-            onSubmit={(event) => {
-              event.preventDefault();
-              save();
-            }}
-          >
-            <label className="desktop-entry__name-label" htmlFor="desktop-entry-name">
-              Name
-            </label>
-            <input
-              autoFocus
-              className="desktop-entry__name-input"
-              id="desktop-entry-name"
-              maxLength={120}
-              onBlur={save}
-              onChange={(event) => setDraft(event.target.value)}
-              onFocus={(event) => event.currentTarget.select()}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  discarding.current = true;
-                  event.currentTarget.blur();
-                }
-              }}
-              spellCheck={false}
-              value={draft}
-            />
-            <button
-              className="link-btn"
-              onMouseDown={(event) => event.preventDefault()}
-              type="submit"
-            >
-              Done
-            </button>
-          </form>
-        )
-      ) : null}
-    </div>
-  );
-}
-
-/**
- * The first screen with nothing on this Mac yet. Signing in is required, so the account is the
- * only door: one primary action, Sign in. A build with no account to sign in to keeps the
- * welcome it always had. Signed in, the account decides what comes next.
+ * The first screen with nothing on this computer yet. Signing in is required, so the account is
+ * the only door. A build with no account to sign in to keeps a welcome of its own. Signed in, the
+ * account decides what comes next: here, where its agents should run.
  */
 export function DesktopWelcome({
   error,
@@ -197,8 +54,6 @@ export function DesktopWelcome({
   const { bridge, snapshot } = places;
   const account = snapshot.account;
   const [actionError, setActionError] = useState<string | null>(null);
-  const [chosenName, setChosenName] = useState<string | null>(null);
-  const macName = chosenName ?? snapshot.personalSetup?.name ?? null;
   usePlaceChecks(bridge, account.status === "signed-in");
   const run = (operation: () => Promise<void>) => {
     setActionError(null);
@@ -206,33 +61,15 @@ export function DesktopWelcome({
       setActionError(failureWords(reason)),
     );
   };
-  const startHere = (from: StartedFrom, detail: string, title?: string) => (
-    <StartHere
-      detail={detail}
-      disabled={onSetUpHere === null}
-      name={macName}
-      onRename={setChosenName}
-      onStart={() => onSetUpHere?.(chosenName ?? undefined, from)}
-      {...(title ? { title } : {})}
-    />
-  );
 
   if (account.status === "signed-in") {
     return (
       <DesktopWhere
         key={JSON.stringify([account.issuer, account.subject])}
         error={actionError ?? error}
+        onSetUpHere={onSetUpHere}
         places={places}
         run={run}
-        startHere={
-          onSetUpHere
-            ? startHere(
-                "on-this-mac",
-                "Free. Runs while this Mac is awake.",
-                desktopFirstScreenWords.onThisMac,
-              )
-            : null
-        }
       />
     );
   }
@@ -242,21 +79,23 @@ export function DesktopWelcome({
   // Saying so, and how to try again, rather than a welcome with Sign in silently gone.
   if (!account.available && account.status === "error") {
     return (
-      <OnboardingCard
-        bare
+      <SetupFrame
+        art={<Icon className="setup-art-icon" name="key" />}
         description="Opensteer keeps your sign-in in this Mac’s keychain, and the keychain isn’t letting it in. Unlock the login keychain in Keychain Access, or log in at the Mac itself instead of from another computer, then try again."
-        live
+        footer={
+          <button
+            className="btn btn--primary"
+            onClick={() => run(() => bridge.signIn())}
+            type="button"
+          >
+            Try again
+          </button>
+        }
+        stepKey="keychain"
         title={desktopFirstScreenWords.keychainTitle}
       >
         <ErrorNotice message={actionError ?? error} />
-        <button
-          className="btn btn--primary onboarding__primary"
-          onClick={() => run(() => bridge.signIn())}
-          type="button"
-        >
-          Try again
-        </button>
-      </OnboardingCard>
+      </SetupFrame>
     );
   }
 
@@ -264,75 +103,70 @@ export function DesktopWelcome({
   // release manifest requires it), and the Mac app refuses these paths whenever one exists.
   if (!account.available) {
     return (
-      <OnboardingCard
-        bare
+      <SetupFrame
+        art={<BrandMark large />}
         description="Your AI agent, working on your computer."
-        live
+        footer={
+          <button
+            className="btn btn--primary"
+            disabled={onSetUpHere === null}
+            onClick={() => onSetUpHere?.(undefined, "other")}
+            type="button"
+          >
+            Start Opensteer on this computer
+          </button>
+        }
+        stepKey="no-account"
         title={desktopFirstScreenWords.welcomeTitle}
       >
         <ErrorNotice message={actionError ?? error} />
-        <div className="desktop-entry__rows">
-          {startHere("other", "Your agent lives and works here. No account needed.")}
-        </div>
-        <SecondaryPaths onConnect={onConnect} />
-      </OnboardingCard>
+        <p className="setup-frame__note">
+          <button className="link-btn" onClick={() => onConnect("address")} type="button">
+            {desktopFirstScreenWords.addByAddress}
+          </button>
+        </p>
+      </SetupFrame>
     );
   }
 
-  return (
-    <OnboardingCard
-      bare
-      description="Sign in to start. Your browser opens so you can continue with Apple or Google."
-      live
-      title={desktopFirstScreenWords.welcomeTitle}
-    >
-      <ErrorNotice message={actionError ?? error} />
-      {account.status === "authorizing" ? (
-        <div aria-live="polite" className="place-card" role="status">
-          <p className="place-card__title">Finish signing in in your browser</p>
-          <p className="place-card__body">This window continues by itself.</p>
-          <button
-            className="btn btn--small btn--ghost"
-            onClick={() => run(() => bridge.cancel())}
-            type="button"
-          >
-            Cancel
-          </button>
-        </div>
-      ) : (
-        <button
-          className="btn btn--primary onboarding__primary"
-          onClick={() => run(() => bridge.signIn())}
-          type="button"
-        >
-          {desktopFirstScreenWords.signIn}
-        </button>
-      )}
-    </OnboardingCard>
-  );
+  return <SignInScreen account={account} bridge={bridge} />;
+}
+
+/** The price as the plan says it, with its interval set apart: "$20.00", " a month". */
+function priceParts(plan: { readonly price: string; readonly line: string }) {
+  return plan.line.startsWith(plan.price)
+    ? { amount: plan.price, interval: plan.line.slice(plan.price.length) }
+    : { amount: plan.line, interval: "" };
 }
 
 /**
- * Signed in, and the account has no Opensteer yet: which computer runs it, its main computer?
- * This Mac (free, while it is awake), the default, or an Opensteer Cloud Computer at the price
- * checkout sells now. Once the account has a Cloud Computer, help the owner reach that
- * computer even when this Mac has no directory entry for it yet.
+ * Signed in, and the account has no Opensteer yet: where should its agents run? On this computer
+ * (free, while it is awake), chosen already, or on a Cloud Computer at the price checkout sells
+ * now, which is never chosen for the person. Once the account has a Cloud Computer, this follows
+ * it until it is ready to open, even before this computer has a directory entry for it.
+ *
+ * A computer runs one Opensteer. When this one keeps another account's, which account should use
+ * it comes first: that account (most often the reason, and nothing of this one is here yet), or
+ * this one, which moves the other's tasks and files aside. A Cloud Computer keeps both. Nothing
+ * else about the other account is shown, not even whose it is.
  */
 function DesktopWhere({
   error,
+  onSetUpHere,
   places,
   run,
-  startHere,
 }: {
   readonly error: string | null;
+  readonly onSetUpHere: SetUpHere | null;
   readonly places: DesktopPlaces;
   readonly run: (operation: () => Promise<void>) => void;
-  readonly startHere: ReactNode;
 }) {
   const { bridge, snapshot } = places;
   const account = snapshot.account;
-  const [signingOut, setSigningOut] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [openFailure, setOpenFailure] = useState<string | null>(null);
+  const [choice, setChoice] = useState<"here" | "cloud" | null>(onSetUpHere ? "here" : null);
+  const taken = snapshot.mainComputer?.here === "other-account";
   const cloudAccount = useMemo(() => cloudComputerAccountFor(bridge), [bridge]);
   const cloud = useCloudComputer(cloudAccount);
   const portalOrigin = account.portalOrigin ?? null;
@@ -367,55 +201,40 @@ function DesktopWhere({
       setOpenFailure("Your browser couldn’t open the Opensteer website. Try again."),
     );
   };
-  const footer = (
-    <>
-      <div className="place-panel">
-        <PlaceAccountFooter account={account} onSignOut={() => setSigningOut(true)} />
-      </div>
-      {signingOut ? (
-        <SignOutDialog
-          bridge={bridge}
-          onClose={() => setSigningOut(false)}
-          onConfirm={() => bridge.signOut()}
-          snapshot={snapshot}
-        />
-      ) : null}
-    </>
-  );
-  const eyebrow = account.email ? <SignedInAs email={account.email} /> : undefined;
   const setupUnreadable =
     snapshot.personalSetup?.deploymentId === null &&
     snapshot.personalSetup.state === "repair-required";
 
   // The choice below exists only for an account known to have no Opensteer. While its list
-  // couldn't be read, or what this Mac already keeps couldn't be, neither computer is offered.
+  // couldn't be read, or what this computer already keeps couldn't be, neither is offered.
   const unread = snapshot.directoryFailure !== null ? "account" : setupUnreadable ? "mac" : null;
   if (unread !== null) {
     return (
-      <OnboardingCard
-        bare
+      <SetupFrame
         description={
           unread === "account"
             ? "Check your connection, then try again."
-            : "Opensteer can’t be set up until it can read what this Mac already keeps."
+            : "Opensteer can’t be set up until it can read what this computer already keeps."
         }
-        live
+        footer={
+          <button
+            className="btn btn--primary"
+            onClick={() => run(() => bridge.checkDeployments())}
+            type="button"
+          >
+            Try again
+          </button>
+        }
+        progress={{ journey: "start", step: 1 }}
+        stepKey={`unread-${unread}`}
         title={
           unread === "account"
             ? "Couldn’t check your account"
-            : "Opensteer on this Mac couldn’t be loaded"
+            : "Opensteer on this computer couldn’t be loaded"
         }
       >
         <ErrorNotice message={error} />
-        <button
-          className="btn btn--primary onboarding__primary"
-          onClick={() => run(() => bridge.checkDeployments())}
-          type="button"
-        >
-          Try again
-        </button>
-        {footer}
-      </OnboardingCard>
+      </SetupFrame>
     );
   }
 
@@ -430,11 +249,57 @@ function DesktopWhere({
         ? (directory?.detail ?? cloudWords("cloud.ready.notListed"))
         : [computer.status.reason, computer.lapse].filter(Boolean).join(" ");
     return (
-      <OnboardingCard
-        bare
+      <SetupFrame
+        art={<Icon className="setup-art-icon" name="cloud" />}
         description={description}
-        {...(eyebrow ? { eyebrow } : {})}
-        live
+        footer={
+          <>
+            {directory ? (
+              <button
+                className="btn btn--ghost"
+                disabled={directory.pending}
+                onClick={directory.retry}
+                type="button"
+              >
+                {directory.label}
+              </button>
+            ) : (
+              <button
+                className="btn btn--ghost"
+                disabled={busy}
+                onClick={() => {
+                  cloud.dismissFailure?.();
+                  setOpenFailure(null);
+                  void refresh?.();
+                  if (readyId) run(() => bridge.checkDeployments());
+                }}
+                type="button"
+              >
+                Check status
+              </button>
+            )}
+            {computer.canResume && !computer.lapse ? (
+              <button
+                className="btn btn--primary"
+                disabled={busy}
+                onClick={() => void cloud.act?.({ action: "resume", id: computer.id })}
+                type="button"
+              >
+                {cloudWords(cloud.pending === "resume" ? "cloud.resuming" : "cloud.resume")}
+              </button>
+            ) : portalOrigin && (computer.lapse || computer.status.tone === "attention") ? (
+              <button
+                className="btn btn--primary"
+                onClick={() => openWebsite(computer.lapse ? "billing" : "home")}
+                type="button"
+              >
+                {cloudWords(computer.lapse ? "cloud.plan.manage" : "cloud.account.openWebsite")}
+              </button>
+            ) : null}
+          </>
+        }
+        progress={{ journey: "start", step: 2 }}
+        stepKey={preparing ? "cloud-preparing" : "cloud-computer"}
         title={
           preparing
             ? cloudWords("cloud.preparing.title")
@@ -445,133 +310,294 @@ function DesktopWhere({
       >
         {preparing && computer.steps ? <SetupSteps steps={computer.steps} /> : null}
         <ErrorNotice message={cloud.actionFailure ?? openFailure ?? error} />
-        {computer.canResume && !computer.lapse ? (
-          <button
-            className="btn btn--primary onboarding__primary"
-            disabled={busy}
-            onClick={() => void cloud.act?.({ action: "resume", id: computer.id })}
-            type="button"
-          >
-            {cloudWords(cloud.pending === "resume" ? "cloud.resuming" : "cloud.resume")}
-          </button>
-        ) : null}
-        {portalOrigin && (computer.lapse || computer.status.tone === "attention") ? (
-          <button
-            className="btn btn--primary onboarding__primary"
-            onClick={() => openWebsite(computer.lapse ? "billing" : "home")}
-            type="button"
-          >
-            {cloudWords(computer.lapse ? "cloud.plan.manage" : "cloud.account.openWebsite")}
-          </button>
-        ) : null}
-        {directory ? (
-          <button
-            className="btn btn--secondary"
-            disabled={directory.pending}
-            onClick={directory.retry}
-            type="button"
-          >
-            {directory.label}
-          </button>
-        ) : (
-          <button
-            className="btn btn--secondary"
-            disabled={busy}
-            onClick={() => {
-              cloud.dismissFailure?.();
-              setOpenFailure(null);
-              void refresh?.();
-              if (readyId) run(() => bridge.checkDeployments());
-            }}
-            type="button"
-          >
-            Check status
-          </button>
-        )}
-        {footer}
-      </OnboardingCard>
+      </SetupFrame>
     );
   }
 
   const offer = screen.kind === "offer" ? screen : null;
-  const waiting = offer?.waiting ?? false;
   const openCheckout = () => openWebsite("checkout");
-  const cloudDetail =
-    screen.kind === "loading"
-      ? "Checking…"
-      : offer?.plan
-        ? `${offer.plan.line}. Always on. This Mac can be one of its devices.`
-        : cloudWords("cloud.notForSale");
+
+  if (offer?.waiting)
+    return (
+      <SetupFrame
+        art={<Icon className="setup-art-icon" name="cloud" />}
+        description={cloudWords("cloud.checkoutWaiting.detail")}
+        footer={
+          <>
+            {/* A person can always turn back: the watch stops and the choice returns. */}
+            <button
+              className="btn btn--ghost"
+              onClick={() => {
+                setOpenFailure(null);
+                cloud.stopFollowingCheckout?.();
+              }}
+              type="button"
+            >
+              Choose something else
+            </button>
+            <button className="btn" onClick={openCheckout} type="button">
+              {cloudWords("cloud.checkoutAgain")}
+            </button>
+          </>
+        }
+        progress={{ journey: "start", step: 1 }}
+        stepKey="checkout"
+        title={cloudWords("cloud.checkoutWaiting.title")}
+      >
+        <span className="visually-hidden" role="status">
+          Waiting for checkout
+        </span>
+        <ErrorNotice message={openFailure ?? error} />
+      </SetupFrame>
+    );
+
+  const cloudOnSale = Boolean(offer?.plan && portalOrigin);
+
+  if (taken)
+    return (
+      <SetupFrame
+        account="plain"
+        description={desktopFirstScreenWords.takenDetail}
+        progress={{ journey: "start", step: 1 }}
+        stepKey="taken"
+        title={desktopFirstScreenWords.takenTitle}
+        width="wide"
+      >
+        <ErrorNotice message={openFailure ?? error} />
+        <div className="account-choices">
+          <section aria-labelledby="account-choice-other" className="account-choice">
+            <div className="account-choice__who">
+              <span aria-hidden className="account-choice__avatar account-choice__avatar--other">
+                <Icon name="user" />
+              </span>
+              <span className="account-choice__names">
+                <h2 className="account-choice__title" id="account-choice-other">
+                  The other account
+                </h2>
+                <span className="account-choice__state">Paused on this computer</span>
+              </span>
+            </div>
+            <p className="account-choice__body">Its agents pick up where they left off.</p>
+            <button className="btn" onClick={() => run(() => bridge.signOut())} type="button">
+              Sign in with it
+            </button>
+          </section>
+          <section
+            aria-labelledby="account-choice-yours"
+            className="account-choice account-choice--yours"
+          >
+            <div className="account-choice__who">
+              <span aria-hidden className="account-choice__avatar">
+                {accountInitial(account.email ?? null)}
+              </span>
+              <span className="account-choice__names">
+                <h2 className="account-choice__title" id="account-choice-yours">
+                  Your account
+                </h2>
+                <span className="account-choice__email">{account.email}</span>
+              </span>
+            </div>
+            <p className="account-choice__body">
+              Start fresh here. The other account’s tasks and files move to a folder.
+            </p>
+            <button className="btn btn--primary" onClick={() => setRemoving(true)} type="button">
+              Use my account…
+            </button>
+          </section>
+        </div>
+        {cloudOnSale ? (
+          <p className="setup-frame__note">
+            Want to keep both?{" "}
+            <button className="link-btn" onClick={openCheckout} type="button">
+              Run yours on a Cloud Computer
+            </button>
+          </p>
+        ) : null}
+        {removing ? (
+          <UseMyAccountDialog bridge={bridge} onClose={() => setRemoving(false)} />
+        ) : null}
+      </SetupFrame>
+    );
+
+  const here = snapshot.personalSetup?.name ?? thisComputerLabel();
+  const price = offer?.plan ? priceParts(offer.plan) : null;
   return (
-    <OnboardingCard
-      bare
-      description="It keeps your tasks, automations, browser profiles and apps. Your phone and other devices open it from anywhere."
-      {...(eyebrow ? { eyebrow } : {})}
-      live
-      title={desktopFirstScreenWords.whereTitle}
-    >
-      <ErrorNotice message={openFailure ?? error} />
-      {waiting ? (
-        <div aria-live="polite" className="place-card" role="status">
-          <p className="place-card__title">{cloudWords("cloud.checkoutWaiting.title")}</p>
-          <p className="place-card__body">{cloudWords("cloud.checkoutWaiting.detail")}</p>
-          <button className="btn btn--small btn--ghost" onClick={openCheckout} type="button">
-            {cloudWords("cloud.checkoutAgain")}
-          </button>
-          {/* A person can always turn back: the watch stops and both choices return. */}
+    <SetupFrame
+      description="Your phone and other computers reach them there."
+      footer={
+        choice === "cloud" ? (
           <button
-            className="btn btn--small btn--ghost"
-            onClick={() => {
-              setOpenFailure(null);
-              cloud.stopFollowingCheckout?.();
-            }}
+            className="btn btn--primary"
+            disabled={!cloudOnSale}
+            onClick={openCheckout}
             type="button"
           >
-            Choose something else
+            Continue to checkout
           </button>
-        </div>
-      ) : (
-        <div className="desktop-entry__rows">
-          {startHere}
-          <EntryRow
-            detail={cloudDetail}
-            disabled={!offer?.plan || !portalOrigin}
-            icon="cloud"
-            onClick={openCheckout}
-            title="A Cloud Computer"
-          />
-          <p className="desktop-entry__note">
-            This is your main computer. You can change it later in Devices.
-          </p>
-        </div>
-      )}
-      {footer}
-    </OnboardingCard>
+        ) : (
+          <button
+            className="btn btn--primary"
+            disabled={choice === null || onSetUpHere === null}
+            onClick={() => onSetUpHere?.(undefined, "on-this-mac")}
+            type="button"
+          >
+            {desktopFirstScreenWords.useThisComputer}
+          </button>
+        )
+      }
+      progress={{ journey: "start", step: 1 }}
+      stepKey="where"
+      title={desktopFirstScreenWords.whereTitle}
+      width="wide"
+    >
+      <ErrorNotice message={openFailure ?? error} />
+      <fieldset className="where-choices">
+        <legend className="visually-hidden">Where your agents run</legend>
+        <WhereChoice
+          checked={choice === "here"}
+          disabled={onSetUpHere === null}
+          facts={[
+            ["Cost", <span className="where-choice__price">Free</span>],
+            ["Runs", "While this computer is awake"],
+            ["Uses", "This computer’s apps and files"],
+          ]}
+          icon="laptop"
+          onChoose={() => setChoice("here")}
+          recommended
+          subtitle={here}
+          title={desktopFirstScreenWords.thisComputer}
+        />
+        <WhereChoice
+          checked={choice === "cloud"}
+          disabled={!cloudOnSale}
+          facts={[
+            [
+              "Cost",
+              screen.kind === "loading" ? (
+                "Checking…"
+              ) : price ? (
+                <span className="where-choice__price">
+                  {price.amount}
+                  {price.interval ? (
+                    <span className="where-choice__interval">{price.interval}</span>
+                  ) : null}
+                </span>
+              ) : (
+                cloudWords("cloud.notForSale")
+              ),
+            ],
+            ["Runs", "Always on"],
+            ["Uses", "Its own browser"],
+          ]}
+          icon="cloud"
+          onChoose={() => setChoice("cloud")}
+          subtitle="Runs in the cloud"
+          title="Cloud Computer"
+        />
+      </fieldset>
+    </SetupFrame>
   );
 }
 
+/**
+ * One answer to "Where should your agents run?": a card that is a radio, so the arrow keys move
+ * between them and the choice reads as one of two. What it costs, when it runs and what agents
+ * use there are set out the same way on both, so they compare at a glance.
+ */
+function WhereChoice({
+  checked,
+  disabled,
+  facts,
+  icon,
+  onChoose,
+  recommended = false,
+  subtitle,
+  title,
+}: {
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly facts: readonly (readonly [string, ReactNode])[];
+  readonly icon: IconName;
+  readonly onChoose: () => void;
+  readonly recommended?: boolean;
+  readonly subtitle: string;
+  readonly title: string;
+}) {
+  return (
+    <label className={disabled ? "where-choice where-choice--disabled" : "where-choice"}>
+      <input
+        checked={checked}
+        className="where-choice__input"
+        disabled={disabled}
+        name="where"
+        onChange={onChoose}
+        type="radio"
+      />
+      <span className="where-choice__head">
+        <span aria-hidden className="where-choice__icon">
+          <Icon name={icon} />
+        </span>
+        <span className="where-choice__names">
+          <span className="where-choice__title">
+            {title}
+            {recommended ? <span className="where-choice__badge">Recommended</span> : null}
+          </span>
+          <span className="where-choice__subtitle">{subtitle}</span>
+        </span>
+        <span aria-hidden className="where-choice__radio" />
+      </span>
+      <span aria-hidden className="where-choice__rule" />
+      <span className="where-choice__facts">
+        {facts.map(([label, value]) => (
+          <span className="where-choice__fact" key={label}>
+            <span className="where-choice__label">{label}</span>
+            <span className="where-choice__value">{value}</span>
+          </span>
+        ))}
+      </span>
+    </label>
+  );
+}
+
+/** What the chooser says above itself when the place a person was in can't open. */
+export interface ChooserNotice {
+  readonly action: {
+    readonly label: string;
+    readonly quiet?: boolean;
+    readonly run: () => Promise<void>;
+  } | null;
+  readonly body: string | null;
+  readonly signIn: boolean;
+  readonly title: string;
+}
+
+/**
+ * The window when no place is open. An account from before one account had one Opensteer may
+ * still have two or more that can be opened: only then is there a list to choose from. With one,
+ * nothing is left to choose: a place that is ready opens by itself, once, and a person presses
+ * Open only to try again after that failed. One that can't open says why and the one move that
+ * helps, and one waiting on the account's sign-in asks for it.
+ */
 export function DesktopChooser({
   error,
   notice = null,
+  opensItself: mayOpen,
   places,
 }: {
   readonly error: string | null;
-  readonly notice?: {
-    readonly action: {
-      readonly label: string;
-      readonly quiet?: boolean;
-      readonly run: () => Promise<void>;
-    } | null;
-    readonly body: string | null;
-    readonly signIn: boolean;
-    readonly title: string;
-  } | null;
+  readonly notice?: ChooserNotice | null;
+  /**
+   * Whether the one place may open by itself: not while something else decides what opens, such
+   * as a checkout being followed, nor a place the window was already in. Every place may, unsaid.
+   */
+  readonly opensItself?: ((deploymentId: string) => boolean) | undefined;
   readonly places: DesktopPlaces;
 }) {
   const { bridge, snapshot } = places;
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [signingOut, setSigningOut] = useState(false);
+  /** The one place this window already opened by itself; it never does that twice. */
+  const [opened, setOpened] = useState<string | null>(null);
   usePlaceChecks(bridge, true);
   const facts = useComputerFacts(places.facts, snapshot.deployments);
   const cloud = usePlaceCloudComputers(bridge);
@@ -583,90 +609,181 @@ export function DesktopChooser({
       .catch((reason: unknown) => setActionError(failureWords(reason)))
       .finally(() => setPending(false));
   };
+  const check = () => run(() => bridge.checkDeployments());
   const account = snapshot.account;
-  const title = notice?.title ?? (rows.length > 1 ? homesChooserTitle : "Open Opensteer");
-  return (
-    <OnboardingCard
-      bare
-      description={
-        notice?.body ??
-        "This Mac will become one of your devices. You’ll choose what it shares next."
-      }
-      eyebrow={
-        account.status === "signed-in" && account.email ? (
-          <SignedInAs email={account.email} />
-        ) : undefined
-      }
-      live
-      title={title}
+  // The place this computer is in opens by what it waits on: the sign-in, or another try.
+  const open = (row: PlaceRow) => {
+    if (!row.current) {
+      run(() => bridge.select({ deploymentId: DeploymentIdSchema.parse(row.id) }));
+      return;
+    }
+    const selected = snapshot.deployments.find(({ id }) => id === row.id);
+    if (selected?.source === "account" && account.status !== "signed-in") {
+      if (account.available && account.status !== "authorizing") run(() => bridge.signIn());
+    } else if (selected?.availableActions.includes("retry")) {
+      run(() => bridge.retry());
+    }
+  };
+  const signIn =
+    !notice?.signIn && account.available && account.status !== "signed-in"
+      ? {
+          label: account.status === "authorizing" ? "Finish signing in in your browser" : "Sign in",
+          waiting: account.status === "authorizing",
+        }
+      : null;
+  const signInButton = signIn ? (
+    <button
+      className="btn btn--primary"
+      disabled={pending || signIn.waiting}
+      onClick={() => run(() => bridge.signIn())}
+      type="button"
     >
-      {notice?.action ? (
-        <button
-          className={
-            notice.action.quiet
-              ? "btn btn--ghost onboarding__back"
-              : "btn btn--primary onboarding__primary"
-          }
-          disabled={pending}
-          onClick={() => run(notice.action!.run)}
-          type="button"
-        >
-          {notice.action.label}
-        </button>
-      ) : null}
-      <ErrorNotice message={actionError ?? error} />
-      <div className="place-panel">
-        {rows.length > 0 ? (
+      {signIn.label}
+    </button>
+  ) : null;
+  const noticeAction = notice?.action ? (
+    <button
+      className={notice.action.quiet ? "btn" : "btn btn--primary"}
+      disabled={pending}
+      onClick={() => run(notice.action!.run)}
+      type="button"
+    >
+      {notice.action.label}
+    </button>
+  ) : null;
+
+  const only = rows.length === 1 ? rows[0]! : null;
+  // An account's place waits on its sign-in before anything else about it can help.
+  const waitsOnSignIn =
+    only !== null &&
+    signInButton !== null &&
+    snapshot.deployments.find(({ id }) => id === only.id)?.source === "account";
+  // The place the window was already in failed, or was asked for again: that is explained, never
+  // reopened. Any other place that can open, opens, while it is ready or still being checked.
+  const opensItself =
+    only !== null &&
+    (mayOpen?.(only.id) ?? true) &&
+    notice === null &&
+    !only.current &&
+    only.opens &&
+    !waitsOnSignIn &&
+    plainStatus(only.status) &&
+    error === null &&
+    actionError === null &&
+    (opened !== only.id || pending);
+  const openNow = opensItself && only.status.status === "ready" && opened !== only.id;
+  useEffect(() => {
+    if (!openNow || only === null) return;
+    setOpened(only.id);
+    run(() => bridge.select({ deploymentId: DeploymentIdSchema.parse(only.id) }));
+    // Once per place: `opened` keeps it from running again however often this redraws.
+  }, [openNow, only?.id]);
+
+  if (rows.length > 1)
+    return (
+      <SetupFrame
+        description={notice?.body}
+        footer={noticeAction}
+        stepKey="chooser"
+        title={notice?.title ?? desktopFirstScreenWords.chooserTitle}
+      >
+        <ErrorNotice message={actionError ?? error} />
+        <div className="place-panel">
           <PlaceList
             busy={pending}
-            label={switcherTitle}
+            label={desktopFirstScreenWords.chooserTitle}
             onCheck={() => void bridge.checkDeployments().catch(() => undefined)}
-            onOpen={(row) => {
-              if (!row.current) {
-                run(() => bridge.select({ deploymentId: DeploymentIdSchema.parse(row.id) }));
-                return;
-              }
-              const selected = snapshot.deployments.find(({ id }) => id === row.id);
-              if (selected?.source === "account" && account.status !== "signed-in") {
-                if (account.available && account.status !== "authorizing")
-                  run(() => bridge.signIn());
-              } else if (selected?.availableActions.includes("retry")) {
-                run(() => bridge.retry());
-              }
-            }}
+            onOpen={open}
             rows={rows}
           />
-        ) : null}
-        {!notice?.signIn && account.available && account.status !== "signed-in" ? (
-          <button
-            className="place-panel__action"
-            disabled={pending || account.status === "authorizing"}
-            onClick={() => run(() => bridge.signIn())}
-            type="button"
-          >
-            <span aria-hidden className="place-row__check" />
-            <span aria-hidden className="place-row__mark">
-              <Icon name="devices" />
-            </span>
-            <span className="place-row__text">
-              <span className="place-row__name">
-                {account.status === "authorizing" ? "Finish signing in in your browser" : "Sign in"}
+          {signIn ? (
+            <button
+              className="place-panel__action"
+              disabled={pending || signIn.waiting}
+              onClick={() => run(() => bridge.signIn())}
+              type="button"
+            >
+              <span aria-hidden className="place-row__check" />
+              <span aria-hidden className="place-row__mark">
+                <Icon name="devices" />
               </span>
-              <span className="place-row__detail">Sign in to open Opensteer</span>
-            </span>
-          </button>
-        ) : null}
-        <PlaceAccountFooter account={account} onSignOut={() => setSigningOut(true)} />
-      </div>
-      {signingOut ? (
-        <SignOutDialog
-          bridge={bridge}
-          onClose={() => setSigningOut(false)}
-          onConfirm={() => bridge.signOut()}
-          snapshot={snapshot}
-        />
+              <span className="place-row__text">
+                <span className="place-row__name">{signIn.label}</span>
+                <span className="place-row__detail">Sign in to open Opensteer</span>
+              </span>
+            </button>
+          ) : null}
+        </div>
+      </SetupFrame>
+    );
+
+  const row = only;
+  if (notice || !row)
+    return (
+      <SetupFrame
+        description={notice?.body}
+        footer={noticeAction ?? signInButton}
+        stepKey="chooser"
+        title={notice?.title ?? "Open Opensteer"}
+      >
+        <ErrorNotice message={actionError ?? error} />
+      </SetupFrame>
+    );
+
+  if (opensItself)
+    return (
+      <SetupFrame
+        art={<span aria-hidden className="setup-spinner" />}
+        description={`Your agents run on ${row.name}.`}
+        stepKey="chooser-opening"
+        title="Opening Opensteer…"
+      />
+    );
+  if (waitsOnSignIn)
+    return (
+      <SetupFrame
+        description={`Your agents run on ${row.name}.`}
+        footer={signInButton}
+        stepKey="chooser"
+        title="Sign in to open Opensteer"
+      >
+        <ErrorNotice message={actionError ?? error} />
+      </SetupFrame>
+    );
+  const ready = plainStatus(row.status);
+  return (
+    <SetupFrame
+      description={ready ? `Your agents run on ${row.name}.` : row.status.reason}
+      footer={
+        <>
+          {ready ? null : (
+            <button className="btn btn--ghost" disabled={pending} onClick={check} type="button">
+              Check again
+            </button>
+          )}
+          {row.opens ? (
+            <button
+              className="btn btn--primary"
+              disabled={pending}
+              onClick={() => open(row)}
+              type="button"
+            >
+              {ready ? "Open" : "Open anyway"}
+            </button>
+          ) : null}
+        </>
+      }
+      stepKey="chooser"
+      title={ready ? "Open Opensteer" : `${row.name} isn’t available right now`}
+    >
+      <ErrorNotice message={actionError ?? error} />
+      {row.appNeedsUpdate ? <AppUpdateAction compact /> : null}
+      {row.updatable ? (
+        <div className="place-row__explain">
+          <PlaceUpdate row={row} />
+        </div>
       ) : null}
-    </OnboardingCard>
+    </SetupFrame>
   );
 }
 
@@ -682,6 +799,7 @@ export function DesktopConnect({
   readonly onBack: () => void;
   readonly onConnect: (input: DesktopConnectPrivateDeploymentInput) => void;
 }) {
+  const formId = useId();
   const [origin, setOrigin] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -700,13 +818,22 @@ export function DesktopConnect({
     onConnect(parsed.data);
   }
   return (
-    <OnboardingCard
-      bare
+    <SetupFrame
       description="The address of an Opensteer you run on a computer of your own."
-      live
-      title="Add an Opensteer by address"
+      footer={
+        <SetupFooter
+          action={
+            <button className="btn btn--primary" disabled={busy} form={formId} type="submit">
+              {busy ? "Verifying…" : "Connect"}
+            </button>
+          }
+          onBack={onBack}
+        />
+      }
+      stepKey="address"
+      title={desktopFirstScreenWords.addByAddress}
     >
-      <form className="desktop-entry__form" onSubmit={submit}>
+      <form className="desktop-entry__form" id={formId} onSubmit={submit}>
         <label className="field" htmlFor="desktop-connect-origin">
           <span className="field__label">Opensteer address</span>
           <input
@@ -726,15 +853,7 @@ export function DesktopConnect({
           />
         </label>
         <ErrorNotice message={formError ?? error} />
-        <button className="btn btn--primary" disabled={busy} type="submit">
-          {busy ? "Verifying…" : "Connect"}
-          {busy ? null : <Icon name="arrow-right" />}
-        </button>
       </form>
-      <button className="btn btn--ghost onboarding__back" onClick={onBack} type="button">
-        <Icon name="arrow-left" />
-        Back
-      </button>
-    </OnboardingCard>
+    </SetupFrame>
   );
 }

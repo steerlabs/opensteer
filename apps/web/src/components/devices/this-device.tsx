@@ -32,9 +32,10 @@ import {
   rememberDeferredSetup,
   rememberSetupStep,
   rememberedSetupStep,
-  setDeviceNotifications,
+  deviceNotificationsOn,
   type DeviceSetupStep,
 } from "./device-preferences.js";
+import { missingMacosGrant, readMacosGrants } from "./macos-permission-rows.js";
 
 /** What another computer offers when it joins; the Host fixes the exact ceiling. */
 export const localEnrollmentModules = [
@@ -48,8 +49,8 @@ export const localEnrollmentModules = [
 export interface DeviceSetupChoice {
   readonly name: string;
   readonly access: DeviceInitialAccess;
+  /** What agents may use here, as chosen; absent where the Home has no rules to set yet. */
   readonly rules?: AccessView;
-  readonly notifications: boolean;
 }
 
 export interface ThisDevice {
@@ -61,6 +62,8 @@ export interface ThisDevice {
   readonly machine: MachineSummary | null;
   readonly machineId: string | null;
   readonly computerName: string;
+  /** This computer's system, while desktop main has said it. */
+  readonly platform: DesktopLocalExecutionStatus["platform"] | null;
   readonly homeName: string;
   readonly opensteerName: string;
   readonly devicesAvailable: boolean;
@@ -111,10 +114,8 @@ export function useThisDeviceLifecycle(input: {
   const { bridge, deployment, hostClient, localStatus, onLocalStatus, snapshot } = input;
   const deploymentId = deployment?.id ?? null;
   const hosting = deployment?.onThisComputer === true;
-  const applicable =
-    bridge !== null &&
-    deployment !== null &&
-    (hosting || (localStatus !== null && localStatus.platform !== "windows"));
+  // Every desktop platform joins as a device: Windows and Linux run the same Runner and shell.
+  const applicable = bridge !== null && deployment !== null && (hosting || localStatus !== null);
   const devicesAvailable = snapshot.devicesAvailable === true || hostClient.accessRulesAvailable();
   const record = membershipRecord(localStatus);
   const enrolledRunnerId =
@@ -188,7 +189,6 @@ export function useThisDeviceLifecycle(input: {
       if (!bridge || !deploymentId) return;
       setChoice(next);
       setCause(null);
-      setDeviceNotifications(deploymentId, next.notifications);
       const result = await setUpThisDevice(
         {
           remoteAccessMode: async () =>
@@ -204,7 +204,7 @@ export function useThisDeviceLifecycle(input: {
               type: "runner.enrollment.createLocal",
             });
             if (enrollment.type !== "runner.enrollment.createLocal")
-              throw new Error("This Mac didn’t finish joining.");
+              throw new Error("This computer didn’t finish joining.");
             return { token: enrollment.token };
           },
           setUp: async ({ token, name }) => {
@@ -237,12 +237,21 @@ export function useThisDeviceLifecycle(input: {
         return;
       }
       rememberDeferredSetup(deploymentId, null);
-      if (next.notifications) void bridge.testNotification().catch(() => undefined);
-      const macos = localStatus?.platform === "macos" && (next.access.apps || next.access.files);
-      if (next.rules) {
-        const target = next.rules.devices[0]!;
-        goTo(macos && target.access !== "none" && target.apps?.rule !== "refuse" ? "macos" : null);
-      } else goTo(macos ? "macos" : "ready");
+      // Notifications start on; the first one is what asks the system to allow them.
+      if (deviceNotificationsOn(deploymentId))
+        void bridge.testNotification().catch(() => undefined);
+      // macOS's own permissions follow only where they are still missing for what was allowed.
+      const target = next.rules?.devices[0];
+      const apps = target
+        ? target.access !== "none" && target.apps?.rule !== "refuse"
+        : next.access.apps;
+      const files = !target && next.access.files;
+      const grants =
+        localStatus?.platform === "macos" && (apps || files) ? await readMacosGrants(bridge) : null;
+      const macos =
+        (apps && missingMacosGrant(grants, "apps")) ||
+        (files && missingMacosGrant(grants, "files"));
+      goTo(macos ? "macos" : "ready");
     },
     [
       bridge,
@@ -285,7 +294,8 @@ export function useThisDeviceLifecycle(input: {
     membership,
     machine,
     machineId,
-    computerName: localStatus?.computerName ?? machine?.name ?? "This Mac",
+    computerName: localStatus?.computerName ?? machine?.name ?? "This computer",
+    platform: localStatus?.platform ?? null,
     homeName,
     opensteerName,
     devicesAvailable,

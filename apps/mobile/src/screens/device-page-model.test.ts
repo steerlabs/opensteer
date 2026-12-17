@@ -93,9 +93,9 @@ describe("a device page's Agents section", () => {
       protected: true,
     });
     expect(home.footer).toContain(
-      "Files and Run commands on the main computer are only for agents with full access.",
+      "Files and Run commands on the computer your agents run on are only for agents with full access.",
     );
-    expect(home.footer).toContain("This is your main computer, so it can’t be removed.");
+    expect(home.footer).toContain("Your agents run on this computer, so it can’t be removed.");
   });
 
   it("uses the same main-computer words for Cloud Computer and self-hosted main computers", () => {
@@ -106,7 +106,7 @@ describe("a device page's Agents section", () => {
     });
     for (const homeKind of ["cloud", "server"] as const) {
       const view = deviceAgents(home, { homeKind });
-      expect(view.footer).toContain("This is your main computer, so it can’t be removed.");
+      expect(view.footer).toContain("Your agents run on this computer, so it can’t be removed.");
       expect(view.footer).not.toContain("Mac");
     }
   });

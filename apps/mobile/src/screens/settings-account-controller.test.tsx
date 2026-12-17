@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { clientDisplayName } from "@opensteer/client/feedback";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 const state = vi.hoisted(() => ({
@@ -122,6 +123,29 @@ it("pushes session identity only, then confirms Sign out in its detail", async (
       .find((button) => button.style === "destructive")!;
     await act(async () => confirm.onPress?.());
     expect(state.remove).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("asks before signing this phone out, naming the computer its agents keep running on", async () => {
+  state.account = signedIn;
+  const root = await mount(<AccountSettingsController />);
+  try {
+    const signOut = row("account-actions", "account-sign-out");
+    // Only deleting data is red.
+    expect(signOut).not.toHaveProperty("destructive", true);
+    expect(row("account-actions", "account-delete")).toHaveProperty("destructive", true);
+    await press(signOut);
+    const { Alert } = await import("react-native");
+    const [title, detail, buttons] = vi.mocked(Alert.alert).mock.calls.at(-1)!;
+    const computer = state.host!.getSnapshot().identityConfig?.deployment.name;
+    expect(title).toBe("Sign out of Opensteer on this iPhone?");
+    expect(detail).toBe(`Your agents keep running on ${clientDisplayName(computer)}.`);
+    expect(buttons?.map((button) => [button.text, button.style ?? "default"])).toEqual([
+      ["Cancel", "cancel"],
+      ["Sign out", "default"],
+    ]);
   } finally {
     act(() => root.unmount());
   }

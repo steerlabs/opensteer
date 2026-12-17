@@ -85,7 +85,7 @@ const session = (overrides: Partial<Omit<AuthSessionSummary, "id">> & { readonly
   }) as AuthSessionSummary;
 
 describe("Devices on the phone", () => {
-  it("lists Main computer once, other Computers, Phones (with This device first), then Also signed in", () => {
+  it("lists where your agents run once, other Computers, Phones (with This device first), then Also signed in", () => {
     const sections = deviceListSections({
       ...common,
       here: { state: "member", runnerId: phone },
@@ -120,10 +120,10 @@ describe("Devices on the phone", () => {
       ],
     });
     expect(flat(sections)).toEqual([
-      { title: "Main computer", rows: ["Mac mini — Online"] },
+      { title: "Your agents run on", rows: ["Mac mini — Awake"] },
       {
         title: "Computers",
-        rows: ["Studio Mac — Online", "MacBook Pro (2) — Online"],
+        rows: ["Studio Mac — Awake", "MacBook Pro (2) — Awake"],
       },
       {
         title: "Phones",
@@ -299,18 +299,18 @@ describe("Devices on the phone", () => {
       })[0];
     expect(main({ kind: "mac", from: "exposure" })?.rows[0]).toMatchObject({
       title: "Mac mini",
-      detail: "Online",
+      detail: "Awake",
       symbol: "macmini",
       opens: { kind: "device", machineId: "rnr_11111111-1111-4111-8111-111111111111" },
     });
     expect(main({ kind: "server", from: "exposure" })?.rows[0]).toMatchObject({
-      detail: "Online",
+      detail: "On",
       symbol: "server.rack",
     });
     const cloud = main({ kind: "cloud", from: "account" });
     expect(cloud?.rows[0]).toMatchObject({
       title: "Cloud Computer",
-      detail: "Always on",
+      detail: "On",
       symbol: "cloud",
     });
     expect(cloud?.footer).toContain("runs on your Cloud Computer.");
@@ -331,7 +331,7 @@ describe("Devices on the phone", () => {
     const computers = sections.find(({ key }) => key === "computers");
     expect(computers?.rows.map(({ detail, tone }) => [detail, tone])).toEqual([
       ["Update Opensteer on Air", "attention"],
-      ["Offline", undefined],
+      ["Asleep", undefined],
     ]);
   });
 
@@ -361,8 +361,8 @@ describe("Devices on the phone", () => {
     });
     const computers = sections.find(({ key }) => key === "computers");
     expect(computers?.rows.map(({ title, detail }) => `${title} — ${detail}`)).toEqual([
-      "Cloud GPU — Temporary · Online",
-      "Build box — Temporary · Online",
+      "Cloud GPU — Temporary · Awake",
+      "Build box — Temporary · On",
     ]);
     const phones = sections.find(({ key }) => key === "phones");
     expect(phones).toEqual({

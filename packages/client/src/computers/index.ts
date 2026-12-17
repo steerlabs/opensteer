@@ -4,6 +4,7 @@ export * from "./connection-commands.js";
 export * from "./devices.js";
 export * from "./devices-copy.js";
 export * from "./devices-screen.js";
+export * from "./join-devices.js";
 export * from "./main-computer.js";
 export * from "./device-access-request.js";
 export * from "./device-setup.js";
@@ -13,10 +14,4 @@ export * from "./cloud-computer.js";
 export * from "./linux-workers.js";
 export * from "./cloud-computer-copy.js";
 export * from "./menu-bar-copy.js";
-export {
-  homeKindCopy,
-  homeKindWords,
-  homesChooserTitle,
-  homesListTitle,
-  type HomeKindWord,
-} from "@opensteer/control-plane-protocol";
+export { homeKindCopy, homeKindWords, type HomeKindWord } from "@opensteer/control-plane-protocol";

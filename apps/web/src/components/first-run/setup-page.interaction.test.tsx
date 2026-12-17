@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadPlacementOption } from "@opensteer/client/host";
+import { MockHostClient } from "@opensteer/client/mock";
 import type { AddHarnessAccount } from "../account-sign-in-dialog.js";
 import { HomeSetupStep } from "../devices/home-setup-step.js";
 import { SetupPage } from "./setup-page.js";
@@ -146,6 +147,9 @@ const shell = vi.hoisted(() => ({
   },
 }));
 vi.mock("../app-shell.js", () => ({ useOptionalShell: () => shell, useShell: () => shell }));
+const shellHost = shell.hostClient;
+const shellSnapshot = shell.snapshot;
+const homeNext = vi.fn();
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -185,6 +189,8 @@ beforeEach(() => {
 afterEach(() => {
   if (root) act(() => root?.unmount());
   root = undefined;
+  shell.hostClient = shellHost;
+  shell.snapshot = shellSnapshot;
   strict = false;
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -206,8 +212,8 @@ async function render() {
     requested === "permissions" && shell.desktopBridge ? (
       <HomeSetupStep
         bridge={shell.desktopBridge as never}
-        onNext={() => undefined}
-        progress={{ count: 1, index: 0 }}
+        onNext={homeNext}
+        progress={{ journey: "start", step: 2 }}
       />
     ) : (
       <SetupPage />
@@ -232,12 +238,20 @@ function button(label: string): HTMLButtonElement {
   return found;
 }
 
-function radio(label: string): HTMLButtonElement {
-  const found = [...container.querySelectorAll('[role="radio"]')].find((element) =>
-    element.textContent?.includes(label),
-  );
+function radio(label: string): HTMLInputElement {
+  const found = [...container.querySelectorAll("label.option-row")]
+    .find((row) => row.textContent?.includes(label))
+    ?.querySelector<HTMLInputElement>('input[type="radio"]');
   if (!found) throw new Error(`No choice named ${label}`);
-  return found as HTMLButtonElement;
+  return found;
+}
+
+function moreAi(): HTMLButtonElement {
+  const found = [...container.querySelectorAll<HTMLButtonElement>("button.option-row")].find(
+    (row) => row.querySelector(".option-row__title")?.textContent === "More AI",
+  );
+  if (!found) throw new Error("No More AI row");
+  return found;
 }
 
 function desktopBridge(overrides: Record<string, unknown> = {}) {
@@ -285,14 +299,18 @@ function onThisMac(bridge: unknown, access: object) {
   shell.deploymentAccess = access;
 }
 
-it("starts the first task on the ready AI, named for the plan, with one press", async () => {
+it("finishes on the ready AI, named for the app, with one press", async () => {
+  shell.snapshot.environments = [{ ...mainEnvironment(), name: "Studio Mac" }];
   await mount();
-  expect(container.textContent).toContain("Claude");
-  expect(container.textContent).toContain("Signed in");
-  expect(radio("Claude").getAttribute("aria-checked")).toBe("true");
+  expect(container.querySelector(".setup-frame__title")?.textContent).toBe(
+    "Which AI should your agents use?",
+  );
+  expect(radio("Claude Code").checked).toBe(true);
+  // Off the computer the agents run on, Claude says where it is signed in.
+  expect(container.textContent).toContain("Signed in on Studio Mac");
   // Off the computer the app runs on, the AI is the only step.
   expect(container.textContent).not.toContain("Connect your phone");
-  await act(async () => button("Continue").click());
+  await act(async () => button("Finish setup").click());
   expect(shell.hostClient.rememberExecution).toHaveBeenCalledWith({
     selection: {
       environmentId: "env_main",
@@ -309,9 +327,12 @@ it("lets the person pick another ready AI", async () => {
     mainEnvironment([driver("claude", "anthropic"), driver("codex", "openai")]),
   ];
   await mount();
-  await act(async () => radio("ChatGPT").click());
-  expect(radio("ChatGPT").getAttribute("aria-checked")).toBe("true");
-  await act(async () => button("Continue").click());
+  // Codex signs in with the person's ChatGPT plan.
+  expect(container.textContent).toContain("Signed in with ChatGPT");
+  await act(async () => radio("Codex").click());
+  expect(radio("Codex").checked).toBe(true);
+  expect(radio("Claude Code").checked).toBe(false);
+  await act(async () => button("Finish setup").click());
   expect(shell.hostClient.rememberExecution).toHaveBeenCalledWith({
     selection: expect.objectContaining({ harnessInstanceId: "hin_codex" }),
   });
@@ -333,7 +354,8 @@ it("signs a plan in through its own way in, skipping the API-key choice", async 
     mainEnvironment([driver("claude", "anthropic"), driver("codex", "openai")]),
   ];
   await mount();
-  await act(async () => button("Sign in").click());
+  expect(container.textContent).toContain("Uses your ChatGPT plan");
+  await act(async () => button("Sign in with ChatGPT").click());
   expect(shell.openHarnessAuthentication).toHaveBeenCalledWith(
     expect.objectContaining({ harnessInstanceId: "hin_codex" }),
     { methodId: "codex-subscription" },
@@ -356,7 +378,7 @@ it("offers to get a plan's app when it is not installed, and looks again on retu
     ]),
   ];
   await mount();
-  expect(container.textContent).toContain("Not on this computer");
+  expect(container.textContent).toContain("Not installed");
   await act(async () => button("Get").click());
   expect(bridge.openExternalUrl).toHaveBeenCalledWith({
     url: "https://code.claude.com/docs/en/setup",
@@ -444,7 +466,7 @@ it("prefers 1-click browser OAuth on local Mac / Desktop and device code on plai
 
   // Plain web -> device code
   await mount();
-  await act(async () => button("Sign in").click());
+  await act(async () => button("Sign in with ChatGPT").click());
   expect(shell.openHarnessAuthentication).toHaveBeenLastCalledWith(
     expect.objectContaining({ harnessInstanceId: "hin_codex" }),
     { methodId: "codex-subscription" },
@@ -454,7 +476,7 @@ it("prefers 1-click browser OAuth on local Mac / Desktop and device code on plai
   const { access, bridge } = desktopBridge();
   onThisMac(bridge, access);
   await render();
-  await act(async () => button("Sign in").click());
+  await act(async () => button("Sign in with ChatGPT").click());
   expect(shell.openHarnessAuthentication).toHaveBeenLastCalledWith(
     expect.objectContaining({ harnessInstanceId: "hin_codex" }),
     { methodId: "codex-subscription-browser" },
@@ -466,51 +488,112 @@ it("waits for this computer to report its AI instead of calling it empty", async
   shell.snapshot.environments = [mainEnvironment([])];
   await mount();
   expect(container.textContent).not.toContain("No AI is available");
-  expect(button("Continue").disabled).toBe(true);
+  expect(button("Finish setup").disabled).toBe(true);
+  // Nothing to pick yet is no reason to be stuck here.
+  expect(button("Skip for now").disabled).toBe(false);
 });
 
 it("keeps the step open with the reason when the choice cannot be saved", async () => {
   shell.hostClient.rememberExecution.mockRejectedValueOnce(new Error("Opensteer is offline."));
   await mount();
-  await act(async () => button("Continue").click());
+  await act(async () => button("Finish setup").click());
   expect(container.querySelector('[role="alert"]')?.textContent).toContain(
     "Couldn't confirm this was saved.",
   );
-  expect(button("Continue").disabled).toBe(false);
+  expect(button("Finish setup").disabled).toBe(false);
 });
 
-it("goes straight from Your AI into Home on a Mac without up-front permissions or phone steps", async () => {
+it("goes straight from the AI step into Home on a Mac without up-front permissions or phone steps", async () => {
   const { access, bridge } = desktopBridge();
   onThisMac(bridge, access);
   const key = `opensteer.setup.v1:${shell.snapshot.deploymentId}`;
   await mount();
-  expect(container.textContent).toContain("Using Claude");
+  expect(container.textContent).toContain("Signed in on this computer");
   expect(localStorage.getItem(key)).toBe("ai");
 
-  // Continuing on Your AI finishes onboarding directly into Home.
-  await act(async () => button("Continue").click());
+  // Finishing the AI step finishes onboarding directly into Home.
+  await act(async () => button("Finish setup").click());
   expect(container.textContent).toContain("Task home");
   expect(container.textContent).not.toContain("Let macOS allow it");
   expect(container.textContent).not.toContain("Connect your phone");
   expect(localStorage.getItem(key)).toBeNull();
 });
 
-it("shows Home only what it can change, and asks macOS once notifications stay on", async () => {
+/** The computer the agents run on, with a Home that keeps access rules. */
+async function onHomeWithRules(grants: "granted" | "denied") {
+  const host = new MockHostClient({ accessRulesAvailable: true, latencyMs: 0 });
+  await host.load();
+  (shell as { hostClient: unknown }).hostClient = host;
+  (shell as { snapshot: unknown }).snapshot = host.getSnapshot();
   const { access, bridge } = desktopBridge({
     computerUsePermissionsGet: vi.fn(async () => ({
-      accessibility: "granted",
-      screenRecording: "granted",
+      accessibility: grants,
+      screenRecording: grants,
     })),
   });
   onThisMac(bridge, access);
   localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "permissions");
   await mount();
-  expect(container.textContent).not.toContain("Files and commands");
-  expect(container.textContent).not.toContain("Saved passwords");
+  await act(async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Full access"), loaded);
+  });
+  return { bridge, host };
+}
+
+/**
+ * A wait for what the screen shows, not for a number of turns: the save and the permission read
+ * behind Continue settle in however many turns a busy machine takes, so a run beside many other
+ * workers waits longer instead of failing.
+ */
+const loaded = { timeout: 4_000, interval: 20 } as const;
+
+function preset(label: string): HTMLInputElement {
+  const found = [...container.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(
+    (input) => input.closest("label")?.textContent?.startsWith(label),
+  );
+  if (!found) throw new Error(`No preset named ${label}`);
+  return found;
+}
+
+it("asks what agents can use here in one wide step, and saves it on Continue", async () => {
+  const { bridge, host } = await onHomeWithRules("granted");
+  expect(container.querySelector(".setup-frame__title")?.textContent).toBe(
+    "What can agents use on this computer?",
+  );
+  expect(container.querySelector(".setup-frame--wide")).not.toBeNull();
+  expect(container.querySelector('[aria-current="step"]')?.textContent).toContain("Set up");
+  // Its name, notifications and Chrome are asked nowhere here.
+  expect(container.querySelector('input[type="text"]')).toBeNull();
+  expect(container.querySelector('input[role="switch"]')).toBeNull();
+  expect(container.textContent).not.toContain("Connect your Chrome");
+  // Where the tasks run, files are always on and No access isn't a choice.
+  expect(container.textContent).toContain("Files and commands are always on here");
+  expect(container.textContent).not.toContain("No access");
+  const save = vi.spyOn(host, "setAccess");
+  await act(async () => preset("Ask first").click());
   await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(homeNext).toHaveBeenCalledTimes(1));
+  });
+  expect(save.mock.calls.at(-1)?.[0]).toMatchObject({ kind: "device", access: "ask" });
   expect(bridge.testNotification).toHaveBeenCalledTimes(1);
-  // The helper's grants are read, so a Mac that has them says so.
-  expect(container.textContent).toContain("Allowed");
+});
+
+it("asks macOS for Computer Use after Continue only while it is still missing", async () => {
+  await onHomeWithRules("denied");
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Allow Computer Use"), loaded);
+  });
+  expect(homeNext).not.toHaveBeenCalled();
+  await act(async () => button("Back").click());
+  expect(container.textContent).toContain("What can agents use on this computer?");
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Allow Computer Use"), loaded);
+  });
+  await act(async () => button("Continue").click());
+  expect(homeNext).toHaveBeenCalledTimes(1);
 });
 
 it("adds a plan's account with only the plan's own way in, under StrictMode as the app runs", async () => {
@@ -521,6 +604,9 @@ it("adds a plan's account with only the plan's own way in, under StrictMode as t
     mainEnvironment([driver("claude", "anthropic"), driver("antigravity", "google")]),
   ];
   await mount();
+  // Gemini waits under More AI; the step leads with Claude Code and Codex.
+  expect(container.textContent).not.toContain("Gemini");
+  await act(async () => moreAi().click());
   await act(async () => button("Sign in").click());
   expect(addHarnessAccount).toHaveBeenCalledTimes(1);
   const added = addHarnessAccount.mock.calls[0]![0] as AddHarnessAccount;
@@ -560,8 +646,14 @@ describe("Reaching this Mac from other devices", () => {
       personalAccountLink: { status: "unlinked" },
     });
     await mount();
+    await act(async () => {
+      await vi.waitFor(
+        () => expect(container.textContent).toContain("Which AI should your agents use?"),
+        loaded,
+      );
+    });
+    // Then long enough for anything Setup might start on its own to have started.
     await settle();
-    expect(container.textContent).toContain("Your AI");
     expect(bridge.linkPersonal).not.toHaveBeenCalled();
     expect(bridge.signIn).not.toHaveBeenCalled();
     expect(
@@ -569,47 +661,6 @@ describe("Reaching this Mac from other devices", () => {
         ([command]) => (command as { type: string }).type === "personal.remoteAccess.request",
       ),
     ).toHaveLength(0);
-  });
-});
-
-describe("Connect your Chrome, on Your agent on this Mac", () => {
-  const chromeCalls = () => [
-    ...shell.hostClient.rpc["browser.sources.get"].mock.calls,
-    ...shell.hostClient.dispatch.mock.calls.filter(
-      ([command]) => (command as { type: string }).type === "browser.source.pair",
-    ),
-  ];
-
-  it("is one optional row that opens Add a device's Chrome panel only when pressed", async () => {
-    const { access, bridge } = desktopBridge();
-    onThisMac(bridge, access);
-    localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "permissions");
-    shell.hostClient.rpc["browser.sources.get"].mockResolvedValue({
-      data: { sources: [], sites: [] },
-      ok: true,
-    });
-    await mount();
-    expect(container.textContent).toContain("Your agent on this Mac");
-    expect(container.textContent).toContain("Connect your Chrome");
-    expect(container.textContent).toContain("Use sign-ins from the Chrome you already use.");
-    expect(document.querySelector('[data-testid="add-chrome"]')).toBeNull();
-    expect(chromeCalls()).toEqual([]);
-    await act(async () => button("Connect").click());
-    expect(document.querySelector('[role="dialog"] [data-testid="add-chrome"]')).not.toBeNull();
-    await act(async () => button("Done").click());
-    expect(document.querySelector('[data-testid="add-chrome"]')).toBeNull();
-  });
-
-  it("lets the step finish without Chrome, calling nothing for it", async () => {
-    const { access, bridge } = desktopBridge();
-    onThisMac(bridge, access);
-    localStorage.setItem(`opensteer.setup.v1:${shell.snapshot.deploymentId}`, "permissions");
-    shell.hostClient.dispatch.mockResolvedValue({});
-    await mount();
-    await act(async () => button("Continue").click());
-    for (let flush = 0; flush < 3; flush += 1) await act(async () => undefined);
-    expect(container.textContent).not.toContain("Connect your Chrome");
-    expect(chromeCalls()).toEqual([]);
   });
 });
 
@@ -669,8 +720,11 @@ it("surfaces the onboarding telemetry toggle on Step 1, acknowledges notice on l
   expect(setEnabled).toHaveBeenCalledWith(false);
   expect(privacySwitch?.checked).toBe(false);
 
-  await act(async () => button("Continue").click());
-  for (let flush = 0; flush < 3; flush += 1) await act(async () => undefined);
+  await act(async () => button("Finish setup").click());
+  // The last event waits on the permission read, which settles in as many turns as it takes.
+  await act(async () => {
+    await vi.waitFor(() => expect(recorded).toHaveLength(3), loaded);
+  });
   expect(acknowledgeNotice).toHaveBeenCalled();
   expect(container.textContent).toContain("Task home");
 
@@ -691,7 +745,7 @@ it("surfaces the onboarding telemetry toggle on Step 1, acknowledges notice on l
   // Re-opening Setup from the computer menu after finishing must not re-fire funnel events.
   recorded.length = 0;
   await mount();
-  await act(async () => button("Continue").click());
+  await act(async () => button("Finish setup").click());
   for (let flush = 0; flush < 3; flush += 1) await act(async () => undefined);
   expect(recorded).toEqual([]);
 });

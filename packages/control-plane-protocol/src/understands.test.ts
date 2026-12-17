@@ -5,6 +5,7 @@ import {
   accountUnderstands,
   accountUnderstandsParameter,
   declareAccountUnderstanding,
+  ownerEmailUnderstanding,
 } from "./understands.js";
 
 describe("account understands query parameter", () => {
@@ -36,5 +37,16 @@ describe("account understands query parameter", () => {
         "canonical-personal",
       ),
     ).toBe(false);
+  });
+
+  it("declares owner-email only where a Host reads its owner's profile", () => {
+    expect(accountUnderstandings).not.toContain(ownerEmailUnderstanding);
+    expect(
+      accountUnderstands(
+        `/v1/host/owner-profile?understands=${ownerEmailUnderstanding}`,
+        "owner-email",
+      ),
+    ).toBe(true);
+    expect(accountUnderstands("/v1/host/owner-profile", "owner-email")).toBe(false);
   });
 });

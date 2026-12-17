@@ -12,13 +12,15 @@ import { computerIcon } from "../computers/device-art.js";
 import { HerePin } from "../computers/here-pin.js";
 import { Icon, type IconName } from "../icon.js";
 
-const homeIcons: Readonly<Record<HomeSymbol, IconName>> = {
+/** The glyph for the computer the agents run on. */
+export const homeIcons: Readonly<Record<HomeSymbol, IconName>> = {
   laptop: "laptop",
   server: "server",
   cloud: "cloud",
 };
 
-const toneDots: Readonly<Record<DeviceRowTone, string>> = {
+/** The status dot beside a device's status, by tone. */
+export const toneDots: Readonly<Record<DeviceRowTone, string>> = {
   online: "ok",
   asleep: "warn",
   attention: "warn",
@@ -45,7 +47,8 @@ export function DeviceRowContents({
         : homeIcons.laptop;
   const tone = main ? main.tone : row.tone;
   const name = main ? main.name : row.title;
-  const tag = main ? mainComputerWords("label") : row.main ? deviceWords("devices.tag.main") : null;
+  // The computer the agents run on says so above its name; anywhere else its row carries a tag.
+  const tag = !main && row.main ? deviceWords("devices.tag.main") : null;
   const detail =
     row &&
     [computerVersionLine(row.machine), summary ? null : row.online?.uses]
@@ -64,6 +67,11 @@ export function DeviceRowContents({
         <Icon name={icon} />
       </span>
       <span className="card__row-body">
+        {main ? (
+          <span className="card__row-detail devices-row__lead" id="devices-main-lead">
+            {mainComputerWords("label")}
+          </span>
+        ) : null}
         <span
           className="card__row-title devices-row__title"
           id={main ? "devices-main-title" : undefined}

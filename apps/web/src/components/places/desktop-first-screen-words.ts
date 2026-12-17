@@ -1,22 +1,42 @@
 /**
- * The words that tell the Mac app's first screen apart, as `DesktopWelcome` shows them. Two of its
- * screens share the title "Welcome to Opensteer": the signed-out welcome, with Sign in, and the
- * welcome of a build without an Opensteer account, without it. The first-run journey reads these
- * same words, so it can't drift from the screen.
+ * The words that tell the desktop app's first screens apart. Two of them share the title "Welcome
+ * to Opensteer": the signed-out welcome, with its two ways to sign in, and the welcome of a build
+ * without an Opensteer account, without them. The first-run journey reads these same words, so it
+ * can't drift from the screens.
  */
 export const desktopFirstScreenWords = Object.freeze({
   /** The title of both welcomes. */
   welcomeTitle: "Welcome to Opensteer",
-  /** The signed-out welcome's primary button. */
-  signIn: "Sign in",
+  /**
+   * What the signed-out welcome says, the same on first launch and after any Sign out: what
+   * signing in brings is said once the account is known.
+   */
+  welcomeDetail: "Sign in so your phone and other computers can reach your agents.",
+  /** The signed-out welcome's two ways to sign in. */
+  continueWithApple: "Continue with Apple",
+  continueWithGoogle: "Continue with Google",
+  /** Under them, for a person who already has Opensteer elsewhere. */
+  sameAccount: "Already use Opensteer? Sign in with the same account.",
   /** The title when this Mac's keychain refuses Opensteer. */
   keychainTitle: "Opensteer can’t use this Mac’s keychain",
-  /** The button only the welcome of a build without an account shows. */
-  addByAddress: "Add an Opensteer by address",
-  /** The screen signing in leads to, for an account with no Opensteer: its main computer. */
-  whereTitle: "Which computer should run Opensteer?",
-  /** Its choice to set Opensteer up on this Mac. */
-  onThisMac: "This Mac",
+  /**
+   * The quiet link only the welcome of a build without an account shows, to a self-hosted
+   * Opensteer: with an account, a computer is opened by signing in.
+   */
+  addByAddress: "Open a computer by address",
+  /**
+   * The list an account from before one account had one Opensteer still gets, only while two or
+   * more of its Opensteers can be opened. With one there is nothing to choose.
+   */
+  chooserTitle: "Choose which Opensteer to open",
+  /** The screen signing in leads to, for an account with no Opensteer yet. */
+  whereTitle: "Where should your agents run?",
+  /** Its choice to run them on this computer, and the button that confirms it. */
+  thisComputer: "This computer",
+  useThisComputer: "Use this computer",
+  /** That screen while this computer already keeps another account's Opensteer. */
+  takenTitle: "Which account should use this computer?",
+  takenDetail: "Another account already set up Opensteer here. Its agents are paused.",
 });
 
 export type DesktopFirstScreenWords = typeof desktopFirstScreenWords;

@@ -221,7 +221,7 @@ describe("one page for every kind of device", () => {
       ]);
       expect(state.page!.sections.find(({ key }) => key === "live")?.rows).toHaveLength(2);
       expect(state.page!.sections.find(({ key }) => key === "name")?.footer?.text).toBe(
-        "Main computer",
+        "Runs your agents",
       );
       expect(blocks()).toEqual([
         "session",

@@ -80,6 +80,8 @@ function fakeHost(
     conflict?: boolean;
     fail?: boolean;
     needsYou?: Readonly<Record<string, number | "unreachable">>;
+    /** The computer each Home says its agents run on. */
+    homeNames?: Readonly<Record<string, string>>;
     holdAttention?: boolean | string;
   } = {},
 ) {
@@ -99,7 +101,11 @@ function fakeHost(
         await new Promise<void>(() => undefined);
       const count = input.needsYou?.[deploymentId] ?? 0;
       if (count === "unreachable") throw new Error("Host unreachable");
-      return { ok: true as const, data: { needsYou: count, unread: false } };
+      const homeName = input.homeNames?.[deploymentId];
+      return {
+        ok: true as const,
+        data: { needsYou: count, unread: false, ...(homeName ? { homeName } : {}) },
+      };
     }) as unknown as HomeHost["attention.get"];
   const hosts = new Map<string, HomeHost["attention.get"]>();
   const attentionFor = (deploymentId: string) => {
@@ -213,10 +219,7 @@ describe("menu bar state from this Mac alone", () => {
     await header.promise;
     unsubscribe();
     const status = await menu.status();
-    expect(status.homes.map((home) => home.status)).toEqual([
-      "This Mac is your main computer · Running",
-      "Office is asleep",
-    ]);
+    expect(status.homes.map((home) => home.status)).toEqual(["Awake", "Asleep"]);
     expect(status.rightNow.map((row) => [row.actor.label, row.using])).toEqual([
       ["Book flights", "Notes"],
       ["An agent", "A browser profile"],
@@ -245,6 +248,39 @@ describe("menu bar state from this Mac alone", () => {
       deploymentId: "dep_office",
       partial: true,
     });
+  });
+
+  it("names the computer each Home's agents run on once it answers, as the app does", async () => {
+    const named = fakeHost({ homeNames: { dep_office: "Alex’s Mac mini" } });
+    const menu = service(named.hostFor, { devices: [office()] });
+    await menu.refresh();
+    expect((await menu.status()).homes.map((home) => [home.line, home.status])).toEqual([
+      ["Running on this Mac", "Awake"],
+      ["Running on Alex’s Mac mini", "Awake"],
+    ]);
+    // A server or a Cloud Computer keeps the name it is listed by, and is On rather than awake.
+    for (const kind of ["server", "cloud"] as const) {
+      const alwaysOn = service(named.hostFor, { devices: [{ ...office(), kind }] });
+      await alwaysOn.refresh();
+      expect((await alwaysOn.status()).homes[1]).toMatchObject({
+        line: "Running on Office",
+        status: "On",
+      });
+    }
+  });
+
+  it("never says a Cloud Computer or a server is asleep when it stops answering", async () => {
+    const cases = [
+      ["computer", "Asleep", "Works even while Office is asleep."],
+      ["server", "Not responding", "Works even while Office can’t be reached."],
+      ["cloud", "Not responding", "Works even while Office can’t be reached."],
+    ] as const;
+    for (const [kind, line, offline] of cases) {
+      const menu = service(fakeHost().hostFor, { devices: [{ ...office("failed"), kind }] });
+      await menu.refresh();
+      const status = await menu.status();
+      expect([status.homes[1]?.status, status.stop.offline]).toEqual([line, offline]);
+    }
   });
 
   it("shows each Home's count as it answers, as partial while another has not", async () => {

@@ -5,8 +5,8 @@ import type {
   MachineSummary,
 } from "@opensteer/protocol";
 import { agentWho, agentWhoName } from "../host/agent-identity.js";
+import { computerPresence } from "./computers.js";
 import { deviceCapabilitiesView, isHomeDevice } from "./devices.js";
-import { mainComputerAwayWords } from "../feedback/client-issue.js";
 import { menuBarComputer, menuBarWords } from "./menu-bar-copy.js";
 
 export const menuBarMaxHomes = 3;
@@ -179,6 +179,13 @@ export interface MenuBarInput {
   readonly deviceHomes: readonly {
     readonly deploymentId: string;
     readonly name: string;
+    /** The computer its agents run on, as that Opensteer names it once it answered. */
+    readonly computer?: string | null;
+    /**
+     * What its agents run on: a person's computer, which sleeps, or a Cloud Computer or a server,
+     * which never does. A person's computer when not known.
+     */
+    readonly kind?: HomeRunsOn;
     readonly runner: z.infer<typeof DesktopRunnerStateSchema>;
     readonly signedOut: boolean;
   }[];
@@ -245,15 +252,13 @@ export interface MenuBarInput {
 }
 
 export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
-  const homes = menuBarHomes(input);
+  const lines = homeLines(input);
+  const homes = lines.map(({ asleep: _asleep, ...home }) => home);
   const shown = homes.slice(0, menuBarMaxHomes);
   const stopped = input.stop.phase !== "running";
-  const unreachable = homes.find((home) => !home.reachable);
+  const unreachable = lines.find((home) => !home.reachable);
   const unreachableName = unreachable
-    ? ((input.hostedHome?.deploymentId === unreachable.deploymentId
-        ? input.hostedHome.name
-        : input.deviceHomes.find((home) => home.deploymentId === unreachable.deploymentId)?.name) ??
-      null)
+    ? (homeNames(input).get(unreachable.deploymentId) ?? null)
     : null;
   const needsYou = menuBarNeedsYou(input);
   const thisMac = switchesFor(input.thisMac, input.platform);
@@ -276,8 +281,12 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
     stop: {
       phase: input.stop.phase,
       stoppedAt: input.stop.phase === "stopped" ? input.stop.stoppedAt : null,
+      // Only a person's computer that sleeps is said to be asleep; anything else can't be reached.
       offline: unreachableName
-        ? menuBarWords("menubar.stopAll.offline", { home: unreachableName })
+        ? menuBarWords(
+            unreachable?.asleep ? "menubar.stopAll.offline" : "menubar.stopAll.unreachable",
+            { home: unreachableName },
+          )
         : null,
       problem: input.stop.problem,
       confirmed:
@@ -311,21 +320,30 @@ export function menuBarStatus(input: MenuBarInput): MenuBarStatus {
   });
 }
 
+/** What a Home's agents run on, as the menu bar says it. */
+export type HomeRunsOn = "cloud" | "computer" | "server";
+
 /** Every Home this Mac works for, the one it hosts first. */
 export function menuBarHomes(input: MenuBarInput): MenuBarHomeLine[] {
-  const homes: MenuBarHomeLine[] = [];
+  return homeLines(input).map(({ asleep: _asleep, ...home }) => home);
+}
+
+/** Each Home's line, and whether it can't be reached because its computer is asleep. */
+function homeLines(input: MenuBarInput): (MenuBarHomeLine & { readonly asleep: boolean })[] {
+  const homes: (MenuBarHomeLine & { readonly asleep: boolean })[] = [];
   const hosted = input.hostedHome;
   if (hosted)
     homes.push({
       deploymentId: hosted.deploymentId,
-      line: menuBarWords("menubar.home", { home: hosted.name }),
+      line: menuBarWords("menubar.homeHere", {}, input.platform),
+      asleep: false,
       ...hostedStatus(hosted.state, input.platform),
     });
   for (const home of input.deviceHomes) {
     if (home.deploymentId === hosted?.deploymentId) continue;
     homes.push({
       deploymentId: home.deploymentId,
-      line: menuBarWords("menubar.home", { home: home.name }),
+      line: menuBarWords("menubar.home", { home: home.computer ?? home.name }),
       ...deviceStatus(
         home,
         input.stop.phase !== "running",
@@ -381,7 +399,7 @@ function homeNames(input: MenuBarInput): Map<string, string> {
   const names = new Map<string, string>();
   if (input.hostedHome) names.set(input.hostedHome.deploymentId, input.hostedHome.name);
   for (const home of input.deviceHomes)
-    if (!names.has(home.deploymentId)) names.set(home.deploymentId, home.name);
+    if (!names.has(home.deploymentId)) names.set(home.deploymentId, home.computer ?? home.name);
   return names;
 }
 
@@ -546,7 +564,7 @@ function hostedStatus(
       return {
         tone: "ok",
         reachable: true,
-        status: menuBarWords("menubar.status.local", {}, platform),
+        status: computerPresence({ awake: true }),
       };
     case "checking":
     case "starting":
@@ -580,34 +598,46 @@ function deviceStatus(
   stopped: boolean,
   read: number | null | undefined,
   platform = "darwin",
-): Pick<MenuBarHomeLine, "reachable" | "status" | "tone"> {
+): Pick<MenuBarHomeLine, "reachable" | "status" | "tone"> & { readonly asleep: boolean } {
+  // Awake or Asleep for a person's computer; On or Not responding for a Cloud Computer or a
+  // server, which never sleeps: the words Devices and the footer say it in.
+  const alwaysOn = (home.kind ?? "computer") !== "computer";
+  const away = {
+    tone: "attention",
+    reachable: false,
+    asleep: !alwaysOn,
+    status: computerPresence({ awake: false, alwaysOn }),
+  } as const;
   if (home.signedOut)
     return {
       tone: "attention",
       reachable: false,
+      asleep: false,
       status: menuBarWords("menubar.status.signedOut", { home: home.name }),
     };
   if (stopped)
     return read == null
-      ? {
-          tone: "attention",
-          reachable: false,
-          status: mainComputerAwayWords(home.name).title,
-        }
+      ? away
       : {
           tone: "off",
           reachable: true,
+          asleep: false,
           status: menuBarWords("menubar.status.paused", {}, platform),
         };
   if (home.runner === "running")
-    return { tone: "ok", reachable: true, status: menuBarWords("menubar.status.connected") };
-  if (home.runner === "failed")
     return {
-      tone: "attention",
-      reachable: false,
-      status: mainComputerAwayWords(home.name).title,
+      tone: "ok",
+      reachable: true,
+      asleep: false,
+      status: computerPresence({ awake: true, alwaysOn }),
     };
-  return { tone: "busy", reachable: false, status: menuBarWords("menubar.status.reconnecting") };
+  if (home.runner === "failed") return away;
+  return {
+    tone: "busy",
+    reachable: false,
+    asleep: false,
+    status: menuBarWords("menubar.status.reconnecting"),
+  };
 }
 
 function switchesFor(

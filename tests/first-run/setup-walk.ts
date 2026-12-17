@@ -5,9 +5,9 @@
  * these to the steps' own source and order.
  */
 export const setupMoves: Readonly<Record<string, string>> = {
-  // `setup-ai-step.tsx`: Skip, the setup footer's own word.
-  "Your AI": "Skip",
+  // `setup-ai-step.tsx`: the setup footer's Skip, named "Skip for now" there.
+  "Which AI should your agents use?": "Skip for now",
 };
 
-/** Where the walk ends: the New task page's "Use Opensteer from your phone" card. */
-export const phoneStepTitle = "Use Opensteer from your phone";
+/** Where the walk ends: the New task page's "Add your phone" card. */
+export const phoneStepTitle = "Add your phone";
