@@ -1883,8 +1883,10 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
   assert.match(prepared.run, /Set-Location \(Join-Path \$env:RUNNER_TEMP launch-tooling\)/);
   assert.match(
     prepared.run,
-    /pnpm desktop:public-release prepare-windows --channel "\$env:OPENSTEER_RELEASE_TRACK"/,
+    /pnpm exec tsx scripts\/desktop-public-release\.ts prepare-windows --channel "\$env:OPENSTEER_RELEASE_TRACK"/,
   );
+  // `pnpm <script>` escapes args via JSON.stringify on Windows, doubling backslashes in paths.
+  assert.doesNotMatch(prepared.run, /pnpm desktop:public-release\b/);
   assert.match(
     prepared.run,
     /--installer "\$env:GITHUB_WORKSPACE\\apps\\desktop\\release\\Opensteer-win-x64-setup\.exe"/,
