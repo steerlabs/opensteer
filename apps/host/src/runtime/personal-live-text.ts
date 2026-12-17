@@ -196,9 +196,8 @@ export class PersonalLiveText {
     const known = this.#tails.get(threadId);
     if (known !== undefined && BigInt(next) <= BigInt(known)) return;
     this.#tails.set(threadId, next);
-    for (const runId of runIds) {
-      const streams = this.#runs.get(runId);
-      if (!streams) continue;
+    for (const [runId, streams] of this.#runs) {
+      if (!runIds.has(runId)) continue;
       for (const [itemId, stream] of streams) {
         const item = stream.frame.item;
         if (!provisional(stream) || !item) continue;
@@ -230,7 +229,11 @@ export class PersonalLiveText {
       this.#dropRun(oldest);
       this.#bindings.delete(oldest);
       if (oldestBinding)
-        this.#unlinkBinding(oldest, oldestBinding.threadId, oldestBinding.threadId !== binding.threadId);
+        this.#unlinkBinding(
+          oldest,
+          oldestBinding.threadId,
+          oldestBinding.threadId !== binding.threadId,
+        );
     }
   }
 
