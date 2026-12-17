@@ -62,9 +62,9 @@ export function HomeSetupStep({
   const deploymentId = snapshot.deploymentId;
   const read = useAccessRead(hostClient);
   const [phase, setPhase] = useState<"choose" | "macos">("choose");
-  // The person's changes, held here so Back from macOS returns to them, drawn over what the Home
-  // holds now; and the access they were first made over. A change made elsewhere since stops
-  // setup before anything saves, and the choices start again from what holds now.
+  // The person's unsaved changes, drawn over what the Home holds now, and the access they were
+  // first made over. A change made elsewhere since stops setup before anything saves, and the
+  // choices start again from what holds now. Once saved, what holds is what shows.
   const [edits, setEdits] = useState<readonly AccessChange[]>([]);
   const [over, setOver] = useState<AccessView | null>(null);
   const [saving, setSaving] = useState(false);
@@ -130,6 +130,8 @@ export function HomeSetupStep({
     const useApps = !!target.apps && target.apps.rule !== "refuse";
     try {
       await applySetupRules(hostClient, view, runnerId, drawnFrom);
+      setEdits([]);
+      setOver(null);
       // Notifications start on; the first one is what asks the system to allow them, so it is
       // sent now, while the person is here to answer.
       if (deploymentId && deviceNotificationsOn(deploymentId))
@@ -143,12 +145,14 @@ export function HomeSetupStep({
       else onNext();
     } catch (reason) {
       record("permissions_choose", "failed", "save_failed");
-      if (reason instanceof ChangedElsewhere) setEdits([]);
+      // Any other failure keeps the choices, over the access they were first made over.
+      if (reason instanceof ChangedElsewhere) {
+        setEdits([]);
+        setOver(null);
+      }
       read.refresh();
       setError(failureWords(reason) ?? "Couldn’t save your choices. Try again.");
     } finally {
-      // What setup saved moved the revision too: the next choices are made over what shows then.
-      setOver(null);
       setSaving(false);
     }
   }

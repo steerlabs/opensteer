@@ -627,6 +627,67 @@ it("stops when access here changes elsewhere after the person chose, and starts 
   });
 });
 
+it("shows what holds after saving, so Back from macOS never hides a change made elsewhere", async () => {
+  const { host } = await onHomeWithRules("denied");
+  const main = (await host.getAccess()).devices.find((device) => device.main)!;
+  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!.app;
+  await act(async () => preset("Ask first").click());
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Allow Computer Use"), loaded);
+  });
+  await act(async () => {
+    await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack, rule: "refuse" });
+  });
+  await act(async () => button("Back").click());
+  await act(async () => {
+    await vi.waitFor(
+      () =>
+        expect(
+          container.querySelector<HTMLSelectElement>('select[aria-label="Slack"]')?.value,
+        ).toBe("refuse"),
+      loaded,
+    );
+  });
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(container.textContent).toContain("Allow Computer Use"), loaded);
+  });
+  const apps = (await host.getAccess()).devices.find((device) => device.main)!.apps!;
+  expect(apps.set.find((row) => row.app.displayName === "Slack")).toMatchObject({
+    rule: "refuse",
+  });
+});
+
+it("keeps the choices after a failed save, and stops if access here changed before the retry", async () => {
+  const { host } = await onHomeWithRules("granted");
+  const main = (await host.getAccess()).devices.find((device) => device.main)!;
+  const slack = main.apps!.set.find((row) => row.app.displayName === "Slack")!.app;
+  await act(async () => preset("Ask first").click());
+  vi.spyOn(host, "setAccess").mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(() => expect(button("Continue").disabled).toBe(false), loaded);
+  });
+  expect(preset("Ask first").checked).toBe(true);
+  await act(async () => {
+    await host.setAccess({ kind: "app", deviceId: main.deviceId, app: slack, rule: "refuse" });
+  });
+  await act(async () => button("Continue").click());
+  await act(async () => {
+    await vi.waitFor(
+      () => expect(container.textContent).toContain("This setting changed on another device"),
+      loaded,
+    );
+  });
+  expect(homeNext).not.toHaveBeenCalled();
+  const after = (await host.getAccess()).devices.find((device) => device.main)!;
+  expect(after.access).toBe(main.access);
+  expect(after.apps!.set.find((row) => row.app.displayName === "Slack")).toMatchObject({
+    rule: "refuse",
+  });
+});
+
 it("stops when a change made on another device lands as Continue is pressed, and shows it", async () => {
   const { host } = await onHomeWithRules("granted");
   const main = (await host.getAccess()).devices.find((device) => device.main)!;

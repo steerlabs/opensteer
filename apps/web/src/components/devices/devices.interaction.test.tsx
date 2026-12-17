@@ -3,7 +3,7 @@ import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { AuthSessionIdSchema, DeploymentIdSchema } from "@opensteer/core";
+import { AuthSessionIdSchema, DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
 import { HttpHostClient, unwrapRpcResult } from "@opensteer/client/host";
 import { MockHostClient, MockPersonalHost, mockIphoneScreenDeviceId } from "@opensteer/client/mock";
 import {
@@ -284,6 +284,39 @@ it("keeps Add and Change off while a retry on a joined computer saves its choice
   expect(container().querySelector(".join-access__pick")?.hasAttribute("disabled")).toBe(true);
   await act(async () => release());
   await waitForText("Allow Computer Use", "the macOS step");
+});
+
+it("changes nothing on a joined computer it finds already on, and says where to look", async () => {
+  const setup = await attach({ remote: "connect", runnerId: null, rules: true });
+  setup.bridge.computerUsePermissionsGet = async () => ({
+    accessibility: "granted",
+    screenRecording: "granted",
+  });
+  // The first attempt joins, then its first save is refused, leaving the computer off.
+  vi.spyOn(setup.host, "setAccess").mockRejectedValueOnce(new Error("No answer"));
+  await render(setup);
+  await waitForText("What agents can use on this computer", "the access picker");
+  await act(async () => button("Add this computer").click());
+  await vi.waitFor(() => expect(button("Add this computer").disabled).toBe(false), {
+    timeout: 3_000,
+  });
+  // Meanwhile it is turned on from Devices.
+  const joined = DeviceIdSchema.parse(
+    setup.host.getSnapshot().machines.find((machine) => machine.name === "Preview MacBook")!.id,
+  );
+  await act(async () => {
+    await setup.host.setAccess({ kind: "device", deviceId: joined, access: "ask" });
+  });
+  const before = (await setup.host.getAccess()).devices.find((d) => d.deviceId === joined);
+  const save = vi.spyOn(setup.host, "setAccess");
+  save.mockClear();
+  await act(async () => button("Add this computer").click());
+  await waitForText("Added", "the computer added in place");
+  expect(container().textContent).toContain(
+    "This computer was already on, so nothing here changed. Check it in Devices.",
+  );
+  expect(save).not.toHaveBeenCalled();
+  expect((await setup.host.getAccess()).devices.find((d) => d.deviceId === joined)).toEqual(before);
 });
 
 it("opens the workspace with the fix when Home's Remote access is off, minting nothing", async () => {

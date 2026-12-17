@@ -23,7 +23,8 @@ import type { AppSource } from "./access-panel.js";
  * open than before and as chosen (`setupSaveOrder`). A failed save stops it.
  *
  * `drawnFrom` is the access a draft was drawn over, as the person saw it. If this computer's
- * access changed since, nothing saves: the person sees the change before choosing again.
+ * access changed since, nothing saves: the person sees the change before choosing again. Without
+ * it, the draft replaces only a computer that is off; one already on is left as it is.
  */
 export async function applySetupRules(
   client: HostClient,
@@ -38,6 +39,7 @@ export async function applySetupRules(
   // Every change setup makes is to this computer, so its revision covers them all.
   const drawn = drawnFrom?.devices.find((d) => d.deviceId === runnerId);
   if (drawnFrom && drawn?.revision !== target.revision) throw new ChangedElsewhere();
+  if (!drawnFrom && target.access !== "none") throw new AlreadyOn();
   let latest = current;
   const id = target.deviceId;
   const chosen = setupAccessChanges(draft, choice, id);
@@ -82,6 +84,16 @@ export async function applySetupRules(
       if (result.revision !== accessRevision(latest, accessChangeTarget(change)))
         throw new ChangedElsewhere();
     }
+  }
+}
+
+/**
+ * A computer setup was to turn on was already on: turned on from Devices, or by an earlier
+ * attempt whose answers were lost. Setup changes nothing on it, and says where its choices are.
+ */
+export class AlreadyOn extends Refusal {
+  constructor() {
+    super("This computer was already on, so nothing here changed. Check it in Devices.");
   }
 }
 

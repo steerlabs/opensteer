@@ -1,4 +1,4 @@
-import { applySetupRules } from "../access/setup.js";
+import { AlreadyOn, applySetupRules } from "../access/setup.js";
 import type { AccessView } from "@opensteer/client/access";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { DeviceInitialAccess, MachineSummary } from "@opensteer/protocol";
@@ -66,6 +66,8 @@ export interface ThisDevice {
   readonly step: DeviceSetupStep | null;
   /** Setup is saving, from the person's click until it lands on its next screen. */
   readonly settingUp: boolean;
+  /** Why setup changed nothing here though it finished: the computer was already on. */
+  readonly notice: string | null;
   readonly cause: DeviceStatusCause | null;
   readonly choice: DeviceSetupChoice | null;
   readonly openSetup: () => void;
@@ -128,6 +130,7 @@ export function useThisDeviceLifecycle(input: {
 
   const [step, setStep] = useState<DeviceSetupStep | null>(null);
   const [settingUp, setSettingUp] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [cause, setCause] = useState<FinishSetupCause | null>(null);
   const [choice, setChoice] = useState<DeviceSetupChoice | null>(null);
   const opened = useRef<string | null>(null);
@@ -185,6 +188,7 @@ export function useThisDeviceLifecycle(input: {
       if (!bridge || !deploymentId) return;
       setChoice(next);
       setCause(null);
+      setNotice(null);
       // Held until setup lands on its next screen, so nothing on this one changes meanwhile.
       setSettingUp(true);
       try {
@@ -221,8 +225,14 @@ export function useThisDeviceLifecycle(input: {
               };
             },
             applyAccess: async (runnerId, access) => {
-              if (next.rules) await applySetupRules(hostClient, next.rules, runnerId);
-              else await applyDeviceAccess(hostClient, runnerId, access);
+              if (!next.rules) {
+                await applyDeviceAccess(hostClient, runnerId, access);
+                return;
+              }
+              await applySetupRules(hostClient, next.rules, runnerId).catch((error: unknown) => {
+                if (!(error instanceof AlreadyOn)) throw error;
+                setNotice(error.words);
+              });
             },
           },
           { name: next.name, access: next.access, devicesAvailable, homeName, enrolledRunnerId },
@@ -303,6 +313,7 @@ export function useThisDeviceLifecycle(input: {
     devicesAvailable,
     step,
     settingUp,
+    notice,
     cause:
       mainBindFailure ??
       (record?.state === "active" &&

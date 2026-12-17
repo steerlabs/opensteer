@@ -225,6 +225,11 @@ function AddComputer({
         </p>
       )}
       <ErrorNotice message={failure} />
+      {phase === "added" && device.notice ? (
+        <p className="setup-frame__note" role="status">
+          {device.notice}
+        </p>
+      ) : null}
       {choosing ? (
         <Dialog
           footer={
