@@ -84,6 +84,16 @@ export function createControlPlaneAuth(
     transaction: true,
     type: "postgres",
   } as unknown as BetterAuthOptions["database"];
+  /**
+   * Whether an Account is the synthetic purchase's. Better Auth looks it up in the transaction it
+   * has open: a first sign-in makes the person and their account in one, and asking the pool for
+   * a second connection there would let a few people signing up at once block each other.
+   */
+  const isSyntheticPurchase = async (userId: string): Promise<boolean> => {
+    const { internalAdapter } = await auth.$context;
+    const user = await internalAdapter.findUserById(userId);
+    return (user as { syntheticAt?: Date | null } | null)?.syntheticAt != null;
+  };
   const auth = betterAuth({
     account: {
       // Account records can predate their first Google sign-in, so the trusted
@@ -144,13 +154,7 @@ export function createControlPlaneAuth(
           // The synthetic purchase's Account signs in only through its own sign-in: no Google,
           // Apple or other sign-in is ever linked into it, whoever holds that email.
           before: async (account) => {
-            const user = await database
-              .selectFrom("users")
-              .select("syntheticAt")
-              .where("id", "=", account.userId as never)
-              .executeTakeFirst();
-            if (user?.syntheticAt) return false;
-            return undefined;
+            return (await isSyntheticPurchase(account.userId)) ? false : undefined;
           },
         },
       },
@@ -160,12 +164,7 @@ export function createControlPlaneAuth(
           // for it, never Google, Apple or a provider link however it came to exist.
           before: async (session, context) => {
             if (context?.path === appReviewSignInPath) return undefined;
-            const user = await database
-              .selectFrom("users")
-              .select("syntheticAt")
-              .where("id", "=", session.userId as never)
-              .executeTakeFirst();
-            if (user?.syntheticAt) return false;
+            if (await isSyntheticPurchase(session.userId)) return false;
             const signInProvider = signInProviderFromAuthContext(context);
             return signInProvider ? { data: { ...session, signInProvider } } : undefined;
           },
