@@ -1,5 +1,7 @@
 // The public release runner has Node, Docker and kubectl, but no workspace install.
 // Never accept a Kubernetes patch, a command, or raw key material from the release input.
+import { createHash } from "node:crypto";
+import { isIPv4 } from "node:net";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -14,6 +16,135 @@ const api = "workspace-v1";
 const code = "account-extension-code";
 const modulePath = "/var/run/opensteer-account-extension";
 const clean = { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] };
+
+const connectionVolume = "account-extension-connection";
+const connectionMarker = "opensteer.dev/" + connectionVolume;
+const fingerprint = (s) => createHash("sha256").update(s).digest("hex").slice(0, 20);
+
+function readConnection({ name, settings, connection, project, secretProviderClass }, directory) {
+  if (!connection) return;
+  const { slug, origin, domain, egress, withdraw, ...files } = connection;
+  if (withdraw !== undefined) {
+    requireRelease(Object.keys(connection).length === 1 && /^[0-9a-f]{20}$/u.test(withdraw));
+    return { withdraw };
+  }
+  const validDns = (s) =>
+    s && s.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(s);
+  const service = new URL(origin);
+  const address = egress?.split("/")[0];
+  const port = Number(service.port || 443);
+  requireRelease(
+    slug &&
+      /^[a-z][a-z0-9]{1,19}$/u.test(slug) &&
+      name !== "account" &&
+      service.protocol === "https:" &&
+      (service.origin === origin || (!service.port && origin === service.origin + ":443")) &&
+      validDns(service.hostname) &&
+      port > 0 &&
+      validDns(domain) &&
+      isIPv4(address) &&
+      egress === address + "/32" &&
+      address !== process.env.ACCOUNT_CLOUD_SQL_PRIVATE_IP &&
+      /^(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\./u.test(address),
+  );
+  const prefix = "OPENSTEER_" + name.toUpperCase() + "_" + slug.toUpperCase() + "_";
+  const env = [
+    { name: prefix + "CONTROLLER", value: service.origin },
+    { name: prefix + "DOMAIN", value: domain },
+  ];
+  const template =
+    readFileSync(join(directory, "account.yaml"), "utf8") +
+    readFileSync(join(directory, "account.env"), "utf8");
+  requireRelease(env.every((e) => !Object.hasOwn(settings, e.name) && !template.includes(e.name)));
+
+  const refs = Object.entries(files).sort(([a], [b]) => (a === b ? 0 : a < b ? -1 : 1));
+  requireRelease(refs.length >= 1 && refs.length <= 8);
+  const resources = new Set();
+  let owner;
+  let secrets = "";
+  const layout = [];
+  for (const [key, value] of refs) {
+    const leaf = /^file\.([a-z][a-z0-9_-]{0,39}(?:\.[a-z0-9]{1,12})?)$/u.exec(key)?.[1];
+    const match =
+      /^projects\/([a-z][-a-z0-9]{4,28}[a-z0-9])\/secrets\/([a-z][-a-z0-9]{0,99})\/versions\/[1-9]\d{0,18}$/u.exec(
+        value,
+      );
+    requireRelease(
+      leaf &&
+        match &&
+        match[1] !== project &&
+        (!owner || match[1] === owner) &&
+        match[2].startsWith(name + "-" + slug + "-") &&
+        !match[2].endsWith("-") &&
+        !resources.has(match[2]),
+    );
+    owner = match[1];
+    resources.add(match[2]);
+    layout.push([leaf, match[2]]);
+    secrets += '- resourceName: "' + value + '"\n  path: "' + leaf + '"\n';
+  }
+  // Pin the destination and resource names across upgrades. Changing only
+  // the numeric versions produces a new immutable class for the same route.
+  const id = fingerprint(
+    JSON.stringify([name, slug, service.origin, domain, egress, owner, layout]),
+  );
+  const providerClass = "account-connection-" + id + "-" + fingerprint(secrets);
+  requireRelease(providerClass !== secretProviderClass);
+  return {
+    id,
+    env,
+    providerClass,
+    secrets,
+    mountPath: "/var/run/opensteer-" + name + "-" + slug,
+    rule: {
+      to: [{ ipBlock: { cidr: egress } }],
+      ports: [{ protocol: "TCP", port }],
+    },
+  };
+}
+
+function stageConnection(work, connection, overlay, patch, namespace, pod, container) {
+  const { env, id, providerClass, secrets, mountPath, rule } = connection;
+  verifyMount(providerClass, secrets);
+  const key = {
+    apiVersion: "secrets-store.csi.x-k8s.io/v1",
+    kind: "SecretProviderClass",
+    metadata: { name: providerClass, namespace },
+    spec: { provider: "gke", parameters: { secrets } },
+  };
+  writeFileSync(join(work, "connection.json"), JSON.stringify(key));
+  overlay.resources.push("connection.json");
+  patch.push(
+    {
+      op: "add",
+      path: "/metadata/annotations/opensteer.dev~1account-extension-connection",
+      value: id,
+    },
+    ...env.map((value) => ({ op: "add", path: container + "/env/-", value })),
+    {
+      op: "add",
+      path: container + "/volumeMounts/-",
+      value: { name: connectionVolume, mountPath, readOnly: true },
+    },
+    {
+      op: "add",
+      path: pod + "/volumes/-",
+      value: {
+        name: connectionVolume,
+        csi: {
+          driver: "secrets-store-gke.csi.k8s.io",
+          readOnly: true,
+          volumeAttributes: { secretProviderClass: providerClass },
+        },
+      },
+    },
+  );
+  overlay.patches[0].patch = JSON.stringify(patch);
+  overlay.patches.push({
+    target: { kind: "NetworkPolicy", name: "account", namespace },
+    patch: JSON.stringify([{ op: "add", path: "/spec/egress/-", value: rule }]),
+  });
+}
 
 // An authorized immutable extension can serve subsequent public revisions. It
 // never supplies the Account executable, migration registry or release stamp.
@@ -36,20 +167,26 @@ function readConfig(text, source, directory) {
   const object = (v) => v && typeof v === "object" && !Array.isArray(v);
   requireRelease(
     object(data) &&
-      Object.keys(data).length === fields.length + 1 &&
+      Object.keys(data).length === fields.length + 1 + Number(Object.hasOwn(data, "connection")) &&
+      (data.connection === undefined || object(data.connection)) &&
       fields.every((field) => typeof data[field] === "string") &&
       object(data.settings),
   );
   const { name, revision, image, version, keyVersion, settings } = data;
   const entries = Object.entries(settings);
-  // All fields are strings except the single nested settings object. Count
+  const connection = Object.values(data.connection ?? {});
+  // Only settings and the optional connection are flat maps. Count
   // raw string tokens too, as JSON.parse ignores duplicate member names.
   requireRelease(
     data.api === api &&
       /^[a-z][a-z0-9]{1,19}$/u.test(name) &&
       entries.length <= 32 &&
+      connection.every((value) => typeof value === "string") &&
       entries.every(([, value]) => typeof value === "string") &&
-      text.match(/"(?:[^"\\]|\\.)*"/gu)?.length === 1 + 2 * (fields.length + entries.length),
+      text.match(/"(?:[^"\\]|\\.)*"/gu)?.length ===
+        1 +
+          Number(Boolean(data.connection)) +
+          2 * (fields.length + entries.length + connection.length),
   );
   const releaseVersion = (v) =>
     /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.test(v) && v !== "0.0.0";
@@ -128,7 +265,7 @@ function readConfig(text, source, directory) {
                 /^(?:0|[1-9]\d{0,8})$/u.test(value))),
       ),
   );
-  return { ...data, mountPath };
+  return { ...data, mountPath, connection: readConnection(data, directory) };
 }
 
 function verifyImage({ image, revision: source, version, name }) {
@@ -173,6 +310,22 @@ const volume = "account-extension-key";
 const installName = "install-account-extension";
 function guardLive(live, config) {
   const pod = live.spec.template?.spec;
+  // An undo restores the template independently of the Deployment's
+  // annotations. Each surviving reference must agree with the reviewed
+  // route. An already completed withdrawal is safe to repeat.
+  const announced = live.metadata.annotations?.[connectionMarker];
+  const connection = pod?.volumes?.find((entry) => entry.name === connectionVolume);
+  if (announced !== undefined || connection) {
+    const mounted = connection?.csi?.volumeAttributes?.secretProviderClass;
+    const id = /^account-connection-([a-f0-9]{20})-[a-f0-9]{20}$/u.exec(mounted)?.[1];
+    const selected = config?.connection?.id ?? config?.connection?.withdraw;
+    requireRelease(
+      selected &&
+        (announced === undefined || announced === selected) &&
+        (!connection || id === selected),
+      "Live Account connection differs. Review the connection before replacement.",
+    );
+  }
   const active = live.metadata.annotations?.[marker];
   const expectedKey = live.metadata.annotations?.[marker + "-key"];
   const account = pod?.containers?.find((entry) => entry.name === "account");
@@ -367,6 +520,19 @@ function stage(work, config) {
       { target: { kind: "Deployment", name: "account", namespace }, patch: JSON.stringify(patch) },
     ],
   };
+  if (config.connection?.id)
+    stageConnection(work, config.connection, overlay, patch, namespace, pod, container);
+  // Omit the policy from the first apply. A rollout undo restores only
+  // the pod template, so the old pods must keep their live egress rule.
+  if (config.connection?.withdraw)
+    overlay.patches.push({
+      patch: JSON.stringify({
+        $patch: "delete",
+        apiVersion: "networking.k8s.io/v1",
+        kind: "NetworkPolicy",
+        metadata: { name: "account", namespace },
+      }),
+    });
   writeFileSync(join(work, "key.json"), JSON.stringify(key));
   writeFileSync(join(work, "kustomization.yaml"), JSON.stringify(overlay));
 }
@@ -403,7 +569,7 @@ function main() {
   validateRuntimeMount(config, directory);
   verifyImage(config);
   stage(work, config);
-  process.stdout.write(api);
+  process.stdout.write(config.connection?.withdraw ? "withdraw" : api);
 }
 
 if (import.meta.main !== false)
