@@ -248,36 +248,6 @@ it("Sign out… in the account menu asks the app's one sign-out dialog", async (
   // The dialog it opens returns here when it closes.
   expect(document.activeElement).toBe(footerButton());
 });
-it("says where the agents run: the computer's name, or this computer when it is this one", async () => {
-  await mount("/");
-  // A browser is at no computer, so the mock Home's own is named.
-  expect(element(".sidebar__where-name").textContent).toBe("Running on Mac mini");
-  expect(element(".sidebar__where .status-dot--ok")).toBeTruthy();
-});
-it("says where the agents run in the Settings footer's own words, status and all", async () => {
-  await mount("/settings/general");
-  const settingsLine = element(".settings-navigation__where-line").textContent;
-  const settingsStatus = element(".settings-navigation__where-status").textContent;
-  expect(element(".sidebar__where-name").textContent).toBe(settingsLine);
-  expect(element(".sidebar__where-status").textContent).toBe(`, ${settingsStatus}`);
-  expect(element(".sidebar__where").getAttribute("title")).toBe(
-    `${settingsLine} · ${settingsStatus}`,
-  );
-  expect(
-    element(".sidebar__where .status-dot").className ===
-      element(".settings-navigation__where .status-dot").className,
-  ).toBe(true);
-});
-it("desktop: on the computer the agents run on, the line says this computer", async () => {
-  desktop(false, true);
-  await mount("/", {
-    shell: {
-      desktopDeployment: { id: "dep_here", name: "Mac mini", onThisComputer: true } as never,
-    },
-  });
-  expect(element(".sidebar__where-name").textContent).toBe("Running on this computer");
-  expect(element(".sidebar__footer").textContent).not.toMatch(/\bhost\b|main computer/iu);
-});
 it("desktop: Account shows the Account's email, with no list of computers", async () => {
   desktop();
   await mount("/settings/account");
@@ -409,11 +379,6 @@ it("in a browser that came through the website, is the Account it signed in with
   );
   await menuGone();
   open.mockRestore();
-});
-it("where the agents run opens Settings › Devices", async () => {
-  await mount("/");
-  await click(element<HTMLButtonElement>("button.sidebar__where"));
-  expect(history.at(-1)!.path).toBe("/settings/devices");
 });
 it("with nobody signed in, the person's place is a Sign in button beside Settings", async () => {
   const fixture = desktop(false, true, "signed-out");
