@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, createReadStream } from "node:fs";
+import { constants, createReadStream, realpathSync } from "node:fs";
 import {
   copyFile,
   lstat,
@@ -57,7 +57,8 @@ const repoSchema = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u);
 const absolutePath = z
   .string()
   .refine(
-    (value) => path.isAbsolute(value) && path.resolve(value) === value && value !== "/",
+    (value) =>
+      path.isAbsolute(value) && path.resolve(value) === value && value !== path.parse(value).root,
     "Use a normalized absolute non-root path",
   );
 const hashSchema = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -575,14 +576,19 @@ export async function prepareWindows(
     });
     await checkUpdaterSignature(file);
   };
-  const temp = await mkdtemp(path.join(tmpdir(), "opensteer-windows-release-"));
+  // Canonicalize Win32 8.3 short paths (e.g. `RUNNER~1`) so electron-updater's
+  // `Get-AuthenticodeSignature` LiteralPath comparison matches the extracted path verbatim.
+  const temp = realpathSync.native(
+    await mkdtemp(path.join(tmpdir(), "opensteer-windows-release-")),
+  );
   let created = false;
   try {
     // mkdir without recursive deliberately refuses to overwrite prior release evidence.
     await mkdir(out);
     created = true;
+    const canonicalOut = realpathSync.native(out);
     // Freeze the input first, so every check below and the asset cover identical bytes.
-    const frozen = path.join(out, WINDOWS_INSTALLER_NAME);
+    const frozen = path.join(canonicalOut, WINDOWS_INSTALLER_NAME);
     await copyFile(installer, frozen, constants.COPYFILE_EXCL);
     await signed(frozen);
     const packages = (await archiveEntries(sevenZip, frozen, command)).filter(({ path: entry }) =>

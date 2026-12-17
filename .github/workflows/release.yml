@@ -435,6 +435,8 @@ jobs:
       OPENSTEER_WINDOWS_PUBLISHER_NAME: ${{ vars.OPENSTEER_WINDOWS_PUBLISHER_NAME }}
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      # Prevent Azure CLI from spawning detached telemetry uploaders that hold handles inside AZURE_CONFIG_DIR.
+      AZURE_CORE_COLLECT_TELEMETRY: "false"
     steps:
       # The runner context is unavailable in job env, so the path is set from a step.
       - name: Locate release phase timings
@@ -567,8 +569,48 @@ jobs:
           if ($signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
             throw "TrustedSigning is signed by $($signature.SignerCertificate.Subject), not Microsoft."
           }
-          $catalogStatus = Test-FileCatalog -Path $module.ModuleBase -CatalogFilePath $catalog -FilesToSkip 'PSGetModuleInfo.xml','catalog.cat','*.nuspec','*.nupkg'
-          if ($catalogStatus -ne 'Valid') { throw "TrustedSigning's catalog verification returned $catalogStatus." }
+          # TrustedSigning 0.5.8's catalog.cat records flat basenames instead of subdirectory paths
+          # (and duplicates SHA-1/SHA-256 entries), so Test-FileCatalog always returns ValidationFailed.
+          # Pin the SHA-256 tree of all 15 module files (catalog.cat + the 14 files hashed inside that
+          # Microsoft-signed catalog), failing closed on any missing, modified, or unexpected file.
+          $expectedTreeHash = 'd9952b76523978a408e98aea229256bdb3653ace9296a8dbc057edb05d79dba0'
+          $queue = New-Object 'System.Collections.Generic.Queue[object]'
+          $queue.Enqueue([pscustomobject]@{ Path = (Resolve-Path -LiteralPath $module.ModuleBase).ProviderPath; Prefix = '' })
+          $entries = New-Object 'System.Collections.Generic.List[string]'
+          while ($queue.Count -gt 0) {
+            $current = $queue.Dequeue()
+            foreach ($item in @(Get-ChildItem -LiteralPath $current.Path -Force)) {
+              $rel = if ($current.Prefix) { "$($current.Prefix)/$($item.Name)" } else { $item.Name }
+              $rel = $rel.ToLowerInvariant()
+              if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Unexpected reparse point in TrustedSigning 0.5.8: $rel"
+              }
+              if ($item.PSIsContainer) {
+                $queue.Enqueue([pscustomobject]@{ Path = $item.FullName; Prefix = $rel })
+                continue
+              }
+              if ($rel -eq 'psgetmoduleinfo.xml') { continue }
+              $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($rel -eq 'trustedsigning.nuspec') {
+                if ($hash -ne '0b37286ac8425fb6e08961e82491a170307dd8b3a820edb2a73af44ac81a2d26') {
+                  throw "TrustedSigning.nuspec digest mismatch: $hash"
+                }
+                continue
+              }
+              $entries.Add("$rel=$hash")
+            }
+          }
+          $entries.Sort([Collections.Generic.IComparer[string]][StringComparer]::Ordinal)
+          $manifest = ($entries -join "`n") + "`n"
+          $sha256 = [Security.Cryptography.SHA256]::Create()
+          try {
+            $treeHash = [BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($manifest))).Replace('-', '').ToLowerInvariant()
+          } finally {
+            $sha256.Dispose()
+          }
+          if ($treeHash -ne $expectedTreeHash) {
+            throw "TrustedSigning 0.5.8 content digest mismatch: got $treeHash ($($entries -join '; '))"
+          }
       - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -591,10 +633,22 @@ jobs:
         shell: pwsh
         run: |
           # No session (a failed login) is the state this step ensures.
+          $env:AZURE_CORE_COLLECT_TELEMETRY = 'false'
           try { az logout *> $null } catch { }
           $config = if ($env:AZURE_CONFIG_DIR) { $env:AZURE_CONFIG_DIR } else { Join-Path $HOME '.azure' }
-          Remove-Item -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue
-          if (Test-Path -LiteralPath $config) { throw "Azure CLI state remains in $config." }
+          for ($attempt = 0; $attempt -lt 15 -and (Test-Path -LiteralPath $config); $attempt++) {
+            if ($attempt -eq 1) {
+              Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.ExecutablePath -like '*Azure\CLI2*' -or $_.CommandLine -like '*azure.cli*' } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            }
+            Remove-Item -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $config) { Start-Sleep -Seconds 1 }
+          }
+          if (Test-Path -LiteralPath $config) {
+            $remaining = @(Get-ChildItem -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName) -join ', '
+            throw "Azure CLI state remains in $config ($remaining)."
+          }
           $global:LASTEXITCODE = 0
       # Hosted runners run steps as an administrator, and PostgreSQL refuses one. The task
       # gets only the listed variables: no Azure or OIDC request variables reach the app.
@@ -616,7 +670,9 @@ jobs:
         run: |
           Set-Location (Join-Path $env:RUNNER_TEMP launch-tooling)
           $feedName = if ($env:OPENSTEER_RELEASE_TRACK -eq 'beta') { 'insider.yml' } else { 'latest.yml' }
-          pnpm desktop:public-release prepare-windows --channel "$env:OPENSTEER_RELEASE_TRACK" `
+          # `pnpm <script>` quotes extra args with JSON.stringify on Windows, doubling every `\`
+          # into `\\` and failing normalized-path checks; `pnpm exec` passes argv without rewriting.
+          pnpm exec tsx scripts/desktop-public-release.ts prepare-windows --channel "$env:OPENSTEER_RELEASE_TRACK" `
             --version "$env:OPENSTEER_RELEASE_VERSION" --source-sha "$env:OPENSTEER_SOURCE_REVISION" `
             --installer "$env:GITHUB_WORKSPACE\apps\desktop\release\Opensteer-win-x64-setup.exe" `
             --feed "$env:GITHUB_WORKSPACE\apps\desktop\release\$feedName" `
@@ -646,10 +702,22 @@ jobs:
         shell: pwsh
         run: |
           # No session (a failed login) is the state this step ensures.
+          $env:AZURE_CORE_COLLECT_TELEMETRY = 'false'
           try { az logout *> $null } catch { }
           $config = if ($env:AZURE_CONFIG_DIR) { $env:AZURE_CONFIG_DIR } else { Join-Path $HOME '.azure' }
-          Remove-Item -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue
-          if (Test-Path -LiteralPath $config) { throw "Azure CLI state remains in $config." }
+          for ($attempt = 0; $attempt -lt 15 -and (Test-Path -LiteralPath $config); $attempt++) {
+            if ($attempt -eq 1) {
+              Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.ExecutablePath -like '*Azure\CLI2*' -or $_.CommandLine -like '*azure.cli*' } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            }
+            Remove-Item -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $config) { Start-Sleep -Seconds 1 }
+          }
+          if (Test-Path -LiteralPath $config) {
+            $remaining = @(Get-ChildItem -LiteralPath $config -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName) -join ', '
+            throw "Azure CLI state remains in $config ($remaining)."
+          }
           $global:LASTEXITCODE = 0
   account:
     # The hosted Account service ships before the Beta that may depend on it.
