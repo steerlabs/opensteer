@@ -539,7 +539,7 @@ it("makes an older client's helper a screen-only phone, whose access is set afte
   expect(await revoked(helper)).toBe(true);
 });
 
-it("folds a helper's own row into the phone its app is, with its grants and tab, asking only when it widens", async () => {
+it("folds a helper's own row into the phone its app is, with its grants and tab, and set up again keeps its access", async () => {
   // A phone set up before phones were one device: the helper's row, and the app's.
   const helper = await screenHelper();
   const screenOnly = (await store.getRunnerHomeDeviceId(helper))!;
@@ -638,23 +638,35 @@ it("folds a helper's own row into the phone its app is, with its grants and tab,
   });
   expect(widens).toHaveBeenCalledTimes(1);
   expect((await device(app.deviceId)).accessPolicyRevision).toBe(revision);
-  // Raising it asks; not confirmed, nothing changes.
+  // Set up again, the phone keeps what the person chose: a wider access changes nothing and asks
+  // nothing, with its agents switched off too. Its access changes where the person chooses it.
+  const chosen = await device(app.deviceId);
+  await store.updateDeviceAccessPolicy({
+    deviceId: app.deviceId,
+    ownerId: fixture.userId,
+    allowDeployment: false,
+    expectedRevision: chosen.accessPolicyRevision,
+    policy: { ...chosen.accessPolicy, use: false },
+  });
+  const switchedOff = (await device(app.deviceId)).accessPolicyRevision;
   const refuse = vi.fn(async () => {
     throw new Error("Confirm it’s you to continue.");
   });
-  await expect(
-    store.attachPhoneScreen({
+  expect(
+    await store.attachPhoneScreen({
       ...actor(),
       runnerId: helper,
       target: { kind: "phone", deviceId: app.deviceId },
       access: "read-write",
       widens: refuse,
     }),
-  ).rejects.toThrow("Confirm");
+  ).toEqual({ deviceId: app.deviceId, mergedDeviceIds: [], removal: null });
+  expect(refuse).not.toHaveBeenCalled();
   expect(await screenApproval(app.deviceId)).toMatchObject({ computerAccess: "read" });
-  await attach("read-write");
-  expect(widens).toHaveBeenCalledTimes(2);
-  expect(await screenApproval(app.deviceId)).toMatchObject({ computerAccess: "read-write" });
+  expect(await device(app.deviceId)).toMatchObject({
+    accessPolicyRevision: switchedOff,
+    accessPolicy: { use: false },
+  });
 });
 
 it("keeps a helper that drives a phone beside its app on that phone, unless the app proves another", async () => {
@@ -679,7 +691,8 @@ it("keeps a helper that drives a phone beside its app on that phone, unless the 
       ...(proofDeviceId ? { proofDeviceId } : {}),
       widens,
     });
-  // Set up again as a new phone: the helper runs on the phone it drives, so that is the phone.
+  // Set up again as a new phone: the helper runs on the phone it drives, so that is the phone,
+  // and its screen, set up but off, stays off.
   expect(await attach({ kind: "new" })).toEqual({
     deviceId: pixel.deviceId,
     mergedDeviceIds: [],
@@ -687,8 +700,8 @@ it("keeps a helper that drives a phone beside its app on that phone, unless the 
   });
   expect(await drivers(pixel.deviceId)).toEqual(both);
   expect(await store.phoneDeviceIds(fixture.userId, "android")).toEqual(phones);
-  expect(await screenApproval(pixel.deviceId)).toMatchObject({ computerAccess: "read" });
-  expect(widens).toHaveBeenCalledTimes(1);
+  expect(await screenApproval(pixel.deviceId)).toBeUndefined();
+  expect(widens).not.toHaveBeenCalled();
   // Another phone, with nothing proving it is the one plugged in: refused, nothing moves.
   await expect(attach({ kind: "phone", deviceId: galaxy.deviceId })).rejects.toMatchObject({
     code: "conflict",
@@ -708,6 +721,9 @@ it("keeps a helper that drives a phone beside its app on that phone, unless the 
     { role: "self", runnerId: galaxy.runnerId },
   ]);
   expect(await drivers(pixel.deviceId)).toEqual([{ role: "self", runnerId: pixel.runnerId }]);
+  // Galaxy had no screen, so setting it up turned it on.
+  expect(await screenApproval(galaxy.deviceId)).toMatchObject({ computerAccess: "read" });
+  expect(widens).toHaveBeenCalledTimes(1);
 });
 
 it("turns screen control off on a phone whose app stays, and refuses it on a phone that is only its screen", async () => {

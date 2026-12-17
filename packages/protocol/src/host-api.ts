@@ -561,9 +561,10 @@ export type PhoneScreenEnrollment = z.infer<typeof PhoneScreenEnrollmentSchema>;
 /**
  * An Android screen helper already enrolled in this Home (`runnerId`) becomes the screen of
  * `target`, with `access`: setup run again on a paired helper, or a helper first paired as its
- * own phone joining the phone its Opensteer app is. A phone it leaves with no other driver is
- * folded into `target` (its agent grants and tabs move with it). Target `new`, for a helper that
- * is already a phone of its own, keeps that phone.
+ * own phone joining the phone its Opensteer app is. `access` turns on a phone whose screen this
+ * sets up; a phone whose screen is set up already keeps its access as it is. A phone it leaves
+ * with no other driver is folded into `target` (its agent grants and tabs move with it). Target
+ * `new`, for a helper that is already a phone of its own, keeps that phone.
  */
 export const PhoneScreenAttachCommandSchema = z.strictObject({
   type: z.literal("phone.screen.attach"),

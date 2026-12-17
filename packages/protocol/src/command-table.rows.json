@@ -4519,7 +4519,7 @@
     "runner.enrollment.createPhone screen.identityHash": "same class (widen-other + secret); a phone holding another is refused as a different phone",
     "runner.enrollment.createPhone screen.proof": "same class (widen-other + secret); a proof names the phone and must match the target",
     "runner.enrollment.createPhone screen.target.kind": "same class (widen-other + secret): a new phone or one this Home has",
-    "phone.screen.attach access": "same class (asks); raising access asks for presence in the handler, lowering never",
+    "phone.screen.attach access": "same class (asks); turning on a phone's new screen asks for presence in the handler, and a screen set up already keeps its access",
     "phone.screen.attach identityHash": "same class (asks); a phone holding another is refused as a different phone",
     "phone.screen.attach proof": "same class (asks); a proof names the phone and must match the target",
     "phone.screen.attach target.kind": "same class (asks): a new phone or one this Home has",

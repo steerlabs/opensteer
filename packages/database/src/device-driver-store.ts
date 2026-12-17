@@ -1330,8 +1330,10 @@ export async function attachRedeemedAndroidScreenInTransaction(
  * the locks it takes: the phone must still be one of the owner's Android phones holding no other
  * phone's identity, and each of `fold` a screen-only row of it. The rows fold into it, the helper
  * leaves `current`, every other helper on the phone is replaced and signed out, the phone keeps
- * the helper's identity and `access` turns it on. The caller has locked what ranks before the
- * phones' Runners: the grants and tabs of the rows folding.
+ * the helper's identity and `access` turns it on. A phone whose screen is set up already keeps its
+ * access and "Let agents use" as they are, as an iPhone set up again does: setup never changes
+ * what the person chose for it. The caller has locked what ranks before the phones' Runners: the
+ * grants and tabs of the rows folding.
  */
 async function attachAndroidScreenInTransaction(
   transaction: Transaction<DatabaseSchema>,
@@ -1362,6 +1364,11 @@ async function attachAndroidScreenInTransaction(
     [...(phoneId ? [phoneId] : []), ...(current ? [current] : []), ...fold],
     [input.runnerId],
   );
+  const setUpAlready =
+    phoneId !== null &&
+    slots.some(
+      (slot) => slot.deviceId === phoneId && slot.role === "screen" && slot.detachedAt === null,
+    );
   const screenPhone = (id: DeviceId, selfSlot: "none" | "any") =>
     requireScreenPhone(transaction, id, input.ownerId, input.deploymentId, {
       selfSlot,
@@ -1451,7 +1458,7 @@ async function attachAndroidScreenInTransaction(
     );
     removal = removal ? mergeRemovalEffects(removal, revoked) : revoked;
   }
-  if (input.access !== undefined)
+  if (input.access !== undefined && !setUpAlready)
     await turnOnPhoneScreenInTransaction(transaction, {
       deviceId,
       access: input.access,
@@ -1481,8 +1488,9 @@ export interface PhoneScreenChange {
 }
 
 /**
- * An Android screen helper becomes the screen of the phone it is, with `access`: setup run again
- * on a paired helper, or a helper first paired as its own phone joining the phone its app is.
+ * An Android screen helper becomes the screen of the phone it is, with `access` when that sets its
+ * screen up: setup run again on a paired helper, which keeps the access the phone has, or a helper
+ * first paired as its own phone joining the phone its app is.
  * The row it leaves, when nothing else drives it, is the same phone and folds into this one (its
  * screen approval, the agents' grants of it and its tab move); rows carrying its identity fold
  * too. Two rules keep the phone a helper is on: a new phone, for a helper that is a phone of its

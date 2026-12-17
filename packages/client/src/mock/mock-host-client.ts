@@ -13148,7 +13148,8 @@ class MockHostState {
   /**
    * Android screen control becomes `target`'s screen, as the Home attaches it when its app
    * redeems a screen enrollment or `phone.screen.attach` names it: with `access`, the phone on for
-   * agents, and a phone the app was alone on folded into it.
+   * agents, and a phone the app was alone on folded into it. A phone whose screen is set up
+   * already keeps its access and agents switch as they are.
    */
   attachPhoneScreen(input: {
     readonly runnerId: string;
@@ -13164,14 +13165,19 @@ class MockHostState {
     const folded = before && !phoneHasApp(mockDeviceMachine(before)) ? before : null;
     const name = target?.name ?? folded?.name ?? input.name ?? "Android phone";
     const deviceId = DeviceIdSchema.parse(target?.id ?? `dev_${crypto.randomUUID()}`);
+    const own = target ? mockDeviceMachine(target) : null;
+    const setUpAlready = own !== null && hasAndroidScreen(own);
+    const access: PhoneScreenAccess = setUpAlready
+      ? (own.capabilities?.find(({ id }) => id === "apps")?.level ?? null)
+      : input.access;
     const built = mockPhone({
       id: deviceId,
       name,
       platform: "android",
       app: null,
-      screen: { runnerId, runnerName: name, access: input.access },
+      screen: { runnerId, runnerName: name, access },
+      ...(setUpAlready && own.access ? { use: deviceAllowed(own.access.policy).use } : {}),
     });
-    const own = target ? mockDeviceMachine(target) : null;
     const screen = built.drivers!.find(({ role }) => role === "screen")!;
     const phone: MachineSummary = own
       ? {
@@ -13188,11 +13194,13 @@ class MockHostState {
           computerUse: built.computerUse,
           allowedModules: [...new Set([...own.allowedModules, ...built.allowedModules])],
           modules: { ...own.modules, ...built.modules },
-          access: own.access && {
-            ...own.access,
-            revision: own.access.revision + 1,
-            policy: { ...own.access.policy, use: true },
-          },
+          access: setUpAlready
+            ? own.access
+            : own.access && {
+                ...own.access,
+                revision: own.access.revision + 1,
+                policy: { ...own.access.policy, use: true },
+              },
         }
       : built;
     if (folded) this.#screenConnections.delete(folded.id);
@@ -13203,7 +13211,7 @@ class MockHostState {
         phone,
       ],
     });
-    if (input.access) this.setScreenAccess(deviceId, input.access);
+    if (access && !setUpAlready) this.setScreenAccess(deviceId, access);
     return deviceId;
   }
 
