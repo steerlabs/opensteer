@@ -17,6 +17,19 @@ const mocks = await vi.hoisted(async () => {
       logger: null,
     }),
     native: new EventEmitter(),
+    net: {
+      fetch: vi.fn(async (url: string) => {
+        if (url.includes("/releases.atom")) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><link href="https://github.com/steerlabs/opensteer/releases/tag/v9.9.9-insider"/></entry></feed>',
+          };
+        }
+        return { ok: true, status: 200, text: async () => "version: 9.9.9-insider\n" };
+      }),
+    },
     power: new EventEmitter(),
     AppImageUpdater: class {},
     DebUpdater: class {},
@@ -25,6 +38,7 @@ const mocks = await vi.hoisted(async () => {
 vi.mock("electron", () => ({
   app: mocks.app,
   autoUpdater: mocks.native,
+  net: mocks.net,
   powerMonitor: mocks.power,
 }));
 vi.mock("electron-updater", () => ({
@@ -390,6 +404,8 @@ it("waits out an old check, clears its offer before saving, and never downloads 
   );
   const checking = updater.check();
   const switching = updater.setChannel("stable");
+  expect(save).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
   expect(save).not.toHaveBeenCalled();
   mocks.updater.checkForUpdates.mockRejectedValueOnce(new Error("offline"));
   finish(offer("0.1.430"));
@@ -1635,6 +1651,7 @@ describe("following the account's main computer", () => {
     expect(mocks.updater.setFeedURL).toHaveBeenCalledWith({
       provider: "generic",
       url: "https://github.com/steerlabs/opensteer/releases/download/desktop-v0.1.400/",
+      useMultipleRangeRequest: false,
     });
     expect((mocks.updater as { channel?: unknown }).channel).toBe("latest");
     expect(mocks.updater.downloadUpdate).toHaveBeenCalledOnce();
@@ -1711,6 +1728,7 @@ describe("following the account's main computer", () => {
     expect(mocks.updater.setFeedURL).toHaveBeenCalledWith({
       provider: "generic",
       url: "https://github.com/steerlabs/opensteer/releases/download/v0.1.400-insider/",
+      useMultipleRangeRequest: false,
     });
     expect((mocks.updater as { channel?: unknown }).channel).toBe("insider");
     await expect(updater.setChannel("stable")).rejects.toThrow(
@@ -1748,6 +1766,7 @@ describe("following the account's main computer", () => {
     expect(mocks.updater.setFeedURL).toHaveBeenLastCalledWith({
       provider: "generic",
       url: "https://github.com/steerlabs/opensteer/releases/download/desktop-v0.1.401/",
+      useMultipleRangeRequest: false,
     });
     expect(updater.state()).toMatchObject({ status: "downloaded", availableVersion: "0.1.401" });
   });
@@ -1885,6 +1904,7 @@ describe("following the account's main computer", () => {
     expect(mocks.updater.setFeedURL).toHaveBeenLastCalledWith({
       provider: "generic",
       url: "https://github.com/steerlabs/opensteer/releases/download/v0.1.400-insider/",
+      useMultipleRangeRequest: false,
     });
     await expect(updater.setChannel("stable")).rejects.toThrow("set on Studio");
   });
@@ -1923,6 +1943,81 @@ describe("following the account's main computer", () => {
     expect(mocks.updater.setFeedURL).toHaveBeenLastCalledWith(
       expect.objectContaining({ provider: "github" }),
     );
+  });
+
+  it("resolves unpinned Beta to the newest platform-compatible Insider feed and resets to GitHub on Stable", async () => {
+    const save = vi.fn(async () => undefined);
+    const resolveInsiderVersion = vi.fn<
+      () => Promise<{
+        readonly version: string | null;
+        readonly latestObservedVersion: string | null;
+      }>
+    >(async () => ({
+      version: "0.1.410-insider",
+      latestObservedVersion: "0.1.411-insider",
+    }));
+    const updater = new DesktopUpdater({
+      updates: insider,
+      preference: { channel: "beta", save },
+      resolveInsiderVersion,
+      log: vi.fn(),
+    });
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(offer("0.1.410-insider"));
+    await updater.check();
+    expect(resolveInsiderVersion).toHaveBeenCalledWith({
+      updates: insider,
+      currentVersion: "0.1.396",
+    });
+    expect(mocks.updater.setFeedURL).toHaveBeenLastCalledWith({
+      provider: "generic",
+      url: "https://github.com/steerlabs/opensteer/releases/download/v0.1.410-insider/",
+      useMultipleRangeRequest: false,
+    });
+    expect(updater.state()).toMatchObject({
+      channel: "beta",
+      status: "available",
+      availableVersion: "0.1.410-insider",
+    });
+
+    // When newer Insider releases exist only for other platforms, report up-to-date (not ahead).
+    resolveInsiderVersion.mockResolvedValueOnce({
+      version: null,
+      latestObservedVersion: "0.1.999-insider",
+    });
+    mocks.updater.checkForUpdates.mockClear();
+    await updater.check();
+    expect(mocks.updater.checkForUpdates).not.toHaveBeenCalled();
+    expect(updater.state()).toMatchObject({
+      channel: "beta",
+      status: "up-to-date",
+      availableVersion: null,
+      latestVersion: "0.1.396",
+    });
+
+    // Resolver failures surface through the sanitized check-failure path.
+    const onFailure = vi.fn();
+    const log = vi.fn();
+    const failingUpdater = new DesktopUpdater({
+      updates: insider,
+      preference: { channel: "beta", save },
+      resolveInsiderVersion: vi.fn(async () => {
+        throw new Error("network down");
+      }),
+      onFailure,
+      log,
+    });
+    await failingUpdater.check();
+    expect(log).toHaveBeenCalledWith("desktop.update.failed", { reason: "other" });
+    expect(onFailure).toHaveBeenCalledWith({ reason: "other", phase: "check" });
+
+    // Returning to Stable switches the provider back to GitHubProvider.
+    mocks.updater.checkForUpdates.mockResolvedValueOnce(current);
+    await updater.setChannel("stable");
+    expect(mocks.updater.setFeedURL).toHaveBeenLastCalledWith({
+      provider: "github",
+      owner: "steerlabs",
+      repo: "opensteer",
+    });
   });
 
   it("only reports whom it follows where this copy cannot update itself", async () => {

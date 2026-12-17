@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { access, copyFile, link, mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { app, autoUpdater as nativeUpdater, powerMonitor } from "electron";
+import { app, autoUpdater as nativeUpdater, net, powerMonitor } from "electron";
 import { AppImageUpdater, DebUpdater, autoUpdater } from "electron-updater";
 import {
   DesktopUpdateChannelSchema,
@@ -21,6 +21,11 @@ import {
   recordUpdateInstall,
   recordUpdateInstallFailed,
 } from "./update-install-record.js";
+import {
+  resolvePlatformInsiderVersion,
+  type InsiderFetch,
+  type ResolvedInsiderRelease,
+} from "./insider-release.js";
 import { z } from "zod";
 
 /**
@@ -599,8 +604,18 @@ export class DesktopUpdater {
   /** A restart to this version started moments ago and may still be installing. */
   #installPending: string | null = null;
   #installRecordRead: Promise<void> = Promise.resolve();
-  /** The pinned release electron-updater's provider points at; null for the staged config's. */
-  #providerPin: string | null = null;
+  /** The generic feed URL electron-updater's provider points at; null for the staged GitHub config. */
+  #providerFeedUrl: string | null = null;
+  readonly #onFailure:
+    | ((failure: {
+        readonly reason: "downgrade" | "other" | "signature";
+        readonly phase: "check" | "download";
+      }) => void)
+    | undefined;
+  readonly #resolveInsiderVersion: (options: {
+    readonly updates: Pick<DesktopUpdates, "owner" | "repo" | "host">;
+    readonly currentVersion: string;
+  }) => Promise<ResolvedInsiderRelease>;
   #following: Promise<void> | null = null;
   #followAgain = false;
   /** After a download of the followed release fails, reads of an unchanged one retry after this. */
@@ -629,10 +644,24 @@ export class DesktopUpdater {
       readonly reason: "downgrade" | "other" | "signature";
       readonly phase: "check" | "download";
     }) => void;
+    readonly resolveInsiderVersion?: (options: {
+      readonly updates: Pick<DesktopUpdates, "owner" | "repo" | "host">;
+      readonly currentVersion: string;
+    }) => Promise<ResolvedInsiderRelease>;
     readonly log: ShutdownLog;
   }) {
     this.#log = options.log;
     this.#updates = options.updates;
+    this.#onFailure = options.onFailure;
+    this.#resolveInsiderVersion =
+      options.resolveInsiderVersion ??
+      (({ updates, currentVersion }) =>
+        resolvePlatformInsiderVersion({
+          updates,
+          currentVersion,
+          compareSemver,
+          fetchImpl: ((url, init) => net.fetch(url, init)) as InsiderFetch,
+        }));
     this.#installRecordPath = options.installRecordPath;
     this.#preference = options.preference ?? { channel: "stable", save: async () => undefined };
     const unavailableReason = desktopUpdateUnavailableReason({
@@ -867,7 +896,46 @@ export class DesktopUpdater {
       throw new Error("Waiting for the version on the computer your agents run on.");
     this.#lastCheckAt = Date.now();
     this.#log("desktop.update.checking", {});
-    this.#applyFeed();
+    let resolvedInsiderUrl: string | null = null;
+    if (!this.#pin && this.#state.channel === "beta" && this.#updates) {
+      let resolved: ResolvedInsiderRelease;
+      try {
+        resolved = await this.#resolveInsiderVersion({
+          updates: this.#updates,
+          currentVersion: this.#state.currentVersion,
+        });
+      } catch (error) {
+        const reason = updateFailureReason(error);
+        this.#log("desktop.update.failed", { reason });
+        this.#onFailure?.({ reason, phase: "check" });
+        throw error;
+      }
+      if (resolved.version === null) {
+        const observed = resolved.latestObservedVersion;
+        const reportedVersion =
+          observed && supersedesVersion(this.#state.currentVersion, observed)
+            ? observed
+            : this.#state.currentVersion;
+        this.#checking = true;
+        try {
+          return {
+            isUpdateAvailable: false,
+            updateInfo: { version: reportedVersion },
+          } as Awaited<ReturnType<typeof autoUpdater.checkForUpdates>>;
+        } finally {
+          this.#checking = false;
+        }
+      }
+      resolvedInsiderUrl = desktopReleaseFeedUrl(this.#updates, resolved.version);
+      if (!resolvedInsiderUrl) {
+        const error = new Error(`Invalid Insider release version: ${resolved.version}`);
+        const reason = updateFailureReason(error);
+        this.#log("desktop.update.failed", { reason });
+        this.#onFailure?.({ reason, phase: "check" });
+        throw error;
+      }
+    }
+    this.#applyFeed(resolvedInsiderUrl);
     const feed = this.#feedKey();
     this.#checking = true;
     try {
@@ -1438,13 +1506,16 @@ export class DesktopUpdater {
    * Points electron-updater at the channel's feed, or while following at the one release the
    * main computer runs: its metadata file is named by that release's own channel.
    */
-  #applyFeed(): void {
+  #applyFeed(resolvedInsiderUrl: string | null = null): void {
     const track = this.#pin ? resolveDesktopAppBranding(this.#pin).track : this.#state.channel;
-    const url = this.#pin && this.#updates ? desktopReleaseFeedUrl(this.#updates, this.#pin) : null;
-    if (url && this.#providerPin !== this.#pin) {
-      autoUpdater.setFeedURL({ provider: "generic", url });
-      this.#providerPin = this.#pin;
-    } else if (!url && this.#providerPin !== null && this.#updates) {
+    const url =
+      this.#pin && this.#updates
+        ? desktopReleaseFeedUrl(this.#updates, this.#pin)
+        : resolvedInsiderUrl;
+    if (url && this.#providerFeedUrl !== url) {
+      autoUpdater.setFeedURL({ provider: "generic", url, useMultipleRangeRequest: false });
+      this.#providerFeedUrl = url;
+    } else if (!url && this.#providerFeedUrl !== null && this.#updates) {
       // The staged app-update.yml's provider; its signing and cache settings are read from disk.
       autoUpdater.setFeedURL({
         provider: "github",
@@ -1452,7 +1523,7 @@ export class DesktopUpdater {
         repo: this.#updates.repo,
         ...(this.#updates.host ? { host: this.#updates.host } : {}),
       });
-      this.#providerPin = null;
+      this.#providerFeedUrl = null;
     }
     autoUpdater.channel = track === "stable" ? "latest" : "insider";
     autoUpdater.allowPrerelease = track === "beta";
