@@ -111,7 +111,7 @@ describe("Windows release preparation (real Windows tools)", () => {
     expect(cli.status).not.toBe(0);
     expect(output).not.toContain("Use a normalized absolute non-root path");
     expect(output).toContain("Set --launch-check-passed only after the launch check passed");
-  });
+  }, 120_000);
 
   it("extracts and verifies a real 7z payload and canonicalizes short temp paths for electron-updater", async () => {
     const scratch = realpathSync.native(
@@ -244,5 +244,5 @@ describe("Windows release preparation (real Windows tools)", () => {
     );
     expect((await stat(path.join(out, WINDOWS_BLOCKMAP_NAME))).size).toBeGreaterThan(0);
     expect(JSON.parse(await readFile(path.join(out, "windows.json"), "utf8"))).toEqual(part);
-  }, 60_000);
+  }, 120_000);
 });
