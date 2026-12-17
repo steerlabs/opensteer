@@ -170,12 +170,17 @@ async function installedLaunchCheck(installerPath) {
   });
   if (uninstall.error) throw new Error(`The uninstaller did not run: ${uninstall.error.message}`);
   if (uninstall.status !== 0) throw new Error(`The uninstaller exited with ${uninstall.status}.`);
-  // The uninstaller removes its entry last, after the files.
+  // The uninstaller removes its entry last, after the files. Skip Authenticode checks while
+  // polling so `Test-Path` / `Get-AuthenticodeSignature` never hit `STATUS_DELETE_PENDING`
+  // (`Access is denied`) on binaries the background NSIS uninstaller is actively deleting.
   const deadline = Date.now() + 3 * 60_000;
-  let remaining = inspect("installation", { executable, uninstaller });
-  while ((remaining.uninstall.length > 0 || existsSync(executable)) && Date.now() < deadline) {
+  let remaining = inspect("installation", { executable, uninstaller, checkSignatures: false });
+  while (
+    (remaining.uninstall.length > 0 || remaining.shortcuts.length > 0 || existsSync(executable)) &&
+    Date.now() < deadline
+  ) {
     await sleep(1_000);
-    remaining = inspect("installation", { executable, uninstaller });
+    remaining = inspect("installation", { executable, uninstaller, checkSignatures: false });
   }
   if (existsSync(executable)) throw new Error(`The uninstaller left ${executable}.`);
   if (remaining.uninstall.length > 0) throw new Error("The uninstaller left its uninstall entry.");
@@ -507,17 +512,21 @@ function inspect(subject, paths = {}) {
       : [
           "$uninstallKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'",
           "$entries = [object[]]@(Get-ChildItem -LiteralPath $uninstallKey -ErrorAction SilentlyContinue | " +
-            "ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } | " +
+            "ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue } | " +
             "Where-Object { ([string]$_.UninstallString).StartsWith([char]34 + $env:OPENSTEER_SMOKE_UNINSTALLER + [char]34, [StringComparison]::OrdinalIgnoreCase) } | " +
             "ForEach-Object { [pscustomobject]@{ displayName = [string]$_.DisplayName; " +
             "displayVersion = [string]$_.DisplayVersion; quietUninstallString = [string]$_.QuietUninstallString } })",
           "$shell = New-Object -ComObject WScript.Shell",
           "$shortcuts = [string[]]@(Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Programs')) -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | " +
-            "Where-Object { [string]::Equals($shell.CreateShortcut($_.FullName).TargetPath, $env:OPENSTEER_SMOKE_EXECUTABLE, [StringComparison]::OrdinalIgnoreCase) } | " +
+            "Where-Object { try { [string]::Equals($shell.CreateShortcut($_.FullName).TargetPath, $env:OPENSTEER_SMOKE_EXECUTABLE, [StringComparison]::OrdinalIgnoreCase) } catch { $false } } | " +
             "ForEach-Object { $_.FullName })",
           "$signatures = [ordered]@{}",
-          "foreach ($file in @($env:OPENSTEER_SMOKE_EXECUTABLE, $env:OPENSTEER_SMOKE_UNINSTALLER)) { " +
-            "if (Test-Path -LiteralPath $file) { $signatures[[IO.Path]::GetFileName($file)] = [string](Get-AuthenticodeSignature -LiteralPath $file).Status } }",
+          ...(paths.checkSignatures === false
+            ? []
+            : [
+                "foreach ($file in @($env:OPENSTEER_SMOKE_EXECUTABLE, $env:OPENSTEER_SMOKE_UNINSTALLER)) { " +
+                  "if (Test-Path -LiteralPath $file -ErrorAction SilentlyContinue) { $signatures[[IO.Path]::GetFileName($file)] = [string](Get-AuthenticodeSignature -LiteralPath $file).Status } }",
+              ]),
           "[pscustomobject]@{ uninstall = $entries; shortcuts = $shortcuts; signatures = [pscustomobject]$signatures }",
         ].join("; ");
   const result = spawnSync(
