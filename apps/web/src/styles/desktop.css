@@ -426,15 +426,6 @@ html.electron-shell .workspace__middle:has(> .tab-strip) .place .surface-row {
   border-top: 1px solid var(--line);
 }
 
-/* The Account strip stays below the deployments rather than among them. */
-.onboarding .pop-foot {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--sheen) var(--fill-plate);
-  border-color: var(--rim-plate);
-  box-shadow: var(--edge-plate);
-}
-
 /* The narrowed credential disclosure: one quiet line, only when a saved
    sign-in exists and could not be read. */
 .desktop-directory__account-note {

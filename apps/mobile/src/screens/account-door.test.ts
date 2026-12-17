@@ -10,13 +10,14 @@ import {
   deploymentOpenLabel,
   deploymentsPresentation,
   eligibleSingletonDeployment,
+  shownDeployments,
 } from "./account-door.js";
 
 function row(input: Partial<DeploymentRow> = {}): DeploymentRow {
   return {
     accountManaged: true,
     deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
-    kindLabel: "Mac",
+    kindLabel: "Computer",
     name: "Tim's MacBook Pro",
     origin: "https://mac.example.com",
     signIn: null,
@@ -132,6 +133,57 @@ describe("Deployments presentation", () => {
     ).toBe("unreachable");
   });
 
+  it("says why the account's one Opensteer can't open instead of offering setup or opening it to fail", () => {
+    const opensteer = {
+      cantOpen: "unreachable" as const,
+      deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000001"),
+      kind: "computer" as const,
+      name: "Studio",
+    };
+    const ready = {
+      directoryStatus: "ready" as const,
+      hasAccountIdentity: true,
+      signInRequired: true,
+      unavailableCount: 0,
+    };
+    // Its row is left out of the list (only its own computer can open it): no first-time setup.
+    expect(
+      deploymentsPresentation({
+        ...ready,
+        destination: { kind: "cant-open", opensteer },
+        rows: [],
+      }),
+    ).toBe("unreachable");
+    // Still shown, as the one open: said as such, never opened only to fail.
+    for (const cantOpen of ["unreachable", "paused"] as const)
+      expect(
+        deploymentsPresentation({
+          ...ready,
+          destination: { kind: "cant-open", opensteer: { ...opensteer, cantOpen } },
+          rows: [row({ remoteAccessOff: true })],
+        }),
+      ).toBe("unreachable");
+    // Asleep opens, and waits there for it to wake.
+    expect(
+      deploymentsPresentation({
+        ...ready,
+        destination: { kind: "cant-open", opensteer: { ...opensteer, cantOpen: "asleep" } },
+        rows: [row()],
+      }),
+    ).toBe("opening");
+    // No Opensteer yet, but a Cloud Computer of theirs being set up or stopped: said, never
+    // first-time setup.
+    for (const destination of [
+      { kind: "cloud-setup" },
+      { kind: "cloud-stopped", cloudReason: null },
+    ] as const)
+      expect(deploymentsPresentation({ ...ready, destination, rows: [] })).toBe("unreachable");
+    // Truly none: the empty setup state.
+    expect(deploymentsPresentation({ ...ready, destination: { kind: "where" }, rows: [] })).toBe(
+      "signed-in-empty",
+    );
+  });
+
   it("lists entries when more than one openable entry is still held", () => {
     const first = row();
     const second = row({
@@ -147,6 +199,41 @@ describe("Deployments presentation", () => {
         unavailableCount: 0,
       }),
     ).toBe("list");
+  });
+});
+
+describe("which places are shown", () => {
+  const mac = row();
+  const legacy = row({
+    deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000003"),
+    name: "Old MacBook",
+    status: "unavailable",
+    remoteAccessOff: true,
+  });
+  const asleep = row({
+    deploymentId: DeploymentIdSchema.parse("dep_00000000-0000-4000-8000-000000000004"),
+    name: "Studio Mac",
+    status: "unavailable",
+  });
+
+  it("leaves out a place only its own computer can open, so one Mac opens without a list", () => {
+    const shown = shownDeployments([mac, legacy], null);
+    expect(shown).toEqual([mac]);
+    expect(eligibleSingletonDeployment(shown)).toBe(mac);
+    expect(
+      deploymentsPresentation({
+        directoryStatus: "ready",
+        hasAccountIdentity: true,
+        signInRequired: false,
+        rows: shown,
+        unavailableCount: 0,
+      }),
+    ).toBe("opening");
+  });
+
+  it("keeps it while it is the one open, and keeps a sleeping Mac", () => {
+    expect(shownDeployments([mac, legacy], legacy.deploymentId)).toEqual([mac, legacy]);
+    expect(shownDeployments([mac, asleep], null)).toEqual([mac, asleep]);
   });
 });
 

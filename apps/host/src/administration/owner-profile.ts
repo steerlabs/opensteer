@@ -1,5 +1,6 @@
 import type {
   AccountProfile,
+  HostOwnerProfile,
   UpdateAccountProfileRequest,
 } from "@opensteer/control-plane-protocol";
 import { OpensteerError, type PersonName, type UserId } from "@opensteer/core";
@@ -14,7 +15,8 @@ import type { Kysely } from "kysely";
 
 /** The linked Account as this Host reaches it; null while no link is active. */
 export interface OwnerProfileAccount {
-  readOwnerProfile(): Promise<{ account: OwnerNameLink; profile: AccountProfile } | null>;
+  /** With the Account's email, when the Account sends it. */
+  readOwnerProfile(): Promise<{ account: OwnerNameLink; profile: HostOwnerProfile } | null>;
   /** Refused with `conflict` unless the live link is to `subject`'s Account. */
   updateOwnerProfile(
     request: UpdateAccountProfileRequest,
@@ -159,11 +161,13 @@ export class OwnerProfileService {
     return null;
   }
 
-  async #apply(account: OwnerNameLink, profile: AccountProfile) {
+  /** A rename's answer carries no email: the one already kept stays. */
+  async #apply(account: OwnerNameLink, profile: AccountProfile | HostOwnerProfile) {
     const applied = await this.#store.applyAccount({
       account,
       name: profile.name,
       revision: profile.revision,
+      ...("email" in profile && profile.email ? { email: profile.email } : {}),
     });
     if (applied.changed) this.#changed();
     return applied;
@@ -186,6 +190,7 @@ export function ownerProfileView(profile: OwnerProfile): OwnerProfileView {
     name: profile.name,
     accountBacked: profile.account !== null,
     version: profile.account ? `${profile.account.subject}:${profile.account.revision}` : null,
+    email: profile.account?.email ?? null,
   };
 }
 

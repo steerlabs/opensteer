@@ -103,6 +103,27 @@ integration("optional Linux workspaces", () => {
     expect((await requestAs(account, "POST", path, authorize)).statusCode).toBe(409);
     expect(change).toHaveBeenCalledTimes(1);
   });
+  it("lists the account's Cloud Computers in its directory without asking the workspace provider", async () => {
+    const { account, id } = await ready();
+    views.mockClear();
+    const directory = await requestAs(account, "GET", "/v1/account/deployments");
+    expect(directory.statusCode, directory.body).toBe(200);
+    const [listed, ...rest] = (directory.json() as { cloudComputers: unknown[] }).cloudComputers;
+    expect(rest).toEqual([]);
+    expect(listed).toMatchObject({ id, status: "ready" });
+    expect(listed).not.toHaveProperty("workspace");
+    expect(views).not.toHaveBeenCalled();
+    // Its own page still shows the workspace.
+    expect((await requestAs(account, "GET", accountCloudComputerPath(id))).json()).toMatchObject({
+      workspace: state,
+    });
+    await cloud.mutate(id, "suspend");
+    const suspended = await requestAs(account, "GET", "/v1/account/deployments");
+    expect((suspended.json() as { cloudComputers: unknown[] }).cloudComputers).toMatchObject([
+      { id, status: "suspended" },
+    ]);
+  });
+
   it("asks a recovering Home to retry a wake without admitting it before readiness", async () => {
     const { id, account, path, boot, computer } = await ready();
     expect((await requestAs(account, "POST", path, authorize)).statusCode).toBe(200);

@@ -11,6 +11,8 @@ import {
   LocalBootstrapSchema,
   PersonalRemoteAccessStatusSchema,
   PersonalHostAccountUnlinkStepRequestSchema,
+  PersonalRemoteAdministrationOperationSchema,
+  RequestPersonalHostReachRequestSchema,
   ResumePersonalHostAccountLinkRequestSchema,
   PublishPersonalConnectProjectionRequestSchema,
   type HostApiClient,
@@ -718,6 +720,25 @@ export class NativePersonalRemoteHostControl {
     const body = await this.#json(response);
     if (response.ok) return hostAnswer(PersonalRemoteAccessStatusSchema, body);
     throw accountLinkFailure(response, body, "activation");
+  }
+
+  /**
+   * Asks this computer's Host to become reachable from the person's other devices: their own
+   * request, as Settings sends it, which this app's desktop supervisor then carries out.
+   */
+  async requestReach(runtimeInput: PersonalHostRuntimeRecord, idempotencyKey: string) {
+    const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
+    const response = await this.#request(
+      runtime.discovery.deploymentId,
+      runtime.localOrigin,
+      "/v1/personal-remote-access/reach-request",
+      {
+        body: RequestPersonalHostReachRequestSchema.parse({ idempotencyKey, schemaVersion: 1 }),
+        method: "POST",
+        origin: runtime.localOrigin,
+      },
+    );
+    return hostAnswer(PersonalRemoteAdministrationOperationSchema, await this.#json(response));
   }
 
   async revokeAccountSessionsForUnlink(runtimeInput: PersonalHostRuntimeRecord): Promise<void> {

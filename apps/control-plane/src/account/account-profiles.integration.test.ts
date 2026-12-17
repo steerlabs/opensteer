@@ -96,7 +96,10 @@ integration("Account profiles", () => {
       owner: ada,
       linked: { issuer: issuer.origin, subject: ada },
     });
-    expect(await profiles.readHostOwner(personal)).toMatchObject({ name: "Ada Lovelace" });
+    expect(await profiles.readHostOwner(personal)).toMatchObject({
+      email: "ada@example.test",
+      profile: { name: "Ada Lovelace" },
+    });
     expect(
       await profiles.updateHostOwner(personal, { name: name("Ada L."), expectedRevision: 1 }),
     ).toMatchObject({ applied: true, profile: { name: "Ada L.", revision: 2 } });

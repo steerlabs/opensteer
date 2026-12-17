@@ -1,7 +1,8 @@
-import { applySetupRules } from "../access/setup.js";
+import { allowsApps } from "../access/access-panel-model.js";
+import { AlreadyOn, applySetupRules } from "../access/setup.js";
 import type { AccessView } from "@opensteer/client/access";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import type { DeviceInitialAccess, MachineSummary } from "@opensteer/protocol";
+import { deviceAccess, type DeviceInitialAccess, type MachineSummary } from "@opensteer/protocol";
 import type {
   DesktopDeploymentSummary,
   DesktopDeviceMembership,
@@ -20,21 +21,17 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import {
-  setUpThisDevice,
-  type DeviceSetupStage,
-  type DeviceStatusCause,
-  type FinishSetupCause,
-} from "./device-setup.js";
+import { setUpThisDevice, type DeviceStatusCause, type FinishSetupCause } from "./device-setup.js";
 import {
   clearLegacyBindDeferredSetup,
   deferredSetup,
   rememberDeferredSetup,
   rememberSetupStep,
   rememberedSetupStep,
-  setDeviceNotifications,
+  deviceNotificationsOn,
   type DeviceSetupStep,
 } from "./device-preferences.js";
+import { missingMacosGrant, readMacosGrants } from "./macos-permission-rows.js";
 
 /** What another computer offers when it joins; the Host fixes the exact ceiling. */
 export const localEnrollmentModules = [
@@ -45,11 +42,20 @@ export const localEnrollmentModules = [
   "shell",
 ] as const;
 
+/** What a Home without access rules allows on a computer that joins; the person changes it later. */
+export const homeDefaults: DeviceInitialAccess = { browser: true, apps: true, files: true };
+
+/** What such a Home lets agents use on a computer now; null until it lists the computer. */
+export function homeAllows(machine: MachineSummary | null | undefined): DeviceInitialAccess | null {
+  if (!machine) return null;
+  return machine.access ? deviceAccess(machine.access.policy) : homeDefaults;
+}
+
 export interface DeviceSetupChoice {
   readonly name: string;
   readonly access: DeviceInitialAccess;
+  /** What agents may use here, as chosen; absent where the Home has no rules to set yet. */
   readonly rules?: AccessView;
-  readonly notifications: boolean;
 }
 
 export interface ThisDevice {
@@ -61,12 +67,17 @@ export interface ThisDevice {
   readonly machine: MachineSummary | null;
   readonly machineId: string | null;
   readonly computerName: string;
+  /** This computer's system, while desktop main has said it. */
+  readonly platform: DesktopLocalExecutionStatus["platform"] | null;
   readonly homeName: string;
   readonly opensteerName: string;
   readonly devicesAvailable: boolean;
   /** The full-window setup step on screen, or null while the workspace shows. */
   readonly step: DeviceSetupStep | null;
-  readonly stage: DeviceSetupStage | null;
+  /** Setup is saving, from the person's click until it lands on its next screen. */
+  readonly settingUp: boolean;
+  /** Why setup changed nothing here though it finished: the computer was already on. */
+  readonly notice: string | null;
   readonly cause: DeviceStatusCause | null;
   readonly choice: DeviceSetupChoice | null;
   readonly openSetup: () => void;
@@ -111,10 +122,8 @@ export function useThisDeviceLifecycle(input: {
   const { bridge, deployment, hostClient, localStatus, onLocalStatus, snapshot } = input;
   const deploymentId = deployment?.id ?? null;
   const hosting = deployment?.onThisComputer === true;
-  const applicable =
-    bridge !== null &&
-    deployment !== null &&
-    (hosting || (localStatus !== null && localStatus.platform !== "windows"));
+  // Every desktop platform joins as a device: Windows and Linux run the same Runner and shell.
+  const applicable = bridge !== null && deployment !== null && (hosting || localStatus !== null);
   const devicesAvailable = snapshot.devicesAvailable === true || hostClient.accessRulesAvailable();
   const record = membershipRecord(localStatus);
   const enrolledRunnerId =
@@ -130,7 +139,8 @@ export function useThisDeviceLifecycle(input: {
   const homeName = home?.name ?? opensteerName;
 
   const [step, setStep] = useState<DeviceSetupStep | null>(null);
-  const [stage, setStage] = useState<DeviceSetupStage | null>(null);
+  const [settingUp, setSettingUp] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [cause, setCause] = useState<FinishSetupCause | null>(null);
   const [choice, setChoice] = useState<DeviceSetupChoice | null>(null);
   const opened = useRef<string | null>(null);
@@ -146,7 +156,7 @@ export function useThisDeviceLifecycle(input: {
     hosting,
     authenticated: snapshot.session === "authenticated",
     membership: record,
-    settingUp: stage !== null,
+    settingUp,
     finishSetupReason: effectiveSetupCause ? effectiveSetupCause.kind : null,
   });
 
@@ -188,61 +198,90 @@ export function useThisDeviceLifecycle(input: {
       if (!bridge || !deploymentId) return;
       setChoice(next);
       setCause(null);
-      setDeviceNotifications(deploymentId, next.notifications);
-      const result = await setUpThisDevice(
-        {
-          remoteAccessMode: async () =>
-            unwrapRpcResult(await hostClient.rpc["personal.remoteAccess.get"]({})).access.mode,
-          prepare: (name) => bridge.prepareDeviceSetup({ deploymentId, runnerName: name }),
-          mint: async ({ name, access, preparedIdentity }) => {
-            const enrollment = await hostClient.dispatch({
-              allowedModules: [...localEnrollmentModules],
-              idempotencyKey: mutationIdempotencyKey("local-runner"),
-              name,
-              ...(access ? { access } : {}),
-              ...(preparedIdentity ? { preparedIdentity } : {}),
-              type: "runner.enrollment.createLocal",
-            });
-            if (enrollment.type !== "runner.enrollment.createLocal")
-              throw new Error("This Mac didn’t finish joining.");
-            return { token: enrollment.token };
+      setNotice(null);
+      // Held until setup lands on its next screen, so nothing on this one changes meanwhile.
+      setSettingUp(true);
+      let alreadyOn = false;
+      try {
+        const result = await setUpThisDevice(
+          {
+            remoteAccessMode: async () =>
+              unwrapRpcResult(await hostClient.rpc["personal.remoteAccess.get"]({})).access.mode,
+            prepare: (name) => bridge.prepareDeviceSetup({ deploymentId, runnerName: name }),
+            mint: async ({ name, access, preparedIdentity }) => {
+              const enrollment = await hostClient.dispatch({
+                allowedModules: [...localEnrollmentModules],
+                idempotencyKey: mutationIdempotencyKey("local-runner"),
+                name,
+                ...(access ? { access } : {}),
+                ...(preparedIdentity ? { preparedIdentity } : {}),
+                type: "runner.enrollment.createLocal",
+              });
+              if (enrollment.type !== "runner.enrollment.createLocal")
+                throw new Error("This computer didn’t finish joining.");
+              return { token: enrollment.token };
+            },
+            setUp: async ({ token, name }) => {
+              const status = await bridge.setUpDevice({
+                deploymentId,
+                enrollmentToken: token,
+                runnerName: name,
+              });
+              onLocalStatus(status);
+              if (!devicesAvailable) await hostClient.refresh({ resources: ["machine"] });
+              return {
+                runnerId: status.membership?.runnerId ?? status.runner.runnerId,
+                sessionState: status.membership?.sessionState,
+                sessionDetail: status.membership?.sessionDetail,
+              };
+            },
+            applyAccess: async (runnerId, access) => {
+              if (!next.rules) {
+                await applyDeviceAccess(hostClient, runnerId, access);
+                return;
+              }
+              await applySetupRules(hostClient, next.rules, runnerId).catch((error: unknown) => {
+                if (!(error instanceof AlreadyOn)) throw error;
+                alreadyOn = true;
+                setNotice(error.words);
+              });
+            },
           },
-          setUp: async ({ token, name }) => {
-            const status = await bridge.setUpDevice({
-              deploymentId,
-              enrollmentToken: token,
-              runnerName: name,
-            });
-            onLocalStatus(status);
-            if (!devicesAvailable) await hostClient.refresh({ resources: ["machine"] });
-            return {
-              runnerId: status.membership?.runnerId ?? status.runner.runnerId,
-              sessionState: status.membership?.sessionState,
-              sessionDetail: status.membership?.sessionDetail,
-            };
-          },
-          applyAccess: async (runnerId, access) => {
-            if (next.rules) await applySetupRules(hostClient, next.rules, runnerId);
-            else await applyDeviceAccess(hostClient, runnerId, access);
-          },
-        },
-        { name: next.name, access: next.access, devicesAvailable, homeName, enrolledRunnerId },
-        setStage,
-      );
-      setStage(null);
-      if (!result.ok) {
-        if (result.cause.kind !== "bind") rememberDeferredSetup(deploymentId, result.cause.kind);
-        setCause(result.cause.kind === "bind" ? null : result.cause);
-        goTo(next.rules && result.cause.kind === "failed" ? "choose" : null);
-        return;
+          { name: next.name, access: next.access, devicesAvailable, homeName, enrolledRunnerId },
+        );
+        if (!result.ok) {
+          if (result.cause.kind !== "bind") rememberDeferredSetup(deploymentId, result.cause.kind);
+          setCause(result.cause.kind === "bind" ? null : result.cause);
+          goTo(next.rules && result.cause.kind === "failed" ? "choose" : null);
+          return;
+        }
+        rememberDeferredSetup(deploymentId, null);
+        // Notifications start on; the first one is what asks the system to allow them.
+        if (deviceNotificationsOn(deploymentId))
+          void bridge.testNotification().catch(() => undefined);
+        // Nothing chosen here was applied, so nothing here asks macOS for it.
+        if (alreadyOn) {
+          goTo("ready");
+          return;
+        }
+        // macOS's own permissions follow only where they are still missing for what was allowed.
+        const target = next.rules?.devices[0];
+        const allowed = homeAllows(
+          hostClient.getSnapshot().machines.find((entry) => entry.id === result.runnerId),
+        );
+        const apps = target ? allowsApps(target) : allowed?.apps === true;
+        const files = !target && allowed?.files === true;
+        const grants =
+          localStatus?.platform === "macos" && (apps || files)
+            ? await readMacosGrants(bridge)
+            : null;
+        const macos =
+          (apps && missingMacosGrant(grants, "apps")) ||
+          (files && missingMacosGrant(grants, "files"));
+        goTo(macos ? "macos" : "ready");
+      } finally {
+        setSettingUp(false);
       }
-      rememberDeferredSetup(deploymentId, null);
-      if (next.notifications) void bridge.testNotification().catch(() => undefined);
-      const macos = localStatus?.platform === "macos" && (next.access.apps || next.access.files);
-      if (next.rules) {
-        const target = next.rules.devices[0]!;
-        goTo(macos && target.access !== "none" && target.apps?.rule !== "refuse" ? "macos" : null);
-      } else goTo(macos ? "macos" : "ready");
     },
     [
       bridge,
@@ -285,12 +324,14 @@ export function useThisDeviceLifecycle(input: {
     membership,
     machine,
     machineId,
-    computerName: localStatus?.computerName ?? machine?.name ?? "This Mac",
+    computerName: localStatus?.computerName ?? machine?.name ?? "This computer",
+    platform: localStatus?.platform ?? null,
     homeName,
     opensteerName,
     devicesAvailable,
     step,
-    stage,
+    settingUp,
+    notice,
     cause:
       mainBindFailure ??
       (record?.state === "active" &&

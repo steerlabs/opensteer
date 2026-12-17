@@ -319,8 +319,24 @@ describe("desktop bridge", () => {
       handlers.get(desktopBridgeChannels.getDeploymentAccessSnapshot)?.(event, envelope),
     ).toEqual(snapshot());
     await handlers.get(desktopBridgeChannels.signIn)?.(event, envelope);
+    await handlers.get(desktopBridgeChannels.signIn)?.(event, {
+      ...envelope,
+      input: { provider: "apple" },
+    });
+    await expect(
+      handlers.get(desktopBridgeChannels.signIn)?.(event, {
+        ...envelope,
+        input: { provider: "github" },
+      }),
+    ).rejects.toThrow();
+    expect(accessOperations.signIn.mock.calls).toEqual([[undefined], ["apple"]]);
+    await handlers.get(desktopBridgeChannels.reopenSignIn)?.(event, envelope);
+    expect(accessOperations.reopenSignIn).toHaveBeenCalledOnce();
+    await expect(
+      handlers.get(desktopBridgeChannels.signInLink)?.(event, envelope),
+    ).resolves.toEqual({ url: "https://account.opensteer.test/oauth/authorize" });
+    accessOperations.signIn.mockClear();
     await handlers.get(desktopBridgeChannels.createPersonalDeployment)?.(event, envelope);
-    expect(accessOperations.signIn).toHaveBeenCalledOnce();
     expect(accessOperations.createPersonalDeployment).toHaveBeenCalledOnce();
     // What the "Add a Home by address" form sends is what the bridge accepts.
     for (const origin of ["https://home.example.com", "https://team.example.com"])
@@ -372,7 +388,7 @@ describe("desktop bridge", () => {
     );
     expect(
       Object.values(desktopBridgeChannels).filter((channel) => channel.includes(".access.")),
-    ).toHaveLength(17);
+    ).toHaveLength(19);
     const notificationChannels = new Set<string>([
       desktopBridgeChannels.integrationAuthorizationReturn,
       desktopBridgeChannels.mcpAuthorization,
@@ -956,9 +972,11 @@ function accessOperationMocks() {
     linkPersonal: operation(),
     reauthorize: operation(),
     refreshDirectory: operation(),
+    reopenSignIn: operation(),
     retry: operation(),
     select: operation(),
     signIn: operation(),
+    signInLink: vi.fn((): string | null => "https://account.opensteer.test/oauth/authorize"),
     signOut: operation(),
     unlinkPersonal: operation(),
   };

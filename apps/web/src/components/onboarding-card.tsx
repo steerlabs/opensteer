@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { BrandMark } from "./brand.js";
+import { SetupFrame } from "./first-run/setup-frame.js";
 import { Icon } from "./icon.js";
 
 /**
@@ -11,13 +12,11 @@ import { Icon } from "./icon.js";
  * the place or the step, one line of orientation, and the content that asks for
  * something. `footnote` closes the card with the quietest line on it.
  *
- * `bare` drops the card's own surface. A browser tab gives the card nothing to
- * sit on, so it draws its own frame and holds a narrow measure; the packaged
- * app's window is already that surface, and its screens carry lists, progress
- * and identity tables that bring their own frames and want the wider measure.
+ * A browser tab gives the card nothing to sit on, so it draws its own frame and
+ * holds a narrow measure. The packaged app's window is already that surface: its
+ * screens use the setup frame instead (`first-run/setup-frame.tsx`).
  */
 export function OnboardingCard({
-  bare = false,
   children,
   description,
   eyebrow,
@@ -26,7 +25,6 @@ export function OnboardingCard({
   title,
   titleId,
 }: {
-  readonly bare?: boolean;
   readonly children?: ReactNode;
   readonly description?: ReactNode;
   readonly eyebrow?: ReactNode;
@@ -41,7 +39,7 @@ export function OnboardingCard({
 }) {
   const head = eyebrow ?? title ?? description;
   return (
-    <main className={bare ? "onboarding onboarding--bare" : "onboarding"}>
+    <main className="onboarding">
       <section aria-labelledby={titleId} className="onboarding__card">
         <div className="onboarding__brand">
           <BrandMark large />
@@ -103,6 +101,7 @@ export function StartupFailure({
   retryLabel = "Try again",
   title = "Opensteer couldn’t start",
 }: {
+  /** In the app's own window: the setup frame every screen before the workspace shares. */
   readonly bare?: boolean;
   /** Anything the failure can show below the detail — a development trace. */
   readonly children?: ReactNode;
@@ -115,9 +114,28 @@ export function StartupFailure({
   readonly retryLabel?: string;
   readonly title?: ReactNode;
 }) {
+  if (bare)
+    return (
+      <SetupFrame
+        description={description}
+        footer={
+          onRetry ? (
+            <button className="btn btn--primary" onClick={onRetry} type="button">
+              {retryLabel}
+            </button>
+          ) : null
+        }
+        stepKey="startup-failure"
+        title={title}
+        titleId="startup-failure-heading"
+      >
+        <ErrorNotice message={detail} />
+        {children}
+        {footnote ? <p className="setup-frame__note">{footnote}</p> : null}
+      </SetupFrame>
+    );
   return (
     <OnboardingCard
-      bare={bare}
       description={description}
       eyebrow={eyebrow}
       footnote={footnote}

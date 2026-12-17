@@ -28,14 +28,14 @@ function inheritedAppDecision(device: AccessDeviceView) {
     null,
   );
 }
+/**
+ * One app and what holds for it. A choice is for the build it was made for: once another developer
+ * signs the app, the Home refuses it, whatever was chosen, until it is chosen again.
+ */
 export function appRow(device: AccessDeviceView, app: DesktopAppIdentity) {
-  const own =
-    device.apps?.set.find(
-      (item) =>
-        desktopAppKey(item.app) === desktopAppKey(app) &&
-        desktopAppSigner(item.app) === desktopAppSigner(app),
-    )?.rule ?? null;
-  return appRuleRow(device, app, own);
+  const saved = device.apps?.set.find((item) => desktopAppKey(item.app) === desktopAppKey(app));
+  const resigned = saved && desktopAppSigner(saved.app) !== desktopAppSigner(app);
+  return appRuleRow(device, app, resigned ? "refuse" : (saved?.rule ?? null));
 }
 
 function appRuleRow(device: AccessDeviceView, app: DesktopAppIdentity, own: AccessDecision | null) {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import {
   acknowledgeDesktopTelemetryNotice,
@@ -14,24 +14,36 @@ import {
   placementForSelection,
   resolveExecutionSelection,
   type ExecutionSelection,
-  type ThreadPlacementOption,
 } from "@opensteer/client/host";
 import { act as owned, failureWords } from "../use-action.js";
 import { useShell } from "../app-shell.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
+import { LoadingRows } from "../loading-rows.js";
 import { EngineMark } from "../model-picker.js";
+import { OptionRow } from "../option-row.js";
 import { ProviderLogo } from "../provider-brand.js";
 import { ErrorNotice } from "../onboarding-card.js";
-import { setupAiRows, type SetupAiRow, type SetupPlan } from "./setup-ai.js";
-import { SetupFooter, SetupFrame } from "./setup-frame.js";
-import { SetupList, SetupRow } from "./setup-list.js";
+import { setupAiRows, setupPlans, type SetupAiRow, type SetupPlan } from "./setup-ai.js";
+import { SetupFooter, SetupFrame, type SetupProgress } from "./setup-frame.js";
 import { usePlanAccount } from "./use-plan-account.js";
 
+type ReadyRow = Extract<SetupAiRow, { kind: "ready" }>;
+type PlanRow = Extract<SetupAiRow, { kind: "plan" }>;
+
 /**
- * Step one: the AI the person already pays for. Rows come from what this
- * computer reports, so a sign-in finished in a browser, a CLI installed in a
- * terminal, or a change made in Settings simply shows up here.
+ * The two engines the step leads with, by plan, named for the app a person runs rather than the
+ * plan it signs in with. Every other plan waits under More AI. Anything already signed in comes
+ * first whatever it is, so nothing the person has is hidden.
+ */
+const leadEngines: Readonly<Record<string, string>> = { claude: "Claude Code", chatgpt: "Codex" };
+
+const leads = (row: SetupAiRow) => row.kind === "ready" || Object.hasOwn(leadEngines, row.plan.id);
+
+/**
+ * Setup's last step: the AI the person already pays for. Rows come from what the computer the
+ * agents run on reports, so a sign-in finished in a browser, a CLI installed in a terminal, or a
+ * change made in Settings simply shows up here.
  */
 export function SetupAiStep({
   emitTelemetry = true,
@@ -42,7 +54,7 @@ export function SetupAiStep({
   readonly emitTelemetry?: boolean | undefined;
   readonly onBack?: (() => void) | undefined;
   readonly onNext: () => void;
-  readonly progress: { readonly count: number; readonly index: number };
+  readonly progress: SetupProgress;
 }) {
   const {
     addHarnessAccount,
@@ -56,21 +68,33 @@ export function SetupAiStep({
     snapshot,
     thisMachineId,
   } = useShell();
+  const titleId = useId();
+  const choiceName = useId();
   const main = snapshot.environments.find((environment) => environment.kind === "main") ?? null;
-  const preferBrowser =
+  const here =
     main !== null &&
     ((thisMachineId != null && main.runnerId === thisMachineId) ||
-      desktopDeployment?.onThisComputer === true ||
-      typeof desktopBridge?.receiveLoopbackAuthCallback === "function");
+      desktopDeployment?.onThisComputer === true);
+  const preferBrowser =
+    here || (main !== null && typeof desktopBridge?.receiveLoopbackAuthCallback === "function");
   const { more, rows } = useMemo(
     () => setupAiRows(placements, snapshot.environments, { preferBrowser }),
     [placements, preferBrowser, snapshot.environments],
   );
+  const choices = rows.filter((row): row is ReadyRow => row.kind === "ready");
+  const plans = rows.filter((row): row is PlanRow => row.kind === "plan" && leads(row));
+  const others = [...rows, ...more].filter((row): row is PlanRow => !leads(row));
+  // Claude Code signs in on the computer itself, with the person's own CLI.
+  const signedInThere = here
+    ? "Signed in on this computer"
+    : main?.name
+      ? `Signed in on ${main.name}`
+      : "Signed in";
   // Right after this computer starts, its Runner has not said which engines
   // it has. That is a wait, not an empty computer.
   const discovering = main !== null && main.connected && main.harnessDrivers.length === 0;
   const offline = main !== null && !main.connected;
-  const ready = rows.flatMap((row) => (row.kind === "ready" ? [row.placement] : []));
+  const ready = choices.map((row) => row.placement);
   const [chosen, setChosen] = useState<ExecutionSelection | null>(null);
   const decided = chosen ?? lastExecutionSelection(executionPreferences);
   const selection = decided
@@ -79,13 +103,6 @@ export function SetupAiStep({
       ? executionSelectionForPlacement(ready[0])
       : null;
   const selected = selection ? (placementForSelection(ready, selection) ?? null) : null;
-  const selectedRow =
-    selected !== null
-      ? (rows.find(
-          (row): row is Extract<SetupAiRow, { kind: "ready" }> =>
-            row.kind === "ready" && row.placement.harnessInstanceId === selected.harnessInstanceId,
-        ) ?? null)
-      : null;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -173,9 +190,7 @@ export function SetupAiStep({
     }
   };
 
-  const act = (row: SetupAiRow) => {
-    if (row.kind !== "plan") return;
-    const { action, plan } = row;
+  const act = ({ action, plan }: PlanRow) => {
     if (action.kind === "sign-in") {
       openHarnessAuthentication?.(
         action.placement,
@@ -191,22 +206,8 @@ export function SetupAiStep({
     }
   };
 
-  async function next() {
-    if (saving) return;
-    if (!selection) {
-      if (emitTelemetry) {
-        recordDesktopTelemetry(
-          {
-            name: "onboarding_step",
-            properties: { step: "ai", action: "skipped", detail: "no_ai" },
-          },
-          desktopBridge?.telemetry,
-        );
-      }
-      void acknowledgeDesktopTelemetryNotice(desktopBridge?.telemetry).catch(() => undefined);
-      onNext();
-      return;
-    }
+  async function finish() {
+    if (saving || !selection) return;
     setSaving(true);
     setError(null);
     try {
@@ -256,85 +257,80 @@ export function SetupAiStep({
     onNext();
   }
 
-  const rowView = (row: SetupAiRow) => (
-    <AiRow
-      installError={row.kind === "plan" ? (installErrors[row.plan.id] ?? null) : null}
-      installing={
-        row.kind === "plan" &&
-        (installing.includes(row.plan.id) || startingInstall.includes(row.plan.id))
-      }
+  const planView = (row: PlanRow, choosing: boolean) => (
+    <PlanChoice
+      choosing={choosing}
+      installError={installErrors[row.plan.id] ?? null}
+      installing={installing.includes(row.plan.id) || startingInstall.includes(row.plan.id)}
       key={row.key}
       onAct={() => act(row)}
-      onChoose={(placement) => setChosen(executionSelectionForPlacement(placement))}
       onOpenDocs={(url) => void openExternal(desktopBridge, url)}
       row={row}
-      selected={
-        row.kind === "ready" && selected?.harnessInstanceId === row.placement.harnessInstanceId
-      }
     />
   );
 
   return (
     <SetupFrame
-      description={
-        main?.managedWorkspace
-          ? cloudAiSignIn
-          : "Sign in to the AI you already pay for, and pick one to start with."
-      }
+      description={main?.managedWorkspace ? cloudAiSignIn : "Sign in to one you already pay for."}
       footer={
         <SetupFooter
           action={
             <button
               className="btn btn--primary"
               disabled={saving || !selected?.available}
-              onClick={() => void next()}
+              onClick={() => void finish()}
               type="button"
             >
-              {saving ? "Saving…" : "Continue"}
+              {saving ? "Finishing…" : "Finish setup"}
             </button>
           }
           onBack={onBack}
           onSkip={skip}
+          skipLabel="Skip for now"
         />
       }
       progress={progress}
       stepKey="ai"
-      title="Your AI"
+      title="Which AI should your agents use?"
+      titleId={titleId}
+      width="wide"
     >
       {discovering ? (
-        <SetupList label="AI on this computer">
-          <SkeletonRow />
-          <SkeletonRow />
-          <SkeletonRow />
-        </SetupList>
+        <div className="setup-ai">
+          <LoadingRows label="Looking for AI" rows={2} />
+        </div>
       ) : (
         <>
-          {selectedRow ? (
-            <p className="setup-frame__note" role="status">
-              Using <strong>{selectedRow.name}</strong>
-              {more.length > 0 ? (
-                <>
-                  {" · "}
-                  <button className="link-btn" onClick={() => setMoreOpen(true)} type="button">
-                    Change
-                  </button>
-                </>
-              ) : null}
-            </p>
-          ) : null}
-          <SetupList label="AI on this computer">
-            {rows.map(rowView)}
-            {more.length > 0 ? (
-              <SetupRow
+          <div className="setup-ai">
+            {choices.length > 0 ? (
+              <div aria-labelledby={titleId} className="setup-ai__choices" role="radiogroup">
+                {choices.map((row) => (
+                  <ReadyChoice
+                    checked={selected?.harnessInstanceId === row.placement.harnessInstanceId}
+                    disabled={saving}
+                    key={row.key}
+                    name={choiceName}
+                    onChoose={() => setChosen(executionSelectionForPlacement(row.placement))}
+                    row={row}
+                    signedInThere={signedInThere}
+                  />
+                ))}
+              </div>
+            ) : null}
+            {plans.map((row) => planView(row, true))}
+            {others.length > 0 ? (
+              <OptionRow
                 as="button"
+                className="setup-ai__more"
                 detail="Cursor, GitHub Copilot and others"
-                icon={<Icon name="plus" />}
+                framed
+                leading={<RadioPlace />}
                 onClick={() => setMoreOpen(true)}
                 title="More AI"
-                trailing={<Icon className="setup-row__chevron" name="chevron-right" />}
+                trailing={<Icon name="chevron-right" />}
               />
             ) : null}
-          </SetupList>
+          </div>
           {offline ? (
             <p className="setup-frame__note" role="status">
               {main?.managedWorkspace ? (
@@ -345,7 +341,7 @@ export function SetupAiStep({
                 </>
               )}
             </p>
-          ) : rows.length === 0 ? (
+          ) : rows.length === 0 && others.length === 0 ? (
             <p className="setup-frame__note">
               No AI is available here yet. <Link to="/settings/ai">Add one in Settings</Link>
             </p>
@@ -357,7 +353,7 @@ export function SetupAiStep({
       {moreOpen ? (
         <Dialog onClose={() => setMoreOpen(false)} title="More AI">
           <div className="setup-more">
-            <SetupList label="More AI">{more.map(rowView)}</SetupList>
+            {others.map((row) => planView(row, false))}
             <p className="setup-more__note">
               Using an API key or a model running on this computer?{" "}
               <Link onClick={() => setMoreOpen(false)} to="/settings/ai">
@@ -371,156 +367,156 @@ export function SetupAiStep({
   );
 }
 
-function AiRow({
-  installError,
-  installing,
-  onAct,
+/** An engine that already works here: one of the radios the person picks between. */
+function ReadyChoice({
+  checked,
+  disabled,
+  name,
   onChoose,
-  onOpenDocs,
   row,
-  selected,
+  signedInThere,
 }: {
-  readonly installError: string | null;
-  readonly installing: boolean;
-  readonly onAct: () => void;
-  readonly onChoose: (placement: ThreadPlacementOption) => void;
-  readonly onOpenDocs: (url: string) => void;
-  readonly row: SetupAiRow;
-  readonly selected: boolean;
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly name: string;
+  readonly onChoose: () => void;
+  readonly row: ReadyRow;
+  readonly signedInThere: string;
 }) {
-  if (row.kind === "ready") {
-    return (
-      <SetupRow
-        as="button"
-        checked={selected}
-        detail={row.detail}
-        icon={
-          row.providerId ? (
+  const plan = setupPlans.find(
+    ({ driverKind, sourceId }) =>
+      driverKind === row.placement.driverKind && sourceId === row.placement.sourceId,
+  );
+  const engine = plan ? leadEngines[plan.id] : undefined;
+  // A plan Opensteer adds an account for signs in with the plan; Claude's only through the
+  // person's own Claude Code, on the computer it runs on.
+  const detail =
+    plan && engine ? (plan.addable ? `Signed in with ${plan.name}` : signedInThere) : row.detail;
+  return (
+    <OptionRow
+      as="radio"
+      checked={checked}
+      detail={detail ? <span className="setup-ai__ready">{detail}</span> : undefined}
+      disabled={disabled}
+      framed
+      leading={
+        <AiMark>
+          {row.providerId ? (
             <ProviderLogo providerId={row.providerId} />
           ) : (
             <EngineMark driverKind={row.placement.driverKind} />
-          )
-        }
-        onClick={() => onChoose(row.placement)}
-        role="radio"
-        title={row.name}
-        tone="ready"
-        trailing={<span aria-hidden className="setup-radio" />}
-      />
-    );
-  }
-  const { action, plan } = row;
-  const icon = <PlanMark plan={plan} />;
-  if (action.kind === "working") {
-    return (
-      <SetupRow
-        detail="Getting ready…"
-        icon={icon}
-        title={plan.name}
-        trailing={<span aria-hidden className="spinner" />}
-      />
-    );
-  }
-  if (action.kind === "attention") {
-    return <SetupRow detail={action.detail} icon={icon} title={plan.name} tone="missing" />;
-  }
-  if (action.kind === "install") {
-    const busy = installing || action.status === "installing";
-    if (busy) {
-      return (
-        <SetupRow
-          detail="Installing…"
-          icon={icon}
-          title={plan.name}
-          trailing={<span aria-hidden className="spinner" />}
-        />
-      );
-    }
-    const failure = installError ?? (action.status === "failed" ? action.detail : null);
-    if (failure !== null || action.status === "failed") {
-      return (
-        <SetupRow
-          detail={failure ?? "Installation failed."}
-          icon={icon}
-          title={plan.name}
-          tone="missing"
-          trailing={
-            <>
-              {action.installUrl ? (
-                <button
-                  className="btn btn--ghost btn--small"
-                  onClick={() => onOpenDocs(action.installUrl!)}
-                  type="button"
-                >
-                  Docs
-                </button>
-              ) : null}
-              <button className="btn btn--small" onClick={onAct} type="button">
-                Try again
-              </button>
-            </>
-          }
-        />
-      );
-    }
-    return (
-      <SetupRow
-        detail="Not on this computer"
-        icon={icon}
-        title={plan.name}
-        tone="missing"
-        trailing={
-          <button className="btn btn--small" onClick={onAct} type="button">
-            Install
-          </button>
-        }
-      />
-    );
-  }
-  if (action.kind === "get") {
-    return (
-      <SetupRow
-        detail={installing ? "Install it. It shows up here on its own." : "Not on this computer"}
-        icon={icon}
-        title={plan.name}
-        tone="missing"
-        trailing={
-          <button className="btn btn--small" onClick={onAct} type="button">
-            Get
-          </button>
-        }
-      />
-    );
-  }
-  return (
-    <SetupRow
-      detail="Not signed in"
-      icon={icon}
-      title={plan.name}
-      trailing={
-        <button className="btn btn--small" onClick={onAct} type="button">
-          Sign in
-        </button>
+          )}
+        </AiMark>
       }
+      name={name}
+      onSelect={onChoose}
+      title={engine ?? row.name}
+      value={row.placement.harnessInstanceId}
     />
+  );
+}
+
+/**
+ * A plan that doesn't work here yet, with the one thing that changes that: sign in, install, or
+ * get its app. In the step's list it keeps the radio's place empty, so its mark lines up with the
+ * choices above it.
+ */
+function PlanChoice({
+  choosing,
+  installError,
+  installing,
+  onAct,
+  onOpenDocs,
+  row: { action, plan },
+}: {
+  readonly choosing: boolean;
+  readonly installError: string | null;
+  readonly installing: boolean;
+  readonly onAct: () => void;
+  readonly onOpenDocs: (url: string) => void;
+  readonly row: PlanRow;
+}) {
+  const engine = leadEngines[plan.id];
+  const row = (detail: ReactNode, trailing?: ReactNode) => (
+    <OptionRow
+      as="content"
+      className="setup-ai__plan"
+      detail={detail}
+      framed
+      leading={
+        <>
+          {choosing ? <RadioPlace /> : null}
+          <AiMark>
+            <PlanMark plan={plan} />
+          </AiMark>
+        </>
+      }
+      title={engine ?? plan.name}
+      trailing={trailing}
+    />
+  );
+  const button = (label: string) => (
+    <button className="btn btn--small" onClick={onAct} type="button">
+      {label}
+    </button>
+  );
+  const spinner = <span aria-hidden className="spinner" />;
+  switch (action.kind) {
+    case "working":
+      return row("Getting ready…", spinner);
+    case "attention":
+      return row(<span className="setup-ai__attention">{action.detail}</span>);
+    case "install": {
+      if (installing || action.status === "installing") return row("Installing…", spinner);
+      if (installError === null && action.status !== "failed")
+        return row("Not installed", button("Install"));
+      const docs = action.installUrl;
+      return row(
+        <span className="setup-ai__attention">
+          {installError ?? action.detail ?? "Installation failed."}
+        </span>,
+        <>
+          {docs ? (
+            <button
+              className="btn btn--ghost btn--small"
+              onClick={() => onOpenDocs(docs)}
+              type="button"
+            >
+              Docs
+            </button>
+          ) : null}
+          {button("Try again")}
+        </>,
+      );
+    }
+    case "get":
+      return row(
+        installing ? "Install it. It shows up here on its own." : "Not installed",
+        button("Get"),
+      );
+    case "sign-in":
+    case "add":
+      return engine
+        ? row(`Uses your ${plan.name} plan`, button(`Sign in with ${plan.name}`))
+        : row("Not signed in", button("Sign in"));
+  }
+}
+
+/** The radio's place on a row that can't be chosen yet: the radio's own size, empty. */
+function RadioPlace() {
+  return <span aria-hidden className="option-row__control" />;
+}
+
+function AiMark({ children }: { readonly children: ReactNode }) {
+  return (
+    <span aria-hidden className="option-row__glyph setup-ai__mark">
+      {children}
+    </span>
   );
 }
 
 function PlanMark({ plan }: { readonly plan: SetupPlan }) {
   return <ProviderLogo providerId={plan.providerId} />;
-}
-
-function SkeletonRow() {
-  return (
-    <SetupRow
-      detail={<span aria-hidden className="skeleton setup-row__skeleton" />}
-      icon={<span aria-hidden className="skeleton setup-row__skeleton-icon" />}
-      title={
-        <span aria-hidden className="skeleton setup-row__skeleton setup-row__skeleton--title" />
-      }
-      tone="missing"
-    />
-  );
 }
 
 async function openExternal(

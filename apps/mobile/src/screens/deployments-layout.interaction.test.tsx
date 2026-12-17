@@ -116,7 +116,7 @@ function row(home: (typeof homes)[number]) {
   return {
     accountManaged: false,
     deploymentId: DeploymentIdSchema.parse(home.id),
-    kindLabel: "Mac",
+    kindLabel: "Computer",
     name: home.name,
     origin: "http://127.0.0.1",
     signIn: null,
@@ -223,7 +223,7 @@ describe("a Home's status in the list", () => {
 });
 
 describe("what a Home's row says", () => {
-  const remoteAccessOff = "Sign in to Opensteer on that Mac to use it from here.";
+  const remoteAccessOff = "Sign in to Opensteer on that computer to use it from here.";
   for (const phone of layoutPhones)
     for (const fontScale of layoutTextSizes)
       it(`reads whole, never cut short, on ${phone.name} at text size ${fontScale}`, async () => {

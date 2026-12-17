@@ -117,7 +117,7 @@ vi.mock("../ui/mobile-client-context.js", () => {
   const rows = [
     {
       deploymentId: "dep_1",
-      kindLabel: "Mac",
+      kindLabel: "Computer",
       name: "Studio Mac",
       signIn: null,
       status: "connected",

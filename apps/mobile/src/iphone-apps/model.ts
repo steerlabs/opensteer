@@ -17,6 +17,7 @@ import {
   type IphoneAllowOutcome,
   type IphoneAnswerOutcome,
   type IphoneAppChange,
+  type IphoneAppsNotice,
 } from "./controller.js";
 
 /*
@@ -695,17 +696,35 @@ export function iphoneApprovalLines(approval: IphoneAppsApproval): readonly stri
   ];
 }
 
+/**
+ * This phone stopped sharing, but `computer` hasn't heard, in words that follow its leave
+ * (`IphoneAppsNotice.leave`). Only a phone known to be removed there is ever sent to remove it.
+ */
 export function iphoneNotTold(
-  name: string,
-  opensteer: string,
+  notice: Pick<IphoneAppsNotice, "leave" | "name">,
+  computer: string,
 ): {
   readonly detail: string;
   readonly title: string;
 } {
-  return {
-    detail: `${name} stopped sharing, but ${opensteer} couldn't be told. Remove it from Devices on another device.`,
-    title: `Finish removing ${name}`,
-  };
+  const { name } = notice;
+  switch (notice.leave) {
+    case "removes":
+      return {
+        detail: `${name} stopped sharing, but ${opensteerOn(computer)} couldn't be told. Remove it from Devices on another device.`,
+        title: `Finish removing ${name}`,
+      };
+    case "waiting":
+      return {
+        detail: `${name} stopped sharing. Open this app again when ${computer} is online to finish signing out.`,
+        title: `Sign-out waiting for ${computer}`,
+      };
+    case "not-sent":
+      return {
+        detail: `${name} stopped sharing here, but ${computer} couldn't be told.`,
+        title: `Sign-out didn't reach ${computer}`,
+      };
+  }
 }
 
 export const iphoneApprovalKeyFailure = "This iPhone couldn't finish setting up approvals.";

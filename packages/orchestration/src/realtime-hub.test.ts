@@ -14,6 +14,7 @@ function connect(
   userId: UserId,
   sessionId = createId("authSession"),
   send?: (message: HostToClientMessage) => Promise<void>,
+  accountGrantId?: string,
 ) {
   const deploymentId = createId("deployment");
   const epoch = crypto.randomUUID();
@@ -58,7 +59,13 @@ function connect(
         messages.push(message);
       }),
   };
-  const unregister = hub.registerConnection({ userId, sessionId, sync, sink });
+  const unregister = hub.registerConnection({
+    userId,
+    sessionId,
+    sync,
+    sink,
+    ...(accountGrantId ? { accountGrantId } : {}),
+  });
   return {
     sink,
     close,
@@ -498,4 +505,20 @@ it("bounds unacknowledged requests and never broadcasts to an unbound call", asy
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("holds the tabs of a browser signed in through the website with its grant, until they close", () => {
+  const hub = new RealtimeHub();
+  const userId = createId("user");
+  const browser = createId("authSession");
+  const grantId = "ahs_00000001-0000-4000-8000-000000000000";
+  const firstTab = connect(hub, userId, browser, undefined, grantId);
+  connect(hub, userId, browser, undefined, grantId);
+  // An app's socket carries no website sign-in.
+  connect(hub, userId);
+  expect(hub.accountGrants()).toEqual([{ sessionId: browser, grantId }]);
+  firstTab.unregister();
+  expect(hub.accountGrants()).toEqual([{ sessionId: browser, grantId }]);
+  hub.closeSession(browser);
+  expect(hub.accountGrants()).toEqual([]);
 });

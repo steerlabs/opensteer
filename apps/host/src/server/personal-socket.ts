@@ -38,6 +38,8 @@ export function attachPersonalSocket(options: {
   socket: WebSocket;
   logFailure: (error: unknown) => void;
   authenticated: AuthenticatedHostSession;
+  /** The website sign-in behind a browser's session: the hub holds its tab with it. */
+  accountGrantId?: string | undefined;
   realtime: RealtimeHub;
   reads: ReturnType<typeof createPersonalReads>;
   resources: PersonalResources;
@@ -170,6 +172,7 @@ export function attachPersonalSocket(options: {
   const unregister = realtime.registerConnection({
     userId: session.user.id,
     sessionId: session.id,
+    ...(options.accountGrantId ? { accountGrantId: options.accountGrantId } : {}),
     sink,
     sync,
   });

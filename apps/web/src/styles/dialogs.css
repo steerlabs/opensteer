@@ -475,6 +475,136 @@ button.agent-row:hover,
   border-top: 1px solid var(--line);
 }
 
+/* A question with two answers: a mark that says what the answer does, the question in the display
+   face, one line for each thing it changes, and the two answers. The close button keeps its
+   corner, out of the question's way. */
+.dialog--question {
+  max-width: 27.5rem;
+}
+
+.dialog--question > .dialog__header {
+  position: relative;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-18);
+  padding: var(--space-28) var(--space-28) var(--space-4);
+}
+
+.dialog--question > .dialog__header > .icon-btn {
+  position: absolute;
+  top: var(--space-12);
+  right: var(--space-12);
+}
+
+.dialog--question .dialog__title {
+  padding-right: var(--space-24);
+  font-family: var(--font-display);
+  font-size: var(--display-md);
+  font-weight: var(--weight-medium);
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.dialog--question > .dialog__body {
+  padding: var(--space-14) var(--space-28) var(--space-24);
+  color: var(--text-soft);
+}
+
+.dialog--question > .dialog__footer {
+  padding: 0 var(--space-28) var(--space-28);
+  border-top: 0;
+}
+
+.dialog--question > .dialog__footer .btn {
+  min-height: 40px;
+  padding-inline: var(--space-18);
+}
+
+.dialog__mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: var(--fill-quiet);
+  color: var(--text);
+}
+
+.dialog__mark svg {
+  width: 20px;
+  height: 20px;
+}
+
+.dialog__mark--accent {
+  background: color-mix(in srgb, var(--ember) 13%, transparent);
+  color: var(--ember);
+}
+
+.dialog__mark--amber {
+  background: color-mix(in srgb, var(--amber) 13%, transparent);
+  color: var(--amber);
+}
+
+.dialog__mark--danger {
+  background: var(--red-wash);
+  color: var(--red);
+}
+
+.dialog-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-2xl);
+  line-height: 1.5;
+}
+
+.dialog-facts__item {
+  display: flex;
+  gap: var(--space-12);
+}
+
+.dialog-facts__item > svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.dialog-facts__item--danger > svg {
+  color: var(--red);
+}
+
+@media (max-width: 620px) {
+  .dialog--question > .dialog__header {
+    padding: var(--space-24) calc(var(--space-20) + env(safe-area-inset-right, 0px)) var(--space-4)
+      calc(var(--space-20) + env(safe-area-inset-left, 0px));
+  }
+
+  .dialog--question > .dialog__body {
+    padding-inline: calc(var(--space-20) + env(safe-area-inset-left, 0px))
+      calc(var(--space-20) + env(safe-area-inset-right, 0px));
+  }
+
+  /* On a phone the two answers stack, the one the question is for under the thumb. */
+  .dialog--question > .dialog__footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    padding: 0 calc(var(--space-20) + env(safe-area-inset-right, 0px))
+      calc(var(--space-20) + env(safe-area-inset-bottom, 0px))
+      calc(var(--space-20) + env(safe-area-inset-left, 0px));
+  }
+
+  .dialog--question > .dialog__footer .btn {
+    min-height: var(--touch-target);
+  }
+}
+
 .dialog__footer .form-actions__error {
   text-align: left;
 }

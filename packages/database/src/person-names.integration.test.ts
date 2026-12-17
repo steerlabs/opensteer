@@ -135,3 +135,29 @@ it("follows the live link's Account forward only, and keeps the last name when i
   // An adopted name counts as chosen: the computer's name never replaces it.
   expect(await store.seed("Someone Else")).toBe(false);
 });
+
+it("keeps the linked Account's email with its name, and forgets it with the link", async () => {
+  const { database, store } = await personal();
+  await link(database, accountA);
+  const apply = (account: typeof accountA, revision: number, email?: string) =>
+    store.applyAccount({ account, name: name("Ada"), revision, email });
+  // An Account from before it sends no email: none is made up.
+  expect(await apply(accountA, 3)).toMatchObject({ profile: { account: { email: null } } });
+  // The same revision, now with the email, keeps the name and adds the email.
+  expect(await apply(accountA, 3, "ada@example.com")).toMatchObject({
+    changed: true,
+    profile: { name: "Ada", account: { revision: 3, email: "ada@example.com" } },
+  });
+  // An answer without one (a rename's) keeps it; an older answer never replaces it.
+  expect(await apply(accountA, 4)).toMatchObject({
+    profile: { account: { revision: 4, email: "ada@example.com" } },
+  });
+  expect(await apply(accountA, 3, "old@example.com")).toMatchObject({ changed: false });
+  expect((await store.read())?.account?.email).toBe("ada@example.com");
+  // Another Account never inherits it.
+  await link(database, accountB);
+  expect(await apply(accountB, 1)).toMatchObject({ profile: { account: { email: null } } });
+  await link(database, null);
+  expect(await store.detachAccount()).toBe(true);
+  expect((await store.read())?.account).toBeNull();
+});

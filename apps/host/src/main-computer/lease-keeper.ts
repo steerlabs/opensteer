@@ -20,6 +20,12 @@ import {
 } from "./main-computer-account-client.js";
 import type { MainComputerState } from "./main-computer-state.js";
 
+/** What the Account calls a computer that has no name of its own: what it is, plainly. */
+const unnamedComputer: Readonly<Record<MainComputerKind, string>> = {
+  mac: "Computer",
+  "cloud-computer": "Cloud Computer",
+};
+
 export interface LeaseKeeperClock {
   /** The wall clock, as the database's `lease_until` is counted. */
   readonly wall: () => number;
@@ -264,7 +270,10 @@ export class MainComputerLeaseKeeper {
         hostInstanceId: this.#options.hostInstanceId,
         epoch,
         ...(generation === null ? { leaseStart: this.#start } : { leaseGeneration: generation }),
-        mainComputer: { kind: this.#options.kind, name: name || "Main computer" },
+        mainComputer: {
+          kind: this.#options.kind,
+          name: name || unnamedComputer[this.#options.kind],
+        },
       });
       if (this.#closed) return;
       await this.#apply(answer, epoch, generation, sentWall, sentMonotonic);
@@ -324,7 +333,10 @@ export class MainComputerLeaseKeeper {
       answer = await this.#options.account.completeTransfer(transferId, {
         completionToken,
         ...this.#options.completionProof({ transferId, completionToken, fromEpoch: epoch - 1 }),
-        mainComputer: { kind: this.#options.kind, name: name || "Main computer" },
+        mainComputer: {
+          kind: this.#options.kind,
+          name: name || unnamedComputer[this.#options.kind],
+        },
       });
     } catch (error) {
       if (this.#closed) return false;
@@ -379,7 +391,7 @@ export class MainComputerLeaseKeeper {
       return true;
     }
     if (await this.#options.state.read())
-      throw new Error("This main computer is not signed in to its Opensteer account");
+      throw new Error("This computer isn’t signed in to its Opensteer account");
     return false;
   }
 

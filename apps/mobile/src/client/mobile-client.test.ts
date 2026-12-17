@@ -26,6 +26,7 @@ import {
   createMemorySavedViews,
   hostMessageOutbox,
   createMessageOutboxStorage,
+  type HostClient,
 } from "@opensteer/client/host";
 import { MockDesktopUpdates, MockHostClient, MockPersonalSocket } from "@opensteer/client/mock";
 import {
@@ -55,7 +56,11 @@ import { createDeploymentCredentials } from "./deployment-credentials.js";
 import type { HostEpochAgreement, MobileHostPort, MobileHostPortFactory } from "./host-port.js";
 import { MobileClient, type MobileClientOptions } from "./mobile-client.js";
 import { movePhoneHere } from "../phone-setup/move-phone-here.js";
-import { IphoneAppsController, type IphoneAppsOwner } from "../iphone-apps/controller.js";
+import {
+  IphoneAppsController,
+  type DeliverLeave,
+  type IphoneAppsOwner,
+} from "../iphone-apps/controller.js";
 import { createFakeIphoneApps } from "../iphone-apps/fake-bridge.js";
 
 const oauthIdentity: NativeOAuthIdentity = {
@@ -585,6 +590,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await client.initialize();
         if (account === "refused refresh")
@@ -651,6 +657,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await client.initialize();
         return client;
@@ -736,6 +743,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
         mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
+        destination: { kind: "where" },
       });
       await client.initialize();
       await client.catalog.upsert({
@@ -761,6 +769,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await reopened.initialize();
         await vi.waitFor(() =>
@@ -799,6 +808,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await client.initialize();
         await client.catalog.upsert({
@@ -1558,6 +1568,7 @@ describe("MobileClient startup selection", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
+      destination: { kind: "where" },
     });
     await client.initialize();
 
@@ -1640,6 +1651,7 @@ describe("MobileClient startup selection", () => {
         mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable: [],
+        destination: { kind: "where" },
       };
     });
     await client.initialize();
@@ -1691,14 +1703,16 @@ describe("MobileClient Account directory state", () => {
     await client.initialize();
     await client.select(serverId);
 
-    await client.clearAccountSavedViews();
     // Push unregistration still needs the Account credential; keys leave first.
-    expect(invalidated).toContain(serverId);
-    // The Account's Deployments lose their saved private stream state with it.
-    expect(port.streamCleared).toContain(serverId);
-    expect(port.streamCleared).not.toContain(otherId);
-    expect(client.getSnapshot().selection.hostClient).toBeNull();
-    await client.signOutAccount();
+    await client.signOutAccount({
+      withdraw: async () => {
+        expect(invalidated).toContain(serverId);
+        // The Account's Deployments lose their saved private stream state with it.
+        expect(port.streamCleared).toContain(serverId);
+        expect(port.streamCleared).not.toContain(otherId);
+        expect(client.getSnapshot().selection.hostClient).toBeNull();
+      },
+    });
     await settle();
 
     expect(client.getSnapshot().catalog.deployments).toHaveLength(1);
@@ -1738,6 +1752,7 @@ describe("MobileClient Account directory state", () => {
       readonly mainComputers: readonly never[];
       readonly syncedDeploymentIds: readonly never[];
       readonly unavailable: readonly never[];
+      readonly destination: { readonly kind: "where" };
     }>();
     vi.spyOn(client.accountDirectory, "sync").mockImplementation(() => pending.promise);
     await client.initialize();
@@ -1760,12 +1775,14 @@ describe("MobileClient Account directory state", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
+      destination: { kind: "where" },
     });
     await settle();
     expect(client.getSnapshot().directory).toEqual({
       detail: null,
       status: "ready",
       unavailable: [],
+      destination: { kind: "where" },
     });
     client.dispose();
   });
@@ -1784,6 +1801,7 @@ describe("MobileClient Account directory state", () => {
         mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
+        destination: { kind: "where" },
       });
     await client.initialize();
     await signInTestAccount(client, opened);
@@ -1800,6 +1818,7 @@ describe("MobileClient Account directory state", () => {
       detail: null,
       status: "ready",
       unavailable: [],
+      destination: { kind: "where" },
     });
     client.dispose();
   });
@@ -1815,6 +1834,7 @@ describe("MobileClient Account directory state", () => {
         deploymentId: DeploymentIdSchema.parse(serverId),
         name: "Unavailable Host",
         reason: "host-unavailable" as const,
+        kind: "computer" as const,
       },
     ];
     vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
@@ -1822,6 +1842,7 @@ describe("MobileClient Account directory state", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable,
+      destination: { kind: "where" },
     });
     await client.initialize();
     await signInTestAccount(client, opened);
@@ -1831,6 +1852,7 @@ describe("MobileClient Account directory state", () => {
       detail: null,
       status: "ready",
       unavailable,
+      destination: { kind: "where" },
     });
     client.dispose();
   });
@@ -1849,7 +1871,9 @@ describe("MobileClient Account directory state", () => {
         readonly deploymentId: ReturnType<typeof DeploymentIdSchema.parse>;
         readonly name: string;
         readonly reason: "host-unavailable";
+        readonly kind: "computer";
       }[];
+      readonly destination: { readonly kind: "where" };
     }>();
     vi.spyOn(client.accountDirectory, "sync").mockImplementation(() => pending.promise);
     await client.initialize();
@@ -1872,8 +1896,10 @@ describe("MobileClient Account directory state", () => {
           deploymentId: DeploymentIdSchema.parse(serverId),
           name: "Prior Account Host",
           reason: "host-unavailable",
+          kind: "computer",
         },
       ],
+      destination: { kind: "where" },
     });
     await settle();
 
@@ -2379,6 +2405,7 @@ describe("MobileClient cold saved launch", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
+      destination: { kind: "where" },
     });
     await client.initialize();
     await signInTestAccount(client, opened);
@@ -3799,7 +3826,7 @@ describe("MobileClient other computers' attention", () => {
 describe("MobileClient and this iPhone's apps", () => {
   const laptopRunnerId = "rnr_33333333-3333-4333-8333-333333333333";
 
-  function iphoneOn(deploymentId: string) {
+  function iphoneOn(deploymentId: string, options: { readonly deliverLeave?: DeliverLeave } = {}) {
     const fake = createFakeIphoneApps({
       deviceName: "Alex's iPhone",
       runnerId: laptopRunnerId,
@@ -3807,11 +3834,80 @@ describe("MobileClient and this iPhone's apps", () => {
     });
     fake.device.enrolledTo({ deploymentId, name: "Alex's iPhone" });
     const controller = new IphoneAppsController({
+      ...(options.deliverLeave ? { deliverLeave: options.deliverLeave } : {}),
       bridge: fake.bridge,
       shownApprovals: { read: async () => [], write: async () => undefined },
       timing: { approvalWaitMs: 50, enrollWaitMs: 50, revokeMs: 50 },
     });
     return { controller, fake };
+  }
+
+  /** A Home from before unified phones: it doesn't keep a phone when its app leaves. */
+  function olderHome(host: MockHostClient): void {
+    const snapshot = host.getSnapshot.bind(host);
+    vi.spyOn(host, "getSnapshot").mockImplementation(() => ({
+      ...snapshot(),
+      unifiedPhonesAvailable: false,
+    }));
+  }
+
+  /**
+   * A Home that keeps phones whose screen control is set up, and lists this one's (`runnerId`)
+   * so: each of its attachments, read as that Home, the same one each time.
+   */
+  function keepingHome(runnerId: string): (hostClient: HostClient) => HostClient {
+    const machines = [
+      {
+        id: runnerId,
+        selfRunnerId: runnerId,
+        drivers: [{ role: "self", runnerId }, { role: "screen" }],
+      },
+    ];
+    const homes = new WeakMap<HostClient, HostClient>();
+    return (hostClient) => {
+      const known = homes.get(hostClient);
+      if (known) return known;
+      const home = new Proxy(hostClient, {
+        get: (target, key) => {
+          if (key === "getSnapshot")
+            return () => ({ ...target.getSnapshot(), machines, unifiedPhonesAvailable: true });
+          const value: unknown = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      homes.set(hostClient, home);
+      return home;
+    };
+  }
+
+  /**
+   * As the app does, this iPhone reads the Home this phone has open, through `read` where that
+   * Home is given one; returns the unwiring.
+   */
+  function attachAsTheAppDoes(
+    client: MobileClient,
+    controller: IphoneAppsController,
+    read: {
+      readonly deploymentId: string;
+      readonly home: (hostClient: HostClient) => HostClient;
+    } | null = null,
+  ): () => void {
+    const attach = () => {
+      const { selection } = client.getSnapshot();
+      controller.attachHost(
+        selection.deploymentId === null || selection.hostClient === null
+          ? null
+          : {
+              deploymentId: selection.deploymentId,
+              hostClient:
+                selection.deploymentId === read?.deploymentId
+                  ? read.home(selection.hostClient)
+                  : selection.hostClient,
+            },
+      );
+    };
+    attach();
+    return client.subscribe(attach);
   }
 
   it.each(["same", "different"] as const)(
@@ -3846,6 +3942,7 @@ describe("MobileClient and this iPhone's apps", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await client.catalog.upsertAndSelect({
           ...connectComputer(1),
@@ -3869,6 +3966,224 @@ describe("MobileClient and this iPhone's apps", () => {
     },
   );
 
+  it.each(["another", "the same"] as const)(
+    "signing in to %s account keeps a phone whose screen control is set up on its Home",
+    async (account) => {
+      const delivered = vi.fn<DeliverLeave>(async () => "removed");
+      // Kept by its older self as a leave for a Home without devices: removal, unless decided.
+      const phone = iphoneOn(serverId, { deliverLeave: delivered });
+      let subject = accountSubject;
+      const { client, opened } = open(testPort({ held: true }).factory, undefined, {
+        accountOrigin,
+        fetch: accountFetch(() => subject),
+        iphoneApps: phone.controller.owner,
+      });
+      const detach: (() => void)[] = [];
+      try {
+        vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+          ownedDeploymentIds: [],
+          mainComputers: [],
+          syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+          unavailable: [],
+          destination: { kind: "where" },
+        });
+        await client.catalog.upsert({
+          ...connectComputer(1),
+          source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+        });
+        await client.initialize();
+        await signInTestAccount(client, opened);
+        await client.select(serverId);
+        await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
+        // As the app does, this iPhone reads the Home this phone has open, and that Home keeps
+        // phones whose screen control is set up, as this one's is.
+        const home = keepingHome(phone.fake.device.runnerId());
+        detach.push(attachAsTheAppDoes(client, phone.controller, { deploymentId: serverId, home }));
+        // The words: it stays with screen control.
+        expect(client.accountSignOutRemoves()).toMatchObject({ screen: true });
+        const commands: string[] = [];
+        const tellHost = phone.controller.owner.tellHost.bind(phone.controller.owner);
+        vi.spyOn(phone.controller.owner, "tellHost").mockImplementation((stopped, dispatch) =>
+          tellHost(
+            stopped,
+            dispatch === null
+              ? null
+              : (command) => {
+                  commands.push(command.type);
+                  return dispatch(command);
+                },
+          ),
+        );
+
+        if (account === "another")
+          subject = ControlPlaneAccountIdSchema.parse("acct_0192f4a1-8888-4000-8000-000000000008");
+        await signInTestAccount(client, opened);
+        await settle();
+        expect(client.oauth.accountIdentity()?.subject).toBe(subject);
+        if (account === "another") {
+          // It leaves this Home's Opensteer by its signed leave, and the phone stays there.
+          expect(phone.fake.device.calls).toEqual(["leave", "disconnect", "completeLeave"]);
+          expect(delivered).toHaveBeenCalled();
+          expect(commands).not.toContain("machine.revoke");
+        } else {
+          expect(phone.fake.device.calls).toEqual([]);
+          expect(phone.controller.owner.enrolledDeploymentId()).toBe(serverId);
+          expect(delivered).not.toHaveBeenCalled();
+          expect(commands).toEqual([]);
+        }
+      } finally {
+        for (const stop of detach) stop();
+        phone.controller.dispose();
+        client.dispose();
+      }
+    },
+  );
+
+  it("keeps the leave decided before an expiry for the retry, when the next account's leave fails to save", async () => {
+    const delivered = vi.fn<DeliverLeave>(async () => "removed");
+    const phone = iphoneOn(serverId, { deliverLeave: delivered });
+    let subject = accountSubject;
+    const port = testPort({ held: true });
+    const { client, opened } = open(port.factory, undefined, {
+      accountOrigin,
+      fetch: accountFetch(() => subject),
+      iphoneApps: phone.controller.owner,
+    });
+    const detach: (() => void)[] = [];
+    try {
+      vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+        unavailable: [],
+        destination: { kind: "where" },
+      });
+      await client.catalog.upsert({
+        ...connectComputer(1),
+        source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+      });
+      await client.initialize();
+      await signInTestAccount(client, opened);
+      await client.select(serverId);
+      await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
+      // As the app does, this iPhone reads the Home this phone has open, which keeps phones
+      // whose screen control is set up, as this one's is.
+      const home = keepingHome(phone.fake.device.runnerId());
+      detach.push(attachAsTheAppDoes(client, phone.controller, { deploymentId: serverId, home }));
+
+      // The account expires while its Home is open: the leave is decided, then it detaches.
+      await client.oauth.notifyAccountCredentialRejected();
+      await settle();
+      expect(client.getSnapshot().selection.hostClient).toBeNull();
+      // Signing in to another account: this iPhone's leave fails to save, before anything awaits.
+      const stop = vi.spyOn(phone.controller.owner, "stop").mockImplementationOnce(() => {
+        throw new Error("Couldn't save the leave.");
+      });
+      subject = ControlPlaneAccountIdSchema.parse("acct_0192f4a1-8888-4000-8000-000000000008");
+      await signInTestAccount(client, opened).catch(() => undefined);
+      await settle();
+      expect(phone.controller.owner.enrolledDeploymentId()).toBe(serverId);
+      expect(client.getSnapshot().selection.hostClient).toBeNull();
+
+      // The retry, with its Home still detached, stops as decided while it was open.
+      await signInTestAccount(client, opened);
+      await settle();
+      expect(client.oauth.accountIdentity()?.subject).toBe(subject);
+      expect(stop).toHaveBeenCalledTimes(2);
+      const failed = stop.mock.calls[0]?.[0];
+      expect(failed).toMatchObject({ deploymentId: serverId, keepsPhone: true, screen: true });
+      expect(stop.mock.calls[1]?.[0]).toBe(failed);
+      expect(phone.fake.device.calls).toEqual(["leave", "disconnect", "completeLeave"]);
+      expect(delivered).toHaveBeenCalled();
+      expect(port.commands).not.toContain("machine.revoke");
+    } finally {
+      for (const stop of detach) stop();
+      phone.controller.dispose();
+      client.dispose();
+    }
+  });
+
+  it.each([
+    { known: "kept, as its Home last said", signedLeave: true },
+    { known: "kept, as its Home last said", signedLeave: false },
+    { known: "not known", signedLeave: true },
+    { known: "not known", signedLeave: false },
+  ] as const)(
+    "using this phone here instead never removes it from the Opensteer it leaves: $known, signed leave $signedLeave",
+    async ({ known, signedLeave }) => {
+      // Kept by its older self as a leave for a Home without devices, which a guess would send
+      // as removal; the Home doesn't take the signed leave now.
+      const delivered = vi.fn<DeliverLeave>(async () => "missing");
+      const phone = iphoneOn(serverId, { deliverLeave: delivered });
+      if (!signedLeave) {
+        // A build that couldn't keep a signed leave: the stop alone.
+        const leave = phone.fake.bridge.leave;
+        phone.fake.bridge.leave = () => {
+          const { leave: _kept, ...ids } = leave();
+          return ids;
+        };
+      }
+      const port = testPort({ held: true });
+      const { client } = open(port.factory, undefined, { iphoneApps: phone.controller.owner });
+      const detach: (() => void)[] = [];
+      try {
+        await client.catalog.upsertAndSelect(connectComputer(1));
+        await client.catalog.upsert(
+          asInput(
+            testDeploymentConnection({
+              kind: "personal",
+              deploymentId: otherId,
+              name: "Studio",
+              route: { kind: "connect" },
+            }),
+          ),
+        );
+        await client.initialize();
+        await client.select(serverId);
+        await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
+        // As the app does, this iPhone reads the Home this phone has open. The one it was added
+        // to keeps phones whose screen control is set up, as this one's is.
+        const runnerId = phone.fake.device.runnerId();
+        const home = keepingHome(runnerId);
+        const wire = () =>
+          detach.push(
+            attachAsTheAppDoes(client, phone.controller, { deploymentId: serverId, home }),
+          );
+        // Known: that Home was open here and said so. Not known: it never was since this app
+        // started, as after a restart straight into Studio.
+        if (known !== "not known") wire();
+        await client.select(otherId);
+        await vi.waitFor(() =>
+          expect(client.getSnapshot().selection).toMatchObject({
+            deploymentId: otherId,
+            hostClient: expect.anything(),
+          }),
+        );
+        if (known === "not known") wire();
+        // The words, read from Studio: as that Home last said, or not known.
+        expect(phone.controller.owner.leaving?.()).toEqual(
+          known === "not known"
+            ? { deploymentId: serverId, runnerId }
+            : { deploymentId: serverId, runnerId, keepsPhone: true, screen: true },
+        );
+
+        const setup = vi.fn();
+        await movePhoneHere(client, serverId, setup);
+        expect(setup).toHaveBeenCalledOnce();
+        expect(phone.controller.owner.enrolledDeploymentId()).toBeNull();
+        // Never removed there on a guess: the signed leave or this phone's own sign-in only.
+        expect(port.commands).not.toContain("machine.revoke");
+        expect(port.commands).not.toContain("runner.enrollment.retire");
+        if (signedLeave) expect(delivered).toHaveBeenCalled();
+        else expect(delivered).not.toHaveBeenCalled();
+      } finally {
+        for (const stop of detach) stop();
+        phone.controller.dispose();
+        client.dispose();
+      }
+    },
+  );
+
   it("stops Account sharing synchronously before push cleanup can await or fail", async () => {
     const phone = iphoneOn(serverId);
     const { client } = open(testPort({ held: false }).factory, undefined, {
@@ -3884,12 +4199,207 @@ describe("MobileClient and this iPhone's apps", () => {
       ),
     );
     await client.initialize();
-    const cleanup = client.clearAccountSavedViews();
+    const cleanup = client.signOutAccount({
+      withdraw: async () => {
+        throw new Error("offline");
+      },
+    });
     expect(phone.fake.device.calls).toEqual(["leave", "disconnect"]);
-    await cleanup;
+    await expect(cleanup).rejects.toThrow("offline");
     expect(phone.fake.bridge.getSnapshot().pendingLeave).not.toBeNull();
     phone.controller.dispose();
     client.dispose();
+  });
+
+  it("fails the account sign-out when this iPhone's leave can't be saved, and later links still open", async () => {
+    const phone = iphoneOn(otherId);
+    const { client, opened } = open(testPort({ held: false }).factory, undefined, {
+      accountOrigin,
+      fetch: accountFetch(),
+      iphoneApps: phone.controller.owner,
+    });
+    try {
+      vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [DeploymentIdSchema.parse(otherId)],
+        unavailable: [],
+        destination: { kind: "where" },
+      });
+      await client.catalog.upsert(
+        asInput(
+          testDeploymentConnection({
+            kind: "personal",
+            deploymentId: otherId,
+            source: { issuer: accountOrigin, kind: "account", subject: accountSubject },
+          }),
+        ),
+      );
+      await client.catalog.upsert(asInput(testDeploymentConnection({ kind: "personal" })));
+      await client.initialize();
+      await signInTestAccount(client, opened);
+      await settle();
+      // The native store couldn't persist the leave, before anything awaits.
+      vi.spyOn(phone.controller.owner, "stop").mockImplementation(() => {
+        throw new Error("Couldn't save the leave.");
+      });
+      let signingOut: Promise<void> | undefined;
+      expect(() => (signingOut = client.signOutAccount({ continueOpening: true }))).not.toThrow();
+      await expect(signingOut).rejects.toThrow("Couldn't save the leave.");
+      expect(client.oauth.accountIdentity()).not.toBeNull();
+      // Nothing is left waiting on that sign-out: the next link is looked up and answered.
+      client.openComputer(serverId, "google");
+      await vi.waitFor(
+        () =>
+          expect(client.getSnapshot().pendingComputer).toEqual({
+            deploymentId: serverId,
+            status: "not-listed",
+          }),
+        { timeout: 2000 },
+      );
+      // And a sign-out that can save its leave still signs out.
+      vi.mocked(phone.controller.owner.stop).mockRestore();
+      await client.signOutAccount({ continueOpening: true });
+      expect(client.oauth.accountIdentity()).toBeNull();
+      expect(client.getSnapshot().pendingComputer).toEqual({
+        deploymentId: serverId,
+        status: "needs-sign-in",
+      });
+    } finally {
+      phone.controller.dispose();
+      client.dispose();
+    }
+  });
+
+  describe("a sign-out or removal that fails", () => {
+    /** Attached to `serverId`, an Opensteer the account lists, with this phone enrolled there. */
+    async function attachedWithPhone() {
+      const phone = iphoneOn(serverId);
+      const stored = createSecureRecordStore({
+        keyPrefix: "opensteer.auth",
+        secureStore: new MemorySecureStore(),
+      });
+      let storageFails = false;
+      const records = {
+        ...stored,
+        remove: async (name: string) => {
+          if (storageFails && name === "integration-authorization-attempts")
+            throw new Error("Storage didn't answer.");
+          await stored.remove(name);
+        },
+      };
+      const { client, opened } = open(testPort({ held: true }).factory, undefined, {
+        accountOrigin,
+        fetch: accountFetch(),
+        iphoneApps: phone.controller.owner,
+        records,
+      });
+      vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+        unavailable: [],
+        destination: { kind: "where" },
+      });
+      // Listed before anything loads: a phone shared with an Opensteer the list lacks leaves it.
+      await client.catalog.upsert({
+        ...connectComputer(1),
+        source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+      });
+      await client.initialize();
+      await signInTestAccount(client, opened);
+      await client.select(serverId);
+      await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
+      const attachment = client.getSnapshot().selection.hostClient;
+      expect(phone.controller.owner.enrolledDeploymentId()).toBe(serverId);
+      const done = () => {
+        phone.controller.dispose();
+        client.dispose();
+      };
+      return { attachment, client, done, failStorage: () => (storageFails = true), phone };
+    }
+    const paths = {
+      "signing out of one Opensteer": (client: MobileClient) => client.signOut(serverId),
+      "removing one Opensteer": (client: MobileClient) => client.remove(serverId),
+      "signing out of the account": (client: MobileClient) => client.signOutAccount(),
+    } as const;
+    const leaveFails = () => {
+      throw new Error("Couldn't save the leave.");
+    };
+
+    it.each(Object.keys(paths) as (keyof typeof paths)[])(
+      "decides this iPhone's leave while the Opensteer is still attached, %s",
+      async (path) => {
+        const world = await attachedWithPhone();
+        try {
+          const stop = world.phone.controller.owner.stop.bind(world.phone.controller.owner);
+          let attachedAtStop: unknown = "never stopped";
+          vi.spyOn(world.phone.controller.owner, "stop").mockImplementation(() => {
+            attachedAtStop = world.client.getSnapshot().selection.hostClient;
+            return stop();
+          });
+          await paths[path](world.client).catch(() => undefined);
+          // What keeps the phone is read from that attachment, as the words that asked were.
+          expect(attachedAtStop).toBe(world.attachment);
+        } finally {
+          world.done();
+        }
+      },
+    );
+
+    it.each(Object.keys(paths) as (keyof typeof paths)[])(
+      "keeps the live attachment when this iPhone's leave can't be saved, %s",
+      async (path) => {
+        const world = await attachedWithPhone();
+        try {
+          vi.spyOn(world.phone.controller.owner, "stop").mockImplementation(leaveFails);
+          let going: Promise<void> | undefined;
+          expect(() => (going = paths[path](world.client))).not.toThrow();
+          await expect(going).rejects.toThrow("Couldn't save the leave.");
+          expect(world.client.getSnapshot().selection.hostClient).toBe(world.attachment);
+        } finally {
+          world.done();
+        }
+      },
+    );
+
+    it("gives the live attachment back when notifications can't be withdrawn", async () => {
+      const world = await attachedWithPhone();
+      try {
+        const withdrawing = deferred<void>();
+        const going = world.client.signOutAccount({ withdraw: () => withdrawing.promise });
+        // Detached while the account signs out.
+        expect(world.client.getSnapshot().selection.hostClient).toBeNull();
+        withdrawing.reject(new Error("offline"));
+        await expect(going).rejects.toThrow("offline");
+        expect(world.client.getSnapshot().selection.hostClient).toBe(world.attachment);
+        expect(world.client.getSnapshot().selection.deploymentId).toBe(serverId);
+      } finally {
+        world.done();
+      }
+    });
+
+    it("leaves no failure unhandled when the leave and the cleanup both fail", async () => {
+      const unhandled = vi.fn();
+      process.on("unhandledRejection", unhandled);
+      const world = await attachedWithPhone();
+      try {
+        world.failStorage();
+        const stop = vi.spyOn(world.phone.controller.owner, "stop");
+        for (const path of Object.keys(paths) as (keyof typeof paths)[]) {
+          stop.mockImplementationOnce(leaveFails);
+          await expect(paths[path](world.client)).rejects.toThrow("Couldn't save the leave.");
+        }
+        // The leave is kept; the cleanup's own failure is the sign-out's to report.
+        await expect(world.client.signOutAccount()).rejects.toThrow("Storage didn't answer.");
+        await settle();
+        expect(unhandled).not.toHaveBeenCalled();
+        expect(world.client.getSnapshot().selection.hostClient).toBe(world.attachment);
+      } finally {
+        process.off("unhandledRejection", unhandled);
+        world.done();
+      }
+    });
   });
 
   it("stops a newly set-up phone synchronously when Account sign-out is retried", async () => {
@@ -3908,7 +4418,13 @@ describe("MobileClient and this iPhone's apps", () => {
         ),
       );
     await client.initialize();
-    await client.clearAccountSavedViews();
+    await expect(
+      client.signOutAccount({
+        withdraw: async () => {
+          throw new Error("offline");
+        },
+      }),
+    ).rejects.toThrow("offline");
     phone.fake.device.enrolledTo({ deploymentId: otherId, name: "Phone" });
     const signingOut = client.signOutAccount();
     expect(phone.controller.owner.enrolledDeploymentId()).toBeNull();
@@ -3949,7 +4465,7 @@ describe("MobileClient and this iPhone's apps", () => {
   );
 
   it("J1: stops sharing before a sign-out awaits, then tells the Host while signed in", async () => {
-    const port = testPort({ held: false, realCredentials: true });
+    const port = testPort({ held: false, realCredentials: true, configureClient: olderHome });
     const iphone = iphoneOn(serverId);
     const { client } = open(port.factory, undefined, { iphoneApps: iphone.controller.owner });
     await client.catalog.upsertAndSelect(connectComputer(1));
@@ -3957,6 +4473,7 @@ describe("MobileClient and this iPhone's apps", () => {
     await client.sessions.save(personalSession());
     await client.retrySelection();
     await settle();
+    const unwire = attachAsTheAppDoes(client, iphone.controller);
 
     const signingOut = client.signOut(serverId);
     expect(iphone.fake.device.calls).toEqual(["leave", "disconnect"]);
@@ -3968,12 +4485,13 @@ describe("MobileClient and this iPhone's apps", () => {
     expect(port.commands).toEqual(["machine.revoke"]);
     expect(iphone.controller.getState().notice).toBeNull();
     expect(iphone.controller.owner.enrolledDeploymentId()).toBeNull();
+    unwire();
     iphone.controller.dispose();
     client.dispose();
   });
 
   it("J1: stops sharing before removing its Deployment awaits anything", async () => {
-    const port = testPort({ held: false, realCredentials: true });
+    const port = testPort({ held: false, realCredentials: true, configureClient: olderHome });
     const iphone = iphoneOn(serverId);
     const { client } = open(port.factory, undefined, { iphoneApps: iphone.controller.owner });
     await client.catalog.upsertAndSelect(connectComputer(1));
@@ -3981,6 +4499,7 @@ describe("MobileClient and this iPhone's apps", () => {
     await client.sessions.save(personalSession());
     await client.retrySelection();
     await settle();
+    const unwire = attachAsTheAppDoes(client, iphone.controller);
 
     const removing = client.remove(serverId);
     expect(iphone.fake.device.calls).toEqual(["leave", "disconnect"]);
@@ -3990,6 +4509,7 @@ describe("MobileClient and this iPhone's apps", () => {
     // that removal ends the session bound to it, leaving nothing to revoke.
     expect(port.commands).toEqual(["machine.revoke"]);
     expect(client.getSnapshot().catalog.deployments).toHaveLength(0);
+    unwire();
     iphone.controller.dispose();
     client.dispose();
   });
@@ -4018,6 +4538,15 @@ describe("MobileClient and this iPhone's apps", () => {
     );
     await client.initialize();
 
+    // Read first, by the same decision, without stopping anything: this phone leaves the
+    // Opensteer the Account lists, and its devices there have not been read.
+    const name = client
+      .getSnapshot()
+      .catalog.deployments.find(
+        ({ authority }) => authority.document.deploymentId === serverId,
+      )!.name;
+    expect(client.accountSignOutRemoves()).toEqual({ deploymentId: serverId, name });
+    expect(listed.fake.device.calls).toEqual([]);
     const signingOut = client.signOutAccount();
     expect(listed.fake.device.calls).toEqual(["leave", "disconnect"]);
     await signingOut;
@@ -4047,6 +4576,8 @@ describe("MobileClient and this iPhone's apps", () => {
       ),
     );
     await second.client.initialize();
+    // A phone shared with an Opensteer the Account doesn't list loses nothing to it.
+    expect(second.client.accountSignOutRemoves()).toBeNull();
     await second.client.signOutAccount();
     await settle();
 
@@ -4054,6 +4585,38 @@ describe("MobileClient and this iPhone's apps", () => {
     expect(manual.controller.owner.enrolledDeploymentId()).toBe(otherId);
     manual.controller.dispose();
     second.client.dispose();
+  });
+
+  it("takes nothing from a phone never added as a device when the Account signs out", async () => {
+    const fake = createFakeIphoneApps({
+      deviceName: "Alex's iPhone",
+      runnerId: laptopRunnerId,
+      devicesV1: false,
+    });
+    const controller = new IphoneAppsController({
+      bridge: fake.bridge,
+      shownApprovals: { read: async () => [], write: async () => undefined },
+      timing: { approvalWaitMs: 50, enrollWaitMs: 50, revokeMs: 50 },
+    });
+    const { client } = open(testPort({ held: false }).factory, undefined, {
+      iphoneApps: controller.owner,
+    });
+    await client.catalog.upsertAndSelect(
+      asInput(
+        testDeploymentConnection({
+          kind: "personal",
+          deploymentId: serverId,
+          source: { issuer: accountOrigin, kind: "account", subject: accountSubject },
+        }),
+      ),
+    );
+    await client.initialize();
+    expect(client.accountSignOutRemoves()).toBeNull();
+    await client.signOutAccount();
+    await settle();
+    expect(fake.device.calls).toEqual([]);
+    controller.dispose();
+    client.dispose();
   });
 
   it("signs out locally when the main computer is unreachable and records unconfirmed removal instead of claiming done", async () => {
@@ -4327,6 +4890,7 @@ describe("MobileClient and this iPhone's apps", () => {
   it("J2: signs out even when the Host cannot be told, and says so", async () => {
     const port = testPort({
       configureClient: (hostClient) => {
+        olderHome(hostClient);
         const dispatch = hostClient.dispatch.bind(hostClient);
         hostClient.dispatch = async (command) => {
           if (command.type === "machine.revoke") throw new Error("That deployment is asleep.");
@@ -4343,6 +4907,7 @@ describe("MobileClient and this iPhone's apps", () => {
     await client.sessions.save(personalSession());
     await client.retrySelection();
     await settle();
+    const unwire = attachAsTheAppDoes(client, iphone.controller);
 
     await client.signOut(serverId);
     await settle();
@@ -4353,9 +4918,12 @@ describe("MobileClient and this iPhone's apps", () => {
       deploymentId: serverId,
       deploymentName: "Mac mini",
       kind: "not-told",
+      // An older Home, which doesn't keep phones: finishing the removal there is safe.
+      leave: "removes",
       name: "Alex's iPhone",
     });
     expect(iphone.controller.owner.enrolledDeploymentId()).toBeNull();
+    unwire();
     iphone.controller.dispose();
     client.dispose();
   });
@@ -4446,7 +5014,7 @@ it("refreshes previews when Account sign-in returns on a retained manual Host", 
     await client.initialize();
     await client.select(serverId);
     await vi.waitFor(() => expect(attach).toHaveBeenCalled());
-    await client.clearAccountSavedViews();
+    await client.signOutAccount();
     attach.mockClear();
     const connections = port.attached.length;
     await signInTestAccount(client, opened);
@@ -4506,12 +5074,15 @@ describe("pending computer destination", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
+      destination: { kind: "where" },
     });
     // The test fixture's openAuthorization resolves immediately before the callback runs.
     await second.client.signInAccount().catch(() => undefined);
     expect(second.opened).toHaveLength(1);
     const authorize = new URL(second.opened[0]!);
     expect(authorize.searchParams.get("login_hint")).toBe("apple");
+    // A remembered hint only orders the page's choices: it never chooses for the person.
+    expect(authorize.searchParams.has("provider")).toBe(false);
     await second.client.oauth.handleCallback(
       `${oauthIdentity.accountCallback}?code=account-code&iss=${encodeURIComponent(accountOrigin)}&state=${authorize.searchParams.get("state")!}`,
     );
@@ -4520,6 +5091,28 @@ describe("pending computer destination", () => {
       expect(second.client.getSnapshot().account.account.identity?.signInProvider).toBe("google"),
     );
     second.client.dispose();
+  });
+
+  it("sends the provider the person chose, so the account's page goes straight on to it", async () => {
+    const privateFiles = new MemoryPrivateFilesystem();
+    const first = open(testPort({ held: false }).factory, privateFiles, {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    // A Mac's link hinted Apple; the person chose Google on the Welcome.
+    first.client.openComputer(serverId, "apple");
+    await first.client.initialize();
+    await first.client.signInAccount({ provider: "google" }).catch(() => undefined);
+    const chosen = new URL(first.opened.at(-1)!);
+    expect(chosen.searchParams.get("provider")).toBe("google");
+    expect(chosen.searchParams.get("login_hint")).toBe("google");
+
+    // Other ways to sign in: no provider, so the page shows every choice.
+    await first.client.signInAccount().catch(() => undefined);
+    const every = new URL(first.opened.at(-1)!);
+    expect(every.searchParams.has("provider")).toBe(false);
+    expect(every.searchParams.get("login_hint")).toBe("apple");
+    first.client.dispose();
   });
 
   it("opens the exact Account entry after sign-in without waiting for a Host", async () => {
@@ -4548,6 +5141,7 @@ describe("pending computer destination", () => {
         mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable: [],
+        destination: { kind: "where" },
       };
     });
     await client.initialize();
@@ -4575,6 +5169,7 @@ describe("pending computer destination", () => {
         mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
+        destination: { kind: "where" },
       });
       await client.initialize();
       if (end === "signed out") await signInTestAccount(client, opened);
@@ -4613,9 +5208,11 @@ describe("pending computer destination", () => {
                   deploymentId: DeploymentIdSchema.parse(serverId),
                   name: "Mac",
                   reason: "host-unavailable",
+                  kind: "computer",
                 },
               ]
             : [],
+        destination: { kind: "where" },
       });
       await client.initialize();
       await client.catalog.upsert(asInput(testDeploymentConnection({ kind: "personal" })));
@@ -4629,6 +5226,234 @@ describe("pending computer destination", () => {
   );
 });
 
+describe("the account sign-in under way", () => {
+  it("is the client's, from the first tap until it ends, so no screen starts a second", async () => {
+    const { client } = open(testPort({ held: false }).factory, undefined, {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    await client.initialize();
+    type Began = Awaited<ReturnType<typeof client.oauth.beginAccountSignIn>>;
+    const first = deferred<Began>();
+    const second = deferred<Began>();
+    vi.spyOn(client.oauth, "beginAccountSignIn")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    expect(client.getSnapshot().accountSignIn).toBeNull();
+    const signingIn = client.signInAccount({ provider: "apple" });
+    expect(client.getSnapshot().accountSignIn).toEqual({ provider: "apple" });
+    // A newer one replaces it; the older one ending doesn't end the newer.
+    const again = client.signInAccount({ providerHint: "google" });
+    expect(client.getSnapshot().accountSignIn).toEqual({ provider: null });
+    first.reject(new Error("cancelled"));
+    await expect(signingIn).rejects.toThrow("cancelled");
+    expect(client.getSnapshot().accountSignIn).toEqual({ provider: null });
+    // Ended without signing in: nothing is under way.
+    second.reject(new Error("cancelled"));
+    await expect(again).rejects.toThrow("cancelled");
+    expect(client.getSnapshot().accountSignIn).toBeNull();
+    client.dispose();
+  });
+});
+
+describe("using a different account to open a computer", () => {
+  /** Signed in to an account that doesn't list the computer a link asked for. */
+  async function onTheWrongAccount() {
+    const { client, opened } = open(testPort({ held: false }).factory, undefined, {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+      ownedDeploymentIds: [],
+      mainComputers: [],
+      syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+      unavailable: [],
+      destination: { kind: "where" },
+    });
+    await client.initialize();
+    await client.catalog.upsert(asInput(testDeploymentConnection({ kind: "personal" })));
+    await signInTestAccount(client, opened);
+    client.openComputer(serverId, "google");
+    await vi.waitFor(
+      () => expect(client.getSnapshot().pendingComputer?.status).toBe("not-listed"),
+      { timeout: 2000 },
+    );
+    return client;
+  }
+  const pending = (client: MobileClient) => client.getSnapshot().pendingComputer;
+
+  it("keeps the link through the switch and leaves it at Sign in, with its hint", async () => {
+    const client = await onTheWrongAccount();
+    const switching = client.signOutAccount({ continueOpening: true });
+    expect(pending(client)).toEqual({ deploymentId: serverId, status: "not-listed" });
+    await switching;
+    expect(pending(client)).toEqual({ deploymentId: serverId, status: "needs-sign-in" });
+    expect(client.getSnapshot().signInHint).toBe("google");
+    expect(client.oauth.accountIdentity()).toBeNull();
+    client.dispose();
+  });
+
+  it("takes a newer link delivered while notifications are withdrawn to Sign in, with its hint", async () => {
+    const client = await onTheWrongAccount();
+    const withdrawing = deferred<void>();
+    const withdraw = vi.fn(() => withdrawing.promise);
+    const switching = client.signOutAccount({ continueOpening: true, withdraw });
+    await vi.waitFor(() => expect(withdraw).toHaveBeenCalled());
+    client.openComputer(otherId, "apple");
+    // Never looked up under the account that is signing out.
+    expect(pending(client)).toEqual({ deploymentId: otherId, status: "finding" });
+    withdrawing.resolve();
+    await switching;
+    await settle();
+    expect(pending(client)).toEqual({ deploymentId: otherId, status: "needs-sign-in" });
+    expect(client.getSnapshot().signInHint).toBe("apple");
+    expect(client.getSnapshot().selection.deploymentId).toBeNull();
+    client.dispose();
+  });
+
+  it("takes a newer link delivered while the account itself signs out to Sign in, with its hint", async () => {
+    const client = await onTheWrongAccount();
+    const signingOut = deferred<void>();
+    const original = client.oauth.signOutAccount.bind(client.oauth);
+    const oauth = vi.spyOn(client.oauth, "signOutAccount").mockImplementation(async () => {
+      await signingOut.promise;
+      return original();
+    });
+    const switching = client.signOutAccount({ continueOpening: true });
+    await vi.waitFor(() => expect(oauth).toHaveBeenCalled());
+    client.openComputer(otherId, "apple");
+    signingOut.resolve();
+    await switching;
+    await settle();
+    expect(pending(client)).toEqual({ deploymentId: otherId, status: "needs-sign-in" });
+    expect(client.getSnapshot().signInHint).toBe("apple");
+    expect(client.getSnapshot().selection.deploymentId).toBeNull();
+    client.dispose();
+  });
+
+  it("never finishes a lookup begun under the old account", async () => {
+    const client = await onTheWrongAccount();
+    const refresh = deferred<void>();
+    vi.spyOn(client.directoryRefresh, "refreshNow").mockReturnValue(refresh.promise);
+    const lookup = client.retryOpenComputer();
+    await client.signOutAccount({ continueOpening: true });
+    refresh.resolve();
+    await lookup;
+    await settle();
+    expect(pending(client)).toEqual({ deploymentId: serverId, status: "needs-sign-in" });
+    expect(client.getSnapshot().selection.deploymentId).toBeNull();
+    client.dispose();
+  });
+
+  it("ends for good when the person cancels during the switch", async () => {
+    const client = await onTheWrongAccount();
+    const withdrawing = deferred<void>();
+    const switching = client.signOutAccount({
+      continueOpening: true,
+      withdraw: () => withdrawing.promise,
+    });
+    client.cancelOpenComputer();
+    withdrawing.resolve();
+    await switching;
+    await settle();
+    expect(pending(client)).toBeNull();
+    expect(client.getSnapshot().signInHint).toBeNull();
+    client.dispose();
+  });
+
+  it.each([
+    ["the catalog loads", "catalog"],
+    ["Home republishes", "republish"],
+  ] as const)(
+    "takes a newer link delivered after the account signed out, while %s, to Sign in",
+    async (_, step) => {
+      const client = await onTheWrongAccount();
+      const gate = deferred<void>();
+      const reached = vi.fn();
+      const original = client.oauth.signOutAccount.bind(client.oauth);
+      vi.spyOn(client.oauth, "signOutAccount").mockImplementation(async () => {
+        const signedOut = await original();
+        if (step === "catalog") {
+          const load = client.catalog.load.bind(client.catalog);
+          vi.spyOn(client.catalog, "load").mockImplementation(async () => {
+            reached();
+            await gate.promise;
+            return load();
+          });
+        } else {
+          const state = client.oauth.state.bind(client.oauth);
+          vi.spyOn(client.oauth, "state").mockImplementation(async () => {
+            reached();
+            await gate.promise;
+            return state();
+          });
+        }
+        return signedOut;
+      });
+      const switching = client.signOutAccount({ continueOpening: true });
+      await vi.waitFor(() => expect(reached).toHaveBeenCalled());
+      expect(client.oauth.accountIdentity()).toBeNull();
+      client.openComputer(otherId, "apple");
+      expect(pending(client)).toEqual({ deploymentId: otherId, status: "finding" });
+      gate.resolve();
+      await switching;
+      await settle();
+      expect(pending(client)).toEqual({ deploymentId: otherId, status: "needs-sign-in" });
+      expect(client.getSnapshot().signInHint).toBe("apple");
+      expect(client.getSnapshot().selection.deploymentId).toBeNull();
+      client.dispose();
+    },
+  );
+
+  it("keeps the current link, still signed in, when the cleanup before signing out fails", async () => {
+    const client = await onTheWrongAccount();
+    await expect(
+      client.signOutAccount({
+        continueOpening: true,
+        withdraw: async () => {
+          throw new Error("offline");
+        },
+      }),
+    ).rejects.toThrow("offline");
+    // Looked up again under the account still here, which still doesn't list it.
+    await vi.waitFor(() =>
+      expect(pending(client)).toEqual({ deploymentId: serverId, status: "not-listed" }),
+    );
+    expect(client.getSnapshot().signInHint).toBe("google");
+    expect(client.oauth.accountIdentity()).not.toBeNull();
+    client.dispose();
+  });
+
+  it("looks up a link that waited on a failed switch under the account still signed in", async () => {
+    const client = await onTheWrongAccount();
+    const withdrawing = deferred<void>();
+    const switching = client.signOutAccount({
+      continueOpening: true,
+      withdraw: () => withdrawing.promise,
+    });
+    client.openComputer(otherId, "apple");
+    expect(pending(client)).toEqual({ deploymentId: otherId, status: "finding" });
+    withdrawing.reject(new Error("offline"));
+    await expect(switching).rejects.toThrow("offline");
+    await vi.waitFor(() =>
+      expect(pending(client)).toEqual({ deploymentId: otherId, status: "not-listed" }),
+    );
+    expect(client.getSnapshot().signInHint).toBe("apple");
+    expect(client.oauth.accountIdentity()).not.toBeNull();
+    client.dispose();
+  });
+
+  it("ends a pending link on any other account sign-out, as Settings does", async () => {
+    const client = await onTheWrongAccount();
+    const signingOut = client.signOutAccount();
+    expect(pending(client)).toBeNull();
+    expect(client.getSnapshot().signInHint).toBeNull();
+    await signingOut;
+    expect(pending(client)).toBeNull();
+    client.dispose();
+  });
+});
+
 describe("pending computer on an account with no Opensteer", () => {
   it("gives way to the empty account, keeping the provider the Mac's link hinted", async () => {
     const { client, opened } = open(testPort({ held: false }).factory, undefined, {
@@ -4640,6 +5465,7 @@ describe("pending computer on an account with no Opensteer", () => {
       mainComputers: [],
       syncedDeploymentIds: [],
       unavailable: [],
+      destination: { kind: "where" },
     });
     client.openComputer(serverId, "apple");
     await client.initialize();
@@ -4653,6 +5479,51 @@ describe("pending computer on an account with no Opensteer", () => {
       { timeout: 2000 },
     );
     expect(client.getSnapshot().signInHint).toBe("apple");
+    client.dispose();
+  });
+
+  it("carries the link through a switch to another sign-in, to the account that opens it", async () => {
+    const { client, opened } = open(testPort({ held: false }).factory, undefined, {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    const empty = {
+      ownedDeploymentIds: [],
+      mainComputers: [],
+      syncedDeploymentIds: [],
+      unavailable: [],
+      destination: { kind: "where" },
+    } as const;
+    const sync = vi.spyOn(client.accountDirectory, "sync").mockResolvedValue(empty);
+    client.openComputer(serverId, "apple");
+    await client.initialize();
+    await signInTestAccount(client, opened);
+    await vi.waitFor(
+      () =>
+        expect(client.getSnapshot().pendingComputer).toEqual({
+          deploymentId: serverId,
+          status: "empty-account",
+        }),
+      { timeout: 2000 },
+    );
+    // "Sign in with Apple instead": the link waits at Sign in, keeping the Mac's hint.
+    await client.signOutAccount({ continueOpening: true });
+    expect(client.getSnapshot().pendingComputer).toEqual({
+      deploymentId: serverId,
+      status: "needs-sign-in",
+    });
+    expect(client.getSnapshot().signInHint).toBe("apple");
+    // The account signed in next lists the computer, and it opens.
+    sync.mockResolvedValue({ ...empty, syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)] });
+    const source = { kind: "account", issuer: accountOrigin, subject: accountSubject } as const;
+    await client.catalog.upsert(
+      asInput(testDeploymentConnection({ kind: "personal", deploymentId: serverId, source })),
+    );
+    await signInTestAccount(client, opened);
+    await vi.waitFor(() => expect(client.getSnapshot().selection.deploymentId).toBe(serverId), {
+      timeout: 2000,
+    });
+    expect(client.getSnapshot().pendingComputer).toBeNull();
     client.dispose();
   });
 });
@@ -4670,6 +5541,7 @@ describe("pending computer fencing", () => {
         mainComputers: [],
         syncedDeploymentIds: [],
         unavailable: [],
+        destination: { kind: "where" },
       });
       await client.initialize();
       await signInTestAccount(client, opened);
@@ -4714,6 +5586,7 @@ it("restarts a pending computer link when an earlier selection lands mid-lookup"
     mainComputers: [],
     syncedDeploymentIds: [DeploymentIdSchema.parse(otherId), thirdId],
     unavailable: [],
+    destination: { kind: "where" },
   });
   const source = { kind: "account", issuer: accountOrigin, subject: accountSubject } as const;
   await client.catalog.upsert(
@@ -4955,6 +5828,7 @@ describe("durable mobile connection admission", () => {
           mainComputers: [],
           syncedDeploymentIds: [],
           unavailable: [],
+          destination: { kind: "where" },
         });
         await records.write(`personal.${serverId}`, JSON.stringify(personalSession()));
         if (kind === "Account")
@@ -5209,6 +6083,7 @@ describe("durable mobile connection admission", () => {
         mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable: [],
+        destination: { kind: "where" },
       };
     });
     try {
@@ -5258,6 +6133,7 @@ describe("durable mobile connection admission", () => {
         mainComputers: [],
         syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
         unavailable: [],
+        destination: { kind: "where" },
       };
     });
     try {
@@ -5455,6 +6331,7 @@ it("does not re-apply stale mainComputerAsleep after wake and a network drop unt
       mainComputers: [],
       syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
       unavailable: [],
+      destination: { kind: "where" },
     };
   });
   try {

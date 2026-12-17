@@ -75,29 +75,85 @@ describe("menu bar header", () => {
   });
 
   it.each([
-    ["ready", "This Mac is your main computer · Running", true],
-    ["starting", "This Mac is your main computer · Starting…", true],
-    ["degraded", "This Mac is your main computer · Needs attention", false],
-    ["stopped", "This Mac is your main computer · Stopped", false],
+    ["ready", "Awake", true],
+    ["starting", "Starting…", true],
+    ["degraded", "Needs attention", false],
+    ["stopped", "Stopped", false],
   ] as const)("says a local Home that is %s", (state, line, reachable) => {
     const status = menuBarStatus({ ...base, hostedHome: studio(state) });
     expect(status.homes).toEqual([
-      expect.objectContaining({ line: "Main computer: MacBook Pro", status: line, reachable }),
+      expect.objectContaining({ line: "Running on this Mac", status: line, reachable }),
     ]);
     expect(status.icon.unreachable).toBe(!reachable);
   });
 
   it.each([
-    ["running", false, "Connected", true],
-    ["starting", false, "Reconnecting…", false],
-    ["failed", false, "Office Mini is asleep", false],
-    ["running", true, "Sign in to Office Mini again", false],
-  ] as const)("says a remote Home whose Runner is %s", (runner, signedOut, line, reachable) => {
+    ["running", false, "Awake", null],
+    ["starting", false, "Reconnecting…", "Works even while Office Mini can’t be reached."],
+    ["failed", false, "Asleep", "Works even while Office Mini is asleep."],
+    [
+      "running",
+      true,
+      "Sign in to Office Mini again",
+      "Works even while Office Mini can’t be reached.",
+    ],
+  ] as const)("says a remote Home whose Runner is %s", (runner, signedOut, line, offline) => {
     const status = menuBarStatus({ ...base, deviceHomes: [office(runner, signedOut)] });
     expect(status.homes).toEqual([
-      expect.objectContaining({ line: "Main computer: Office Mini", status: line, reachable }),
+      expect.objectContaining({
+        line: "Running on Office Mini",
+        status: line,
+        reachable: offline === null,
+      }),
     ]);
-    expect(status.stop.offline).toBe(reachable ? null : "Works even while Office Mini is asleep.");
+    expect(status.stop.offline).toBe(offline);
+  });
+
+  // Only a person's computer sleeps. A Cloud Computer or a server that stops answering is Not
+  // responding, and Stop never says it is asleep.
+  it.each([
+    ["computer", "Awake", "Asleep", "Works even while Office Mini is asleep."],
+    ["server", "On", "Not responding", "Works even while Office Mini can’t be reached."],
+    ["cloud", "On", "Not responding", "Works even while Office Mini can’t be reached."],
+  ] as const)(
+    "says a %s Home is up or away in the words Devices uses",
+    (kind, up, away, offline) => {
+      const running = menuBarStatus({ ...base, deviceHomes: [{ ...office(), kind }] });
+      expect([running.homes[0]?.status, running.stop.offline]).toEqual([up, null]);
+      const failed = menuBarStatus({ ...base, deviceHomes: [{ ...office("failed"), kind }] });
+      expect([failed.homes[0]?.status, failed.stop.offline]).toEqual([away, offline]);
+      // Stopped here while it can't be read says the same.
+      const stopped = menuBarStatus({
+        ...base,
+        deviceHomes: [{ ...office(), kind }],
+        stop: { phase: "stopped", stoppedAt: null, problem: null },
+        needsYou: new Map([["dep_office", null]]),
+      });
+      expect([stopped.homes[0]?.status, stopped.stop.offline]).toEqual([away, offline]);
+    },
+  );
+
+  it("calls a Cloud Computer by its kind's words even when it is named Cloud Computer", () => {
+    const cloud = { ...office("failed"), name: "Cloud Computer", kind: "cloud" as const };
+    const status = menuBarStatus({ ...base, deviceHomes: [cloud] });
+    expect(status.homes[0]?.status).toBe("Not responding");
+    expect(status.stop.offline).toBe("Works even while Cloud Computer can’t be reached.");
+    expect(JSON.stringify(status)).not.toMatch(/asleep/i);
+  });
+
+  it("names the computer a remote Home's agents run on, as the app does", () => {
+    const named = { ...office(), computer: "Alex’s Mac mini" };
+    expect(menuBarStatus({ ...base, deviceHomes: [named] }).homes).toEqual([
+      expect.objectContaining({ line: "Running on Alex’s Mac mini", status: "Awake" }),
+    ]);
+    const asleep = menuBarStatus({
+      ...base,
+      deviceHomes: [{ ...named, runner: "failed" as const }],
+    });
+    expect([asleep.homes[0]?.status, asleep.stop.offline]).toEqual([
+      "Asleep",
+      "Works even while Alex’s Mac mini is asleep.",
+    ]);
   });
 
   it("shows both Homes when this Mac hosts one and serves another, without a list", () => {
@@ -107,8 +163,8 @@ describe("menu bar header", () => {
       deviceHomes: [{ ...office(), deploymentId: "dep_home" }, office("failed")],
     });
     expect(status.homes.map((home) => [home.line, home.status])).toEqual([
-      ["Main computer: MacBook Pro", "This Mac is your main computer · Running"],
-      ["Main computer: Office Mini", "Office Mini is asleep"],
+      ["Running on this Mac", "Awake"],
+      ["Running on Office Mini", "Asleep"],
     ]);
     expect(status.icon.unreachable).toBe(false);
     expect(status.stop.offline).toBe("Works even while Office Mini is asleep.");
@@ -522,7 +578,11 @@ describe("This Mac and Stop everything", () => {
   });
 
   it("keeps a Home that cannot be reached unreachable when the person stops this Mac", () => {
-    for (const home of [office("failed"), office("running", true)]) {
+    for (const [home, offline] of [
+      [office("failed"), "Works even while Office Mini is asleep."],
+      // Signed out isn't asleep: its computer may well be awake.
+      [office("running", true), "Works even while Office Mini can’t be reached."],
+    ] as const) {
       const status = menuBarStatus({
         ...base,
         deviceHomes: [home],
@@ -531,7 +591,7 @@ describe("This Mac and Stop everything", () => {
       });
       expect(status.homes[0]?.reachable).toBe(false);
       expect(status.icon.unreachable).toBe(true);
-      expect(status.stop.offline).toBe("Works even while Office Mini is asleep.");
+      expect(status.stop.offline).toBe(offline);
     }
   });
 
@@ -555,7 +615,7 @@ describe("This Mac and Stop everything", () => {
     expect(checking.stop.stoppedAt).toBeNull();
     expect(checking.stop.problem).toBeNull();
     expect(checking.stop.waiting).toBe(
-      "Agents on this Mac are stopped. Checking that your main computer stopped everything too…",
+      "Agents on this Mac are stopped. Checking that the computer your agents run on stopped everything too…",
     );
     expect(checking.stop.waitingOverdue).toBeUndefined();
 
@@ -573,7 +633,7 @@ describe("This Mac and Stop everything", () => {
     expect(overdue.stop.stoppedAt).toBeNull();
     expect(overdue.stop.problem).toBeNull();
     expect(overdue.stop.waiting).toBe(
-      "Agents on this Mac are stopped. Couldn’t confirm yet that your main computer stopped everything. Still checking.",
+      "Agents on this Mac are stopped. Couldn’t confirm yet that the computer your agents run on stopped everything. Still checking.",
     );
     expect(overdue.stop.waitingOverdue).toBe(true);
   });

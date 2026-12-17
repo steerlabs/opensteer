@@ -1,26 +1,33 @@
-import { MacSetup } from "../access/setup.js";
-
-import { useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router";
+import { DeviceIdSchema, type DevicePlatform } from "@opensteer/core";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
-import { Icon } from "../icon.js";
-import { AddChrome } from "../chrome/add-chrome.js";
+import { setupAccessDraft, setupEnrollmentAccess } from "@opensteer/client/access";
+import {
+  computerGlyph,
+  deviceWords,
+  hostsDeployment,
+  homeNeverSleeps,
+  joinDeviceRows,
+  type JoinDeviceRow,
+} from "@opensteer/client/computers";
+import { AccessPanel } from "../access/access-panel.js";
+import { useAccessRead, useAccessUnread } from "../access/editor.js";
+import { accessSummary, allowsApps } from "../access/access-panel-model.js";
+import { setupAppSource, setupFolderPicker, useAccessDraft } from "../access/setup.js";
+import { useShell } from "../app-shell.js";
+import { computerIcon } from "../computers/device-art.js";
 import { Dialog } from "../dialog.js";
+import { Icon } from "../icon.js";
 import { SetupFooter, SetupFrame } from "../first-run/setup-frame.js";
 import { SetupList, SetupRow } from "../first-run/setup-list.js";
 import { ErrorNotice } from "../onboarding-card.js";
-import {
-  appliedSetupAccess,
-  capabilityDetailHere,
-  capabilityLabel,
-  type DeviceCapability,
-} from "./device-access.js";
-import { MacosPermissionRows, missingMacosGrant, useMacosGrants } from "./macos-permission-rows.js";
-import { deviceRoute } from "./device-routes.js";
+import { MacosPermissionRows, useMacosGrants } from "./macos-permission-rows.js";
 import { finishSetupLine } from "./device-setup.js";
-import type { DeviceSetupChoice, ThisDevice } from "./this-device.js";
+import { useHomeKind } from "./home-facts.js";
+import { homeAllows, homeDefaults, type ThisDevice } from "./this-device.js";
 
-const notificationsDetail = "Tell you when your agent asks something or finishes";
+const progress = { journey: "join", step: 1 } as const;
 
 export function SwitchRow({
   checked,
@@ -56,24 +63,7 @@ export function SwitchRow({
   );
 }
 
-export function SetupGroup({
-  children,
-  title,
-}: {
-  readonly children: ReactNode;
-  readonly title: string;
-}) {
-  const id = useId();
-  return (
-    <section aria-labelledby={id} className="device-setup__group">
-      <h2 className="device-setup__caption" id={id}>
-        {title}
-      </h2>
-      <SetupList label={title}>{children}</SetupList>
-    </section>
-  );
-}
-
+/** A computer joining the account's agents: one screen, then macOS's permissions where needed. */
 export function SetUpThisMac({
   bridge,
   device,
@@ -81,283 +71,297 @@ export function SetUpThisMac({
   readonly bridge: OpensteerDesktopBridge;
   readonly device: ThisDevice;
 }) {
-  const rules = device.rulesAvailable;
-  if (device.step === "macos") return <MacosStep bridge={bridge} device={device} />;
-  if (device.step === "ready") return <ReadyStep bridge={bridge} device={device} />;
-  if (rules)
+  const { hostClient } = useShell();
+  const access = useAccessRead(hostClient);
+  const unread = useAccessUnread(access);
+  const held = access.data?.devices.find((entry) => entry.deviceId === device.machineId);
+  // Read as it stands now: what was chosen may have been turned off elsewhere since. Until that is
+  // known nothing is asked of macOS, and the Added screen says it is checking or offers to try
+  // again. Access rules ask macOS only for apps; a Home without them also asks for files.
+  const allowed =
+    device.rulesAvailable === true
+      ? held && { apps: allowsApps(held), files: false }
+      : homeAllows(device.machine);
+  if (device.step === "macos" && allowed && (allowed.apps || allowed.files))
     return (
-      <MacSetup
+      <MacosStep
+        apps={allowed.apps}
         bridge={bridge}
-        mainName={device.homeName}
-        initialName={device.choice?.name ?? device.computerName}
-        initialDraft={device.choice?.rules}
-        busy={!!device.stage}
-        notifications={device.choice?.notifications ?? true}
-        error={
-          device.cause && "detail" in device.cause
-            ? device.cause.detail || "Couldn’t save your choices. Try again."
-            : null
-        }
-        progress={{ index: 0, count: 2 }}
-        onConfirm={(choice) => void device.setUp(choice)}
+        device={device}
+        files={allowed.files}
+        unread={device.rulesAvailable === true ? unread : null}
       />
     );
-  return <ChooseStep device={device} />;
+  return <AddComputer bridge={bridge} device={device} />;
 }
 
-function ChooseStep({ device }: { readonly device: ThisDevice }) {
-  const [name, setName] = useState(device.choice?.name ?? device.computerName);
-  const [access, setAccess] = useState(
-    device.choice?.access ?? { browser: true, apps: true, files: true },
+/**
+ * Add this computer: the account's devices with this one among them, what agents may use here,
+ * and the one button that adds it. New, Adding… and Added all happen in place.
+ */
+function AddComputer({
+  bridge,
+  device,
+}: {
+  readonly bridge: OpensteerDesktopBridge;
+  readonly device: ThisDevice;
+}) {
+  const { hostClient, snapshot } = useShell();
+  const home = useHomeKind();
+  const rules = device.rulesAvailable === true;
+  const [draft, change] = useAccessDraft(
+    () =>
+      device.choice?.rules ??
+      setupAccessDraft({
+        // Stands in until the Home gives this computer its own ID; setup rebinds every choice.
+        deviceId: DeviceIdSchema.parse(`rnr_${crypto.randomUUID()}`),
+        main: false,
+        name: device.computerName,
+        platform: draftPlatform(device.platform),
+      }),
   );
-  const [notifications, setNotifications] = useState(device.choice?.notifications ?? true);
-  const [connectingChrome, setConnectingChrome] = useState(false);
-  const nameId = useId();
-  const chromeTitleId = useId();
-  const working = device.stage !== null;
-  const trimmed = name.trim();
+  const target = draft.devices[0]!;
+  const apps = useMemo(() => setupAppSource(bridge, hostClient, null), [bridge, hostClient]);
+  const [choosing, setChoosing] = useState(false);
+  const devicesId = useId();
+  const accessId = useId();
+  const dialogId = useId();
+  const phase = device.step !== "choose" ? "added" : device.settingUp ? "adding" : "new";
+  // Once added, what the Home holds for this computer, never the draft: it may have been on
+  // already, or changed in Devices since.
+  const access = useAccessRead(hostClient);
+  const unread = useAccessUnread(access);
+  const shown =
+    phase === "added"
+      ? access.data?.devices.find((entry) => entry.deviceId === device.machineId)
+      : target;
+  const name = device.machine?.name ?? device.choice?.name ?? device.computerName;
+  // A Cloud Computer or a server the agents run on is On or Not responding, never asleep.
+  const rows = joinDeviceRows(snapshot.machines, device.machineId, {
+    alwaysOn: homeNeverSleeps(home),
+  });
+  // Named only when the account's devices say which computer that is; never the account's name.
+  const runsOn = snapshot.machines.find(hostsDeployment)?.name ?? null;
   const failure =
-    device.cause && device.cause.kind !== "use-from-anywhere" && device.cause.detail
-      ? device.cause.detail
+    phase === "new" && device.cause && device.cause.kind !== "use-from-anywhere"
+      ? device.cause.detail || null
       : null;
-  const submit = (choice: DeviceSetupChoice) => void device.setUp(choice);
+  const add = () =>
+    void device.setUp(
+      rules
+        ? { name: device.computerName, access: setupEnrollmentAccess(target), rules: draft }
+        : { name: device.computerName, access: homeDefaults },
+    );
   return (
     <SetupFrame
-      description={`Tasks keep running on ${device.homeName}, and agents can use this Mac for what you turn on.`}
+      description={
+        runsOn
+          ? `Your agents run on ${runsOn}. Add this computer to use them here too.`
+          : "Add this computer to use your agents here too."
+      }
       footer={
         <SetupFooter
           action={
-            <button
-              className="btn btn--primary"
-              disabled={working || trimmed.length === 0}
-              onClick={() => submit({ name: trimmed, access, notifications })}
-              type="button"
-            >
-              {working ? "Adding…" : "Add this Mac"}
-            </button>
+            phase === "added" ? (
+              <Link className="btn btn--primary" onClick={() => device.goTo(null)} to="/">
+                Open Opensteer
+              </Link>
+            ) : (
+              <button
+                className="btn btn--primary setup-action"
+                disabled={phase === "adding"}
+                onClick={add}
+                type="button"
+              >
+                {phase === "adding" ? (
+                  <>
+                    <span aria-hidden className="spinner" />
+                    Adding…
+                  </>
+                ) : (
+                  "Add this computer"
+                )}
+              </button>
+            )
           }
         />
       }
-      progress={{ count: 2, index: 0 }}
-      stepKey="device-choose"
-      title={`Add this Mac to ${device.opensteerName}`}
+      progress={progress}
+      stepKey="device-add"
+      title="Add this computer"
     >
-      <label className="field" htmlFor={nameId}>
-        <span className="field__label">Name</span>
-        <input
-          autoComplete="off"
-          className="text-input"
-          disabled={working}
-          id={nameId}
-          maxLength={120}
-          onChange={(event) => setName(event.target.value)}
-          value={name}
-        />
-      </label>
-      {device.devicesAvailable ? (
-        <SetupGroup title="Agents can use">
-          {(["browser", "apps", "files"] as const).map((capability) => (
-            <SwitchRow
-              checked={access[capability]}
-              detail={capabilityDetailHere[capability]}
-              disabled={working}
-              key={capability}
-              label={capabilityLabel[capability]}
-              onChange={(on) => setAccess((current) => ({ ...current, [capability]: on }))}
-            />
-          ))}
-        </SetupGroup>
-      ) : (
-        <p className="setup-frame__note">
-          Update Opensteer on {device.homeName} to choose what your agent can use here. Until then
-          it joins with what that version allows.
-        </p>
-      )}
-      <SetupGroup title="On this Mac">
-        <SwitchRow
-          checked={notifications}
-          detail={notificationsDetail}
-          disabled={working}
-          label="Notifications"
-          onChange={setNotifications}
-        />
-        <SetupRow
-          detail="Install the Chrome extension to use your Chrome sign-ins in Opensteer."
-          title="Connect your Chrome"
-          trailing={
+      <section aria-labelledby={devicesId} className="join-devices">
+        <h2 className="join-devices__title" id={devicesId}>
+          Your devices
+        </h2>
+        <ul className="join-devices__list">
+          {rows.filter((row) => row.main).map(joinDevice)}
+          <li className="join-device join-device--here">
+            <span aria-hidden className="join-device__tile">
+              <Icon
+                name={computerIcon(device.machine ? computerGlyph(device.machine) : "laptop")}
+              />
+            </span>
+            <span className="join-device__text">
+              <span className="join-device__name">{name}</span>
+              <span className="join-device__detail">{deviceWords("join.thisComputer")}</span>
+            </span>
+            <span className="join-device__state" role="status">
+              <span className={`join-device__phase join-device__phase--${phase}`} key={phase}>
+                {phase === "added" ? (
+                  <>
+                    <span aria-hidden className="join-device__dot" />
+                    Added
+                  </>
+                ) : phase === "adding" ? (
+                  "Adding…"
+                ) : (
+                  "New"
+                )}
+              </span>
+            </span>
+          </li>
+          {rows.filter((row) => !row.main).map(joinDevice)}
+        </ul>
+      </section>
+      {rules ? (
+        <section aria-labelledby={accessId} className="join-access">
+          <h2 className="join-access__title" id={accessId}>
+            What agents can use on this computer
+          </h2>
+          {phase === "added" && unread ? (
+            unread
+          ) : (
             <button
-              className="btn btn--small"
-              disabled={working}
-              onClick={() => setConnectingChrome(true)}
+              aria-describedby={accessId}
+              aria-haspopup="dialog"
+              className="join-access__pick"
+              disabled={phase !== "new"}
+              onClick={() => setChoosing(true)}
               type="button"
             >
-              Install
+              <Icon name="shield" />
+              <span className="join-access__summary">
+                {shown ? accessSummary(shown) : "Checking…"}
+              </span>
+              <span className="join-access__change">Change</span>
+              <Icon name="chevron-right" />
             </button>
-          }
-        />
-      </SetupGroup>
-      {connectingChrome ? (
+          )}
+        </section>
+      ) : (
+        <p className="setup-frame__note">
+          To choose what agents can use here, update Opensteer on{" "}
+          {runsOn ?? "the computer your agents run on"}.
+        </p>
+      )}
+      <ErrorNotice message={failure} />
+      {phase === "added" && device.notice ? (
+        <p className="setup-frame__note" role="status">
+          {device.notice}
+        </p>
+      ) : null}
+      {choosing ? (
         <Dialog
           footer={
-            <button className="btn" onClick={() => setConnectingChrome(false)} type="button">
+            <button className="btn btn--primary" onClick={() => setChoosing(false)} type="button">
               Done
             </button>
           }
-          labelledBy={chromeTitleId}
-          onClose={() => setConnectingChrome(false)}
-          title={<span id={chromeTitleId}>Connect your Chrome</span>}
+          labelledBy={dialogId}
+          onClose={() => setChoosing(false)}
+          title="What can agents use on this computer?"
+          wide
         >
-          <AddChrome />
+          <AccessPanel
+            apps={apps}
+            device={target}
+            onChange={change}
+            pickFolder={setupFolderPicker(bridge)}
+          />
         </Dialog>
       ) : null}
-      <ErrorNotice message={failure} />
-      <p className="setup-frame__note">Change any of these later in Devices.</p>
     </SetupFrame>
   );
 }
 
+/** The system a draft is drawn for; one desktop main can't name is treated as not a Mac. */
+function joinDevice(row: JoinDeviceRow) {
+  return (
+    <li className="join-device" key={row.id}>
+      <span aria-hidden className="join-device__tile">
+        <Icon name={computerIcon(row.glyph)} />
+      </span>
+      <span className="join-device__text">
+        <span className="join-device__name">{row.name}</span>
+        <span className="join-device__detail">{row.detail}</span>
+      </span>
+      {row.status ? (
+        <span className={`join-device__status join-device__status--${row.status.tone}`}>
+          <span aria-hidden className="join-device__dot" />
+          {row.status.label}
+        </span>
+      ) : null}
+    </li>
+  );
+}
+
+function draftPlatform(platform: ThisDevice["platform"]): DevicePlatform {
+  return platform === "macos" || platform === "windows" ? platform : "linux";
+}
+
+/** macOS's own permissions for what was allowed, asked once this computer is added. */
 function MacosStep({
+  apps,
   bridge,
   device,
+  files,
+  unread,
 }: {
+  readonly apps: boolean;
   readonly bridge: OpensteerDesktopBridge;
   readonly device: ThisDevice;
+  readonly files: boolean;
+  /** Shown instead of asking, while what this computer allows can't be read. */
+  readonly unread: ReactNode;
 }) {
   const { grants, reload } = useMacosGrants(bridge);
-  const access = applied(device) ?? device.choice?.access ?? allOn;
-  const rules = device.rulesAvailable;
-  const finish = () => device.goTo(rules ? null : "ready");
   return (
     <SetupFrame
       description={
-        rules
-          ? "macOS needs two permissions before agents can see and control apps on this Mac."
-          : "Apps and Files and commands need macOS’s permission. Each one turns green as soon as you allow it."
-      }
-      footer={
-        <SetupFooter
-          action={
-            <button className="btn btn--primary" onClick={finish} type="button">
-              Finish
-            </button>
-          }
-          onSkip={finish}
-          skipLabel={rules ? "Finish later in Devices" : "Do this later"}
-        />
-      }
-      progress={{ count: 2, index: 1 }}
-      stepKey="device-macos"
-      title={rules ? "Allow Computer Use" : "Let macOS allow it"}
-    >
-      <SetupList label="macOS permissions">
-        <MacosPermissionRows
-          apps={rules || access.apps}
-          bridge={bridge}
-          files={!rules && access.files}
-          grants={grants}
-          onAsked={reload}
-        />
-      </SetupList>
-      <p className="setup-frame__note">
-        Later is fine. The device page shows what’s still waiting, and your agent asks you here if
-        it needs it first.
-      </p>
-    </SetupFrame>
-  );
-}
-
-function ReadyStep({
-  bridge,
-  device,
-}: {
-  readonly bridge: OpensteerDesktopBridge;
-  readonly device: ThisDevice;
-}) {
-  const { grants } = useMacosGrants(bridge);
-  const access = applied(device);
-  const name = device.machine?.name ?? device.choice?.name ?? device.computerName;
-  const anything = access !== null && (access.browser || access.apps || access.files);
-  const rows: readonly {
-    readonly label: string;
-    readonly state: string;
-    readonly waiting: boolean;
-  }[] = [
-    ...(["browser", "apps", "files"] as const).map((capability: DeviceCapability) => {
-      const on = access?.[capability] ?? null;
-      const waiting = on === true && missingMacosGrant(grants, capability);
-      return {
-        label: capabilityLabel[capability],
-        state:
-          on === null ? "Checking…" : waiting ? "On · needs macOS permission" : on ? "On" : "Off",
-        waiting,
-      };
-    }),
-    {
-      label: "Notifications",
-      state: device.choice?.notifications === false ? "Off" : "On",
-      waiting: false,
-    },
-  ];
-  return (
-    <SetupFrame
-      description={
-        access === null
-          ? "Checking what your agent can use here."
-          : anything
-            ? `It’s one of your devices now. Tabs you open here run here, and agents can reach it from ${device.homeName}.`
-            : "Agents can’t use it until you turn something on."
+        apps && files
+          ? "macOS needs these permissions before agents can use apps and files on this Mac."
+          : apps
+            ? "macOS needs two permissions before agents can see and control apps on this Mac."
+            : "macOS needs one permission before agents can use files on this Mac."
       }
       footer={
         <SetupFooter
           action={
             <Link className="btn btn--primary" onClick={() => device.goTo(null)} to="/">
-              Start using Opensteer
+              Open Opensteer
             </Link>
           }
         />
       }
-      progress={{ count: 2, index: 1 }}
-      stepKey="device-ready"
-      title={anything ? `${name} is ready` : `${name} is signed in`}
+      progress={progress}
+      stepKey="device-macos"
+      title={apps ? "Allow Computer Use" : "Allow Full Disk Access"}
     >
-      <ul aria-label={`On ${name}`} className="setup-list device-setup__summary">
-        {rows.map((row) => (
-          <li className="setup-row" key={row.label}>
-            <div className="setup-row__main">
-              <span className="setup-row__text">
-                <span className="setup-row__title">{row.label}</span>
-              </span>
-              <span
-                className={`device-setup__state${row.waiting ? " device-setup__state--waiting" : row.state === "Off" ? " device-setup__state--off" : ""}`}
-              >
-                {row.state}
-              </span>
-            </div>
-          </li>
-        ))}
-      </ul>
-      {device.machineId ? (
-        <Link
-          className="link-btn device-setup__review"
-          onClick={() => device.goTo(null)}
-          to={deviceRoute(device.machineId)}
-        >
-          Review this Mac
-          <Icon name="chevron-right" />
-        </Link>
-      ) : null}
+      {unread ?? (
+        <SetupList label="macOS permissions">
+          <MacosPermissionRows
+            apps={apps}
+            bridge={bridge}
+            files={files}
+            grants={grants}
+            onAsked={reload}
+          />
+        </SetupList>
+      )}
+      <p className="setup-frame__note">You can finish this later in Devices.</p>
     </SetupFrame>
   );
-}
-
-const allOn: DeviceSetupChoice["access"] = { browser: true, apps: true, files: true };
-
-function applied(device: ThisDevice): DeviceSetupChoice["access"] | null {
-  return appliedSetupAccess({
-    machine: device.machine,
-    chosen: device.choice?.access ?? null,
-    devicesAvailable: device.devicesAvailable,
-  });
 }
 
 /** Setup that couldn't finish never blocks work: the workspace opens under this bar. */

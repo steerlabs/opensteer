@@ -53,6 +53,11 @@ export function useDesktopUpdatesBridge(): DesktopUpdatesBridge | null {
 }
 
 export interface ResolvedAppUpdate {
+  /**
+   * A browser's page comes from the Opensteer it opens, so it is never out of date with it for
+   * long: reloading brings the version that Opensteer runs. Words for it say so, not "Update".
+   */
+  readonly reloads: boolean;
   readonly primary: ConnectionGateButton | null;
   readonly fallback: { readonly label: string; readonly onPress: () => void } | null;
   readonly detail: string | null;
@@ -99,11 +104,12 @@ export function useAppUpdate(
   ]);
 
   if (!active) {
-    return { primary: null, fallback: null, detail: null };
+    return { reloads: host.kind === "web", primary: null, fallback: null, detail: null };
   }
 
   if (host.kind === "web") {
     return {
+      reloads: true,
       primary: {
         label: clientIssueActions.reload,
         onPress: () => window.location.reload(),
@@ -117,6 +123,7 @@ export function useAppUpdate(
   // as an update fallback; point straight to the official download page.
   if (!updates) {
     return {
+      reloads: false,
       primary: {
         label: "Download Opensteer",
         onPress: () => openDesktopDownloadPage(openExternal),
@@ -148,6 +155,7 @@ export function useAppUpdate(
 
   const remedy = desktopAppUpdateRemedy(activity);
   return {
+    reloads: false,
     primary: {
       label: remedy.primary.label,
       busy: remedy.primary.busy,

@@ -61,6 +61,32 @@ describe("shellPerson", () => {
     ).toBeNull();
   });
 
+  it("in a browser that came through the website, is the Account this Opensteer belongs to", () => {
+    const local = user({ email: localMachineOwnerEmail, displayName: "You" });
+    const remote = { account: null, desktop: false, sessionSurface: "personal-remote" } as const;
+    expect(
+      shellPerson({
+        ...remote,
+        user: local,
+        ownerProfile: { ...profile("Tim"), email: "tim@account.test" },
+      }),
+    ).toMatchObject({ name: "Tim", email: "tim@account.test", initials: "T" });
+    // An Account that doesn't send the email yet still shows its name, never "Not signed in".
+    expect(shellPerson({ ...remote, user: local, ownerProfile: profile("Tim") })).toMatchObject({
+      name: "Tim",
+      email: null,
+    });
+    // The same owner reached on this computer itself stays nobody.
+    expect(
+      shellPerson({
+        ...remote,
+        sessionSurface: "canonical",
+        user: local,
+        ownerProfile: { ...profile("Tim"), email: "tim@account.test" },
+      }),
+    ).toBeNull();
+  });
+
   it("on the desktop follows the Account: its email, the Home's owner name", () => {
     const local = user({ email: localMachineOwnerEmail, displayName: "You" });
     expect(

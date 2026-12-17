@@ -110,6 +110,48 @@ export class ConnectLifecycleService {
     }
   }
 
+  /**
+   * The account an Opensteer's own address belongs to, when it is one: an address shaped
+   * `https://connect-<id>.<domain>` under the managed Connect domain or one it moved from, and
+   * registered now to a live Opensteer. A page there may sign its owner out of the website.
+   */
+  async routeOwner(value: string, now = new Date()): Promise<ControlPlaneAccountId | null> {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return null;
+    }
+    if (url.protocol !== "https:" || url.port || url.origin !== value) return null;
+    const dot = url.hostname.indexOf(".");
+    const label = url.hostname.slice(0, dot);
+    const domain = url.hostname.slice(dot + 1);
+    if (
+      dot <= 0 ||
+      !label.startsWith("connect-") ||
+      !DeploymentIdSchema.safeParse(`dep_${label.slice("connect-".length)}`).success ||
+      ![this.#managedConnectDomain, ...this.#legacyManagedConnectDomains].includes(domain)
+    )
+      return null;
+    const route = await this.#database
+      .selectFrom("deploymentConnectResources")
+      .innerJoin("deployments", "deployments.id", "deploymentConnectResources.deploymentId")
+      .select("deployments.ownerAccountId")
+      .where("deploymentConnectResources.state", "in", ["ready", "rotating"])
+      .where("deployments.lifecycle", "=", "active")
+      .where((eb) =>
+        eb.or([
+          eb("deploymentConnectResources.hostname", "=", url.hostname),
+          eb.and([
+            eb("deploymentConnectResources.legacyHostname", "=", url.hostname),
+            eb("deploymentConnectResources.legacyUntil", ">", now),
+          ]),
+        ]),
+      )
+      .executeTakeFirst();
+    return route?.ownerAccountId ?? null;
+  }
+
   async provision(
     ownerAccountId: ControlPlaneAccountId | HostAuthority,
     deploymentIdInput: DeploymentId,

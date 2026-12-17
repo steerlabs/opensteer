@@ -139,6 +139,7 @@ async function renderOpensteer(): Promise<void> {
           import("./host/browser-lifecycle.js"),
           import("./components/browser/browser-picture.js"),
           import("./components/browser/mock-picture-source.js"),
+          import("@opensteer/client/connections"),
         ]).then(
           ([
             {
@@ -157,6 +158,7 @@ async function renderOpensteer(): Promise<void> {
             { browserClientLifecycle },
             { registerMediaPictureSource },
             { mockPictureSource },
+            { createConnectionController, HostTransportError },
           ]) => {
             const search = new URLSearchParams(window.location.search);
             const world = search.get("mock-world");
@@ -183,7 +185,52 @@ async function renderOpensteer(): Promise<void> {
               // (with `?mock-desktop=home&mock-cloud=ready`) the person's Cloud Computer.
               const mockHome = search.get("mock-home");
               const agentFixtures = agents ? mockConnectedAgents(agents) : null;
-              const client = new MockHostClient({
+              // `?mock-browser=<scene>`: this browser came through the Opensteer website, signed
+              // in with the Account. `signed-in` is the workspace; `ended` is its sign-in ending;
+              // `asleep`, `paused`, `cloud` and `server` open the page while the computer the
+              // agents run on doesn't answer; `cloud-later` has a Cloud Computer stop answering
+              // a moment after the workspace opens.
+              const browserScene = search.get("mock-browser");
+              const browserUnanswered = ["asleep", "paused", "cloud", "server"].includes(
+                browserScene ?? "",
+              );
+              const browserAway = browserUnanswered || browserScene === "cloud-later";
+              let away = browserUnanswered;
+              const browserConnection = browserAway
+                ? createConnectionController({
+                    driver: {
+                      connect: (attempt) =>
+                        away
+                          ? Promise.reject(new HostTransportError("unreachable"))
+                          : client.openConnection(attempt),
+                    },
+                    ...(browserScene === "paused"
+                      ? {
+                          presentation: {
+                            name: null,
+                            target: "computer" as const,
+                            route: "connect" as const,
+                            signedOut: true,
+                          },
+                        }
+                      : {}),
+                  })
+                : null;
+              const client: InstanceType<typeof MockHostClient> = new MockHostClient({
+                ...(browserScene
+                  ? {
+                      throughWebsite: {
+                        email: "alex@example.com",
+                        ...(browserScene === "cloud" || browserScene === "cloud-later"
+                          ? { homeKind: "cloud-computer" as const }
+                          : browserScene === "server"
+                            ? { homeKind: "server" as const }
+                            : {}),
+                      },
+                    }
+                  : {}),
+                ...(browserConnection ? { connectionController: browserConnection } : {}),
+                ...(browserUnanswered ? { unanswered: true } : {}),
                 accessRulesAvailable: search.has("mock-access"),
                 ...(cloudScene ? { portalOrigin: "https://app.opensteer.example" } : {}),
                 ...(mockHome === "server" ||
@@ -235,6 +282,15 @@ async function renderOpensteer(): Promise<void> {
                   : {}),
                 ...(subagents ? { subagents } : {}),
               });
+              // The scene's own connection: the mock starts only one it owns.
+              browserConnection?.start();
+              if (browserScene === "cloud-later")
+                setTimeout(() => {
+                  away = true;
+                  client.goOffline();
+                }, 1_500);
+              if (browserScene === "ended")
+                setTimeout(() => void client.rpc["auth.signOut"]({}), 1_500);
               // `?mock-asleep-step`: the computer-use task's last call was refused, a Mac asleep.
               if (search.has("mock-asleep-step")) client.mockAsleepStep();
               // `?mock-device-states`: a Device asleep and one waiting for an update.

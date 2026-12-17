@@ -311,7 +311,9 @@ describe("Settings → Interface on the web", () => {
     const old = { ...build, compatible: false };
     await render({ active: old, builds: [old] }, undefined, { legacy: true });
     expect(update()).toBeNull();
-    expect(document.body.textContent).toContain("Update Opensteer on your main computer");
+    expect(document.body.textContent).toContain(
+      "Update Opensteer on the computer your agents run on",
+    );
     await act(async () => button("Use Standard on desktop and web")!.click());
     expect(document.body.textContent).toContain("Use Standard on desktop and web?");
     expect(document.body.textContent).toContain("Your phone sidebar stays the same.");

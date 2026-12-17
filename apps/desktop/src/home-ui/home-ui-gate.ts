@@ -51,27 +51,25 @@ export function homeUiSystemUiRequired(input: {
 
   if (!selected.onThisComputer) {
     if (!localStatus) return true;
-    if (localStatus.platform !== "windows") {
-      const membership = localStatus.membership;
-      if (!membership) return true;
-      if (
-        membership.state === "none" ||
-        membership.state === "removed" ||
-        membership.state === "leaving"
-      )
-        return true;
-      if (
-        membership.state === "active" &&
-        (membership.sessionState === "confirming" || membership.sessionState === "sign-in-again")
-      )
-        return true;
-      if (
-        membership.state === "active" &&
-        membership.enrolled === false &&
-        membership.runnerId === null
-      )
-        return true;
-    }
+    const membership = localStatus.membership;
+    if (!membership) return true;
+    if (
+      membership.state === "none" ||
+      membership.state === "removed" ||
+      membership.state === "leaving"
+    )
+      return true;
+    if (
+      membership.state === "active" &&
+      (membership.sessionState === "confirming" || membership.sessionState === "sign-in-again")
+    )
+      return true;
+    if (
+      membership.state === "active" &&
+      membership.enrolled === false &&
+      membership.runnerId === null
+    )
+      return true;
   }
 
   return false;

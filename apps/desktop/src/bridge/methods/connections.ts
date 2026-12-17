@@ -8,6 +8,8 @@ import {
   DesktopConnectPrivateDeploymentInputSchema,
   DesktopCreatePersonalDeploymentInputSchema,
   DesktopSelectDeploymentInputSchema,
+  DesktopSignInInputSchema,
+  DesktopSignInLinkSchema,
 } from "@opensteer/protocol/desktop";
 import {
   assertAuthorizedRenderer,
@@ -65,7 +67,20 @@ export const handleAddThisMac =
   };
 
 export const handleSignIn = (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  accessOperation(context, () => context.options.access.signIn());
+  accessOperation(context, (input) =>
+    context.options.access.signIn(DesktopSignInInputSchema.parse(input ?? {}).provider),
+  );
+
+export const handleReopenSignIn = (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  accessOperation(context, () => context.options.access.reopenSignIn());
+
+/** The waiting sign-in's address, for the person to open in another browser. */
+export const handleSignInLink =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    assertAuthorizedRenderer(context, event, envelope);
+    return DesktopSignInLinkSchema.parse({ url: context.options.access.signInLink() });
+  };
 
 export const handleReauthorize = (context: DesktopBridgeContext): DesktopBridgeHandler =>
   accessOperation(context, () => context.options.access.reauthorize());

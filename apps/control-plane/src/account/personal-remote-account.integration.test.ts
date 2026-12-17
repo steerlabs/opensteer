@@ -1076,7 +1076,8 @@ integration("Personal remote Account PostgreSQL boundary", () => {
     ]);
   });
 
-  it("issues a short grant only for the exact current signed Connect route", async () => {
+  /** One of `ownerA`'s computers, linked, with a signed Connect route at generation 9. */
+  async function routedHost() {
     const host = hostAuthority();
     const challenge = await issueChallenge(service, ownerA, host);
     const completion = await service.completeLink(
@@ -1102,6 +1103,90 @@ integration("Personal remote Account PostgreSQL boundary", () => {
       })
       .where("deploymentId", "=", host.authority.deploymentId)
       .executeTakeFirstOrThrow();
+    return { host, now, route };
+  }
+
+  it("answers which browser sessions ended, by the grant each was opened with", async () => {
+    const { host, route } = await routedHost();
+    const context = await auth.$context;
+    const browser = await context.internalAdapter.createSession(ownerA);
+    const request = {
+      clientSurface: "browser" as const,
+      expectedAuthority: host.authority,
+      expectedRoute: route,
+      portalOrigin: "https://portal.personal.test.invalid",
+      targetKind: "personal-connect" as const,
+    };
+    // Only a browser grant names the browser's sign-in, and it always does.
+    await expect(
+      service.issueSessionGrant(ownerA, host.authority.deploymentId, request),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    await expect(
+      service.issueSessionGrant(
+        ownerA,
+        host.authority.deploymentId,
+        {
+          clientSurface: "desktop",
+          expectedAuthority: host.authority,
+          expectedRoute: route,
+          targetKind: "personal-connect",
+        },
+        undefined,
+        browser.id,
+      ),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    const opened = String(
+      decodeJwt(
+        (
+          await service.issueSessionGrant(
+            ownerA,
+            host.authority.deploymentId,
+            request,
+            undefined,
+            browser.id,
+          )
+        ).grant,
+      ).jti,
+    );
+    const unknown = `ahs_${crypto.randomUUID()}`;
+    const ended = (deploymentId = host.authority.deploymentId) =>
+      service.endedBrowserSessions({ deploymentId }, [opened, unknown]);
+
+    expect(await ended()).toEqual([unknown]);
+    // Another computer's credential learns nothing stands of this one's.
+    expect(await ended(createId("deployment"))).toEqual([opened, unknown]);
+    // A sign-in that ran out ends its tabs, as one signed out does.
+    await database
+      .updateTable("authSessions")
+      .set({ expiresAt: new Date(Date.now() - 1_000) })
+      .where("id", "=", browser.id)
+      .execute();
+    expect(await ended()).toEqual([opened, unknown]);
+    await database
+      .updateTable("authSessions")
+      .set({ expiresAt: new Date(Date.now() + 60_000) })
+      .where("id", "=", browser.id)
+      .execute();
+    expect(await ended()).toEqual([unknown]);
+    // So does a computer that changed hands.
+    await database
+      .updateTable("deployments")
+      .set({ ownerAccountId: ownerB })
+      .where("id", "=", host.authority.deploymentId)
+      .execute();
+    expect(await ended()).toEqual([opened, unknown]);
+    await database
+      .updateTable("deployments")
+      .set({ ownerAccountId: ownerA })
+      .where("id", "=", host.authority.deploymentId)
+      .execute();
+    await database.deleteFrom("authSessions").where("id", "=", browser.id).execute();
+    expect(await ended()).toEqual([opened, unknown]);
+    expect(await database.selectFrom("accountHostBrowserGrants").selectAll().execute()).toEqual([]);
+  });
+
+  it("issues a short grant only for the exact current signed Connect route", async () => {
+    const { host, now, route } = await routedHost();
     const desktop = await service.issueSessionGrant(
       ownerA,
       host.authority.deploymentId,

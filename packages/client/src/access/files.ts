@@ -54,7 +54,7 @@ export function checkAccessFolder(
   return { problem: null, folder };
 }
 
-/** `mainName` is the main computer's name, where tasks run when they don't run here. */
+/** `mainName` names the computer the agents run on, where tasks run when they don't run here. */
 export function filesView(
   device: AccessDeviceView,
   mainName: string | undefined,

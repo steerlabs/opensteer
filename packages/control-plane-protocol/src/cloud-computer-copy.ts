@@ -28,9 +28,9 @@ export const cloudComputerCopy = {
   "cloud.personal.installDetail":
     "Your projects, apps and AI sign-ins stay on this computer when it sleeps.",
   "cloud.personal.changes":
-    "If your Mac runs Opensteer, keep it awake after checkout. Opensteer moves when work finishes. Your Mac stays connected, and tasks assigned to it still run there. Sign in to your AI accounts once on your Cloud Computer.",
+    "If Opensteer runs on one of your computers, keep it awake after checkout. Opensteer moves when work finishes. That computer stays connected, and tasks assigned to it still run there. Sign in to your AI accounts once on your Cloud Computer.",
   "cloud.personal.changes.app":
-    "If your Mac runs Opensteer, keep it awake during setup. Opensteer moves when work finishes. Your Mac stays connected, and tasks assigned to it still run there. Sign in to your AI accounts once on your Cloud Computer.",
+    "If Opensteer runs on one of your computers, keep it awake during setup. Opensteer moves when work finishes. That computer stays connected, and tasks assigned to it still run there. Sign in to your AI accounts once on your Cloud Computer.",
   "cloud.personal.consent":
     "Set up and start my Ubuntu computer after checkout. Allow my Opensteer agents to run tasks and commands and read and change files there.",
   "cloud.personal.access":
@@ -98,15 +98,16 @@ export const cloudComputerCopy = {
   "cloud.linux.awake.unconfirmed":
     "Linux couldn’t check for activity. It will stay awake to protect your work.",
   "cloud.lead": "Your Opensteer, always on in the cloud.",
-  "cloud.point.awake.title": "Works while your Mac sleeps",
+  "cloud.point.awake.title": "Works while your computer sleeps",
   "cloud.point.awake.detail":
-    "Cloud tasks keep running. Tasks and automations assigned to your Mac still need it awake.",
+    "Cloud tasks keep running. Tasks and automations assigned to your computer still need it awake.",
   "cloud.point.ip.title": "A browser with a steady address",
   "cloud.point.ip.detail": "Sites see the same IP address every day.",
   "cloud.point.backup.title": "A snapshot every day",
   "cloud.point.backup.detail": "If something breaks, Opensteer support can bring its disk back.",
-  "cloud.point.mac.title": "Your Mac can join it",
-  "cloud.point.mac.detail": "Add your Mac as one of its devices, with its own browser and apps.",
+  "cloud.point.mac.title": "Your computer can join it",
+  "cloud.point.mac.detail":
+    "Add your computer as one of its devices, with its own browser and apps.",
   "cloud.price": "{price} a {interval}",
   "cloud.priceOnce": "{price}",
   "cloud.priceDetail": "Opensteer bills you through Stripe. Cancel any time.",
@@ -114,9 +115,9 @@ export const cloudComputerCopy = {
   "cloud.notForSaleDetail": "Opensteer isn’t setting up new Cloud Computers right now.",
   "cloud.changes.title": "What changes",
   "cloud.changes.detail":
-    "If your Mac runs Opensteer, keep it awake after checkout. Opensteer moves automatically when work finishes, and your Mac stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+    "If Opensteer runs on one of your computers, keep it awake after checkout. Opensteer moves automatically when work finishes, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
   "cloud.changes.detail.app":
-    "If your Mac runs Opensteer, keep it awake during setup. Opensteer moves automatically when work finishes, and your Mac stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
+    "If Opensteer runs on one of your computers, keep it awake during setup. Opensteer moves automatically when work finishes, and that computer stays one of your devices. Sign in to your sites and AI accounts again on the Cloud Computer.",
   "cloud.checkout": "Continue to checkout",
   "cloud.checkoutWeb": "Set up on the web",
   "cloud.checkoutWebDetail":
@@ -148,14 +149,14 @@ export const cloudComputerCopy = {
   "cloud.setup.opensteerCancelled":
     "Moving Opensteer to this Cloud Computer was cancelled, so it isn’t holding Opensteer. Delete this Cloud Computer, or contact support.",
   "cloud.move.waiting":
-    "Keep the Mac running Opensteer awake. The move starts automatically when work finishes. To move now, open Devices on that Mac, choose Change… next to Main computer, then choose Cloud Computer and Move Opensteer. Moving now can stop running tasks.",
+    "Keep the computer Opensteer runs on awake. The move starts automatically when work finishes. To move now, open Devices on that computer, choose Change… next to Your agents run on, then choose Cloud Computer and Move Opensteer. Moving now can stop running tasks.",
   "cloud.ready.title": "Cloud Computer is ready",
   "cloud.ready.open": "Open it",
   "cloud.ready.start": "Start",
   "cloud.ready.reconnect": "Connect your agents again",
-  "cloud.ready.thisMac": "Add this Mac as a device",
+  "cloud.ready.thisMac": "Add this computer as a device",
   "cloud.ready.thisMacDetail":
-    "Your agents can then use this Mac’s browser and apps from the Cloud Computer.",
+    "Your agents can then use this computer’s browser and apps from the Cloud Computer.",
   "cloud.ready.notListed":
     "It isn’t in your Opensteer list yet. It appears there once your account has set it up for you.",
   "cloud.status.title": "Status",
@@ -210,11 +211,11 @@ export const cloudComputerCopy = {
   "cloud.tryAgain": "Try again",
   "cloud.loading": "Loading…",
   "cloud.entry.title": "Opensteer Cloud Computer",
-  "cloud.entry.detail": "Keep agents working while your Mac sleeps",
+  "cloud.entry.detail": "Keep agents working while your computer sleeps",
   "cloud.entry.here": "Its status and address",
   "cloud.entry.running": "Running · {address}",
   "cloud.notNowDetail": "This won’t be suggested again for two weeks.",
-  "cloud.asleep.link": "Keep agents working while your Mac sleeps",
+  "cloud.asleep.link": "Keep agents working while your computer sleeps",
   "cloud.web.title": "Opensteer Cloud Computer · Opensteer",
   "cloud.web.signIn": "Sign in to continue",
   "cloud.web.useIt": "Open Opensteer on your phone or computer to use it.",
@@ -270,7 +271,7 @@ export const cloudComputerCopy = {
   "cloud.reason.bootstrap-expired": "Setup took too long to finish. Try again or contact support.",
   "cloud.next.already-exists": "You already have one. Manage it below.",
   "cloud.next.account-opensteer-exists":
-    "To move it there, choose Change… next to Main computer in Devices.",
+    "To move it there, open Devices and choose Change… next to Your agents run on.",
   "cloud.next.no-capacity": "Try again later.",
   "cloud.next.sales-not-open": "Try again later.",
   "cloud.next.checkout-expired": "Start again to get a fresh checkout.",

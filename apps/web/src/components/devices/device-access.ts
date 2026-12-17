@@ -1,12 +1,12 @@
 export { cancelDeviceSetup } from "@opensteer/client/computers";
-import { deviceAccess, type DeviceInitialAccess, type MachineSummary } from "@opensteer/protocol";
+import type { MachineSummary } from "@opensteer/protocol";
 import {
   computerStatus,
-  deviceCapabilityLabels,
   deviceCapabilityName,
   deviceWords,
   hostsDeployment,
   deviceStoppedLabel,
+  isComputerMachine,
   isDeviceAsleep,
   type DeviceCapability,
 } from "@opensteer/client/computers";
@@ -14,17 +14,7 @@ import { phoneHasApp, phoneScreenStatus } from "@opensteer/client/integrations";
 
 export type { DeviceCapability };
 
-export const capabilityLabel = deviceCapabilityLabels;
 export { deviceCapabilityName as capabilityName };
-
-/** The setup screen's words, about the Mac the person is sitting at. */
-export const capabilityDetailHere: Readonly<Record<DeviceCapability, string>> = {
-  browser: "Open and use tabs on this Mac",
-  apps: deviceWords("devices.switch.appsDetail"),
-  files: deviceWords("devices.switch.filesDetail"),
-  commands: deviceWords("devices.switch.commandsDetail"),
-  agents: deviceWords("devices.switch.agentsDetail"),
-};
 
 /** An allowed capability that still waits for macOS's own permission on that Mac. */
 export function waitingForMacos(machine: MachineSummary, id: string): boolean {
@@ -34,36 +24,22 @@ export function waitingForMacos(machine: MachineSummary, id: string): boolean {
   return false;
 }
 
-/**
- * What setup actually left switched on: the Host's stored policy once it lists
- * this device, else the person's choices only where the Host took them. Null
- * while that is unknown, so Ready never claims a choice an older Host dropped.
- */
-export function appliedSetupAccess(input: {
-  readonly machine: MachineSummary | null;
-  readonly chosen: DeviceInitialAccess | null;
-  readonly devicesAvailable: boolean;
-}): DeviceInitialAccess | null {
-  const policy = input.machine?.access?.policy;
-  if (policy) return deviceAccess(policy);
-  return input.devicesAvailable ? input.chosen : null;
-}
-
-/** "Online", "Offline · last seen Tuesday", or the main computer's role, in one line. */
+/** "Awake", "Asleep · seen 2h", a phone's "Online", or that it runs your agents, in one line. */
 export function deviceStatusLine(machine: MachineSummary, now = new Date()): string {
-  if (hostsDeployment(machine)) return deviceWords("devices.section.main");
+  if (hostsDeployment(machine)) return deviceWords("devices.tag.main");
   // A phone with the Opensteer app is as the phone is; its screen has its own section.
   const screen = phoneHasApp(machine) ? null : phoneScreenStatus(machine);
   if (screen) return screen.label;
   const stopped = deviceStoppedLabel(machine, now);
   if (stopped) return stopped;
-  if (machine.status === "online") return "Online";
+  if (machine.status === "online") return computerStatus(machine, now).label;
   if (machine.status === "pending")
     return machine.expiresAt
       ? `Setting up · expires ${expiryWords(new Date(machine.expiresAt), now)}`
       : "Setting up";
   if (machine.status !== "offline") return "Needs an update";
-  if (isDeviceAsleep(machine)) return computerStatus(machine, now).label;
+  if (isComputerMachine(machine) || isDeviceAsleep(machine))
+    return computerStatus(machine, now).label;
   if (!machine.lastSeenAt) return "Offline";
   return `Offline · last seen ${lastSeenWords(new Date(machine.lastSeenAt), now)}`;
 }

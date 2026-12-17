@@ -70,6 +70,21 @@ export function RuleLink({ to, children }: { to: AccessDestination; children: Re
 export function useAccessRead(client: HostClient) {
   return useClientRead(client.accessRulesAvailable?.() ? accessRead(client) : null);
 }
+/**
+ * What to show in place of anything the access read decides, once refreshing it has failed and
+ * until a refresh succeeds: what it last read may no longer hold. Null while it can be trusted.
+ */
+export function useAccessUnread(read: ReturnType<typeof useAccessRead>): ReactNode {
+  const [failed, setFailed] = useState(false);
+  const unread = !!read.issue || (failed && read.status === "ready" && read.stale);
+  if (unread !== failed) setFailed(unread);
+  if (!unread) return null;
+  return read.issue ? (
+    <SettingsUnreadable label={words.read} onRetry={read.refresh} />
+  ) : (
+    <LoadingRows label="Loading access settings" rows={2} />
+  );
+}
 export interface Editor {
   view: AccessView;
   busy: boolean;

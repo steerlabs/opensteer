@@ -445,7 +445,7 @@ describe("request surface connectivity", () => {
       );
       expect(node.querySelector("fieldset")?.disabled).toBe(true);
       expect(node.querySelector(".input-surface__away")?.textContent).toBe(
-        "Studio Mac is asleep. Opensteer continues when it wakes.",
+        "Studio Mac is asleep. Wake it to use your agents.",
       );
       await act(async () => node.querySelector<HTMLButtonElement>(".action-rows button")!.click());
       expect(shell.hostClient.dispatch).not.toHaveBeenCalled();

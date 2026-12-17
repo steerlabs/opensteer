@@ -17,6 +17,7 @@ import {
   PersonalHostAccountLinkProofEnvelopeSchema,
   personalHostAccountLinkCompletionContext,
   PublishHostAuthorityRequestSchema,
+  HostBrowserSessionsRequestSchema,
   personalHostAccessRouteEnvelopeSha256,
 } from "@opensteer/control-plane-protocol";
 import {
@@ -2228,8 +2229,19 @@ integration("Host vertical slice", () => {
       readonly deploymentId: string;
       readonly method: string;
     }[] = [];
+    // The browser grants whose website sign-in the Account says ended, and what the Home asked.
+    const endedBrowserGrants = new Set<string>();
+    const browserSessionQuestions: string[][] = [];
+    let accountAnswersBrowserSessions = true;
     const personalAccountGrantFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
       const url = new URL(input.toString());
+      if (url.href === `${accountIssuer.origin}/v1/host/browser-sessions`) {
+        expect(init?.method).toBe("POST");
+        const { grantIds } = HostBrowserSessionsRequestSchema.parse(JSON.parse(String(init?.body)));
+        browserSessionQuestions.push([...grantIds]);
+        if (!accountAnswersBrowserSessions) return new Response(null, { status: 503 });
+        return Response.json({ ended: grantIds.filter((id) => endedBrowserGrants.has(id)) });
+      }
       if (url.href === `${accountIssuer.origin}/v1/host/authority`) {
         const body: unknown = JSON.parse(String(init?.body));
         const deploymentId =
@@ -2267,10 +2279,11 @@ integration("Host vertical slice", () => {
           linkGeneration: activationExpectation.linkGeneration,
         });
       }
-      if (url.href === `${accountIssuer.origin}/v1/host/owner-profile`) {
+      if (url.href === `${accountIssuer.origin}/v1/host/owner-profile?understands=owner-email`) {
         expect(init?.method).toBe("GET");
         return Response.json({
           name: "Ada Lovelace",
+          email: "ada@example.com",
           revision: 2,
           receipt: `${"a".repeat(24)}.${"b".repeat(24)}.${"c".repeat(24)}`,
         });
@@ -2298,6 +2311,7 @@ integration("Host vertical slice", () => {
     runtime = await createHostRuntime(config, {
       accountDirectoryFetch: personalAccountGrantFetch,
       personalAccountGrantFetch,
+      websiteSignIns: { intervalMs: 100, unconfirmedMs: 1_500 },
     });
     await runtime.listen();
     const origin = config.canonicalOrigin.origin;
@@ -2887,27 +2901,29 @@ integration("Host vertical slice", () => {
     expect(replayedGrant.status).toBe(403);
     const portalOrigin = "https://portal.opensteer.test";
     const browserIssuedAt = Math.floor(Date.now() / 1_000);
+    const signBrowserGrant = (grantId: string) =>
+      new SignJWT({
+        account: accountIdentity,
+        authority,
+        clientSurface: "browser",
+        deploymentId: authority.deploymentId,
+        personalHostAccessRouteEnvelopeSha256: personalHostAccessRouteEnvelopeSha256(connectRoute),
+        portalOrigin,
+        route: connectRoute.document,
+        routeGeneration: connectRoute.document.route.generation,
+        targetKind: "personal-connect",
+        tokenUse: "opensteer-account-host-session",
+      })
+        .setProtectedHeader({ alg: "EdDSA", kid: accountSigningKeyId })
+        .setAudience(origin)
+        .setExpirationTime(browserIssuedAt + 120)
+        .setIssuedAt(browserIssuedAt)
+        .setIssuer(accountIssuer.origin)
+        .setJti(grantId)
+        .setSubject(accountId)
+        .sign(accountSigningKeys.privateKey);
     const browserGrantId = `ahs_${crypto.randomUUID()}`;
-    const browserGrant = await new SignJWT({
-      account: accountIdentity,
-      authority,
-      clientSurface: "browser",
-      deploymentId: authority.deploymentId,
-      personalHostAccessRouteEnvelopeSha256: personalHostAccessRouteEnvelopeSha256(connectRoute),
-      portalOrigin,
-      route: connectRoute.document,
-      routeGeneration: connectRoute.document.route.generation,
-      targetKind: "personal-connect",
-      tokenUse: "opensteer-account-host-session",
-    })
-      .setProtectedHeader({ alg: "EdDSA", kid: accountSigningKeyId })
-      .setAudience(origin)
-      .setExpirationTime(browserIssuedAt + 120)
-      .setIssuedAt(browserIssuedAt)
-      .setIssuer(accountIssuer.origin)
-      .setJti(browserGrantId)
-      .setSubject(accountId)
-      .sign(accountSigningKeys.privateKey);
+    const browserGrant = await signBrowserGrant(browserGrantId);
     const browserExchangeHeaders = {
       "content-type": "application/x-www-form-urlencoded",
       host: new URL(connectOrigin).host,
@@ -2993,6 +3009,157 @@ integration("Host vertical slice", () => {
       method: "POST",
     });
     expect(portalCannotMutate.status).toBe(403);
+    // The browser's session keeps the website grant it came from, vouched for as it was signed;
+    // the desktop's keeps none.
+    await expect(
+      runtime.store.database
+        .selectFrom("personalRemoteSessions")
+        .select(["accountGrantId", "accountGrantConfirmedAt"])
+        .where("accountGrantId", "is not", null)
+        .execute(),
+    ).resolves.toEqual([
+      { accountGrantId: browserGrantId, accountGrantConfirmedAt: expect.any(Date) },
+    ]);
+    const browserRead = () =>
+      testRpcRequest(
+        origin,
+        "personal.shell.get",
+        {},
+        { headers: { cookie: browserCookiePair, "sec-fetch-site": "same-origin" } },
+      );
+    // Once the Account's word is older than a check, the browser's next request asks it again,
+    // and only about that browser.
+    await vi.waitFor(async () => {
+      expect((await browserRead()).status).toBe(200);
+      expect(browserSessionQuestions).toContainEqual([browserGrantId]);
+    });
+    expect(browserSessionQuestions.flat().every((id) => id === browserGrantId)).toBe(true);
+    // Signing out on the website (or another account signing in there) ends the Account's session
+    // behind the grant. The browser's next request, an ordinary read with no tab open, finds it
+    // signed out and asks the person to sign in; its session here is gone. The desktop that signed
+    // in with its own grant stays signed in.
+    endedBrowserGrants.add(browserGrantId);
+    await vi.waitFor(async () => expect((await browserRead()).status).toBe(401));
+    // Refused at once; its session is deleted right after.
+    const { database } = runtime.store;
+    await vi.waitFor(() =>
+      expect(
+        database
+          .selectFrom("personalRemoteSessions")
+          .select("authSessionId")
+          .where("accountGrantId", "=", browserGrantId)
+          .executeTakeFirst(),
+      ).resolves.toBeUndefined(),
+    );
+    const signedOutSocket = new WebSocket(
+      `ws://127.0.0.1:${hostPort}/v1/realtime?opensteer_api_version=${hostApiVersion}`,
+      { headers: { cookie: browserCookiePair, origin: connectOrigin } },
+    );
+    await new Promise<void>((resolve, reject) => {
+      signedOutSocket.once("unexpected-response", (_request, response) => {
+        try {
+          // Refused as any ended session at the Connect address is: its cookie is no session.
+          expect(response.statusCode).toBe(403);
+          response.resume();
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+      });
+      signedOutSocket.once("open", () => reject(new Error("A signed-out browser's socket opened")));
+      signedOutSocket.once("error", () => undefined);
+    });
+    const desktopSocket = new WebSocket(
+      `ws://127.0.0.1:${hostPort}/v1/realtime?opensteer_api_version=${hostApiVersion}`,
+      { headers: { cookie: connectRemoteCookie!.split(";", 1)[0]!, origin: connectOrigin } },
+    );
+    await new Promise<void>((resolve, reject) => {
+      desktopSocket.once("open", resolve);
+      desktopSocket.once("error", reject);
+    });
+    desktopSocket.close();
+    // A browser with the app open as its website sign-in ends: its open tab closes at the next
+    // check, and it's signed out here too.
+    const openTabGrantId = `ahs_${crypto.randomUUID()}`;
+    const openTabConnected = await fetchWithExplicitHost(`${origin}${sessionExchangePath}`, {
+      body: new URLSearchParams({ grant: await signBrowserGrant(openTabGrantId) }),
+      headers: {
+        [hostApiVersionHeader]: String(hostApiVersion),
+        ...Object.fromEntries(new Headers(browserExchangeHeaders)),
+      },
+      method: "POST",
+      redirect: "manual",
+    });
+    expect(openTabConnected.status, await openTabConnected.clone().text()).toBe(303);
+    const openTabCookie =
+      openTabConnected.headers
+        .getSetCookie()
+        .find((value) => value.startsWith("__Host-opensteer.session="))
+        ?.split(";", 1)[0] ?? "";
+    const openTab = new WebSocket(
+      `ws://127.0.0.1:${hostPort}/v1/realtime?opensteer_api_version=${hostApiVersion}`,
+      { headers: { cookie: openTabCookie, origin: connectOrigin } },
+    );
+    const openTabClosed = new Promise<{ code: number; reason: string }>((resolve) =>
+      openTab.once("close", (code, reason) => resolve({ code, reason: reason.toString() })),
+    );
+    await new Promise<void>((resolve, reject) => {
+      openTab.once("open", resolve);
+      openTab.once("error", reject);
+    });
+    endedBrowserGrants.add(openTabGrantId);
+    await expect(openTabClosed).resolves.toEqual({ code: 4003, reason: "Session ended" });
+    // The tab closes first; its session is deleted right after.
+    await vi.waitFor(() =>
+      expect(
+        database
+          .selectFrom("personalRemoteSessions")
+          .select("authSessionId")
+          .where("accountGrantId", "=", openTabGrantId)
+          .executeTakeFirst(),
+      ).resolves.toBeUndefined(),
+    );
+    const openTabRead = await testRpcRequest(
+      origin,
+      "personal.shell.get",
+      {},
+      { headers: { cookie: openTabCookie, "sec-fetch-site": "same-origin" } },
+    );
+    expect(openTabRead.status).toBe(401);
+    // While the Account can't answer, a browser stays signed in, for a bounded time after the
+    // Account last vouched for it; then it is signed out.
+    const unansweredGrantId = `ahs_${crypto.randomUUID()}`;
+    const unansweredConnected = await fetchWithExplicitHost(`${origin}${sessionExchangePath}`, {
+      body: new URLSearchParams({ grant: await signBrowserGrant(unansweredGrantId) }),
+      headers: {
+        [hostApiVersionHeader]: String(hostApiVersion),
+        ...Object.fromEntries(new Headers(browserExchangeHeaders)),
+      },
+      method: "POST",
+      redirect: "manual",
+    });
+    expect(unansweredConnected.status, await unansweredConnected.clone().text()).toBe(303);
+    const unansweredCookie =
+      unansweredConnected.headers
+        .getSetCookie()
+        .find((value) => value.startsWith("__Host-opensteer.session="))
+        ?.split(";", 1)[0] ?? "";
+    const unansweredRead = () =>
+      testRpcRequest(
+        origin,
+        "personal.shell.get",
+        {},
+        { headers: { cookie: unansweredCookie, "sec-fetch-site": "same-origin" } },
+      );
+    accountAnswersBrowserSessions = false;
+    await vi.waitFor(async () => {
+      expect((await unansweredRead()).status).toBe(200);
+      expect(browserSessionQuestions).toContainEqual([unansweredGrantId]);
+    });
+    await vi.waitFor(async () => expect((await unansweredRead()).status).toBe(401), {
+      timeout: 10_000,
+    });
+    accountAnswersBrowserSessions = true;
     const tamperedParts = browserGrant.split(".");
     const signature = tamperedParts[2]!;
     tamperedParts[2] = `${signature[0] === "A" ? "B" : "A"}${signature.slice(1)}`;
@@ -3038,22 +3205,28 @@ integration("Host vertical slice", () => {
       .setJti(`ahs_${crypto.randomUUID()}`)
       .setSubject(accountId)
       .sign(accountSigningKeys.privateKey);
-    // Linking adopts the Account's name as the owner's.
+    // Linking adopts the Account's name as the owner's, and keeps its email beside it.
     await vi.waitFor(
       async () =>
         expect(
-          (
-            await runtime!.store.database
-              .selectFrom("personalSettings")
-              .select("ownerName")
-              .executeTakeFirstOrThrow()
-          ).ownerName,
+          await runtime!.store.database
+            .selectFrom("personalSettings")
+            .select(["ownerName", "ownerNameAccount"])
+            .executeTakeFirstOrThrow(),
           "The owner never took the linked Account's name",
-        ).toBe("Ada Lovelace"),
+        ).toMatchObject({
+          ownerName: "Ada Lovelace",
+          ownerNameAccount: expect.objectContaining({ email: "ada@example.com" }),
+        }),
       { timeout: 5_000 },
     );
-    // JWKS, activation, the identity publication that activation ends with, and the owner's name.
-    expect(personalAccountGrantFetch).toHaveBeenCalledTimes(4);
+    // JWKS, activation, the identity publication that activation ends with, and the owner's name,
+    // beside the questions about the browser's sign-in.
+    expect(
+      personalAccountGrantFetch.mock.calls.filter(
+        ([input]) => !input.toString().endsWith("/v1/host/browser-sessions"),
+      ),
+    ).toHaveLength(4);
     expect(hostAuthorityPublications).toHaveLength(1);
     const connectDisabled = await asRemoteAccessStep(
       runtime.store.database,

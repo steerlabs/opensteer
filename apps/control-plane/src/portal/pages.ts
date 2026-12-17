@@ -1,33 +1,35 @@
 import {
-  avatar,
-  brandLockup,
-  brandMark,
-  bridge,
-  escapeHtml,
   appleMark,
+  avatar,
+  brandMark,
+  escapeHtml,
+  frame,
   googleMark,
   icon,
+  identity,
   renderBrowserPage,
   statusPageBody,
+  tile,
   type BrowserPageFonts,
   type BrowserPageIcon,
-  type BrowserPageLayout,
 } from "@opensteer/shared/browserPage";
 import type { FastifyReply } from "fastify";
 import { accountSignInProviderLabel, type AccountSignInProvider } from "@opensteer/core";
 import {
-  cloudComputerPriceLine,
+  cantOpenText,
   cloudWords,
-  homesListTitle,
-  type CloudComputerOfferResponse,
+  type CantOpenCase,
+  type CantOpenReason,
+  type Opensteer,
 } from "@opensteer/control-plane-protocol";
 import type { ConsentGrant } from "../account/account-oauth.js";
 import { denyFraming } from "./browser-http.js";
+import { deviceWord, isHandheld, type BrowserPlatform } from "./platform.js";
 
 /**
  * Every page either vhost of this process renders. Routes decide *which* page
  * and with what facts; the words and markup of each moment live here, so the
- * Account host and the portal read as one product.
+ * Account host and the website read as one product, in the app's setup frame.
  *
  * The policy allows the inline stylesheet and this origin's own fonts, and
  * nothing else. A page that needs a script passes its own policy with a nonce.
@@ -51,7 +53,6 @@ export function sendBrowserPage(
   page: {
     readonly body: string;
     readonly fonts: BrowserPageFonts | undefined;
-    readonly layout: BrowserPageLayout;
     readonly policy?: string;
     /** An origin the page's one action is about to need. */
     readonly preconnect?: string;
@@ -64,20 +65,48 @@ export function sendBrowserPage(
     .type("text/html; charset=utf-8");
   return renderBrowserPage({
     body: page.body,
-    layout: page.layout,
     title: page.title,
     ...(page.fonts ? { fonts: page.fonts } : {}),
     ...(page.preconnect ? { preconnect: page.preconnect } : {}),
   });
 }
 
+/** The account signed in, and where its "Switch account" posts. */
+export interface SignedInAccount {
+  readonly email: string;
+  /** Signing this browser out; Switch account posts here. */
+  readonly signOutAction: string;
+}
+
+function accountFoot(account: SignedInAccount, end?: string) {
+  return {
+    start: identity({ email: account.email, switchAction: account.signOutAction }),
+    ...(end ? { end } : {}),
+  };
+}
+
+function script(nonce: string, source: string): string {
+  return `<script nonce="${escapeHtml(nonce)}">${source}</script>`;
+}
+
 /* ---- Account host: authentication moments ---- */
 
 export function accountFrontDoorBody(): string {
-  return card({
-    head: `${brandMark()}<h1 class="title">Opensteer account</h1>`,
-    content: `<a class="btn btn--primary btn--block" href="/sign-in">Sign in</a>`,
+  return frame({
+    art: brandMark("large"),
+    title: "Opensteer account",
+    content: `<div class="moves"><a class="btn btn--primary btn--large" href="/sign-in">Sign in</a></div>`,
   });
+}
+
+function providerButtons(input: {
+  readonly apple: string | null;
+  readonly google: string;
+  readonly first: AccountSignInProvider | undefined;
+}): string {
+  const google = `${input.google}`;
+  const apple = input.apple ?? "";
+  return `<div class="providers">${input.first === "google" ? `${google}${apple}` : `${apple}${google}`}</div>`;
 }
 
 export function signInBody(input: {
@@ -90,9 +119,9 @@ export function signInBody(input: {
   readonly providerHint?: AccountSignInProvider;
 }): string {
   const apple = input.appleSignIn
-    ? `<form method="post" action="/sign-in/apple">${input.hiddenFields}<button class="btn btn--block btn--apple" type="submit">${appleMark()}Continue with Apple</button></form>`
-    : "";
-  const google = `<form method="post" action="/sign-in/google">${input.hiddenFields}<button class="btn btn--block" type="submit">${googleMark()}Continue with Google</button></form>`;
+    ? `<form method="post" action="/sign-in/apple">${input.hiddenFields}<button class="btn btn--apple" type="submit">${appleMark()}Continue with Apple</button></form>`
+    : null;
+  const google = `<form method="post" action="/sign-in/google">${input.hiddenFields}<button class="btn" type="submit">${googleMark()}Continue with Google</button></form>`;
   const activeHint = input.hostedOAuth
     ? undefined
     : input.providerHint === "apple"
@@ -100,23 +129,28 @@ export function signInBody(input: {
         ? "apple"
         : undefined
       : input.providerHint;
-  const providers = activeHint === "google" ? `${google}${apple}` : `${apple}${google}`;
   // App Review signs in, and confirms it's them before Delete Account, through the app's own
   // browser sheet, which has no address bar: the form has to be on this page, not only at its own.
   const email = input.appReviewSignIn
-    ? `<details><summary class="fine">Sign in with email</summary>${appReviewSignInForm(input.hiddenFields, "btn btn--block")}</details>`
+    ? `<details class="fold"><summary>${icon("chevron")}Sign in with email</summary>${appReviewSignInForm(input.hiddenFields, "btn btn--large")}</details>`
     : "";
-  const hintLine = activeHint
-    ? `<p class="lead">Continue with ${escapeHtml(accountSignInProviderLabel(activeHint))}, like on your Mac</p>`
-    : "";
-  return card({
-    head: `${brandMark()}<h1 class="title">${input.reauthorization ? "Confirm it’s you" : "Sign in to Opensteer"}</h1>`,
-    content: `${input.hostedOAuth ? '<p class="lead">Sign in with the Opensteer account linked to that Home.</p>' : ""}${hintLine}<div class="sign-in-options">${providers}${email}</div>`,
+  const description = input.hostedOAuth
+    ? "Sign in with the account you use in Opensteer."
+    : activeHint
+      ? `Continue with ${accountSignInProviderLabel(activeHint)}, like last time.`
+      : input.reauthorization
+        ? "Sign in again to continue."
+        : undefined;
+  return frame({
+    art: brandMark("large"),
+    title: input.reauthorization ? "Confirm it’s you" : "Sign in to Opensteer",
+    ...(description ? { description } : {}),
+    content: `${providerButtons({ apple, google, first: activeHint })}${email}`,
   });
 }
 
 function appReviewSignInForm(hiddenFields: string, buttonClass: string): string {
-  return `<form class="form" method="post" action="/sign-in/app-review">${hiddenFields}<label class="field"><input type="email" name="email" aria-label="Email" placeholder="Email" autocomplete="username" required></label><label class="field"><input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required></label><button class="${buttonClass}" type="submit">Sign in</button></form>`;
+  return `<form class="form providers" method="post" action="/sign-in/app-review">${hiddenFields}<label class="field"><input type="email" name="email" aria-label="Email" placeholder="Email" autocomplete="username" required></label><label class="field"><input type="password" name="password" aria-label="Password" placeholder="Password" autocomplete="current-password" required></label><button class="${buttonClass}" type="submit">Sign in</button></form>`;
 }
 
 /**
@@ -128,91 +162,566 @@ export function appReviewSignInBody(input: {
   readonly hiddenFields: string;
   readonly failure?: string;
 }): string {
-  return card({
-    head: `${brandMark()}<h1 class="title">Sign in to Opensteer</h1>`,
-    content: `${input.failure ? `<p class="fine" role="alert">${escapeHtml(input.failure)}</p>` : ""}${appReviewSignInForm(input.hiddenFields, "btn btn--block btn--primary")}`,
+  return frame({
+    art: brandMark("large"),
+    title: "Sign in to Opensteer",
+    content: `${input.failure ? `<p class="alert alert__title" role="alert">${escapeHtml(input.failure)}</p>` : ""}${appReviewSignInForm(input.hiddenFields, "btn btn--primary btn--large")}`,
   });
 }
 
+/**
+ * The one question an Opensteer app's sign-in asks in the browser: continue as the account
+ * this browser is signed in with, or sign in as someone else. Another app's request names
+ * itself and lists what it would be able to do.
+ */
 export function consentBody(input: {
-  readonly account: AccountIdentity | null;
-  readonly client: { readonly name: string | null; readonly official: boolean };
+  readonly account: { readonly email: string } | null;
+  readonly client: {
+    readonly name: string | null;
+    readonly official: boolean;
+    /** Which Opensteer app is asking, when it is one: the phone's or the computer's. */
+    readonly application?: "desktop" | "mobile";
+  };
+  /** True when the request asks to delete the account. */
+  readonly deleting: boolean;
   readonly grants: readonly ConsentGrant[];
   readonly oauthQuery: string;
+  readonly platform: BrowserPlatform;
+  readonly signInProvider?: AccountSignInProvider;
 }): string {
-  const who = input.account
-    ? avatar(input.account.displayName ?? input.account.email, "large")
-    : `<span class="device device--large">${icon("person")}</span>`;
+  const moves = `<form class="providers" method="post" action="/consent"><input type="hidden" name="oauth_query" value="${escapeHtml(input.oauthQuery)}"><button class="btn btn--primary" type="submit" name="decision" value="accept">Continue</button><button class="btn" type="submit" name="decision" value="switch">Use another account</button></form>`;
+  const signedInWith = input.signInProvider
+    ? ` Signed in with ${accountSignInProviderLabel(input.signInProvider)}.`
+    : "";
+  if (input.client.official) {
+    const device = consentDevice(input.client.application, input.platform);
+    return frame({
+      art: input.account ? avatar(input.account.email, "large") : brandMark("large"),
+      title: input.account ? `Continue as ${input.account.email}?` : "Continue?",
+      description: `${
+        input.deleting
+          ? `Opensteer on this ${device} asks to delete this account.`
+          : `Opensteer on this ${device} signs in with this account.`
+      }${signedInWith}`,
+      content: moves,
+    });
+  }
+  // Anything else asks under its own name, and never under Opensteer's mark.
   const asking = input.client.name ?? "this app";
-  // Opensteer's mark vouches for Opensteer's own apps only; anything else
-  // asks under its own name beside a plain server.
-  const app = input.client.official
-    ? `<span class="device device--large device--app">${brandMark("small")}</span>`
-    : `<span class="device device--large">${icon("server")}</span>`;
-  return card({
-    head: `${bridge({
-      from: app,
-      knot: "chevron",
-      to: who,
-      ...(input.client.name ? { fromCaption: input.client.name } : {}),
-      ...(input.account ? { toCaption: input.account.email } : {}),
-    })}<h1 class="title">Allow ${escapeHtml(asking)}?</h1>`,
+  return frame({
+    art: tile("server"),
+    title: `Allow ${asking}?`,
+    ...(input.account
+      ? { description: `It signs in as ${input.account.email}.${signedInWith}` }
+      : {}),
     content: `<ul class="grants" aria-label="${escapeHtml(asking)} will be able to">${input.grants
       .map(
         (grant) =>
           `<li class="grant${grant.danger ? " grant--danger" : ""}">${icon(grant.icon)}${escapeHtml(grant.text)}</li>`,
       )
-      .join("")}</ul>
-      <form method="post" action="/consent"><input type="hidden" name="oauth_query" value="${escapeHtml(input.oauthQuery)}">
-        <div class="actions"><button class="btn" type="submit" name="decision" value="deny">Deny</button><button class="btn btn--primary" type="submit" name="decision" value="accept">Allow</button></div>
-      </form>`,
+      .join("")}</ul>${moves}`,
   });
+}
+
+/** The device the asking app runs on: a phone app is on a phone, a computer app on a computer. */
+function consentDevice(
+  application: "desktop" | "mobile" | undefined,
+  platform: BrowserPlatform,
+): string {
+  if (application === "mobile") return isHandheld(platform) ? deviceWord(platform) : "phone";
+  return isHandheld(platform) ? "computer" : deviceWord(platform);
 }
 
 export function authorizationRestartBody(): string {
   return statusPageBody({
-    detail: "Go back to the Opensteer app you came from and sign in again.",
+    detail: "Go back to Opensteer and sign in again.",
     mark: "clock",
     title: "That request expired",
     tone: "warn",
   });
 }
 
-/* ---- Portal: the signed-out front door and the list of Opensteers ---- */
+/* ---- The website: signed out ---- */
 
-export interface AccountIdentity {
-  readonly displayName: string | null;
-  readonly email: string;
-  readonly signInProvider?: AccountSignInProvider;
+/** `/` signed out: the welcome, whose buttons go straight to Apple's or Google's sign-in. */
+export function welcomeBody(input: {
+  readonly appleSignIn: boolean;
+  /** Where "Get the app" points; without it there is no link. */
+  readonly getAppHref?: string;
+  readonly signInPath: string;
+}): string {
+  const href = (provider: AccountSignInProvider) =>
+    escapeHtml(`${input.signInPath}?${new URLSearchParams({ provider })}`);
+  return frame({
+    step: 0,
+    art: brandMark("large"),
+    title: "Welcome to Opensteer",
+    description: "Sign in to use your agents from this browser.",
+    content: `${providerButtons({
+      apple: input.appleSignIn
+        ? `<a class="btn btn--apple" href="${href("apple")}">${appleMark()}Continue with Apple</a>`
+        : null,
+      google: `<a class="btn" href="${href("google")}">${googleMark()}Continue with Google</a>`,
+      first: undefined,
+    })}<p class="fine">Already use Opensteer? Sign in with the same account.</p>`,
+    ...(input.getAppHref
+      ? {
+          foot: {
+            end: `<a class="foot-link" href="${escapeHtml(input.getAppHref)}">Get the app</a>`,
+          },
+        }
+      : {}),
+  });
 }
 
-export function signedOutBody(input: {
-  readonly ended: boolean;
-  readonly desktopDownloadUrl?: string;
-  readonly signInHref: string;
+/** One same-site step between a sign-out posted from Opensteer and this site's own cookie. */
+export function signingOutBody(input: {
+  readonly action: string;
+  readonly nonce: string;
+  /** The Opensteer address the sign-out came from, which signs out only its owner. */
+  readonly route: string;
 }): string {
-  return card({
-    head: `${brandMark()}<h1 class="title">${input.ended ? "You’re signed out" : "Opensteer"}</h1>`,
-    content: `<a class="btn btn--primary btn--block" href="${escapeHtml(input.signInHref)}">Sign in</a>${input.desktopDownloadUrl ? `<ul class="places"><li class="place place--add"><span class="device">${icon("download")}</span><span class="place__body"><a class="place__name" href="${escapeHtml(input.desktopDownloadUrl)}">Get the desktop app</a></span></li></ul>` : ""}`,
+  return `${frame({
+    bare: true,
+    art: brandMark("large"),
+    title: "Signing out",
+    content: `<form id="sign-out" method="post" action="${escapeHtml(input.action)}"><input type="hidden" name="route" value="${escapeHtml(input.route)}"><noscript><button class="btn btn--primary btn--large" type="submit">Sign out</button></noscript></form>`,
+  })}${script(input.nonce, 'document.getElementById("sign-out").submit()')}`;
+}
+
+/* ---- The website: where the agents run, and setting it up ---- */
+
+const downloadLabels: Readonly<Record<BrowserPlatform, string>> = {
+  android: "Download Opensteer",
+  ipad: "Download Opensteer",
+  iphone: "Download Opensteer",
+  linux: "Download for Linux",
+  mac: "Download for Mac",
+  other: "Download Opensteer",
+  windows: "Download for Windows",
+};
+
+/** Moves the tab on once `/` would open Opensteer, asking every few seconds. */
+export const statePath = "/state";
+function pollScript(): string {
+  return `const poll=async()=>{try{const response=await fetch(${JSON.stringify(statePath)},{cache:"no-store",credentials:"same-origin"});if(response.ok&&(await response.json()).ready){location.replace("/");return}}catch{}setTimeout(poll,3000)};setTimeout(poll,3000);`;
+}
+
+/**
+ * Signed in with no Opensteer yet: your computer, free while it's awake, or a Cloud Computer
+ * at the price checkout sells now, always on. On a phone, which can't run agents, the computer
+ * choice says how to install it on one and waits for it.
+ */
+export function whereBody(input: {
+  readonly account: SignedInAccount;
+  readonly checkoutHref: string | null;
+  /** What checkout sells a Cloud Computer for now, as one line; null while it sells none. */
+  readonly cloudPrice: { readonly price: string; readonly interval: string | null } | null;
+  readonly downloadUrl: string | null;
+  readonly nonce: string;
+  readonly platform: BrowserPlatform;
+}): string {
+  const phone = isHandheld(input.platform);
+  const cloud = input.cloudPrice && input.checkoutHref ? input.cloudPrice : null;
+  const choice = (inputs: {
+    readonly id: "computer" | "cloud";
+    readonly icon: BrowserPageIcon;
+    readonly title: string;
+    readonly badge?: string;
+    readonly subtitle: string;
+    readonly facts: readonly (readonly [string, string])[];
+    readonly short: string;
+  }) =>
+    `<label class="choice"><input class="choice__input" type="radio" name="where" id="where-${inputs.id}" value="${inputs.id}"${inputs.id === "computer" ? " checked" : ""}><span class="choice__head"><span class="choice__icon">${icon(inputs.icon)}</span><span class="choice__names"><span class="choice__title">${escapeHtml(inputs.title)}${inputs.badge ? `<span class="choice__badge">${escapeHtml(inputs.badge)}</span>` : ""}</span><span class="choice__subtitle">${escapeHtml(inputs.subtitle)}</span><span class="choice__short">${escapeHtml(inputs.short)}</span></span><span class="choice__radio" aria-hidden="true"></span></span><span class="choice__rule"></span><span class="choice__facts">${inputs.facts
+      .map(
+        ([label, value]) =>
+          `<span class="choice__label">${escapeHtml(label)}</span><span class="choice__value">${value}</span>`,
+      )
+      .join("")}</span></label>`;
+  const computer = choice({
+    id: "computer",
+    icon: "laptop",
+    title: "Your computer",
+    badge: "Recommended",
+    subtitle: "Mac, Windows or Linux",
+    facts: [
+      ["Cost", '<span class="choice__price">Free</span>'],
+      ["Runs", "While that computer is awake"],
+      ["Uses", "Its apps and files"],
+    ],
+    short: "Free · while it’s awake",
+  });
+  const cloudChoice = cloud
+    ? choice({
+        id: "cloud",
+        icon: "cloud",
+        title: "Cloud Computer",
+        subtitle: "Nothing to install",
+        facts: [
+          [
+            "Cost",
+            `<span class="choice__price">${escapeHtml(cloud.price)}${cloud.interval ? `<span class="choice__interval"> a ${escapeHtml(cloud.interval)}</span>` : ""}</span>`,
+          ],
+          ["Runs", "Always on"],
+          ["Uses", "Its own browser"],
+        ],
+        short: `${cloud.price}${cloud.interval ? ` a ${cloud.interval}` : ""} · always on`,
+      })
+    : "";
+  const choices = `<fieldset class="choices"><legend class="visually-hidden">Where your agents run</legend>${computer}${cloudChoice}</fieldset>`;
+  const checkout = cloud
+    ? `<a class="btn btn--primary" data-for="cloud" href="${escapeHtml(input.checkoutHref!)}">${escapeHtml(cloudWords("cloud.checkout"))}</a>`
+    : "";
+  if (phone) {
+    const where = input.downloadUrl ? shortUrl(input.downloadUrl) : null;
+    const install = `<p class="lead" data-for-text="computer">A phone can’t run agents. On your Mac or PC, ${
+      where ? `open <strong>${escapeHtml(where)}</strong> and ` : ""
+    }sign in with ${escapeHtml(input.account.email)}.</p><p class="fine">This tab moves on by itself once it’s set up.</p>`;
+    const copy = input.downloadUrl
+      ? `<button class="btn btn--primary" data-for="computer" id="copy-link" type="button">Copy download link</button>`
+      : "";
+    return `${frame({
+      step: 1,
+      title: "Where should your agents run?",
+      description: "You can reach them from this browser and your phone either way.",
+      content: `${choices}${install}`,
+      foot: accountFoot(input.account, `${copy}${checkout}`),
+    })}${script(
+      input.nonce,
+      `${pollScript()}${
+        input.downloadUrl
+          ? `const copy=document.getElementById("copy-link");copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(${JSON.stringify(input.downloadUrl)});copy.textContent="Link copied"}catch{copy.textContent=${JSON.stringify(input.downloadUrl)}}});`
+          : ""
+      }`,
+    )}`;
+  }
+  // The download opens in a new tab; this one goes on to the install steps and waits.
+  const download = input.downloadUrl
+    ? `<a class="btn btn--primary" data-for="computer" id="download" href="${escapeHtml(input.downloadUrl)}" target="_blank" rel="noopener">${escapeHtml(downloadLabels[input.platform])}</a>`
+    : "";
+  return `${frame({
+    step: 1,
+    width: "wide",
+    title: "Where should your agents run?",
+    description: "You can reach them from this browser and your phone either way.",
+    content: choices,
+    foot: accountFoot(input.account, `${download}${checkout}`),
+  })}${
+    input.downloadUrl
+      ? script(
+          input.nonce,
+          `document.getElementById("download").addEventListener("click",()=>setTimeout(()=>location.assign("/install"),300));`,
+        )
+      : ""
+  }`;
+}
+
+/** `opensteer.com/download`: a download link as a person would type it. */
+function shortUrl(url: string): string {
+  const parsed = new URL(url);
+  return `${parsed.host.replace(/^www\./u, "")}${parsed.pathname === "/" ? "" : parsed.pathname}`;
+}
+
+const thisDevice: Readonly<Record<BrowserPlatform, string>> = {
+  android: "this computer",
+  ipad: "this computer",
+  iphone: "this computer",
+  linux: "this computer",
+  mac: "this Mac",
+  other: "this computer",
+  windows: "this PC",
+};
+
+/** After the download starts: how to install it here, and a wait that opens Opensteer. */
+export function installBody(input: {
+  readonly account: SignedInAccount;
+  readonly downloadUrl: string | null;
+  readonly nonce: string;
+  readonly platform: BrowserPlatform;
+}): string {
+  const email = escapeHtml(input.account.email);
+  const steps =
+    input.platform === "mac"
+      ? [
+          "Open the Opensteer download.",
+          "Drag Opensteer into Applications.",
+          `Open Opensteer and sign in with ${email}.`,
+        ]
+      : input.platform === "windows"
+        ? [
+            "Open the Opensteer installer from your downloads.",
+            "Follow the installer. Opensteer opens when it finishes.",
+            `Sign in with ${email}.`,
+          ]
+        : [
+            "Install Opensteer from your downloads.",
+            "Open Opensteer from your apps.",
+            `Sign in with ${email}.`,
+          ];
+  const again = input.downloadUrl
+    ? `<p class="fine">Download didn’t start? <a href="${escapeHtml(input.downloadUrl)}" target="_blank" rel="noopener">Download again</a></p>`
+    : "";
+  return `${frame({
+    step: 2,
+    title: `Install Opensteer on ${thisDevice[input.platform]}`,
+    description: "Your download has started.",
+    content: `<ol class="numbered">${steps.map((step) => `<li>${step}</li>`).join("")}</ol><div class="wait" role="status"><span class="spinner" aria-hidden="true"></span><span class="wait__words"><span class="wait__title">Waiting for Opensteer to open</span><span class="wait__detail">This page opens your agents when it’s ready.</span></span></div>${again}<noscript><p class="fine"><a href="/">Check again</a></p></noscript>`,
+    foot: accountFoot(input.account, `<a class="btn btn--ghost" href="/">Back</a>`),
+  })}${script(input.nonce, pollScript())}`;
+}
+
+/* ---- The website: opening Opensteer ---- */
+
+/**
+ * The step between `/` and arriving in Opensteer: a one-use grant posted to that computer's
+ * route. The script posts it at once, unless the person came back to this page, when it waits
+ * for them; without scripts the button does.
+ */
+/**
+ * Hands a one-use grant to Opensteer at its address. The grant is spent the moment it's posted,
+ * so the page never posts it twice: back from Opensteer, its button asks this site, at `again`,
+ * for a new one instead.
+ */
+export function openingBody(input: {
+  readonly action: string;
+  readonly again: string;
+  readonly grant: string;
+  readonly name: string;
+  readonly nonce: string;
+}): string {
+  return `${frame({
+    bare: true,
+    art: `<span class="orb orb--large orb--breathing" aria-hidden="true"></span>`,
+    title: "Opening Opensteer",
+    description: `on ${input.name}`,
+    content: `<form id="open" method="post" action="${escapeHtml(input.action)}"><input type="hidden" name="grant" value="${escapeHtml(input.grant)}"><noscript><button class="btn btn--primary btn--large" type="submit">Open Opensteer</button></noscript></form><form id="open-again" method="post" action="${escapeHtml(input.again)}" hidden><button class="btn btn--primary btn--large" type="submit">Open Opensteer</button></form>`,
+  })}${script(
+    input.nonce,
+    `const again=()=>{document.getElementById("open").remove();document.getElementById("open-again").hidden=false};const visit=performance.getEntriesByType("navigation")[0];if(visit&&visit.type==="back_forward")again();else document.getElementById("open").submit();addEventListener("pageshow",(event)=>{if(event.persisted)again()});`,
+  )}`;
+}
+
+/** Why Opensteer can't be opened right now, and what fixes it, in every app's words. */
+export function cantOpenBody(input: {
+  readonly account: SignedInAccount;
+  readonly accountHref: string;
+  /** The Cloud Computer page, when this service offers Cloud Computers. */
+  readonly cloudHref: string | null;
+  /** What it runs on, so the words fit it. */
+  readonly kind: Opensteer["kind"];
+  /** The computer Opensteer runs on. */
+  readonly name: string;
+  readonly reason: CantOpenReason;
+  /** What a stopped Cloud Computer's own page says of it. */
+  readonly cloudReason?: string;
+}): string {
+  const words = cantOpenText(input.reason, input.kind, {
+    cloudReason: input.cloudReason,
+    name: { start: input.name, within: input.name },
+  });
+  const more =
+    words.case === "asleep" && input.cloudHref
+      ? `<p class="tips__more">Want agents that are always on? <a href="${escapeHtml(input.cloudHref)}">See Cloud Computer</a></p>`
+      : "";
+  const move =
+    words.case === "cloud-stopped" && input.cloudHref
+      ? `<a class="btn btn--primary btn--large" href="${escapeHtml(input.cloudHref)}">Go to Cloud Computer</a>`
+      : `<a class="btn btn--primary btn--large" href="/">Try again</a>`;
+  return frame({
+    art: cantOpenArt[words.case],
+    title: words.title,
+    description: words.detail,
+    content: `<div class="moves">${move}</div><details class="tips" open><summary>${icon("chevron")}${escapeHtml(words.help.label)}</summary><div class="tips__body"><ul class="tips__list">${words.help.tips
+      .map((tip) => `<li>${escapeHtml(tip)}</li>`)
+      .join("")}</ul>${more}</div></details>`,
+    foot: accountFoot(
+      input.account,
+      `<a class="btn btn--ghost" href="${escapeHtml(input.accountHref)}">Account</a>`,
+    ),
+  });
+}
+
+/** What each can't-open page shows of the computer, and how it is. */
+const cantOpenArt: Readonly<Record<CantOpenCase, string>> = {
+  asleep: tile("laptop", { icon: "moon", tone: "warn" }),
+  paused: tile("laptop", { icon: "pause", tone: "muted" }),
+  "computer-unreachable": tile("laptop", { icon: "alert", tone: "warn" }),
+  "server-unreachable": tile("server", { icon: "alert", tone: "warn" }),
+  "not-responding": tile("cloud", { icon: "alert", tone: "warn" }),
+  "cloud-stopped": tile("cloud", { icon: "pause", tone: "muted" }),
+};
+
+/** How an Opensteer stands, in a word or two, beside its name. */
+export function opensteerStatus(
+  opensteer: Opensteer,
+  now: Date = new Date(),
+): {
+  readonly label: string;
+  readonly tone: "busy" | "muted" | "ok" | "warn";
+} {
+  // A person's computer is Awake or Asleep; a Cloud Computer or a server never sleeps, so it
+  // is On or Not responding. The same words every Opensteer app shows.
+  if ("open" in opensteer.reach)
+    return { label: opensteer.kind === "computer" ? "Awake" : "On", tone: "ok" };
+  if (opensteer.reach.cant === "asleep") {
+    const { entry } = opensteer;
+    const seen =
+      (entry.reachability === "routed" ? entry.lastSeenAt?.observedAt : undefined) ??
+      entry.mainComputer?.lastSeenAt;
+    return { label: seen ? `Asleep · seen ${seenAgo(seen, now)}` : "Asleep", tone: "warn" };
+  }
+  if (opensteer.reach.cant === "unreachable" && opensteer.kind !== "computer")
+    return { label: "Not responding", tone: "warn" };
+  return {
+    paused: { label: "Signed out there", tone: "muted" },
+    unreachable: { label: "Can’t be reached", tone: "warn" },
+    "not-responding": { label: "Not responding", tone: "warn" },
+    "cloud-stopped": { label: "Stopped", tone: "muted" },
+  }[opensteer.reach.cant] as { readonly label: string; readonly tone: "muted" | "warn" };
+}
+
+/** When a computer was last seen, as the apps say it: "5m", "3h", "2d", then "Sep 13". */
+function seenAgo(iso: string, now: Date): string {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  const elapsed = Math.max(0, now.getTime() - at);
+  const minute = 60_000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  if (elapsed < minute) return "now";
+  if (elapsed < hour) return `${Math.floor(elapsed / minute)}m`;
+  if (elapsed < day) return `${Math.floor(elapsed / hour)}h`;
+  if (elapsed < 7 * day) return `${Math.floor(elapsed / day)}d`;
+  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" }).format(
+    at,
+  );
+}
+
+const opensteerIcons = { cloud: "cloud", computer: "laptop", server: "server" } as const;
+
+/** The control that opens an Opensteer: a post for a computer's route, a link for an address. */
+function openControl(
+  opensteer: Opensteer,
+  connectPath: (id: string) => string,
+  inner: { readonly className: string; readonly label: string },
+): string | null {
+  if (!("open" in opensteer.reach)) return null;
+  return opensteer.reach.open === "origin"
+    ? `<a class="${inner.className}" href="${escapeHtml(opensteer.reach.origin)}">${inner.label}</a>`
+    : `<form method="post" action="${escapeHtml(connectPath(opensteer.entry.id))}"><button class="${inner.className}" type="submit">${inner.label}</button></form>`;
+}
+
+/**
+ * An account from before one Opensteer per account, with more than one that can be opened:
+ * the one fallback, a plain list to choose from.
+ */
+export function chooseBody(input: {
+  readonly account: SignedInAccount;
+  readonly accountHref: string;
+  readonly connectPath: (id: string) => string;
+  readonly opensteers: readonly Opensteer[];
+}): string {
+  const rows = input.opensteers
+    .map((opensteer) => {
+      const status = opensteerStatus(opensteer);
+      const name = escapeHtml(opensteer.entry.name);
+      const control = openControl(opensteer, input.connectPath, {
+        className: "row__name",
+        label: name,
+      });
+      return `<li class="row"><span class="row__icon">${icon(opensteerIcons[opensteer.kind])}</span><span class="row__text"><span class="row__title">${control ?? name}</span><span class="row__detail${status.tone === "warn" ? " row__detail--warn" : ""}">${escapeHtml(status.label)}</span></span>${control ? `<span class="row__go" aria-hidden="true">${icon("chevron")}</span>` : ""}</li>`;
+    })
+    .join("");
+  return frame({
+    title: "Choose which Opensteer to open",
+    content: `<ul class="panel">${rows}</ul>`,
+    foot: accountFoot(
+      input.account,
+      `<a class="btn btn--ghost" href="${escapeHtml(input.accountHref)}">Account</a>`,
+    ),
+  });
+}
+
+/* ---- The website: the account page ---- */
+
+export function accountBody(input: {
+  readonly account: SignedInAccount;
+  readonly signInProvider?: AccountSignInProvider;
+  /** The Opensteer the agents run on; null with none yet, `choose` with more than one. */
+  readonly opensteer: Opensteer | "choose" | null;
+  readonly connectPath: (id: string) => string;
+  readonly cloud: {
+    readonly plan: string;
+    readonly renews: string | null;
+    readonly billingHref: string;
+    readonly pageHref: string;
+  } | null;
+  readonly deleteHref: string;
+}): string {
+  const who = `<div class="row">${avatar(input.account.email, "medium")}<span class="row__text"><span class="row__title">${escapeHtml(input.account.email)}</span>${
+    input.signInProvider
+      ? `<span class="row__detail">Signed in with ${escapeHtml(accountSignInProviderLabel(input.signInProvider))}</span>`
+      : ""
+  }</span></div>`;
+  let place: string;
+  if (input.opensteer === null) {
+    place = `<div class="row"><span class="row__icon">${icon("laptop")}</span><span class="row__text"><span class="row__title">Your agents don’t run anywhere yet</span></span><span class="row__trailing"><a class="btn" href="/">Choose where</a></span></div>`;
+  } else if (input.opensteer === "choose") {
+    place = `<div class="row"><span class="row__icon">${icon("laptop")}</span><span class="row__text"><span class="row__title">Your agents run on more than one computer</span></span><span class="row__trailing"><a class="btn" href="/">Open Opensteer</a></span></div>`;
+  } else {
+    const opensteer = input.opensteer;
+    const status = opensteerStatus(opensteer);
+    const open = openControl(opensteer, input.connectPath, {
+      className: "btn btn--primary",
+      label: "Open Opensteer",
+    });
+    place = `<div class="row"><span class="row__icon">${icon(opensteerIcons[opensteer.kind])}</span><span class="row__text"><span class="row__detail">Your agents run on</span><span class="row__title">${escapeHtml(opensteer.entry.name)}<span class="row__status"><span class="dot dot--${status.tone}" aria-hidden="true"></span>${escapeHtml(status.label)}</span></span></span>${open ? `<span class="row__trailing">${open}</span>` : `<span class="row__trailing"><a class="btn" href="/">Why?</a></span>`}</div>`;
+  }
+  const cloud = input.cloud
+    ? `<div class="row"><span class="row__icon">${icon("cloud")}</span><span class="row__text"><span class="row__detail">Plan</span><span class="row__title">${escapeHtml(input.cloud.plan)}${input.cloud.renews ? ` · ${escapeHtml(input.cloud.renews)}` : ""}</span><a class="row__detail" href="${escapeHtml(input.cloud.pageHref)}">Cloud Computer settings</a></span><span class="row__trailing"><a class="btn" href="${escapeHtml(input.cloud.billingHref)}">Manage billing</a></span></div>`
+    : "";
+  const leave = `<div class="panel"><div class="row"><span class="row__text"><span class="row__title">Sign out of this browser</span><span class="row__detail">Your phone and computers stay signed in.</span></span><span class="row__trailing"><form method="post" action="${escapeHtml(input.account.signOutAction)}"><button class="btn" type="submit">Sign out</button></form></span></div><div class="row"><span class="row__text"><span class="row__title">Delete account</span><span class="row__detail">You’ll see what goes before anything is deleted.</span></span><span class="row__trailing"><a class="btn btn--danger" href="${escapeHtml(input.deleteHref)}">Delete account…</a></span></div></div>`;
+  return frame({
+    title: "Account",
+    content: `<div class="panel">${who}${place}${cloud}</div>${leave}`,
   });
 }
 
 export function openPhoneBody(input: {
   readonly nonce: string;
+  readonly platform: BrowserPlatform;
   readonly scheme: string;
   readonly iosAppUrl?: string;
   readonly androidAppUrl?: string;
 }): string {
-  const stores = [
-    input.iosAppUrl && `<a href="${escapeHtml(input.iosAppUrl)}">Get it for iPhone</a>`,
-    input.androidAppUrl && `<a href="${escapeHtml(input.androidAppUrl)}">Get it for Android</a>`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return `${card({
-    head: `${brandMark()}<h1 class="title">Open Opensteer on this phone</h1>`,
-    content: `<p id="provider-hint" class="lead" hidden></p><a id="open-app" class="btn btn--primary btn--block" hidden>Open in Opensteer</a><p id="incomplete" class="fine" hidden>This link is incomplete. Scan the code on your computer again.</p>${stores ? `<p class="fine">${stores}</p>` : ""}<p class="fine">Already installed? Scan the code again after installing.</p>`,
-  })}<script nonce="${escapeHtml(input.nonce)}">
+  const apple = input.iosAppUrl
+    ? { href: input.iosAppUrl, label: "Get it on the App Store" }
+    : null;
+  const google = input.androidAppUrl
+    ? { href: input.androidAppUrl, label: "Get it on Google Play" }
+    : null;
+  // The store for this phone first and alone where it's known; both where it isn't.
+  const stores =
+    input.platform === "iphone" || input.platform === "ipad"
+      ? [apple]
+      : input.platform === "android"
+        ? [google]
+        : [apple, google];
+  const store = stores
+    .filter((entry) => entry !== null)
+    .map(
+      (entry, index) =>
+        `<a class="btn${index === 0 ? " btn--primary" : ""}" href="${escapeHtml(entry.href)}">${escapeHtml(entry.label)}</a>`,
+    )
+    .join("");
+  return `${frame({
+    title: "Use Opensteer on this phone",
+    description: "Get the app, then sign in with the same account you use on your computer.",
+    content: `<p id="provider-hint" class="lead" hidden></p><a id="open-app" class="btn btn--primary btn--large" hidden>Open in Opensteer</a><p id="incomplete" class="fine" hidden>This link is incomplete. Scan the code on your computer again.</p>`,
+    foot: { end: `<a class="btn" href="/">Use it in the browser</a>${store}` },
+  })}${script(
+    input.nonce,
+    `
     const match = /^#d=(dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:&p=([^&#]*))?$/i.exec(location.hash);
     if (match) {
       const hint = match[2] === "apple" || match[2] === "google" ? match[2] : null;
@@ -220,7 +729,7 @@ export function openPhoneBody(input: {
       if (hint) {
         const note = document.getElementById("provider-hint");
         if (note) {
-          note.textContent = "Continue with " + (hint === "apple" ? "Apple" : "Google") + ", like on your Mac";
+          note.textContent = "Continue with " + (hint === "apple" ? "Apple" : "Google") + ", like on your computer.";
           note.hidden = false;
         }
       }
@@ -228,10 +737,10 @@ export function openPhoneBody(input: {
       button.href = destination;
       button.hidden = false;
       location.href = destination;
-    } else {
+    } else if (location.hash) {
       document.getElementById("incomplete").hidden = false;
-    }
-  </script>`;
+    }`,
+  )}`;
 }
 
 export function portalRestartBody(signInHref: string): string {
@@ -247,51 +756,96 @@ export function portalRestartBody(signInHref: string): string {
 export function deleteAccountBody(input: {
   readonly action: string;
   readonly computers: readonly string[];
+  /** Ties the button to the sign-in this page was shown to; see `deleteConfirmation`. */
+  readonly confirm: string;
   readonly email: string;
-  /** True when the last attempt failed after it may have turned remote access off. */
-  readonly failed: boolean;
+  /**
+   * Why this page is shown again: the last attempt failed after it may have turned remote
+   * access off, or the page it came from was for an earlier sign-in.
+   */
+  readonly again?: "failed" | "signed-in-again";
+  readonly keepHref: string;
   readonly servers: readonly string[];
-  /** The person has their own Cloud Computer, which is deleted with the Account. */
+  /** The person has their own Cloud Computer, which is deleted with the account. */
   readonly cloudComputer?: boolean;
-  /** True when a main computer still holds a live lease, so the person can export from it first. */
+  /** True when Opensteer still runs on a computer, which can export a copy first. */
   readonly mainComputerCurrent?: boolean;
 }): string {
-  const list = (items: readonly string[]) =>
-    `<ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`;
-  const head = `${brandMark()}<h1 class="title">Delete your Opensteer account?</h1>`;
+  const fact = (mark: BrowserPageIcon, text: string, tone?: "ok" | "gone") =>
+    `<li>${icon(mark, tone ? `icon--${tone}` : undefined)}<span>${escapeHtml(text)}</span></li>`;
+  const names = (items: readonly string[]) =>
+    items.length === 1 ? items[0]! : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+  const facts = [
+    ...(input.computers.length
+      ? [
+          fact(
+            "check",
+            `${names(input.computers)} ${input.computers.length === 1 ? "keeps" : "keep"} Opensteer, with ${input.computers.length === 1 ? "its" : "their"} files and tasks.`,
+            "ok",
+          ),
+          fact(
+            "x",
+            `Your phone and browsers can no longer reach ${input.computers.length === 1 ? "it" : "them"}.`,
+            "gone",
+          ),
+          fact("x", "Opensteer’s backups are deleted.", "gone"),
+          fact(
+            "x",
+            "Apps you connected through Opensteer’s sign-in need connecting again.",
+            "gone",
+          ),
+        ]
+      : []),
+    ...(input.servers.length
+      ? [fact("x", `${names(input.servers)} stop accepting sign-in with this account.`, "gone")]
+      : []),
+    ...(input.cloudComputer
+      ? [
+          fact(
+            "x",
+            `Your Cloud Computer is deleted with it. ${cloudWords("cloud.delete.linux")}`,
+            "gone",
+          ),
+          fact(
+            "x",
+            `${cloudWords("cloud.delete.billing")} Opensteer destroys the computer and its disk, including its browser profiles and tasks, deletes its backups, and deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments.`,
+            "gone",
+          ),
+          fact("x", "Your account itself is deleted at once.", "gone"),
+        ]
+      : []),
+    fact("signOut", "Every device is signed out."),
+  ];
+  const again =
+    input.again === "failed"
+      ? `<div class="alert" role="alert"><p class="alert__title">Your account wasn’t deleted.</p><p class="lead">Your other devices may already be unable to reach your computers. Try again, or sign in again on each computer.</p></div>`
+      : input.again === "signed-in-again"
+        ? `<div class="alert" role="alert"><p class="alert__title">Nothing was deleted.</p><p class="lead">This browser signed in again since that page opened. Check the account below before you delete it.</p></div>`
+        : "";
   const exportHint = input.mainComputerCurrent
-    ? `<p class="lead">Your main computer is still current. If you want to keep a copy of your data, export from it before deleting your account; deleting your account also removes its Opensteer backups.</p>`
+    ? `<p class="lead">To keep a copy of your data, export it in Opensteer on your computer first.</p>`
     : "";
-  const cloud = input.cloudComputer
-    ? `<p class="lead">Your Cloud Computer is deleted with it. ${escapeHtml(cloudWords("cloud.delete.linux"))}</p>
-       <p class="lead">${escapeHtml(cloudWords("cloud.delete.billing"))} Opensteer destroys the computer and its disk, including its browser profiles and tasks, deletes its backups, and deletes the payment details kept with Stripe for its subscription. Stripe keeps its own records of past payments. Your account itself is deleted at once.</p>`
-    : "";
-  const computers = input.computers.length
-    ? `<p class="lead">These computers leave your account and can no longer be used from your other devices. Opensteer keeps running on them, with their files and conversations. Apps connected through Opensteer’s sign-in will need reconnecting.</p>${list(input.computers)}`
-    : "";
-  const servers = input.servers.length
-    ? `<p class="lead">These servers stop accepting Opensteer account sign-in.</p>${list(input.servers)}`
-    : "";
-  const failed = input.failed
-    ? `<p class="lead" role="alert">Your account wasn’t deleted. Your other devices may already be unable to use these computers. Try again, or sign in again on each computer.</p>`
-    : "";
-  return card({
-    head,
-    content: `<p class="lead">This permanently deletes ${escapeHtml(input.email)}. It can’t be undone.</p>${failed}${exportHint}${cloud}${computers}${servers}
-      <form method="post" action="${escapeHtml(input.action)}"><div class="actions"><a class="btn" href="/">Keep account</a><button class="btn btn--danger" type="submit">Delete account</button></div></form>`,
+  return frame({
+    title: "Delete your Opensteer account?",
+    description: `This permanently deletes ${input.email}. It can’t be undone.`,
+    content: `${again}<ul class="facts">${facts.join("")}</ul>${exportHint}<form id="delete-account" method="post" action="${escapeHtml(input.action)}"><input type="hidden" name="confirm" value="${escapeHtml(input.confirm)}"></form>`,
+    foot: {
+      start: identity({ email: input.email }),
+      end: `<a class="btn btn--ghost" href="${escapeHtml(input.keepHref)}">Keep account</a><button class="btn btn--destructive" form="delete-account" type="submit">Delete account</button>`,
+    },
   });
 }
 
 export function accountDeletedBody(
   input: {
-    /** A Cloud Computer was deleted with it; Opensteer finishes its deletion after the Account. */
+    /** A Cloud Computer was deleted with it; Opensteer finishes its deletion after the account. */
     readonly cloudComputer?: boolean;
   } = {},
 ): string {
   return statusPageBody({
     detail: input.cloudComputer
-      ? `Opensteer is finishing your Cloud Computer’s deletion. ${cloudWords("cloud.deleted.linux")} ${cloudWords("cloud.delete.billing")} The computer, its disk, its backups and the payment details kept with Stripe for its subscription are deleted. You can close this window.`
-      : "You can close this window.",
+      ? `Opensteer is finishing your Cloud Computer’s deletion. ${cloudWords("cloud.deleted.linux")} ${cloudWords("cloud.delete.billing")} The computer, its disk, its backups and the payment details kept with Stripe for its subscription are deleted. You can close this tab.`
+      : "You can close this tab.",
     mark: "check",
     title: "Your Opensteer account is deleted",
     tone: "ok",
@@ -308,179 +862,29 @@ export function differentAccountBody(retryHref: string): string {
   });
 }
 
-export function portalHomeBody(input: {
-  readonly account: AccountIdentity;
-  readonly desktopDownloadUrl: string | null;
-  readonly deleteAccountHref: string;
-  readonly rows: readonly string[];
-  readonly signOutAction: string;
-  /** The Cloud Computer page, when this Account service offers one. */
-  readonly cloudComputerHref?: string | null;
-  /** What checkout sells a Cloud Computer for now; null while it sells none. */
-  readonly cloudOffer?: CloudComputerOfferResponse["plan"];
-}): string {
-  const { account } = input;
-  const label = account.displayName ?? account.email;
-  const masthead = `<header class="masthead">${brandLockup()}
-    <button class="account-btn needs-popover" type="button" popovertarget="account-menu" aria-label="Account, ${escapeHtml(account.email)}">${avatar(label)}</button>
-    <div class="menu" id="account-menu" popover>
-      <div class="menu__who">${avatar(label)}<span>${account.displayName ? `<strong>${escapeHtml(account.displayName)}</strong>` : ""}<small>${escapeHtml(account.email)}</small></span></div>
-      <form method="post" action="${escapeHtml(input.signOutAction)}"><button class="menu__item" type="submit">${icon("signOut")}Sign out</button></form>
-      <a class="menu__item" href="${escapeHtml(input.deleteAccountHref)}">${icon("trash")}Delete account</a>
-    </div>
-  </header>`;
-  // Without the popover API the menu cannot open, so sign-out stays reachable
-  // as a plain control instead.
-  const fallbackSignOut = `<form class="fallback-only" method="post" action="${escapeHtml(input.signOutAction)}"><button class="btn" type="submit">Sign out</button></form>`;
-  // A person who has no Mac starts from here too.
-  const more = input.cloudComputerHref
-    ? `<li class="place place--add"><span class="device">${icon("cloud")}</span><span class="place__body"><a class="place__name" href="${escapeHtml(input.cloudComputerHref)}">${escapeHtml(cloudWords("cloud.title"))}</a></span></li>`
-    : "";
-  if (input.rows.length === 0) {
-    // No Opensteer yet: where should it live? A Mac, free while it is awake, or a Cloud
-    // Computer at the price checkout sells now, always on.
-    const mac = input.desktopDownloadUrl
-      ? `<a class="place__name" href="${escapeHtml(input.desktopDownloadUrl)}">On your Mac</a>`
-      : `<span class="place__name">On your Mac</span>`;
-    const cloudNote = input.cloudOffer
-      ? `${cloudComputerPriceLine(input.cloudOffer, "en-US").line}. Always on.`
-      : "Always on.";
-    const where = [
-      `<li class="place place--add"><span class="device">${icon("laptop")}</span><span class="place__body">${mac}<span class="place__note">Free. Works while your Mac is awake.</span></span></li>`,
-      input.cloudComputerHref
-        ? `<li class="place place--add"><span class="device">${icon("cloud")}</span><span class="place__body"><a class="place__name" href="${escapeHtml(input.cloudComputerHref)}">On an Opensteer Cloud Computer</a><span class="place__note">${escapeHtml(cloudNote)}</span></span></li>`
-        : "",
-    ].join("");
-    const signedInWith = account.signInProvider
-      ? `<p class="fine">Signed in with ${escapeHtml(accountSignInProviderLabel(account.signInProvider))}.</p>`
-      : "";
-    return `${masthead}<main class="column"><div class="empty">
-      ${signedInWith}<h1 class="title title--page">Where should your Opensteer live?</h1>
-      <p class="lead">Your browser profiles, apps, plugins, tasks and rules live in one Home.</p>
-    </div><ul class="places">${where}</ul>${fallbackSignOut}</main>`;
-  }
-  const download = input.desktopDownloadUrl
-    ? `<li class="place place--add"><span class="device">${icon("download")}</span><span class="place__body"><a class="place__name" href="${escapeHtml(input.desktopDownloadUrl)}">Get the desktop app</a></span></li>`
-    : "";
-  return `${masthead}<main class="column">
-    <h1 class="title title--page">${escapeHtml(homesListTitle)}</h1>
-    <ul class="places">${input.rows.join("")}${download}${more}</ul>
-    ${fallbackSignOut}
-  </main>`;
-}
-
 /**
- * How a row draws each kind of Home: its mark, and whether it says the kind in words, from the
- * one table every client reads ("Mac", "Cloud Computer", "Server"). A Home whose kind isn't
- * known draws none.
- */
-const placeMarks = {
-  personal: { icon: "laptop", said: true },
-  cloud: { icon: "cloud", said: true },
-  server: { icon: "server", said: true },
-  unknown: { icon: null, said: false },
-} as const satisfies Record<string, { icon: BrowserPageIcon | null; said: boolean }>;
-
-export type PlaceControl =
-  | { readonly kind: "link"; readonly href: string }
-  | { readonly kind: "none" }
-  | { readonly kind: "post"; readonly action: string };
-
-export interface PlaceStatus {
-  readonly label: string;
-  readonly reason: string | null;
-  readonly tone: "busy" | "muted" | "ok" | "warn";
-}
-
-/**
- * One Opensteer: what it runs on, drawn, with a dot for whether it can be
- * opened now. Words appear only when something is wrong and say what to do.
- * The name is the row's one control, and its hit area covers the row, so the
- * accessible name stays the name rather than every word on the row.
- */
-export function placeRow(input: {
-  /** An element id, so another page can link straight to this row. */
-  readonly anchor?: string;
-  readonly control: PlaceControl;
-  readonly id: string;
-  /** A Mac reached by its route, a Cloud Computer, a server at its own address, or a Home
-   * whose kind the Account cannot say (no kind is shown). */
-  readonly kind: "personal" | "cloud" | "server" | "unknown";
-  readonly kindLabel: string;
-  readonly name: string;
-  readonly status: PlaceStatus | null;
-}): string {
-  const name = escapeHtml(input.name);
-  const open = input.control.kind !== "none";
-  const control =
-    input.control.kind === "post"
-      ? `<form method="post" action="${escapeHtml(input.control.action)}"><button class="place__name" type="submit">${name}</button></form>`
-      : input.control.kind === "link"
-        ? `<a class="place__name" href="${escapeHtml(input.control.href)}">${name}</a>`
-        : `<span class="place__name">${name}</span>`;
-  const { status } = input;
-  const dot = status ? `<span class="dot dot--${status.tone}"></span>` : "";
-  const note = status?.reason
-    ? `<span class="place__note${status.tone === "warn" ? " place__note--warn" : ""}">${escapeHtml(status.reason)}</span>`
-    : "";
-  // Every known kind says so in words.
-  const kindLine = placeMarks[input.kind].said
-    ? `<span class="place__note">${escapeHtml(input.kindLabel)}</span>`
-    : "";
-  const spoken = `<span class="visually-hidden">${[input.kindLabel, status?.label]
-    .filter(Boolean)
-    .map((part) => escapeHtml(part!))
-    .join(", ")}</span>`;
-  return `<li class="place ${open ? "place--open" : "place--still"}"${input.anchor ? ` id="${escapeHtml(input.anchor)}"` : ""}>
-    <span class="device">${placeMarks[input.kind].icon === null ? "" : icon(placeMarks[input.kind].icon!)}${dot}</span>
-    <span class="place__body">${control}${kindLine}${note}${spoken}</span>
-    ${open ? `<span class="place__go" aria-hidden="true">${icon("chevron")}</span>` : ""}
-  </li>`;
-}
-
-/**
- * The step between choosing a Personal Opensteer and arriving in it: a
- * one-use grant posted to that computer's route. The script posts it at once;
- * without scripts the button does.
- */
-export function personalHandoffBody(input: {
-  readonly action: string;
-  readonly deploymentName: string;
-  readonly grant: string;
-  readonly nonce: string;
-}): string {
-  return `${card({
-    head: `<span class="device device--large">${icon("laptop")}</span><h1 class="title">Opening ${escapeHtml(input.deploymentName)}</h1><span class="spinner" aria-hidden="true"></span>`,
-    content: `<form id="personal-connect-handoff" method="post" action="${escapeHtml(input.action)}"><input type="hidden" name="grant" value="${escapeHtml(input.grant)}"><noscript><button class="btn btn--primary btn--block" type="submit">Continue</button></noscript></form>`,
-  })}<script nonce="${escapeHtml(input.nonce)}">document.getElementById("personal-connect-handoff").submit()</script>`;
-}
-
-/**
- * The popup a Personal Host opens to join this Account. The computer names
+ * The popup a computer's Opensteer opens to join this account. The computer names
  * itself over `postMessage`; until it does, the page waits. Every later state
  * is drawn by the script toggling `data-state` and the `[data-when]` parts.
  */
 export function personalLinkBody(input: {
-  readonly account: AccountIdentity;
+  readonly account: { readonly email: string };
   readonly computerOrigin: string;
   readonly nonce: string;
   readonly script: string;
 }): string {
   const host = new URL(input.computerOrigin).host;
-  return `${card({
+  return `${frame({
     attributes: ' id="link" data-state="waiting" aria-live="polite"',
-    head: `${bridge({
-      from: `<span class="device device--large">${icon("laptop")}</span>`,
-      fromCaption: host,
-      knot: "link",
-      to: avatar(input.account.displayName ?? input.account.email, "large"),
-      toCaption: input.account.email,
-    })}<h1 class="title" id="title">Link this computer</h1>`,
-    content: `<button class="btn btn--primary btn--block" id="allow" type="button" disabled data-when="waiting ready linking"><span class="spinner" aria-hidden="true" data-when="waiting linking"></span>Link</button>
-      <p class="fine" data-when="linked" hidden>You can close this window.</p>
-      <p class="fine" data-when="failed" hidden>Start again from Opensteer.</p>
-      <p class="fine" data-when="orphan" hidden>Open this from Opensteer’s Settings.</p>`,
-  })}<script nonce="${escapeHtml(input.nonce)}">${input.script}</script>`;
+    art: tile("laptop"),
+    title: "Link this computer",
+    description: `Opensteer at ${host} asks to use your agents with ${input.account.email}.`,
+    content: `<div class="moves"><button class="btn btn--primary btn--large" id="allow" type="button" disabled data-when="waiting ready linking"><span class="spinner" aria-hidden="true" data-when="waiting linking"></span>Link</button></div>
+      <p class="lead" data-when="linked" hidden>You can close this window.</p>
+      <p class="lead" data-when="failed" hidden>Start again from Opensteer.</p>
+      <p class="lead" data-when="orphan" hidden>Open this from Opensteer’s Settings.</p>`,
+    foot: { start: identity({ email: input.account.email }) },
+  })}${script(input.nonce, input.script)}`;
 }
 
 /**
@@ -517,12 +921,4 @@ export function errorPageBody(input: {
     }),
     title: words.title,
   };
-}
-
-function card(input: {
-  readonly attributes?: string;
-  readonly content: string;
-  readonly head: string;
-}): string {
-  return `<main class="card"${input.attributes ?? ""}><div class="card__head">${input.head}</div>${input.content}</main>`;
 }

@@ -153,6 +153,65 @@
   text-decoration-color: var(--text);
 }
 
+/* Adding a phone or another computer: quiet cards under the composer, a line and no fill so the
+   composer stays the page's one thing. Side by side where they fit, stacked where they don't. */
+.add-device-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--space-12);
+  margin-top: var(--space-16);
+}
+
+.add-device-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-12);
+  padding: var(--space-16);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  color: var(--text-soft);
+  text-align: left;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.add-device-card:hover {
+  border-color: var(--line-strong);
+  background-color: var(--fill-quiet);
+}
+
+/* The base ring's small radius would square the card's corners while it shows. */
+.add-device-card:focus-visible {
+  border-radius: var(--radius-md);
+}
+
+.add-device-card > .icon {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: var(--ember);
+}
+
+.add-device-card__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.add-device-card__title {
+  color: var(--text);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-bold);
+}
+
+.add-device-card__detail {
+  color: var(--muted);
+  font-size: var(--text-lg);
+  line-height: 1.5;
+}
+
 /* ---- Start fresh: the desktop app meets an earlier Opensteer's data ---- */
 
 .start-fresh {

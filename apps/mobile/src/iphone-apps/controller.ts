@@ -24,11 +24,22 @@ import {
   type ShownApproval,
   type ShownApprovalsFile,
 } from "./shown-approvals-file.js";
-import type { IphoneAppsOwner, IphoneAppsStopped, IphoneLeaveOutcome } from "./owner.js";
+import type {
+  IphoneAppsLeaving,
+  IphoneAppsOwner,
+  IphoneAppsStopped,
+  IphoneLeaveOutcome,
+} from "./owner.js";
+import { phoneKeptBy, type PhoneKept } from "./phone-kept.js";
 import type { PhoneSetupFile, PhoneSetupProgress, PhoneSetups } from "../phone-setup/setup-file.js";
 import type { RemovedFrom, RemovedFile } from "./removed-file.js";
 
-export type { IphoneAppsOwner, IphoneAppsStopped, IphoneLeaveOutcome } from "./owner.js";
+export type {
+  IphoneAppsLeaving,
+  IphoneAppsOwner,
+  IphoneAppsStopped,
+  IphoneLeaveOutcome,
+} from "./owner.js";
 
 export type NativePhoneEnrollment = (input: {
   readonly access?: DeviceInitialAccess;
@@ -92,7 +103,15 @@ export class IphoneAppsController {
   readonly #removedFile: RemovedFile | null;
   readonly #removedListeners = new Set<(deploymentId: string) => void>();
   readonly #deliverLeave: DeliverLeave | null;
-  readonly #delivering = new Map<string, Promise<LeaveDelivery>>();
+  /** Each signed leave's delivery, by runner: the one owner of whether it was delivered, and how. */
+  readonly #leaves = new Map<string, LeaveState>();
+  /**
+   * What each Home said, the last time it was attached, about keeping this phone when its app
+   * leaves, by Deployment and runner: the decision once another Opensteer is open here.
+   */
+  readonly #lastKept = new Map<string, PhoneKept>();
+  /** Host clients this controller held and no longer does; a setup never enrols through one. */
+  readonly #detachedClients = new WeakSet<HostClient>();
   /** The session bound to this phone's runner, per Deployment, as the Host last confirmed. */
   readonly #bound = new Map<string, string>();
   #binding: string | null = null;
@@ -131,7 +150,8 @@ export class IphoneAppsController {
     this.owner = {
       enrolledDeploymentId: () =>
         this.#bridge.getSnapshot().enrollment?.deploymentId ?? this.#adding?.deploymentId ?? null,
-      stop: () => this.#stop(),
+      leaving: () => this.#leaving(),
+      stop: (decided) => this.#stop(decided),
       tellHost: (stopped, dispatch) => this.#tellHost(stopped, dispatch),
       automaticSignInAllowed: () => this.#bridge.getSnapshot().lifecycleReady !== false,
       removedDeploymentId: () =>
@@ -155,6 +175,7 @@ export class IphoneAppsController {
     this.#observe(options.bridge.getSnapshot());
     this.#detachBridge = options.bridge.subscribe((snapshot) => {
       this.#observe(snapshot);
+      this.#rememberKept();
       this.#publish();
       this.#maybeRetarget();
       this.#maybeRecheck();
@@ -235,13 +256,19 @@ export class IphoneAppsController {
       return;
     }
     this.#detachHost?.();
+    if (this.#host !== null && this.#host.hostClient !== host?.hostClient)
+      this.#detachedClients.add(this.#host.hostClient);
+    if (host !== null) this.#detachedClients.delete(host.hostClient);
     this.#host = host;
+    this.#rememberKept();
     this.#bindingAttempts = 0;
     if (this.#bindingRetry !== null) clearTimeout(this.#bindingRetry);
     this.#bindingRetry = null;
     let machines = host?.hostClient.getSnapshot().machines;
     this.#detachHost =
       host?.hostClient.subscribe(() => {
+        this.#rememberKept();
+        this.#catchUpLeaves();
         this.#maybeBind();
         const next = host.hostClient.getSnapshot().machines;
         if (next !== machines) {
@@ -260,6 +287,7 @@ export class IphoneAppsController {
     this.#maybeRetarget();
     this.#maybeRecheck();
     this.#maybeBind();
+    this.#catchUpLeaves();
     void this.retryLeave();
   }
 
@@ -276,6 +304,14 @@ export class IphoneAppsController {
     /** The setup switches, sent only to a Host that serves `devices-v1`. */
     readonly access?: DeviceInitialAccess;
   }): Promise<IphoneAddOutcome> {
+    // A setup that outlived its attachment (a sign-out detached it while the setup saved its
+    // draft) never enrols through it.
+    if (
+      this.#detachedClients.has(input.hostClient) &&
+      this.#host?.hostClient !== input.hostClient
+    ) {
+      return Promise.resolve(failed("failed"));
+    }
     if (!input.iphoneAppsAvailable) return Promise.resolve(failed("host-update"));
     const snapshot = this.#bridge.getSnapshot();
     if (!snapshot.supported) return Promise.resolve(failed("failed"));
@@ -1024,7 +1060,58 @@ export class IphoneAppsController {
     this.#publish();
   }
 
-  #stop(): IphoneAppsStopped | null {
+  /** What `#stop` would take, read without stopping: only a phone with an enrollment holds any. */
+  #leaving(): IphoneAppsLeaving | null {
+    const enrollment = this.#bridge.getSnapshot().enrollment;
+    if (enrollment === null) return null;
+    const { deploymentId } = enrollment;
+    const runnerId = enrollment.state === "enrolled" ? enrollment.runnerId : null;
+    const { keepsPhone, screen } = this.#keeps(deploymentId, runnerId);
+    return {
+      deploymentId,
+      runnerId,
+      ...(keepsPhone === undefined ? {} : { keepsPhone }),
+      ...(screen === undefined ? {} : { screen }),
+    };
+  }
+
+  /**
+   * Whether a Home keeps this phone (`runnerId`) when its app leaves, by the one rule: from that
+   * Home while it is attached and read; else as it last said for this same phone; else not known,
+   * and a leave not known to be removed never removes the phone from here.
+   */
+  #keeps(deploymentId: string | null, runnerId: string | null): PhoneKept {
+    if (deploymentId === null) return {};
+    const host = this.#host;
+    const read = host?.deploymentId === deploymentId ? this.#readKept(host, runnerId) : {};
+    if (read.keepsPhone !== undefined || runnerId === null) return read;
+    return this.#lastKept.get(keptKey(deploymentId, runnerId)) ?? read;
+  }
+
+  /**
+   * What the attached Home says now about keeping this phone, kept for once it isn't attached.
+   * Before its capabilities are read it says nothing, and what it said before still stands.
+   */
+  #readKept(host: IphoneAppsHost, runnerId: string | null): PhoneKept {
+    const kept = phoneKeptBy(host.hostClient.getSnapshot(), runnerId);
+    if (runnerId !== null && kept.keepsPhone !== undefined)
+      this.#lastKept.set(keptKey(host.deploymentId, runnerId), kept);
+    return kept;
+  }
+
+  /** Each change to the attached Home or this phone's enrollment records what that Home says. */
+  #rememberKept(): void {
+    const host = this.#host;
+    const enrollment = this.#bridge.getSnapshot().enrollment;
+    if (
+      host !== null &&
+      enrollment?.state === "enrolled" &&
+      enrollment.deploymentId === host.deploymentId
+    )
+      this.#readKept(host, enrollment.runnerId);
+  }
+
+  #stop(decided?: IphoneAppsLeaving | null): IphoneAppsStopped | null {
     const before = this.#bridge.getSnapshot();
     const enrollment = before.enrollment;
     const adding = this.#adding?.deploymentId ?? null;
@@ -1039,161 +1126,274 @@ export class IphoneAppsController {
     const deploymentId = enrollment?.deploymentId ?? ids.deploymentId ?? adding;
     const sessionBound = deploymentId !== null && this.owner.sessionBound(deploymentId);
     const boundSessionId = deploymentId === null ? undefined : this.#bound.get(deploymentId);
-    // A Home with unified phones keeps a phone whose screen control stays when its app signs
-    // out. One it lists without screen control goes, as on any Home; one it doesn't list (not
-    // read yet) is never removed from here.
-    const attached =
-      deploymentId !== null && this.#host?.deploymentId === deploymentId
-        ? this.#host.hostClient.getSnapshot()
+    const machineId = enrollment?.state === "enrolled" ? enrollment.runnerId : null;
+    // The attached Home says now; detached, the decision read for this phone before the detach,
+    // else as that Home last said; else it is not known, and nothing is removed on a guess.
+    const { keepsPhone } =
+      this.#host?.deploymentId !== deploymentId &&
+      decided?.deploymentId === deploymentId &&
+      decided.runnerId === machineId &&
+      decided.keepsPhone !== undefined
+        ? decided
+        : this.#keeps(deploymentId, machineId);
+    const leaveRunnerId =
+      ids.leave === "persisted" && enrollment?.state !== "enrolled" && ids.runnerId
+        ? ids.runnerId
         : null;
-    const runnerId = enrollment?.state === "enrolled" ? enrollment.runnerId : null;
-    const listed =
-      runnerId === null
-        ? undefined
-        : attached?.machines.find(
-            (machine) => machine.selfRunnerId === runnerId || machine.id === runnerId,
-          );
-    const keepsPhone =
-      attached?.unifiedPhonesAvailable === true &&
-      (listed?.drivers === undefined || listed.drivers.some((driver) => driver.role === "screen"));
+    const leaving = leaveRunnerId ?? machineId;
+    if (keepsPhone === true && leaving !== null) this.#leaveOf(leaving).kept = true;
     if (deploymentId !== null) this.#bound.delete(deploymentId);
     this.#publish();
     if (deploymentId === null) return null;
     return {
-      ...(keepsPhone ? { keepsPhone } : {}),
+      ...(keepsPhone === undefined ? {} : { keepsPhone }),
       ...(sessionBound && boundSessionId !== undefined ? { boundSessionId } : {}),
       deploymentId,
       deploymentName: enrollment?.deploymentName ?? null,
       enrollmentId: enrollment?.state === "pending" ? enrollment.enrollmentId : null,
       left: ids.leave === "persisted",
-      ...(ids.leave === "persisted" && enrollment?.state !== "enrolled" && ids.runnerId
-        ? { leaveRunnerId: ids.runnerId }
-        : {}),
-      machineId: enrollment?.state === "enrolled" ? enrollment.runnerId : null,
+      ...(leaveRunnerId ? { leaveRunnerId } : {}),
+      machineId,
       name: enrollment?.name ?? before.deviceName,
       sessionBound,
     };
   }
 
+  /** A signed leave's delivery state, made on first use. */
+  #leaveOf(runnerId: string): LeaveState {
+    let leave = this.#leaves.get(runnerId);
+    if (leave === undefined) {
+      leave = {
+        catchUp: false,
+        delivered: false,
+        dispatch: null,
+        kept: false,
+        running: null,
+        signedOnly: false,
+      };
+      this.#leaves.set(runnerId, leave);
+    }
+    return leave;
+  }
+
+  /**
+   * Delivers a pending leave, one delivery at a time: a second ask shares the one under way and
+   * lends it its dispatcher. One already delivered only finishes its record here.
+   */
   #deliver(
     pending: IphonePendingLeave,
     dispatch?: HostClient["dispatch"] | null,
+    catchingUp = false,
   ): Promise<LeaveDelivery> {
-    const existing = this.#delivering.get(pending.runnerId);
-    if (existing) return existing;
-    const delivering = (async (): Promise<LeaveDelivery> => {
-      let outcome: LeaveDelivery = "unreachable";
-      const attached =
-        this.#host?.deploymentId === pending.deploymentId
-          ? this.#host.hostClient.getSnapshot()
-          : null;
-      // A Home that keeps a phone's screen control when its app leaves takes the signed leave;
-      // its `machine.revoke` would remove the phone, screen control and all.
-      const devicesV1 =
-        attached?.unifiedPhonesAvailable === true
-          ? true
-          : (pending.devicesV1 ?? attached?.devicesAvailable);
-      if (devicesV1 !== false) {
-        outcome =
-          this.#deliverLeave === null
-            ? "unreachable"
-            : ((await withDeadline(
-                this.#deliverLeave(pending).catch((): LeaveDelivery => "unreachable"),
-                this.#timing.revokeMs,
-              )) ?? "unreachable");
-        const host = this.#host;
-        if (
-          outcome !== "removed" &&
-          pending.hostInstanceId &&
-          host?.deploymentId === pending.deploymentId &&
-          this.#deliverLeave
-        ) {
-          const target = await withDeadline(
-            host.hostClient.rpc["agentPhone.target.get"]({}).catch(() => null),
-            this.#timing.revokeMs,
-          );
-          if (
-            target?.ok &&
-            target.data.deploymentId === pending.deploymentId &&
-            target.data.hostInstanceId === pending.hostInstanceId &&
-            target.data.hostUrl !== pending.hostUrl
-          ) {
-            outcome =
-              (await withDeadline(
-                this.#deliverLeave({ ...pending, hostUrl: target.data.hostUrl }).catch(
-                  (): LeaveDelivery => "unreachable",
-                ),
-                this.#timing.revokeMs,
-              )) ?? "unreachable";
-          }
-        }
+    const leave = this.#leaveOf(pending.runnerId);
+    if (leave.running !== null) {
+      leave.dispatch = dispatch ?? leave.dispatch;
+      leave.catchUp ||= catchingUp;
+      return leave.running;
+    }
+    if (leave.delivered) return this.#completeLeave(pending).then(() => "removed");
+    leave.dispatch = dispatch ?? null;
+    leave.catchUp = catchingUp;
+    const running = (async (): Promise<LeaveDelivery> => {
+      try {
+        // Catching up sends only the removal its Home's word now calls for: the signed leave
+        // already went, and sending it again would overlap the one that may still be out.
+        let removalOnly = catchingUp;
+        let outcome: LeaveDelivery;
+        do {
+          leave.catchUp = false;
+          outcome = await this.#attempt(pending, leave, removalOnly);
+          removalOnly = true;
+        } while (outcome !== "removed" && leave.catchUp && leave.signedOnly);
+        if (outcome === "removed") await this.#delivered(pending, leave);
+        return outcome;
+      } finally {
+        // In the same turn as the last look for a catch-up, so none asked for is lost.
+        leave.running = null;
+        leave.catchUp = false;
+        leave.dispatch = null;
       }
-      if (devicesV1 === false || (devicesV1 === undefined && outcome !== "removed")) {
-        const authenticated =
-          dispatch ??
-          (this.#host?.deploymentId === pending.deploymentId
-            ? this.#host.hostClient.dispatch.bind(this.#host.hostClient)
-            : null);
-        if (authenticated) {
-          try {
-            let enrollmentId = pending.enrollmentId;
-            if (pending.enrolled === false && !enrollmentId && pending.mintKey && pending.name) {
-              const minted = await withDeadline(
-                authenticated({
-                  type: "runner.enrollment.createPhone",
-                  idempotencyKey: pending.mintKey,
-                  name: pending.name,
-                  ...(pending.profile ? { profile: pending.profile } : {}),
-                }),
-                this.#timing.revokeMs,
-              );
-              if (minted?.type === "runner.enrollment.createPhone")
-                enrollmentId = minted.enrollmentId;
-            }
-            const result = await withDeadline(
-              pending.enrolled !== false
-                ? authenticated({
-                    type: "machine.revoke",
-                    machineId: pending.runnerId,
-                    idempotencyKey: `phone-leave:${pending.runnerId}`,
-                  })
-                : enrollmentId
-                  ? authenticated({
-                      type: "runner.enrollment.retire",
-                      enrollmentId,
-                      idempotencyKey: `phone-leave:${pending.runnerId}`,
-                    })
-                  : Promise.resolve(null),
+    })();
+    leave.running = running;
+    return running;
+  }
+
+  /**
+   * How a pending leave goes. A Home that keeps the phone (as its stop decided, or by its word)
+   * takes the signed leave only: its `machine.revoke` would remove the phone, screen control and
+   * all. Not known, the Home takes the signed leave too and applies its own rule: nothing is
+   * removed from here on a guess. One known not to keep it takes what it can: the signed leave,
+   * removal by command, or (its support not known) the one, then the other.
+   */
+  #steps(pending: IphonePendingLeave): LeaveSteps {
+    // An issuance that never enrolled has no phone there to keep: recovering and retiring it never
+    // waits on its Home's word.
+    const kept = pending.enrolled === false ? false : this.#keptNow(pending);
+    const attached =
+      this.#host?.deploymentId === pending.deploymentId
+        ? this.#host.hostClient.getSnapshot()
+        : null;
+    const devicesV1 =
+      kept !== false || attached?.unifiedPhonesAvailable === true
+        ? true
+        : (pending.devicesV1 ?? attached?.devicesAvailable);
+    return { signed: devicesV1 !== false, command: devicesV1 !== true };
+  }
+
+  /** Whether a leave's Home keeps the phone: as its stop decided, else by its word now. */
+  #keptNow(pending: IphonePendingLeave): boolean | undefined {
+    return this.#leaves.get(pending.runnerId)?.kept
+      ? true
+      : this.#keeps(pending.deploymentId, pending.runnerId).keepsPhone;
+  }
+
+  /**
+   * Its Home's word arriving can call for removal by command where a leave went out signed only:
+   * that goes now, or once the delivery under way ends, if something can send it. Any other
+   * change waits for the next ordinary retry.
+   */
+  #catchUpLeaves(): void {
+    for (const pending of this.#pendingLeaves()) {
+      const leave = this.#leaves.get(pending.runnerId);
+      if (
+        leave?.signedOnly &&
+        !leave.delivered &&
+        this.#steps(pending).command &&
+        this.#dispatcher(pending, leave) !== null
+      )
+        void this.#deliver(pending, null, true);
+    }
+  }
+
+  /** The leave reached its Home: its record here is done, and so is what waited for it. */
+  async #delivered(pending: IphonePendingLeave, leave: LeaveState): Promise<void> {
+    leave.delivered = true;
+    this.#lastKept.delete(keptKey(pending.deploymentId, pending.runnerId));
+    await this.#completeLeave(pending);
+    // What the person was told is waiting has now reached that Home.
+    if (
+      this.#notice?.leave === "waiting" &&
+      this.#notice.deploymentId === pending.deploymentId &&
+      !this.#disposed
+    ) {
+      this.#notice = null;
+      this.#publish();
+    }
+  }
+
+  #completeLeave(pending: IphonePendingLeave): Promise<void> {
+    return this.#bridge.completeLeave({ runnerId: pending.runnerId }).catch(() => undefined);
+  }
+
+  /**
+   * One attempt: the signed leave, then removal by command where it still must. Each step reads
+   * how the leave goes (`#steps`) and what can send it as it acts, so a Home that keeps the phone
+   * by then is never sent its removal, and a dispatcher lent meanwhile is used.
+   */
+  async #attempt(
+    pending: IphonePendingLeave,
+    leave: LeaveState,
+    removalOnly: boolean,
+  ): Promise<LeaveDelivery> {
+    let outcome: LeaveDelivery = "unreachable";
+    if (!removalOnly && this.#steps(pending).signed) {
+      leave.signedOnly = true;
+      outcome =
+        this.#deliverLeave === null
+          ? "unreachable"
+          : ((await withDeadline(
+              this.#deliverLeave(pending).catch((): LeaveDelivery => "unreachable"),
               this.#timing.revokeMs,
-            );
-            if (result?.type === "runner.enrollment.retire" && result.state === "consumed") {
-              const revoked = await withDeadline(
-                authenticated({
-                  type: "machine.revoke",
-                  machineId: pending.runnerId,
-                  idempotencyKey: `phone-leave:${pending.runnerId}:consumed`,
-                }),
-                this.#timing.revokeMs,
-              );
-              if (revoked?.type === "machine.revoke") outcome = "removed";
-            } else if (
-              result?.type === "machine.revoke" ||
-              result?.type === "runner.enrollment.retire"
-            )
-              outcome = "removed";
-          } catch {
-            outcome = "unreachable";
-          }
+            )) ?? "unreachable");
+      const host = this.#host;
+      if (
+        outcome !== "removed" &&
+        pending.hostInstanceId &&
+        host?.deploymentId === pending.deploymentId &&
+        this.#deliverLeave
+      ) {
+        const target = await withDeadline(
+          host.hostClient.rpc["agentPhone.target.get"]({}).catch(() => null),
+          this.#timing.revokeMs,
+        );
+        if (
+          target?.ok &&
+          target.data.deploymentId === pending.deploymentId &&
+          target.data.hostInstanceId === pending.hostInstanceId &&
+          target.data.hostUrl !== pending.hostUrl
+        ) {
+          outcome =
+            (await withDeadline(
+              this.#deliverLeave({ ...pending, hostUrl: target.data.hostUrl }).catch(
+                (): LeaveDelivery => "unreachable",
+              ),
+              this.#timing.revokeMs,
+            )) ?? "unreachable";
         }
       }
-      if (outcome === "removed")
-        await this.#bridge.completeLeave({ runnerId: pending.runnerId }).catch(() => undefined);
-      return outcome;
-    })().finally(() => {
-      this.#delivering.delete(pending.runnerId);
-    });
-    this.#delivering.set(pending.runnerId, delivering);
-    return delivering;
+    }
+    if (outcome === "removed") return outcome;
+    // Each step is checked as it is sent, with a dispatcher lent while the signed leave was out.
+    // Only removing a phone (`machine.revoke`, the one after "consumed" too) waits on its Home's
+    // word: never sent unless the Home is known not to keep the phone now.
+    const send = async (
+      command: Parameters<HostClient["dispatch"]>[0],
+    ): Promise<Awaited<ReturnType<HostClient["dispatch"]>> | null> => {
+      const goes =
+        this.#steps(pending).command &&
+        (command.type !== "machine.revoke" || this.#keptNow(pending) === false);
+      const authenticated = goes ? this.#dispatcher(pending, leave) : null;
+      if (authenticated === null) return null;
+      leave.signedOnly = false;
+      return (await withDeadline(authenticated(command), this.#timing.revokeMs)) ?? null;
+    };
+    try {
+      let enrollmentId = pending.enrollmentId;
+      if (pending.enrolled === false && !enrollmentId && pending.mintKey && pending.name) {
+        const minted = await send({
+          type: "runner.enrollment.createPhone",
+          idempotencyKey: pending.mintKey,
+          name: pending.name,
+          ...(pending.profile ? { profile: pending.profile } : {}),
+        });
+        if (minted?.type === "runner.enrollment.createPhone") enrollmentId = minted.enrollmentId;
+      }
+      const result =
+        pending.enrolled !== false
+          ? await send({
+              type: "machine.revoke",
+              machineId: pending.runnerId,
+              idempotencyKey: `phone-leave:${pending.runnerId}`,
+            })
+          : enrollmentId
+            ? await send({
+                type: "runner.enrollment.retire",
+                enrollmentId,
+                idempotencyKey: `phone-leave:${pending.runnerId}`,
+              })
+            : null;
+      if (result?.type === "runner.enrollment.retire" && result.state === "consumed") {
+        const revoked = await send({
+          type: "machine.revoke",
+          machineId: pending.runnerId,
+          idempotencyKey: `phone-leave:${pending.runnerId}:consumed`,
+        });
+        if (revoked?.type === "machine.revoke") outcome = "removed";
+      } else if (result?.type === "machine.revoke" || result?.type === "runner.enrollment.retire")
+        outcome = "removed";
+    } catch {
+      outcome = "unreachable";
+    }
+    return outcome;
+  }
+
+  /** What sends a leave's removal now: the dispatcher lent to it, else its attached Home's. */
+  #dispatcher(pending: IphonePendingLeave, leave: LeaveState): HostClient["dispatch"] | null {
+    if (leave.dispatch !== null) return leave.dispatch;
+    const host = this.#host;
+    return host?.deploymentId === pending.deploymentId
+      ? host.hostClient.dispatch.bind(host.hostClient)
+      : null;
   }
 
   #maybeBind(): void {
@@ -1274,14 +1474,20 @@ export class IphoneAppsController {
         ((stopped.leaveRunnerId ?? stopped.machineId) === null ||
           leave.runnerId === (stopped.leaveRunnerId ?? stopped.machineId)),
     );
+    const runnerId = stopped.leaveRunnerId ?? stopped.machineId;
+    // Its signed leave was delivered already, as the retry a sign-out's detach starts can.
+    if (stopped.left && runnerId !== null && this.#leaves.get(runnerId)?.delivered)
+      return "removed";
     if (stopped.left && pending) {
       const delivered = await this.#deliver(pending, dispatch);
       if (delivered === "removed") return "removed";
-      this.#notTold(stopped);
+      // What the leave does there, as its Home's word stands now.
+      this.#notTold(stopped, this.#keptNow(pending) ?? stopped.keepsPhone);
       return "unconfirmed";
     }
     if (stopped.machineId === null && stopped.enrollmentId === null) return "removed";
-    if (stopped.keepsPhone && stopped.machineId !== null)
+    // Kept, or not known: only this phone's own sign-in ends there, never the phone itself.
+    if (stopped.keepsPhone !== false && stopped.machineId !== null)
       return this.#endBoundSession(stopped, dispatch);
     let told = false;
     if (dispatch !== null) {
@@ -1340,12 +1546,13 @@ export class IphoneAppsController {
     return "unconfirmed";
   }
 
-  #notTold(stopped: IphoneAppsStopped): void {
+  #notTold(stopped: IphoneAppsStopped, keepsPhone = stopped.keepsPhone): void {
     if (this.#disposed) return;
     this.#notice = {
       deploymentId: stopped.deploymentId,
       deploymentName: stopped.deploymentName,
       kind: "not-told",
+      leave: keepsPhone === false ? "removes" : stopped.left ? "waiting" : "not-sent",
       name: stopped.name,
     };
     this.#publish();
@@ -1612,6 +1819,13 @@ export interface IphoneAppsNotice {
   /** The Host's own name for it, for when this phone no longer lists it. */
   readonly deploymentName: string | null;
   readonly kind: "not-told";
+  /**
+   * What its leave does there, by the decision the leave follows: `removes` on a Home known not
+   * to keep it, which the person may finish from Devices elsewhere. Kept or not known, never that:
+   * removing it there would take the screen control that stays. Its leave is then `waiting`, kept
+   * here until that Home takes it, or `not-sent` where this build kept none.
+   */
+  readonly leave: "removes" | "waiting" | "not-sent";
   readonly name: string;
 }
 
@@ -1726,6 +1940,33 @@ const noLongerWaiting: IphoneAnswerOutcome = {
   kind: "unavailable",
   message: "This request is no longer waiting.",
 };
+
+/** The ways a leave goes: the signed leave, and removal by command (`machine.revoke`). */
+interface LeaveSteps {
+  readonly signed: boolean;
+  readonly command: boolean;
+}
+
+/** One signed leave's delivery. */
+interface LeaveState {
+  /** Its stop decided the Home keeps the phone: never removed there by command. */
+  kept: boolean;
+  /** The delivery under way. */
+  running: Promise<LeaveDelivery> | null;
+  /** What its delivery under way was lent to send removal by command; read as each step goes. */
+  dispatch: HostClient["dispatch"] | null;
+  /** The signed leave went, and no removal by command since. */
+  signedOnly: boolean;
+  /** Its Home's word now calls for removal by command: that goes once the attempt out ends. */
+  catchUp: boolean;
+  /** Its Home took it. */
+  delivered: boolean;
+}
+
+/** One Home's word about one phone, by its Deployment and runner. */
+function keptKey(deploymentId: string, runnerId: string): string {
+  return `${deploymentId}\n${runnerId}`;
+}
 
 function failed(kind: Exclude<IphoneAddFailure["kind"], "host-refused">): IphoneAddOutcome {
   return { failure: { kind }, kind: "failed" };

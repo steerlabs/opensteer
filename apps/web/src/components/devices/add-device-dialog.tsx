@@ -63,13 +63,19 @@ const platformWords: Readonly<Record<PhonePlatform, string>> = {
 
 export function AddDeviceDialog({
   homeName,
+  initial = null,
   onClose,
 }: {
   readonly homeName: string;
+  /** Straight to one kind, for a door that already said which (the New task page's cards). */
+  readonly initial?: "mac" | "phone" | null;
   readonly onClose: () => void;
 }) {
   const { desktopBridge, hostClient, snapshot } = useShell();
-  const [steps, setSteps] = useState<readonly Step[]>([{ kind: "choose" }]);
+  // A door that already said which kind opens on that step; Back still leads to the choice.
+  const [steps, setSteps] = useState<readonly Step[]>(() =>
+    initial ? [{ kind: "choose" }, { kind: initial }] : [{ kind: "choose" }],
+  );
   const step = steps[steps.length - 1]!;
   const titleId = useId();
   const title = useRef<HTMLSpanElement | null>(null);

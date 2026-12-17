@@ -276,6 +276,7 @@
     "apps/host/src/access/personal-telemetry.ts",
     "apps/host/src/access/plugin-access-view.ts",
     "apps/host/src/access/session-exchange-routes.ts",
+    "apps/host/src/access/website-sign-ins.ts",
     "apps/host/src/administration/administration-service.ts",
     "apps/host/src/administration/authority.ts",
     "apps/host/src/administration/device-access-service.ts",

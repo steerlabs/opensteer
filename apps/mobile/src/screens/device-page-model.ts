@@ -89,9 +89,8 @@ export interface DeviceRemoval {
 }
 
 /**
- * A device's one way out, said for what it has. This phone signs its app out, and while its
- * screen control is on it stays listed with that only; another phone says whether its app, its
- * screen control or both stop.
+ * Another device's one way out, said for what it has: another phone says whether its app, its
+ * screen control or both stop. This phone signs itself out instead (`confirmPhoneLeaves`).
  */
 export function deviceRemoval(
   machine: Pick<
@@ -109,8 +108,6 @@ export function deviceRemoval(
     | "phoneDisplay"
   >,
   options: {
-    readonly thisDevice: boolean;
-    readonly noun: string;
     readonly profiles: Parameters<typeof deviceRemovalImpact>[1];
     readonly environments?: Parameters<typeof deviceRemovalImpact>[2];
     /** The Opensteer the device is in, named where a phone stays in it or leaves it. */
@@ -121,20 +118,6 @@ export function deviceRemoval(
   const phone = isPhoneMachine(machine);
   const screen = phone && screenControlAttached(machine);
   const deployment = options.deploymentName ?? "this Opensteer";
-  if (options.thisDevice)
-    return screen
-      ? {
-          label: "Sign out",
-          title: "Sign out of Opensteer?",
-          message: `Screen control stays on, so ${machine.name} stays in ${deployment} with screen control only. Browser profiles kept here are deleted.`,
-          confirm: "Sign out",
-        }
-      : {
-          label: `Sign out and remove this ${options.noun}`,
-          title: `Sign out and remove this ${options.noun}?`,
-          message: `Agents can no longer use this ${options.noun}. Browser profiles kept here are deleted.`,
-          confirm: "Sign out and remove",
-        };
   const away = machine.status === "online" ? null : "It finishes the next time it connects.";
   const app = phone && phoneHasApp(machine);
   if (app || screen) {
@@ -171,24 +154,4 @@ export function deviceRemoval(
 
 function sentences(parts: readonly (string | null)[]): string {
   return parts.filter((part): part is string => part !== null).join(" ");
-}
-
-/**
- * What signing out of Opensteer on this phone does to it in every Opensteer it is in: one with
- * screen control set up stays there with screen control only.
- */
-export function phoneSignsOut(noun: string): string {
-  return `This ${noun} will be removed from Opensteer’s devices, unless screen control is set up on it.`;
-}
-
-/**
- * What signing this phone's app out of an Opensteer does to the phone there: screen control set
- * up there keeps it listed. `screen` is undefined where that Home can't be read now.
- */
-export function phoneLeaves(noun: string, deploymentName: string, screen?: boolean): string {
-  const profiles = `Browser profiles kept on this ${noun} for it are deleted.`;
-  if (screen === true)
-    return `Screen control stays on, so this ${noun} stays in ${deploymentName} with screen control only. ${profiles}`;
-  if (screen === false) return `This ${noun} is removed from ${deploymentName}. ${profiles}`;
-  return `The Opensteer app on this ${noun} signs out of ${deploymentName}. If screen control is set up there, the ${noun} stays with screen control only. ${profiles}`;
 }

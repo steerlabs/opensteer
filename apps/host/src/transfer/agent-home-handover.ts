@@ -320,7 +320,8 @@ export async function* pullAgentHomeTree(
       );
       if (!result.ok || result.data?.kind !== "pack" || result.data.part !== part)
         throw unavailable(
-          result.message ?? "Your main computer could not give Opensteer a copy of Agent home",
+          result.message ??
+            "The computer your agents run on couldn’t give Opensteer a copy of Agent home",
         );
       bytes = await receiving;
       if (bytes.byteLength !== result.data.bytes)

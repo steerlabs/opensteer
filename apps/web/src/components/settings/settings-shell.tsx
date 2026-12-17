@@ -127,7 +127,6 @@ export function SettingsShell() {
       {view && context ? (
         <div className="settings-layout">
           <SettingsNavigation
-            view={view}
             mobile={mobile}
             open={listShown}
             onOpen={openList}

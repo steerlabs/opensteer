@@ -257,7 +257,12 @@ integration("Cloud Computer website pages", () => {
     ).not.toContain(paidNotice);
     expect(preparing.status).toBe(200);
     expect(preparing.headers.get("refresh")).toBe(String(cloudComputerPreparingRefreshSeconds));
-    expect(preparing.body).toContain(escapeHtml(cloudWords("cloud.preparing.title")));
+    expect(preparing.body).toContain("Setting up your Cloud Computer");
+    // The website's front door follows the same setup, and opens Opensteer once it's on.
+    const front = await page("/", person);
+    expect(front.status).toBe(200);
+    expect(front.headers.get("refresh")).toBe("5; url=/");
+    expect(front.body).toContain(escapeHtml("Opensteer opens here when it’s ready."));
     const again = await page("/cloud-computer/checkout", person);
     expect(again.status).toBe(303);
     expect(again.headers.get("location")).toBe("/cloud-computer");
@@ -572,7 +577,7 @@ integration("Cloud Computer website pages", () => {
       })
       .execute();
     const session = await (await auth.$context).internalAdapter.createSession(id);
-    const created = await portalSessions.create({ accountId: id, accountSessionId: session.id });
+    const created = await portalSessions.signIn({ accountId: id, accountSessionId: session.id });
     return { id, cookie: `__Host-opensteer.portal=${encodeURIComponent(created.token)}` };
   }
 

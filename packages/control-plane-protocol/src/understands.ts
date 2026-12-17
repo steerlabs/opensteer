@@ -1,7 +1,13 @@
 export const accountUnderstandsParameter = "understands";
 /** One name per change, not per field. */
 export const accountUnderstandings = ["canonical-personal", "one-opensteer"] as const;
-export type AccountUnderstanding = (typeof accountUnderstandings)[number];
+/**
+ * Declared only on the one request it changes: a Host reading its owner's profile, whose answer
+ * then also carries the Account's email (`HostOwnerProfileSchema`).
+ */
+export const ownerEmailUnderstanding = "owner-email";
+export type AccountUnderstanding =
+  (typeof accountUnderstandings)[number] | typeof ownerEmailUnderstanding;
 
 /** Names everything this build understands on a request to the Account. */
 export function declareAccountUnderstanding(url: URL): URL {

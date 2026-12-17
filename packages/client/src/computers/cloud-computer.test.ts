@@ -180,7 +180,7 @@ describe("Cloud Computer screen", () => {
       computer: {
         transferFrom: mockCloudComputerDeploymentId,
         deploymentId: null,
-        status: { reason: expect.stringContaining("Change… next to Main computer") },
+        status: { reason: expect.stringContaining("Change… next to Your agents run on") },
       },
     });
     expect(schedule.pending).toMatchObject([{ ms: 30_000 }]);
@@ -514,14 +514,14 @@ describe("Cloud Computer Account client", () => {
           code: "conflict",
           status: 409,
           message:
-            "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
+            "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
           reason: "account-opensteer-exists",
         }),
       ),
     ).toEqual({
       kind: "refused",
       message:
-        "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
+        "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
     });
   });
 

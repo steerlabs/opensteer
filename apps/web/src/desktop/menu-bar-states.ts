@@ -82,6 +82,13 @@ export const menuBarStates = {
     needsYou: new Map([["dep_office", null]]),
     openAtLogin: { on: true, available: true },
   }),
+  /** A Cloud Computer that stopped answering: Not responding, and never asleep. */
+  cloudUnreachable: menuBarStatus({
+    ...nothing,
+    deviceHomes: [{ ...office("failed"), name: "Cloud Computer", kind: "cloud" }],
+    needsYou: new Map([["dep_office", null]]),
+    openAtLogin: { on: true, available: true },
+  }),
   needsYou: menuBarStatus({
     ...nothing,
     ...studio,
@@ -156,7 +163,7 @@ export const menuBarStates = {
       phase: "failed",
       stoppedAt: null,
       problem:
-        "Some agent work on this Mac didn’t stop (tasks on your main computer). Press Stop everything to try again.",
+        "Some agent work on this Mac didn’t stop (tasks on the computer your agents run on). Press Stop everything to try again.",
     },
   }),
   stopped: menuBarStatus({

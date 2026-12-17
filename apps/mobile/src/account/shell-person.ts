@@ -93,9 +93,11 @@ export function footerStatus(input: {
     case "needs-sign-in":
       return { label: "Sign in again", tone: "amber" };
     case "unavailable":
-      return isMacHomeRow(row) && row.remoteAccessOff !== true
-        ? { label: "Asleep", tone: "muted" }
-        : { label: "Offline", tone: "muted" };
+      // A person's computer sleeps; a server or a Cloud Computer never does: it isn't responding.
+      if (!isMacHomeRow(row)) return { label: "Not responding", tone: "muted" };
+      return row.remoteAccessOff === true
+        ? { label: "Offline", tone: "muted" }
+        : { label: "Asleep", tone: "muted" };
     case "offline":
       return { label: "Offline", tone: "muted" };
     case "reconnecting":

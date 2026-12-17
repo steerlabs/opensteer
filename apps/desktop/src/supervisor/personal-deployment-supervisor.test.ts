@@ -1,5 +1,6 @@
 import { parseHostConfig } from "@opensteer/config";
 import { PersonalDataReset, PersonalOldDatabaseError } from "./personal-data-reset.js";
+import { nativePrivateFilesForTest } from "../test-support/native-private-files.js";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -141,6 +142,7 @@ describe("PersonalDeploymentSupervisor", () => {
       });
       const dataReset = new PersonalDataReset({
         dataDirectory: root,
+        privateFiles: await nativePrivateFilesForTest(root),
         cryptography: {
           isAsyncEncryptionAvailable: async () => true,
           getSelectedStorageBackend: () => "keychain",
@@ -185,7 +187,7 @@ describe("PersonalDeploymentSupervisor", () => {
             code: "ENOENT",
           });
         }
-        await fixture.supervisor.startFresh({ restart: false });
+        await fixture.supervisor.startFresh();
         expect(fixture.supervisor.oldData).toBeNull();
         await expect(files.load()).resolves.toBeNull();
         expect(await readFile(old.entries[4]!.destination, "utf8")).toBe(serialized);
@@ -202,6 +204,7 @@ describe("PersonalDeploymentSupervisor", () => {
     const root = await mkdtemp(path.join(tmpdir(), "supervisor-reset-"));
     const dataReset = new PersonalDataReset({
       dataDirectory: root,
+      privateFiles: await nativePrivateFilesForTest(root),
       cryptography: {
         isAsyncEncryptionAvailable: async () => true,
         getSelectedStorageBackend: () => "keychain",
@@ -227,7 +230,7 @@ describe("PersonalDeploymentSupervisor", () => {
           await writeFile(path.join(entry.source, "old-data"), "retained");
         }
       }
-      await fixture.supervisor.startFresh({ restart: false });
+      await fixture.supervisor.startFresh();
       expect(fixture.supervisor.oldData).toBeNull();
       expect(fixture.supervisor.status.state).toBe("stopped");
       expect(fixture.release).toHaveBeenCalledOnce();
@@ -257,6 +260,47 @@ describe("PersonalDeploymentSupervisor", () => {
     });
     expect(fixture.release).not.toHaveBeenCalled();
     expect(fixture.processes.specs).toHaveLength(0);
+  });
+
+  it("starts nothing at the launch after this computer's Opensteer was set aside", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "supervisor-after-reset-"));
+    const cryptography = {
+      isAsyncEncryptionAvailable: async () => true,
+      getSelectedStorageBackend: () => "keychain" as const,
+      encryptStringAsync: async (value: string) => Buffer.from(value),
+      decryptStringAsync: async (value: Buffer) => ({
+        result: value.toString(),
+        shouldReEncrypt: false,
+      }),
+    };
+    try {
+      const privateFiles = await nativePrivateFilesForTest(root);
+      const earlier = new PersonalDataReset({ dataDirectory: root, privateFiles, cryptography });
+      await earlier.execute(await earlier.plan(createId("deployment")));
+      // An earlier app kept a finished record forever; that record is no reason to start either.
+      await writeFile(
+        path.join(root, "personal-reset.v1.json"),
+        JSON.stringify({
+          version: 1,
+          deploymentId: createId("deployment"),
+          resetId: crypto.randomUUID(),
+          next: 5,
+          complete: true,
+        }),
+        { mode: 0o600 },
+      );
+      const dataReset = new PersonalDataReset({ dataDirectory: root, privateFiles, cryptography });
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, { dataReset });
+      await expect(fixture.supervisor.resumeIfConfigured()).resolves.toMatchObject({
+        canStart: true,
+        deploymentId: null,
+        state: "stopped",
+      });
+      expect(fixture.release).not.toHaveBeenCalled();
+      expect(fixture.processes.specs).toHaveLength(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("does not let automatic resume overtake a newer Park during manifest lookup", async () => {
@@ -299,7 +343,6 @@ describe("PersonalDeploymentSupervisor", () => {
     const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
     const dataReset = Object.create(PersonalDataReset.prototype) as PersonalDataReset;
     vi.spyOn(dataReset, "pending").mockResolvedValue(null);
-    vi.spyOn(dataReset, "needsFreshStart").mockResolvedValue(false);
     const oldData = deferred<Awaited<ReturnType<PersonalDataReset["plan"]>>>();
     const plan = vi.spyOn(dataReset, "plan").mockImplementation(() => oldData.promise);
     const fixture = supervisorFixture(configured, undefined, undefined, undefined, { dataReset });
@@ -347,7 +390,6 @@ describe("PersonalDeploymentSupervisor", () => {
     const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
     const dataReset = Object.create(PersonalDataReset.prototype) as PersonalDataReset;
     vi.spyOn(dataReset, "pending").mockResolvedValue(null);
-    vi.spyOn(dataReset, "needsFreshStart").mockResolvedValue(false);
     const planned = {
       kind: "old-data" as const,
       deploymentId: configured.deploymentId,
@@ -702,7 +744,6 @@ describe("PersonalDeploymentSupervisor", () => {
     const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
     const dataReset = Object.create(PersonalDataReset.prototype) as PersonalDataReset;
     vi.spyOn(dataReset, "pending").mockResolvedValue(null);
-    vi.spyOn(dataReset, "needsFreshStart").mockResolvedValue(false);
     const oldData = deferred<Awaited<ReturnType<PersonalDataReset["plan"]>>>();
     const plan = vi.spyOn(dataReset, "plan").mockImplementation(() => oldData.promise);
     const fixture = supervisorFixture(configured, undefined, undefined, undefined, { dataReset });

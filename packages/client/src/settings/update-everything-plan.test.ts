@@ -86,7 +86,7 @@ describe("update everything", () => {
       ["manual", "Open Opensteer there to update it once"],
       ["manual", "Open Opensteer there to update it once"],
       ["none", "Up to date"],
-      ["none", "Already newer. Waits for the main computer to catch up"],
+      ["none", "Already newer. Waits for the computer your agents run on to catch up"],
     ]);
     expect(summary).toContain("One other computer");
     expect(summary).toContain("may need one update");

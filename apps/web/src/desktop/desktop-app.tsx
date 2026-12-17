@@ -1,7 +1,16 @@
 import { realtimeIdleProbeDeadlineMs, realtimeIdleProbeMs } from "@opensteer/client/host";
 import type { AgentConnectionAuthorizationTarget } from "@opensteer/protocol";
 import type { DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type {
   DeploymentAccessDeployment,
   DeploymentAccessSnapshot,
@@ -19,6 +28,7 @@ import {
   DesktopChooser,
   DesktopConnect,
   DesktopWelcome,
+  type ChooserNotice,
   type ConnectKind,
   type StartedFrom,
 } from "../components/places/desktop-entry.js";
@@ -27,7 +37,7 @@ import { membershipRecord } from "../components/devices/this-device.js";
 import { observeLocalExecutionStatus } from "./local-execution-status.js";
 import { DesktopPlacesProvider, type DesktopPlaces } from "./places-context.js";
 import { ComputerFactsStore, readComputerFacts } from "./computer-facts.js";
-import { thisComputerLabel } from "./places.js";
+import { placeCount, thisComputerLabel } from "./places.js";
 import { pendingSetupStep } from "../components/first-run/setup-memory.js";
 import {
   AddThisMacScreen,
@@ -35,11 +45,15 @@ import {
   MainComputerNotice,
   MovingHereScreen,
   entryGate,
-  OtherAccountScreen,
   SignInGate,
 } from "../components/places/main-computer-entry.js";
 import { SetupOpening } from "../components/first-run/setup-opening.js";
-import { SignOutDialog } from "../components/places/place-account.js";
+import {
+  SignOutDialog,
+  SignOutProgress,
+  SignOutRequestProvider,
+} from "../components/places/place-account.js";
+import { SetupAccountProvider, type SetupAccount } from "../components/first-run/setup-frame.js";
 import { StartupFailure } from "../components/onboarding-card.js";
 import { StartFreshScreen } from "../components/start-fresh-screen.js";
 import { useStartFresh } from "./start-fresh.js";
@@ -421,6 +435,12 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       : null,
     Boolean(snapshot?.directoryFailure),
   );
+  // Every place this window has been in, so the chooser never reopens one by itself.
+  const visited = useRef(new Set<string>());
+  const selectedId = snapshot?.selectedDeploymentId ?? null;
+  useEffect(() => {
+    if (selectedId) visited.current.add(selectedId);
+  }, [selectedId]);
   const stopFollowingCheckout = cloud.stopFollowingCheckout;
   useEffect(() => {
     if (!following || !selection.id) return;
@@ -497,6 +517,32 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     });
   }, [bridge, notificationTarget, snapshot]);
 
+  // The account signed in, at the foot of every screen before the workspace, and the one way to
+  // sign out: each "Switch account" and "Sign out…" opens the same dialog, kept here so no screen
+  // that changes under it can take it away half-answered.
+  const signedInEmail =
+    snapshot?.account.status === "signed-in" ? (snapshot.account.email ?? null) : null;
+  const requestSignOut = useCallback(() => setSigningOut(true), []);
+  const canSignOut =
+    snapshot?.account.available === true && snapshot.account.status === "signed-in";
+  const setupAccount = useMemo<SetupAccount | null>(
+    () =>
+      signedInEmail === null
+        ? null
+        : { email: signedInEmail, onSwitch: canSignOut ? requestSignOut : null },
+    [canSignOut, requestSignOut, signedInEmail],
+  );
+  // "Your agents keep running on …": the computer the account's agents run on, by the name its
+  // Opensteer gave it, once this app has heard it.
+  const knownFacts = useSyncExternalStore(facts.subscribe, facts.getSnapshot);
+  const mainId =
+    snapshot?.mainComputer?.elsewhere?.deploymentId ??
+    (selected && !selected.onThisComputer ? selected.id : null);
+  const mainName = mainId ? (knownFacts.get(mainId)?.homeName ?? null) : null;
+  useEffect(() => {
+    if (!canSignOut) setSigningOut(false);
+  }, [canSignOut]);
+
   if (accessUnreadable) {
     return (
       <StartupFailure
@@ -507,12 +553,27 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     );
   }
   if (!snapshot || !places) return <DesktopLoadingScreen />;
+  if (snapshot.signOutState)
+    return <SignOutProgress bridge={bridge} state={snapshot.signOutState} />;
   const shown = surface(snapshot, places);
   return (
     <CloudComputerSessionProvider value={session}>
       <DesktopPlacesProvider value={places}>
         <CloudHomeSelectionProvider value={selection}>
-          {shown}
+          <SetupAccountProvider value={setupAccount}>
+            <SignOutRequestProvider value={canSignOut ? requestSignOut : null}>
+              {shown}
+              {signingOut && canSignOut ? (
+                <SignOutDialog
+                  bridge={bridge}
+                  mainName={mainName}
+                  onClose={() => setSigningOut(false)}
+                  onConfirm={() => bridge.signOut()}
+                  snapshot={snapshot}
+                />
+              ) : null}
+            </SignOutRequestProvider>
+          </SetupAccountProvider>
           <MainComputerNotice places={places} />
         </CloudHomeSelectionProvider>
       </DesktopPlacesProvider>
@@ -566,11 +627,10 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       );
     }
 
-    // The account decides first: sign in (required), this Mac added to the account's
-    // Opensteer elsewhere, or another account's Opensteer on this Mac.
+    // The account decides first: sign in (required), or this computer added to the account's
+    // Opensteer elsewhere.
     const gate = entryGate(snapshot);
     if (gate?.kind === "sign-in") return <SignInGate gate={gate} places={places} />;
-    if (gate?.kind === "other-account") return <OtherAccountScreen places={places} />;
     if (gate?.kind === "add-this-mac")
       return <AddThisMacScreen places={places} replacing={gate.replacing} />;
     if (gate?.kind === "moving") return <MovingHereScreen places={places} />;
@@ -607,7 +667,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           name={selected.name}
           confirming={membership.membership.sessionState === "confirming"}
           detail={membership.runner.detail}
-          onChoose={() => setChooserFor(selected.id)}
+          // Only an account that still has another Opensteer has one to choose instead.
+          onChoose={placeCount(snapshot) > 1 ? () => setChooserFor(selected.id) : undefined}
         />
       );
     }
@@ -699,20 +760,9 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         }
       />
     );
-    // A way out of a computer that can't be reached: signing out here. The window's own
-    // Account page is behind this screen.
-    const wayOut =
-      snapshot.account.status === "signed-in"
-        ? { label: "Sign out…", onPress: () => setSigningOut(true) }
-        : null;
-    const signOutDialog = signingOut ? (
-      <SignOutDialog
-        bridge={bridge}
-        onClose={() => setSigningOut(false)}
-        onConfirm={() => bridge.signOut()}
-        snapshot={snapshot}
-      />
-    ) : null;
+    // A way out of a computer that can't be opened from here: signing out. The asleep screen has
+    // it at its foot, as every setup screen does; the others say it beside their own move.
+    const wayOut = canSignOut ? { label: "Sign out…", onPress: requestSignOut } : null;
     if (
       presentation === "blocked" &&
       selectedConnection?.failure?.retryable &&
@@ -720,28 +770,22 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       activeScreen === null
     )
       return (
-        <>
-          <ConnectionGateView
-            connection={hostClient.connection}
-            onSignIn={() => void hostClient.refresh().catch(() => undefined)}
-            scope="app"
-            secondary={wayOut}
-            unreachableAside={unreachableHome}
-          />
-          {signOutDialog}
-        </>
+        <ConnectionGateView
+          connection={hostClient.connection}
+          onSignIn={() => void hostClient.refresh().catch(() => undefined)}
+          scope="app"
+          secondary={wayOut}
+          unreachableAside={unreachableHome}
+        />
       );
     if (presentation === "blocked" && selectedConnection?.failure) {
       if (isClientTooOldReason(selectedConnection.failure.code)) {
         const subject = clientDisplayName(selected?.name, "computer", true);
         return (
-          <>
-            <AppUpdateGate
-              detail={`${subject} needs a newer version of this app.`}
-              secondary={wayOut}
-            />
-            {signOutDialog}
-          </>
+          <AppUpdateGate
+            detail={`${subject} needs a newer version of this app.`}
+            secondary={wayOut}
+          />
         );
       }
       const recovery = blockedConnectionRecovery(selectedConnection);
@@ -815,6 +859,10 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
             (notice ? formError : (operationError ?? directoryError ?? personalLoadFailure))
           }
           notice={notice}
+          // While a checkout is followed, that follower alone opens the Cloud Computer it set up,
+          // and never a stale row that only shares its ID. A place this window was already in
+          // closed for a reason (a failure, a sign-out, the person), which is explained instead.
+          opensItself={(id) => !following && !selection.pending && !visited.current.has(id)}
           places={places}
         />
       );
@@ -827,16 +875,13 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       // answered, this window's connection explains itself on the shared clock.
       if (hostClient && !operationError && selectedConnection?.status !== "connecting")
         return (
-          <>
-            <ConnectionGateView
-              connection={hostClient.connection}
-              onSignIn={() => void hostClient.refresh().catch(() => undefined)}
-              scope="app"
-              secondary={wayOut}
-              unreachableAside={unreachableHome}
-            />
-            {signOutDialog}
-          </>
+          <ConnectionGateView
+            connection={hostClient.connection}
+            onSignIn={() => void hostClient.refresh().catch(() => undefined)}
+            scope="app"
+            secondary={wayOut}
+            unreachableAside={unreachableHome}
+          />
         );
       return (
         <DesktopLoadingScreen
@@ -852,9 +897,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
 
     return (
       <Suspense fallback={opening ?? <DesktopLoadingScreen />}>
-        {signOutDialog}
         <SignedInApp
-          connectionGateSecondary={wayOut}
           mcpAuthorizationRequestId={
             mcpAuthorization?.deploymentId === selected.id ? mcpAuthorization.requestId : null
           }
@@ -910,16 +953,7 @@ export function chooserNotice(
   place: DeploymentAccessDeployment | undefined,
   snapshot: Pick<DeploymentAccessSnapshot, "account" | "selectedDeploymentId">,
   bridge: Pick<OpensteerDesktopBridge, "cancel" | "checkDeployments" | "select" | "signIn">,
-): {
-  readonly action: {
-    readonly label: string;
-    readonly quiet?: boolean;
-    readonly run: () => Promise<void>;
-  } | null;
-  readonly body: string | null;
-  readonly signIn: boolean;
-  readonly title: string;
-} | null {
+): ChooserNotice | null {
   const { account } = snapshot;
   if (account.status === "authorizing") {
     return {

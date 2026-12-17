@@ -1,4 +1,14 @@
-import { AccessSetCommandSchema, type AccessView } from "@opensteer/protocol";
+import {
+  allTools,
+  decideAccess,
+  desktopAppKey,
+  deviceReachRule,
+  deviceThingDecision,
+  type AccessDecision,
+  type DeviceId,
+  type RuledDevice,
+} from "@opensteer/core";
+import { AccessSetCommandSchema, type AccessChange, type AccessView } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import { MockAccess } from "../mock/mock-access.js";
 import {
@@ -14,7 +24,9 @@ import {
   setupAccessChanges,
   setupAccessDraft,
   setupAccessView,
+  setupClears,
   setupEnrollmentAccess,
+  setupSaveOrder,
 } from "./index.js";
 
 const mock = new MockAccess();
@@ -31,7 +43,7 @@ describe("Devices", () => {
     expect(
       deviceAccessRows(view, phone.deviceId).map((r) => [r.title, r.summary, r.detail]),
     ).toEqual([
-      ["Studio Mac", "Full access, 4 changed", "Runs your tasks"],
+      ["Studio Mac", "Full access, 4 changed", "Runs your agents"],
       ["Tim’s iPhone", "Full access", "This iPhone"],
       ["MacBook Air", "Full access", null],
     ]);
@@ -161,6 +173,21 @@ describe("Computer Use", () => {
     });
     expect(picker.rows[0]).toMatchObject({ checked: true, decision: "ask", running: true });
   });
+  it.each(["allow", "ask", "refuse"] as const)(
+    "shows an app set to %s as off once another developer signs it, until it is chosen again",
+    (rule) => {
+      const signed = { ...app, teamId: "ABCDE12345" };
+      const current = previewAccessChange(view, { kind: "app", deviceId, app: signed, rule });
+      const resigned = { ...app, teamId: "VWXYZ67890" };
+      const row = appRow(current.devices[1]!, resigned);
+      expect(row.decision).toBe("refuse");
+      const next = previewAccessChange(current, row.change("ask")).devices[1]!;
+      expect(
+        next.apps!.set.filter((item) => desktopAppKey(item.app) === desktopAppKey(app)),
+      ).toEqual([{ app: resigned, rule: "ask" }]);
+      expect(appRow(next, resigned).decision).toBe("ask");
+    },
+  );
   it("keeps a renamed app by identity and offers only single screen choices on a phone", () => {
     const { app } = studio.apps!.set[0]!;
     expect(appRow(studio, { ...app, displayName: "New name" }).decision).toBe("ask");
@@ -290,4 +317,305 @@ describe("Setup", () => {
       AccessSetCommandSchema.parse({ type: "access.set", change, idempotencyKey: "test" });
     expect(draft.devices[0]?.changed).toBe(0);
   });
+  it("sets whether tasks run here only beside all files, where setup shows it", () => {
+    const draft = setupAccessDraft({
+      deviceId: studio.deviceId,
+      name: "Air",
+      platform: "macos",
+      main: false,
+    });
+    const files = (...chose: AccessChange[]) => {
+      const chosen = chose.reduce<AccessView>(previewAccessChange, draft);
+      return setupAccessChanges(chosen, chosen.devices[0]!).find(
+        (change) => change.kind === "files",
+      );
+    };
+    const { deviceId } = studio;
+    const off = { kind: "files", deviceId, rule: null, runTasks: false } as const;
+    expect(files()).toMatchObject({ rule: null, runTasks: true });
+    // Saved as off, so it replaces what an earlier attempt left on.
+    expect(files(off)).toMatchObject({ rule: null, runTasks: false });
+    expect(files({ kind: "files", deviceId, rule: "selected" })).not.toHaveProperty("runTasks");
+    expect(files({ kind: "device", deviceId, access: "ask" })).toBeUndefined();
+    expect(files({ kind: "device", deviceId, access: "none" })).toBeUndefined();
+  });
+  it("clears only what the device holds and the draft's changes don't set", () => {
+    const slack = studio.apps!.set.find((row) => row.app.displayName === "Slack")!.app;
+    const draft = previewAccessChange(view, {
+      kind: "app",
+      deviceId: studio.deviceId,
+      app: slack,
+      rule: null,
+    });
+    const changes = setupAccessChanges(draft, draft.devices[0]!, studio.deviceId);
+    // The refusals the draft keeps are set by its own changes, never cleared.
+    expect(setupClears(view, changes, studio.deviceId)).toEqual([
+      { kind: "app", deviceId: studio.deviceId, app: slack, rule: null },
+    ]);
+    expect(setupClears(view, changes, "rnr_unknown" as typeof deviceId)).toEqual([]);
+  });
+  it("clears app and file choices to follow what is above them, and never a plugin's", () => {
+    const folders = [{ path: "/Users/tim/Taxes", mode: "read" as const }];
+    const held: AccessChange[] = [
+      { kind: "apps", deviceId, rule: "selected" },
+      { kind: "app", deviceId, app, rule: "refuse" },
+      { kind: "files", deviceId, rule: "selected", folders },
+      {
+        kind: "plugin",
+        pluginId: "apple-calendar",
+        source: { kind: "device", deviceId },
+        rule: "refuse",
+        tools: { kind: "selected", names: ["find_events"] },
+      },
+    ];
+    const current = held.reduce<AccessView>(previewAccessChange, view);
+    // A draft that sets none of them.
+    const clears = setupClears(current, [], deviceId);
+    expect(clears).toEqual([
+      { kind: "apps", deviceId, rule: null },
+      { kind: "app", deviceId, app, rule: null },
+      { kind: "files", deviceId, rule: null, folders: [] },
+    ]);
+    for (const change of clears)
+      AccessSetCommandSchema.parse({ type: "access.set", change, idempotencyKey: "test" });
+    const cleared = clears.reduce<AccessView>(previewAccessChange, current);
+    expect(cleared.devices.find((d) => d.deviceId === deviceId)).toMatchObject({
+      apps: { own: null, set: [] },
+      files: { own: null, folders: [] },
+      changed: 1,
+    });
+    // Its plugins' choices and every other device's stay.
+    expect(cleared.plugins).toEqual(current.plugins);
+    expect(cleared.devices.find((d) => d.deviceId === studio.deviceId)).toEqual(
+      current.devices.find((d) => d.deviceId === studio.deviceId),
+    );
+  });
+  it("never clears the files of a computer whose files are always on", () => {
+    const folders = [{ path: "/Users/tim/Taxes", mode: "read" as const }];
+    const current: AccessView = {
+      ...view,
+      devices: [{ ...studio, files: { ...studio.files!, folders } }],
+    };
+    expect(
+      setupClears(current, [], studio.deviceId).filter((change) => change.kind === "files"),
+    ).toEqual([]);
+  });
 });
+
+describe("Setup saved one choice at a time", () => {
+  const slack = studio.apps!.set.find((row) => row.app.displayName === "Slack")!.app;
+  const messages = studio.apps!.set.find((row) => row.app.displayName === "Messages")!.app;
+  const unlisted = { bundleId: "com.example.Unlisted", displayName: "Unlisted", teamId: null };
+  const calendar = (id: DeviceId, rule: AccessDecision | null, tools = allTools): AccessChange => ({
+    kind: "plugin",
+    pluginId: "apple-calendar",
+    source: { kind: "device", deviceId: id },
+    rule,
+    tools,
+  });
+  const readOnly = { kind: "readOnly" } as const;
+  // Each pair: what the Home holds before, then what setup chose, both from a clean device.
+  const cases: [string, DeviceId, AccessChange[], AccessChange[]][] = [
+    [
+      "a refused app under an opened apps rule",
+      studio.deviceId,
+      [{ kind: "apps", deviceId: studio.deviceId, rule: "selected" }],
+      [
+        { kind: "apps", deviceId: studio.deviceId, rule: "ask" },
+        { kind: "app", deviceId: studio.deviceId, app: messages, rule: "refuse" },
+      ],
+    ],
+    [
+      "a refused plugin left to a narrower device with fewer tools",
+      studio.deviceId,
+      [calendar(studio.deviceId, "refuse")],
+      [
+        { kind: "device", deviceId: studio.deviceId, access: "ask" },
+        calendar(studio.deviceId, null, readOnly),
+      ],
+    ],
+    [
+      "an app allowed under refused apps, dropped as the device narrows",
+      studio.deviceId,
+      [
+        { kind: "app", deviceId: studio.deviceId, app: slack, rule: "allow" },
+        { kind: "apps", deviceId: studio.deviceId, rule: "refuse" },
+      ],
+      [
+        { kind: "device", deviceId: studio.deviceId, access: "ask" },
+        { kind: "apps", deviceId: studio.deviceId, rule: null },
+        { kind: "app", deviceId: studio.deviceId, app: slack, rule: null },
+      ],
+    ],
+    [
+      "a refusal dropped as the device narrows",
+      studio.deviceId,
+      [{ kind: "app", deviceId: studio.deviceId, app: messages, rule: "refuse" }],
+      [
+        { kind: "device", deviceId: studio.deviceId, access: "ask" },
+        { kind: "app", deviceId: studio.deviceId, app: messages, rule: null },
+      ],
+    ],
+    [
+      "the device opened while its apps narrow to one",
+      studio.deviceId,
+      [
+        { kind: "device", deviceId: studio.deviceId, access: "ask" },
+        { kind: "app", deviceId: studio.deviceId, app: messages, rule: "refuse" },
+      ],
+      [
+        { kind: "apps", deviceId: studio.deviceId, rule: "selected" },
+        { kind: "app", deviceId: studio.deviceId, app: slack, rule: "allow" },
+      ],
+    ],
+    [
+      "the device narrowed while its apps open",
+      studio.deviceId,
+      [{ kind: "apps", deviceId: studio.deviceId, rule: "selected" }],
+      [
+        { kind: "device", deviceId: studio.deviceId, access: "ask" },
+        { kind: "apps", deviceId: studio.deviceId, rule: null },
+      ],
+    ],
+    [
+      "a laptop's files and apps narrowed as its device does",
+      deviceId,
+      [calendar(deviceId, "allow", readOnly)],
+      [
+        { kind: "device", deviceId, access: "ask" },
+        { kind: "files", deviceId, rule: "selected", folders: taxes },
+        { kind: "apps", deviceId, rule: "selected" },
+        { kind: "app", deviceId, app, rule: "allow" },
+      ],
+    ],
+    [
+      "a laptop's files and apps opened from Ask first",
+      deviceId,
+      [
+        { kind: "device", deviceId, access: "ask" },
+        { kind: "files", deviceId, rule: "selected", folders: taxes },
+        { kind: "app", deviceId, app, rule: "refuse" },
+      ],
+      [
+        { kind: "device", deviceId, access: "allow" },
+        { kind: "files", deviceId, rule: null, folders: [] },
+        { kind: "app", deviceId, app, rule: null },
+        calendar(deviceId, "ask"),
+      ],
+    ],
+    [
+      "a laptop's folder made writable as it narrows",
+      deviceId,
+      [{ kind: "files", deviceId, rule: "selected", folders: taxes }],
+      [
+        { kind: "device", deviceId, access: "ask" },
+        {
+          kind: "files",
+          deviceId,
+          rule: "selected",
+          folders: [{ path: "/Users/tim/Taxes", mode: "read-write" }],
+        },
+      ],
+    ],
+    [
+      "tasks let run on a laptop as it opens",
+      deviceId,
+      [
+        { kind: "device", deviceId, access: "ask" },
+        { kind: "files", deviceId, rule: "allow", runTasks: false },
+      ],
+      [
+        { kind: "device", deviceId, access: "allow" },
+        { kind: "files", deviceId, rule: null, runTasks: true },
+      ],
+    ],
+  ];
+  it.each(cases)("never opens more than before and as chosen: %s", (_, id, held, chose) => {
+    const clean = previewAccessChange(view, {
+      kind: "device",
+      deviceId: id,
+      access: "allow",
+      reset: true,
+    });
+    const current = held.reduce<AccessView>(previewAccessChange, clean);
+    const draft = chose.reduce<AccessView>(previewAccessChange, current);
+    const chosen = setupAccessChanges(
+      draft,
+      draft.devices.find((d) => d.deviceId === id)!,
+      id,
+    );
+    const saves = setupSaveOrder(current, [...chosen, ...setupClears(current, chosen, id)], id);
+    const states = saves.reduce<AccessView[]>(
+      (seen, change) => [...seen, previewAccessChange(seen.at(-1)!, change)],
+      [current],
+    );
+    const apps = [slack, messages, app, unlisted];
+    const before = opened(current, id, apps);
+    const after = opened(draft, id, apps);
+    expect(opened(states.at(-1)!, id, apps)).toEqual(after);
+    for (const state of states)
+      for (const [thing, decision] of Object.entries(opened(state, id, apps)))
+        expect(rank[decision], `${thing} after ${states.indexOf(state)} saves`).toBeLessThanOrEqual(
+          Math.max(rank[before[thing]!], rank[after[thing]!]),
+        );
+  });
+});
+
+const rank = { refuse: 0, selected: 1, ask: 2, allow: 3 } as const;
+/** Every thing agents could use on a device, decided as admission decides it. */
+function opened(
+  view: AccessView,
+  id: DeviceId,
+  apps: readonly Parameters<typeof desktopAppKey>[0][],
+): Record<string, keyof typeof rank> {
+  const device = view.devices.find((d) => d.deviceId === id)!;
+  const ruled: RuledDevice = {
+    off: device.access === "none",
+    rules: {
+      preset: device.access === "allow" ? "allow" : "ask",
+      ...(device.apps?.own ? { apps: device.apps.own } : {}),
+      ...(device.files?.own ? { files: device.files.own } : {}),
+    },
+  };
+  const things: Record<string, keyof typeof rank> = {};
+  for (const one of apps)
+    things[`app ${one.displayName}`] = deviceThingDecision(
+      ruled,
+      "app",
+      device.apps?.set.find((row) => desktopAppKey(row.app) === desktopAppKey(one))?.rule ?? null,
+    );
+  if (device.files) {
+    const files = deviceReachRule(ruled, "files");
+    things.files = files;
+    // Tasks run there only while all its files are allowed.
+    things.tasks = files === "allow" && device.files.runTasks ? "allow" : "refuse";
+    for (const { path } of [...device.files.folders, ...taxes]) {
+      const held = device.files.folders.find((folder) => folder.path === path);
+      const chosen = (mode: "read" | "read-write") =>
+        files !== "selected"
+          ? files
+          : held && (mode === "read" || held.mode === mode)
+            ? "allow"
+            : "refuse";
+      things[`read ${path}`] = chosen("read");
+      things[`write ${path}`] = chosen("read-write");
+    }
+  }
+  if (device.screen) things.screen = deviceThingDecision(ruled, "shared-input", device.screen.own);
+  for (const plugin of view.plugins)
+    for (const source of plugin.sources) {
+      if (source.source.kind !== "device" || source.source.deviceId !== id) continue;
+      const decision = deviceThingDecision(ruled, "plugin", source.own);
+      for (const tool of [
+        { name: "read", readOnly: true },
+        { name: "write", readOnly: false },
+      ])
+        things[`${plugin.pluginId} ${tool.name}`] = decideAccess({
+          given: allTools,
+          rule: { decision, tools: source.tools },
+          tool,
+        }).answer;
+    }
+  return things;
+}
+const taxes = [{ path: "/Users/tim/Taxes", mode: "read" as const }];

@@ -2114,18 +2114,13 @@
   color: var(--text-soft);
 }
 
-.sidebar__footer {
-  border-top: 1px solid var(--line);
-  padding: var(--space-6) 0 var(--space-6);
-}
-
 .sidebar__me {
   flex: 1;
   min-width: 0;
   text-align: left;
 }
 
-/* The person, then a pending update and Settings at the row's end. */
+/* The person, then a pending update, and Settings at the row's end while nobody is signed in. */
 .sidebar__me-row {
   --update-size: 24px;
   display: flex;

@@ -7,9 +7,13 @@ import {
 import type { FastifyReply, FastifyRequest } from "fastify";
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
-import { decodeBasicCredentials } from "@better-auth/core/oauth2";
+import { decodeBasicCredentials, parseAccessTokenAuthorization } from "@better-auth/core/oauth2";
 import { z } from "zod";
-import { HostedOAuthAttemptIdSchema } from "@opensteer/control-plane-protocol";
+import {
+  ControlPlaneAccountIdSchema,
+  HostedOAuthAttemptIdSchema,
+} from "@opensteer/control-plane-protocol";
+import { opensteerDesktopOAuthClientId, opensteerMobileOAuthClientId } from "@opensteer/core";
 import type {
   ConnectOperationCompletion,
   ControlPlaneErrorReason,
@@ -26,7 +30,7 @@ import {
   type ControlPlaneAuthenticator,
 } from "../auth/auth.js";
 import { parseSignInProvider } from "../auth/sign-in-provider.js";
-import { escapeHtml, type BrowserPageFonts } from "@opensteer/shared/browserPage";
+import { brandMark, escapeHtml, frame, type BrowserPageFonts } from "@opensteer/shared/browserPage";
 import { parseForm, requireExactOrigin, secureBrowserResponse } from "../portal/browser-http.js";
 import { ControlPlaneError } from "./errors.js";
 import { loadPageFonts } from "../portal/page-fonts.js";
@@ -40,6 +44,7 @@ import {
   appReviewSignInBody,
   signInBody,
 } from "../portal/pages.js";
+import { browserPlatform } from "../portal/platform.js";
 import { registerControlPlaneRoutes, toWebHeaders } from "../portal/routes.js";
 import { registerNotificationRoutes } from "../notifications/notification-routes.js";
 import type { ControlPlaneNotificationStore } from "../notifications/notification-store.js";
@@ -86,7 +91,8 @@ const AppReviewFormSchema = UiFormSchema.safeExtend({
   password: z.string().max(4_096),
 });
 const ConsentFormSchema = z.strictObject({
-  decision: z.enum(["accept", "deny"]),
+  /** Continue as the account signed in, or sign in as someone else. */
+  decision: z.enum(["accept", "switch"]),
   oauth_query: z.string().min(1).max(maximumOAuthQueryLength),
 });
 
@@ -148,14 +154,14 @@ export async function createControlPlaneServer(
       back: portal
         ? {
             href: portal.ownsRequest(request) ? "/" : `${portal.origin.origin}/`,
-            label: "Go to your Opensteers",
+            label: "Go to Opensteer",
           }
         : { href: "/", label: "Go to your Opensteer account" },
       ...failure,
     });
     void reply
       .status(failure.status)
-      .send(sendBrowserPage(reply, { body: page.body, fonts, layout: "plain", title: page.title }));
+      .send(sendBrowserPage(reply, { body: page.body, fonts, title: page.title }));
   };
 
   app.setNotFoundHandler((request, reply) => {
@@ -215,7 +221,9 @@ export async function createControlPlaneServer(
   const portal = dependencies.portalSessions
     ? createPortalRouter({
         accountDeletion,
+        ...(dependencies.appleSignIn ? { appleSignIn: true } : {}),
         auth: dependencies.auth,
+        routeOwner: (origin) => dependencies.connectLifecycle.routeOwner(origin),
         ...(dependencies.iosAppUrl ? { iosAppUrl: dependencies.iosAppUrl } : {}),
         ...(dependencies.androidAppUrl ? { androidAppUrl: dependencies.androidAppUrl } : {}),
         ...(dependencies.desktopDownloadUrl
@@ -313,6 +321,10 @@ export async function createControlPlaneServer(
     requireAccountHost(request);
     assertAuthorizeRequestSecurity(request, dependencies.publicOrigin);
     const url = new URL(request.url, dependencies.publicOrigin);
+    // Better Auth's own sign-out clears the cookie even when ending the session failed. A browser
+    // signs out at `/sign-out`, which ends the session first.
+    if (url.pathname === `${controlPlaneAuthPath}/sign-out`)
+      throw new ControlPlaneError("not_found", "Not found");
     if (url.pathname.startsWith(`${controlPlaneAuthPath}/callback/`)) {
       void reply.header("cache-control", "no-store");
       if (request.method === "POST") {
@@ -328,11 +340,15 @@ export async function createControlPlaneServer(
             ([key, value]) => `<input type="hidden" name="${key}" value="${escapeHtml(value)}">`,
           ).join("");
           return sendBrowserPage(reply, {
-            body: `<form id="callback" method="post" action="${url.pathname}">${fields}<button type="submit">Continue sign-in</button></form><script nonce="${nonce}">document.getElementById("callback").submit()</script>`,
+            body: `${frame({
+              bare: true,
+              art: brandMark("large"),
+              title: "Signing in",
+              content: `<form id="callback" method="post" action="${url.pathname}">${fields}<noscript><button class="btn btn--primary btn--large" type="submit">Continue</button></noscript></form>`,
+            })}<script nonce="${nonce}">document.getElementById("callback").submit()</script>`,
             fonts,
-            layout: "plain",
             policy: browserPagePolicyWithScript(nonce, ["form-action 'self'"]),
-            title: "Finishing sign-in · Opensteer",
+            title: "Signing in · Opensteer",
           });
         }
         requireExactOrigin(request, dependencies.publicOrigin.origin);
@@ -348,6 +364,25 @@ export async function createControlPlaneServer(
       headers.delete("content-length");
       headers.delete("content-type");
       return sendWebResponse(reply, await dependencies.auth.handler(new Request(url, { headers })));
+    }
+    // UserInfo answers a signed access token only while the Account API would: its app's grant
+    // still stands, or the browser session it was issued to does. However the token is sent.
+    if (url.pathname === `${controlPlaneAuthPath}/oauth2/userinfo`) {
+      for (const token of userInfoAccessTokens(request)) {
+        if (!signedAccessToken.test(token)) continue;
+        try {
+          await dependencies.authenticator.authenticate(
+            new Headers({ authorization: `Bearer ${token}` }),
+          );
+        } catch (error) {
+          if (!(error instanceof ControlPlaneError)) throw error;
+          return reply
+            .code(401)
+            .header("cache-control", "no-store")
+            .header("www-authenticate", 'Bearer error="invalid_token"')
+            .send({ error: "invalid_token", error_description: "The access token is not valid" });
+        }
+      }
     }
     const authorize = url.pathname === `${controlPlaneAuthPath}/oauth2/authorize`;
     const token = url.pathname === `${controlPlaneAuthPath}/oauth2/token`;
@@ -410,15 +445,29 @@ function registerAccountPages(
   const { auth, fonts, publicOrigin, store } = dependencies;
   const appReviewSignIn = dependencies.appReviewSignIn === true;
   const sendAccountPage = (reply: FastifyReply, title: string, body: string) =>
-    sendBrowserPage(reply, { body, fonts, layout: "card", title });
+    sendBrowserPage(reply, { body, fonts, title });
   const sendAuthorizationRestartPage = (reply: FastifyReply) =>
     sendBrowserPage(reply.code(400), {
       body: authorizationRestartBody(),
       fonts,
-      layout: "plain",
-      title: "Start authorization again",
+      title: "That request expired · Opensteer",
     });
   const requireAccountHost = accountHostGuard(portal);
+  /**
+   * Signs this browser out of its Account session. Better Auth's sign-out clears the cookie even
+   * when deleting the session fails, which would leave that session, and every tab it opened,
+   * standing with nothing left to end them. So the session ends here first, in one statement,
+   * and a failure leaves the browser signed in to try again.
+   */
+  const signOutOfAccount = async (request: FastifyRequest): Promise<Response> => {
+    const current = await auth.api.getSession({ headers: toWebHeaders(request.headers) });
+    if (current)
+      await store.revokeAccountSession(
+        ControlPlaneAccountIdSchema.parse(current.user.id),
+        current.session.id,
+      );
+    return callAuth(auth, request, publicOrigin, "/sign-out", {});
+  };
   app.get("/", async (request, reply) => {
     void reply.header("cache-control", "no-store");
     if (portal?.ownsRequest(request)) return portal.home(request, reply);
@@ -437,6 +486,12 @@ function registerAccountPages(
       publicOrigin,
     );
     const oauthQuery = returnTo ? "" : rawQuery(request.url);
+    // The app's own "Continue with Google" or "Continue with Apple": the person already chose, so
+    // no page of choices is drawn at all; the provider's own sign-in comes next, and the provider
+    // still asks which account. A remembered `login_hint` only orders the buttons.
+    const chosen = returnTo ? null : parseSignInProvider(signInUrl.searchParams.get("provider"));
+    if (chosen && (chosen === "google" || dependencies.appleSignIn))
+      return continueWithProvider(request, reply, { provider: chosen, returnTo, oauthQuery });
     const providerHint = parseSignInProvider(signInUrl.searchParams.get("login_hint"));
     return sendSignInPage(reply, {
       returnTo,
@@ -487,29 +542,27 @@ function registerAccountPages(
     },
   ) => {
     const oauthParams = new URLSearchParams(input.oauthQuery);
-    const reauthorization = new Set(
-      (oauthParams.get("prompt") ?? "").split(/\s+/u).filter(Boolean),
-    ).has("login");
+    // Only a re-verification asks for a fresh sign-in (`max_age=0`); every app sign-in sends
+    // `prompt=login`, a first one included, so that alone isn't "Confirm it's you".
+    const reauthorization = oauthParams.get("max_age") === "0";
     const providerHint = input.providerHint ?? parseSignInProvider(oauthParams.get("login_hint"));
-    return sendAccountPage(
-      reply,
-      reauthorization ? "Confirm it’s you · Opensteer" : "Sign in · Opensteer",
-      signInBody({
-        hiddenFields: signInHiddenFields(input.returnTo, input.oauthQuery),
-        reauthorization,
-        ...(dependencies.appleSignIn ? { appleSignIn: true } : {}),
-        ...(appReviewSignIn ? { appReviewSignIn: true } : {}),
-        ...(input.returnTo ? { hostedOAuth: true } : {}),
-        ...(providerHint ? { providerHint } : {}),
-      }),
-    );
+    const title = reauthorization ? "Confirm it’s you · Opensteer" : "Sign in · Opensteer";
+    const body = signInBody({
+      hiddenFields: signInHiddenFields(input.returnTo, input.oauthQuery),
+      reauthorization,
+      ...(dependencies.appleSignIn ? { appleSignIn: true } : {}),
+      ...(appReviewSignIn ? { appReviewSignIn: true } : {}),
+      ...(input.returnTo ? { hostedOAuth: true } : {}),
+      ...(providerHint ? { providerHint } : {}),
+    });
+    return sendAccountPage(reply, title, body);
   };
 
   app.post("/sign-out", async (request, reply) => {
     requireAccountHost(request);
     void reply.header("cache-control", "no-store");
     requireExactOrigin(request, publicOrigin.origin);
-    const response = await callAuth(auth, request, publicOrigin, "/sign-out", {});
+    const response = await signOutOfAccount(request);
     copySetCookies(reply, response);
     if (!response.ok) throw new ControlPlaneError("unauthorized", "Sign out failed");
     return reply.redirect("/", 303);
@@ -521,9 +574,9 @@ function registerAccountPages(
       requireAccountHost(request);
       void reply.header("cache-control", "no-store");
       requireExactOrigin(request, publicOrigin.origin);
-      const credentials =
-        provider === "app-review" ? AppReviewFormSchema.parse(parseForm(request.body)) : undefined;
-      const form = credentials ?? UiFormSchema.parse(parseForm(request.body));
+      const fields = parseForm(request.body);
+      const form =
+        provider === "app-review" ? AppReviewFormSchema.parse(fields) : UiFormSchema.parse(fields);
       const returnTo = hostedOAuthLaunchReturnTo(form.return_to, publicOrigin);
       if (form.switch_account) {
         if (!returnTo || !dependencies.hostedOAuthBroker)
@@ -535,40 +588,35 @@ function registerAccountPages(
         );
         if (inspection.status !== "ready" || inspection.finish === "app")
           throw new ControlPlaneError("bad_request", "Hosted OAuth sign-in return is invalid");
-        const signedOut = await callAuth(auth, request, publicOrigin, "/sign-out", {});
+        const signedOut = await signOutOfAccount(request);
         copySetCookies(reply, signedOut);
         if (!signedOut.ok) throw new ControlPlaneError("unauthorized", "Sign out failed");
       }
-      const body = {
-        ...(credentials
-          ? { email: credentials.email, password: credentials.password }
-          : { provider }),
-        ...(form.switch_account && provider === "google"
-          ? { additionalParams: { prompt: "select_account" } }
-          : {}),
-        callbackURL: returnTo?.toString() ?? publicOrigin.origin,
-        ...(form.oauth_query ? { oauth_query: form.oauth_query } : {}),
-      };
+      if (provider !== "app-review")
+        return continueWithProvider(request, reply, {
+          provider,
+          returnTo,
+          oauthQuery: form.oauth_query ?? "",
+          switchAccount: Boolean(form.switch_account),
+        });
+      const { email, password } = AppReviewFormSchema.parse(fields);
       const response = await callAuth(
         auth,
         request,
         publicOrigin,
-        credentials ? "/sign-in/app-review" : "/sign-in/social",
-        body,
+        "/sign-in/app-review",
+        {
+          email,
+          password,
+          callbackURL: returnTo?.toString() ?? publicOrigin.origin,
+          ...(form.oauth_query ? { oauth_query: form.oauth_query } : {}),
+        },
         Boolean(form.switch_account),
       );
       copySetCookies(reply, response);
-      // A sign-in page left open past its signed query's expiry, or one whose
-      // query does not verify, starts the authorization again from the
-      // request it carried, for every provider; it never ends on the JSON.
-      if (form.oauth_query && (await signedQueryRefused(response))) {
-        const request = new URLSearchParams(form.oauth_query);
-        for (const name of signedQueryParameters) request.delete(name);
-        return request.get("client_id")
-          ? reply.redirect(`${controlPlaneAuthPath}/oauth2/authorize?${request.toString()}`, 303)
-          : sendAuthorizationRestartPage(reply);
-      }
-      if (credentials && (response.status === 401 || response.status === 429)) {
+      if (form.oauth_query && (await signedQueryRefused(response)))
+        return restartAuthorization(reply, form.oauth_query);
+      if (response.status === 401 || response.status === 429) {
         return sendAppReviewSignInPage(reply.code(response.status), {
           returnTo,
           oauthQuery: form.oauth_query ?? "",
@@ -578,15 +626,67 @@ function registerAccountPages(
               : "Email or password is incorrect.",
         });
       }
-      if (credentials && !response.ok) return sendWebResponse(reply, response);
-      const payload = (
-        credentials ? ConsentRedirectResponseSchema : AuthRedirectResponseSchema
-      ).parse(await response.json());
-      if (!response.ok || !payload.url) {
-        throw new ControlPlaneError("unauthorized", "Sign-in could not be started");
-      }
+      if (!response.ok) return sendWebResponse(reply, response);
+      const payload = ConsentRedirectResponseSchema.parse(await response.json());
+      if (!payload.url) throw new ControlPlaneError("unauthorized", "Sign-in could not be started");
       return reply.redirect(payload.url);
     };
+  /**
+   * On to the provider's own sign-in, carrying the app's authorization request. The app or the
+   * sign-in page asks for it; either way the provider still asks the person which account.
+   */
+  async function continueWithProvider(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    input: {
+      readonly provider: "apple" | "google";
+      readonly returnTo: URL | null;
+      readonly oauthQuery: string;
+      readonly switchAccount?: boolean;
+    },
+  ) {
+    void reply.header("cache-control", "no-store");
+    const response = await callAuth(
+      auth,
+      request,
+      publicOrigin,
+      "/sign-in/social",
+      {
+        provider: input.provider,
+        ...(input.switchAccount && input.provider === "google"
+          ? { additionalParams: { prompt: "select_account" } }
+          : {}),
+        callbackURL: input.returnTo?.toString() ?? publicOrigin.origin,
+        ...(input.oauthQuery ? { oauth_query: input.oauthQuery } : {}),
+      },
+      Boolean(input.switchAccount),
+    );
+    copySetCookies(reply, response);
+    if (input.oauthQuery && (await signedQueryRefused(response)))
+      return restartAuthorization(reply, input.oauthQuery);
+    const payload = AuthRedirectResponseSchema.parse(await response.json());
+    if (!response.ok || !payload.url) {
+      throw new ControlPlaneError("unauthorized", "Sign-in could not be started");
+    }
+    return reply.redirect(payload.url);
+  }
+  /**
+   * A sign-in left open past its signed query's expiry, or one whose query does not verify,
+   * starts the authorization again from the request it carried, for every provider; it never
+   * ends on the JSON.
+   */
+  function restartAuthorization(
+    reply: FastifyReply,
+    oauthQuery: string,
+    /** Parameters of the original request to leave out, such as the provider it chose. */
+    without: readonly string[] = [],
+  ) {
+    const original = new URLSearchParams(oauthQuery);
+    for (const name of [...signedQueryParameters, ...without]) original.delete(name);
+    return original.get("client_id")
+      ? reply.redirect(`${controlPlaneAuthPath}/oauth2/authorize?${original.toString()}`, 303)
+      : sendAuthorizationRestartPage(reply);
+  }
   app.post("/sign-in/google", signInWith("google"));
   if (dependencies.appleSignIn) app.post("/sign-in/apple", signInWith("apple"));
   if (appReviewSignIn) app.post("/sign-in/app-review", signInWith("app-review"));
@@ -600,16 +700,29 @@ function registerAccountPages(
       auth.api.getSession({ headers: toWebHeaders(request.headers) }).catch(() => null),
       store.oauthClientPresentation(presentation.clientId),
     ]);
+    const signInProvider = session
+      ? await store.sessionSignInProvider(
+          ControlPlaneAccountIdSchema.parse(session.user.id),
+          session.session.id,
+        )
+      : undefined;
+    const application =
+      presentation.clientId === opensteerDesktopOAuthClientId
+        ? "desktop"
+        : presentation.clientId === opensteerMobileOAuthClientId
+          ? "mobile"
+          : undefined;
     return sendAccountPage(
       reply,
-      "Allow access · Opensteer",
+      client.official ? "Continue to Opensteer · Opensteer" : "Allow access · Opensteer",
       consentBody({
-        account: session
-          ? { displayName: session.user.name.trim() || null, email: session.user.email }
-          : null,
-        client,
+        account: session ? { email: session.user.email } : null,
+        client: { ...client, ...(application ? { application } : {}) },
+        deleting: presentation.deleting,
         grants: presentation.grants,
         oauthQuery,
+        platform: browserPlatform(request.headers),
+        ...(signInProvider ? { signInProvider } : {}),
       }),
     );
   });
@@ -624,8 +737,16 @@ function registerAccountPages(
     if (!accountConsentPresentation(form.oauth_query)) {
       return sendAuthorizationRestartPage(reply);
     }
+    if (form.decision === "switch") {
+      // Someone else signs in: this browser signs out of the account, and the app's request
+      // starts again at the choice of provider. The apps this account signed in stay signed in.
+      const signedOut = await signOutOfAccount(request);
+      copySetCookies(reply, signedOut);
+      if (!signedOut.ok) throw new ControlPlaneError("unauthorized", "Sign out failed");
+      return restartAuthorization(reply, form.oauth_query, ["login_hint", "provider"]);
+    }
     const response = await callAuth(auth, request, publicOrigin, "/oauth2/consent", {
-      accept: form.decision === "accept",
+      accept: true,
       oauth_query: form.oauth_query,
     });
     copySetCookies(reply, response);
@@ -668,6 +789,19 @@ async function callAuth(
       method: "POST",
     }),
   );
+}
+
+/** An access token this issuer signed; UserInfo checks any other kind against its own records. */
+const signedAccessToken = /^[\w-]+\.[\w-]+\.[\w-]+$/u;
+
+/**
+ * Every access token UserInfo reads, read the way it reads them: the Authorization header's under
+ * any scheme or none, and a posted form's.
+ */
+function userInfoAccessTokens(request: FastifyRequest): string[] {
+  const header = parseAccessTokenAuthorization(request.headers.authorization)?.token;
+  const posted = request.method === "POST" ? parseForm(request.body).access_token : undefined;
+  return [header, posted].filter((token): token is string => Boolean(token));
 }
 
 function toFetchRequest(request: FastifyRequest, publicOrigin: URL, requestUrl?: URL): Request {

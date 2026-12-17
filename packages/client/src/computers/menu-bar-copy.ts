@@ -5,14 +5,13 @@
  */
 export const menuBarCopy = {
   "menubar.title": "Opensteer",
-  "menubar.home": "Main computer: {home}",
+  "menubar.home": "Running on {home}",
+  "menubar.homeHere": "Running on this Mac",
   "menubar.moreHomes": "+{count} more",
   "menubar.noHome": "This Mac isn’t added to Opensteer yet.",
-  "menubar.status.connected": "Connected",
-  "menubar.status.local": "This Mac is your main computer · Running",
-  "menubar.status.localStarting": "This Mac is your main computer · Starting…",
-  "menubar.status.localAttention": "This Mac is your main computer · Needs attention",
-  "menubar.status.localStopped": "This Mac is your main computer · Stopped",
+  "menubar.status.localStarting": "Starting…",
+  "menubar.status.localAttention": "Needs attention",
+  "menubar.status.localStopped": "Stopped",
   "menubar.status.reconnecting": "Reconnecting…",
   "menubar.status.signedOut": "Sign in to {home} again",
   "menubar.status.paused": "Stopped on this Mac",
@@ -52,11 +51,12 @@ export const menuBarCopy = {
   "menubar.switch.conflict": "This changed on another device. The switches show what’s set now.",
   "menubar.stopAll": "Stop everything on this Mac",
   "menubar.stopAll.offline": "Works even while {home} is asleep.",
+  "menubar.stopAll.unreachable": "Works even while {home} can’t be reached.",
   "menubar.stopped": "Stopped everything on this Mac at {time}.",
   "menubar.stopped.waiting":
-    "Agents on this Mac are stopped. Checking that your main computer stopped everything too…",
+    "Agents on this Mac are stopped. Checking that the computer your agents run on stopped everything too…",
   "menubar.stopped.waitingOverdue":
-    "Agents on this Mac are stopped. Couldn’t confirm yet that your main computer stopped everything. Still checking.",
+    "Agents on this Mac are stopped. Couldn’t confirm yet that the computer your agents run on stopped everything. Still checking.",
   "menubar.stopped.detail":
     "Agents can’t use this Mac until you resume. Your own tabs keep working, and you can still watch this Mac from your phone.",
   "menubar.stopping": "Stopping agents on this Mac…",
@@ -76,7 +76,7 @@ export const menuBarCopy = {
   "menubar.quit.title": "Quit Opensteer?",
   "menubar.quit.body": "Agents can’t use this Mac until you open it again.",
   "menubar.quit.bodyHome":
-    "This Mac is your main computer, so your phone and other devices can’t use Opensteer until then either.",
+    "Your agents run on this Mac, so your phone and other devices can’t use Opensteer until then either.",
   "menubar.quit.bodyUnknown": "Opensteer can’t tell right now whether agents are using this Mac.",
   "common.cancel": "Cancel",
 } as const;

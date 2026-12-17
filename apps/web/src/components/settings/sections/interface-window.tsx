@@ -103,8 +103,7 @@ export async function openCustomHere(
       ? { message: "Turn off View → Standard for this session to open Custom here." }
       : null;
   }
-  if (!deploymentId)
-    return { message: "Reconnect to your main computer and try again.", retry: true };
+  if (!deploymentId) return { message: "Reconnect to Opensteer and try again.", retry: true };
   const result = await desktop
     .openHomeUi({ deploymentId, buildId: build.buildId })
     .catch(() => "unavailable" as const);

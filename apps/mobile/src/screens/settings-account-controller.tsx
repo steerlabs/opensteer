@@ -8,7 +8,6 @@ import { useNavigation } from "@react-navigation/native";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Linking } from "react-native";
 import { phoneOffersCloudComputer } from "../computers/cloud-computer-offer.js";
-import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { mobileRemoteAccessPort } from "../client/remote-access-port.js";
 import {
   notDone,
@@ -18,16 +17,24 @@ import {
   failureWords,
 } from "../ui/client-feedback.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
-import { phoneSignsOut } from "./device-page-model.js";
 import { exportSection } from "./main-computer-model.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
-import { accountSettingsModel, signOutAccountInOrder } from "./settings-model.js";
+import { useOptionalIphoneApps } from "../iphone-apps/context.js";
+import { useCloudComputerIds } from "./cloud-computer-ids.js";
+import {
+  confirmPhoneLeaves,
+  signOutOfAccount,
+  thisPhoneThere,
+  type PhoneAgents,
+} from "./phone-sign-out.js";
+import { accountSettingsModel } from "./settings-model.js";
 import { remoteAccessSections, type RemoteAccessRowAction } from "./settings-remote-access.js";
 import { homeAccountLinkSections, useHomeAccountLink } from "./settings-home-account-link.js";
 import { useSettingsHost } from "./use-settings-host.js";
 import { usePhoneHome } from "../computers/home-kind.js";
+import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { isAddress } from "../ui/address-words.js";
 
 /** Account: who you are, using this computer from anywhere, and where you're signed in. */
@@ -49,7 +56,7 @@ function AccountSettingsContent(props: {
   const navigation = useNavigation();
   const client = useMobileClient();
   const notifications = useMobileNotifications();
-  const { account, selection } = useMobileState();
+  const { account, rows, selection } = useMobileState();
   const host = selection.hostClient;
   const snapshot = useSettingsHost(host);
   // A Home on its own server has no Remote access: its Account link has its own card.
@@ -59,6 +66,8 @@ function AccountSettingsContent(props: {
     homeKind: snapshot?.identityConfig?.homeKind,
     deploymentId: selection.deploymentId,
   });
+  const iphoneApps = useOptionalIphoneApps();
+  const cloudIds = useCloudComputerIds();
   const homeLink = useHomeAccountLink(snapshot !== null ? host : null, networked);
   const remote = usePersonalRemoteAccess(snapshot !== null && !networked ? host : null);
   const sessionsRead = useMemo(
@@ -122,49 +131,61 @@ function AccountSettingsContent(props: {
       });
   }, []);
 
-  const signOutAccount = () =>
-    Alert.alert("Sign out?", phoneSignsOut(thisPhoneNoun), [
-      { style: "cancel", text: "Cancel" },
-      {
-        style: "destructive",
-        text: "Sign out",
-        onPress: () =>
-          runAccount(
-            () =>
-              signOutAccountInOrder(
-                async () => {
-                  await client.clearAccountSavedViews();
-                  await notifications.registration.signOut();
-                },
-                () => client.signOutAccount(),
-              ),
-            "Sign-out didn’t finish. Try again while this phone is online.",
-          ),
-      },
-    ]);
+  const selectedRow = rows.find((row) => row.deploymentId === selection.deploymentId) ?? null;
+  const opensteerName = computerName ?? selectedRow?.name ?? null;
+  // The agents are on the computer this Opensteer runs on: running while this phone is connected
+  // to it, and waiting there otherwise.
+  const agents: PhoneAgents =
+    opensteerName === null
+      ? null
+      : {
+          computer: opensteerName,
+          cloud: home.kind.kind === "cloud",
+          running: selectedRow?.status === "connected",
+        };
 
-  const signOutSession = (session: AuthSessionSummary) =>
+  const signOutAccount = () =>
+    signOutOfAccount({ client, notifications, cloudIds }, (signOut) =>
+      runAccount(signOut, "Sign-out didn’t finish. Try again while this phone is online."),
+    );
+
+  const signOutSession = (session: AuthSessionSummary) => {
+    const signOut = () => {
+      if (removing) return;
+      void signOutDevice.run(session).then((outcome) => {
+        if (outcome.kind !== "confirmed") return;
+        sessionsRead?.invalidate();
+        if (props.sessionId !== undefined) navigation.goBack();
+      });
+    };
+    // This phone's own session: it leaves this Opensteer, in the words every such place uses.
+    if (session.current) {
+      confirmPhoneLeaves(
+        {
+          name: opensteerName ?? "Opensteer",
+          phone:
+            selection.deploymentId === null
+              ? null
+              : thisPhoneThere(
+                  iphoneApps?.getState().snapshot.enrollment,
+                  selection.deploymentId,
+                  host?.getSnapshot(),
+                ),
+          agents,
+        },
+        signOut,
+      );
+      return;
+    }
     Alert.alert(
-      session.current ? "Sign out on this phone?" : `Sign out ${session.deviceLabel}?`,
-      session.current
-        ? `This phone leaves ${computer}. You can sign in again later.`
-        : `It will need to sign in again to open ${computer}.`,
+      `Sign out ${session.deviceLabel}?`,
+      `It will need to sign in again to open ${computer}.`,
       [
         { text: "Cancel", style: "cancel" },
-        {
-          text: "Sign out",
-          style: "destructive",
-          onPress: () => {
-            if (removing) return;
-            void signOutDevice.run(session).then((outcome) => {
-              if (outcome.kind !== "confirmed") return;
-              sessionsRead?.invalidate();
-              if (props.sessionId !== undefined) navigation.goBack();
-            });
-          },
-        },
+        { text: "Sign out", style: "destructive", onPress: signOut },
       ],
     );
+  };
 
   const confirm = (title: string, detail: string, label: string, run: () => void) =>
     Alert.alert(title, detail, [
@@ -237,7 +258,8 @@ function AccountSettingsContent(props: {
             ],
             footer: sessionsFooter ?? {
               text: session.current
-                ? `Signing out here removes ${computer} from this phone.`
+                ? // It stays listed with Sign in, as the sign-out words say.
+                  `Signing out here signs this ${thisPhoneNoun} out of ${computerName ?? "this computer"}. ${computer} stays in your list to sign in again.`
                 : `It will need to sign in again to open ${computer}.`,
             },
           },
@@ -359,10 +381,10 @@ function AccountSettingsContent(props: {
       title: "",
       rows: [
         {
+          // Signing out deletes nothing: only Delete Account is red.
           key: "account-sign-out",
           kind: "button",
           label: accountWorking ? "Signing out…" : "Sign out",
-          destructive: true,
           disabled: accountModel.action.disabled,
           onPress: signOutAccount,
         },

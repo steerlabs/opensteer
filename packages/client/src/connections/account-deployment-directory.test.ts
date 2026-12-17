@@ -117,12 +117,14 @@ describe("AccountDeploymentDirectoryService", () => {
           epoch: 1,
           activeHostInstanceId: hostInstanceId,
           mainComputer: null,
+          kind: "server",
           leaseExpired: false,
           transfer: null,
         },
       ],
       syncedDeploymentIds: [deploymentId],
       unavailable: [],
+      destination: expect.any(Object),
     });
     expect(reconcileAccountDeployments).toHaveBeenCalledWith({
       connections: [
@@ -181,6 +183,113 @@ describe("AccountDeploymentDirectoryService", () => {
         ],
       }),
     );
+  });
+
+  it("says a Cloud Computer that doesn't answer isn't responding, never that it's asleep", async () => {
+    const entry = AccountDeploymentDirectoryEntrySchema.parse({
+      ...directoryDeployment(),
+      mainComputer: {
+        kind: "cloud-computer",
+        lastSeenAt: "2026-08-11T19:00:00.000Z",
+        name: "Cloud Computer",
+      },
+      name: "Cloud Computer",
+    });
+    const service = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization(),
+      catalog: { reconcileAccountDeployments: vi.fn() },
+      fetch: vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        return url.includes("/v1/account/deployments")
+          ? json({ deployments: [entry] }, url)
+          : new Response(null, { status: 503 });
+      }),
+    });
+
+    await expect(service.sync()).resolves.toMatchObject({
+      unavailable: [{ deploymentId, kind: "cloud", reason: "host-unavailable" }],
+      destination: {
+        kind: "cant-open",
+        opensteer: { cantOpen: "not-responding", deploymentId, kind: "cloud" },
+      },
+    });
+  });
+
+  it("tells a stopped or still-preparing Cloud Computer from one that doesn't answer, from the same answer", async () => {
+    const entry = AccountDeploymentDirectoryEntrySchema.parse({
+      ...directoryDeployment(),
+      mainComputer: {
+        kind: "cloud-computer",
+        lastSeenAt: "2026-08-11T19:00:00.000Z",
+        name: "Cloud Computer",
+      },
+      name: "Cloud Computer",
+    });
+    const id = `cc_${crypto.randomUUID()}`;
+    const suspended = {
+      deploymentId,
+      egress: "assigned",
+      id,
+      reason: "Payment didn’t go through.",
+      status: "suspended",
+    };
+    const syncWith = (body: unknown) =>
+      new AccountDeploymentDirectoryService({
+        accountOrigin: "https://accounts.opensteer.test",
+        authorization: accountAuthorization(),
+        catalog: { reconcileAccountDeployments: vi.fn() },
+        fetch: vi.fn(async (input: string | URL | Request) => {
+          const url = String(input);
+          return url.includes("/v1/account/deployments")
+            ? json(body, url)
+            : new Response(null, { status: 503 });
+        }),
+      }).sync();
+
+    await expect(
+      syncWith({ deployments: [entry], cloudComputers: [suspended] }),
+    ).resolves.toMatchObject({
+      unavailable: [{ deploymentId, kind: "cloud", reason: "host-unavailable" }],
+      // With what its own page says of it, as the website says it.
+      destination: {
+        kind: "cant-open",
+        opensteer: {
+          cantOpen: "cloud-stopped",
+          cloudReason: "Payment didn’t go through.",
+          kind: "cloud",
+        },
+      },
+    });
+    // No Opensteer yet: one being set up, or stopped, says where it stands; never "set one up".
+    await expect(
+      syncWith({
+        deployments: [],
+        cloudComputers: [{ egress: "pending", id, status: "preparing" }],
+      }),
+    ).resolves.toMatchObject({ destination: { kind: "cloud-setup" } });
+    await expect(
+      syncWith({ deployments: [], cloudComputers: [{ ...suspended, deploymentId: undefined }] }),
+    ).resolves.toMatchObject({
+      destination: { kind: "cloud-stopped", cloudReason: "Payment didn’t go through." },
+    });
+    // The app's own sentence for a reason it knows, over the Account's.
+    await expect(
+      syncWith({
+        deployments: [],
+        cloudComputers: [
+          { ...suspended, deploymentId: undefined, reasonCode: "cloud-computer-owner-suspended" },
+        ],
+      }),
+    ).resolves.toMatchObject({
+      destination: { kind: "cloud-stopped", cloudReason: "You suspended this Cloud Computer." },
+    });
+    // One this app can't read costs only its words, never the list.
+    await expect(
+      syncWith({ deployments: [entry], cloudComputers: [{ ...suspended, status: "hibernating" }] }),
+    ).resolves.toMatchObject({
+      destination: { kind: "cant-open", opensteer: { cantOpen: "not-responding" } },
+    });
   });
 
   it("drops a team server an older Account still lists before counting or reconciling", async () => {
@@ -279,6 +388,7 @@ describe("AccountDeploymentDirectoryService", () => {
       mainComputers: expect.any(Array),
       syncedDeploymentIds: [personalDeploymentId],
       unavailable: [],
+      destination: expect.any(Object),
     });
     expect(reconcileAccountDeployments).toHaveBeenCalledWith({
       connections: [
@@ -330,6 +440,7 @@ describe("AccountDeploymentDirectoryService", () => {
       mainComputers: expect.any(Array),
       syncedDeploymentIds: [personalDeploymentId],
       unavailable: [],
+      destination: expect.any(Object),
     });
     const restarted = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles });
     await expect(restarted.load()).resolves.toMatchObject({
@@ -352,6 +463,7 @@ describe("AccountDeploymentDirectoryService", () => {
       mainComputers: expect.any(Array),
       syncedDeploymentIds: [personalDeploymentId],
       unavailable: [],
+      destination: expect.any(Object),
     });
     await expect(restarted.load()).resolves.toMatchObject({
       deployments: [
@@ -419,6 +531,7 @@ describe("AccountDeploymentDirectoryService", () => {
         mainComputers: expect.any(Array),
         syncedDeploymentIds: [id],
         unavailable: [],
+        destination: expect.any(Object),
       });
       if (projected)
         expect(personalProjection).toHaveBeenCalledExactlyOnceWith(
@@ -522,7 +635,9 @@ describe("AccountDeploymentDirectoryService", () => {
       ownedDeploymentIds: [deploymentId],
       mainComputers: expect.any(Array),
       syncedDeploymentIds: [],
-      unavailable: [{ deploymentId, name: "Home", reason: "identity-mismatch" }],
+      unavailable: [{ deploymentId, kind: "server", name: "Home", reason: "identity-mismatch" }],
+      // A record whose identity doesn't hold up is never somewhere to go.
+      destination: { kind: "where" },
     });
     expect(reconcileAccountDeployments).toHaveBeenCalledWith({
       connections: [],
@@ -586,8 +701,20 @@ describe("AccountDeploymentDirectoryService", () => {
     const second = service.sync();
     release?.();
     await expect(Promise.all([first, second])).resolves.toEqual([
-      { ownedDeploymentIds: [], mainComputers: [], syncedDeploymentIds: [], unavailable: [] },
-      { ownedDeploymentIds: [], mainComputers: [], syncedDeploymentIds: [], unavailable: [] },
+      {
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [],
+        unavailable: [],
+        destination: { kind: "where" },
+      },
+      {
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [],
+        unavailable: [],
+        destination: { kind: "where" },
+      },
     ]);
     expect(fetch).toHaveBeenCalledTimes(1);
 
@@ -676,6 +803,16 @@ describe("AccountDeploymentDirectoryService", () => {
       ownedDeploymentIds: [personalDeploymentId],
       syncedDeploymentIds: [personalDeploymentId],
       unavailable: [],
+      // Signed out there: paused, said as such, with nothing tried.
+      destination: {
+        kind: "cant-open",
+        opensteer: {
+          cantOpen: "paused",
+          deploymentId: personalDeploymentId,
+          kind: "computer",
+          name: expect.any(String),
+        },
+      },
     });
     expect(fetch).toHaveBeenCalledTimes(1);
     const loaded = await catalog.load();
@@ -700,7 +837,9 @@ describe("AccountDeploymentDirectoryService", () => {
         json({ deployments: [personalDirectoryDeployment(route, "offline")] }, String(input)),
       ),
     });
-    await asleepService.sync();
+    await expect(asleepService.sync()).resolves.toMatchObject({
+      destination: { kind: "cant-open", opensteer: { cantOpen: "asleep", kind: "computer" } },
+    });
     expect((await asleepCatalog.load()).deployments[0]?.mainComputerAsleep).toBe(true);
 
     // Remote access disabled (no connect route) is not asleep.
@@ -716,7 +855,10 @@ describe("AccountDeploymentDirectoryService", () => {
         json({ deployments: [personalDirectoryDeployment(route, "disabled")] }, String(input)),
       ),
     });
-    await disabledService.sync();
+    // Its only record still says why it can't open, instead of offering a new one.
+    await expect(disabledService.sync()).resolves.toMatchObject({
+      destination: { kind: "cant-open", opensteer: { cantOpen: "unreachable", kind: "computer" } },
+    });
     expect((await disabledCatalog.load()).deployments[0]?.mainComputerAsleep).toBeUndefined();
 
     // A networked Home at its canonical origin is never marked asleep by the directory.
@@ -767,7 +909,10 @@ describe("AccountDeploymentDirectoryService", () => {
       fetch,
     });
 
-    await service.sync();
+    // It answered, which beats the account's lapsed last-seen time.
+    await expect(service.sync()).resolves.toMatchObject({
+      destination: { kind: "open", opensteer: { cantOpen: null, kind: "computer" } },
+    });
     const loaded = await catalog.load();
     const saved = loaded.deployments[0];
     expect(saved).toMatchObject({

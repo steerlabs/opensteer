@@ -7,11 +7,14 @@ import {
 import {
   clientDisplayName,
   clientIssueActions,
+  mainComputerAwayFor,
   presentClientIssue,
   presentConnectionDetail,
   presentConnectionGate,
   presentConnectionStarting,
+  type AwayHome,
   type ClientIssue,
+  type ClientIssuePresentation,
 } from "@opensteer/client/feedback";
 import { useClientConnection } from "@opensteer/client/react";
 import {
@@ -28,6 +31,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { AppUpdateAside, useAppUpdate, type ResolvedAppUpdate } from "./app-update.js";
+import { AwayScreen } from "./away-screen.js";
 import { ConnectionGate, type ConnectionGateButton } from "./connection-gate.js";
 import {
   ConnectionAnnouncement,
@@ -49,6 +53,14 @@ export interface ShellConnectionSource {
   readonly connection: ClientConnection;
   readonly mark: "desktop" | "server" | "users";
   readonly onSignIn?: (() => void) | undefined;
+  /** What the computer the agents run on is, when known: a Cloud Computer never sleeps. */
+  readonly home?: AwayHome | undefined;
+}
+
+/** The connection's notice, said of the computer the agents run on as what it is. */
+function noticeOf(state: ClientConnectionState, source: ShellConnectionSource): ClientIssue | null {
+  const issue = connectionNotice(state);
+  return issue && source.home ? { ...issue, home: source.home } : issue;
 }
 
 const amberCodes = new Set<ClientIssue["code"]>([
@@ -59,15 +71,28 @@ const amberCodes = new Set<ClientIssue["code"]>([
   "access-lost",
 ]);
 
+const pageOutdated = presentClientIssue({ code: "web-outdated" });
+
+/**
+ * A browser's page comes from the Opensteer it opens: when it is too old for it, a reload is the
+ * update, so it says "Opensteer was updated" with Reload, never "Update Opensteer".
+ */
+function asThisAppUpdates<Said extends ClientIssuePresentation>(
+  said: Said,
+  appUpdate: ResolvedAppUpdate,
+): Said | ClientIssuePresentation {
+  return said.action === "update" && appUpdate.reloads ? pageOutdated : said;
+}
+
 /** What the pill says about one connection, or null while there is nothing to say. */
 function pillNotice(
   state: ClientConnectionState,
   source: ShellConnectionSource,
   appUpdate: ResolvedAppUpdate,
 ): ConnectionPillNotice | null {
-  const issue = connectionNotice(state);
+  const issue = noticeOf(state, source);
   if (issue === null) return null;
-  const said = presentClientIssue(issue);
+  const said = asThisAppUpdates(presentClientIssue(issue), appUpdate);
   return {
     key: `${source.key}:${issue.code}:${issue.reason ?? ""}`,
     label: said.title,
@@ -131,9 +156,9 @@ function details(
   others: ConnectionDetailsProps["others"],
   appUpdate: ResolvedAppUpdate,
 ): ConnectionDetailsProps | null {
-  const issue = connectionNotice(state);
+  const issue = noticeOf(state, source);
   if (issue === null) return null;
-  const said = presentConnectionDetail(issue, "device");
+  const said = asThisAppUpdates(presentConnectionDetail(issue, "device"), appUpdate);
   const action = pillAction(said.action, source, "details", appUpdate);
   const meta = [
     lastConnected(state.lastConnectedAt, new Date()),
@@ -145,13 +170,15 @@ function details(
         ? `${said.detail} ${appUpdate.detail}`
         : appUpdate.detail
       : (said.detail ?? "");
+  // A Cloud Computer is called what it is, whatever its machine is named.
+  const cloud = source.home === "cloud";
   return {
     mark: (
       <span className="connection-details__mark">
-        <Icon name={source.mark} />
+        <Icon name={cloud ? "cloud" : source.mark} />
       </span>
     ),
-    name: clientDisplayName(state.name, state.target),
+    name: cloud ? "Cloud Computer" : clientDisplayName(state.name, state.target),
     state: said.title,
     explanation,
     action: action === null ? null : { ...action, busy: action.busy === true || state.trying },
@@ -220,14 +247,14 @@ export function ShellConnectionPill({
     states[focusedIndex]!,
     sources[focusedIndex]!,
     sources.flatMap((source, index) => {
-      const issue = index === focusedIndex ? null : connectionNotice(states[index]!);
+      const issue = index === focusedIndex ? null : noticeOf(states[index]!, source);
       return issue === null
         ? []
         : [
             {
               key: source.key,
               name: clientDisplayName(states[index]!.name, states[index]!.target),
-              state: presentConnectionDetail(issue, "device").title,
+              state: asThisAppUpdates(presentConnectionDetail(issue, "device"), appUpdate).title,
               onPress: () => setFocusedKey(source.key),
             },
           ];
@@ -318,6 +345,16 @@ export function useConnectionDot(connection: ClientConnection): {
   }, [key]);
 }
 
+/**
+ * The connection's notice, for the line that names where the agents run (the sidebar and the
+ * Settings footer): read here so the shell stays the one reader of connection notices, and that
+ * line turns asleep or not responding together with the pill.
+ */
+export function useConnectionNotice(connection: ClientConnection | null): ClientIssue | null {
+  const state = useClientConnection(connection);
+  return useMemo(() => (state ? connectionNotice(state) : null), [state]);
+}
+
 /** Whether this connection is past its quiet moment and still not ready. */
 export function useConnectionInterrupted(connection: ClientConnection): boolean {
   const read = useCallback(() => {
@@ -393,6 +430,15 @@ export function useClaimConnectionGate(active: boolean): void {
   useEffect(() => (active ? claim() : undefined), [active, claim]);
 }
 
+/** What the app knows of the computer its agents run on, while it can't be reached. */
+export interface GateHome {
+  readonly kind: AwayHome;
+  /** Its own name, for a connection that carries none. */
+  readonly name: string | null;
+  /** A browser opens the screen's help in place; the desktop app asks in a dialog. */
+  readonly helpInPlace: boolean;
+}
+
 /**
  * The single explanation for a screen with nothing usable to show: its
  * connection's state, or, once connected, a quiet line while its first answer
@@ -413,6 +459,8 @@ export function useConnectionGate(
     readonly failed?: { readonly resource: string; readonly onRetry: () => void } | null;
     /** Said under the explanation only when the Home can't be reached from here. */
     readonly unreachableAside?: ReactNode;
+    /** The computer the agents run on, for the whole-window screen when it can't be reached. */
+    readonly home?: GateHome | null;
   },
 ): ReactNode | null {
   const gating = !options.ready;
@@ -428,11 +476,18 @@ function GateFor({
   readonly connection: ClientConnection;
   readonly options: Omit<Parameters<typeof useConnectionGate>[1], "ready">;
 }) {
-  const state = useClientConnection(connection);
-  const said = presentConnectionGate(state);
+  const live = useClientConnection(connection);
+  const home = options.home ?? null;
+  // A connection that carries no name is the agents' computer, by the name the app knows for it.
+  const state = useMemo(
+    () => (live.name || !home?.name ? live : { ...live, name: home.name }),
+    [home?.name, live],
+  );
+  const gate = presentConnectionGate(state, home?.kind);
   const trouble = state.showInterruption && state.issue !== null && state.phase !== "ready";
+  const appUpdate = useAppUpdate({ active: trouble && gate.action === "update" });
+  const said = asThisAppUpdates(gate, appUpdate);
   const needsUpdate = trouble && said.action === "update";
-  const appUpdate = useAppUpdate({ active: needsUpdate });
   const back = options.onBack === undefined ? null : { label: "Back", onPress: options.onBack };
   if (!trouble && options.failed && state.phase === "ready") {
     const failed = presentClientIssue({ code: "read-failed", resource: options.failed.resource });
@@ -470,7 +525,9 @@ function GateFor({
         ? { label: clientIssueActions.signIn, onPress: options.onSignIn }
         : said.action === "update"
           ? appUpdate.primary
-          : null;
+          : said.action === "reload"
+            ? { label: clientIssueActions.reload, onPress: () => window.location.reload() }
+            : null;
   const asleep =
     state.issue?.code === "connection" &&
     state.issue.reason === "unreachable" &&
@@ -478,6 +535,32 @@ function GateFor({
     (state.asleep ?? state.issue.asleep) !== false &&
     state.signedOut !== true &&
     state.issue.signedOut !== true;
+  // The whole window waiting on the computer the agents run on: the screen that names it and
+  // says what is true of it (asleep, paused, a Cloud Computer not responding), with Try again
+  // always on offer (it checks now instead of on the shared clock) and what else helps. The
+  // account's own way out is at the frame's foot.
+  const away =
+    options.scope === "app" ? mainComputerAwayFor(state, home ? { home: home.kind } : {}) : null;
+  if (away) {
+    const kind = home?.kind ?? "computer";
+    // Every case offers its help. A browser opens it in place; the desktop app asks how to wake an
+    // asleep computer in a dialog and opens any other help in place, as its entry screen does.
+    const sleeps = asleep && kind === "computer";
+    return (
+      <AwayScreen
+        detail={away.detail}
+        helpIn={sleeps && home?.helpInPlace !== true ? "dialog" : "place"}
+        home={kind}
+        lastSeenAt={state.lastConnectedAt}
+        onRetry={() => connection.retry()}
+        retrying={state.trying}
+        signedOut={!asleep}
+        suggestion={sleeps ? options.unreachableAside : null}
+        tips={away.help}
+        title={away.title}
+      />
+    );
+  }
   const aside = needsUpdate ? (
     <AppUpdateAside detail={appUpdate.detail} fallback={appUpdate.fallback} />
   ) : asleep ? (

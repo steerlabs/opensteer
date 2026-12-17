@@ -230,55 +230,57 @@ try {
                 .evaluate((el) => getComputedStyle(el).backgroundColor),
               "rgb(248, 247, 245)",
             );
+          // Add this computer: Full access unless changed, and what was changed comes with it.
           await open("?mock-access&mock-desktop=new-mac");
-          await text("Customize").waitFor();
+          const addComputer = button("Add this computer");
+          await addComputer.waitFor();
+          const summary = page.locator(".join-access__summary");
+          assert.equal(await summary.innerText(), "Full access");
           await shot("setup");
-          await text("Customize").click();
-          await text("Computer Use").waitFor();
+          await page.locator(".join-access__pick").click();
+          const choose = page.getByRole("dialog");
+          await choose.getByRole("radio", { name: /^Full access/ }).waitFor();
           await shot("customize");
-          await text("Computer Use").click();
-          await text("Specific apps").click();
-          await text("Choose apps").click();
-          await search.fill("Figma");
-          await figma.check();
-          await button("Done").last().click();
-          await page.getByRole("combobox", { name: "Figma" }).waitFor();
+          await choose.getByRole("combobox", { name: "Other apps" }).selectOption("refuse");
+          await choose.getByRole("searchbox", { name: "Search apps" }).fill("Figma");
+          await choose.getByRole("combobox", { name: "Figma", exact: true }).selectOption("allow");
           await shot("draft-apps");
-          await button("Done").click();
-          await text("Files and commands").click();
-          await text("Specific folders").click();
-          await text("Add a folder").click();
-          await page.getByRole("combobox", { name: "Documents" }).waitFor();
+          await choose.getByRole("tab", { name: /^Files and commands/ }).click();
+          assert(await choose.getByRole("switch", { name: "Run tasks here" }).isChecked());
+          await shot("draft-files");
+          await choose.getByRole("radio", { name: /^Only these folders/ }).check();
+          await choose.getByRole("button", { name: /Add a folder/ }).click();
+          await choose.getByRole("combobox", { name: "Documents" }).waitFor();
           await shot("draft-folder");
-          await button("Done").click();
-          await text("Plugins").click();
-          await text("Calendar").click();
-          await radio("Read-only tools").click();
-          await shot("draft-plugin");
-          await button("Done").click();
-          await button("Done").click();
-          await button("Done").click();
+          await choose.getByRole("button", { name: "Done", exact: true }).click();
+          await choose.waitFor({ state: "detached" });
+          assert.equal(await summary.innerText(), "Custom");
           const enrolled = () =>
             page.evaluate(async () => {
               const host = (window as unknown as { opensteerMock: MockHostClient }).opensteerMock;
               return (await host.getAccess()).devices.find((d) => d.name === "Preview MacBook");
             });
           assert.equal(await enrolled(), undefined);
-          await button("Add this Mac").click();
-          await text("Finish later in Devices").waitFor();
+          await addComputer.click();
+          await text("Allow Computer Use").waitFor();
+          await text("You can finish this later in Devices.").waitFor();
           await shot("macos");
           const mac = await enrolled();
           assert.equal(mac?.apps?.rule, "selected");
           assert.equal(mac.apps.set[0]?.app.displayName, "Figma");
           assert.equal(mac.files?.folders[0]?.path, "/Users/alex/Documents");
           assert.equal(mac.files?.rule, "selected");
-          await text("Finish later in Devices").click();
+          await page.getByRole("link", { name: "Open Opensteer" }).click();
+          // The computer the agents run on: its files stay on, so there's no No access.
           await open("get-started?mock-access&mock-desktop=home");
-          await button("Set up this Mac").waitFor();
+          await text("What can agents use on this computer?").waitFor();
+          await text(
+            "Files and commands are always on here, because your tasks run here.",
+          ).waitFor();
           assert.equal(await text("No access").count(), 0);
           await shot("first-mac");
-          await button("Set up this Mac").click();
-          await text("Finish later in Devices").waitFor();
+          await button("Continue").click();
+          await text("Allow Computer Use").waitFor();
           await shot("first-macos");
           assert.deepEqual(errors, []);
           return { screens: count };

@@ -85,7 +85,7 @@ describe("safe client issues", () => {
     ],
     [
       "computer-app-installation-invalid",
-      "Opensteer couldn't read this app's installation. Update Opensteer on your main computer.",
+      "Opensteer couldn't read this app's installation. Update Opensteer on the computer your agents run on.",
     ],
   ])("explains a computer app refusal (%s)", (reason, detail) => {
     const error = new HostClientRequestError({
@@ -250,7 +250,7 @@ describe("safe client issues", () => {
         }),
       ).toEqual({
         title: "Mac mini is asleep",
-        detail: "Opensteer continues when it wakes.",
+        detail: "Wake it to use your agents.",
         action: null,
       });
       const remoteAsleep = {
@@ -571,26 +571,66 @@ describe("the main computer while it is asleep", () => {
     showInterruption: true,
   } as const;
 
+  const asleepHelp = {
+    label: "Can’t wake it?",
+    tips: [
+      "Check that it’s on and connected to the internet.",
+      "Open Opensteer on it.",
+      "To keep agents running, stop it from sleeping in its settings.",
+    ],
+  };
+  const paused = {
+    title: "Opensteer is paused on Tim's MacBook Pro",
+    detail: "Opensteer was signed out there. Sign in on it again to start your agents.",
+    waiting: "Sends when you sign in on Tim's MacBook Pro",
+    help: {
+      label: "Not near it?",
+      tips: [
+        "Your tasks and files are safe on it.",
+        "Your agents start again as soon as you sign in there with this same account.",
+      ],
+    },
+  };
+
   it("says one thing by its real name, and what a waiting message says", () => {
     expect(mainComputerAwayWords("Tim's MacBook Pro")).toEqual({
       title: "Tim's MacBook Pro is asleep",
-      detail: "Opensteer continues when it wakes.",
+      detail: "Wake it to use your agents.",
       waiting: "Sends when Tim's MacBook Pro wakes",
+      help: asleepHelp,
     });
-    expect(mainComputerAwayWords(null)).toEqual({
+    expect(mainComputerAwayWords(null)).toMatchObject({
       title: "Your computer is asleep",
-      detail: "Opensteer continues when it wakes.",
       waiting: "Sends when your computer wakes",
     });
-    expect(mainComputerAwayWords("Tim's MacBook Pro", true)).toEqual({
-      title: "Tim's MacBook Pro is signed out",
-      detail: "Sign in on Tim's MacBook Pro to continue.",
-      waiting: "Sends when you sign in on Tim's MacBook Pro",
-    });
-    expect(mainComputerAwayWords(null, true)).toEqual({
-      title: "Your computer is signed out",
-      detail: "Sign in on your computer to continue.",
+    expect(mainComputerAwayWords("Tim's MacBook Pro", true)).toEqual(paused);
+    expect(mainComputerAwayWords(null, true)).toMatchObject({
+      title: "Opensteer is paused on your computer",
       waiting: "Sends when you sign in on your computer",
+    });
+    // Signing in again there is with this same account, never named inside a sentence.
+    expect(JSON.stringify(mainComputerAwayWords("Tim's MacBook Pro", true))).not.toContain("@");
+  });
+
+  it("never says a Cloud Computer or a server sleeps", () => {
+    for (const signedOut of [false, true])
+      expect(mainComputerAwayWords("k7q2", signedOut, { home: "cloud" })).toEqual({
+        title: "Your Cloud Computer isn’t responding",
+        detail: "It may be restarting. Try again in a minute.",
+        waiting: "Sends when your Cloud Computer responds",
+        help: {
+          label: "Still not working?",
+          tips: [
+            "Your tasks and files are safe.",
+            "If this keeps happening, contact support from opensteer.com/help.",
+          ],
+        },
+      });
+    expect(mainComputerAwayWords("build-box", false, { home: "server" })).toMatchObject({
+      title: "Can’t reach build-box",
+      detail: "It may be off or offline. Try again in a minute.",
+      waiting: "Sends when build-box is back",
+      help: { label: "Still not working?" },
     });
   });
 
@@ -600,16 +640,15 @@ describe("the main computer while it is asleep", () => {
       "Tim's MacBook Pro is asleep",
     );
     expect(mainComputerAwayFor({ ...state, asleep: false })).toBeNull();
-    expect(mainComputerAwayFor({ ...state, asleep: false, signedOut: true })).toEqual({
-      title: "Tim's MacBook Pro is signed out",
-      detail: "Sign in on Tim's MacBook Pro to continue.",
-      waiting: "Sends when you sign in on Tim's MacBook Pro",
-    });
-    expect(mainComputerAwayFor({ ...state, signedOut: true })).toEqual({
-      title: "Tim's MacBook Pro is signed out",
-      detail: "Sign in on Tim's MacBook Pro to continue.",
-      waiting: "Sends when you sign in on Tim's MacBook Pro",
-    });
+    expect(mainComputerAwayFor({ ...state, asleep: false, signedOut: true })).toEqual(paused);
+    expect(mainComputerAwayFor({ ...state, signedOut: true })).toEqual(paused);
+    // Seen awake by the Account or not, a Cloud Computer that doesn't answer isn't responding.
+    expect(mainComputerAwayFor({ ...state, asleep: false }, { home: "cloud" })?.title).toBe(
+      "Your Cloud Computer isn’t responding",
+    );
+    expect(mainComputerAwayFor(state, { home: "server" })?.title).toBe(
+      "Can’t reach Tim's MacBook Pro",
+    );
     expect(mainComputerAwayFor({ ...state, showInterruption: false })).toBeNull();
     expect(mainComputerAwayFor({ ...state, phase: "ready" })).toBeNull();
     expect(mainComputerAwayFor({ ...state, route: "same-computer" })).toBeNull();
@@ -635,7 +674,7 @@ it.each(["unknown-method", "unsupported"])(
     for (const operation of ["read", "action"] as const) {
       const issue = clientIssue(failure, { operation, label: "Voice" });
       expect(presentClientIssue(issue!)).toMatchObject({
-        title: "This feature isn’t available on your main computer.",
+        title: "This feature isn’t available on the computer your agents run on.",
         action: null,
       });
     }

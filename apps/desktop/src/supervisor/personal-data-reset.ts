@@ -8,7 +8,7 @@ import {
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { syncDirectory } from "@opensteer/shared/privateFiles";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
-import { lstat, rename } from "node:fs/promises";
+import { lstat, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -21,6 +21,7 @@ import {
   ProtectedJsonFile,
   type DesktopSecretCryptography,
 } from "../secrets/protected-json-file.js";
+import type { DesktopPrivateFilesystem } from "../secrets/desktop-private-files.js";
 
 const JournalSchema = z.strictObject({
   version: z.literal(1),
@@ -36,49 +37,54 @@ export interface PersonalOldDataState {
   readonly entries: readonly { readonly source: string; readonly destination: string }[];
 }
 
-/** Only the supervisor may call execute, after its existing shutdown has completed. */
+/**
+ * Sets this computer's own Opensteer aside: its folders and records move beside where they were,
+ * and the records it shares with other places (the catalog of places and the saved sign-ins) are
+ * written back without it. It never starts anything afterwards: once it is set aside this
+ * computer has no Opensteer of its own, and only the person's choice makes another.
+ *
+ * Only the supervisor may call execute, after its existing shutdown has completed.
+ */
 export class PersonalDataReset {
   readonly #root: string;
   readonly #cryptography: DesktopSecretCryptography;
+  readonly #privateFiles: DesktopPrivateFilesystem;
   readonly #queue = new MutationQueue();
   readonly #afterRename: ((index: number) => Promise<void>) | undefined;
   constructor(options: {
     dataDirectory: string;
     cryptography: DesktopSecretCryptography;
+    /**
+     * The writer every launch reads these records back through. The records written back here
+     * go through it too, so they carry the protection that reader requires (on Windows, an
+     * explicit access list that inherits nothing), never a plain file's.
+     */
+    privateFiles: DesktopPrivateFilesystem;
     afterRename?: (index: number) => Promise<void>;
   }) {
     this.#root = path.resolve(options.dataDirectory);
     this.#cryptography = options.cryptography;
+    this.#privateFiles = options.privateFiles;
     this.#afterRename = options.afterRename;
   }
 
   async plan(deploymentId: DeploymentId): Promise<PersonalOldDataState> {
     const pending = await this.#read();
-    const journal =
-      pending && !pending.complete
-        ? pending
-        : {
-            version: 1 as const,
-            deploymentId,
-            resetId: randomUUID(),
-            next: 0,
-            complete: false,
-          };
+    const journal = pending ?? {
+      version: 1 as const,
+      deploymentId,
+      resetId: randomUUID(),
+      next: 0,
+      complete: false,
+    };
     if (journal.deploymentId !== deploymentId)
       throw new Error("Another Personal reset is pending.");
     return this.#plan(journal);
   }
 
-  async needsFreshStart(): Promise<boolean> {
-    const journal = await this.#read();
-    return (
-      journal !== null && !(await exists(path.join(this.#root, "personal-deployment.v1.json")))
-    );
-  }
-
   async pending(): Promise<PersonalOldDataState | null> {
     const journal = await this.#read();
-    return journal && !journal.complete ? this.#plan(journal) : null;
+    return journal ? this.#plan(journal) : null;
   }
 
   execute(plan: PersonalOldDataState): Promise<void> {
@@ -87,15 +93,14 @@ export class PersonalDataReset {
       const existing = await this.#read();
       const resetId = plan.entries[0]?.destination.split(".set-aside-")[1];
       const journal =
-        existing && !existing.complete
-          ? existing
-          : JournalSchema.parse({
-              version: 1,
-              deploymentId: plan.deploymentId,
-              resetId,
-              next: 0,
-              complete: false,
-            });
+        existing ??
+        JournalSchema.parse({
+          version: 1,
+          deploymentId: plan.deploymentId,
+          resetId,
+          next: 0,
+          complete: false,
+        });
       if (JSON.stringify(this.#plan(journal)) !== JSON.stringify(plan))
         throw new Error("Personal reset plan changed.");
       // The durable intent precedes every rename; source/destination presence closes the crash window.
@@ -114,8 +119,9 @@ export class PersonalDataReset {
         await this.#write(journal);
       }
       await this.#restoreOtherConnections(plan);
-      journal.complete = true;
-      await this.#write(journal);
+      // Finished: the record of it goes. It says nothing to any later launch.
+      await rm(this.#journalPath(), { force: true });
+      await syncDirectory(this.#root);
     });
   }
 
@@ -156,7 +162,7 @@ export class PersonalDataReset {
       )
         ? state.selectedDeploymentId
         : (deployments[0]?.authority.document.deploymentId ?? null);
-      await replacePrivateFileAtomically(
+      await this.#privateFiles.writeFileAtomic(
         catalog.source,
         JSON.stringify(
           DeploymentCatalogSchema.parse({
@@ -170,7 +176,7 @@ export class PersonalDataReset {
       );
     }
     const auth = plan.entries[3]!;
-    const protectedFile = (filePath: string) =>
+    const protectedFile = (filePath: string, privateFiles?: DesktopPrivateFilesystem) =>
       new ProtectedJsonFile({
         content: "critical",
         cryptography: this.#cryptography,
@@ -181,11 +187,12 @@ export class PersonalDataReset {
           protectedState: "Desktop authorization state",
           protectedStore: "Desktop authorization store",
         },
+        ...(privateFiles ? { privateFiles } : {}),
         schema: ProtectedAuthStateSchema,
       });
     const state = await protectedFile(auth.destination).read();
     if (state)
-      await protectedFile(auth.source).write({
+      await protectedFile(auth.source, this.#privateFiles).write({
         ...state,
         hosts: state.hosts.filter(({ deploymentId }) => deploymentId !== plan.deploymentId),
       });
@@ -214,10 +221,13 @@ export class PersonalDataReset {
       exposed: () => new Error("Personal reset state is not private."),
     });
   }
+  /** The reset under way, if any. A finished one an earlier app left behind is no reset. */
   async #read(): Promise<Journal | null> {
     await this.#verifyParents();
     const content = await this.#text(this.#journalPath());
-    return content === undefined ? null : JournalSchema.parse(JSON.parse(content));
+    if (content === undefined) return null;
+    const journal = JournalSchema.parse(JSON.parse(content));
+    return journal.complete ? null : journal;
   }
   #write(journal: Journal): Promise<void> {
     return replacePrivateFileAtomically(this.#journalPath(), JSON.stringify(journal));

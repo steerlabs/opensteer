@@ -9,11 +9,24 @@ describe("Account OAuth consent presentation", () => {
 
     expect(accountConsentPresentation(query.toString(), now)).toEqual({
       clientId: "opensteer-desktop",
+      deleting: false,
       grants: [
         { icon: "person", text: "Your email address" },
         { icon: "key", text: "Stay signed in until you sign out" },
-        { icon: "stack", text: "See your Opensteers" },
-        { icon: "plus", text: "Add and change your Opensteers" },
+        { icon: "stack", text: "See your Opensteer" },
+        { icon: "plus", text: "Set up and change your Opensteer" },
+      ],
+    });
+  });
+
+  it("says when the app asks to delete the account", () => {
+    const query = consentQuery();
+    query.set("scope", "openid account:delete");
+    expect(accountConsentPresentation(query.toString(), now)).toMatchObject({
+      deleting: true,
+      grants: [
+        { icon: "person", text: "Who you are" },
+        { danger: true, icon: "trash", text: "Delete your account" },
       ],
     });
   });
@@ -46,6 +59,7 @@ describe("Account OAuth consent presentation", () => {
 
     expect(accountConsentPresentation(query.toString(), now)).toEqual({
       clientId: "opensteer-desktop",
+      deleting: false,
       grants: [
         { icon: "person", text: "Who you are" },
         { icon: "shield", text: "Other Opensteer permissions" },

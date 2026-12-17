@@ -1,4 +1,5 @@
 import type { NativeOAuthIdentity } from "@opensteer/client/auth";
+import type { AccountBrowserTracker } from "./account-browser.js";
 import {
   opensteerMobileIntegrationAuthorizationCallback,
   parseNativeIntegrationAuthorizationCallback,
@@ -56,6 +57,8 @@ export function authorizationSessionOptions(platform?: string): AuthorizationSes
  * build's registered callbacks can open a system authorization session.
  */
 export function createAuthorizationBrowser(options: {
+  /** Told where the account sign-in's browser is (`account-browser.ts`); Home sign-ins aren't. */
+  readonly account?: AccountBrowserTracker;
   readonly broker: { accept(url: string): boolean; settled(): Promise<void> };
   readonly browser: AuthorizationSessionOpener;
   readonly oauth: NativeOAuthIdentity;
@@ -64,22 +67,31 @@ export function createAuthorizationBrowser(options: {
 }): (url: string, callback?: string) => Promise<void> {
   return async (url, callback) => {
     const redirect = authorizationRedirectOf(url, options.oauth, callback);
-    // Host OAuth may federate to the Account immediately after Account OAuth.
-    // Sharing the system browser's cookies turns that second trip into a
-    // redirect instead of asking the person to authenticate twice.
-    const result = await options.browser.openAuthSessionAsync(
-      url,
-      redirect,
-      authorizationSessionOptions(options.platform),
-    );
-    // Typed, so the screen says "cancelled" from the failure's reason, never from its words.
-    if (result.type !== "success") throw new IntegrationAuthorizationCancelledError();
-    if (result.url === undefined || !options.broker.accept(result.url)) {
-      throw new Error("The authorization browser did not return an Opensteer callback.");
+    const tracker = redirect === options.oauth.accountCallback ? options.account : undefined;
+    // Only iOS's authentication session can be closed from the app; Android's module has no
+    // dismissal, and leaving its Custom Tab ends the session by itself.
+    tracker?.opened(options.platform === "ios" ? () => options.browser.dismissAuthSession() : null);
+    try {
+      // Host OAuth may federate to the Account immediately after Account OAuth.
+      // Sharing the system browser's cookies turns that second trip into a
+      // redirect instead of asking the person to authenticate twice.
+      const result = await options.browser.openAuthSessionAsync(
+        url,
+        redirect,
+        authorizationSessionOptions(options.platform),
+      );
+      // Typed, so the screen says "cancelled" from the failure's reason, never from its words.
+      if (result.type !== "success") throw new IntegrationAuthorizationCancelledError();
+      if (result.url === undefined || !options.broker.accept(result.url)) {
+        throw new Error("The authorization browser did not return an Opensteer callback.");
+      }
+      tracker?.returned();
+      // The browser closing is not proof that its code was exchanged and saved.
+      // Keep the sign-in action pending until the broker has delivered the result.
+      await options.broker.settled();
+    } finally {
+      tracker?.closed();
     }
-    // The browser closing is not proof that its code was exchanged and saved.
-    // Keep the sign-in action pending until the broker has delivered the result.
-    await options.broker.settled();
   };
 }
 

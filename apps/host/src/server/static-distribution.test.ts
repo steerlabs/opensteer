@@ -33,7 +33,7 @@ describe("Host static Web distribution", () => {
     expect(asset.headers["content-security-policy"]).toContain("worker-src 'self' blob:");
     expect(asset.headers["permissions-policy"]).toContain("microphone=(self)");
     expect(asset.headers["permissions-policy"]).toContain("camera=()");
-    expect(asset.headers["referrer-policy"]).toBe("no-referrer");
+    expect(asset.headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
 
     const notModified = await app.inject({
       method: "GET",

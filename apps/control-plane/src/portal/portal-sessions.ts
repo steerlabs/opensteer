@@ -45,27 +45,86 @@ export class PortalSessionStore {
     this.#database = database;
   }
 
-  async create(input: {
+  /**
+   * Signs this browser in, in one transaction. The sign-in it held (`replacing`, its cookie's
+   * token) ends, and so does the Account session that proved it, unless that session proves this
+   * sign-in too. The Opensteer tabs the earlier sign-in opened move to the new Account session
+   * when the same person signed in again, and close when it was someone else. A failure anywhere
+   * changes nothing, so the browser's next attempt still finds the sign-in it held.
+   */
+  async signIn(input: {
     readonly accountId: ControlPlaneAccountId;
     readonly accountSessionId: string;
+    readonly replacing?: string | undefined;
     readonly now?: Date;
   }): Promise<IssuedPortalSession> {
+    const accountId = ControlPlaneAccountIdSchema.parse(input.accountId);
+    const later = input.accountSessionId;
+    const replacing = input.replacing ? hashCredential(input.replacing) : undefined;
     const now = input.now ?? new Date();
-    const expiresAt = new Date(now.getTime() + portalSessionLifetimeMilliseconds);
-    const token = `ops_${randomBytes(32).toString("base64url")}`;
-    await this.#database
-      .insertInto("portalSessions")
-      .values({
-        accountId: ControlPlaneAccountIdSchema.parse(input.accountId),
-        accountSessionId: input.accountSessionId,
-        createdAt: now,
-        expiresAt,
-        id: `pss_${crypto.randomUUID()}`,
-        tokenHash: hashCredential(token),
-        updatedAt: now,
-      })
-      .executeTakeFirstOrThrow();
-    return { expiresAt, token };
+    return this.#database.transaction().execute(async (transaction) => {
+      const earlier = replacing
+        ? await transaction
+            .selectFrom("portalSessions")
+            .select(["accountId", "accountSessionId"])
+            .where("tokenHash", "=", replacing)
+            .executeTakeFirst()
+        : undefined;
+      // Account sessions first, in id order, as every revocation takes them; the portal and grant
+      // rows that hang off them come after. A sign-out or another sign-in racing this one waits
+      // here instead of deadlocking with it.
+      const held = await transaction
+        .selectFrom("authSessions")
+        .select(["id", "userId"])
+        .where("id", "in", earlier ? [earlier.accountSessionId, later] : [later])
+        .orderBy("id", "asc")
+        // FOR UPDATE: the earlier session is deleted, and its tabs move to the later one.
+        .forUpdate()
+        .execute();
+      if (replacing && earlier) {
+        await transaction.deleteFrom("portalSessions").where("tokenHash", "=", replacing).execute();
+        if (earlier.accountSessionId !== later) {
+          const samePerson =
+            earlier.accountId === accountId &&
+            held.some(({ id, userId }) => id === later && userId === accountId);
+          if (samePerson) {
+            await transaction
+              .selectFrom("accountHostBrowserGrants")
+              .select("grantId")
+              .where("accountSessionId", "=", earlier.accountSessionId)
+              .orderBy("grantId", "asc")
+              // FOR UPDATE: in id order, before they move.
+              .forUpdate()
+              .execute();
+            await transaction
+              .updateTable("accountHostBrowserGrants")
+              .set({ accountSessionId: later })
+              .where("accountSessionId", "=", earlier.accountSessionId)
+              .execute();
+          }
+          await transaction
+            .deleteFrom("authSessions")
+            .where("id", "=", earlier.accountSessionId)
+            .where("userId", "=", earlier.accountId)
+            .execute();
+        }
+      }
+      const expiresAt = new Date(now.getTime() + portalSessionLifetimeMilliseconds);
+      const token = `ops_${randomBytes(32).toString("base64url")}`;
+      await transaction
+        .insertInto("portalSessions")
+        .values({
+          accountId,
+          accountSessionId: later,
+          createdAt: now,
+          expiresAt,
+          id: `pss_${crypto.randomUUID()}`,
+          tokenHash: hashCredential(token),
+          updatedAt: now,
+        })
+        .executeTakeFirstOrThrow();
+      return { expiresAt, token };
+    });
   }
 
   /** Reads a live session and slides its expiry at most once a day. */
@@ -108,20 +167,27 @@ export class PortalSessionStore {
     return { ...resolved, expiresAt: slid };
   }
 
-  /** Deletes one session and reports what it proved, for sign-out. */
-  async delete(token: string): Promise<
-    | {
-        readonly accountId: ControlPlaneAccountId;
-        readonly accountSessionId: string;
-      }
-    | undefined
-  > {
-    const deleted = await this.#database
-      .deleteFrom("portalSessions")
-      .where("tokenHash", "=", hashCredential(token))
-      .returning(["accountId", "accountSessionId"])
+  /**
+   * Signs this browser out: ends the Account session that proved its sign-in. It is one
+   * statement, so it happens whole or not at all, and the database's cascade takes with it every
+   * portal sign-in that session proved and every Opensteer tab it opened.
+   */
+  async signOut(token: string): Promise<boolean> {
+    const tokenHash = hashCredential(token);
+    const ended = await this.#database
+      .deleteFrom("authSessions")
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("portalSessions")
+            .select("portalSessions.id")
+            .whereRef("portalSessions.accountSessionId", "=", "authSessions.id")
+            .whereRef("portalSessions.accountId", "=", "authSessions.userId")
+            .where("portalSessions.tokenHash", "=", tokenHash),
+        ),
+      )
       .executeTakeFirst();
-    return deleted;
+    return ended.numDeletedRows > 0n;
   }
 
   async purgeExpired(now = new Date()): Promise<number> {

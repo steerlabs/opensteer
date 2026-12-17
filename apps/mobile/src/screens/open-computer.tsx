@@ -3,30 +3,45 @@ import { accountSignInProviderLabel } from "@opensteer/core";
 import { useState, type ReactNode } from "react";
 import { ActivityIndicator, Modal, ScrollView, StyleSheet } from "react-native";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import { useOptionalMobileNotifications } from "../ui/notifications-context.js";
 import { ActionLine } from "../ui/action-line.js";
 import { AppText, DisplayTitle, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
 import { color, space } from "../theme.js";
+import { useCloudComputerIds } from "./cloud-computer-ids.js";
+import { signOutOfAccount } from "./phone-sign-out.js";
 
 /**
  * Visible above any selected computer: a link must never silently disappear. At the largest text
  * sizes it scrolls, so every answer can be reached, and its title grows only as far as
- * `displayFontScaleLimit`, where its widest word fits the narrowest phone.
+ * `displayFontScaleLimit`, where its widest word fits the narrowest phone. The link is the
+ * client's; this sheet shows it, with its own progress and failure line.
  */
 export function OpenComputer(): ReactNode {
   const client = useMobileClient();
-  const { pendingComputer: pending, account, signInHint } = useMobileState();
+  const notifications = useOptionalMobileNotifications();
+  const cloudIds = useCloudComputerIds();
+  const { pendingComputer: pending, account, accountSignIn, signInHint } = useMobileState();
   const [failure, setFailure] = useState<string | null>(null);
-  const [signingIn, setSigningIn] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  // The client's, whichever screen started it: Home's "Sign in with … instead" included.
+  const signingIn = accountSignIn !== null;
   // An account with no Opensteer at all is the empty-account screen's to explain: it carries
   // the provider the Mac's link hinted and the way to sign in with it instead.
   if (pending === null || pending.status === "empty-account") return null;
-  const run = (operation: () => Promise<void>, failed: string): void => {
+  const run = (operation: () => Promise<void>, failed: string): Promise<void> => {
     setFailure(null);
-    void operation().catch((error: unknown) => {
+    return operation().catch((error: unknown) => {
       // Nothing to say to someone who cancelled.
       if (clientIssue(error, { operation: "action", label: failed }) !== null) setFailure(failed);
     });
   };
+  // The one account sign-out, to go on opening this computer with a different account: the
+  // client keeps the link, and it waits at Sign in once the account has signed out.
+  const switchAccount = (): void =>
+    signOutOfAccount({ client, notifications, cloudIds, continueOpening: true }, (signOut) => {
+      setSigningOut(true);
+      void run(signOut, "Couldn't sign out. Try again.").finally(() => setSigningOut(false));
+    });
   return (
     <Modal
       animationType="slide"
@@ -43,20 +58,15 @@ export function OpenComputer(): ReactNode {
               </AppText>
             ) : null}
             <PrimaryButton
-              label="Sign in"
+              busy={signingIn}
               disabled={!account.account.available || signingIn}
-              onPress={() => {
-                setSigningIn(true);
-                run(async () => {
-                  try {
-                    await client.signInAccount(
-                      signInHint ? { providerHint: signInHint } : undefined,
-                    );
-                  } finally {
-                    setSigningIn(false);
-                  }
-                }, "Couldn't sign in. Try again.");
-              }}
+              label={signingIn ? "Signing in…" : "Sign in"}
+              onPress={() =>
+                void run(
+                  () => client.signInAccount(signInHint ? { providerHint: signInHint } : undefined),
+                  "Couldn't sign in. Try again.",
+                )
+              }
             />
           </>
         ) : pending.status === "finding" ? (
@@ -74,15 +84,21 @@ export function OpenComputer(): ReactNode {
                   : "Your computer could not be found. Try again."}
             </AppText>
             <PrimaryButton
+              disabled={signingOut}
               label="Try again"
               onPress={() =>
-                run(() => client.retryOpenComputer(), "Couldn't look for your computer. Try again.")
+                void run(
+                  () => client.retryOpenComputer(),
+                  "Couldn't look for your computer. Try again.",
+                )
               }
             />
             {pending.status === "not-listed" ? (
               <SecondaryButton
+                busy={signingOut}
+                disabled={signingOut}
                 label="Use a different account"
-                onPress={() => run(() => client.signOutAccount(), "Couldn't sign out. Try again.")}
+                onPress={switchAccount}
               />
             ) : null}
           </>

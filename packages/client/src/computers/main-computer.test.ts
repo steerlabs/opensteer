@@ -1,9 +1,14 @@
-import { CloudComputerIdSchema, type CloudComputerView } from "@opensteer/control-plane-protocol";
+import {
+  cantOpenText,
+  CloudComputerIdSchema,
+  type CloudComputerView,
+} from "@opensteer/control-plane-protocol";
 import { MachineSummarySchema, type MachineSummary } from "@opensteer/protocol";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { describe, expect, it } from "vitest";
 import { mockMainComputerStatus } from "../mock/mock-host-client.js";
 import {
+  cantOpenWords,
   mainComputerChangeConsequences,
   mainComputerChoices,
   mainComputerCopy,
@@ -96,7 +101,7 @@ describe("Opensteer moving or paused", () => {
   it("says once, on the old main computer, where Opensteer now runs", () => {
     expect(mainComputerHold(status("moved"))).toBeNull();
     expect(mainComputerMovedLine(status("moved"))).toBe(
-      "Opensteer now runs on Alex's MacBook Pro. This Mac is one of your devices.",
+      "Opensteer now runs on Alex's MacBook Pro. This computer is one of your devices.",
     );
     expect(mainComputerMovedLine(status("ok"))).toBeNull();
   });
@@ -142,9 +147,9 @@ describe("Change main computer", () => {
       ["Get a Cloud Computer", true],
     ]);
     expect(list.map(({ detail }) => detail).slice(0, 4)).toEqual([
-      "Linux · Online",
-      "Windows · Online",
-      "Mac · Online",
+      "Linux · Awake",
+      "Windows · Awake",
+      "Mac · Awake",
       "Asleep. Wake it to choose it.",
     ]);
     expect(list[1]!.target).toEqual({ kind: "device", deviceId: "dev_windows" });
@@ -155,7 +160,7 @@ describe("Change main computer", () => {
   it("always ends with a Cloud Computer: the one waiting for Opensteer, else Get one", () => {
     expect(choices().at(-1)).toMatchObject({
       kind: "get-cloud-computer",
-      detail: "Always on, even when your Mac sleeps",
+      detail: "Always on, even when your computer sleeps",
       target: null,
     });
     const waiting = {
@@ -206,20 +211,20 @@ describe("the words people see", () => {
   });
 });
 
-describe("Opensteer held while moving onto this Mac", () => {
+describe("Opensteer held while moving onto this computer", () => {
   it("says each reason apart, with what to do next", () => {
     expect(moveHereProblemLine("download")).toBe(
       "Opensteer didn’t arrive intact, even after downloading it again. Try again, or cancel and it stays where it is.",
     );
     expect(moveHereProblemLine("space", 2_400_000_000)).toBe(
-      "This Mac needs at least 2.4 GB free to finish. Free up space and this continues by itself.",
+      "This computer needs at least 2.4 GB free to finish. Free up space and this continues by itself.",
     );
     expect(moveHereProblemLine("space", 350_200_000)).toContain("at least 351 MB free");
     expect(moveHereProblemLine("space", null)).toBe(
-      "This Mac is out of space. Free up space and this continues by itself.",
+      "This computer is out of space. Free up space and this continues by itself.",
     );
     expect(moveHereProblemLine("start")).toBe(
-      "Opensteer couldn’t start on this Mac. It keeps trying. If this doesn’t clear up, restart this Mac.",
+      "Opensteer couldn’t start on this computer. It keeps trying. If this doesn’t clear up, restart this computer.",
     );
     expect(moveHereProblemLine("account")).toBe(
       "Can’t reach the computer Opensteer is moving from, or your account. Keep that computer on and awake. Opensteer keeps trying.",
@@ -237,6 +242,81 @@ describe("what happens to the computer Opensteer leaves", () => {
       })[1],
     ).toBe(
       "Your Cloud Computer is deleted and its subscription ends. If you have a Linux workspace, its files, installed software and workers are deleted too. Save any work you need to another computer first.",
+    );
+  });
+});
+
+describe("Why the account's Opensteer can't open", () => {
+  it("never calls a Cloud Computer or a server asleep", () => {
+    expect(cantOpenWords(null, { cantOpen: "not-responding", kind: "cloud" }).title).toBe(
+      "Your Cloud Computer isn’t responding",
+    );
+    expect(cantOpenWords("Studio", { cantOpen: "unreachable", kind: "server" }).title).toBe(
+      "Can’t reach Studio",
+    );
+    expect(cantOpenWords(null, { cantOpen: "cloud-stopped", kind: "cloud" })).toMatchObject({
+      title: "Your Cloud Computer is stopped",
+      waiting: "Sends when your Cloud Computer is on again",
+    });
+  });
+
+  it("tells a computer nothing can reach to open Opensteer on it, not to wake it", () => {
+    const words = cantOpenWords("Studio", { cantOpen: "unreachable", kind: "computer" });
+    expect(words).toMatchObject({
+      title: "Studio can’t be reached",
+      detail: "Open Opensteer on it and sign in with this same account.",
+      waiting: "Sends when Studio can be reached",
+    });
+    expect(JSON.stringify(words)).not.toMatch(/asleep|wake/i);
+    expect(cantOpenWords(null, { cantOpen: "unreachable", kind: "computer" }).title).toBe(
+      "Your computer can’t be reached",
+    );
+  });
+
+  it("settles on a reason when the list didn't give one, by what it runs on", () => {
+    const reason = (known: Parameters<typeof cantOpenWords>[1]) =>
+      cantOpenWords("Studio", known).cantOpen;
+    expect(reason({ kind: "cloud" })).toBe("not-responding");
+    expect(reason({ kind: "server" })).toBe("unreachable");
+    expect(reason({ kind: "computer" })).toBe("asleep");
+    expect(reason({ cantOpen: null, kind: "computer" })).toBe("asleep");
+    // The list's reason wins over a guess, and Opensteer signed out there wins over both.
+    expect(reason({ cantOpen: "cloud-stopped", kind: "cloud" })).toBe("cloud-stopped");
+    expect(reason({ cantOpen: "asleep", kind: "computer", signedOut: true })).toBe("paused");
+  });
+
+  it("says a stopped Cloud Computer's own reason, and where to get help when one doesn't answer", () => {
+    expect(
+      cantOpenWords(null, {
+        cantOpen: "cloud-stopped",
+        cloudReason: "The last payment didn’t go through.",
+        kind: "cloud",
+      }).detail,
+    ).toBe("The last payment didn’t go through.");
+    expect(cantOpenWords(null, { cantOpen: "cloud-stopped", kind: "cloud" }).detail).toBe(
+      "Its page in your account says why, and how to start it again.",
+    );
+    expect(cantOpenWords(null, { kind: "cloud" }).help.tips).toContain(
+      "If this keeps happening, contact support from opensteer.com/help.",
+    );
+  });
+
+  it("says what the website says, naming the computer as this app safely can", () => {
+    const words = cantOpenWords("A name much too long to say", { kind: "server" });
+    expect(words).toEqual({
+      ...cantOpenText("unreachable", "server", {
+        name: { start: "Your computer", within: "your computer" },
+      }),
+      cantOpen: "unreachable",
+    });
+  });
+
+  it("keeps the asleep and paused words for a person's computer", () => {
+    expect(cantOpenWords("Studio", { cantOpen: "asleep", kind: "computer" }).title).toBe(
+      "Studio is asleep",
+    );
+    expect(cantOpenWords("Studio", { cantOpen: "paused", kind: "computer" }).title).toBe(
+      "Opensteer is paused on Studio",
     );
   });
 });

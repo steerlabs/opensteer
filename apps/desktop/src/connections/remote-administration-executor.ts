@@ -42,6 +42,12 @@ export function accountLinkProgressDetail(status: DesktopPersonalAccountLinkStat
   if (status.status === "activating") return "Adding this computer to your account…";
   return null;
 }
+interface OperationResult {
+  readonly operationId: string;
+  readonly state: "succeeded" | "failed";
+  readonly detail: string | null;
+}
+
 /** Executes durable Host intent independently of the device that requested it. */
 export class DesktopRemoteAdministrationExecutor {
   readonly #supervisor: DesktopSupervisor;
@@ -54,8 +60,9 @@ export class DesktopRemoteAdministrationExecutor {
   #stopped = false;
   #running: string | null = null;
   #queued: PersonalRemoteAdministrationOperation | null = null;
-  #result: { operationId: string; state: "succeeded" | "failed"; detail: string | null } | null =
-    null;
+  #result: OperationResult | null = null;
+  /** Who waits for an operation this executor will carry out, by its id. */
+  readonly #waiting = new Map<string, Set<(result: OperationResult) => void>>();
 
   constructor(options: {
     supervisor: DesktopSupervisor;
@@ -84,6 +91,30 @@ export class DesktopRemoteAdministrationExecutor {
   stop(): void {
     this.#stopped = true;
     this.#unsubscribe();
+  }
+
+  /**
+   * Resolves with how the operation `operationId` ended once this executor has carried it out,
+   * or rejects after `timeoutMs` (the Host may not have handed it over yet, or this app's
+   * supervisor may be away). Waiting changes nothing about the operation itself.
+   */
+  settled(operationId: string, timeoutMs: number): Promise<OperationResult> {
+    if (this.#result?.operationId === operationId) return Promise.resolve(this.#result);
+    return new Promise((resolve, reject) => {
+      const waiters = this.#waiting.get(operationId) ?? new Set();
+      this.#waiting.set(operationId, waiters);
+      const done = (result: OperationResult) => {
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        waiters.delete(done);
+        if (waiters.size === 0) this.#waiting.delete(operationId);
+        reject(new Error("The change was not carried out in time."));
+      }, timeoutMs);
+      timer.unref?.();
+      waiters.add(done);
+    });
   }
   #send(progress: {
     operationId: string;
@@ -119,7 +150,13 @@ export class DesktopRemoteAdministrationExecutor {
       };
     } finally {
       this.#running = null;
-      if (this.#result) this.#send(this.#result);
+      if (this.#result) {
+        this.#send(this.#result);
+        const result = this.#result;
+        const waiters = this.#waiting.get(result.operationId);
+        this.#waiting.delete(result.operationId);
+        for (const resolve of waiters ?? []) resolve(result);
+      }
       void this.#drain();
     }
   }

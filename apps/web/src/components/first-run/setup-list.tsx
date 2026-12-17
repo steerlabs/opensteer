@@ -2,11 +2,10 @@ import type { ReactNode } from "react";
 import { Icon } from "../icon.js";
 
 /**
- * The three things a person sets up, drawn the same way wherever they appear:
- * the first-run screen and the window before the app has started. A row names
- * a real thing — this Mac, the AI that does the work, a phone — says how it
- * stands in a word or two, and offers at most one action. Anything longer than
- * that opens inside the row.
+ * What a person sets up, drawn the same way wherever it appears: the first-run
+ * screen and the window before the app has started. A row names
+ * a real thing — this computer, a permission — says how it stands in a word or
+ * two, and offers at most one action.
  */
 export function SetupList({
   children,
@@ -25,66 +24,33 @@ export function SetupList({
 export type SetupRowTone = "attention" | "idle" | "missing" | "ready" | "waiting";
 
 export function SetupRow({
-  as = "div",
-  checked,
-  children,
   detail,
   icon,
-  onClick,
-  role,
   title,
   tone = "idle",
   trailing,
 }: {
-  /** A row that is itself the action — a choice, or a door to more — is a button. */
-  readonly as?: "button" | "div";
-  /** For a choice: whether it is the chosen one. */
-  readonly checked?: boolean;
-  /** Content the row opens to show: choices, a code to scan. */
-  readonly children?: ReactNode;
   readonly detail?: ReactNode;
-  /** Absent for a row with no mark, such as a choice of how to connect. */
+  /** Absent for a row with no mark. */
   readonly icon?: ReactNode;
-  readonly onClick?: () => void;
-  readonly role?: "radio";
   readonly title: ReactNode;
   readonly tone?: SetupRowTone;
   readonly trailing?: ReactNode;
 }) {
-  const content = (
-    <>
-      {icon ? (
-        <span aria-hidden className="setup-row__icon">
-          {icon}
-        </span>
-      ) : null}
-      <span className="setup-row__text">
-        <span className="setup-row__title">{title}</span>
-        {detail ? <span className="setup-row__detail">{detail}</span> : null}
-      </span>
-      {trailing ? <span className="setup-row__trailing">{trailing}</span> : null}
-    </>
-  );
   return (
-    <li
-      className={`setup-row setup-row--${tone}${children ? " setup-row--open" : ""}${
-        checked ? " setup-row--checked" : ""
-      }`}
-    >
-      {as === "button" ? (
-        <button
-          aria-checked={role === "radio" ? checked === true : undefined}
-          className="setup-row__main setup-row__main--button"
-          onClick={onClick}
-          role={role}
-          type="button"
-        >
-          {content}
-        </button>
-      ) : (
-        <div className="setup-row__main">{content}</div>
-      )}
-      {children ? <div className="setup-row__more">{children}</div> : null}
+    <li className={`setup-row setup-row--${tone}`}>
+      <div className="setup-row__main">
+        {icon ? (
+          <span aria-hidden className="setup-row__icon">
+            {icon}
+          </span>
+        ) : null}
+        <span className="setup-row__text">
+          <span className="setup-row__title">{title}</span>
+          {detail ? <span className="setup-row__detail">{detail}</span> : null}
+        </span>
+        {trailing ? <span className="setup-row__trailing">{trailing}</span> : null}
+      </div>
     </li>
   );
 }

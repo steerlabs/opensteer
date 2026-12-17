@@ -67,6 +67,15 @@ describe("Settings opens over the workspace and closes onto it exactly as it was
   const settingsDialog = () => document.querySelector<HTMLElement>(".dialog--large");
   const closeSettings = () =>
     click(element('.dialog--large > .dialog__header button[aria-label="Close"]'));
+  /** Settings from the sidebar: the signed-in person's account menu holds it. */
+  async function openSettingsFromSidebar() {
+    await click(element(".sidebar__me"));
+    const settings = [
+      ...document.querySelectorAll<HTMLElement>('.sidebar__me-menu [role="menuitem"]'),
+    ].find((item) => item.textContent === "Settings");
+    if (!settings) throw new Error("No Settings in the account menu");
+    await click(settings);
+  }
   async function press(target: EventTarget, init: KeyboardEventInit) {
     await act(async () => {
       target.dispatchEvent(
@@ -234,7 +243,7 @@ describe("Settings opens over the workspace and closes onto it exactly as it was
     );
     expect(document.querySelector(".place")).toBeNull();
 
-    await click(element(".sidebar__settings"));
+    await openSettingsFromSidebar();
     expect(settingsDialog()).not.toBeNull();
     const beforeClose = history.length;
     await closeSettings();
@@ -299,7 +308,7 @@ describe("Settings opens over the workspace and closes onto it exactly as it was
 
   it("follows the workspace's own address beneath it without closing", async () => {
     await mount((source) => `/${tabSearch(pageTab(source))}`);
-    await click(element(".sidebar__settings"));
+    await openSettingsFromSidebar();
     const dialog = settingsDialog();
     // The workspace replaces its own entry (a closed tab's place succeeding, say): that moves the
     // address beneath Settings, and Settings stays.

@@ -87,7 +87,11 @@ export async function turnOnDeviceAccess(
   throw new Error("It changed on another device. Look again and try once more.");
 }
 
-/** Makes a device's switches match a setup's choices, whatever an earlier enrollment applied. */
+/**
+ * Makes a device's switches match a setup's choices, whatever an earlier enrollment applied. A
+ * device that is off takes them whole. One already on, from Devices or by an earlier attempt, is
+ * only narrowed: what was turned off on it stays off. Answers with what the device then allows.
+ */
 export async function applyDeviceAccess(
   client: Pick<HostClient, "getSnapshot" | "refresh" | "updateMachineAccess">,
   machineId: string,
@@ -103,24 +107,28 @@ export async function applyDeviceAccess(
       .machines.find((machine) => machine.id === machineId)?.access;
     if (!access) throw new Error("This device’s access couldn’t be confirmed. Try again.");
     const current = deviceAccess(access.policy);
-    const wantedAgents = wanted.agents ?? current.agents;
+    const browser = wanted.browser && (!current.use || current.browser);
+    const apps = wanted.apps && (!current.use || current.apps);
+    const files = wanted.files && (!current.use || current.files);
+    const agents =
+      wanted.agents === undefined ? undefined : wanted.agents && (!current.use || current.agents);
     if (
       current.use === wantedUse &&
-      current.browser === wanted.browser &&
-      current.apps === wanted.apps &&
-      current.files === wanted.files &&
-      current.agents === wantedAgents
+      current.browser === browser &&
+      current.apps === apps &&
+      current.files === files &&
+      (agents === undefined || current.agents === agents)
     )
       return current;
     const result = await client.updateMachineAccess({
       deviceId: machineId,
       expectedRevision: access.revision,
       policy: {
-        ...withDeviceSwitch(access.policy, "files", wanted.files),
+        ...withDeviceSwitch(access.policy, "files", files),
         use: wantedUse,
-        browser: wanted.browser,
-        apps: wanted.apps,
-        ...(wanted.agents === undefined ? {} : { agents: wanted.agents }),
+        browser,
+        apps,
+        ...(agents === undefined ? {} : { agents }),
       },
     });
     if (result.outcome === "updated") {

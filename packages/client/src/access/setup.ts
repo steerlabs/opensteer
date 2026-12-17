@@ -257,13 +257,15 @@ export function setupAccessChanges(
   if (apps?.own) changes.push({ kind: "apps", deviceId, rule: apps.own });
   for (const { app, rule } of apps?.set ?? []) changes.push({ kind: "app", deviceId, app, rule });
   if (screen?.own) changes.push({ kind: "screen", deviceId, rule: screen.own });
-  if (files && !files.alwaysOn && (files.own || files.folders.length || files.runTasks)) {
+  // Tasks can run here only beside all files and commands, so only then is that chosen, on or off.
+  const tasks = files?.rule === "allow";
+  if (files && !files.alwaysOn && (files.own || files.folders.length || tasks)) {
     changes.push({
       kind: "files",
       deviceId,
       rule: files.own,
       folders: files.folders,
-      runTasks: files.runTasks,
+      ...(tasks ? { runTasks: files.runTasks } : {}),
     });
   }
   for (const plugin of view.plugins) {
@@ -285,6 +287,67 @@ export function setupAccessChanges(
   }
   changes.push({ kind: "device", deviceId, access });
   return changes;
+}
+
+/**
+ * The app and file choices the Home holds on a computer set up again that the draft's `changes`
+ * don't set, each cleared to follow what is above it: for those the draft is the whole answer. Its
+ * plugins' choices stay, as setup doesn't show them. One change per choice, never a reset, which
+ * would open everything under a computer that is on until the draft's choices were saved again.
+ */
+export function setupClears(
+  current: AccessView,
+  changes: readonly AccessChange[],
+  deviceId: DeviceId,
+): AccessChange[] {
+  const device = current.devices.find((d) => d.deviceId === deviceId);
+  if (!device) return [];
+  const clears: AccessChange[] = [];
+  const { apps, files } = device;
+  if (apps?.own) clears.push({ kind: "apps", deviceId, rule: null });
+  for (const { app } of apps?.set ?? []) clears.push({ kind: "app", deviceId, app, rule: null });
+  if (files && !files.alwaysOn && (files.own || files.folders.length))
+    clears.push({ kind: "files", deviceId, rule: null, folders: [] });
+  const set = new Set(changes.map((change) => accessTargetKey(accessChangeTarget(change))));
+  return clears.filter((clear) => !set.has(accessTargetKey(accessChangeTarget(clear))));
+}
+
+const accessRank = { none: 0, ask: 1, allow: 2 } as const;
+const reachRank = { refuse: 0, selected: 1, ask: 2, allow: 3 } as const;
+
+/**
+ * The order to save `changes` to a device one at a time, so a sequence that stops after any save
+ * leaves nothing on it more open than both before and as chosen. Everything on a device is decided
+ * from the top down, each level no more open where what is above it is narrower: the device's
+ * access, then its rule for apps or for files, then each thing's own choice. So what narrows goes
+ * first, from the top; each thing's own choice next, once nothing above it is more open than
+ * either side; what widens last.
+ */
+export function setupSaveOrder(
+  current: AccessView,
+  changes: readonly AccessChange[],
+  deviceId: DeviceId,
+): AccessChange[] {
+  const before = current.devices.find((d) => d.deviceId === deviceId);
+  if (!before) return [...changes];
+  const access = changes.findLast((change) => change.kind === "device")?.access ?? before.access;
+  const narrows = accessRank[access] < accessRank[before.access];
+  // The device's access while its apps and files rules are saved.
+  const preset = narrows ? access : before.access;
+  const reach = (rule: keyof typeof reachRank | null) =>
+    preset === "none" ? 0 : reachRank[rule ?? preset];
+  const first: AccessChange[] = [];
+  const rules: AccessChange[] = [];
+  const own: AccessChange[] = [];
+  const widen: AccessChange[] = [];
+  const last: AccessChange[] = [];
+  for (const change of changes) {
+    if (change.kind === "device") (narrows ? first : last).push(change);
+    else if (change.kind === "apps" || change.kind === "files")
+      (reach(change.rule) < reach(before[change.kind]?.own ?? null) ? rules : widen).push(change);
+    else own.push(change);
+  }
+  return [...first, ...rules, ...own, ...widen, ...last];
 }
 
 /** A partial setup must not leave the device open while narrower choices are still being saved. */

@@ -77,14 +77,20 @@ it("applies security headers to both vhosts and keeps callback material out of h
     { logger: { stream: { write: (line: string) => lines.push(line) } } },
   );
   try {
-    for (const [host, url, status] of [
-      [publicOrigin.host, "/healthz", 200],
-      [portalOrigin.host, "/open", 200],
-      [portalOrigin.host, "/mac", 302],
-      [portalOrigin.host, `/auth/callback${query}`, 400],
-      [publicOrigin.host, `/v1/oauth-broker/callback/google-calendar-mcp${query}`, 303],
-      [publicOrigin.host, `/v1/unknown${query}`, 404],
-      [publicOrigin.host, `/api/auth/callback/google${query}`, 500],
+    // A route that chose a stricter referrer policy keeps it; everything else is same-origin.
+    for (const [host, url, status, referrerPolicy] of [
+      [publicOrigin.host, "/healthz", 200, "same-origin"],
+      [portalOrigin.host, "/open", 200, "same-origin"],
+      [portalOrigin.host, "/mac", 302, "same-origin"],
+      [portalOrigin.host, `/auth/callback${query}`, 400, "same-origin"],
+      [
+        publicOrigin.host,
+        `/v1/oauth-broker/callback/google-calendar-mcp${query}`,
+        303,
+        "no-referrer",
+      ],
+      [publicOrigin.host, `/v1/unknown${query}`, 404, "same-origin"],
+      [publicOrigin.host, `/api/auth/callback/google${query}`, 500, "same-origin"],
     ] as const) {
       const response = await server.inject({
         url,
@@ -93,7 +99,7 @@ it("applies security headers to both vhosts and keeps callback material out of h
       expect(response.statusCode, response.body).toBe(status);
       expect(response.headers).toMatchObject({
         "strict-transport-security": "max-age=31536000; includeSubDomains",
-        "referrer-policy": "same-origin",
+        "referrer-policy": referrerPolicy,
         "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
         "x-content-type-options": "nosniff",
         "x-frame-options": "DENY",
@@ -343,8 +349,10 @@ describe("hosted OAuth browser launch", () => {
     const response = await server.inject({ method: "GET", url: launchPath });
     expect(response.statusCode).toBe(403);
     expect(response.body).toContain("browser@example.test");
-    expect(response.body).toContain("Switch account");
+    expect(response.body).toContain("Switch to the account Opensteer uses");
+    expect(response.body).toContain('action="/sign-in/google"');
     expect(response.body).toContain('name="switch_account"');
+    expect(response.body).not.toContain("Home");
     expect(response.body).not.toContain("loginHint");
     expect(log.mock.calls).toEqual([
       [{ attemptId, reason: "account-mismatch" }, "Hosted OAuth launch refused"],
@@ -365,9 +373,18 @@ describe("hosted OAuth browser launch", () => {
     const inspectLaunch = vi.fn<() => Promise<{ status: string }>>(async () => ({
       status: "ready",
     }));
+    const signedInAs = `acct_${crypto.randomUUID()}`;
+    const revokeAccountSession = vi.fn(async () => {
+      // The session ends before Better Auth clears the cookie.
+      expect(authHandler).not.toHaveBeenCalled();
+      return true;
+    });
     const server = await createControlPlaneServer({
       auth: {
         $context: Promise.resolve({ authCookies: { sessionToken: { name: "account" } } }),
+        api: {
+          getSession: async () => ({ session: { id: "session-old" }, user: { id: signedInAs } }),
+        },
         handler: authHandler,
       } as never,
       authenticator: {} as never,
@@ -375,7 +392,7 @@ describe("hosted OAuth browser launch", () => {
       hostedOAuthBroker: { inspectLaunch } as never,
       portalOrigin: new URL("https://managed.opensteer.test"),
       publicOrigin,
-      store: {} as never,
+      store: { revokeAccountSession } as never,
     });
     servers.push(server);
     const payload = new URLSearchParams({ return_to: launchPath, switch_account: "1" }).toString();
@@ -399,6 +416,7 @@ describe("hosted OAuth browser launch", () => {
       "account=; Max-Age=0; Path=/",
       "state=synthetic; Path=/",
     ]);
+    expect(revokeAccountSession).toHaveBeenCalledExactlyOnceWith(signedInAs, "session-old");
     const [signOut, signIn] = authHandler.mock.calls.map((call) => call[0]);
     expect(new URL(signOut!.url).pathname).toBe("/api/auth/sign-out");
     expect(signOut!.headers.get("cookie")).toBe("account=old-session");
@@ -439,7 +457,7 @@ describe("hosted OAuth browser launch", () => {
     expect(page.statusCode).toBe(200);
     expect(page.body).toContain('name="return_to"');
     expect(page.body).not.toContain('name="oauth_query"');
-    expect(page.body).toContain("Sign in with the Opensteer account linked to that Home.");
+    expect(page.body).toContain("Sign in with the account you use in Opensteer.");
     expect(page.body).not.toContain("loginHint");
 
     const response = await server.inject({
@@ -549,8 +567,7 @@ describe("hosted OAuth provider callback", () => {
       expect(response.headers["content-security-policy"]).not.toContain("sandbox");
       expect(response.headers["content-security-policy"]).not.toContain("navigate-to");
       expect(response.body).toContain('http-equiv="refresh"');
-      expect(response.body).toContain('class="btn btn--primary"');
-      expect(response.body).toContain("Open Opensteer");
+      expect(response.body).toMatch(/class="btn btn--primary[^"]*" href="[^"]+">Open Opensteer</u);
       expect(response.body).toContain(
         status === "held"
           ? "Finishing in Opensteer"

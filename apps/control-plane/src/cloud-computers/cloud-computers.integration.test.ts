@@ -2314,7 +2314,7 @@ integration("Cloud Computer Account service", () => {
     const cloudRefusal = {
       reason: "account-opensteer-exists",
       message:
-        "Opensteer already runs on another computer. To move it there, choose Change… next to Main computer in Devices.",
+        "Opensteer already runs on another computer. To move it there, open Devices and choose Change… next to Your agents run on.",
     };
 
     it("holds the slot from checkout, through payment and preparation, to the claimed Home", async () => {

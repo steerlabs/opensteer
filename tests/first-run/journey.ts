@@ -164,11 +164,9 @@ async function runTrial(trial: Trial): Promise<FirstRunTrialVerdict> {
     await firstScreen(page, log, directory);
     await signIn(app, page, account.origin);
     await screen(page, desktopFirstScreenWords.whereTitle);
-    // The row's name is its title and its detail: it starts with the title.
+    // This computer is the choice already made; the footer's button confirms it.
     await page
-      .getByRole("button", {
-        name: new RegExp(`^${escaped(desktopFirstScreenWords.onThisMac)}`, "u"),
-      })
+      .getByRole("button", { name: desktopFirstScreenWords.useThisComputer, exact: true })
       .click();
     if (trial === "settled") await homeReady(page);
     await skipToPhoneStep(page);
@@ -263,7 +261,11 @@ async function signIn(app: ElectronApplication, page: Page, accountOrigin: strin
   const authorizeUrl = await openedByPress(
     app as unknown as ElectronAppCalls,
     `${accountOrigin}/api/auth/oauth2/authorize`,
-    () => page.getByRole("button", { name: "Sign in", exact: true }).click(),
+    // Google's way in; the account service's App Review form below it signs the journey in.
+    () =>
+      page
+        .getByRole("button", { name: desktopFirstScreenWords.continueWithGoogle, exact: true })
+        .click(),
     settleMs,
   );
   const { callback } = await signInAtAccount({
@@ -281,7 +283,7 @@ async function homeReady(page: Page): Promise<void> {
   await page.waitForFunction(homeIsReady, undefined, { polling: 250, timeout: settleMs });
 }
 
-/** Through the setup steps, as soon as each appears, to "Use Opensteer from your phone". */
+/** Through the setup steps, as soon as each appears, to the New task page's "Add your phone" card. */
 async function skipToPhoneStep(page: Page): Promise<void> {
   let previous: string | null = null;
   for (let step = 0; step < 6; step += 1) {
@@ -331,11 +333,6 @@ async function phoneStepSettles(page: Page): Promise<string> {
 
 async function screen(page: Page, words: string): Promise<void> {
   await page.getByText(words, { exact: true }).waitFor({ timeout: settleMs });
-}
-
-/** Product words as a pattern that means exactly those words. */
-function escaped(words: string): string {
-  return words.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
 /** A step that never comes fails the trial instead of holding the run until the VM's own limit. */

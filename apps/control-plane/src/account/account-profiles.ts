@@ -64,7 +64,7 @@ export class AccountProfiles {
   async read(
     accountIdInput: ControlPlaneAccountId,
     session?: {
-      readonly sessionId?: string;
+      readonly sessionId?: string | null;
       readonly sessionSignInProvider?: AccountSignInProvider | null;
     },
   ): Promise<AccountSessionProfile> {
@@ -80,7 +80,7 @@ export class AccountProfiles {
     accountIdInput: ControlPlaneAccountId,
     request: UpdateAccountProfileRequest,
     session?: {
-      readonly sessionId?: string;
+      readonly sessionId?: string | null;
       readonly sessionSignInProvider?: AccountSignInProvider | null;
     },
   ): Promise<UpdateAccountSessionProfileResponse> {
@@ -96,12 +96,14 @@ export class AccountProfiles {
   }
 
   /** The owner of the personal Host holding `authority`, while its Account link is active. */
-  async readHostOwner(authority: HostAuthority): Promise<AccountProfile> {
+  async readHostOwner(
+    authority: HostAuthority,
+  ): Promise<{ readonly email: string; readonly profile: AccountProfile }> {
     const { accountId, row } = await this.#database.transaction().execute(async (transaction) => {
       const accountId = await this.#hostOwner(transaction, authority);
       return { accountId, row: await this.#row(transaction, accountId) };
     });
-    return this.#profile(accountId, row);
+    return { email: row.email, profile: await this.#profile(accountId, row) };
   }
 
   /** The authority fence holds through the write, so a Host unlinked meanwhile renames no one. */

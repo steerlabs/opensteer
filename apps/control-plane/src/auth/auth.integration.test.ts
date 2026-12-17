@@ -11,13 +11,16 @@ import {
   opensteerMobileClient,
   opensteerAccountOAuthScopes,
 } from "@opensteer/core";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { handleOAuthUserInfo } from "better-auth/oauth2";
-import { sql } from "kysely";
+import { decodeJwt } from "jose";
+import { sql, type KyselyPlugin } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ControlPlaneAuthenticator,
   createControlPlaneAuth,
   freshAccountSessionMilliseconds,
+  legacyGrantName,
   type ControlPlaneAuth,
 } from "./auth.js";
 import type { ControlPlaneConfig } from "../config.js";
@@ -26,6 +29,8 @@ import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { createControlPlaneServer } from "../server/server.js";
 import { ControlPlaneStore } from "../database/store.js";
+import { portalCallbackUri, portalOAuthClientId, portalOAuthScopes } from "../portal/portal.js";
+import { PortalSessionStore } from "../portal/portal-sessions.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
@@ -102,6 +107,11 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       })
       .execute();
     await store.ensureOfficialNativeClients({ clients: config.nativeOAuthClients });
+    await store.ensureOfficialPortalClient({
+      clientId: portalOAuthClientId,
+      redirectUri: portalCallbackUri(config.portalOrigin),
+      scopes: portalOAuthScopes,
+    });
   });
 
   afterAll(async () => {
@@ -352,6 +362,50 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     }
   });
 
+  it("sends the provider chosen in the app straight to its sign-in, drawing no page of choices", async () => {
+    const auth = createControlPlaneAuth(database, {
+      ...config,
+      apple: { clientId: "com.opensteer.test.web", clientSecret: "minted-client-secret" },
+    });
+    const server = await createControlPlaneServer({
+      appleSignIn: {
+        clientId: "com.opensteer.test.web",
+        keyId: "ABCDE12345",
+        privateKeyPem: "unused before the provider is called",
+        teamId: "TEAM123456",
+      },
+      auth,
+      authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
+      connectLifecycle,
+      portalOrigin: config.portalOrigin,
+      publicOrigin,
+      store,
+    });
+    try {
+      for (const [provider, origin, clientId] of [
+        ["google", "https://accounts.google.com", "test-google-client"],
+        ["apple", "https://appleid.apple.com", "com.opensteer.test.web"],
+      ] as const) {
+        const page = await beginAuthorization(server, "", "consent", undefined, undefined, {
+          prompt: "login",
+          provider,
+        });
+        page.searchParams.delete("test_verifier");
+        expect(page.pathname).toBe("/sign-in");
+        expect(page.searchParams.get("provider")).toBe(provider);
+        const chosen = await server.inject({ method: "GET", url: page.pathname + page.search });
+        expect(chosen.statusCode, chosen.body).toBe(302);
+        expect(chosen.headers["cache-control"]).toBe("no-store");
+        expect(chosen.headers["set-cookie"]).toBeTruthy();
+        const signIn = new URL(String(chosen.headers.location));
+        expect(signIn.origin).toBe(origin);
+        expect(signIn.searchParams.get("client_id")).toBe(clientId);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   it("admits only the configured App Review credentials into a normal Account session", async () => {
     const appReview = {
       email: "appreview@opensteer.com",
@@ -387,17 +441,24 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       });
     try {
       // The sign-in page folds the reviewer's form under "Sign in with email", carrying the same
-      // request, both to sign in and to confirm it's them (Delete Account asks prompt=login).
-      for (const prompt of ["", "&prompt=login"]) {
+      // request, both to sign in and to confirm it's them (Delete Account asks for a fresh sign-in,
+      // `max_age=0`). Every app sign-in sends `prompt=login`, a first one too: that alone signs in.
+      for (const [prompt, title] of [
+        ["", "Sign in to Opensteer"],
+        ["&prompt=login", "Sign in to Opensteer"],
+        ["&prompt=login&max_age=0", "Confirm it’s you"],
+      ] as const) {
         const page = await server.inject({
           method: "GET",
           url: `/sign-in?client_id=c&state=s${prompt}`,
         });
         expect(page.statusCode).toBe(200);
-        expect(page.body).toContain(prompt ? "Confirm it’s you" : "Sign in to Opensteer");
-        expect(page.body).toContain('<summary class="fine">Sign in with email</summary>');
+        expect(page.body).toContain(title);
+        expect(page.body).toMatch(
+          /<details class="fold"><summary>.*Sign in with email<\/summary>/u,
+        );
         expect(page.body).toContain(
-          `<form class="form" method="post" action="/sign-in/app-review"><input type="hidden" name="oauth_query" value="client_id=c&amp;state=s${prompt ? "&amp;prompt=login" : ""}">`,
+          `<form class="form providers" method="post" action="/sign-in/app-review"><input type="hidden" name="oauth_query" value="client_id=c&amp;state=s${prompt.replaceAll("&", "&amp;")}">`,
         );
       }
       // The same form at its own address.
@@ -712,7 +773,7 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
   it.each([
     "brief",
     "suspended",
-    "signed out",
+    "browser signed out",
     "different operation",
     "missing operation",
     "legacy grant without code",
@@ -721,6 +782,7 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     "expired",
     "concurrent",
     "write failure",
+    "unrelated conflict",
     "repeated",
   ] as const)("handles an interrupted mobile renewal (%s)", async (scenario) => {
     // Signing may itself need the pool. Holding a transaction across signing
@@ -799,6 +861,21 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         expect((await renew(operation)).statusCode).toBe(200);
         return;
       }
+      if (scenario === "unrelated conflict") {
+        // Only a successor already written for this token asks the phone to retry. Any other
+        // unique violation fails as itself, so it can be diagnosed.
+        await sql`create unique index test_renewal_unrelated
+            on oauth_refresh_token (client_id, user_id) where revoked is null`.execute(database);
+        try {
+          const failed = await renew(operation);
+          expect(failed.statusCode, failed.body).toBe(500);
+          expect(failed.body).not.toContain("temporarily_unavailable");
+        } finally {
+          await sql`drop index test_renewal_unrelated`.execute(database);
+        }
+        expect((await renew(operation)).statusCode).toBe(200);
+        return;
+      }
       if (scenario === "legacy grant without code")
         await database
           .updateTable("oauthRefreshToken")
@@ -819,7 +896,8 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         vi.setSystemTime(Date.now() + 25 * 60 * 60_000);
         expect(await store.purgeExpiredRenewals()).toBe(1);
       }
-      if (scenario === "signed out") {
+      // Signing the browser out leaves the phone's grant, so its renewal still recovers.
+      if (scenario === "browser signed out") {
         const signOut = await server.inject({
           method: "POST",
           url: "/sign-out",
@@ -853,7 +931,7 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
           ? randomBytes(32).toString("base64url")
           : operation;
       const resumed = await renew(scenario === "missing operation" ? undefined : retryId);
-      if (scenario !== "brief" && scenario !== "suspended") {
+      if (scenario !== "brief" && scenario !== "suspended" && scenario !== "browser signed out") {
         expect(resumed.statusCode).toBe(400);
         const live = await database
           .selectFrom("oauthRefreshToken")
@@ -962,6 +1040,23 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       expect(revocations.map((reply) => reply.statusCode)).toEqual([200, 200]);
       for (const { accessToken } of [original, current, previous]) {
         expect((await directory(accessToken)).statusCode).toBe(401);
+        // Its browser session still stands, so only the app's revoked grant refuses it, and it
+        // does however the token is sent.
+        expect(await userInfoEveryWay(server, accessToken)).toEqual({
+          bare: 401,
+          bearer: 401,
+          form: 401,
+          lowercase: 401,
+        });
+        const dpop = await server.inject({
+          headers: { authorization: `DPoP ${accessToken}` },
+          method: "GET",
+          url: "/api/auth/oauth2/userinfo",
+        });
+        expect(dpop.json()).toEqual({
+          error: "invalid_token",
+          error_description: "The access token is not valid",
+        });
         const grant = await server.inject({
           method: "POST",
           url: `/v1/account/deployments/dep_${crypto.randomUUID()}/personal-session-grants`,
@@ -975,6 +1070,12 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
       expect((await requestRefresh(server, current.refreshToken)).statusCode).toBe(400);
       for (const { accessToken, refreshToken } of [replacement, second]) {
         expect((await directory(accessToken)).statusCode).toBe(200);
+        expect(await userInfoEveryWay(server, accessToken)).toEqual({
+          bare: 200,
+          bearer: 200,
+          form: 200,
+          lowercase: 200,
+        });
         expect((await requestRefresh(server, refreshToken)).statusCode).toBe(200);
       }
       await database
@@ -1105,7 +1206,7 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     }
   });
 
-  it("revokes offline credentials when the Account browser session signs out", async () => {
+  it("keeps the apps a browser signed in when that browser signs out", async () => {
     const auth = createControlPlaneAuth(database, config);
     const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);
     const server = await createControlPlaneServer({
@@ -1125,21 +1226,371 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         headers: { cookie: session.cookie, origin: publicOrigin.origin },
       });
       expect(signOut.statusCode, signOut.body).toBe(303);
-      expect((await requestRefresh(server, tokens.refreshToken)).statusCode).not.toBe(200);
+      // The browser is signed out...
+      await expect(
+        authenticator.authenticate(new Headers({ cookie: session.cookie })),
+      ).rejects.toMatchObject({ code: "unauthorized" });
+      // ...and the app keeps its grant, no longer bound to that session.
       await expect(
         authenticator.authenticate(new Headers({ authorization: `Bearer ${tokens.accessToken}` })),
-      ).rejects.toMatchObject({ code: "unauthorized" });
+      ).resolves.toMatchObject({ application: "desktop", kind: "bearer", sessionId: null });
       expect(
         await database
           .selectFrom("oauthRefreshToken")
-          .select("id")
-          .where("sessionId", "=", session.sessionId)
+          .select("sessionId")
+          .where("userId", "=", accountId)
+          .where("revoked", "is", null)
           .execute(),
-      ).toEqual([]);
+      ).toEqual([{ sessionId: null }]);
+      const renewed = await requestRefresh(server, tokens.refreshToken);
+      expect(renewed.statusCode, renewed.body).toBe(200);
+      const renewedAccess = String(renewed.json<{ access_token?: unknown }>().access_token);
+      await expect(
+        authenticator.authenticate(new Headers({ authorization: `Bearer ${renewedAccess}` })),
+      ).resolves.toMatchObject({ application: "desktop", sessionId: null });
+      expect((await userInfo(server, renewedAccess)).status).toBe(200);
+
+      // Signing out everywhere ends the app's grant too, and its tokens learn nothing more.
+      const everywhere = await server.inject({
+        headers: { authorization: `Bearer ${renewedAccess}` },
+        method: "DELETE",
+        url: "/v1/account/sessions",
+      });
+      expect(everywhere.statusCode, everywhere.body).toBe(200);
+      for (const accessToken of [tokens.accessToken, renewedAccess]) {
+        await expect(
+          authenticator.authenticate(new Headers({ authorization: `Bearer ${accessToken}` })),
+        ).rejects.toMatchObject({ code: "unauthorized" });
+        const answer = await userInfo(server, accessToken);
+        expect(answer.status).toBe(401);
+        expect(answer.body).not.toContain("example");
+      }
     } finally {
       await server.close();
     }
   });
+
+  it("keeps an app grant from before 1.7 when the browser that approved it signs out", async () => {
+    const auth = createControlPlaneAuth(database, config);
+    const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);
+    const server = await createControlPlaneServer({
+      auth,
+      authenticator,
+      connectLifecycle,
+      portalOrigin: config.portalOrigin,
+      publicOrigin,
+      store,
+    });
+    const bearer = (token: string) =>
+      authenticator.authenticate(new Headers({ authorization: `Bearer ${token}` }));
+    try {
+      const session = await sessionCookie(auth, accountId);
+      const granted = await authorizeAndExchange(server, session.cookie, "consent");
+      // A grant approved before 1.7 has no name; its tokens carry `grant_id: null`.
+      await database
+        .updateTable("oauthRefreshToken")
+        .set({ authorizationCodeId: null })
+        .where("userId", "=", accountId)
+        .execute();
+      const legacy = await refreshTokens(server, granted.refreshToken);
+      expect(decodeJwt(legacy.accessToken)).toMatchObject({
+        grant_id: null,
+        sid: session.sessionId,
+      });
+      await expect(bearer(legacy.accessToken)).resolves.toMatchObject({
+        application: "desktop",
+        sessionId: session.sessionId,
+      });
+
+      const signOut = await server.inject({
+        method: "POST",
+        url: "/sign-out",
+        headers: { cookie: session.cookie, origin: publicOrigin.origin },
+      });
+      expect(signOut.statusCode, signOut.body).toBe(303);
+      // The database names the grant as its session goes, and the app's token keeps working.
+      expect(
+        await database
+          .selectFrom("oauthRefreshToken")
+          .select(["authorizationCodeId", "sessionId"])
+          .where("userId", "=", accountId)
+          .where("revoked", "is", null)
+          .execute(),
+      ).toEqual([
+        {
+          authorizationCodeId: legacyGrantName(opensteerDesktopOAuthClientId, session.sessionId),
+          sessionId: null,
+        },
+      ]);
+      await expect(bearer(legacy.accessToken)).resolves.toMatchObject({
+        application: "desktop",
+        sessionId: null,
+      });
+      // Renewing it mints tokens under that name, and renews again.
+      const renewed = await refreshTokens(server, legacy.refreshToken);
+      expect(decodeJwt(renewed.accessToken)).toMatchObject({
+        grant_id: legacyGrantName(opensteerDesktopOAuthClientId, session.sessionId),
+      });
+      await expect(bearer(renewed.accessToken)).resolves.toMatchObject({ application: "desktop" });
+      expect((await userInfo(server, renewed.accessToken)).status).toBe(200);
+      const again = await refreshTokens(server, renewed.refreshToken);
+
+      // The app signing out ends exactly that grant.
+      const revoked = await server.inject({
+        method: "POST",
+        url: "/api/auth/oauth2/revoke",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        payload: new URLSearchParams({
+          client_id: opensteerDesktopOAuthClientId,
+          token: again.refreshToken,
+          token_type_hint: "refresh_token",
+        }).toString(),
+      });
+      expect(revoked.statusCode, revoked.body).toBe(200);
+      for (const { accessToken } of [legacy, renewed, again]) {
+        await expect(bearer(accessToken)).rejects.toMatchObject({ code: "unauthorized" });
+        expect((await userInfo(server, accessToken)).status).toBe(401);
+      }
+      expect((await requestRefresh(server, again.refreshToken)).statusCode).toBe(400);
+    } finally {
+      await server.close();
+    }
+  });
+
+  // The website signs a browser out by ending the Account session behind its portal sign-in;
+  // the Account's own sign-out ends that session before better-auth clears the cookie. Both must
+  // end what a web client got from that browser, and only that.
+  it.each([
+    [
+      "the Account's own sign-out",
+      async (
+        server: Awaited<ReturnType<typeof createControlPlaneServer>>,
+        session: Awaited<ReturnType<typeof sessionCookie>>,
+      ) => {
+        const signOut = await server.inject({
+          method: "POST",
+          url: "/sign-out",
+          headers: { cookie: session.cookie, origin: publicOrigin.origin },
+        });
+        expect(signOut.statusCode, signOut.body).toBe(303);
+      },
+    ],
+    [
+      "the website's sign-out",
+      async (
+        _server: Awaited<ReturnType<typeof createControlPlaneServer>>,
+        session: Awaited<ReturnType<typeof sessionCookie>>,
+      ) => {
+        const portalSessions = new PortalSessionStore(database);
+        const signedIn = await portalSessions.signIn({
+          accountId,
+          accountSessionId: session.sessionId,
+        });
+        expect(await portalSessions.signOut(signedIn.token)).toBe(true);
+      },
+    ],
+  ])("ends a web client's access with the browser, never the apps', on %s", async (_, signOut) => {
+    const auth = createControlPlaneAuth(database, config);
+    const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);
+    const server = await createControlPlaneServer({
+      auth,
+      authenticator,
+      connectLifecycle,
+      portalOrigin: config.portalOrigin,
+      publicOrigin,
+      store,
+    });
+    try {
+      const session = await sessionCookie(auth, accountId);
+      const app = await authorizeAndExchange(server, session.cookie, "consent");
+      const web = await signInWebClient(server, session.cookie);
+      // A web client is never given a credential of its own that could outlive the browser.
+      expect(web.refreshToken).toBeUndefined();
+      expect(
+        await database
+          .selectFrom("oauthRefreshToken")
+          .select("id")
+          .where("clientId", "=", portalOAuthClientId)
+          .execute(),
+      ).toEqual([]);
+      await expect(
+        authenticator.authenticate(new Headers({ authorization: `Bearer ${web.accessToken}` })),
+      ).resolves.toMatchObject({ accountId, sessionId: session.sessionId });
+      expect((await userInfo(server, web.accessToken)).status).toBe(200);
+
+      await signOut(server, session);
+
+      await expect(
+        authenticator.authenticate(new Headers({ authorization: `Bearer ${web.accessToken}` })),
+      ).rejects.toMatchObject({ code: "unauthorized" });
+      expect((await userInfo(server, web.accessToken)).status).toBe(401);
+      await expect(
+        authenticator.authenticate(new Headers({ authorization: `Bearer ${app.accessToken}` })),
+      ).resolves.toMatchObject({ application: "desktop", sessionId: null });
+      expect((await requestRefresh(server, app.refreshToken)).statusCode).toBe(200);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
+    [
+      "signs out everywhere",
+      async (
+        server: Awaited<ReturnType<typeof createControlPlaneServer>>,
+        desktopAccessToken: string,
+      ) => {
+        const response = await server.inject({
+          headers: { authorization: `Bearer ${desktopAccessToken}` },
+          method: "DELETE",
+          url: "/v1/account/sessions",
+        });
+        expect(response.statusCode, response.body).toBe(200);
+      },
+    ],
+    [
+      "deletes the account",
+      async () => {
+        await store.deleteAccount(accountId, await store.beginAccountDeletion(accountId));
+      },
+    ],
+  ])("ends every grant, the apps' included, when the person %s", async (_, end) => {
+    const auth = createControlPlaneAuth(database, config);
+    const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);
+    const server = await createControlPlaneServer({
+      auth,
+      authenticator,
+      connectLifecycle,
+      portalOrigin: config.portalOrigin,
+      publicOrigin,
+      store,
+    });
+    try {
+      const session = await sessionCookie(auth, accountId);
+      const desktop = await authorizeAndExchange(server, session.cookie, "consent");
+      const mobile = await consentAndExchange(
+        server,
+        session.cookie,
+        await beginAuthorization(
+          server,
+          session.cookie,
+          "consent",
+          undefined,
+          opensteerMobileClient,
+        ),
+        opensteerMobileClient,
+      );
+      const web = await signInWebClient(server, session.cookie);
+
+      await end(server, desktop.accessToken);
+
+      for (const accessToken of [desktop.accessToken, mobile.accessToken, web.accessToken]) {
+        await expect(
+          authenticator.authenticate(new Headers({ authorization: `Bearer ${accessToken}` })),
+        ).rejects.toMatchObject({ code: "unauthorized" });
+      }
+      expect((await requestRefresh(server, desktop.refreshToken)).statusCode).not.toBe(200);
+      expect(
+        (await requestRefresh(server, mobile.refreshToken, opensteerMobileClient)).statusCode,
+      ).not.toBe(200);
+      await expect(
+        authenticator.authenticate(new Headers({ cookie: session.cookie })),
+      ).rejects.toMatchObject({ code: "unauthorized" });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
+    { where: "everywhere", appKeepsItsGrant: false },
+    { where: "of this browser on the website", appKeepsItsGrant: true },
+  ])(
+    "lets an app's renewal finish, then signs the person out $where",
+    async ({ appKeepsItsGrant }) => {
+      // The renewal stops once it holds its token. A renewal that took the token before the
+      // session would deadlock here with a sign-out that holds the session and waits for the token.
+      let armed = false;
+      const paused = new Set<string>();
+      let reached!: () => void;
+      const renewing = new Promise<void>((resolve) => (reached = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const pause: KyselyPlugin = {
+        transformQuery({ node, queryId }) {
+          if (
+            armed &&
+            node.kind === "UpdateQueryNode" &&
+            /oauth_?refresh_?token/iu.test(JSON.stringify(node.table))
+          ) {
+            armed = false;
+            paused.add(queryId.queryId);
+          }
+          return node;
+        },
+        async transformResult({ queryId, result }) {
+          if (paused.delete(queryId.queryId)) {
+            reached();
+            await released;
+          }
+          return result;
+        },
+      };
+      const auth = createControlPlaneAuth(database.withPlugin(pause), config);
+      const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);
+      const server = await createControlPlaneServer({
+        auth,
+        authenticator,
+        connectLifecycle,
+        portalOrigin: config.portalOrigin,
+        publicOrigin,
+        store,
+      });
+      try {
+        const session = await sessionCookie(auth, accountId);
+        const desktop = await authorizeAndExchange(server, session.cookie, "consent");
+        const portalSessions = new PortalSessionStore(database);
+        const website = await portalSessions.signIn({
+          accountId,
+          accountSessionId: session.sessionId,
+        });
+        armed = true;
+        const renewal = requestRefresh(server, desktop.refreshToken);
+        await withTimeout(renewing, 5_000, {
+          timeoutError: () => new Error("The renewal never took its token"),
+        });
+        const signOut = appKeepsItsGrant
+          ? portalSessions.signOut(website.token)
+          : store.revokeAccountSessions(accountId);
+        // The renewal goes on only once signing out waits for it.
+        await vi.waitFor(
+          async () => {
+            const { rows } = await sql<{ waiting: number }>`
+              select count(*)::int as waiting from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'
+            `.execute(database);
+            expect(rows[0]?.waiting).toBeGreaterThan(0);
+          },
+          { interval: 10, timeout: 5_000 },
+        );
+        release();
+        const [renewed] = await Promise.all([renewal, signOut]);
+        expect(renewed.statusCode, renewed.body).toBe(200);
+        expect(await portalSessions.read(website.token)).toBeUndefined();
+        await expect(
+          authenticator.authenticate(new Headers({ cookie: session.cookie })),
+        ).rejects.toMatchObject({ code: "unauthorized" });
+        // The token the renewal wrote outlives this browser's sign-out, and not signing out
+        // everywhere.
+        const successor = renewed.json<{ refresh_token: string }>().refresh_token;
+        expect((await requestRefresh(server, successor)).statusCode).toBe(
+          appKeepsItsGrant ? 200 : 400,
+        );
+      } finally {
+        release();
+        await server.close();
+      }
+    },
+  );
 
   it("rejects a retired native client's bearer and refresh tokens without ending the Account session", async () => {
     const auth = createControlPlaneAuth(database, config);
@@ -1191,6 +1642,7 @@ async function beginAuthorization(
   prompt: "consent" | "login consent",
   maxAge?: string,
   client = opensteerDesktopClient,
+  extra: Readonly<Record<string, string>> = {},
 ): Promise<URL> {
   const verifier = `desktop-pkce-${crypto.randomUUID()}-${crypto.randomUUID()}`;
   const authorization = new URL("/api/auth/oauth2/authorize", publicOrigin);
@@ -1213,6 +1665,7 @@ async function beginAuthorization(
       : opensteerAccountDeleteOAuthScopes;
   authorization.searchParams.set("scope", scopes.join(" "));
   authorization.searchParams.set("state", crypto.randomUUID());
+  for (const [name, value] of Object.entries(extra)) authorization.searchParams.set(name, value);
   const response = await server.inject({
     headers: { accept: "application/json", cookie },
     method: "GET",
@@ -1272,6 +1725,101 @@ async function consentAndExchange(
     refresh_token: expect.any(String),
   });
   return { accessToken: String(body.access_token), refreshToken: String(body.refresh_token) };
+}
+
+/**
+ * A web client, here the website's own, which like every client but the apps
+ * is allowed only the authorization-code grant.
+ */
+async function signInWebClient(
+  server: Awaited<ReturnType<typeof createControlPlaneServer>>,
+  cookie: string,
+) {
+  const redirectUri = portalCallbackUri(config.portalOrigin);
+  const verifier = `web-pkce-${crypto.randomUUID()}-${crypto.randomUUID()}`;
+  const authorize = (scope: string) => {
+    const url = new URL("/api/auth/oauth2/authorize", publicOrigin);
+    url.searchParams.set("client_id", portalOAuthClientId);
+    url.searchParams.set(
+      "code_challenge",
+      createHash("sha256").update(verifier).digest("base64url"),
+    );
+    url.searchParams.set("code_challenge_method", "S256");
+    url.searchParams.set("redirect_uri", redirectUri);
+    url.searchParams.set("resource", publicOrigin.origin);
+    url.searchParams.set("response_type", "code");
+    url.searchParams.set("scope", scope);
+    url.searchParams.set("state", crypto.randomUUID());
+    return server.inject({ headers: { cookie }, method: "GET", url: url.pathname + url.search });
+  };
+  // It cannot even ask for a credential that would outlive the browser.
+  const offline = await authorize("openid deployments:read offline_access");
+  expect(new URL(String(offline.headers.location)).searchParams.get("code")).toBeNull();
+
+  const authorized = await authorize("openid deployments:read");
+  expect(authorized.statusCode, authorized.body).toBe(302);
+  const code = new URL(String(authorized.headers.location)).searchParams.get("code");
+  expect(code).toBeTruthy();
+  const token = await server.inject({
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    method: "POST",
+    payload: new URLSearchParams({
+      client_id: portalOAuthClientId,
+      code: code ?? "",
+      code_verifier: verifier,
+      grant_type: "authorization_code",
+      redirect_uri: redirectUri,
+      resource: publicOrigin.origin,
+    }).toString(),
+    url: "/api/auth/oauth2/token",
+  });
+  expect(token.statusCode, token.body).toBe(200);
+  const body = token.json<{ access_token?: unknown; refresh_token?: unknown }>();
+  return {
+    accessToken: String(body.access_token),
+    refreshToken: body.refresh_token,
+  };
+}
+
+/** The Account's UserInfo, as a web client or a Host's sign-in asks it. */
+async function userInfo(
+  server: Awaited<ReturnType<typeof createControlPlaneServer>>,
+  accessToken: string,
+) {
+  const response = await server.inject({
+    headers: { authorization: `Bearer ${accessToken}` },
+    method: "GET",
+    url: "/api/auth/oauth2/userinfo",
+  });
+  return { body: response.body, status: response.statusCode };
+}
+
+/**
+ * UserInfo's answer to one token sent every way it accepts one: the Authorization header with a
+ * scheme in either case or none, and a posted form.
+ */
+async function userInfoEveryWay(
+  server: Awaited<ReturnType<typeof createControlPlaneServer>>,
+  accessToken: string,
+): Promise<Record<string, number>> {
+  const url = "/api/auth/oauth2/userinfo";
+  const ways = {
+    bare: { headers: { authorization: accessToken }, method: "GET", url },
+    bearer: { headers: { authorization: `Bearer ${accessToken}` }, method: "GET", url },
+    form: {
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      method: "POST",
+      payload: new URLSearchParams({ access_token: accessToken }).toString(),
+      url,
+    },
+    lowercase: { headers: { authorization: `bearer ${accessToken}` }, method: "GET", url },
+  } as const;
+  const answers = await Promise.all(
+    Object.entries(ways).map(
+      async ([way, request]) => [way, (await server.inject(request)).statusCode] as const,
+    ),
+  );
+  return Object.fromEntries(answers);
 }
 
 async function refreshTokens(

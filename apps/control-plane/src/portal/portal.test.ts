@@ -1,22 +1,24 @@
 import { runInNewContext } from "node:vm";
 import { DeploymentIdSchema } from "@opensteer/core";
 import {
-  AccountDeploymentDirectoryEntrySchema,
-  AccountDeploymentSchema,
   ControlPlaneAccountIdSchema,
-  cloudWords,
-  type AccountDeployment,
   type AccountDeploymentDirectoryEntry,
+  type ControlPlaneAccountId,
+  type CloudComputerView,
 } from "@opensteer/control-plane-protocol";
 import { createId } from "@opensteer/core";
-import { hostKeyFingerprint } from "@opensteer/deployment-authority";
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import {
+  directoryDeployment,
+  personalAtItsAddress,
+  personalDeployment,
+} from "./deployments.test-support.js";
+import {
   createPortalRouter,
   portalCallbackUri,
-  deploymentCard,
   portalPersonalConnectPath,
+  portalSignOutPath,
 } from "./portal.js";
 
 describe("public portal routes", () => {
@@ -67,7 +69,8 @@ describe("public portal routes", () => {
       const valid =
         fragment.startsWith("#d=") && DeploymentIdSchema.safeParse(fragment.slice(3)).success;
       expect(button.hidden).toBe(!valid);
-      expect(incomplete.hidden).toBe(valid);
+      // Only a link that came with something wrong in it says so.
+      expect(incomplete.hidden).toBe(valid || fragment === "");
       expect(location.href).toBe(valid ? `com.opensteer.mobile:/open?d=${fragment.slice(3)}` : "");
     }
     const hintedId = createId("deployment");
@@ -75,12 +78,12 @@ describe("public portal routes", () => {
       [
         `#d=${hintedId}&p=apple`,
         `com.opensteer.mobile:/open?d=${hintedId}&p=apple`,
-        "Continue with Apple, like on your Mac",
+        "Continue with Apple, like on your computer.",
       ],
       [
         `#d=${hintedId}&p=google`,
         `com.opensteer.mobile:/open?d=${hintedId}&p=google`,
-        "Continue with Google, like on your Mac",
+        "Continue with Google, like on your computer.",
       ],
       [`#d=${hintedId}&p=invalid`, `com.opensteer.mobile:/open?d=${hintedId}`, ""],
     ] as const) {
@@ -105,8 +108,18 @@ describe("public portal routes", () => {
       "https://download.test/app",
     );
     const home = await app.inject({ url: "/", headers });
-    expect(home.body).toContain("Get the desktop app");
+    expect(home.body).toContain("Welcome to Opensteer");
+    expect(home.body).toContain('href="https://download.test/app">Get the app</a>');
     expect(home.headers["content-security-policy"]).not.toContain("script-src");
+    // On a phone, "Get the app" is this phone's store.
+    const phone = await app.inject({
+      url: "/",
+      headers: {
+        ...headers,
+        "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)",
+      },
+    });
+    expect(phone.body).toContain('href="https://store.test/?a=1&amp;b=2">Get the app</a>');
     await app.close();
 
     const bare = Fastify();
@@ -119,8 +132,9 @@ describe("public portal routes", () => {
       portalSessions: {} as never,
     }).register(bare);
     const noStores = await bare.inject({ url: "/open", headers });
-    expect(noStores.body).not.toContain("Get it for iPhone");
-    expect(noStores.body).not.toContain("Get it for Android");
+    expect(noStores.body).not.toContain("App Store");
+    expect(noStores.body).not.toContain("Google Play");
+    expect(noStores.body).toContain("Use it in the browser");
     expect((await bare.inject({ url: "/mac", headers })).headers.location).toBe("/");
     await bare.close();
   });
@@ -162,152 +176,82 @@ describe("portal vhost identity", () => {
   });
 });
 
-describe("portal Deployment cards", () => {
-  it("links self-hosted Deployments to their canonical origins and reports status honestly", () => {
-    const deployment = selfHostedDeployment();
-    const card = deploymentCard(directoryDeployment(deployment));
-    expect(card).toContain('href="https://server.opensteer.test"');
-    expect(card).not.toContain('class="dot');
-    // The one note is its kind: a personal Home at its own address is a server.
-    expect(card.match(/class="place__note/gu)).toHaveLength(1);
-    expect(card).toContain('<span class="place__note">Server</span>');
-    expect(card).toContain('class="place__go');
-    // Every listed Opensteer is the Account's own: there is nothing to hide from a list.
-    expect(card).not.toContain("from your list");
+const accountId = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
+const signedInAt = new Date("2026-08-21T11:59:00.000Z");
+const grant = `${"a".repeat(32)}.${"b".repeat(32)}.${"c".repeat(32)}`;
+
+/** A portal signed in as one account, over the deployments and Cloud Computers given. */
+async function signedInPortal(input: {
+  readonly deployments: readonly AccountDeploymentDirectoryEntry[];
+  readonly computers?: readonly CloudComputerView[] | Error;
+  readonly signedIn?: boolean;
+  readonly routeOwner?: (origin: string) => Promise<ControlPlaneAccountId | null>;
+}) {
+  const issueSessionGrant = vi.fn(async () => ({
+    expiresAt: "2026-08-21T12:02:00.000Z",
+    grant,
+  }));
+  const signOut = vi.fn(async () => true);
+  const computers = input.computers;
+  const router = createPortalRouter({
+    accountDeletion: {} as never,
+    auth: {} as never,
+    ...(computers
+      ? {
+          cloudComputers: {
+            listForAccount: async () => {
+              if (computers instanceof Error) throw computers;
+              return computers;
+            },
+            offer: { amountMinor: 2000, currency: "usd", interval: "month", name: "Cloud" },
+            plan: { amountMinor: 2000, currency: "usd", interval: "month", name: "Cloud" },
+          } as never,
+        }
+      : {}),
+    desktopDownloadUrl: "https://download.test/app",
+    ...(input.routeOwner ? { routeOwner: input.routeOwner } : {}),
+    portalOrigin: new URL("https://portal.test"),
+    personalRemoteAccount: { issueSessionGrant } as never,
+    portalSessions: {
+      read: async () =>
+        input.signedIn === false
+          ? undefined
+          : {
+              accountId,
+              accountSessionCreatedAt: signedInAt,
+              accountSessionId: "session-1",
+              displayName: "Sam",
+              email: "sam@example.test",
+              expiresAt: new Date("2099-08-21T12:00:00.000Z"),
+              signInProvider: "google",
+            },
+      signOut,
+    } as never,
+    publicOrigin: new URL("https://accounts.portal.test"),
+    store: {
+      deploymentForAccount: async (_account: unknown, id: string) =>
+        input.deployments.find((deployment) => deployment.id === id) ?? null,
+      listDeployments: async () => input.deployments,
+    } as never,
   });
+  const app = Fastify();
+  app.addContentTypeParser(
+    "application/x-www-form-urlencoded",
+    { parseAs: "buffer" },
+    (_request, body, done) => done(null, body),
+  );
+  router.register(app);
+  app.get("/", (request, reply) => router.home(request, reply));
+  const headers = { cookie: "__Host-opensteer.portal=fixture", host: "portal.test" };
+  return { app, headers, issueSessionGrant, signOut };
+}
 
-  it("calls a Cloud Computer a Cloud Computer, never Team", () => {
-    // A Cloud Computer is a personal Home at its own address.
-    const deployment = directoryDeployment(personalHomeAtItsAddress());
-    const mine = deploymentCard(deployment, "cloud");
-    expect(mine).toContain("Cloud Computer");
-    expect(mine).not.toContain(">Team<");
-    expect(mine).toContain("M17.5 18.5"); // the cloud, not a server
-    // A retired team server's row, still in the directory until removed, says no kind.
-    const retired = deploymentCard(retiredTeamServerEntry(), "not-cloud");
-    for (const word of ["Team", "Server", "Cloud Computer"])
-      expect(retired).not.toContain(`>${word}<`);
-    expect(retired).not.toContain('<span class="place__note">');
-  });
-
-  it("calls a personal Home on a server a Server, with the server icon, never a team", () => {
-    const deployment = directoryDeployment(personalHomeAtItsAddress());
-    const card = deploymentCard(deployment, "not-cloud");
-    expect(card).toContain(">Server<");
-    expect(card).not.toContain("Team");
-    expect(card).toContain('<rect x="4" y="4" width="16" height="7"'); // the server icon
-  });
-
-  it("names no kind it cannot know when the Account's Cloud Computers couldn't be read", () => {
-    const card = deploymentCard(directoryDeployment(personalHomeAtItsAddress()), "unknown");
-    for (const word of ["Team", "Server", "Cloud Computer"]) expect(card).not.toContain(word);
-    expect(card).not.toMatch(/<span class="device"><svg/u);
-  });
-
-  it("labels each Home on Your Opensteers by what the Account knows of it", async () => {
-    const cloud = directoryDeployment(personalHomeAtItsAddress());
-    const server = directoryDeployment({
-      ...personalHomeAtItsAddress(),
-      name: "Basement server",
-    });
-    const retired = retiredTeamServerEntry();
-    const accountId = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
-    const page = async (cloudComputers: { listForAccount: () => Promise<unknown> }) => {
-      const router = createPortalRouter({
-        accountDeletion: {} as never,
-        auth: {} as never,
-        cloudComputers: cloudComputers as never,
-        portalOrigin: new URL("https://portal.test"),
-        portalSessions: {
-          read: async () => ({
-            accountId,
-            accountSessionId: "session-1",
-            displayName: "Portal Owner",
-            email: "owner@example.test",
-            expiresAt: new Date("2099-08-21T12:00:00.000Z"),
-          }),
-        } as never,
-        publicOrigin: new URL("https://accounts.portal.test"),
-        store: {
-          listDeployments: async () => [cloud, server, retired],
-        } as never,
-      });
-      const app = Fastify();
-      router.register(app);
-      app.get("/", (request, reply) => router.home(request, reply));
-      const response = await app.inject({
-        headers: { cookie: "__Host-opensteer.portal=fixture", host: "portal.test" },
-        url: "/",
-      });
-      expect(response.statusCode).toBe(200);
-      return response.body;
-    };
-    const notes = (body: string) =>
-      [...body.matchAll(/<span class="place__note">([^<]*)<\/span>/gu)].map(([, note]) => note);
-
-    // Trusted membership names the Cloud Computer; the other Home at its own address is a server;
-    // a retired team server's row says no kind.
-    const known = await page({
-      listForAccount: async () => [{ deploymentId: cloud.id, status: "ready" }],
-    });
-    expect(notes(known)).toEqual([cloudWords("cloud.shortTitle"), "Server"]);
-    expect(known).not.toContain(">Team<");
-    // When the Account cannot say which are Cloud Computers, it names no kind at all.
-    const unknown = await page({ listForAccount: async () => Promise.reject(new Error("down")) });
-    expect(notes(unknown)).toEqual([]);
-  });
-
-  it("mints the browser grant only after the portal card is posted", async () => {
-    const deployment = personalDeployment("ready");
-    const signedInAt = new Date("2026-08-21T11:59:00.000Z");
-    const issueSessionGrant = vi.fn(async () => ({
-      expiresAt: "2026-08-21T12:02:00.000Z",
-      grant: `${"a".repeat(32)}.${"b".repeat(32)}.${"c".repeat(32)}`,
-    }));
-    const accountId = deployment.reachability === "routed" ? deployment.accountLink.subject : null;
-    if (!accountId) throw new Error("Personal fixture is not linked");
-    const router = createPortalRouter({
-      accountDeletion: {} as never,
-      auth: {} as never,
-      portalOrigin: new URL("https://portal.test"),
-      personalRemoteAccount: { issueSessionGrant } as never,
-      portalSessions: {
-        read: async () => ({
-          accountId,
-          accountSessionCreatedAt: signedInAt,
-          accountSessionId: "session-1",
-          displayName: "Portal Owner",
-          email: "owner@example.test",
-          expiresAt: new Date("2099-08-21T12:00:00.000Z"),
-        }),
-      } as never,
-      publicOrigin: new URL("https://accounts.portal.test"),
-      store: {
-        deploymentForAccount: async () => deployment,
-        listDeployments: async () => [directoryDeployment(deployment)],
-      } as never,
-    });
-    const app = Fastify();
-    app.addContentTypeParser(
-      "application/x-www-form-urlencoded",
-      { parseAs: "buffer" },
-      (_request, body, done) => done(null, body),
-    );
-    router.register(app);
-    app.get("/", (request, reply) => router.home(request, reply));
-    const headers = { cookie: "__Host-opensteer.portal=fixture", host: "portal.test" };
-
-    const directory = await app.inject({ headers, method: "GET", url: "/" });
-    expect(directory.statusCode).toBe(200);
-    expect(directory.body).toContain(portalPersonalConnectPath(deployment.id));
-    expect(issueSessionGrant).not.toHaveBeenCalled();
-
-    const handoff = await app.inject({
-      headers: { ...headers, origin: "https://portal.test" },
-      method: "POST",
-      url: portalPersonalConnectPath(deployment.id),
-    });
-    expect(handoff.statusCode, handoff.body).toBe(200);
+describe("where the website takes a signed-in person", () => {
+  it("opens their one Opensteer straight away, posting a one-use grant to its computer", async () => {
+    const deployment = directoryDeployment(personalDeployment("ready"));
+    const { app, headers, issueSessionGrant } = await signedInPortal({ deployments: [deployment] });
+    const opening = await app.inject({ headers, url: "/" });
+    expect(opening.statusCode).toBe(200);
     expect(issueSessionGrant).toHaveBeenCalledOnce();
     expect(issueSessionGrant).toHaveBeenCalledWith(
       accountId,
@@ -318,171 +262,264 @@ describe("portal Deployment cards", () => {
         targetKind: "personal-connect",
       }),
       signedInAt,
+      // The computer asks later whether this browser's sign-in still stands.
+      "session-1",
     );
-    expect(handoff.headers["cache-control"]).toBe("no-store");
-    expect(handoff.headers["referrer-policy"]).toBe("no-referrer");
-    expect(handoff.body).toContain('method="post"');
-    expect(handoff.body).toContain('name="grant"');
-    expect(handoff.body).not.toContain("?grant=");
-
+    expect(opening.body).toContain("Opening Opensteer");
+    expect(opening.body).toContain(
+      'action="https://connect-box.opensteer.test/v1/auth/session-exchange"',
+    );
+    expect(opening.body).toContain(`name="grant" value="${grant}"`);
+    expect(opening.body).not.toContain("?grant=");
+    // A form posted across sites under `same-origin` or `no-referrer` says `Origin: null`, and
+    // the computer refuses it; this policy sends the origin and never the path.
+    expect(opening.headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+    expect(opening.headers["cache-control"]).toBe("no-store");
+    expect(opening.headers["content-security-policy"]).toContain(
+      "form-action 'self' https://connect-box.opensteer.test",
+    );
+    expect(opening.body).toContain(
+      `<form id="open-again" method="post" action="/deployments/${deployment.id}/connect" hidden>`,
+    );
     await app.close();
   });
 
-  it("renders a ready Personal Host as a portal POST without exposing its route", () => {
-    const deployment = personalDeployment("ready");
-    const card = deploymentCard(directoryDeployment(deployment));
-    expect(card).toContain('method="post"');
-    expect(card).toContain(`action="${portalPersonalConnectPath(deployment.id)}"`);
-    expect(card).toContain("Ready");
-    expect(card).not.toContain("connect-home.opensteer.test");
-    expect(card).not.toContain("127.0.0.1");
+  it("goes to an Opensteer at its own address", async () => {
+    const { app, headers, issueSessionGrant } = await signedInPortal({
+      deployments: [directoryDeployment(personalAtItsAddress())],
+    });
+    const response = await app.inject({ headers, url: "/" });
+    expect(response.statusCode).toBe(303);
+    expect(response.headers.location).toBe("https://box.opensteer.test");
+    expect(issueSessionGrant).not.toHaveBeenCalled();
+    await app.close();
   });
 
-  it("renders obsolete signed authority as an explicit non-actionable compatibility problem", () => {
-    const deployment = directoryDeployment(selfHostedDeployment());
-    const obsolete = AccountDeploymentDirectoryEntrySchema.parse({
-      ...deployment,
-      authorityEnvelope: { documentVersion: 0 },
+  it("says why it can't open, minting nothing", async () => {
+    const { app, headers, issueSessionGrant } = await signedInPortal({
+      deployments: [directoryDeployment(personalDeployment("offline"))],
     });
-    const card = deploymentCard(obsolete);
-    expect(card).toContain("Needs attention");
-    expect(card).toContain("Update Opensteer to reach this Opensteer at its published address.");
-    expect(card).not.toContain("href=");
-    expect(card).not.toContain("place__go");
+    const response = await app.inject({ headers, url: "/" });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain("Sam’s Mac mini is asleep");
+    expect(response.body).toContain('href="/account">Account</a>');
+    expect(issueSessionGrant).not.toHaveBeenCalled();
+    const state = await app.inject({ headers, url: "/state" });
+    expect(state.json()).toEqual({ ready: false });
+    await app.close();
   });
 
-  it("does not trust routed liveness carried by an invalid route envelope", () => {
-    const deployment = directoryDeployment(personalDeployment("ready"));
-    const malformed = AccountDeploymentDirectoryEntrySchema.parse({
-      ...deployment,
-      connectRoute: { schemaVersion: 999 },
+  it("asks an account with more than one which to open, minting nothing until it's chosen", async () => {
+    const ready = directoryDeployment(personalDeployment("ready"));
+    const { app, headers, issueSessionGrant } = await signedInPortal({
+      deployments: [ready, directoryDeployment(personalDeployment("offline"))],
     });
-    const card = deploymentCard(malformed);
-    expect(card).toContain("Needs attention");
-    expect(card).not.toContain("Ready");
-    expect(card).not.toContain(portalPersonalConnectPath(deployment.id));
+    const choose = await app.inject({ headers, url: "/" });
+    expect(choose.body).toContain("Choose which Opensteer to open");
+    expect(choose.body).toContain(`action="${portalPersonalConnectPath(ready.id)}"`);
+    expect(issueSessionGrant).not.toHaveBeenCalled();
+    const opened = await app.inject({
+      headers: { ...headers, origin: "https://portal.test" },
+      method: "POST",
+      url: portalPersonalConnectPath(ready.id),
+    });
+    expect(opened.statusCode, opened.body).toBe(200);
+    expect(opened.body).toContain(`name="grant" value="${grant}"`);
+    expect(issueSessionGrant).toHaveBeenCalledOnce();
+    await app.close();
+  });
+
+  it("says why it can't open when asked to open it again, in the words that fit what it runs on", async () => {
+    const asleep = directoryDeployment(personalDeployment("offline"));
+    const cloud = directoryDeployment(personalDeployment("offline"));
+    const { app, headers, issueSessionGrant } = await signedInPortal({
+      computers: [
+        {
+          deploymentId: cloud.id,
+          egress: "assigned",
+          id: "cc_1",
+          status: "ready",
+        } as CloudComputerView,
+      ],
+      deployments: [asleep, cloud],
+    });
+    const openAgain = (id: string) =>
+      app.inject({
+        headers: { ...headers, origin: "https://portal.test" },
+        method: "POST",
+        url: portalPersonalConnectPath(id),
+      });
+
+    const computer = await openAgain(asleep.id);
+    expect(computer.statusCode).toBe(200);
+    expect(computer.body).toContain("Sam’s Mac mini is asleep");
+    const cloudComputer = await openAgain(cloud.id);
+    expect(cloudComputer.statusCode).toBe(200);
+    expect(cloudComputer.body).toContain("Your Cloud Computer isn’t responding");
+    expect(cloudComputer.body).not.toMatch(/asleep|awake/iu);
+    // One this account can't open at all any more: the home says what it can.
+    const gone = await openAgain(createId("deployment"));
+    expect(gone.statusCode).toBe(303);
+    expect(gone.headers.location).toBe("/");
+    expect(issueSessionGrant).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it("asks where the agents should run when there's no Opensteer yet, and follows one being set up", async () => {
+    const where = await signedInPortal({ computers: [], deployments: [] });
+    const page = await where.app.inject({
+      headers: { ...where.headers, "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+      url: "/",
+    });
+    expect(page.body).toContain("Where should your agents run?");
+    expect(page.body).toContain(">Download for Windows</a>");
+    expect(page.body).toContain('href="/cloud-computer/checkout"');
+    expect(page.headers["content-security-policy"]).toContain("connect-src 'self'");
+    const install = await where.app.inject({ headers: where.headers, url: "/install" });
+    expect(install.body).toContain("Install Opensteer on this computer");
+    expect((await where.app.inject({ headers: where.headers, url: "/state" })).json()).toEqual({
+      ready: false,
+    });
+    await where.app.close();
+
+    const setting = await signedInPortal({
+      computers: [{ egress: "pending", id: "cc_1", status: "preparing" } as CloudComputerView],
+      deployments: [],
+    });
+    const setup = await setting.app.inject({ headers: setting.headers, url: "/" });
+    expect(setup.body).toContain("Setting up your Cloud Computer");
+    expect(setup.body).toContain("Next time, portal.test opens it for you.");
+    expect(setup.headers.refresh).toBe("5; url=/");
+    await setting.app.close();
+  });
+
+  it("moves a waiting page on once Opensteer can be opened", async () => {
+    const { app, headers } = await signedInPortal({
+      computers: new Error("down"),
+      deployments: [directoryDeployment(personalDeployment("ready"))],
+    });
+    const state = await app.inject({ headers, url: "/state" });
+    expect(state.json()).toEqual({ ready: true });
+    expect(state.headers["cache-control"]).toBe("no-store");
+    await app.close();
   });
 });
 
-function selfHostedDeployment(
-  deploymentId: ReturnType<typeof createId> = createId("deployment"),
-): AccountDeployment {
-  return AccountDeploymentSchema.parse({
-    access: "owner",
-    authorityEnvelope: authorityEnvelope(deploymentId, "server"),
-    canonicalOrigin: "https://server.opensteer.test",
-    generation: 1,
-    id: deploymentId,
-    lifecycle: "active",
-    name: "Primary Server",
-    reachability: "canonical",
-    updatedAt: "2026-08-21T12:00:00.000Z",
+describe("the account page", () => {
+  it("signs in first, and comes back", async () => {
+    const { app, headers } = await signedInPortal({ deployments: [], signedIn: false });
+    const response = await app.inject({ headers, url: "/account" });
+    expect(response.statusCode).toBe(303);
+    expect(response.headers.location).toBe("/auth/sign-in?return=%2Faccount");
+    await app.close();
   });
-}
 
-/** A personal Home listed at its own address: a server of the person's, or a Cloud Computer. */
-function personalHomeAtItsAddress(): AccountDeployment {
-  const deploymentId = createId("deployment");
-  const authority = authorityEnvelope(deploymentId, "personal");
-  return AccountDeploymentSchema.parse({
-    ...selfHostedDeployment(deploymentId),
-    authorityEnvelope: {
-      ...authority,
-      document: { ...authority.document, canonicalOrigin: "https://home.opensteer.test" },
-    },
-    canonicalOrigin: "https://home.opensteer.test",
-    name: "Home server",
+  it("says where the agents run and signs only this browser out", async () => {
+    const deployment = directoryDeployment(personalDeployment("ready"));
+    const { app, headers, issueSessionGrant } = await signedInPortal({
+      deployments: [deployment],
+    });
+    const response = await app.inject({ headers, url: "/account" });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain("Signed in with Google");
+    expect(response.body).toContain("Sam’s Mac mini");
+    expect(response.body).toContain(`action="${portalPersonalConnectPath(deployment.id)}"`);
+    expect(response.body).toContain("Sign out of this browser");
+    expect(response.body).toContain('href="/account/delete"');
+    expect(issueSessionGrant).not.toHaveBeenCalled();
+    await app.close();
   });
-}
+});
 
-function personalDeployment(state: "ready" | "offline" | "off"): AccountDeployment {
-  const deploymentId = createId("deployment");
-  const authority = authorityEnvelope(deploymentId, "personal");
-  const route = {
-    document: {
-      authority: authority.document,
-      documentVersion: 2,
-      purpose: "opensteer-personal-access-route",
-      route: {
-        generation: 4,
-        kind: "connect",
-        origin: "https://connect-home.opensteer.test",
+describe("signing this browser out", () => {
+  const routeOrigin = "https://connect-1.connect.test";
+  const othersRoute = "https://connect-2.connect.test";
+  const someoneElse = ControlPlaneAccountIdSchema.parse(`acct_${crypto.randomUUID()}`);
+  const routeOwner = async (origin: string) =>
+    origin === routeOrigin ? accountId : origin === othersRoute ? someoneElse : null;
+  const form = { "content-type": "application/x-www-form-urlencoded" };
+
+  it("signs out from the website itself, and refuses any other site", async () => {
+    const { app, headers, signOut } = await signedInPortal({
+      deployments: [],
+      routeOwner,
+    });
+    for (const origin of ["https://evil.test", "https://connect-3.connect.test"]) {
+      const refused = await app.inject({
+        headers: { ...headers, origin },
+        method: "POST",
+        url: portalSignOutPath,
+      });
+      expect(refused.statusCode, origin).toBe(403);
+    }
+    // Naming an address that isn't an Opensteer's is refused from here too.
+    const named = await app.inject({
+      headers: { ...headers, ...form, origin: "https://portal.test" },
+      method: "POST",
+      payload: "route=https%3A%2F%2Fevil.test",
+      url: portalSignOutPath,
+    });
+    expect(named.statusCode).toBe(403);
+    expect(signOut).not.toHaveBeenCalled();
+    const signedOut = await app.inject({
+      headers: { ...headers, origin: "https://portal.test" },
+      method: "POST",
+      url: portalSignOutPath,
+    });
+    expect(signedOut.statusCode).toBe(303);
+    expect(signedOut.headers.location).toBe("/");
+    // In one step, by this browser's own sign-in (`PortalSessionStore.signOut`).
+    expect(signOut).toHaveBeenCalledWith("fixture");
+    await app.close();
+  });
+
+  it("signs out from Opensteer's own address with one step on this site, which carries its cookie", async () => {
+    const { app, headers, signOut } = await signedInPortal({
+      deployments: [],
+      routeOwner,
+    });
+    // The browser leaves this site's cookie off a post from another site.
+    const bounce = await app.inject({
+      headers: { host: headers.host, origin: routeOrigin },
+      method: "POST",
+      url: portalSignOutPath,
+    });
+    expect(bounce.statusCode).toBe(200);
+    expect(bounce.body).toContain(
+      `<form id="sign-out" method="post" action="${portalSignOutPath}"><input type="hidden" name="route" value="${routeOrigin}">`,
+    );
+    expect(bounce.headers["content-security-policy"]).toContain("form-action 'self'");
+    expect(signOut).not.toHaveBeenCalled();
+    // The same post again, from this site and with its cookie, signs that Opensteer's owner out.
+    const again = await app.inject({
+      headers: { ...headers, ...form, origin: "https://portal.test" },
+      method: "POST",
+      payload: new URLSearchParams({ route: routeOrigin }).toString(),
+      url: portalSignOutPath,
+    });
+    expect(again.statusCode).toBe(303);
+    // In one step, by this browser's own sign-in (`PortalSessionStore.signOut`).
+    expect(signOut).toHaveBeenCalledWith("fixture");
+    await app.close();
+  });
+
+  it("leaves signed in someone who isn't that Opensteer's owner", async () => {
+    const { app, headers, signOut } = await signedInPortal({
+      deployments: [],
+      routeOwner,
+    });
+    for (const request of [
+      { headers: { ...headers, origin: othersRoute } },
+      {
+        headers: { ...headers, ...form, origin: "https://portal.test" },
+        payload: new URLSearchParams({ route: othersRoute }).toString(),
       },
-    },
-    publicKey: authority.publicKey,
-    schemaVersion: 1,
-    signature: "A".repeat(86),
-  };
-  return AccountDeploymentSchema.parse({
-    access: "owner",
-    accountLink: {
-      generation: "g".repeat(43),
-      issuer: "https://account.opensteer.test",
-      subject: `acct_${crypto.randomUUID()}`,
-    },
-    authorityEnvelope: authority,
-    connectResourceState: state === "off" ? "disabled" : "ready",
-    connectRoute: state === "off" ? null : route,
-    generation: 1,
-    id: deploymentId,
-    lastSeenAt:
-      state === "off"
-        ? null
-        : {
-            expiresAt: state === "ready" ? "2099-08-21T12:05:00.000Z" : "2020-08-21T12:05:00.000Z",
-            observedAt: state === "ready" ? "2099-08-21T12:00:00.000Z" : "2020-08-21T12:00:00.000Z",
-          },
-    lifecycle: "active",
-    name: "Home Mac",
-    reachability: "routed",
-    updatedAt: "2026-08-21T12:00:00.000Z",
+    ]) {
+      const kept = await app.inject({ ...request, method: "POST", url: portalSignOutPath });
+      expect(kept.statusCode).toBe(303);
+      expect(kept.headers["set-cookie"]).toBeUndefined();
+    }
+    expect(signOut).not.toHaveBeenCalled();
+    await app.close();
   });
-}
-
-function authorityEnvelope(deploymentId: ReturnType<typeof createId>, kind: "personal" | "server") {
-  return {
-    document: {
-      canonicalOrigin:
-        kind === "server" ? "https://server.opensteer.test" : "http://127.0.0.1:4310",
-      deploymentId,
-      hostInstanceId: createId("hostInstance"),
-      hostKey: { algorithm: "Ed25519" },
-      deploymentShape: { kind: "personal" },
-    },
-    publicKey: { algorithm: "Ed25519", spki: "A".repeat(59) },
-    signature: "A".repeat(86),
-  } as const;
-}
-
-/** A team server's row a previous release listed: its signed shape still says "team". */
-function retiredTeamServerEntry(): AccountDeploymentDirectoryEntry {
-  const entry = directoryDeployment(selfHostedDeployment());
-  const envelope = entry.authorityEnvelope as {
-    readonly document: Record<string, unknown>;
-  };
-  return AccountDeploymentDirectoryEntrySchema.parse({
-    ...entry,
-    authorityEnvelope: {
-      ...envelope,
-      document: { ...envelope.document, deploymentShape: { kind: "team" } },
-    },
-  });
-}
-
-function directoryDeployment(deployment: AccountDeployment): AccountDeploymentDirectoryEntry {
-  const authority = deployment.authorityEnvelope.document;
-  return AccountDeploymentDirectoryEntrySchema.parse({
-    ...deployment,
-    epoch: 1,
-    lastBackupAt: null,
-    leaseExpired: false,
-    mainComputer: null,
-    transfer: null,
-    authority: {
-      canonicalOrigin: authority.canonicalOrigin,
-      deploymentId: authority.deploymentId,
-      hostInstanceId: authority.hostInstanceId,
-      hostKeyFingerprint: hostKeyFingerprint(deployment.authorityEnvelope.publicKey.spki),
-    },
-  });
-}
+});
