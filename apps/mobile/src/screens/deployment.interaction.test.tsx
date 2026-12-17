@@ -255,7 +255,9 @@ describe("Account screen", () => {
       { onPress?: () => void; style?: string; text: string }[],
     ];
     expect(title).toBe("Sign out?");
-    expect(message).toMatch(/removed from Opensteer’s devices/u);
+    expect(message).toMatch(
+      /removed from Opensteer’s devices, unless screen control is set up on it/u,
+    );
     const confirm = buttons.find((button) => button.style === "destructive")!;
     await act(async () => confirm.onPress?.());
     expect(state.clearSavedViews).toHaveBeenCalledOnce();

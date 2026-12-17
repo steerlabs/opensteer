@@ -283,6 +283,7 @@
     "apps/host/src/administration/device-driver-service.ts",
     "apps/host/src/administration/device-removal.ts",
     "apps/host/src/administration/owner-profile.ts",
+    "apps/host/src/administration/phone-screen-proof.ts",
     "apps/host/src/agent-phone/update-hub.ts",
     "apps/host/src/agent-phone/update-release.ts",
     "apps/host/src/agent-work/agent-live-work.ts",

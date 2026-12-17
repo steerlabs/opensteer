@@ -223,6 +223,11 @@ export interface DesktopBridgeOptions {
   };
   /** Touch ID in main, for an action that needs the person present. */
   readonly presencePrompt?: import("../app/presence-prompt.js").MacHomePresencePrompt;
+  /** One Touch ID covering the next few changes to the same device. */
+  readonly presenceWindow?: Pick<
+    import("../app/presence-window.js").PresenceWindow,
+    "covers" | "confirm"
+  >;
   /** Opensteer moving onto this Mac, Start new here, and their one sentence. */
   readonly mainComputerMoves?: {
     startNewHere(

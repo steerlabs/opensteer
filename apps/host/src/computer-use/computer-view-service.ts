@@ -763,7 +763,7 @@ export class ComputerViewService {
   #public(view: HeldView): ComputerView {
     return ComputerViewSchema.parse({
       ...view.record,
-      ...(view.route?.role === "screen" ? { driverGeneration: view.route.generation } : {}),
+      ...(view.route?.relayed ? { driverGeneration: view.route.generation } : {}),
     });
   }
   #log(view: HeldView, transition: string, reason?: string): void {

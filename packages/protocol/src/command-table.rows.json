@@ -1366,6 +1366,52 @@
       }
     },
     {
+      "type": "phone.screen.attach",
+      "family": "devices",
+      "governs": "a phone ← `target.deviceId` and the screen helper `runnerId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "identity",
+          "answers": {
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "the person sets up screen control by cable; raising the screen's access asks for presence",
+      "effect": {
+        "where": "outside",
+        "why": "administration-service.ts:567: the phone's screen driver",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "phone.screen.detach",
+      "family": "devices",
+      "governs": "a phone ← `deviceId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "turns off what drives the phone's screen, on Android or iPhone; the phone and its Opensteer app stay",
+      "effect": {
+        "where": "outside",
+        "why": "administration-service.ts:567: ends the screen helper's connection",
+        "ongoing": false
+      }
+    },
+    {
       "type": "computer.view.close",
       "family": "devices",
       "governs": "the person's live view",
@@ -4265,6 +4311,8 @@
     "plugins.webhook.setup.complete secret": "secret path, the person's to type; omitted: same class, the engine's saved signing secret is used (packages/plugin-engine/sdk/src/implementation/webhooks.ts:1273)",
     "iphone.screen.attach target.kind": "same class (asks: needs the person's session)",
     "iphone.screen.attach identityHash": "same class (asks: needs the person's session)",
+    "iphone.screen.attach screen": "same class (asks: needs the person's session); omitted: the attach leaves access as it is",
+    "iphone.screen.attach screen.access": "same class; raising access asks for presence in the handler, lowering never",
     "iphone.screen.detach driverRunnerId": "same class; omitted: detaches all attached screen drivers for the device",
     "thread.create accessMode": "ownWork: a mode above the caller's asks; omitted: the parent's or the caller's mode (apps/host/src/threads/thread-service.ts:94-120)",
     "thread.create modelSelection.nativeModelId": "same class; omitted: the engine's default model (schema only)",
@@ -4466,6 +4514,15 @@
     "runner.enrollment.createLocal access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
     "runner.enrollment.createPhone access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
     "runner.enrollment.createPhone access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
+    "runner.enrollment.createPhone screen": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: an older Home's Android phone of its own",
+    "runner.enrollment.createPhone screen.access": "same class (widen-other + secret): a new device asks whatever it may reach",
+    "runner.enrollment.createPhone screen.identityHash": "same class (widen-other + secret); a phone holding another is refused as a different phone",
+    "runner.enrollment.createPhone screen.proof": "same class (widen-other + secret); a proof names the phone and must match the target",
+    "runner.enrollment.createPhone screen.target.kind": "same class (widen-other + secret): a new phone or one this Home has",
+    "phone.screen.attach access": "same class (asks); turning on a phone's new screen asks for presence in the handler, and a screen set up already keeps its access",
+    "phone.screen.attach identityHash": "same class (asks); a phone holding another is refused as a different phone",
+    "phone.screen.attach proof": "same class (asks); a proof names the phone and must match the target",
+    "phone.screen.attach target.kind": "same class (asks): a new phone or one this Home has",
     "mainComputer.change.start target.kind": "does not decide: every target is the same face, and no agent runs the command (person only)",
     "ui.update request": "Instructions for the update task, supplied by the owner.",
     "ui.update expectedActiveBuildId": "Reject a stale update request.",

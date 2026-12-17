@@ -72,7 +72,7 @@ export async function readBundledAgentPhoneArtifact(
   if (manifest === null && apk === null) return null;
   if (manifest === null || apk === null) {
     throw new Error(
-      "This build's Agent Phone app is incomplete; rebuild it with pnpm build:agent-phone.",
+      "This build's Opensteer Screen Control app is incomplete; rebuild it with pnpm build:agent-phone.",
     );
   }
   return DesktopAgentPhoneArtifactSchema.parse({

@@ -9,7 +9,7 @@ import type {
   ComputerAppSetupRequest as LegacyComputerAppSetupRequest,
 } from "@opensteer/integration-core";
 import { legacySelfConnection, legacySelfSetupRequest } from "./device-legacy-store.js";
-import { requireSelfDeviceId } from "./device-inventory-store.js";
+import { requireRunnerHomeDeviceId } from "./device-inventory-store.js";
 import { DeviceIdSchema, isPhoneDisplayDefinitionId, type DeviceId } from "@opensteer/core";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import { getDeviceSelfRunnerId } from "./device-inventory-store.js";
@@ -1228,7 +1228,7 @@ export class RequestStore {
   ): Promise<ComputerAppAccessDecision> {
     const result = await this.requestDeviceComputerAppAccess({
       ...input,
-      deviceId: await requireSelfDeviceId(this.#database, input.runnerId),
+      deviceId: await requireRunnerHomeDeviceId(this.#database, input.runnerId),
     });
     if (result.kind === "computer")
       return {

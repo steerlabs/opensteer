@@ -109,10 +109,7 @@ export function DeviceCapabilitiesSection({
   onSetUse,
   pending,
   remedy,
-  setUp = {},
 }: {
-  /** What sets up a capability the device still needs set up, beside its row. */
-  readonly setUp?: Readonly<Record<string, ReactNode>>;
   /** What manages an allowed capability further, under its row. */
   readonly editors: Readonly<Record<string, ReactNode>>;
   readonly machine: MachineSummary;
@@ -222,7 +219,6 @@ export function DeviceCapabilitiesSection({
                   <span className="card__row-title">{row.name}</span>
                   <span className="card__row-detail">{row.detail}</span>
                 </span>
-                {setUp[row.id] ? <span className="card__row-actions">{setUp[row.id]}</span> : null}
               </div>
             </div>
           ))}
@@ -232,7 +228,10 @@ export function DeviceCapabilitiesSection({
         <p className="settings-group__caption device-uses__not-yet">{view.notYet}</p>
       ) : null}
       {view.protectedLine ? <p className="settings-group__caption">{view.protectedLine}</p> : null}
-      <p className="settings-group__caption">{deviceWords("devices.switch.footer")}</p>
+      {/* About what is listed: a phone of only its screen lists nothing here, its own section does. */}
+      {view.allowed.length > 0 || view.setUp.length > 0 || view.notYet ? (
+        <p className="settings-group__caption">{deviceWords("devices.switch.footer")}</p>
+      ) : null}
       {notice ? <DeviceAccessNotice notice={notice} /> : null}
     </section>
   );

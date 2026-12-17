@@ -1,33 +1,32 @@
 import { computerGlyph, visibleDeviceConnectedNotices } from "@opensteer/client/computers";
 import { dismissDeviceConnectedNotice } from "@opensteer/client/host";
-import type { MachineSummary } from "@opensteer/protocol";
 import { useState } from "react";
+import { Link } from "react-router";
 import { act, failureWords } from "../use-action.js";
 import { useHereId } from "../computers/here.js";
 import { computerIcon } from "../computers/device-art.js";
 import { Icon } from "../icon.js";
 import { useShell } from "../app-shell.js";
-import { DeviceRemoveDialog } from "./device-page.js";
+import { useAddingDevice } from "./adding-device.js";
+import { deviceRoute } from "./device-routes.js";
 
 /**
  * Unobtrusive passing notice shown on all of the person's other devices when
- * a new Mac or phone signs in to this Opensteer.
+ * a new Mac or phone signs in to this Opensteer. Add a device says so itself
+ * while it is open, so the notice waits.
  */
 export function DeviceConnectedNoticeBar() {
   const { hostClient, reportActionError, snapshot } = useShell();
   const hereId = useHereId();
+  const adding = useAddingDevice();
   const notices = visibleDeviceConnectedNotices(snapshot.deviceConnectedNotices, hereId);
   const notice = notices[0] ?? null;
   const [dismissingId, setDismissingId] = useState<string | null>(null);
-  const [removingMachine, setRemovingMachine] = useState<Pick<
-    MachineSummary,
-    "id" | "name" | "status" | "selfRunnerId" | "capabilities"
-  > | null>(null);
 
-  if (!notice && !removingMachine) return null;
+  if (!notice || adding) return null;
 
   const dismiss = async () => {
-    if (!notice || dismissingId === notice.deviceId) return;
+    if (dismissingId === notice.deviceId) return;
     setDismissingId(notice.deviceId);
     try {
       await act(
@@ -44,55 +43,31 @@ export function DeviceConnectedNoticeBar() {
     }
   };
 
-  const live = snapshot.machines.find((candidate) => candidate.id === notice?.deviceId);
-  const openRemove = () => {
-    if (!notice) return;
-    setRemovingMachine(
-      live ?? {
-        id: notice.deviceId,
-        name: notice.name,
-        status: "online",
-        selfRunnerId: null,
-      },
-    );
-  };
-
+  const live = snapshot.machines.find((candidate) => candidate.id === notice.deviceId);
   return (
-    <>
-      {notice ? (
-        <div className="device-finish-bar" role="status">
-          <Icon name={live ? computerIcon(computerGlyph(live)) : "laptop"} />
-          <span className="device-finish-bar__text">{`${notice.name} connected`}</span>
-          <span className="device-finish-bar__actions">
-            <button
-              className="link-btn"
-              disabled={dismissingId === notice.deviceId}
-              onClick={openRemove}
-              type="button"
-            >
-              Remove
-            </button>
-            <button
-              aria-label={`Dismiss ${notice.name} connected notice`}
-              className="btn btn--small btn--ghost"
-              disabled={dismissingId === notice.deviceId}
-              onClick={() => void dismiss()}
-              type="button"
-            >
-              {dismissingId === notice.deviceId ? "Dismissing…" : "Dismiss"}
-            </button>
-          </span>
-        </div>
-      ) : null}
-      {removingMachine ? (
-        <DeviceRemoveDialog
-          hostClient={hostClient}
-          machine={removingMachine}
-          onClose={() => setRemovingMachine(null)}
-          onError={(message) => reportActionError(message)}
-          profiles={snapshot.browserProfiles}
-        />
-      ) : null}
-    </>
+    <div className="device-finish-bar" role="status">
+      <Icon name={live ? computerIcon(computerGlyph(live)) : "laptop"} />
+      <span className="device-finish-bar__text">{`${notice.name} joined`}</span>
+      <span className="device-finish-bar__actions">
+        {live ? (
+          <Link
+            className="btn btn--small"
+            onClick={() => void dismiss()}
+            to={deviceRoute(notice.deviceId)}
+          >
+            View
+          </Link>
+        ) : null}
+        <button
+          aria-label={`Dismiss ${notice.name} joined notice`}
+          className="btn btn--small btn--ghost"
+          disabled={dismissingId === notice.deviceId}
+          onClick={() => void dismiss()}
+          type="button"
+        >
+          {dismissingId === notice.deviceId ? "Dismissing…" : "Dismiss"}
+        </button>
+      </span>
+    </div>
   );
 }

@@ -10,7 +10,11 @@ import { outsideName } from "@opensteer/shared/outsideName";
 import { liveConnection } from "./connection-liveness.js";
 import { computerConnectionDeviceId } from "./integration-connections.js";
 import {
+  getDeviceLegacyRunnerId,
   getDeviceSelfRunnerId,
+  getRunnerHomeDeviceId,
+  requireDeviceLegacyRunnerId,
+  requireRunnerHomeDeviceId,
   requireSelfDeviceId,
   requireDeviceSelfRunnerId,
 } from "./device-inventory-store.js";
@@ -249,6 +253,20 @@ export abstract class IntegrationPlatformStoreBase {
   async requireDeviceSelfRunnerId(deviceId: DeviceId) {
     return requireDeviceSelfRunnerId(this.database, deviceId);
   }
+  /** The device a Runner speaks for: its own, or the phone whose screen it drives. */
+  async getRunnerHomeDeviceId(runnerId: RunnerId) {
+    return getRunnerHomeDeviceId(this.database, runnerId);
+  }
+  async requireRunnerHomeDeviceId(runnerId: RunnerId) {
+    return requireRunnerHomeDeviceId(this.database, runnerId);
+  }
+  /** The Runner an older client names a device by. */
+  async getDeviceLegacyRunnerId(deviceId: DeviceId) {
+    return getDeviceLegacyRunnerId(this.database, deviceId);
+  }
+  async requireDeviceLegacyRunnerId(deviceId: DeviceId) {
+    return requireDeviceLegacyRunnerId(this.database, deviceId);
+  }
   async assertOwner(ownerId: UserId): Promise<void> {
     await assertPersonalOwner(this.database, ownerId);
   }
@@ -373,7 +391,8 @@ export interface InstallIntegrationMutation {
 
 export type RevokeComputerConnectionSelector =
   | { readonly connectionId: IntegrationConnectionId; readonly ownerUserId: UserId }
-  | { readonly deviceId: DeviceId }
+  /** With `definitionId`, only that one of the device's apps, a phone's screen for one. */
+  | { readonly deviceId: DeviceId; readonly definitionId?: string }
   | { readonly runnerId: RunnerId; readonly deviceIds?: readonly DeviceId[] };
 
 /** What a removal took back, so a caller can end the sessions that were using it. */
@@ -425,6 +444,12 @@ export async function revokeComputerConnectionsInTransaction(
       .where("integrationConnections.ownerUserId", "=", selector.ownerUserId);
   } else if ("deviceId" in selector) {
     query = query.where(computerConnectionDeviceId, "=", selector.deviceId);
+    if (selector.definitionId !== undefined)
+      query = query.where(
+        "integrationConnections.integrationDefinitionId",
+        "=",
+        selector.definitionId,
+      );
   } else {
     const deviceIds = selector.deviceIds ?? [];
     query =
@@ -469,6 +494,7 @@ export async function revokeComputerConnectionsInTransaction(
     if ("deviceId" in selector) {
       return deleteComputerAppSetupRequestsInTransaction(transaction, {
         deviceId: selector.deviceId,
+        ...(selector.definitionId === undefined ? {} : { definitionId: selector.definitionId }),
       });
     }
     if ("runnerId" in selector) {

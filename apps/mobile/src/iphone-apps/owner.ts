@@ -18,6 +18,13 @@ export interface IphoneAppsStopped {
   readonly name: string;
   /** The Host confirmed this Deployment's session is bound to this phone, so leaving ends it. */
   readonly sessionBound: boolean;
+  /**
+   * The Home keeps a phone whose screen control stays on when its app signs out, so removing
+   * this phone (`machine.revoke`) is never how its app leaves there.
+   */
+  readonly keepsPhone?: boolean;
+  /** The session the Home bound to this phone, whose end signs its app out there. */
+  readonly boundSessionId?: string;
 }
 
 /** `unconfirmed`: fenced and erased here, but the Host has not said so yet. */

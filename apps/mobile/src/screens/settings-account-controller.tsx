@@ -18,6 +18,7 @@ import {
   failureWords,
 } from "../ui/client-feedback.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import { phoneSignsOut } from "./device-page-model.js";
 import { exportSection } from "./main-computer-model.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
@@ -122,7 +123,7 @@ function AccountSettingsContent(props: {
   }, []);
 
   const signOutAccount = () =>
-    Alert.alert("Sign out?", `This ${thisPhoneNoun} will be removed from Opensteer’s devices.`, [
+    Alert.alert("Sign out?", phoneSignsOut(thisPhoneNoun), [
       { style: "cancel", text: "Cancel" },
       {
         style: "destructive",

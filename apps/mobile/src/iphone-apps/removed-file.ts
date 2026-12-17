@@ -4,6 +4,8 @@ import { z } from "zod";
 const RemovedFromSchema = z.strictObject({
   deploymentId: z.string().min(1).max(255),
   deploymentName: z.string().min(1).max(160),
+  /** The phone's name there; absent from a file an older build wrote. */
+  name: z.string().min(1).max(120).optional(),
 });
 const RemovedFileSchema = z.strictObject({
   schemaVersion: z.literal(1),

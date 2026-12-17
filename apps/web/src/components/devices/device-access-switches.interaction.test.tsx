@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { createId } from "@opensteer/core";
 import { mockIphoneScreenDevice } from "@opensteer/client/mock";
 import { DeviceCapabilitiesSection } from "./device-access-switches.js";
@@ -12,7 +12,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-it("lists an iPhone's Screen to set up beside its apps, with the way to set it up", async () => {
+it("lists an iPhone's apps and leaves its Screen to its own section", async () => {
   const screen = mockIphoneScreenDevice("ready");
   const iphone = {
     ...screen,
@@ -40,7 +40,6 @@ it("lists an iPhone's Screen to set up beside its apps, with the way to set it u
       },
     ],
   };
-  const setUp = vi.fn();
   const container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
   await act(async () =>
@@ -53,23 +52,11 @@ it("lists an iPhone's Screen to set up beside its apps, with the way to set it u
         onSetUse={() => undefined}
         pending={null}
         remedy={{}}
-        setUp={{
-          "iphone-screen": (
-            <button onClick={setUp} type="button">
-              Set up
-            </button>
-          ),
-        }}
       />,
     ),
   );
   const text = container.textContent ?? "";
   expect(text).toContain("Calendar");
-  expect(text).toContain("Not yet: plug this iPhone into Studio Mac");
-  expect(text).not.toContain("Screen (agents ask first)");
-  const button = [...container.querySelectorAll("button")].find(
-    (entry) => entry.textContent === "Set up",
-  )!;
-  await act(async () => button.click());
-  expect(setUp).toHaveBeenCalledOnce();
+  expect(text).not.toContain("Screen");
+  expect(text).not.toContain("plug this iPhone into Studio Mac");
 });

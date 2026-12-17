@@ -247,8 +247,11 @@ export function commandInputSources(
       from(field, "opensteer_state devices → machines[].id");
     for (const field of ["runnerId", "driverRunnerId"])
       from(field, "opensteer_state devices → machines[].selfRunnerId");
-    if (type === "iphone.screen.attach")
+    if (type === "iphone.screen.attach" || type === "phone.screen.attach")
       from("target.deviceId", "opensteer_state devices → machines[].id");
+    // The screen helper is a phone's screen driver, never its self Runner.
+    if (type === "phone.screen.attach")
+      from("runnerId", "opensteer_state devices → machines[].phoneDisplay.driver.runnerId");
     if (type === "browser.session.start")
       from("input.placement.runnerId", "opensteer_state devices → machines[].selfRunnerId");
     if (type === "browser.profile.create")

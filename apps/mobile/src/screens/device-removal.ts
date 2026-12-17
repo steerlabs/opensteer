@@ -1,7 +1,9 @@
 import { removeOtherDevice, type HostClient } from "@opensteer/client/host";
+import type { MachineSummary } from "@opensteer/protocol";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { confirmDestructive } from "./confirm.js";
 import { deviceRemoval } from "./device-page-model.js";
+import { isThisPhone } from "./phone-screen-model.js";
 
 export function isThisPhoneDevice(
   enrollment:
@@ -9,11 +11,12 @@ export function isThisPhoneDevice(
     | null
     | undefined,
   deploymentId: string,
-  machineId: string,
+  machine: Pick<MachineSummary, "id" | "selfRunnerId">,
 ): boolean {
   return (
     enrollment?.state === "enrolled" &&
-    enrollment.runnerId === machineId &&
+    enrollment.runnerId !== undefined &&
+    isThisPhone(machine, enrollment.runnerId) &&
     enrollment.deploymentId === deploymentId
   );
 }
@@ -23,6 +26,7 @@ export function confirmRemoveOtherDevice(input: {
   readonly hostClient: HostClient;
   readonly machine: Parameters<typeof deviceRemoval>[0];
   readonly profiles: Parameters<typeof deviceRemoval>[1]["profiles"];
+  readonly deploymentName?: string;
   readonly run: (work: () => Promise<unknown>) => void;
   readonly onRemoved?: () => void;
 }): void {
@@ -31,12 +35,13 @@ export function confirmRemoveOtherDevice(input: {
     profiles: input.profiles,
     environments: input.hostClient.getSnapshot().environments,
     thisDevice: false,
+    ...(input.deploymentName ? { deploymentName: input.deploymentName } : {}),
   });
   if (!removal) return;
   confirmDestructive({
     title: removal.title,
     message: removal.message,
-    confirm: "Remove",
+    confirm: removal.confirm,
     onConfirm: () =>
       input.run(() =>
         removeOtherDevice(input.hostClient, input.machine.id).then(() => input.onRemoved?.()),

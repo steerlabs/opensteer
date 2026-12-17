@@ -3523,7 +3523,7 @@ it("lists the iPhone app's own device as a phone (0162)", async () => {
   expect(kinds).toEqual({
     dev_iphone_app: "phone",
     dev_linux: "unknown",
-    dev_agent_phone: "agent-phone",
+    dev_agent_phone: "phone",
   });
 });
 

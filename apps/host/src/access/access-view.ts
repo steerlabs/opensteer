@@ -84,6 +84,7 @@ export async function accessView(
         const { id: deviceId, name, platform } = d;
         const device = { kind: "device" as const, deviceId };
         const main = d.kind === "home";
+        // `agent-phone` is retired but stays readable on rows written before unified phones.
         const phone = d.kind === "phone" || d.kind === "agent-phone";
         const ruled = ruledDevice(d.accessPolicy);
         const rules = deviceRules(d.accessPolicy);

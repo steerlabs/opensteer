@@ -2,6 +2,7 @@ import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import type { AccountSignInProvider } from "@opensteer/core";
 import { useNavigation } from "@react-navigation/native";
 import { hostsDeployment } from "@opensteer/client/computers";
+import { screenControlAttached } from "@opensteer/client/integrations";
 import type { AccountDeploymentDirectoryUnavailable } from "@opensteer/client/connections";
 import {
   memo,
@@ -82,6 +83,7 @@ import { deploymentInitial, deploymentTone, statusTone } from "./deployment-row.
 import { deploymentRecoveryLabel, runDeploymentRecovery } from "./deployment-recovery.js";
 import { DeploymentMenu } from "./deployment-menu.js";
 import { phoneLeaves } from "./device-page-model.js";
+import { isThisPhone } from "./phone-screen-model.js";
 import { signOutAccountInOrder } from "./settings-model.js";
 import { Welcome } from "./welcome.js";
 import { useCloudComputerIds } from "./cloud-computer-ids.js";
@@ -427,7 +429,8 @@ export function DeploymentsScreen(): ReactNode {
   const notifications = useOptionalMobileNotifications();
   const navigation = useNavigation();
   const { account, directory, rows, selection, signInHint } = useMobileState();
-  const enrolledIn = useIphoneAppsState(useIphoneApps()).snapshot.enrollment?.deploymentId ?? null;
+  const enrollment = useIphoneAppsState(useIphoneApps()).snapshot.enrollment;
+  const enrolledIn = enrollment?.deploymentId ?? null;
   const attention = useOtherComputersAttention(rows, selection.deploymentId);
   const cloudIds = useCloudComputerIds();
   const listInsets = useListContentInsets(space[32]);
@@ -639,12 +642,28 @@ export function DeploymentsScreen(): ReactNode {
     [client, notifications, signInAccount, signingOut],
   );
 
+  /** What signing this phone out of `row` does to it there, read from its Home when attached. */
+  const leaves = useCallback(
+    (row: DeploymentRow): string => {
+      const selection = client.getSnapshot().selection;
+      const runnerId = enrollment?.state === "enrolled" ? enrollment.runnerId : null;
+      const here =
+        runnerId !== null && selection.deploymentId === row.deploymentId
+          ? selection.hostClient
+              ?.getSnapshot()
+              .machines.find((machine) => isThisPhone(machine, runnerId))
+          : undefined;
+      return phoneLeaves(thisPhoneNoun, row.name, here ? screenControlAttached(here) : undefined);
+    },
+    [client, enrollment],
+  );
+
   const confirmRemove = useCallback(
     (row: DeploymentRow) => {
       Alert.alert(
         `Remove ${row.name}?`,
         row.deploymentId === enrolledIn
-          ? `${phoneLeaves(thisPhoneNoun, row.name)} It also forgets your sign-in.`
+          ? `${leaves(row)} It also forgets your sign-in.`
           : `This ${thisPhoneNoun} forgets your sign-in for ${row.name}.`,
         [
           { style: "cancel", text: "Keep" },
@@ -665,7 +684,7 @@ export function DeploymentsScreen(): ReactNode {
         ],
       );
     },
-    [client, enrolledIn],
+    [client, enrolledIn, leaves],
   );
 
   const confirmSignOut = useCallback(
@@ -673,7 +692,7 @@ export function DeploymentsScreen(): ReactNode {
       Alert.alert(
         `Sign out of ${row.name}?`,
         row.deploymentId === enrolledIn
-          ? `${phoneLeaves(thisPhoneNoun, row.name)} It stays in this list.`
+          ? `${leaves(row)} It stays in this list.`
           : `This ${thisPhoneNoun} ends its session there and forgets the sign-in. It stays in this list.`,
         [
           { style: "cancel", text: "Stay signed in" },
@@ -690,7 +709,7 @@ export function DeploymentsScreen(): ReactNode {
         ],
       );
     },
-    [client, enrolledIn],
+    [client, enrolledIn, leaves],
   );
 
   const showDetails = useCallback((row: DeploymentRow): void => {

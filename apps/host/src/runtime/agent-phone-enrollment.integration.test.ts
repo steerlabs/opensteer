@@ -232,8 +232,17 @@ integration.sequential("An Android phone joining a Deployment", () => {
       {},
       { headers: host.ownerHeaders },
     );
-    const machine = machines.machines.find((row) => row.id === runnerId);
-    expect(machine?.name).toBe("Wire phone");
+    // The screen helper is its phone's screen: the phone keeps the name it was set up with.
+    const phoneId = await host.store.getRunnerHomeDeviceId(runnerId);
+    const machine = machines.machines.find((row) => row.id === phoneId);
+    expect(machine?.name).toBe("Pixel 8");
+    expect(
+      await host.store.database
+        .selectFrom("runners")
+        .select("name")
+        .where("id", "=", runnerId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ name: "Wire phone" });
     expect(JSON.stringify(machine)).not.toContain("future");
     const directory = await mkdtemp(join(tmpdir(), "opensteer-runner-proof-v2-"));
     await writeFile(
@@ -322,10 +331,11 @@ integration.sequential("An Android phone joining a Deployment", () => {
     ).not.toBeNull();
     const reconnected = await presentPhone(host, current, { privateKey: arrived.privateKey });
     expect(reconnected.welcome).not.toBeNull();
+    const phoneId = await host.store.getRunnerHomeDeviceId(runnerId);
     const machine = async () =>
       (
         await testRpcData(host!.origin, "machines.list", {}, { headers: host!.ownerHeaders })
-      ).machines.find((row) => row.id === runnerId)!;
+      ).machines.find((row) => row.id === phoneId)!;
     await waitForCondition(async () => (await machine()).status === "offline");
     const original = await host.store.runnerForAuthentication(runnerId);
     const old = {
@@ -366,8 +376,8 @@ integration.sequential("An Android phone joining a Deployment", () => {
     const needsUpdate = await machine();
     expect(needsUpdate).toMatchObject({
       status: "needs-update",
-      name: "Kitchen phone",
-      detail: "Update Agent Phone on Kitchen phone.",
+      name: "Pixel 8",
+      detail: "Update screen control on Pixel 8.",
     });
     expect(await host.store.runnerForAuthentication(runnerId)).toEqual(original);
     expect(
@@ -410,7 +420,8 @@ integration.sequential("An Android phone joining a Deployment", () => {
       async () => undefined,
       async () => {
         online = await machine();
-        expect(online).toMatchObject({ status: "online", name: "Hallway phone", detail: null });
+        // The helper's own name never renames the phone it is the screen of.
+        expect(online).toMatchObject({ status: "online", name: "Pixel 8", detail: null });
       },
     );
     expect(recovered.welcome).not.toBeNull();
@@ -494,6 +505,7 @@ integration.sequential("An Android phone joining a Deployment", () => {
     const descriptor = phoneDescriptor(createId("runner"));
     const arrived = await presentPhone(host, descriptor, { token: minted.token });
     expect(arrived.welcome).not.toBeNull();
+    const phoneId = await host.store.getRunnerHomeDeviceId(descriptor.runnerId);
     await waitForCondition(async () => {
       const rows = await testRpcData(
         host!.origin,
@@ -503,9 +515,7 @@ integration.sequential("An Android phone joining a Deployment", () => {
           headers: host!.ownerHeaders,
         },
       );
-      return rows.machines.some(
-        (row) => row.id === descriptor.runnerId && row.status === "offline",
-      );
+      return rows.machines.some((row) => row.id === phoneId && row.status === "offline");
     });
     await host.store.database
       .updateTable("runners")

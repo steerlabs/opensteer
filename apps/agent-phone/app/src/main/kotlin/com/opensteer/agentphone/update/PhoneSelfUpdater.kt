@@ -50,7 +50,7 @@ class PhoneSelfUpdater(
     override fun cancel() { cancelled = true; active?.cancel() }
 
     private fun pendingResult(state: String) = PhoneUpdateResult.Pending(
-        if (state == "awaiting-user") "Tap Update to finish updating Agent Phone." else "Updating Agent Phone…",
+        if (state == "awaiting-user") "Tap Update to finish updating Opensteer Screen Control." else "Updating Opensteer Screen Control…",
     )
 
     override fun check(identity: PhoneIdentity): PhoneUpdateResult {
@@ -113,7 +113,7 @@ class PhoneSelfUpdater(
             release?.let { if (journal.digest() != it.sha256) journal.clearObsoleteConsent() }
             val pending = journal.pendingState(identity) != null
             updateDigest = if (pending) journal.digest() else release?.sha256
-            status("Updating Agent Phone…")
+            status("Updating Opensteer Screen Control…")
             if (!pending) {
                 val offer = release ?: return PhoneUpdateResult.Current
                 if (offer.versionCode == version.longVersionCode) return PhoneUpdateResult.Current
@@ -149,7 +149,7 @@ class PhoneSelfUpdater(
                     previous = state
                 }
                 if (state == "awaiting-user") {
-                    status("Tap Update to finish updating Agent Phone.")
+                    status("Tap Update to finish updating Opensteer Screen Control.")
                     return pendingResult(state)
                 }
                 check(state != "failed") { "Android refused or cancelled the update" }
@@ -168,7 +168,7 @@ class PhoneSelfUpdater(
                 cancellation(identity)?.let { return it }
                 journal.pendingState(identity)?.let { state ->
                     sendState(state)
-                    if (state == "awaiting-user") status("Tap Update to finish updating Agent Phone.")
+                    if (state == "awaiting-user") status("Tap Update to finish updating Opensteer Screen Control.")
                     return pendingResult(state)
                 }
             } else {
@@ -178,7 +178,7 @@ class PhoneSelfUpdater(
             journal.failed()
             sendState("failed")
             Log.w("AgentPhone", "Agent Phone self-update failed: ${error.message}")
-            return PhoneUpdateResult.Failed("Agent Phone couldn’t update. Run setup over USB to try again.")
+            return PhoneUpdateResult.Failed("Opensteer Screen Control couldn’t update. Run setup over USB to try again.")
         } finally {
             file.delete()
             socket?.close(1000, "Phone update check finished")

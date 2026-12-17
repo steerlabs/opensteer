@@ -207,7 +207,7 @@ class RunnerConnectionTest {
 
     @Test
     fun requiredAndroidConsentKeepsItsMessageAndRetriesInsteadOfHaltingForUsb() {
-        requiredUpdateResult = PhoneUpdateResult.Pending("Tap Update to finish updating Agent Phone.")
+        requiredUpdateResult = PhoneUpdateResult.Pending("Tap Update to finish updating Opensteer Screen Control.")
         connection.start()
         val primary = nextSocket(PRIMARY)
         primary.hostSays(challenge())
@@ -224,7 +224,7 @@ class RunnerConnectionTest {
 
     @Test
     fun compatibleConnectionProceedsWithoutCheckingForUpdatesAndClearsObsoleteConsent() {
-        requiredUpdateResult = PhoneUpdateResult.Pending("Tap Update to finish updating Agent Phone.")
+        requiredUpdateResult = PhoneUpdateResult.Pending("Tap Update to finish updating Opensteer Screen Control.")
         connection.start()
         online(nextSocket(PRIMARY))
         assertTrue(updateChecks.isEmpty())

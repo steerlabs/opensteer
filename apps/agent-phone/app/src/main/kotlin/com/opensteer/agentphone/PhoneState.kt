@@ -274,7 +274,7 @@ class PhoneState(private val context: Context) : PhoneRecord {
     private companion object {
         const val TAG = "AgentPhone"
         const val UNREADABLE = "This phone could not read its saved identity. Remove it from Opensteer on the phone, then set it up again."
-        const val ACCESSIBILITY_OFF = "Turn on Opensteer Agent Phone in the phone's accessibility settings."
+        const val ACCESSIBILITY_OFF = "Turn on Opensteer Screen Control in the phone's accessibility settings."
     }
 }
 

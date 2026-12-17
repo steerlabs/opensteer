@@ -21,8 +21,9 @@ import { AppText, ChoiceRow, Notice, RowGroup, SectionLabel, SwitchRow } from ".
  * It is the same decision the browser makes — one computer, one access level —
  * so it reads the same two facts: the computers that are online and reporting
  * this exact app, and this person's connections. The device in hand is never
- * the computer the app runs on — an agent phone runs only the Agent Phone app,
- * never this one — so what it shows never depends on the device in hand.
+ * the computer the app runs on — a phone's screen is driven by a Mac or by
+ * Opensteer Screen Control, never by this app — so what it shows never depends on
+ * the device in hand.
  */
 export function computerAppChoices(input: {
   readonly connections: readonly IntegrationConnectionSummary[];

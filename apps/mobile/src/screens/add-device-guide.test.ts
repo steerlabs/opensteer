@@ -19,14 +19,20 @@ function macRows(portalOrigin: string | null, publicOrigin: string | null = null
 }
 
 describe("Add a device on the phone", () => {
-  it("offers a Mac or a phone, as on the computer, with a phone's advanced kinds pointing at the Mac", () => {
+  it("offers a Mac or a phone, as on the computer, with a phone's screen control pointing at a computer", () => {
     const sections = addDeviceGuideSections({
       mac: { portalOrigin: "https://opensteer.example", onShareLink: () => undefined },
     });
-    expect(sections.map((section) => section.title)).toEqual(["Mac", "Phone", "Advanced"]);
-    expect(
-      sections.flatMap((section) => section.rows.map((row) => row.label)).join(" "),
-    ).not.toMatch(/Linux|Chrome|command|Something else/u);
+    expect(sections.map((section) => section.title)).toEqual(["Mac", "Phone", "Screen control"]);
+    const words = sections
+      .flatMap((section) =>
+        section.rows.flatMap((row) => [row.label, "detail" in row ? row.detail : ""]),
+      )
+      .join(" ");
+    expect(words).not.toMatch(/Linux|Chrome|command|Something else/u);
+    // Screen control is part of a phone, never a phone of its own.
+    expect(words).not.toMatch(/Agent Phone|only agents use|spare/iu);
+    expect(words).toContain("Set up screen control by cable");
   });
 });
 

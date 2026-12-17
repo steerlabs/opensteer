@@ -4050,11 +4050,23 @@ integration.sequential("PostgreSQL computer app connections", () => {
         .set({
           allowedModules: jsonValue(["integrations"]),
           device: jsonValue({ form: "phone", platform: "android" }),
+          deviceProfile: "android-screen",
           moduleDescriptors: jsonValue({
             integrations: { platform: "android", protocolVersion: 4 },
           }),
         })
         .where("id", "=", phoneId)
+        .execute();
+      // One phone is one device: the helper is its phone's screen, never a device of its own.
+      await database
+        .updateTable("devices")
+        .set({ kind: "phone", platform: "android", form: "phone" })
+        .where("id", "=", DeviceIdSchema.parse(phoneId))
+        .execute();
+      await database
+        .updateTable("deviceDrivers")
+        .set({ role: "screen" })
+        .where("runnerId", "=", phoneId)
         .execute();
       const installationId = createIntegrationId("installation");
       const serverId = createIntegrationId("server");

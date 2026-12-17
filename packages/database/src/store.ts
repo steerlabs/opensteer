@@ -458,10 +458,27 @@ export class OpensteerStore {
   async requireSelfDeviceId(input: Parameters<typeof deviceInventoryStore.requireSelfDeviceId>[1]) {
     return deviceInventoryStore.requireSelfDeviceId(this.#database, input);
   }
+  /** The device a runner is: its own, or the phone an Android screen helper drives. */
+  async getRunnerHomeDeviceId(
+    input: Parameters<typeof deviceInventoryStore.getRunnerHomeDeviceId>[1],
+  ) {
+    return deviceInventoryStore.getRunnerHomeDeviceId(this.#database, input);
+  }
+  async requireRunnerHomeDeviceId(
+    input: Parameters<typeof deviceInventoryStore.requireRunnerHomeDeviceId>[1],
+  ) {
+    return deviceInventoryStore.requireRunnerHomeDeviceId(this.#database, input);
+  }
   async getDeviceSelfRunnerId(
     input: Parameters<typeof deviceInventoryStore.getDeviceSelfRunnerId>[1],
   ) {
     return deviceInventoryStore.getDeviceSelfRunnerId(this.#database, input);
+  }
+  /** The Runner an older client names a device by: its app's, else its Android screen helper's. */
+  async getDeviceLegacyRunnerId(
+    input: Parameters<typeof deviceInventoryStore.getDeviceLegacyRunnerId>[1],
+  ) {
+    return deviceInventoryStore.getDeviceLegacyRunnerId(this.#database, input);
   }
   async listDeviceDrivers(
     input: Parameters<typeof deviceInventoryStore.listDeviceDrivers>[1] = {},
@@ -469,14 +486,34 @@ export class OpensteerStore {
     return deviceInventoryStore.listDeviceDrivers(this.#database, input);
   }
   /** Every live iPhone row of this person: the rows an iPhone screen attach may join or fold. */
-  async iphoneDeviceIds(userId: UserId) {
-    return deviceDriverStore.iphoneDeviceIds(this.#database, userId);
+  async phoneDeviceIds(userId: UserId, platform: "ios" | "android") {
+    return deviceDriverStore.phoneDeviceIds(this.#database, userId, platform);
   }
   async attachIphoneScreen(input: Parameters<typeof deviceDriverStore.attachIphoneScreen>[1]) {
     return deviceDriverStore.attachIphoneScreen(this.#database, input);
   }
   async detachIphoneScreen(input: Parameters<typeof deviceDriverStore.detachIphoneScreen>[1]) {
     return deviceDriverStore.detachIphoneScreen(this.#database, input);
+  }
+  /** An Android screen helper becomes the screen of the phone it is (`phone.screen.attach`). */
+  async attachPhoneScreen(input: Parameters<typeof deviceDriverStore.attachPhoneScreen>[2]) {
+    return deviceDriverStore.attachPhoneScreen(this.#database, this.#links, input);
+  }
+  /** "Turn off screen control" on a phone whose app stays, Android or iPhone (`phone.screen.detach`). */
+  async detachPhoneScreen(input: Parameters<typeof deviceDriverStore.detachPhoneScreen>[2]) {
+    return deviceDriverStore.detachPhoneScreen(this.#database, this.#links, input);
+  }
+  /** Which Android phone a screen being set up belongs to, or null for a new one. */
+  async resolveAndroidScreenPhone(
+    input: Parameters<typeof deviceDriverStore.resolveAndroidScreenPhone>[1],
+  ) {
+    return deviceDriverStore.resolveAndroidScreenPhone(this.#database, input);
+  }
+  /** A Runner's key, for checking a screen proof it signed, and the phone it is the app of. */
+  async phoneScreenProofSigner(
+    input: Parameters<typeof deviceDriverStore.phoneScreenProofSigner>[1],
+  ) {
+    return deviceDriverStore.phoneScreenProofSigner(this.#database, input);
   }
   async backfillDeviceScreenIdentityHash(
     input: Parameters<typeof deviceDriverStore.backfillDeviceScreenIdentityHash>[1],
@@ -626,11 +663,19 @@ export class OpensteerStore {
   }): Promise<void> {
     return runnerStore.ensureBootstrapRunnerEnrollment(this.#database, input);
   }
+  async mintedRunnerEnrollmentScreenSetup(input: {
+    readonly createdBy: UserId;
+    readonly idempotencyKey: string;
+  }): Promise<import("./schema.js").RunnerEnrollmentScreenSetup | null> {
+    return runnerStore.mintedRunnerEnrollmentScreenSetup(this.#database, input);
+  }
   async createRunnerEnrollment(input: {
     readonly issuanceModules?: readonly RunnerModuleName[];
     readonly initialAccess?: import("@opensteer/protocol").DeviceInitialAccess;
     readonly preparedIdentity?: import("@opensteer/protocol").DevicePreparedIdentity;
     readonly deviceProfile?: import("@opensteer/protocol").RunnerDeviceProfile;
+    /** Android screen control: the phone the helper redeeming this becomes the screen of. */
+    readonly screenSetup?: import("./schema.js").RunnerEnrollmentScreenSetup;
     /**
      * The exact modules the computer redeeming this token may advertise.
      * Issuance chooses the grant; installing newer software cannot widen it.
@@ -665,7 +710,7 @@ export class OpensteerStore {
     readonly publicKeyFingerprint: string;
     readonly publicKeyPem: string;
   }): Promise<RunnerConnectionRecord> {
-    return runnerStore.enrollRunnerConnection(this.#database, input);
+    return runnerStore.enrollRunnerConnection(this.#database, this.#links, input);
   }
   async setRunnerShellFullDiskAccess(
     runnerId: RunnerId,

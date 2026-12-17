@@ -24,7 +24,6 @@ import {
   phone,
   phoneTree,
   refusal,
-  selfStops,
   text,
   toolRefusal,
 } from "./computer-use-journey.test-support.js";
@@ -415,7 +414,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
       onSessionsChanged: () => undefined,
       threadTitle: async () => "Replacement",
       stops: {
-        initial: await selfStops(world.store),
+        initial: await world.store.activeComputerUseStops(),
         clear: (id) => world.store.clearComputerUseStops(id),
         record: (runId, runnerId) =>
           world.store.recordComputerUseStop({ runId, deviceId: DeviceIdSchema.parse(runnerId) }),
@@ -1038,7 +1037,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
 
             kind: "app",
             requestId: "lower-phone",
-            runnerId: phoneId,
+            deviceId: DeviceIdSchema.parse(phoneId),
           });
           break;
         case "turning the phone off":
@@ -1079,7 +1078,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
 
       kind: "app",
       requestId: "lower-phone",
-      runnerId: phoneId,
+      deviceId: DeviceIdSchema.parse(phoneId),
     });
 
     const lowered = (await phoneRow(gateway)).phones[0]!;
@@ -1190,7 +1189,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
 
         kind: "app",
         requestId: `owner-phone-${access}`,
-        runnerId: phoneId,
+        deviceId: DeviceIdSchema.parse(phoneId),
       });
     await set("read");
     expect(await world.phoneConnection()).toMatchObject({
@@ -1206,7 +1205,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
         actorUserId: world.owner.userId,
         appApproval: "automatic",
         kind: "policy",
-        runnerId: phoneId,
+        deviceId: DeviceIdSchema.parse(phoneId),
       }),
     ).rejects.toThrow(
       "Automatic approval is only for apps on a Mac. The owner allows phone access from any Opensteer app.",

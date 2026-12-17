@@ -825,6 +825,7 @@ export class DeviceToolHandlers {
           await context.recheck();
           const result = await this.#devices.runAgentInventory(
             deviceId,
+            definitionId,
             context,
             context.signal,
             named

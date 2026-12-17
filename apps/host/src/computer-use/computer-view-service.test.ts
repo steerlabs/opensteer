@@ -476,6 +476,7 @@ it("keeps owner views on separate Devices and refuses a replaced driver generati
         runnerId: machine,
         generation: id === first ? generation : 1,
         role: "screen",
+        relayed: true,
         auxiliaryFence: fence,
       }),
       routeCurrent: (route) => route.generation === (route.deviceId === first ? generation : 1),

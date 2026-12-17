@@ -10,7 +10,7 @@ import {
   isDeviceAsleep,
   type DeviceCapability,
 } from "@opensteer/client/computers";
-import { phoneScreenStatus } from "@opensteer/client/integrations";
+import { phoneHasApp, phoneScreenStatus } from "@opensteer/client/integrations";
 
 export type { DeviceCapability };
 
@@ -52,7 +52,8 @@ export function appliedSetupAccess(input: {
 /** "Online", "Offline · last seen Tuesday", or the main computer's role, in one line. */
 export function deviceStatusLine(machine: MachineSummary, now = new Date()): string {
   if (hostsDeployment(machine)) return deviceWords("devices.section.main");
-  const screen = phoneScreenStatus(machine);
+  // A phone with the Opensteer app is as the phone is; its screen has its own section.
+  const screen = phoneHasApp(machine) ? null : phoneScreenStatus(machine);
   if (screen) return screen.label;
   const stopped = deviceStoppedLabel(machine, now);
   if (stopped) return stopped;

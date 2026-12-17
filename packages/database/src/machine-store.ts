@@ -2,7 +2,7 @@ import { deviceTasksChanged } from "./device-tasks-changed.js";
 import { policyWidens } from "./access-rule-store.js";
 import { compileDeviceAccess, policyView, deviceRules } from "./device-access-compiler.js";
 import { deviceRulesAfterPolicyEdit, compileDevicePolicy } from "@opensteer/protocol";
-import { requireSelfDeviceId } from "./device-inventory-store.js";
+import { requireRunnerHomeDeviceId } from "./device-inventory-store.js";
 import { deviceOwnershipIn } from "./machine-ownership.js";
 import type { DeviceId, DeviceKind } from "@opensteer/core";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -287,7 +287,7 @@ export async function updateMachineAccessPolicy(
     readonly runnerId: RunnerId;
   },
 ) {
-  const deviceId = await requireSelfDeviceId(database, input.runnerId);
+  const deviceId = await requireRunnerHomeDeviceId(database, input.runnerId);
   return updateDeviceAccessPolicy(database, { ...input, deviceId, legacyRunnerId: input.runnerId });
 }
 

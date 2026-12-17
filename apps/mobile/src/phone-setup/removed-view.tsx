@@ -34,7 +34,7 @@ export function RemovedView(props: RemovedViewProps): ReactNode {
       </AppText>
       <View style={styles.actions}>
         <PrimaryButton label="Set up again" onPress={props.onSetUpAgain} prominent />
-        <SecondaryButton label="Not now" onPress={props.onNotNow} />
+        <SecondaryButton label="OK" onPress={props.onOk} />
       </View>
     </ScrollView>
   );

@@ -190,11 +190,8 @@ export function createMockMobileRuntime(options: {
     deliverLeave: async (leave) => {
       const host = mockHosts.get(leave.deploymentId);
       if (host === undefined) return "unreachable";
-      await host.dispatch({
-        idempotencyKey: `leave:${leave.runnerId}`,
-        machineId: leave.runnerId,
-        type: "machine.revoke",
-      });
+      // As the Home's signed leave: a phone whose screen control stays keeps its row.
+      await host.mockPhoneLeave(leave.runnerId);
       return "removed";
     },
     hostPort: createMockHostPort({

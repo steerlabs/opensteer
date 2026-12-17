@@ -1,13 +1,23 @@
 import { describe, expect, it } from "vitest";
+import type { DeviceCapabilityReason } from "@opensteer/protocol";
+import { mockPhone } from "../mock/mock-phones.js";
 import { mockIphoneScreenDevice } from "../mock/mock-screen-devices.js";
 import { newOwnerViewReadiness, computerReasonWords } from "./computer-reasons.js";
 import {
+  phoneHasApp,
+  phonePlatform,
+  phoneRemovalCopy,
+  phoneScreenAccess,
   phoneScreenAttachedMacs,
+  phoneScreenChoices,
   phoneScreenDisconnectCopy,
   phoneScreenMacStatusLabel,
   phoneScreenMaxGeneration,
   phoneScreenRemovalCopy,
   phoneScreenStatus,
+  phoneScreenTurnOff,
+  phoneScreenTurnOffCopy,
+  screenControlAttached,
 } from "./phone-screen.js";
 
 describe("a Mac-driven phone's status", () => {
@@ -52,14 +62,43 @@ describe("a Mac-driven phone's status", () => {
     });
   });
 
-  it("says nothing for a phone no Mac drives", () => {
-    const ready = mockIphoneScreenDevice("ready");
-    expect(
+  it("never sends an Android phone's owner to a Mac", () => {
+    const phone = mockPhone({
+      id: "rnr_d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4",
+      name: "Pixel 9",
+      platform: "android",
+      app: null,
+      screen: {
+        runnerId: "rnr_d5d5d5d5-d5d5-4d5d-8d5d-d5d5d5d5d5d5",
+        runnerName: "Pixel 9",
+        access: "read-write",
+      },
+    });
+    const because = (kind: DeviceCapabilityReason["kind"]) =>
       phoneScreenStatus({
-        ...ready,
-        phoneDisplay: { ...ready.phoneDisplay!, setup: { location: "android-usb" } },
-      }),
-    ).toBeNull();
+        ...phone,
+        phoneDisplay: {
+          ...phone.phoneDisplay!,
+          control: { state: "unavailable", reason: { kind } },
+        },
+      });
+    expect(phoneScreenStatus(phone)).toEqual({
+      label: "Ready",
+      fix: null,
+      tone: "online",
+      needsSetup: false,
+    });
+    expect(because("driver-offline")).toMatchObject({ label: "Offline", tone: "offline" });
+    expect(because("driver-stopped")?.label).toBe("Stopped on the phone");
+    expect(because("permission-required")).toEqual({
+      label: "Needs setup",
+      fix: "Turn on Opensteer Screen Control in the phone’s Accessibility settings.",
+      tone: "waiting",
+      needsSetup: true,
+    });
+    for (const kind of ["driver-offline", "driver-stopped", "driver-update-required"] as const)
+      expect(JSON.stringify(because(kind))).not.toMatch(/Mac/u);
+    expect(phoneScreenStatus({ ...phone, phoneDisplay: null })).toBeNull();
   });
 
   it("distinguishes Local Network permission from Xcode/developer tools setup", () => {
@@ -181,6 +220,138 @@ describe("multi-Mac iPhone status and copy", () => {
     ]);
     expect(multiRemoval.body).toContain(
       "Alex’s MacBook Pro and Sam’s MacBook Air and any other phones they control stay as they are.",
+    );
+  });
+});
+
+describe("a phone's app and screen", () => {
+  const phone = (app: string | null) =>
+    mockPhone({
+      id: "rnr_e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5",
+      name: "Pixel 9",
+      platform: "android",
+      app,
+      screen: {
+        runnerId: "rnr_e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6",
+        runnerName: "Pixel 9",
+        access: null,
+      },
+    });
+
+  it("tells the Opensteer app from screen control an older Home lists as the phone's own", () => {
+    expect(phoneHasApp(phone("rnr_e7e7e7e7-e7e7-4e7e-8e7e-e7e7e7e7e7e7"))).toBe(true);
+    expect(phoneHasApp(phone(null))).toBe(false);
+    const helper = phone(null).drivers![0]!;
+    expect(
+      phoneHasApp({
+        drivers: [{ ...helper, role: "self" }],
+        phoneDisplay: { ...phone(null).phoneDisplay!, driver: { ...helper, role: "self" } },
+      }),
+    ).toBe(false);
+  });
+
+  it("reads what agents may do with the screen from the Home's Screen entry", () => {
+    const set = (access: "read" | "read-write" | null) =>
+      mockPhone({
+        id: "rnr_e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5",
+        name: "Pixel 9",
+        platform: "android",
+        app: null,
+        screen: {
+          runnerId: "rnr_e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6",
+          runnerName: "Pixel 9",
+          access,
+        },
+      });
+    expect([set("read-write"), set("read"), set(null)].map(phoneScreenAccess)).toEqual([
+      "read-write",
+      "read",
+      null,
+    ]);
+    expect(phoneScreenAccess({ ...set("read"), phoneDisplay: null })).toBeNull();
+  });
+
+  it("tells an iPhone from an Android phone by its screen control, else by its app", () => {
+    const iphone = mockPhone({
+      id: "rnr_e8e8e8e8-e8e8-4e8e-8e8e-e8e8e8e8e8e8",
+      name: "Alex’s iPhone",
+      platform: "ios",
+      app: "rnr_e9e9e9e9-e9e9-4e9e-8e9e-e9e9e9e9e9e9",
+      screen: null,
+    });
+    expect(phonePlatform(phone(null))).toBe("android");
+    expect(phonePlatform(iphone)).toBe("ios");
+    expect(phonePlatform(mockIphoneScreenDevice("ready"))).toBe("ios");
+    expect(phonePlatform({ ...iphone, device: null, kind: "agent-phone" })).toBe("android");
+    expect(phonePlatform({ ...iphone, device: null })).toBeNull();
+  });
+
+  it("finds screen control attached through its own helper or any of an iPhone's Macs", () => {
+    expect(screenControlAttached(phone(null))).toBe(true);
+    expect(screenControlAttached({ phoneDisplay: null })).toBe(false);
+    const helper = phone(null).phoneDisplay!;
+    expect(
+      screenControlAttached({
+        phoneDisplay: { ...helper, driver: { ...helper.driver!, attached: false } },
+      }),
+    ).toBe(false);
+    expect(screenControlAttached(mockIphoneScreenDevice("ready"))).toBe(true);
+    expect(screenControlAttached(mockIphoneScreenDevice("detached"))).toBe(false);
+  });
+
+  it("turns screen control off in one command where the Home serves phones whole", () => {
+    const app = "rnr_e7e7e7e7-e7e7-4e7e-8e7e-e7e7e7e7e7e7";
+    const iphone = (withApp: boolean) =>
+      mockPhone({
+        id: "rnr_e8e8e8e8-e8e8-4e8e-8e8e-e8e8e8e8e8e8",
+        name: "Alex’s iPhone",
+        platform: "ios",
+        app: withApp ? app : null,
+        screen: {
+          runnerId: "rnr_eaeaeaea-eaea-4eae-8eae-eaeaeaeaeaea",
+          runnerName: "Alex’s MacBook Pro",
+          access: "read-write",
+        },
+      });
+    expect(phoneScreenTurnOff(phone(app), true)).toBe("phone");
+    expect(phoneScreenTurnOff(iphone(true), true)).toBe("phone");
+    // An older Home lets an iPhone go one Mac at a time and keeps no Android phone without its helper.
+    expect(phoneScreenTurnOff(iphone(true), false)).toBe("each-mac");
+    expect(phoneScreenTurnOff(phone(app), false)).toBeNull();
+    // A phone of only its screen is removed instead, and one without screen control has none.
+    expect(phoneScreenTurnOff(phone(null), true)).toBeNull();
+    expect(phoneScreenTurnOff(iphone(false), true)).toBeNull();
+    expect(phoneScreenTurnOff({ ...phone(app), phoneDisplay: null }, true)).toBeNull();
+  });
+
+  it("offers the same three screen choices everywhere", () => {
+    expect(phoneScreenChoices.map(({ value, label }) => [value, label])).toEqual([
+      ["none", "Off"],
+      ["read", "View only"],
+      ["read-write", "View and control"],
+    ]);
+  });
+
+  it("says what turning screen control off keeps and what removing a phone stops", () => {
+    expect(phoneScreenTurnOffCopy("Pixel 9").body).toBe(
+      "Agents will no longer see or tap Pixel 9’s screen. The Opensteer app stays signed in on Pixel 9. You can set it up again any time.",
+    );
+    const removal = (input: { app: boolean; screen: boolean; ios: boolean }) =>
+      phoneRemovalCopy({ name: "Pixel 9", deploymentName: "Studio Mac", ...input });
+    expect(removal({ app: true, screen: true, ios: false })).toMatchObject({
+      label: "Remove phone",
+      detail: "Signs out the Opensteer app and turns off screen control.",
+      title: "Remove Pixel 9?",
+      body: "Signs the Opensteer app out on Pixel 9 and turns off screen control. Agents lose access right away, and its approvals and tab are removed.",
+    });
+    expect(removal({ app: true, screen: false, ios: false }).detail).toBe(
+      "Signs out the Opensteer app.",
+    );
+    expect(removal({ app: false, screen: true, ios: false }).body).toMatch(
+      /^Turns off screen control and removes Pixel 9 from Studio Mac\./u,
+    );
+    expect(removal({ app: true, screen: true, ios: true }).body).toContain(
+      "Developer Mode and Trust stay on the iPhone",
     );
   });
 });

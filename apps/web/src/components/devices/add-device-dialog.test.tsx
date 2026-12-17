@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
 import { AddDeviceDialog } from "./add-device-dialog.js";
+import { deviceRoute } from "./device-routes.js";
 
 let shell: unknown;
 vi.mock("../app-shell.js", () => ({ useOptionalShell: () => shell, useShell: () => shell }));
@@ -26,60 +28,130 @@ async function click(label: string) {
   });
 }
 
-it("offers only Mac and Phone at top level, with no Advanced section, and nests phone options inside Phone", async () => {
-  client = new MockHostClient({ latencyMs: 0 });
+function titles(selector = ".dialog__body .option-row__title") {
+  return [...document.querySelectorAll(selector)].map((element) => element.textContent);
+}
+
+function heading() {
+  return document.querySelector(".dialog__title, [role=dialog] h2")?.textContent;
+}
+
+async function openAddDevice(
+  options: { readonly portalOrigin?: string; readonly unified?: boolean } = {},
+) {
+  client = new MockHostClient({
+    latencyMs: 0,
+    ...(options.unified === false ? { unifiedPhonesAvailable: false } : {}),
+  });
   await client.load();
-  shell = { hostClient: client, snapshot: client.getSnapshot() };
+  const snapshot = client.getSnapshot();
+  shell = {
+    hostClient: client,
+    snapshot: options.portalOrigin
+      ? {
+          ...snapshot,
+          identityConfig: { ...snapshot.identityConfig, portalOrigin: options.portalOrigin },
+        }
+      : snapshot,
+  };
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root!.render(<AddDeviceDialog homeName="Studio Mac" onClose={() => undefined} />);
+    root!.render(
+      <MemoryRouter>
+        <AddDeviceDialog homeName="Studio Mac" onClose={() => undefined} />
+      </MemoryRouter>,
+    );
   });
   // The dialog is drawn after the app, at the end of the document, not in its container.
-  const page = document.body;
-  const topLevel = [
-    ...page.querySelectorAll(
-      ".dialog__body > .add-device__choices > .option-row .option-row__title",
-    ),
-  ].map((element) => element.textContent);
-  expect(topLevel).toEqual(["Mac", "Phone"]);
-  expect(page.querySelector("details.add-device__advanced")).toBeNull();
-  expect(page.textContent).not.toContain("Advanced");
-  expect(page.textContent).not.toContain("Connect another way");
-  expect(page.textContent).not.toContain("A Linux computer for agents");
-  expect(page.textContent).not.toContain("Chrome");
-  expect(page.textContent).not.toContain("Agent Phone");
-  expect(page.textContent).not.toContain("Linux server");
+  return document.body;
+}
+
+it("offers Mac and Phone, and adds a phone by its code until the phone signs in", async () => {
+  const page = await openAddDevice({ portalOrigin: "https://opensteer.example" });
+  expect(titles(".dialog__body > .add-device__choices > .option-row .option-row__title")).toEqual([
+    "Mac",
+    "Phone",
+  ]);
+  for (const gone of ["Advanced", "Connect another way", "Linux server", "Chrome", "Agent Phone"])
+    expect(page.textContent).not.toContain(gone);
 
   await click("Phone");
+  expect(heading()).toBe("Add a phone");
   expect(page.textContent).toContain(
-    "Get the Opensteer app on the phone and sign in with the same Opensteer account.",
+    "Scan this with your phone’s camera to get Opensteer and sign in.",
   );
-  const phoneAdvanced = page.querySelector("details.add-device__advanced");
-  const phoneAdvancedTitles = [
-    ...(phoneAdvanced?.querySelectorAll(".option-row__title") ?? []),
-  ].map((element) => element.textContent);
-  expect(phoneAdvancedTitles).toEqual([
-    "Let agents control an iPhone’s screen",
-    "A phone only agents use",
-  ]);
-  expect(phoneAdvanced?.textContent).not.toContain("Agent Phone");
+  expect(page.querySelector(".add-device__qr")).not.toBeNull();
+  expect(page.textContent).toContain("Copy address");
+  expect(page.textContent).toContain("Waiting for your phone to sign in…");
+  // Screen control by cable is the one other way; nothing else hides behind Advanced.
+  expect(titles()).toEqual(["Set up screen control by cable"]);
+  expect(page.querySelector("details")).toBeNull();
+  expect(page.textContent).not.toMatch(/spare|Agent Phone|only agents use/i);
 
-  // Back from iPhone screen control returns to Phone.
-  await click("Let agents control an iPhone’s screen");
-  await click("Back");
-  expect(page.textContent).toContain(
-    "Get the Opensteer app on the phone and sign in with the same Opensteer account.",
+  // A phone that was already here doesn't count; a new one moves the dialog on.
+  const id = await act(async () =>
+    client!.mockPhoneSignIn({ name: "Jo’s Pixel", platform: "android" }),
   );
+  expect(heading()).toBe("Add a phone");
+  expect(page.textContent).toContain("Jo’s Pixel is added");
+  expect(page.textContent).toContain("You can use Opensteer on it now.");
+  expect(page.textContent).toContain("Also let agents control its screen?");
+  // The dialog says it joined, so the passing notice doesn't say it again.
+  await vi.waitFor(() =>
+    expect(client!.getSnapshot().deviceConnectedNotices ?? []).not.toContainEqual(
+      expect.objectContaining({ deviceId: id }),
+    ),
+  );
+  const notNow = [...page.querySelectorAll("a")].find(
+    (element) => element.textContent === "Not now",
+  );
+  expect(notNow?.getAttribute("href")).toBe(deviceRoute(id));
+
+  await click("Set up screen control");
+  // This browser has no USB, so the wizard says so; it is the one for Jo's Pixel all the same.
+  expect(heading()).toBe("Set up screen control");
   await click("Back");
-  expect(
-    [
-      ...page.querySelectorAll(
-        ".dialog__body > .add-device__choices > .option-row .option-row__title",
-      ),
-    ].map((element) => element.textContent),
-  ).toEqual(["Mac", "Phone"]);
+  expect(page.textContent).toContain("Jo’s Pixel is added");
+});
+
+it("says how to get the app when there is no code to scan", async () => {
+  const page = await openAddDevice();
+  await click("Phone");
+  expect(page.querySelector(".add-device__qr")).toBeNull();
+  expect(page.textContent).toContain("Waiting for your phone to sign in…");
+  expect(titles()).toEqual(["Set up screen control by cable"]);
+});
+
+it("asks which phone is plugged in, listing only phones without screen control", async () => {
+  const page = await openAddDevice();
+  await act(async () => client!.seedUnifiedPhones());
+  await click("Phone");
+  await click("Set up screen control by cable");
+  expect(heading()).toBe("Which phone are you plugging in?");
+  expect(titles()).toEqual(["Sam’s Galaxy", "Another iPhone", "Another Android phone"]);
+
+  await click("Sam’s Galaxy");
+  expect(heading()).toBe("Set up screen control");
+  await click("Back");
+  expect(heading()).toBe("Which phone are you plugging in?");
+
+  // An iPhone's screen goes through a Mac, so only Opensteer on a Mac sets it up.
+  await click("Another iPhone");
+  expect(heading()).toBe("Set up screen control");
+  expect(page.textContent).toContain("Mac");
+  await click("Back");
+  await click("Back");
+  expect(heading()).toBe("Add a phone");
+});
+
+it("lists no Android phone of its own from a Home that keeps screen control apart", async () => {
+  await openAddDevice({ unified: false });
+  await act(async () => client!.seedUnifiedPhones());
+  await click("Phone");
+  await click("Set up screen control by cable");
+  expect(titles()).toEqual(["iPhone", "Android phone"]);
 });
 
 async function openAddMac(
@@ -100,7 +172,11 @@ async function openAddMac(
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
+    root!.render(
+      <MemoryRouter>
+        <AddDeviceDialog homeName="Home" onClose={() => undefined} />
+      </MemoryRouter>,
+    );
   });
   await click("Mac");
   // The dialog is drawn after the app, at the end of the document, not in its container.

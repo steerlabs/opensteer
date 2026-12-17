@@ -17,6 +17,7 @@ import { computerAppIdentityKey } from "@opensteer/integration-core";
 import {
   computerUseSessionAppKey,
   computerUseSessionApps,
+  deviceAllowed,
   type ComputerUsePermissionPane,
   type ComputerUsePermissions,
   type ComputerUseSessionSummary,
@@ -28,6 +29,8 @@ import { turnComputer, type TranscriptGroup, type Turn } from "../host/agent-act
 import { mutationIdempotencyKey, unwrapRpcResult } from "../host/host-session-client.js";
 import type { HostClient } from "../host/index.js";
 import { canWatchComputer } from "./computer-reasons.js";
+import { withDeviceSwitch } from "../computers/device-access-request.js";
+import { androidAccessibilityStep, type PhoneScreenChoice } from "./phone-screen.js";
 
 export {
   canWatchComputer,
@@ -243,13 +246,6 @@ export function computerUseDefinition(
   definitions: readonly IntegrationDefinitionSummaryView[],
 ): IntegrationDefinitionSummaryView | null {
   return definitions.find((definition) => definition.computerApp?.kind === "gui") ?? null;
-}
-
-export function isAgentPhone(
-  machine: Pick<MachineSummary, "device" | "capabilities" | "phoneDisplay">,
-): boolean {
-  if (machine.capabilities) return machine.phoneDisplay?.definitionId === "android-phone";
-  return machine.device?.platform === "android" && machine.device.app !== "opensteer";
 }
 
 /**
@@ -764,13 +760,6 @@ export function phoneUseDefinition(
 }
 
 /**
- * Agents use a phone through its accessibility service, so the one setting a
- * phone can ask for is that one, said in the words Android's Settings use.
- */
-export const androidAccessibilityStep =
-  "Turn on Opensteer Agent Phone in the phone’s Accessibility settings.";
-
-/**
  * Where a phone stands. A phone has no helper to install and no grants to
  * give from afar: it is there or not, paused or not, and on Android only its
  * own accessibility setting can be missing.
@@ -944,13 +933,13 @@ export function phoneUseTone(view: PhoneUseView): ComputerUseTone {
  * is set up over USB from a computer, never from itself.
  */
 export function addPhoneSteps(phone: string): string {
-  return `Plug ${phone} into a computer, open Opensteer there, and in Settings → Devices choose Add a device, then Add a phone.`;
+  return `Plug ${phone} into a computer, open Opensteer there, and in Devices choose Add a device › Phone › Set up screen control by cable.`;
 }
 
 /** No phone in this deployment can be used by agents yet. */
 export const phoneUseNoPhone = {
   action: "Go to Devices",
-  detail: addPhoneSteps("a spare phone with Android 11 or later"),
+  detail: addPhoneSteps("an Android phone with Android 11 or later"),
   title: "No phone is set up yet.",
 } as const;
 
@@ -1254,6 +1243,46 @@ export function phoneUseSetupLocation(setup: PhoneDisplayView["setup"]): {
         driverRunnerId: null,
       };
   }
+}
+
+/**
+ * Sets what agents may do with a phone's screen in one choice; "none" withdraws its approval.
+ * Allowing it turns the phone's apps on with it. A Home that serves phones whole does that in the
+ * same write, so only an older Home is asked for it first.
+ */
+export async function setPhoneScreenAccess(
+  client: Pick<HostClient, "dispatch" | "refresh" | "getSnapshot" | "updateMachineAccess">,
+  machine: MachineSummary,
+  connectionId: string | null,
+  choice: PhoneScreenChoice,
+): Promise<void> {
+  if (choice === "none") {
+    if (connectionId === null) return;
+    const result = await client.dispatch({
+      connectionId,
+      idempotencyKey: mutationIdempotencyKey(`phone-access:${machine.id}`),
+      type: "integration.disconnect",
+    });
+    if (result.type !== "integration.disconnect") throw new Error("Access didn’t change.");
+    await client.refresh();
+    return;
+  }
+  if (
+    client.getSnapshot().unifiedPhonesAvailable !== true &&
+    machine.access &&
+    !deviceAllowed(machine.access.policy).apps
+  ) {
+    const result = await client.updateMachineAccess({
+      deviceId: machine.id,
+      expectedRevision: machine.access.revision,
+      policy: withDeviceSwitch(machine.access.policy, "apps", true),
+    });
+    if (result.outcome === "conflict") {
+      await client.refresh({ resources: ["machine"] });
+      throw new Error("This changed on another device. Choose again.");
+    }
+  }
+  await setPhoneUseAccess(client, machine, choice);
 }
 
 /** Whole-display approval belongs to the phone Device, independently of its driver. */

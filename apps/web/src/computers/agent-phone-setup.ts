@@ -38,7 +38,9 @@ export async function loadAgentPhoneArtifact(input: {
     return null;
   }
   if (!manifestResponse.ok) {
-    throw new Error(`The Agent Phone app could not be loaded (HTTP ${manifestResponse.status}).`);
+    throw new Error(
+      `Opensteer Screen Control could not be loaded (HTTP ${manifestResponse.status}).`,
+    );
   }
   const manifest = await readBoundedJson(manifestResponse, {
     maximumBytes: 16 * 1_024,
@@ -50,7 +52,7 @@ export async function loadAgentPhoneArtifact(input: {
     signal: input.signal,
   });
   if (!apkResponse.ok) {
-    throw new Error(`The Agent Phone app could not be loaded (HTTP ${apkResponse.status}).`);
+    throw new Error(`Opensteer Screen Control could not be loaded (HTTP ${apkResponse.status}).`);
   }
   const bytes = await readBoundedResponse(apkResponse, {
     maximumBytes: agentPhoneApkMaxBytes,

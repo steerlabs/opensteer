@@ -67,9 +67,10 @@ export function lentDeviceIds(lent: IntegrationRequesterLent): ReadonlySet<strin
 /**
  * A phone's screen as a selected grant reads it: the Macs that drive it (the current driver, every
  * screen driver, and the Mac its setup is on) are named only when that Mac is a device the grant is
- * lent itself (`lentRunner`, the check its device rows are filtered by). The phone's own app is the
- * phone, and stays. Of a hidden Mac's setup only that it is on a Mac is said. `opensteer_state`'s
- * devices and `computer_list` both project through this.
+ * lent itself (`lentRunner`, the check its device rows are filtered by). What runs on the phone (its
+ * own app, an Android phone's screen helper) is the phone, and stays. Of a hidden Mac's setup only
+ * that it is on a Mac is said. `opensteer_state`'s devices and `computer_list` both project through
+ * this.
  */
 export function lentPhoneDisplay<
   Display extends {
@@ -79,9 +80,10 @@ export function lentPhoneDisplay<
   },
 >(display: Display, lentRunner: (runnerId: string) => boolean): Display {
   const { driver, drivers, setup } = display;
+  const onPhone = driver?.role === "self" || setup.location === "android-usb";
   return {
     ...display,
-    driver: driver && (driver.role === "self" || lentRunner(driver.runnerId)) ? driver : null,
+    driver: driver && (onPhone || lentRunner(driver.runnerId)) ? driver : null,
     ...(drivers ? { drivers: drivers.filter(({ runnerId }) => lentRunner(runnerId)) } : {}),
     setup:
       setup.driverRunnerId === undefined || lentRunner(setup.driverRunnerId)

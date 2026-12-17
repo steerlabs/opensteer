@@ -8,23 +8,23 @@ import {
   type DeviceAllowedRow,
 } from "@opensteer/client/computers";
 import {
-  computerUseAccessLabel,
   computerUseSessionTitle,
   computerUseView,
-  iphoneScreenKeepAwakeTip,
   isIphone,
+  phoneHasApp,
   phoneScreenAttachedMacs,
   phoneScreenDisconnectCopy,
   phoneScreenMac,
   phoneScreenMacStatusLabel,
   phoneScreenRemovalCopy,
   phoneScreenSetupLine,
+  phoneScreenChoices,
   phoneScreenStatus,
-  phoneUseCardTitle,
-  phoneUseIntroduction,
-  phoneUseStatusLine,
+  phoneScreenTurnOff,
+  phoneScreenTurnOffCopy,
   phoneUseView,
-  setPhoneUseAccess,
+  screenControlAttached,
+  setPhoneScreenAccess,
 } from "@opensteer/client/integrations";
 import { TabTargetSchema } from "@opensteer/core";
 import {
@@ -86,6 +86,7 @@ import {
 } from "./device-page-model.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import { useOpenTask } from "./open-task.js";
+import { screenControlView } from "./phone-screen-model.js";
 import { SettingsDeviceCapabilities } from "./settings-device-capabilities.js";
 import { homeCloudComputerSection } from "./cloud-computer-entry.js";
 import {
@@ -138,7 +139,8 @@ function DevicePage(props: {
   const iphoneController = useIphoneApps();
   const iphone = useIphoneAppsState(iphoneController);
   const enrollment = iphone.snapshot.enrollment;
-  const thisDevice = isThisPhoneDevice(enrollment, props.deploymentId, props.machineId);
+  const thisDevice = machine !== null && isThisPhoneDevice(enrollment, props.deploymentId, machine);
+  const unifiedPhones = useHostSelector(props.hostClient, selectUnifiedPhones);
   const screenMac = machine === null ? null : phoneScreenMac(machine);
   const canRespond = useHostSelector(props.hostClient, canRespondToRequests);
   const apps = useComputerUseData(props.hostClient);
@@ -342,96 +344,104 @@ function DevicePage(props: {
   };
 
   const agents = deviceAgents(machine, { homeKind });
-  const opensteer = opensteerOn(
-    rows.find((row) => row.deploymentId === props.deploymentId)?.name ?? "Opensteer",
-  );
+  const deploymentName =
+    rows.find((row) => row.deploymentId === props.deploymentId)?.name ?? "Opensteer";
+  const opensteer = opensteerOn(deploymentName);
   const view =
     apps.data === null || thisDevice
       ? null
       : computerUseView({ ...apps.data, hostConnected: canRespond, machine });
   const phone =
     apps.data === null ? null : phoneUseView({ ...apps.data, hostConnected: canRespond, machine });
+  const screen = screenControlView(machine, phone === null ? undefined : phone.access);
   const sessions = view?.sessions ?? (phone?.session ? [phone.session] : []);
   const sessionOwners = useComputerSessionOwners(props.hostClient, sessions);
-  const removal = deviceRemoval(machine, { noun: thisPhoneNoun, profiles, thisDevice });
+  const removal = deviceRemoval(machine, {
+    noun: thisPhoneNoun,
+    profiles,
+    thisDevice,
+    deploymentName,
+  });
   const temporaryDetail = deviceTemporaryDetail(machine);
   const temporary = temporaryDetail ? deviceWords("devices.temporary.badge") : null;
+  // A phone with the Opensteer app is as the phone is; its screen's state is its section's.
+  const screenState = phoneHasApp(machine) ? null : phoneScreenStatus(machine)?.label;
   const state =
     deviceStoppedLabel(machine) ??
     (thisDevice
       ? iphoneStatusLine(iphone.snapshot, opensteer, deviceLendsApps(machine), thisPhoneNoun).text
       : isHome(machine)
         ? deviceWords("devices.section.main")
-        : [temporary, phoneScreenStatus(machine)?.label ?? computerStatus(machine).label]
-            .filter(Boolean)
-            .join(" · "));
+        : [temporary, screenState ?? computerStatus(machine).label].filter(Boolean).join(" · "));
   const status = thisDevice ? `${deviceWords("devices.tag.thisDevice")} · ${state}` : state;
   const nameFooter = temporaryDetail ? `${status}\n${temporaryDetail}` : status;
   const notificationsOn = push.status === "registered" && wantsAlerts(push.preferences);
   const browser = deviceBrowser(machine, profiles);
   const tab = TabTargetSchema.safeParse({ kind: "phone", computerId: machine.id });
-  const waysOut = screenMac === null ? null : screenExits(screenMac);
-
   /** Why the device can't do what it should right now, and what brings it back. */
   function attention(): NativeSettingsRow | null {
-    if (machine === null) return null;
-    if (screenMac !== null) {
-      const now = phoneScreenStatus(machine);
-      return now?.fix
-        ? {
-            key: "status",
-            kind: "status",
-            tone: now.tone === "waiting" ? "attention" : "neutral",
-            label: now.label,
-            detail: now.fix,
-          }
-        : null;
-    }
-    // Offline is the status under its name; anything else stopping it says what to do.
-    if (phone !== null && phone.state.kind !== "ready" && phone.state.kind !== "offline")
-      return {
-        key: "status",
-        kind: "status",
-        tone: "attention",
-        label: phoneUseStatusLine(phone, machine.name),
-      };
-    const asleep = isHome(machine) ? null : deviceAsleepDetail(machine);
+    // A phone's own section says what stops its screen control, so the page says it once.
+    if (machine === null || screen !== null || isHome(machine)) return null;
+    const asleep = deviceAsleepDetail(machine);
     return asleep === null
       ? null
       : { key: "asleep", kind: "status", tone: "attention", label: "Asleep", detail: asleep };
   }
 
-  /** A phone's screen: whether agents may use it, at what access, and Open. */
-  function phoneSection(): NativeSettingsSection | null {
-    if (machine === null || (phone === null && screenMac === null)) return null;
-    const attachedMacs = phoneScreenAttachedMacs(machine);
-    const hasAttachedMac = attachedMacs.length > 0;
-    const appsOn = deviceSwitchOn(machine, "apps") !== false;
+  /**
+   * Every phone's screen control, on both platforms: where it stands or how to set it up, what
+   * agents may do on its screen, Pause on the phone itself, and Open.
+   */
+  function screenSection(): NativeSettingsSection | null {
+    if (machine === null || screen === null) return null;
     const setup = screenMac === null ? null : phoneScreenSetupLine(machine);
+    // Where the Home keeps access rules they set it, as on the web; with agents off there is none.
+    const access =
+      screen.on && !rules.available && phone !== null && deviceSwitchOn(machine, "apps") !== false
+        ? phone
+        : null;
     const rows: NativeSettingsRow[] = [
-      ...(!rules.available && phone !== null && (screenMac === null || (appsOn && hasAttachedMac))
+      {
+        key: "screen-status",
+        kind: "status",
+        tone: screen.status.tone,
+        label: screen.status.label,
+        ...(screen.status.detail ? { detail: screen.status.detail } : {}),
+      },
+      ...(access !== null
         ? [
             {
               key: "access",
               kind: "chips" as const,
               label: "Access",
-              value: phone.access ?? "off",
-              choices: [
-                { value: "off", label: "Off" },
-                { value: "read", label: computerUseAccessLabel.read },
-                { value: "read-write", label: computerUseAccessLabel["read-write"] },
-              ],
-              onChange: (value: string) =>
-                run(async () => {
-                  if (value === "read" || value === "read-write")
-                    return setPhoneUseAccess(props.hostClient, machine, value);
-                  if (phone.connectionId === null) return;
-                  await props.hostClient.dispatch({
-                    connectionId: phone.connectionId,
-                    idempotencyKey: mutationIdempotencyKey(`phone-access:${machine.id}`),
-                    type: "integration.disconnect",
-                  });
-                }),
+              value: access.access ?? "none",
+              choices: phoneScreenChoices,
+              onChange: (value: string) => {
+                const choice = phoneScreenChoices.find((option) => option.value === value);
+                if (choice)
+                  run(() =>
+                    setPhoneScreenAccess(
+                      props.hostClient,
+                      machine,
+                      access.connectionId,
+                      choice.value,
+                    ),
+                  );
+              },
+            },
+          ]
+        : []),
+      ...(access?.access && thisDevice
+        ? [
+            {
+              key: "pause",
+              kind: "button" as const,
+              label: "Pause",
+              detail: "Turns screen access off until it’s turned on again.",
+              onPress: () =>
+                run(() =>
+                  setPhoneScreenAccess(props.hostClient, machine, access.connectionId, "none"),
+                ),
             },
           ]
         : []),
@@ -460,18 +470,10 @@ function DevicePage(props: {
         ? [{ key: "setup", kind: "text" as const, label: setup.label, detail: setup.detail }]
         : []),
     ];
-    if (rows.length === 0) return null;
     return {
       key: "screen",
-      title:
-        screenMac !== null && !hasAttachedMac
-          ? "Screen control"
-          : phoneUseCardTitle({ driver: machine.phoneDisplay?.driver ?? null }),
-      ...(hasAttachedMac
-        ? { footer: { text: iphoneScreenKeepAwakeTip } }
-        : !rules.available && phone?.access === null && screenMac === null
-          ? { footer: { text: phoneUseIntroduction } }
-          : {}),
+      title: "Screen control",
+      ...(screen.footer ? { footer: { text: screen.footer } } : {}),
       rows,
     };
   }
@@ -546,55 +548,125 @@ function DevicePage(props: {
     };
   }
 
-  /** A Mac-driven phone's ways out: Disconnect screen control (single Mac), then Remove. */
-  function screenExits(mac: NonNullable<typeof screenMac>): NativeSettingsSection | null {
+  /**
+   * The ways out, last: turning screen control off where the phone keeps its Opensteer app (every
+   * Mac of an iPhone, Opensteer Screen Control on an Android phone), else letting an iPhone's one
+   * Mac go; then this phone's Sign out or another device's Remove. Signing out never removes a
+   * phone that keeps screen control.
+   */
+  function waysOut(): NativeSettingsSection | null {
     if (machine === null) return null;
     const attachedMacs = phoneScreenAttachedMacs(machine);
-    const singleMac = attachedMacs.length === 1 ? attachedMacs[0]! : null;
+    const turnOff =
+      phoneScreenTurnOff(machine, unifiedPhones) === "phone"
+        ? phoneScreenTurnOffCopy(machine.name)
+        : null;
+    const singleMac =
+      turnOff === null && screenMac !== null && attachedMacs.length === 1 ? attachedMacs[0]! : null;
     const disconnect = singleMac
       ? phoneScreenDisconnectCopy(machine.name, singleMac.runnerName)
       : null;
-    const removeCopy = phoneScreenRemovalCopy(
-      machine.name,
-      attachedMacs[0]?.runnerName ?? mac.name,
-      attachedMacs.slice(1).map((driver) => driver.runnerName),
-    );
-    const way = (
+    const confirmed = (
       copy: { readonly title: string; readonly body: string; readonly confirm: string },
       act: () => Promise<unknown>,
+      settled?: () => boolean,
     ) =>
       confirmDestructive({
         title: copy.title,
         message: copy.body,
         confirm: copy.confirm,
-        onConfirm: () => run(act),
+        onConfirm: () => run(act, true, settled),
       });
-    return {
-      key: "remove",
-      title: "",
-      rows: [
-        ...(disconnect && singleMac
-          ? [
-              {
-                key: "disconnect",
-                kind: "button" as const,
-                label: disconnect.label,
-                onPress: () => disconnectScreenDriver(singleMac, attachedMacs),
-              },
-            ]
-          : []),
-        {
+    // An iPhone only a Mac drives goes with the Macs named; any other device says what it has.
+    const macRemoval =
+      screenMac !== null && !thisDevice && !phoneHasApp(machine)
+        ? phoneScreenRemovalCopy(
+            machine.name,
+            attachedMacs[0]?.runnerName ?? screenMac.name,
+            attachedMacs.slice(1).map((driver) => driver.runnerName),
+          )
+        : null;
+    const last: NativeSettingsRow | null = macRemoval
+      ? {
           key: "remove",
-          kind: "button" as const,
-          label: removeCopy.label,
+          kind: "button",
+          label: macRemoval.label,
           destructive: true,
           onPress: () =>
-            way(removeCopy, () =>
+            confirmed(macRemoval, () =>
               removeOtherDevice(props.hostClient, machine.id).then(() => navigation.goBack()),
             ),
-        },
-      ],
-    };
+        }
+      : removal === null
+        ? null
+        : {
+            key: "remove",
+            kind: "button",
+            label: removal.label,
+            destructive: true,
+            onPress: () => {
+              if (!thisDevice) {
+                confirmRemoveOtherDevice({
+                  hostClient: props.hostClient,
+                  machine,
+                  profiles,
+                  deploymentName,
+                  run,
+                  onRemoved: () => navigation.goBack(),
+                });
+                return;
+              }
+              confirmDestructive({
+                title: removal.title,
+                message: removal.message,
+                confirm: removal.confirm,
+                onConfirm: () => {
+                  void client
+                    .signOut(props.deploymentId)
+                    .then(resetToDeployments)
+                    .catch(() => setSignOutFailed(true));
+                },
+              });
+            },
+          };
+    const rows: NativeSettingsRow[] = [
+      ...(disconnect && singleMac
+        ? [
+            {
+              key: "disconnect",
+              kind: "button" as const,
+              label: disconnect.label,
+              onPress: () => disconnectScreenDriver(singleMac, attachedMacs),
+            },
+          ]
+        : []),
+      ...(turnOff
+        ? [
+            {
+              key: "turn-off",
+              kind: "button" as const,
+              label: turnOff.label,
+              detail: turnOff.detail,
+              onPress: () =>
+                confirmed(
+                  turnOff,
+                  () =>
+                    props.hostClient.dispatch({
+                      deviceId: machine.id,
+                      idempotencyKey: mutationIdempotencyKey(`phone-screen-off:${machine.id}`),
+                      type: "phone.screen.detach",
+                    }),
+                  () => {
+                    const now = machineNow();
+                    return now !== undefined && !screenControlAttached(now);
+                  },
+                ),
+            },
+          ]
+        : []),
+      ...(last === null ? [] : [last]),
+    ];
+    return rows.length === 0 ? null : { key: "remove", title: "", rows };
   }
 
   /** The apps agents use on it: a Mac's computer use, or an iPhone's data apps. */
@@ -791,7 +863,8 @@ function DevicePage(props: {
   }
 
   const flagged = attention();
-  const phoneCard = phoneSection();
+  const screenCard = screenSection();
+  const exits = waysOut();
   const pairedMacsCard = pairedMacsSection();
   const appsCard = rules.available ? null : appsSection();
   const current = rules.editor?.view.devices.find((d) => d.deviceId === machine.id);
@@ -953,9 +1026,11 @@ function DevicePage(props: {
             ],
           } satisfies NativeSettingsSection,
         ]),
-    ...(phoneCard === null
+    ...(screenCard === null
       ? []
-      : [!rules.available && screenMac !== null && footer ? { ...phoneCard, footer } : phoneCard]),
+      : [
+          !rules.available && screenMac !== null && footer ? { ...screenCard, footer } : screenCard,
+        ]),
     ...(pairedMacsCard === null ? [] : [pairedMacsCard]),
     ...(appsCard === null ? [] : [appsCard]),
     ...(reachRows.length === 0 ? [] : [{ key: "reach", title: "", rows: reachRows }]),
@@ -1025,47 +1100,7 @@ function DevicePage(props: {
       : []),
     ...homeSections(),
     ...(cloud === null ? [] : [cloud]),
-    ...(waysOut !== null
-      ? [waysOut]
-      : removal === null
-        ? []
-        : [
-            {
-              key: "remove",
-              title: "",
-              rows: [
-                {
-                  key: "remove",
-                  kind: "button" as const,
-                  label: removal.label,
-                  destructive: true,
-                  onPress: () => {
-                    if (!thisDevice) {
-                      confirmRemoveOtherDevice({
-                        hostClient: props.hostClient,
-                        machine,
-                        profiles,
-                        run,
-                        onRemoved: () => navigation.goBack(),
-                      });
-                      return;
-                    }
-                    confirmDestructive({
-                      title: removal.title,
-                      message: removal.message,
-                      confirm: "Sign out and remove",
-                      onConfirm: () => {
-                        void client
-                          .signOut(props.deploymentId)
-                          .then(resetToDeployments)
-                          .catch(() => setSignOutFailed(true));
-                      },
-                    });
-                  },
-                },
-              ],
-            },
-          ]),
+    ...(exits === null ? [] : [exits]),
   ];
   return <NativeSettingsPage sections={sections} />;
 }
@@ -1079,6 +1114,7 @@ interface DeviceChange {
 
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
+const selectUnifiedPhones = (snapshot: HostSnapshot) => snapshot.unifiedPhonesAvailable === true;
 
 /** The Account page, where this Opensteer's sign-in lives, by the name the app uses for it. */
 const remoteAccessLabel = deviceWords("home.account");

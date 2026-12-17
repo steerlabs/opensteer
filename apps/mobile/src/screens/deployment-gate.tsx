@@ -116,12 +116,16 @@ export function DeploymentGate(props: {
 
   // Removed by its Host: nothing signs back in until the person sets it up again.
   if (iphone !== null && removedFrom?.deploymentId === deploymentId) {
-    const copy = removedCopy(thisPhoneNoun, row?.name ?? removedFrom.deploymentName);
+    const copy = removedCopy({
+      name: removedFrom.name,
+      noun: thisPhoneNoun,
+      deploymentName: row?.name ?? removedFrom.deploymentName,
+    });
     return (
       <View style={[styles.removed, top]}>
         <RemovedView
           {...copy}
-          onNotNow={resetToDeployments}
+          onOk={resetToDeployments}
           onSetUpAgain={() =>
             act(() => iphone.clearRemoved().then(() => client.signIn(deploymentId)), "sign in")
           }

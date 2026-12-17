@@ -208,7 +208,7 @@ export const mockAgentPhoneDefinition = IntegrationDefinitionSummarySchema.parse
     ],
     platforms: ["android"],
   },
-  description: "See and operate the whole screen of an Android phone dedicated to agents.",
+  description: "See and operate the whole screen of an Android phone.",
   id: "android-phone",
   name: "Android phone",
   provider: "android-phone",
@@ -223,7 +223,7 @@ export const mockIphoneScreenDefinition = IntegrationDefinitionSummarySchema.par
   computerApp: { ...mockAgentPhoneDefinition.computerApp, platforms: ["ios"] },
 });
 
-/** The preview's agent phone, set up over USB and approved on its own screen. */
+/** The preview's Android phone, its screen control set up over USB and approved there. */
 export const mockAgentPhoneRunnerId = RunnerIdSchema.parse(
   "rnr_cccccccc-cccc-4ccc-8ccc-cccccccccccc",
 );
@@ -491,7 +491,7 @@ export function createInitialIntegrationState(ownerUserId: UserId): MockIntegrat
     definition: mockComputerUseDefinition,
     digest: mockIntegrationDigest("macos-app-catalog"),
   });
-  // The agent phone, approved on its own screen to be seen and controlled.
+  // The Android phone's screen, approved to be seen and controlled.
   const agentPhoneConnectionId = createIntegrationId("connection");
   const agentPhone = mockComputerAppInstallation({
     installedBy: ownerUserId,

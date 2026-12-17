@@ -243,6 +243,26 @@ describe("dispatchCommand", () => {
       await dispatchCommand(personActor(context), own, { registry, presence: present }, context);
       expect(presenceAsked).toEqual([expect.objectContaining({ unlessOwnKey: publicKeyPem })]);
     }
+    // A phone set up with its screen turns the screen on: its own key never spares the person.
+    presenceAsked.length = 0;
+    const withScreen = {
+      ...sample("runner.enrollment.createPhone"),
+      preparedIdentity: {
+        runnerId: "run_11111111-1111-4111-8111-111111111111",
+        publicKeyPem: "-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----",
+      },
+      screen: { target: { kind: "new" }, access: "read-write" },
+    } as HostApiCommand;
+    await dispatchCommand(
+      personActor(context),
+      withScreen,
+      { registry: spyRegistry().registry, presence: present },
+      context,
+    );
+    expect(presenceAsked).toEqual([
+      expect.objectContaining({ name: "runner.enrollment.createPhone" }),
+    ]);
+    expect(presenceAsked[0]).not.toHaveProperty("unlessOwnKey");
     // Approving an agent's proposal of a change whose handler decides needs the person present.
     presenceAsked.length = 0;
     const { registry } = spyRegistry();

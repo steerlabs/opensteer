@@ -6,7 +6,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AuthSessionIdSchema, DeploymentIdSchema } from "@opensteer/core";
 import { HttpHostClient, unwrapRpcResult } from "@opensteer/client/host";
 import { MockHostClient, MockPersonalHost, mockIphoneScreenDeviceId } from "@opensteer/client/mock";
-import { deviceCapabilitiesView, withDeviceSwitch } from "@opensteer/client/computers";
+import {
+  deviceCapabilitiesView,
+  deviceSwitchOn,
+  withDeviceSwitch,
+} from "@opensteer/client/computers";
+import { setPhoneScreenAccess } from "@opensteer/client/integrations";
 import { useHostSnapshot } from "@opensteer/client/react";
 import type { DesktopLocalExecutionStatus } from "@opensteer/protocol/desktop";
 import { desktopPreviewBridge } from "../../desktop/desktop-preview-bridge.js";
@@ -16,7 +21,6 @@ import { PhoneSection } from "../computers/phone-section.js";
 import { turnOnDeviceAccess } from "../thread-device-access-action.js";
 import { DeviceAccessNotice, useAccessSwitch } from "./device-access-switches.js";
 import { DeviceRemovedScreen } from "./device-removed.js";
-import { setIphoneAgentAccess } from "./iphone-agent-access.js";
 import { FinishSetupBar, SetUpThisMac } from "./set-up-this-mac.js";
 import { useThisDeviceLifecycle } from "./this-device.js";
 
@@ -320,9 +324,11 @@ it.each(["Mac", "iPhone Screen card", "iPhone access chooser"] as const)(
         const { snapshot } = useHostSnapshot(host, () => false);
         const device = snapshot.machines.find((row) => row.id === id)!;
         const access = useAccessSwitch(host, device);
-        const allowed = deviceCapabilitiesView(device).allowed.some(
-          ({ id: entry }) => entry === "apps",
-        );
+        // A phone's Screen has its own section, not a place among what agents may use.
+        const allowed =
+          surface === "Mac"
+            ? deviceCapabilitiesView(device).allowed.some(({ id: entry }) => entry === "apps")
+            : deviceSwitchOn(device, "apps") === true;
         const pending = access.pending?.kind === "switch" ? access.pending : null;
         const row = (
           <input
@@ -335,16 +341,20 @@ it.each(["Mac", "iPhone Screen card", "iPhone access chooser"] as const)(
           />
         );
         return card ? (
-          <PhoneSection
-            appsSwitch={row}
-            connections={[]}
-            definitions={definitions}
-            hostClient={host}
-            hostConnected={true}
-            machine={device}
-            onChanged={async () => undefined}
-            onPlugIn={() => undefined}
-          />
+          <>
+            {row}
+            <PhoneSection
+              apps={{ connections: [], definitions }}
+              hostClient={host}
+              hostConnected={true}
+              machine={device}
+              onChanged={async () => undefined}
+              onOpenScreen={null}
+              onSetUp={null}
+              onUpdate={() => undefined}
+              rules={false}
+            />
+          </>
         ) : (
           row
         );
@@ -353,9 +363,11 @@ it.each(["Mac", "iPhone Screen card", "iPhone access chooser"] as const)(
       root = createRoot(container());
       await act(async () => root!.render(<Probe />));
       const control = container().querySelector<HTMLInputElement>('[role="switch"]')!;
-      const chips = () => container().querySelector(".phone-section__access");
+      // What the Screen card says agents may do, which the Apps switch allows.
+      const chips = () =>
+        container().querySelector('.phone-section__access [aria-checked="true"]')?.textContent;
       expect(control.checked).toBe(true);
-      if (card) expect(chips()).not.toBeNull();
+      if (card) expect(chips()).toBe("View and control");
       holdList = true;
       await seed.dispatch({
         type: "machine.rename",
@@ -379,10 +391,10 @@ it.each(["Mac", "iPhone Screen card", "iPhone access chooser"] as const)(
       await vi.waitFor(() => expect(control.disabled).toBe(false));
       expect(control.checked).toBe(false);
       expect(machine().access).toMatchObject({ revision: revision + 1, policy: { apps: false } });
-      if (card) expect.soft(chips(), "when the Off receipt arrives").toBeNull();
+      if (card) expect.soft(chips(), "when the Off receipt arrives").toBe("Off");
       if (surface === "iPhone access chooser") {
         const update = vi.spyOn(host, "updateMachineAccess");
-        await act(async () => setIphoneAgentAccess(host, machine(), null, "read"));
+        await act(async () => setPhoneScreenAccess(host, machine(), null, "read"));
         expect(update).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
             deviceId: id,
@@ -398,7 +410,7 @@ it.each(["Mac", "iPhone Screen card", "iPhone access chooser"] as const)(
         expect(control.checked).toBe(false);
         expect(machine().access).toMatchObject({ revision: revision + 1, policy: { apps: false } });
       }
-      if (card) expect(chips(), "after the older device list arrives").toBeNull();
+      if (card) expect(chips(), "after the older device list arrives").toBe("Off");
       stopWhileSaving();
       stop();
     } finally {

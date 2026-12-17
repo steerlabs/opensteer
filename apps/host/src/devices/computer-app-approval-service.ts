@@ -233,7 +233,9 @@ export class ComputerAppApprovalService {
 
   async #target<T extends DeviceInput>(input: T): Promise<T & { readonly deviceId: DeviceId }> {
     const { deviceId, runnerId } = input;
-    const target = deviceId ?? (runnerId ? await this.#store.requireSelfDeviceId(runnerId) : null);
+    // A runner names the device it is: an Android screen helper names its phone.
+    const target =
+      deviceId ?? (runnerId ? await this.#store.requireRunnerHomeDeviceId(runnerId) : null);
     if (!target)
       throw new OpensteerError({ code: "bad_request", message: "A target Device is required." });
     return { ...input, deviceId: target };

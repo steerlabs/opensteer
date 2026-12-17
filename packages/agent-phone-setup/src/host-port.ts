@@ -1,5 +1,6 @@
 import {
   HostClientRequestError,
+  isHostRefusal,
   mutationIdempotencyKey,
   unwrapRpcResult,
   type HostClient,
@@ -16,17 +17,50 @@ function remoteAccessOff(error: unknown): boolean {
 }
 
 /**
+ * The Host's words when it refused a screen because the phone on the cable is
+ * another phone than the one asked for; they name the phone this one is.
+ */
+function differentPhone(error: unknown): string | null {
+  return error instanceof HostClientRequestError &&
+    isHostRefusal(error) &&
+    error.code === "conflict" &&
+    error.reason === "different-phone"
+    ? error.message
+    : null;
+}
+
+/**
  * The person's own session, as the setup engine asks things of the Host. It
  * keeps nothing between calls: which enrollment a setup dialog is on lives in
  * that dialog's `AgentPhoneEnrollments`.
  */
 export function agentPhoneSetupHost(client: AgentPhoneSetupHostClient): AgentPhoneSetupHostPort {
   return {
-    mintEnrollment: async ({ idempotencyKey, name }) => {
+    attachScreen: async ({ runnerId, ...screen }) => {
+      try {
+        // Attaching again changes nothing, so a retried request needs no shared key.
+        const result = await client.dispatch({
+          ...screen,
+          idempotencyKey: mutationIdempotencyKey(`agent-phone-screen:${runnerId}`),
+          runnerId,
+          type: "phone.screen.attach",
+        });
+        if (result.type !== "phone.screen.attach") {
+          throw new Error("The phone's screen control was not set up.");
+        }
+        return { deviceId: result.deviceId, kind: "attached" };
+      } catch (error) {
+        const detail = differentPhone(error);
+        if (detail !== null) return { detail, kind: "different-phone" };
+        throw error;
+      }
+    },
+    mintEnrollment: async ({ idempotencyKey, name, screen }) => {
       try {
         const result = await client.dispatch({
           idempotencyKey,
           name,
+          ...(screen === undefined ? {} : { screen }),
           type: "runner.enrollment.createPhone",
         });
         if (result.type !== "runner.enrollment.createPhone") {
@@ -43,6 +77,12 @@ export function agentPhoneSetupHost(client: AgentPhoneSetupHostClient): AgentPho
         };
       } catch (error) {
         if (remoteAccessOff(error)) return { kind: "remote-access-off" };
+        const detail = differentPhone(error);
+        if (detail !== null) return { detail, kind: "different-phone" };
+        // The Host said no, so its key holds nothing; any other failure may have minted.
+        if (error instanceof HostClientRequestError && isHostRefusal(error)) {
+          return { error, kind: "refused" };
+        }
         throw error;
       }
     },

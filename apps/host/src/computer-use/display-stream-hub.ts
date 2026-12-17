@@ -868,7 +868,7 @@ export class DisplayStreamHub {
     if (
       stream.deviceId !== runnerId ||
       !this.#current(stream) ||
-      (stream.route?.role === "screen" &&
+      (stream.route?.relayed &&
         (!("deviceId" in event) ||
           event.deviceId !== stream.route.deviceId ||
           event.driverGeneration !== stream.route.generation))
@@ -1439,7 +1439,7 @@ export class DisplayStreamHub {
   #powerAvailable(stream: Lane, viewer: Viewer): boolean {
     return (
       stream.phoneOwnerControl === 1 &&
-      (stream.route?.role !== "screen" || stream.phonePower === 1) &&
+      (!stream.route?.relayed || stream.phonePower === 1) &&
       viewer.phoneOwnerControl &&
       this.#inputAvailable(stream, viewer) &&
       !["stopped", "failed", "unsupported"].includes(stream.state.state) &&

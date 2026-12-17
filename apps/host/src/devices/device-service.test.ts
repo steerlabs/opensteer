@@ -809,6 +809,81 @@ describe("DeviceService computer discovery", () => {
     },
   );
 
+  it.each([
+    // Its own app is online, its screen helper is not: the phone's Screen is offline.
+    [false, "INTEGRATION_UNAVAILABLE", "Pixel 8 is offline. It will work again when it is back."],
+    [true, "READY", null],
+  ] as const)(
+    "reads an Android phone's Screen from its screen helper, never its own app: attached=%s",
+    async (attached, expectedCode, expectedDetail) => {
+      const phoneDefinition = computerAppIntegrations.find(({ id }) => id === "android-phone")!;
+      const callable = computerCallable("read", phoneDefinition);
+      const runnerId = createId("runner");
+      const connectionId = callable.grant.connectionId!;
+      const readiness = {
+        code: "READY" as const,
+        connectionId,
+        detail: null,
+        provider: null,
+        requiredAccess: null,
+        serverId: callable.server.id,
+      };
+      const ready = {
+        definitionId: "android-phone",
+        operations: [{ operation: "observe", state: "ready" as const, detail: null, remedy: null }],
+      };
+      const service = platform({
+        // The phone's own app, which serves no Screen.
+        isRunnerConnected: vi.fn(() => true),
+        computerApps: {
+          appStatus: vi.fn(() => (attached ? ready : null)),
+          attached: vi.fn(() => attached),
+          send: vi.fn(),
+          withRunnerAdmission: vi.fn(),
+        },
+        store: {
+          getComputerConnectionForCall: vi.fn(async () => ({
+            access: "read" as const,
+            connection: {
+              ...computerConnectionSummary("read"),
+              definitionId: "android-phone",
+              computer: {
+                blockedAt: null,
+                policyRevision: null,
+                access: "read" as const,
+                app: null,
+                runnerId,
+              },
+              id: connectionId,
+            },
+            runnerId,
+            runnerName: "Pixel 8",
+            deviceProfile: null,
+            runnerRevoked: false,
+          })),
+        },
+      });
+      const [entry] = await service.devices.withAvailability(
+        [
+          {
+            accounts: [
+              { access: "read" as const, account: "Pixel 8", connectionId, isDefault: true },
+            ],
+            installation: callable.installation,
+            readiness: { servers: [readiness], tools: [{ readiness, toolId: callable.tool.id }] },
+            servers: [callable.server],
+            tools: [callable.tool],
+          },
+        ],
+        { ownerUserId: callable.grant.ownerUserId as ReturnType<typeof createId<"user">> },
+      );
+      expect(entry?.readiness.tools[0]?.readiness).toMatchObject({
+        code: expectedCode,
+        detail: expectedDetail,
+      });
+    },
+  );
+
   it("keeps send ready when reading needs permission and keeps the server ready", async () => {
     const callable = computerCallable("read");
     const connectionId = callable.grant.connectionId!;

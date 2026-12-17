@@ -248,6 +248,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0214_script_review",
         "0215_task_starts_fresh",
         "0216_held_request_stop_cause",
+        "0217_unified_phones",
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition
@@ -1216,6 +1217,9 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
     await sql`create table main_computer (singleton_key text primary key, sealed_at timestamptz, superseded_epoch integer)`.execute(
       database,
     );
+    // And the screen setup an enrollment may carry, as 0217 adds it: it stands in for this
+    // enrollment alone and goes again, so 0217 still adds it below.
+    await sql`alter table runner_enrollments add column screen_setup jsonb`.execute(database);
     const removedRunnerId = createId("runner");
     await enrollTestRunner(store, {
       createdBy: owner.userId,
@@ -1228,6 +1232,7 @@ test("0125 retires only tabs with explicit deletion provenance, preserves device
       modules: { browser: { runtimeId: removedRunnerId, wireVersion: 2 } },
     });
     await sql`drop table main_computer`.execute(database);
+    await sql`alter table runner_enrollments drop column screen_setup`.execute(database);
 
     const deletedLocalProfile = createId("browserProfile");
     const deletedCommandProfile = createId("browserProfile");

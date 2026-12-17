@@ -1,74 +1,75 @@
-import type { IntegrationConnectionSummary } from "@opensteer/client/integrations";
-import { deviceSwitchOn } from "@opensteer/client/computers";
-import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
+import type { HostClient } from "@opensteer/client/host";
 import {
-  computerUseAccessLabel,
   iphoneScreenKeepAwakeTip,
+  phonePlatform,
+  phoneScreenAccess,
+  phoneScreenKeeps,
+  phoneScreenChoices,
   phoneScreenSetupLine,
   phoneScreenStatus,
-  phoneUseCardTitle,
-  phoneUseStatusLine,
   phoneUseView,
-  setPhoneUseAccess,
+  screenControlAttached,
+  setPhoneScreenAccess,
   stopComputerUseSession,
-  type PhoneUseView,
+  type IntegrationConnectionSummary,
 } from "@opensteer/client/integrations";
-import type {
-  IntegrationAccess,
-  IntegrationDefinitionSummaryView,
-} from "@opensteer/integration-core";
+import type { IntegrationDefinitionSummaryView } from "@opensteer/integration-core";
 import type { MachineSummary } from "@opensteer/protocol";
 import { useState, type ReactNode } from "react";
 import { act as owned, failureWords } from "../use-action.js";
 import { Icon } from "../icon.js";
+import { SegmentedControl } from "../segmented-control.js";
 
 /**
- * What a phone does for agents, on its own page: whether it can be used now,
- * what agents may do on it, which task holds it, and the few things its owner
- * can do from here. The owner sets access here; Pause remains on the phone.
- * A phone a Mac drives says where its setup lives instead of offering USB.
+ * A phone's screen control, on its page, for every phone: how to set it up when it has none,
+ * and otherwise whether agents can use the screen now, what they may do on it, which task holds
+ * it, and what its owner can do from here. Pause stays on the phone.
  */
 export function PhoneSection({
-  appsSwitch,
-  connections,
-  definitions,
+  apps,
   hostClient,
   hostConnected,
   machine,
   onChanged,
-  onOpenScreen,
-  onPlugIn,
   onFixSetup = null,
+  onOpenScreen,
+  onSetUp,
+  onUpdate,
+  rules,
   wifiRow,
 }: {
-  /** The device's Apps switch, for a phone whose card is its whole page. */
-  readonly appsSwitch?: ReactNode;
-  readonly connections: readonly IntegrationConnectionSummary[];
-  readonly definitions: readonly IntegrationDefinitionSummaryView[];
+  /** The Home's apps and approvals, once read; what agents may do on the screen comes from them. */
+  readonly apps: {
+    readonly connections: readonly IntegrationConnectionSummary[];
+    readonly definitions: readonly IntegrationDefinitionSummaryView[];
+  } | null;
   readonly hostClient: HostClient;
   readonly hostConnected: boolean;
   readonly machine: MachineSummary;
   readonly onChanged: () => Promise<void>;
-  /** Opens the phone's tab; absent where this window has no tabs. */
-  readonly onOpenScreen?: (() => void) | null;
-  /** Opens setup over USB for an Android phone or updates its app. */
-  readonly onPlugIn: () => void;
   /**
    * Opens iPhone setup here for this phone: setting it up again once
    * disconnected, or fixing what its setup needs. Absent where this window
    * can't reach the iPhone.
    */
   readonly onFixSetup?: (() => void) | null;
+  /** Opens the phone's tab; absent where this window has no tabs. */
+  readonly onOpenScreen: (() => void) | null;
+  /** Sets up screen control on a phone without it; absent where this window can't. */
+  readonly onSetUp: (() => void) | null;
+  /** Plugs an Android phone in to update its screen control or finish setting it up. */
+  readonly onUpdate: () => void;
+  /** Access rules decide what agents may do, elsewhere on the page. */
+  readonly rules: boolean;
   /** Same Wi‑Fi for an iPhone, where this window runs on the Mac that drives it. */
   readonly wifiRow?: ReactNode;
 }) {
   const [busy, setBusy] = useState<"access" | "stop" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const view = phoneUseView({ connections, definitions, hostConnected, machine });
-  if (!view) return null;
-  const currentView = view;
+  const titleId = `phone-screen-title-${machine.id}`;
   const screen = phoneScreenStatus(machine);
-  const appsOn = deviceSwitchOn(machine, "apps") !== false;
+  const view = apps ? phoneUseView({ ...apps, hostConnected, machine }) : null;
+  const ios = phonePlatform(machine) === "ios";
 
   async function act(kind: "access" | "stop", action: () => Promise<void>) {
     setBusy(kind);
@@ -87,108 +88,114 @@ export function PhoneSection({
     }
   }
 
-  async function setAccess(access: IntegrationAccess | null) {
-    await act("access", async () => {
-      if (access !== null) return setPhoneUseAccess(hostClient, machine, access);
-      if (currentView.connectionId === null) return;
-      const result = await hostClient.dispatch({
-        connectionId: currentView.connectionId,
-        idempotencyKey: mutationIdempotencyKey(`phone-access:${machine.id}`),
-        type: "integration.disconnect",
-      });
-      if (result.type !== "integration.disconnect") throw new Error("Phone access did not change.");
-    });
-  }
-
-  const titleId = `phone-use-title-${machine.id}`;
-  const showAccess = appsOn && (screen === null || view.driver?.attached !== false);
-  const rules = hostClient.accessRulesAvailable?.();
-  const statusDetail = rules
-    ? screen?.fix
-    : !appsOn
-      ? appsOffLine
-      : (screen?.fix ??
-        (screen?.tone === "online" ? phoneUseStatusLine(view, machine.name) : null));
-  const detached = view.driver?.attached === false;
-  const setupRow = onFixSetup
-    ? {
-        label: detached ? "Set up again on this Mac" : "Fix setup on this Mac",
-        detail: `Plug ${machine.name} into this Mac with a cable and follow along. It keeps its name, approvals and tab.`,
-        button: detached ? "Set up again" : "Fix setup",
-      }
-    : phoneScreenSetupLine(machine);
-
-  return (
-    <section
-      aria-labelledby={titleId}
-      className={screen ? "settings-group device-uses" : "computers-section"}
-    >
-      {screen ? (
+  if (!machine.phoneDisplay || !screen)
+    return (
+      <section aria-labelledby={titleId} className="settings-group device-uses">
         <h2 className="settings-group__title" id={titleId}>
-          {detached ? "Screen control" : phoneUseCardTitle(view)}
+          Screen control
         </h2>
-      ) : (
-        <div className="section-heading">
-          <div>
-            <h2 id={titleId}>Agents on this phone</h2>
-          </div>
-        </div>
-      )}
-      <div className="card">
-        {screen ? (
-          <div className="card__row" role="status">
-            <span className="card__row-glyph">
-              <span
-                aria-hidden
-                className={`computer-status__dot computer-status__dot--${screen.tone}`}
-              />
-            </span>
-            <span className="card__row-body">
-              <span className="card__row-title">{screen.label}</span>
-              {statusDetail ? (
-                <span className="card__row-detail card__row-detail--wrap">{statusDetail}</span>
-              ) : null}
-            </span>
-          </div>
-        ) : (
+        <div className="card">
           <div className="card__row">
             <span className="card__row-glyph">
               <Icon name="phone" />
             </span>
             <span className="card__row-body">
-              <span className="card__row-title">{rules ? machine.name : accessTitle(view)}</span>
+              <span className="card__row-title">Not set up</span>
               <span className="card__row-detail card__row-detail--wrap">
-                {rules ? null : phoneUseStatusLine(view, machine.name)}
+                {onSetUp
+                  ? "Let agents see and tap this phone’s screen. Plug it into this computer to set it up."
+                  : ios
+                    ? "Let agents see and tap this phone’s screen. Set it up in Opensteer on a Mac: Devices › Add a device › Phone › Set up screen control by cable."
+                    : "Let agents see and tap this phone’s screen. Set it up from a computer it plugs into."}
               </span>
             </span>
+            {onSetUp ? (
+              <span className="card__row-actions">
+                <button className="btn btn--small btn--primary" onClick={onSetUp} type="button">
+                  Set up
+                </button>
+              </span>
+            ) : null}
           </div>
-        )}
+        </div>
+      </section>
+    );
+
+  const display = machine.phoneDisplay;
+  const useOn = machine.access?.policy.use !== false;
+  const detached = !screenControlAttached(machine);
+  const access = phoneScreenAccess(machine);
+  const reason = display.control.reason?.kind;
+  const statusDetail = !useOn
+    ? "The screen stays off for agents while “Let agents use this phone” is off."
+    : (screen.fix ??
+      (screen.tone === "online" && display.driver?.attached
+        ? ios
+          ? `Agents use it through ${display.driver.runnerName}.`
+          : "Agents use it through Opensteer Screen Control on the phone."
+        : null));
+  // Android's screen control is updated or finished over USB only when it says it needs that.
+  const usb =
+    !ios && (reason === "driver-update-required" || screen.needsSetup)
+      ? reason === "driver-update-required"
+        ? {
+            title: "Update over USB",
+            detail: `Plug ${machine.name} into this computer to update Opensteer Screen Control. It keeps its access and settings.`,
+          }
+        : {
+            title: "Finish setting it up",
+            detail: `Plug ${machine.name} into this computer to finish setup.`,
+          }
+      : null;
+  const setupRow = onFixSetup
+    ? {
+        label: detached ? "Set up again on this Mac" : "Fix setup on this Mac",
+        detail: `Plug ${machine.name} into this Mac with a cable and follow along. ${phoneScreenKeeps(machine)}`,
+        button: detached ? "Set up again" : "Fix setup",
+      }
+    : phoneScreenSetupLine(machine);
+
+  return (
+    <section aria-labelledby={titleId} className="settings-group device-uses">
+      <h2 className="settings-group__title" id={titleId}>
+        Screen control
+      </h2>
+      <div className="card">
+        <div className="card__row" role="status">
+          <span className="card__row-glyph">
+            <span
+              aria-hidden
+              className={`computer-status__dot computer-status__dot--${screen.tone}`}
+            />
+          </span>
+          <span className="card__row-body">
+            <span className="card__row-title">{screen.label}</span>
+            {statusDetail ? (
+              <span className="card__row-detail card__row-detail--wrap">{statusDetail}</span>
+            ) : null}
+          </span>
+        </div>
         {wifiRow}
-        {appsSwitch}
-        {showAccess && !rules ? (
+        {!rules && !detached && view ? (
           <div className="card__row phone-section__access">
             <span className="card__row-body">
-              <span className="card__row-title" id={`${titleId}-access`}>
-                Access
-              </span>
+              <span className="card__row-title">Access</span>
             </span>
-            <span aria-labelledby={`${titleId}-access`} className="card__row-actions" role="group">
-              {([null, "read", "read-write"] as const).map((access) => (
-                <button
-                  aria-pressed={view.access === access}
-                  className="btn btn--small"
-                  disabled={busy !== null || !hostConnected || view.access === access}
-                  key={access ?? "off"}
-                  onClick={() => void setAccess(access)}
-                  type="button"
-                >
-                  {access === null ? "Off" : computerUseAccessLabel[access]}
-                </button>
-              ))}
-            </span>
+            <SegmentedControl
+              ariaLabel="Screen access"
+              disabled={busy !== null || !hostConnected}
+              onChange={(value) => {
+                if (value !== (access ?? "none"))
+                  void act("access", () =>
+                    setPhoneScreenAccess(hostClient, machine, view.connectionId, value),
+                  );
+              }}
+              options={phoneScreenChoices}
+              value={access ?? "none"}
+            />
           </div>
         ) : null}
-        {view.session ? (
+        {view?.session ? (
           <div className="card__row">
             <span className="card__row-glyph">
               <Icon name="bolt" />
@@ -220,7 +227,7 @@ export function PhoneSection({
             </span>
           </div>
         ) : null}
-        {onOpenScreen && view.canView ? (
+        {onOpenScreen && view?.canView ? (
           <div className="card__row">
             <span className="card__row-glyph">
               <Icon name="phone" />
@@ -238,30 +245,22 @@ export function PhoneSection({
             </span>
           </div>
         ) : null}
-        {view.setup.location === "android-usb" ? (
+        {usb ? (
           <div className="card__row">
             <span className="card__row-glyph">
-              <Icon name="plus" />
+              <Icon name="plug" />
             </span>
             <span className="card__row-body">
-              <span className="card__row-title">
-                {view.state.kind === "permission-required"
-                  ? "Finish setting it up"
-                  : "Update over USB"}
-              </span>
-              <span className="card__row-detail card__row-detail--wrap">
-                {view.state.kind === "permission-required"
-                  ? `Plug ${machine.name} into this computer to finish setup.`
-                  : `Plug ${machine.name} into this computer to install the Agent Phone app that comes with this Opensteer. It keeps its access and its settings here.`}
-              </span>
+              <span className="card__row-title">{usb.title}</span>
+              <span className="card__row-detail card__row-detail--wrap">{usb.detail}</span>
             </span>
             <span className="card__row-actions">
-              <button className="btn btn--small" onClick={onPlugIn} type="button">
+              <button className="btn btn--small" onClick={onUpdate} type="button">
                 Plug in
               </button>
             </span>
           </div>
-        ) : screen?.needsSetup && setupRow ? (
+        ) : ios && screen.needsSetup && setupRow ? (
           <div className="card__row">
             <span className="card__row-glyph">
               <Icon name="laptop" />
@@ -285,14 +284,7 @@ export function PhoneSection({
           {error}
         </p>
       ) : null}
-      {screen && !detached ? <p className="settings-footnote">{iphoneScreenKeepAwakeTip}</p> : null}
+      {ios && !detached ? <p className="settings-footnote">{iphoneScreenKeepAwakeTip}</p> : null}
     </section>
   );
-}
-
-const appsOffLine = "Apps is off, so your agent can’t use it.";
-
-function accessTitle(view: PhoneUseView): string {
-  if (view.access === null) return "Access off";
-  return computerUseAccessLabel[view.access];
 }

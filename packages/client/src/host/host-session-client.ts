@@ -1,11 +1,6 @@
 import { unwrapRpcResult, rpcErrorStatus, mutationIdempotencyKey } from "./rpc-result.js";
 import { getAccess, setAccess } from "../access/client.js";
-import {
-  presenceReason,
-  presenceSubject,
-  sendWithPresence,
-  type PresenceProver,
-} from "./presence.js";
+import { presenceSubject, sendWithPresence, type PresenceProver } from "./presence.js";
 
 import { sameFields, transcriptWork } from "./thread-scope.js";
 import { homeFailureText } from "./failure-text.js";
@@ -803,7 +798,6 @@ export class HttpHostClient {
       sessionId: this.#snapshot.sessionId ?? null,
       prover: this.#presence,
       subject: () => subject,
-      reason: (asked) => presenceReason(asked, () => null),
       send: async (presence) => {
         const sent = await this.#fetch(url, {
           method: "POST",
@@ -1438,6 +1432,18 @@ export class HttpHostClient {
     ) {
       const { taskModel: _taskModel, ...rest } = command;
       return rest;
+    }
+    if (!this.#capabilities?.includes("unified-phones-v1")) {
+      // An older Home pairs an Android screen helper as a phone of its own and sets its access
+      // with `integration.computer.setup.set` afterwards.
+      if (command.type === "runner.enrollment.createPhone" && command.screen !== undefined) {
+        const { screen: _screen, ...rest } = command;
+        return rest;
+      }
+      if (command.type === "iphone.screen.attach" && command.screen !== undefined) {
+        const { screen: _screen, ...rest } = command;
+        return this.#withoutUnsupportedFields(rest);
+      }
     }
     if (this.#capabilities?.includes("multi-mac-screen-drivers-v1")) return command;
     if (command.type === "iphone.screen.attach" && command.identityHash !== undefined) {
@@ -4459,12 +4465,8 @@ export class HttpHostClient {
             this.#snapshot.waitingRequests.find((waiting) => waiting.request.id === requestId)
               ?.request.command ?? null,
         ),
-      reason: (subject) =>
-        presenceReason(
-          subject,
-          (deviceId) =>
-            this.#snapshot.machines.find((machine) => machine.id === deviceId)?.name ?? null,
-        ),
+      deviceName: (deviceId) =>
+        this.#snapshot.machines.find((machine) => machine.id === deviceId)?.name ?? null,
       send: async (presence) =>
         unwrapRpcResult(
           await this.rpc["commands.dispatch"](
@@ -6264,6 +6266,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       iphoneAppsAvailable: available.has("iphone-apps-v1"),
       devicesAvailable: available.has("devices-v1"),
       multiMacScreenDriversAvailable: available.has("multi-mac-screen-drivers-v1"),
+      unifiedPhonesAvailable: available.has("unified-phones-v1"),
       voiceAvailable: available.has("voice-run-v1"),
       ownerViewWindowsAvailable: available.has("ownerViewWindows"),
     },

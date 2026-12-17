@@ -13,6 +13,7 @@ import type { MachineSummary, OtherDevice } from "@opensteer/protocol";
 import type { IphoneAppsState } from "../iphone-apps/controller.js";
 import { phoneMembership } from "../phone-setup/phone-setup.js";
 import type { SFSymbolName } from "../ui/symbol.js";
+import { isThisPhone } from "./phone-screen-model.js";
 import { computerSymbols } from "./settings-model.js";
 
 type DeviceRowOpens =
@@ -92,7 +93,12 @@ export function deviceListSections(input: {
   readonly otherDevices?: readonly OtherDevice[];
   readonly now?: Date;
 }): readonly DeviceListSection[] {
-  const hereId = input.here.state === "member" ? input.here.runnerId : null;
+  const runnerId = input.here.state === "member" ? input.here.runnerId : null;
+  // The phone this app is: its own device, or the phone its app joined beside screen control.
+  const hereId =
+    runnerId === null
+      ? null
+      : (input.machines.find((machine) => isThisPhone(machine, runnerId))?.id ?? runnerId);
   const rules = input.access !== undefined;
   const access = new Map(
     input.access
