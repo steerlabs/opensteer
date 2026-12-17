@@ -423,6 +423,12 @@ export async function runRunnerDaemon(
               runtime.executionLeaseRunIds().length === 0)),
         earlierBoots === "proven",
         workspace,
+        workspace
+          ? () =>
+              runtime !== undefined &&
+              runtime.uncontainedThreadCount() === 0 &&
+              containment.serviceCgroupOnlyContains(runtime.parkedEngineScopes())
+          : undefined,
       );
       await options.onStarted(desktopControl.ready);
     }

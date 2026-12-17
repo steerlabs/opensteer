@@ -3,11 +3,13 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 import {
   runningSupervisedProcesses,
   type HarnessProcessLaunch,
   type HarnessProcessLaunchWrapper,
+  type RunningSupervisedProcess,
 } from "@opensteer/harness";
 import type { LinuxExecutionCgroups } from "./execution-cgroup.js";
 
@@ -289,6 +291,12 @@ export class ExecutionContainment {
   readonly #list: ProcessLister | undefined;
   readonly #probeAlive: ProcessProbe | undefined;
   readonly #supervisorPids: () => Iterable<number>;
+  readonly #supervisedProcesses: () => readonly Pick<
+    RunningSupervisedProcess,
+    "pid" | "environment"
+  >[];
+  readonly #readProcStat: (pid: number) => string;
+  readonly #selfPid: number;
   readonly #terminationGraceMs: number;
   readonly #cgroups: LinuxExecutionCgroups | null;
   /** The shell that starts each launch at `oom_score_adj` 1000; none off Linux. */
@@ -303,6 +311,12 @@ export class ExecutionContainment {
     readonly listProcesses?: ProcessLister;
     readonly probeAlive?: ProcessProbe;
     readonly supervisorPids?: () => Iterable<number>;
+    readonly supervisedProcesses?: () => readonly Pick<
+      RunningSupervisedProcess,
+      "pid" | "environment"
+    >[];
+    readonly readProcStat?: (pid: number) => string;
+    readonly selfPid?: number;
     readonly platform?: NodeJS.Platform;
     readonly terminationGraceMs?: number;
     /** Optional preconfigured cgroup manager (auto-discovered on Linux when delegated). */
@@ -324,6 +338,10 @@ export class ExecutionContainment {
         : undefined);
     this.#supervisorPids =
       options.supervisorPids ?? (() => runningSupervisedProcesses().map((running) => running.pid));
+    this.#supervisedProcesses = options.supervisedProcesses ?? runningSupervisedProcesses;
+    this.#readProcStat =
+      options.readProcStat ?? ((pid) => readFileSync(`/proc/${pid}/stat`, "latin1"));
+    this.#selfPid = options.selfPid ?? process.pid;
     this.#terminationGraceMs = options.terminationGraceMs ?? terminationGraceMs;
     this.#cgroups = options.cgroups ?? null;
     const oomShell = options.oomShell ?? "/bin/sh";
@@ -488,6 +506,85 @@ export class ExecutionContainment {
     return members.filter(
       ({ pid, ppid }) => !unwrappedSupervisors.has(pid) && !parentPids.has(ppid),
     ).length;
+  }
+
+  /**
+   * Positively verifies that the Runner's entire delegated Linux service
+   * cgroup subtree contains ONLY the Runner itself and clean parked engines
+   * belonging to `parkedExecutionIds` (each having at most its running
+   * supervisor in the Runner leaf and a single non-zombie engine process in
+   * its own execution leaf whose `ppid` is that supervisor).
+   *
+   * Any other process anywhere under the service cgroup — a detached `nohup`
+   * program inside a leaf or re-parented to the supervisor, a process that
+   * moved itself into the service root or a sibling cgroup, an active app
+   * server, an uncontained execution, or any unreadable cgroup/stat entry —
+   * returns `false` so the guest keeps the computer awake.
+   */
+  serviceCgroupOnlyContains(parkedExecutionIds: readonly string[]): boolean {
+    if (!this.#cgroups) return false;
+    const subtree = this.#cgroups.readSubtreeProcs();
+    if (!subtree) return false;
+
+    const leafByScope = new Map<string, string>();
+    const allowedLeaves = new Set<string>();
+    for (const executionId of parkedExecutionIds) {
+      const leafDir = this.#cgroups.directoryPath(this.#bootId, executionId);
+      leafByScope.set(this.scope(executionId), leafDir);
+      allowedLeaves.add(leafDir);
+    }
+
+    const allowedSupervisors = new Set<number>();
+    const supervisorsByLeaf = new Map<string, Set<number>>();
+    for (const running of this.#supervisedProcesses()) {
+      if (running.pid <= 0) continue;
+      const scope = running.environment[executionScopeVariable];
+      if (!scope) continue;
+      const leafDir = leafByScope.get(scope);
+      if (!leafDir) continue;
+      allowedSupervisors.add(running.pid);
+      let leafSupervisors = supervisorsByLeaf.get(leafDir);
+      if (!leafSupervisors) {
+        leafSupervisors = new Set<number>();
+        supervisorsByLeaf.set(leafDir, leafSupervisors);
+      }
+      leafSupervisors.add(running.pid);
+    }
+
+    const rootDir = this.#cgroups.root;
+    const runnerDir = path.posix.join(rootDir, "runner");
+    for (const [dir, pids] of subtree) {
+      if (pids.length === 0) continue;
+      if (dir === rootDir || dir === runnerDir) {
+        for (const pid of pids) {
+          if (pid !== this.#selfPid && !allowedSupervisors.has(pid)) return false;
+        }
+        continue;
+      }
+      if (!allowedLeaves.has(dir)) return false;
+      // A clean parked warm or shared engine holds exactly its own single
+      // process inside its leaf, parented directly by its supervisor. Any
+      // extra process (a detached orphan, a background job, or a child tool)
+      // fails closed.
+      if (pids.length !== 1) return false;
+      const leafSupervisors = supervisorsByLeaf.get(dir);
+      if (!leafSupervisors || leafSupervisors.size === 0) return false;
+      const leafPid = pids[0]!;
+      let stat: string;
+      try {
+        stat = this.#readProcStat(leafPid);
+      } catch {
+        return false;
+      }
+      const close = stat.lastIndexOf(")");
+      if (close < 0) return false;
+      const fields = stat.slice(close + 2).split(" ");
+      const state = fields[0];
+      const ppid = Number(fields[1]);
+      if (!state || state === "Z" || state === "X" || !Number.isSafeInteger(ppid)) return false;
+      if (!leafSupervisors.has(ppid)) return false;
+    }
+    return true;
   }
 
   /** Reaps a stopped owner's boot without touching a replacement already running. */

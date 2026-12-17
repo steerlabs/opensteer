@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawnSupervised } from "@opensteer/harness";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { ExecutionContainment } from "./execution-containment.js";
+import { ExecutionContainment, executionScopeVariable } from "./execution-containment.js";
 import { LinuxExecutionCgroups, type ExecutionCgroupFs } from "./execution-cgroup.js";
 
 /**
@@ -323,6 +323,115 @@ describe("ExecutionContainment.liveRoots", () => {
     // A live cgroup PID missing from the /proc listing must fail closed.
     cgroupProcs = "21\n999\n";
     await expect(containment.liveRoots("run_1")).resolves.toBe("unverifiable");
+  });
+
+  it("serviceCgroupOnlyContains allows only Runner and clean parked engines, rejecting orphans, escaped cgroups, and app servers", () => {
+    const root = "/sys/fs/cgroup/system.slice/opensteer-pcc-runner.service";
+    const dirs = new Map<string, string>();
+    const hasDir = (target: string) => dirs.has(target);
+    const fs: ExecutionCgroupFs = {
+      accessWritable: () => true,
+      exists: (target) => {
+        if (dirs.has(target)) return true;
+        if (target.endsWith("/cgroup.procs"))
+          return hasDir(target.slice(0, -"/cgroup.procs".length));
+        return false;
+      },
+      mkdir: () => undefined,
+      readdir: (dir) => {
+        const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+        const children = new Set<string>();
+        for (const key of dirs.keys()) {
+          if (!key.startsWith(prefix)) continue;
+          const rest = key.slice(prefix.length);
+          const first = rest.split("/")[0];
+          if (first) children.add(first);
+        }
+        return [...children];
+      },
+      readFile: (target) => {
+        if (target.endsWith("/cgroup.procs")) {
+          const dir = target.slice(0, -"/cgroup.procs".length);
+          const value = dirs.get(dir);
+          if (value !== undefined) return value;
+        }
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      },
+      rmdir: () => undefined,
+      writeFile: () => undefined,
+    };
+    const cgroups = new LinuxExecutionCgroups({ installation: "inst", root, fs });
+    const stats = new Map<number, string>();
+    const supervised: { pid: number; environment: Record<string, string> }[] = [];
+    const containment = new ExecutionContainment({
+      bootId: "rbt_a",
+      dataDirectory: "/data",
+      cgroups,
+      selfPid: 100,
+      supervisedProcesses: () => supervised,
+      readProcStat: (pid) => {
+        const stat = stats.get(pid);
+        if (!stat) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        return stat;
+      },
+    });
+    const warmLeaf = cgroups.directoryPath("rbt_a", "warm-1");
+    const sharedLeaf = cgroups.directoryPath("rbt_a", "engine-hin_1");
+    const appLeaf = cgroups.directoryPath("rbt_a", "app:demo:1");
+
+    // 1. Runner alone -> clean.
+    dirs.set(root, "");
+    dirs.set(`${root}/runner`, "100\n");
+    expect(containment.serviceCgroupOnlyContains([])).toBe(true);
+
+    // 2. Runner + parked warm Claude + idle shared Codex -> clean.
+    supervised.push(
+      { pid: 200, environment: { [executionScopeVariable]: containment.scope("warm-1") } },
+      { pid: 300, environment: { [executionScopeVariable]: containment.scope("engine-hin_1") } },
+    );
+    dirs.set(`${root}/runner`, "100\n200\n300\n");
+    dirs.set(warmLeaf, "201\n");
+    dirs.set(sharedLeaf, "301\n");
+    stats.set(201, "201 (claude) S 200 200 200 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 10");
+    stats.set(301, "301 (codex) S 300 300 300 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 11");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(true);
+
+    // 3. Detached nohup orphan inside a parked leaf -> rejected.
+    dirs.set(warmLeaf, "201\n202\n");
+    stats.set(202, "202 (sleep) S 200 202 202 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 12");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    dirs.set(warmLeaf, "201\n");
+
+    // 4. Process moved itself into the service root or runner leaf -> rejected.
+    dirs.set(root, "404\n");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    dirs.set(root, "");
+    dirs.set(`${root}/runner`, "100\n200\n300\n405\n");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    dirs.set(`${root}/runner`, "100\n200\n300\n");
+
+    // 5. Process moved itself into a rogue sibling (or nested) cgroup -> rejected.
+    dirs.set(`${root}/my-daemon`, "");
+    dirs.set(`${root}/my-daemon/sub`, "406\n");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    dirs.delete(`${root}/my-daemon`);
+    dirs.delete(`${root}/my-daemon/sub`);
+
+    // 6. Active app server in another execution leaf -> rejected.
+    dirs.set(appLeaf, "501\n");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    dirs.set(appLeaf, "");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(true);
+
+    // 7. Leaf process not parented by the parked scope's supervisor -> rejected.
+    stats.set(201, "201 (sleep) S 1 201 201 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 10");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    stats.delete(201);
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+
+    // 8. Without delegated cgroups, fails closed.
+    const noCgroup = new ExecutionContainment({ bootId: "rbt_a", dataDirectory: "/data" });
+    expect(noCgroup.serviceCgroupOnlyContains([])).toBe(false);
   });
 
   it.runIf(process.platform === "linux")(

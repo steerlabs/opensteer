@@ -266,6 +266,10 @@ export class LinuxExecutionCgroups {
     this.#pollMs = options.pollMs ?? defaultPollMs;
   }
 
+  get root(): string {
+    return this.#root;
+  }
+
   directoryName(bootId: string, executionId: string): string {
     return `${this.#installationPrefix}${shortHash(bootId)}-${shortHash(executionId)}`;
   }
@@ -333,6 +337,34 @@ export class LinuxExecutionCgroups {
         ...launch.args,
       ],
     };
+  }
+
+  /**
+   * Reads `cgroup.procs` across the entire delegated cgroup root and every
+   * nested child cgroup directory. Returns `null` on any read failure so
+   * callers fail closed.
+   */
+  readSubtreeProcs(): ReadonlyMap<string, readonly number[]> | null {
+    const result = new Map<string, readonly number[]>();
+    const walk = (dir: string, depth: number): boolean => {
+      if (depth > 8) return false;
+      let entries: readonly string[];
+      let procsText: string;
+      try {
+        procsText = this.#fs.readFile(path.posix.join(dir, "cgroup.procs"));
+        entries = this.#fs.readdir(dir);
+      } catch {
+        return false;
+      }
+      result.set(dir, parseProcs(procsText));
+      for (const name of entries) {
+        const child = path.posix.join(dir, name);
+        if (!this.#fs.exists(path.posix.join(child, "cgroup.procs"))) continue;
+        if (!walk(child, depth + 1)) return false;
+      }
+      return true;
+    };
+    return walk(this.#root, 0) ? result : null;
   }
 
   async killAndVerify(

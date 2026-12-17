@@ -715,6 +715,8 @@ export class RunnerRuntime {
   readonly #earlierBootsContained: boolean;
   /** Engines kept running between a Thread's Runs. */
   readonly #warm: WarmEnginePool;
+  /** Shared engine scopes (`engine-<harnessInstanceId>`) prepared by this boot. */
+  readonly #sharedEngineScopes = new Set<string>();
   readonly #pluginPackageLeases = new Map<string, () => Promise<void>>();
   /**
    * Threads whose last execution left processes or a shared engine session the
@@ -1098,6 +1100,16 @@ export class RunnerRuntime {
 
   activeRunIds(): readonly RunId[] {
     return [...this.#runs.keys()];
+  }
+
+  /** Containment execution IDs of idle warm or shared engines this boot owns. */
+  parkedEngineScopes(): readonly string[] {
+    return [...new Set([...this.#warm.idleScopes(), ...this.#sharedEngineScopes])];
+  }
+
+  /** Threads still awaiting containment proof from an earlier Run. */
+  uncontainedThreadCount(): number {
+    return this.#uncontainedThreads.size;
   }
 
   /**
@@ -6529,10 +6541,12 @@ export class RunnerRuntime {
   ): Promise<HarnessSharedEngineLaunch> {
     const workingDirectory = join(this.#privateStateDirectory, "engines", harnessInstanceId);
     await mkdir(workingDirectory, { mode: 0o700, recursive: true });
+    const scopeId = `engine-${harnessInstanceId}`;
+    this.#sharedEngineScopes.add(scopeId);
     return {
       environment,
       workingDirectory,
-      wrapProcessLaunch: this.#containment.wrap(`engine-${harnessInstanceId}`, (launch) => launch),
+      wrapProcessLaunch: this.#containment.wrap(scopeId, (launch) => launch),
     };
   }
 
