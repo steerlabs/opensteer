@@ -597,9 +597,170 @@ describe("Windows release signing", () => {
     await expect(
       signing.signWindowsPrograms(["C:/build/app.exe", "C:/build/a,b.dll"], azure),
     ).rejects.toThrow(/must not have a comma in its path: C:\/build\/a,b\.dll/u);
+    expect(signing.azureSignerMode(azure)).toBe("trusted-signing");
+    expect(signing.azureSignerMode({ ...azure, OPENSTEER_WINDOWS_SIGNER: "pinned-jar" })).toBe(
+      "pinned-jar",
+    );
+    expect(() =>
+      signing.azureSignerMode({ ...azure, OPENSTEER_WINDOWS_SIGNER: "unknown" }),
+    ).toThrow(/Unsupported OPENSTEER_WINDOWS_SIGNER/u);
+    await expect(
+      signing.signWindowsPrograms(["C:/build/bad\n.exe"], {
+        ...azure,
+        OPENSTEER_WINDOWS_SIGNER: "pinned-jar",
+      }),
+    ).rejects.toThrow(/quotes or newlines/u);
     await expect(
       signing.signWindowsPrograms(["app.exe"], { ...azure, WIN_CSC_LINK: "cert.pfx" }),
     ).rejects.toThrow(/ambiguous/u);
+  });
+
+  it("verifies pinned jsign digest, strips child env, keeps tokens out of argv/errors, and does not retry auth failures", async () => {
+    const scratch = await temporary();
+    const fakeJar = path.join(scratch, "jsign-7.6.jar");
+    const jarBytes = Buffer.from("fake-jar-contents");
+    const jarDigest = createHash("sha256").update(jarBytes).digest("hex");
+    await writeFile(fakeJar, jarBytes);
+
+    // Digest mismatch fails closed both on disk and on download.
+    await expect(
+      signing.ensurePinnedJsignJar({ jarPath: fakeJar, expectedSha256: "0".repeat(64) }),
+    ).rejects.toThrow(/SHA-256 mismatch/u);
+    await expect(
+      signing.ensurePinnedJsignJar({
+        url: "https://example.test/jsign-7.6.jar",
+        expectedSha256: "0".repeat(64),
+        fetch: vi.fn(async () => new Response(jarBytes)) as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/SHA-256 mismatch/u);
+
+    const oidcJwt = `eyJhbGciOiJSUzI1NiJ9.${"x".repeat(32)}.${"y".repeat(32)}`;
+    const accessToken = `eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.${"m".repeat(32)}.${"n".repeat(32)}`;
+    const envWithSecrets = {
+      ...azure,
+      OPENSTEER_WINDOWS_SIGNER: "pinned-jar",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.test/oidc?api-version=2.0",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "github-oidc-bearer-secret",
+      GITHUB_TOKEN: "ghs_top_secret_token",
+      AZURE_CLIENT_ID: "client-guid",
+      AZURE_TENANT_ID: "tenant-guid",
+      PATH: "/usr/bin",
+    };
+
+    // Direct Entra OIDC token exchange succeeds and sends the exact expected scope & assertion.
+    const goodFetch = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
+      const href = input instanceof URL ? input.href : String(input);
+      if (href.startsWith("https://token.actions.test/oidc")) {
+        expect(new URL(href).searchParams.get("audience")).toBe("api://AzureADTokenExchange");
+        return new Response(JSON.stringify({ value: oidcJwt }));
+      }
+      expect(href).toBe("https://login.microsoftonline.com/tenant-guid/oauth2/v2.0/token");
+      const form = new URLSearchParams(String(init?.body ?? ""));
+      expect(form.get("client_id")).toBe("client-guid");
+      expect(form.get("client_assertion")).toBe(oidcJwt);
+      expect(form.get("client_assertion_type")).toBe(
+        "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      );
+      expect(form.get("grant_type")).toBe("client_credentials");
+      expect(form.get("scope")).toBe("https://codesigning.azure.net/.default");
+      return new Response(JSON.stringify({ access_token: accessToken }));
+    }) as unknown as typeof fetch;
+
+    const observedRuns: Array<{
+      args: readonly string[];
+      env: Record<string, string>;
+      list: string;
+    }> = [];
+    await signing.signAzurePinnedJarBatch(
+      ["C:\\build\\Opensteer.exe", "C:\\build\\dir,with,comma\\addon.node"],
+      envWithSecrets,
+      {
+        jarPath: fakeJar,
+        expectedSha256: jarDigest,
+        javaPath: "java",
+        fetch: goodFetch,
+        retryDelays: [1],
+        run: async (_exe, args, childEnv) => {
+          const filelistArg = args.find((arg) => arg.startsWith("@"));
+          const list = filelistArg ? await readFile(filelistArg.slice(1), "utf8") : "";
+          observedRuns.push({ args, env: childEnv, list });
+          return { ok: true, reason: "exit 0", stdout: "", stderr: "", timedOut: false };
+        },
+      },
+    );
+
+    expect(observedRuns).toHaveLength(1);
+    const runCall = observedRuns[0]!;
+    expect(runCall.args).toContain("--storetype");
+    expect(runCall.args).toContain("TRUSTEDSIGNING");
+    expect(runCall.args).toContain("--storepass");
+    expect(runCall.args).toContain("env:OPENSTEER_AZURE_SIGNING_ACCESS_TOKEN");
+    expect(runCall.args.join(" ")).not.toContain(accessToken);
+    expect(runCall.args.join(" ")).not.toContain(oidcJwt);
+    expect(runCall.list).toContain('"C:\\build\\dir,with,comma\\addon.node"');
+    // Stripped child env carries the signing token and excludes OIDC/GitHub tokens.
+    expect(runCall.env.OPENSTEER_AZURE_SIGNING_ACCESS_TOKEN).toBe(accessToken);
+    expect(runCall.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN).toBeUndefined();
+    expect(runCall.env.ACTIONS_ID_TOKEN_REQUEST_URL).toBeUndefined();
+    expect(runCall.env.GITHUB_TOKEN).toBeUndefined();
+
+    // Error diagnostics redact the access token if the child ever echoes it.
+    const failedErr = await signing
+      .signAzurePinnedJarBatch(["C:\\build\\Opensteer.exe"], envWithSecrets, {
+        jarPath: fakeJar,
+        expectedSha256: jarDigest,
+        javaPath: "java",
+        fetchToken: async () => accessToken,
+        retryDelays: [1],
+        run: async () => ({
+          ok: false,
+          reason: "exit 1",
+          stdout: "",
+          stderr: `Failed with token ${accessToken}`,
+          timedOut: false,
+        }),
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+    expect(failedErr?.message).toMatch(/Azure Artifact Signing \(pinned jar\) failed/u);
+    expect(failedErr?.message).not.toContain(accessToken);
+
+    // Non-transient Entra auth failure (401 + AADSTS) is never retried and never leaks body text.
+    const authFailFetch = vi.fn(async (input: URL | RequestInfo) => {
+      const href = input instanceof URL ? input.href : String(input);
+      if (href.startsWith("https://token.actions.test/oidc")) {
+        return new Response(JSON.stringify({ value: oidcJwt }));
+      }
+      return new Response(
+        JSON.stringify({
+          error: "invalid_client",
+          error_description:
+            "AADSTS70021: No matching federated identity record. sensitive-tenant-detail",
+        }),
+        { status: 401 },
+      );
+    }) as unknown as typeof fetch;
+    const runSpy = vi.fn();
+    const authErr = await signing
+      .signAzurePinnedJarBatch(["C:\\build\\Opensteer.exe"], envWithSecrets, {
+        jarPath: fakeJar,
+        expectedSha256: jarDigest,
+        javaPath: "java",
+        fetch: authFailFetch,
+        retryDelays: [1, 1],
+        run: runSpy,
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+    expect(authErr?.message).toBe("Azure Entra token exchange failed (HTTP 401, AADSTS70021).");
+    expect(authErr?.message).not.toContain("sensitive-tenant-detail");
+    expect(authErr?.message).not.toContain(oidcJwt);
+    expect(authFailFetch).toHaveBeenCalledTimes(2);
+    expect(runSpy).not.toHaveBeenCalled();
   });
 
   it.skipIf(process.platform === "win32")(
