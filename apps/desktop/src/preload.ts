@@ -607,6 +607,16 @@ const bridge: OpensteerDesktopBridge & ViewerClipboardBridge = Object.freeze({
       ipcRenderer.removeListener(desktopBridgeChannels.localVisibilityChanged, receive);
     };
   },
+  isWindowFullScreen: async () =>
+    z.boolean().parse(await invoke<boolean>(desktopBridgeChannels.getWindowFullScreen)),
+  onWindowFullScreenChanged: (listener: (fullScreen: boolean) => void) => {
+    const receive = (_event: Electron.IpcRendererEvent, value: unknown) =>
+      listener(z.boolean().parse(value));
+    ipcRenderer.on(desktopBridgeChannels.windowFullScreenChanged, receive);
+    return () => {
+      ipcRenderer.removeListener(desktopBridgeChannels.windowFullScreenChanged, receive);
+    };
+  },
   iphoneSetup: {
     wifiStatus: async (input) =>
       DesktopIphoneWifiStatusSchema.parse(

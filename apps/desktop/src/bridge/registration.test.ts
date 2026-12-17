@@ -409,6 +409,7 @@ describe("desktop bridge", () => {
       desktopBridgeChannels.usbDeviceChoice,
       desktopBridgeChannels.agentPhoneAdbAuthorize,
       desktopBridgeChannels.localVisibilityChanged,
+      desktopBridgeChannels.windowFullScreenChanged,
       desktopBridgeChannels.browserPresentationEvent,
       desktopBridgeChannels.glassScene,
       // The autofill popup's own page speaks these on its view, never the app's bridge.

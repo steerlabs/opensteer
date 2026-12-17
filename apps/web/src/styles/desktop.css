@@ -30,6 +30,15 @@ html.electron-shell.window-controls-overlay {
   );
 }
 
+/* In full screen the window puts its own controls away, and their room goes
+   back to the page at both ends. Only widths change: every titlebar keeps its
+   height, so nothing under one moves. As strong as the two rules above, and
+   after them. */
+html.electron-shell.electron-shell--fullscreen {
+  --desktop-titlebar-leading-inset: 0px;
+  --desktop-titlebar-trailing-inset: 0px;
+}
+
 /* ---- Moving the window ----
    A frameless window moves by the boxes the page marks `app-region: drag`,
    and Chromium resolves them in its own order, not the page's. Each box with
@@ -223,10 +232,12 @@ html.electron-shell .sidebar__header :is(.brand-link, .brand-lockup, .sidebar__t
   margin-left: var(--desktop-titlebar-leading-inset);
 }
 
-/* On a Mac the window's own controls stand where the name would; the
-   sidebar's buttons keep their place at the right, as they always have. */
-html.electron-shell--macos .sidebar__title {
+/* On a Mac the window's own controls stand where the name would, until full
+   screen puts them away; the sidebar's buttons keep their place at the right,
+   as they always have. */
+html.electron-shell--macos:not(.electron-shell--fullscreen) .sidebar__title {
   visibility: hidden;
+  opacity: 0;
 }
 
 /* Titlebar insets are measured from the window edge, but desktop page headers
@@ -237,10 +248,36 @@ html.electron-shell .app-shell__main {
   --desktop-pane-leading-inset: var(--desktop-titlebar-leading-inset);
 }
 
+/* Each bar takes that inset as a length of its own, so the inset alone can
+   glide: never the rest of a bar's padding, which a change of layout sets, and
+   with no other box restyled on the way. */
+@property --desktop-bar-leading-inset {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+html.electron-shell :is(.topbar, .conv-header, .tab-strip, .place .surface-row) {
+  --desktop-bar-leading-inset: var(--desktop-pane-leading-inset);
+}
+
+/* Into full screen, the bars ease into the room the controls left and the
+   sidebar's name comes up in it. Out of it the controls are already back, so
+   their room is too, at once: the transition is full screen's alone. */
+@media (prefers-reduced-motion: no-preference) {
+  html.electron-shell--fullscreen :is(.topbar, .conv-header, .tab-strip, .place .surface-row) {
+    transition: --desktop-bar-leading-inset var(--duration-med) var(--ease-out);
+  }
+
+  html.electron-shell--macos.electron-shell--fullscreen .sidebar__title {
+    transition: opacity var(--duration-med) var(--ease-out);
+  }
+}
+
 html.electron-shell .topbar {
   flex-shrink: 0;
   min-height: var(--desktop-titlebar-height);
-  padding-left: calc(var(--space-12) + var(--desktop-pane-leading-inset));
+  padding-left: calc(var(--space-12) + var(--desktop-bar-leading-inset));
   padding-right: calc(var(--space-12) + var(--desktop-titlebar-trailing-inset));
 }
 
@@ -268,7 +305,7 @@ html.electron-shell .topbar {
 
 html.electron-shell .conv-header {
   --conv-header-height: var(--desktop-titlebar-height);
-  padding-left: calc(var(--space-12) + var(--desktop-pane-leading-inset));
+  padding-left: calc(var(--space-12) + var(--desktop-bar-leading-inset));
 }
 
 /* A conversation that is the sheet starts one gutter below the window's top,
@@ -302,7 +339,7 @@ html.electron-shell--macos .workspace {
 
 html.electron-shell .place .surface-row {
   min-height: calc(var(--desktop-titlebar-height) - 6px);
-  padding-left: calc(var(--space-10) + var(--desktop-pane-leading-inset));
+  padding-left: calc(var(--space-10) + var(--desktop-bar-leading-inset));
 }
 
 /* The tab strip is the titlebar while the sidebar is put away (above). It
@@ -310,7 +347,7 @@ html.electron-shell .place .surface-row {
    no longer has to: that bar is a page's toolbar again, at a toolbar's
    height. */
 html.electron-shell .tab-strip {
-  padding-left: var(--desktop-pane-leading-inset);
+  padding-left: var(--desktop-bar-leading-inset);
 }
 
 html.electron-shell .workspace--dock-closed .tab-strip {
