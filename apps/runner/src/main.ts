@@ -4,7 +4,7 @@ import { startDesktopRunnerControl, type DesktopRunnerReady } from "./runtime/de
 
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, totalmem } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseRunnerConfig, runnerSecretNames, type RunnerConfig } from "@opensteer/config";
@@ -51,12 +51,15 @@ import {
 import {
   discoverDelegatedCgroupRoot,
   enableExecutionMemory,
+  enableRunsMemoryDomain,
   serviceMemory,
   executionCgroupMemoryMaxVariable,
   LinuxExecutionCgroups,
   parsePositiveMemoryLimitBytes,
+  runsMemoryLimitBytes,
   verifyDelegatedCgroupRoot,
 } from "./runtime/execution-cgroup.js";
+import { runnerMemoryBytes } from "./runtime/warm-engine-pool.js";
 import { ExecutionContainment, type RunnerShutdownProof } from "./runtime/execution-containment.js";
 import { RunnerReadinessFile } from "./runtime/readiness-file.js";
 import { RunnerStartupCache } from "./runtime/startup-cache.js";
@@ -257,6 +260,13 @@ export async function runRunnerDaemon(
       const memoryAccounting =
         isLinuxWorkspace(config, applicationConfig) && enableExecutionMemory(candidateRoot);
       if (memoryAccounting) memory = serviceMemory(candidateRoot);
+      const runsMemoryMaxBytes = memoryAccounting
+        ? runsMemoryLimitBytes(runnerMemoryBytes(memory?.constrainedMemory(), totalmem()))
+        : undefined;
+      const runsRoot =
+        memoryAccounting && runsMemoryMaxBytes !== undefined
+          ? enableRunsMemoryDomain(candidateRoot, runsMemoryMaxBytes)
+          : null;
       const memoryMaxBytes = parsePositiveMemoryLimitBytes(
         environment[executionCgroupMemoryMaxVariable],
       );
@@ -265,12 +275,15 @@ export async function runRunnerDaemon(
           .update(config.dataDirectory)
           .digest("base64url")
           .slice(0, 16),
+        leafRoot: runsRoot ?? candidateRoot,
         memoryMaxBytes,
+        oomGroupOnDedicatedLeaf: runsRoot !== null,
         root: candidateRoot,
       });
       logger.info("Linux execution cgroup v2 containment active", {
         memoryAccounting,
         memoryMaxBytes: memoryMaxBytes ?? 0,
+        runsMemoryMaxBytes: runsRoot ? (runsMemoryMaxBytes ?? 0) : 0,
       });
     } else {
       logger.info(

@@ -432,6 +432,66 @@ describe("ExecutionContainment.liveRoots", () => {
     // 8. Without delegated cgroups, fails closed.
     const noCgroup = new ExecutionContainment({ bootId: "rbt_a", dataDirectory: "/data" });
     expect(noCgroup.serviceCgroupOnlyContains([])).toBe(false);
+
+    // 9. With leaves nested under root/runs/, clean parked engines pass while a rogue PID
+    // directly inside root/runs/cgroup.procs fails closed.
+    const runsDirs = new Map<string, string>();
+    const runsFs: ExecutionCgroupFs = {
+      ...fs,
+      exists: (target) => {
+        if (runsDirs.has(target)) return true;
+        if (target.endsWith("/cgroup.procs"))
+          return runsDirs.has(target.slice(0, -"/cgroup.procs".length));
+        return false;
+      },
+      readdir: (dir) => {
+        const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+        const children = new Set<string>();
+        for (const key of runsDirs.keys()) {
+          if (!key.startsWith(prefix)) continue;
+          const first = key.slice(prefix.length).split("/")[0];
+          if (first) children.add(first);
+        }
+        return [...children];
+      },
+      readFile: (target) => {
+        if (target.endsWith("/cgroup.procs")) {
+          const val = runsDirs.get(target.slice(0, -"/cgroup.procs".length));
+          if (val !== undefined) return val;
+        }
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      },
+    };
+    const runsCgroups = new LinuxExecutionCgroups({
+      installation: "inst",
+      leafRoot: `${root}/runs`,
+      root,
+      fs: runsFs,
+    });
+    const runsContainment = new ExecutionContainment({
+      bootId: "rbt_a",
+      dataDirectory: "/data",
+      cgroups: runsCgroups,
+      selfPid: 100,
+      supervisedProcesses: () => [
+        { pid: 200, environment: { [executionScopeVariable]: runsContainment.scope("warm-1") } },
+      ],
+      readProcStat: (pid) =>
+        pid === 201
+          ? "201 (claude) S 200 200 200 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 10"
+          : (() => {
+              throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+            })(),
+    });
+    const runsWarmLeaf = runsCgroups.directoryPath("rbt_a", "warm-1");
+    expect(runsWarmLeaf.startsWith(`${root}/runs/opensteer-`)).toBe(true);
+    runsDirs.set(root, "");
+    runsDirs.set(`${root}/runner`, "100\n200\n");
+    runsDirs.set(`${root}/runs`, "");
+    runsDirs.set(runsWarmLeaf, "201\n");
+    expect(runsContainment.serviceCgroupOnlyContains(["warm-1"])).toBe(true);
+    runsDirs.set(`${root}/runs`, "999\n");
+    expect(runsContainment.serviceCgroupOnlyContains(["warm-1"])).toBe(false);
   });
 
   it.runIf(process.platform === "linux")(

@@ -3,10 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import {
   discoverDelegatedCgroupRoot,
   enableExecutionMemory,
+  enableRunsMemoryDomain,
   executionCgroupRootVariable,
   LinuxExecutionCgroups,
   parseCgroupV2Path,
   parsePositiveMemoryLimitBytes,
+  runsMemoryLimitBytes,
+  runsMemoryReserveBytes,
   verifyDelegatedCgroupRoot,
   type ExecutionCgroupFs,
 } from "./execution-cgroup.js";
@@ -32,7 +35,9 @@ class FakeCgroupFs implements ExecutionCgroupFs {
     }
     if (options.withMemoryMax !== false) {
       this.files.set(path.posix.join(dir, "memory.max"), "max\n");
+      this.files.set(path.posix.join(dir, "memory.oom.group"), "0\n");
     }
+    this.files.set(path.posix.join(dir, "cgroup.subtree_control"), "");
   }
 
   accessWritable(target: string): boolean {
@@ -225,6 +230,74 @@ describe("LinuxExecutionCgroups", () => {
     fs.files.set(path.posix.join(stuckDir!, "cgroup.procs"), "888\n");
     fs.files.set(path.posix.join(stuckDir!, "cgroup.events"), "populated 1\nfrozen 0\n");
     await expect(cgroups.killAndVerify("rbt_boot1", "run_stuck")).resolves.toBe("unknown");
+  });
+
+  it("computes runs/ memory.max as total minus 1,280 MiB and enables runs/ outside runner/", () => {
+    const mib = 1024 * 1024;
+    expect(runsMemoryReserveBytes).toBe(1_280 * mib);
+    // 7,934 MiB e2-standard-2 -> 6,654 MiB page-aligned
+    expect(runsMemoryLimitBytes(8_319_655_936)).toBe(6_977_478_656);
+    expect(runsMemoryLimitBytes(4_096 * mib)).toBe(2_816 * mib);
+    // Tiny hosts below reserve + 512 MiB floor do not get capped
+    expect(runsMemoryLimitBytes(1_536 * mib)).toBeUndefined();
+    expect(runsMemoryLimitBytes(0)).toBeUndefined();
+
+    const fs = new FakeCgroupFs();
+    fs.addDir("/unit");
+    fs.files.set("/unit/cgroup.procs", String(process.pid));
+    fs.files.set("/unit/cgroup.subtree_control", "");
+    fs.onWrite.set("/unit/cgroup.subtree_control", (value) => {
+      if (value === "+memory") fs.files.set("/unit/cgroup.subtree_control", "memory");
+    });
+    expect(enableExecutionMemory("/unit", fs)).toBe(true);
+
+    const limit = runsMemoryLimitBytes(8_319_655_936)!;
+    const origWrite = fs.writeFile.bind(fs);
+    fs.writeFile = (target, data) => {
+      origWrite(target, data);
+      if (target === "/unit/runs/cgroup.subtree_control" && data === "+memory") {
+        fs.files.set(target, "memory");
+      }
+    };
+
+    const runsRoot = enableRunsMemoryDomain("/unit", limit, fs);
+    expect(runsRoot).toBe("/unit/runs");
+    expect(fs.files.get("/unit/runs/memory.max")).toBe(`${limit}\n`);
+    expect(fs.files.get("/unit/runs/cgroup.subtree_control")).toBe("memory");
+    // Runner remains outside runs/ with no memory.max cap.
+    expect(fs.files.get("/unit/runner/cgroup.procs")).toBe(String(process.pid));
+    expect(fs.files.get("/unit/runner/memory.max")).toBe("max\n");
+
+    // Idempotent on second call.
+    expect(enableRunsMemoryDomain("/unit", limit, fs)).toBe("/unit/runs");
+
+    // Dedicated run leaves sit inside runs/ with memory.oom.group=1; shared engine leaves keep 0.
+    const cgroups = new LinuxExecutionCgroups({
+      fs,
+      installation: "inst-1",
+      leafRoot: runsRoot!,
+      oomGroupOnDedicatedLeaf: true,
+      root: "/unit",
+    });
+    const runLeaf = cgroups.prepare("rbt_cur", "run_1")!;
+    const sharedLeaf = cgroups.prepare("rbt_cur", "engine-hin_1")!;
+    expect(runLeaf.startsWith("/unit/runs/opensteer-")).toBe(true);
+    expect(sharedLeaf.startsWith("/unit/runs/opensteer-")).toBe(true);
+    expect(fs.files.get(path.posix.join(runLeaf, "memory.oom.group"))).toBe("1\n");
+    expect(fs.files.get(path.posix.join(sharedLeaf, "memory.oom.group"))).toBe("0\n");
+
+    // Pre-upgrade stale leaf sitting directly under /unit is still reaped alongside /unit/runs.
+    const legacyLeaf = path.posix.join("/unit", cgroups.directoryName("rbt_old", "run_old"));
+    fs.addDir(legacyLeaf);
+    const runsStaleLeaf = cgroups.prepare("rbt_old", "run_old2")!;
+    expect(fs.dirs.has(legacyLeaf)).toBe(true);
+    expect(fs.dirs.has(runsStaleLeaf)).toBe(true);
+    return cgroups.reapEarlierBoots("rbt_cur").then((proof) => {
+      expect(proof).toBe("proven");
+      expect(fs.dirs.has(legacyLeaf)).toBe(false);
+      expect(fs.dirs.has(runsStaleLeaf)).toBe(false);
+      expect(fs.dirs.has(runLeaf)).toBe(true);
+    });
   });
 
   it("integrates with ExecutionContainment for wrap, terminate, and reapEarlierBoots", async () => {
