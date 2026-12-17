@@ -56,6 +56,9 @@ describe("browser.searchSuggestions.get over the Host's HTTP API", () => {
         session: await authenticateSession(headers),
       };
     },
+    revalidateSession: async (headers: Readonly<Record<string, unknown>>) => {
+      await authenticateSession(headers);
+    },
   } as unknown as HostServerDependencies["authenticator"];
   let app: Awaited<ReturnType<typeof createHostServer>>;
   let origin = "";
