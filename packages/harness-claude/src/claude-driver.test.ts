@@ -2570,6 +2570,260 @@ describe("Claude Agent SDK harness", () => {
     await adapter.close();
   });
 
+  it.each(["before-release", "while-idle"] as const)(
+    "keeps a warm query reusable past Claude's trailing command_lifecycle completed receipt (%s)",
+    async (timing) => {
+      // Exact frame order captured from Claude Code 2.1.348 (and 2.1.294) on a two-turn warm
+      // query: session_title_changed -> command_lifecycle(queued, started) ->
+      // init -> status(requesting) -> stream/assistant -> result ->
+      // command_lifecycle(completed) (~0.8-2.4 ms after result). Depending on
+      // scheduling, `#readQuery` reads the trailing receipt while
+      // `active.terminal` is true (`before-release`) or after `execute()`
+      // cleared `#activeTurn` (`while-idle`).
+      const emitReceipt = new Gate();
+      const receiptRead = new Gate();
+      const sdk = new FakeSdk((parameters) => {
+        const sessionId = providerSessionId(parameters.options);
+        return generatedQuery(async function* () {
+          let turn = 0;
+          for await (const input of streamingPrompt(parameters)) {
+            if (input.shouldQuery === false) continue;
+            turn += 1;
+            const lifecycle = (state: string) =>
+              message({
+                command_uuid: input.uuid,
+                session_id: sessionId,
+                state,
+                type: "command_lifecycle",
+                uuid: randomProviderUuid(),
+              });
+            if (turn === 1) {
+              yield message({
+                type: "system",
+                subtype: "session_title_changed",
+                title: "Opensteer",
+                session_id: sessionId,
+                uuid: randomProviderUuid(),
+              });
+            }
+            yield lifecycle("queued");
+            yield lifecycle("started");
+            yield initMessage(sessionId);
+            yield message({
+              type: "system",
+              subtype: "status",
+              status: "requesting",
+              session_id: sessionId,
+              user_message_uuids: input.uuid ? [input.uuid] : [],
+              uuid: randomProviderUuid(),
+            });
+            yield turnResult(sessionId, `Turn ${turn}`, { consumed: [input], queued: 0 });
+            if (turn === 1 && timing === "while-idle") await emitReceipt.reached;
+            yield lifecycle("completed");
+            if (turn === 1) receiptRead.open();
+          }
+        });
+      });
+      const { adapter, session, context: binding } = await openSession(sdk);
+      const observer = observe(session.events);
+      try {
+        await send(session, "First");
+        if (timing === "before-release") {
+          await receiptRead.reached;
+          // Let `#readQuery` process the yielded receipt before `releaseForReuse`.
+          await Promise.resolve();
+          expect(await session.releaseForReuse?.()).toBe(true);
+        } else {
+          expect(await session.releaseForReuse?.()).toBe(true);
+          emitReceipt.open();
+          await receiptRead.reached;
+          await Promise.resolve();
+        }
+        expect(session.usable).toBe(true);
+        session.rebind?.(binding);
+        await send(session, "Second");
+        expect(sdk.calls).toHaveLength(1);
+        expect(replies(observer.events)).toEqual(["Turn 1", "Turn 2"]);
+      } finally {
+        emitReceipt.open();
+        await session.stop();
+        await observer.done;
+        await adapter.close();
+      }
+    },
+  );
+
+  it("keeps a warm query reusable when a multi-input turn emits completed lifecycle receipts", async () => {
+    // Exact frame order captured from Claude Code 2.1.348 (and 2.1.294) for shouldQuery:false
+    // context + shouldQuery:true prompt: both commands queue before init; the
+    // context command finishes with an empty result + command_lifecycle(completed)
+    // before the real prompt starts and emits its own init, result, and trailing
+    // command_lifecycle(completed).
+    const firstReceiptRead = new Gate();
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return generatedQuery(async function* () {
+        const prompt = streamingPrompt(parameters)[Symbol.asyncIterator]();
+        const contextInput = (await prompt.next()).value as SDKUserMessage;
+        const firstPrompt = (await prompt.next()).value as SDKUserMessage;
+        const lifecycle = (commandUuid: string | undefined, state: string) =>
+          message({
+            command_uuid: commandUuid,
+            session_id: sessionId,
+            state,
+            type: "command_lifecycle",
+            uuid: randomProviderUuid(),
+          });
+        yield message({
+          type: "system",
+          subtype: "session_title_changed",
+          title: "Opensteer",
+          session_id: sessionId,
+          uuid: randomProviderUuid(),
+        });
+        yield lifecycle(contextInput.uuid, "queued");
+        yield lifecycle(contextInput.uuid, "started");
+        yield lifecycle(firstPrompt.uuid, "queued");
+        yield initMessage(sessionId);
+        yield turnResult(sessionId, "", { consumed: [contextInput], queued: 0 });
+        yield lifecycle(contextInput.uuid, "completed");
+        yield lifecycle(firstPrompt.uuid, "started");
+        yield initMessage(sessionId);
+        yield message({
+          type: "system",
+          subtype: "status",
+          status: "requesting",
+          session_id: sessionId,
+          user_message_uuids: firstPrompt.uuid ? [firstPrompt.uuid] : [],
+          uuid: randomProviderUuid(),
+        });
+        yield turnResult(sessionId, "First reply", { consumed: [firstPrompt], queued: 0 });
+        yield lifecycle(firstPrompt.uuid, "completed");
+        firstReceiptRead.open();
+
+        const followUp = (await prompt.next()).value as SDKUserMessage;
+        yield lifecycle(followUp.uuid, "queued");
+        yield lifecycle(followUp.uuid, "started");
+        yield initMessage(sessionId);
+        yield turnResult(sessionId, "Second reply", { consumed: [followUp], queued: 0 });
+        yield lifecycle(followUp.uuid, "completed");
+      });
+    });
+    const { adapter, session, context: binding } = await openSession(sdk);
+    const observer = observe(session.events);
+    try {
+      await session.execute({
+        environment: {},
+        inputs: [humanInput("Context only."), humanInput("Actual question.")],
+        context: noThreadContext,
+        reports: { messages: [], omittedCount: 0, throughSequence: null },
+        requestedBy: createId("user"),
+        runId: createId("run"),
+        signal: new AbortController().signal,
+      });
+      await firstReceiptRead.reached;
+      expect(await session.releaseForReuse?.()).toBe(true);
+      session.rebind?.(binding);
+      await send(session, "Follow up");
+      expect(sdk.calls).toHaveLength(1);
+      expect(replies(observer.events)).toEqual(["First reply", "Second reply"]);
+    } finally {
+      await session.stop();
+      await observer.done;
+      await adapter.close();
+    }
+  });
+
+  it.each([
+    "task-notification-between-turns",
+    "background-tasks-changed-after-terminal",
+    "late-assistant-output",
+    "non-completed-lifecycle-state",
+    "unknown-command-uuid",
+    "duplicate-completed-receipt",
+    "mismatched-session-id",
+  ] as const)(
+    "still retires the query when an unexpected frame arrives after a terminal turn (%s)",
+    async (kind) => {
+      const releaseFrame = new Gate();
+      const sdk = new FakeSdk((parameters) => {
+        const sessionId = providerSessionId(parameters.options);
+        return generatedQuery(async function* () {
+          const prompt = streamingPrompt(parameters)[Symbol.asyncIterator]();
+          const first = (await prompt.next()).value as SDKUserMessage;
+          const lifecycle = (commandUuid: string | undefined, state: string, sid = sessionId) =>
+            message({
+              command_uuid: commandUuid,
+              session_id: sid,
+              state,
+              type: "command_lifecycle",
+              uuid: randomProviderUuid(),
+            });
+          yield lifecycle(first.uuid, "queued");
+          yield lifecycle(first.uuid, "started");
+          yield initMessage(sessionId);
+          yield turnResult(sessionId, "Done.", { consumed: [first], queued: 0 });
+          await releaseFrame.reached;
+          switch (kind) {
+            case "task-notification-between-turns":
+              yield lifecycle(first.uuid, "completed");
+              yield message({
+                type: "system",
+                subtype: "task_notification",
+                task_id: "bg-task-1",
+                status: "completed",
+                summary: "Finished while idle",
+                session_id: sessionId,
+                uuid: randomProviderUuid(),
+              });
+              break;
+            case "background-tasks-changed-after-terminal":
+              yield message({
+                type: "system",
+                subtype: "background_tasks_changed",
+                tasks: [],
+                session_id: sessionId,
+                uuid: randomProviderUuid(),
+              });
+              break;
+            case "late-assistant-output":
+              yield assistantMessage(sessionId, [{ type: "text", text: "Stray output" }]);
+              break;
+            case "non-completed-lifecycle-state":
+              yield lifecycle(first.uuid, "started");
+              break;
+            case "unknown-command-uuid":
+              yield lifecycle(randomProviderUuid(), "completed");
+              break;
+            case "duplicate-completed-receipt":
+              yield lifecycle(first.uuid, "completed");
+              yield lifecycle(first.uuid, "completed");
+              break;
+            case "mismatched-session-id":
+              yield lifecycle(first.uuid, "completed", randomProviderUuid());
+              break;
+          }
+          // Keep the query generator open until closed so retirement comes from `#reusable = false`.
+          await prompt.next();
+        });
+      });
+      const { adapter, session } = await openSession(sdk);
+      const observer = observe(session.events);
+      try {
+        await send(session, "First");
+        expect(await session.releaseForReuse?.()).toBe(true);
+        releaseFrame.open();
+        await vi.waitFor(() => expect(session.usable).toBe(false));
+        expect(await session.releaseForReuse?.()).toBe(false);
+      } finally {
+        releaseFrame.open();
+        await session.stop();
+        await observer.done;
+        await adapter.close();
+      }
+    },
+  );
+
   it("answers a several-message opening once, past Claude's empty result for its context", async () => {
     // Recorded from Claude Code 2.1.295: a message sent without querying is
     // its own command, answered at once with an empty result naming only it.

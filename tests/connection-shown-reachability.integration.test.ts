@@ -561,6 +561,8 @@ integration("what a connection is shown", () => {
       }
       expect(await w.waitingRequests()).toEqual([]);
     },
+    // Asks every tool twice, with two connections: 15 s on its own, over 30 s beside heavy files.
+    60_000,
   );
 
   /** Mac apps too: what the device refuses is listed as a call to the app says it. */
