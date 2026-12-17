@@ -144,6 +144,7 @@ export { deviceAccessRulesMigrationName };
 export const scriptReviewMigrationName = "0214_script_review";
 export const harnessAuthRefusalMigrationName = "0211_harness_auth_refusal";
 export const taskStartsFreshMigrationName = "0215_task_starts_fresh";
+export const heldRequestStopCauseMigrationName = "0216_held_request_stop_cause";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
@@ -1669,6 +1670,16 @@ export function migrationProvider(options?: {
                   await sql`alter table threads add column starts_fresh boolean not null default false`.execute(
                     database,
                   );
+                },
+              },
+              [heldRequestStopCauseMigrationName]: {
+                /** A Run that ended to wait on the person's answer records so, as a lost lease does. */
+                async up(database) {
+                  await sql`
+                    alter table runs drop constraint runs_interrupted_cause_check;
+                    alter table runs add constraint runs_interrupted_cause_check
+                      check (interrupted_cause in ('lease-lost', 'engine-retired', 'request-hold'));
+                  `.execute(database);
                 },
               },
             }

@@ -1,4 +1,4 @@
-import type { OpensteerError, RunInterruptedCause } from "@opensteer/core";
+import type { OpensteerError, RunnerInterruptedCause } from "@opensteer/core";
 import {
   BoundedEventStream,
   defaultLiveEventBufferBytes,
@@ -85,7 +85,7 @@ export function runStartedEvent(): HarnessEvent {
 
 export function runEndedEvent(
   status: "completed" | "interrupted",
-  options?: { readonly cause?: RunInterruptedCause },
+  options?: { readonly cause?: RunnerInterruptedCause },
 ): HarnessEvent {
   return status === "completed"
     ? { data: { status: "completed" }, type: "run.completed" }

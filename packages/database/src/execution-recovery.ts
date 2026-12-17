@@ -37,7 +37,7 @@ import {
   threadExecutionIsAvailableToUser,
 } from "./store-primitives.js";
 import { endStoppedUnconfirmedRun, finalizeRunTransaction } from "./run-finalization.js";
-import { revokeRunGrants, runWasStopped, type RevokedRunGrant } from "./run-grants.js";
+import { revokeRunGrants, runWasStopped, stopCause, type RevokedRunGrant } from "./run-grants.js";
 import { cancelPending } from "./request-store.js";
 import {
   publishExecutionInput,
@@ -1435,6 +1435,8 @@ async function stopRunWithoutPausing(
 ): Promise<BackgroundDeadlineStop> {
   await lockThreadRow(transaction, run.threadId);
   if (run.status === "queued" || (run.status === "starting" && run.bindingGeneration === null)) {
+    // No stop command is written for a Run that never started, so its cause goes with it.
+    const cause = stopCause(authoritySource.kind);
     await finalizeRunTransaction(transaction, {
       completedAt: now,
       links,
@@ -1442,6 +1444,7 @@ async function stopRunWithoutPausing(
       runId: run.id,
       source: "host",
       status: "interrupted",
+      ...(cause ? { interruptedCause: cause } : {}),
     });
     return { commandId: null, revokedGrants: [] };
   }

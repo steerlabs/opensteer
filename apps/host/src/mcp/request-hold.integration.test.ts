@@ -1,5 +1,5 @@
 import { createId, type RequestId } from "@opensteer/core";
-import { CommandRequestStore } from "@opensteer/database";
+import { CommandRequestStore, readTranscriptPage } from "@opensteer/database";
 import {
   describeStore,
   pendingEvent,
@@ -114,6 +114,23 @@ async function setup(storeFixture: StoreFixture, suffix: string) {
     continuations.notify();
     await continuations.close();
   };
+  /** How the Run ended, as its row and its transcript item say. */
+  const ending = async () => {
+    const row = await database
+      .selectFrom("runs")
+      .select(["status", "interruptedCause"])
+      .where("id", "=", fixture.run.id)
+      .executeTakeFirstOrThrow();
+    const page = await readTranscriptPage(database, {
+      viewerId: fixture.userId,
+      scope: { kind: "thread", threadId: fixture.thread.id },
+    });
+    const item =
+      page.kind === "page"
+        ? page.items.find((entry) => entry.kind === "run" && entry.runId === fixture.run.id)
+        : undefined;
+    return { ...row, item };
+  };
   const wakes = () =>
     database
       .selectFrom("threadInputs")
@@ -137,6 +154,7 @@ async function setup(storeFixture: StoreFixture, suffix: string) {
     input,
     answer,
     emit,
+    ending,
     drain,
     wakes,
     continuations,
@@ -385,6 +403,12 @@ describeStore("Held Request lifecycle", (it) => {
             .executeTakeFirstOrThrow(),
         ).toEqual({ inputQueuePaused: false });
         await f.emit("run.interrupted", { status: "interrupted" });
+        // Nobody stopped it: it ended to wait on the answer, and says so to
+        // newer apps only, since older ones refuse a cause they do not know.
+        const ended = await f.ending();
+        expect(ended).toMatchObject({ status: "interrupted", interruptedCause: "request-hold" });
+        expect(ended.item).toMatchObject({ stopCause: "request-hold" });
+        expect(ended.item).not.toHaveProperty("interruptedCause");
         await f.answer();
         await f.drain();
         expect(await f.wakes()).toHaveLength(1);
@@ -395,4 +419,31 @@ describeStore("Held Request lifecycle", (it) => {
       }
     });
   }
+
+  it("reads as stopped when the person also stopped a Run its hold ended", async ({
+    storeFixture,
+  }) => {
+    const f = await setup(storeFixture, "stop-person-after-hold");
+    f.input.admittedAt -= f.input.limitMs;
+    const call = f.hold.wait(f.input);
+    void call.catch(() => undefined);
+    try {
+      await deadline(f.stopped.promise, "Held Run never stopped");
+      await f.store.enqueueRunnerControl({
+        idempotencyKey: "person-stop-after-hold",
+        requestedBy: f.userId,
+        runId: f.run.id,
+        threadId: f.thread.id,
+        type: "run.interrupt",
+      });
+      await f.emit("run.interrupted", { status: "interrupted" });
+      const ended = await f.ending();
+      expect(ended).toMatchObject({ status: "interrupted", interruptedCause: null });
+      expect(ended.item).not.toHaveProperty("stopCause");
+    } finally {
+      f.controller.abort();
+      await Promise.allSettled([call]);
+      await f.continuations.close();
+    }
+  });
 });
