@@ -261,7 +261,7 @@ interface TileMenu {
 
 /**
  * New tab: one field for websites and apps, the profile it browses with, what
- * the person pinned, Recent across every kind, and the places the rest live —
+ * the person keeps in Favorites, Recent across every kind, and the places the rest live —
  * their own apps, each computer, their phones — listed beside what the chosen
  * one holds. A site, an app and a phone are the same kind of tile. Typing
  * replaces the tiles with one list whose rows say what Enter does. Nothing
@@ -888,7 +888,7 @@ export const StartPage = memo(function StartPage({
                 </p>
               ) : null}
               {library.pinned.length > 0 ? (
-                <Shelf id={`${listId}-pinned`} name="Pinned">
+                <Shelf id={`${listId}-pinned`} name="Favorites">
                   <TileGrid>{library.pinned.map((item) => tile(item, item.provenance))}</TileGrid>
                 </Shelf>
               ) : null}
@@ -1004,7 +1004,7 @@ function unavailableWords(
 /* ---- The library ---- */
 
 /**
- * One section of New tab under its quiet name: Pinned, Recent, Apps and
+ * One section of New tab under its quiet name: Favorites, Recent, Apps and
  * devices. Every section is on the page at once, one under the next.
  */
 function Shelf({
@@ -1167,15 +1167,17 @@ function StartTile({
       </button>
       <button
         aria-disabled={!pinnable || undefined}
-        aria-label={`Pin ${item.name}`}
+        aria-label={`Favorite ${item.name}`}
         aria-pressed={pinned}
         className="start-tile__pin"
         onClick={pinnable ? onPin : undefined}
         tabIndex={-1}
-        title={pinned ? "Unpin" : pinnable ? "Pin" : startPagePinLimitReason}
+        title={
+          pinned ? "Remove from Favorites" : pinnable ? "Add to Favorites" : startPagePinLimitReason
+        }
         type="button"
       >
-        <Icon name="pushpin" />
+        <Icon name="star" />
       </button>
     </li>
   );
@@ -1225,7 +1227,7 @@ function TileArt({
 }
 
 /**
- * What a tile offers besides opening: pin or unpin it, a Mac app's own
+ * What a tile offers besides opening: keep it in Favorites or let it go, a Mac app's own
  * windows when it has several, and for a site the profile's history.
  */
 function TileMenuPopover({
@@ -1286,13 +1288,15 @@ function TileMenuPopover({
           type="button"
         >
           <span className="picker__check picker__check--icon">
-            <Icon name="pushpin" />
+            <Icon name="star" />
           </span>
           {pinnable ? (
-            <span className="picker__label">{pinned ? "Unpin" : "Pin"}</span>
+            <span className="picker__label">
+              {pinned ? "Remove from Favorites" : "Add to Favorites"}
+            </span>
           ) : (
             <span className="picker__label-stack">
-              <span className="picker__label">Pin</span>
+              <span className="picker__label">Add to Favorites</span>
               <span className="picker__detail">{startPagePinLimitReason}</span>
             </span>
           )}

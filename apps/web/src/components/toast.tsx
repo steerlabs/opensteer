@@ -11,7 +11,7 @@ import {
   type ReactNode,
   type RefCallback,
 } from "react";
-import { Icon } from "./icon.js";
+import { Icon, type IconName } from "./icon.js";
 import { WindowLayer } from "./window-layer.js";
 
 /**
@@ -29,6 +29,8 @@ interface Toast {
   readonly action?: ToastAction;
   readonly message: string;
   readonly tone: ToastTone;
+  /** A hint's own mark, in place of its tone's. */
+  readonly icon?: IconName;
 }
 
 /** One thing to do about what just happened, such as taking it back. */
@@ -44,7 +46,15 @@ export interface ToastApi {
   readonly success: (message: string, action?: ToastAction) => void;
   /** Report a transient failure. Announced assertively. */
   readonly error: (message: string) => void;
+  /**
+   * Say what the next press will do, such as close a pinned tab. Said again, it starts over in
+   * place. Returns what takes it away once that press has come.
+   */
+  readonly hint: (message: string, icon: IconName) => () => void;
 }
+
+/** How long a hint stays, and what it says holds. */
+export const toastHintMs = 4_500;
 
 const ToastContext = createContext<ToastApi | null>(null);
 interface ToastPlacement {
@@ -95,19 +105,20 @@ function ToastLayer({ children }: { readonly children: ReactNode }) {
   }, []);
 
   const push = useCallback(
-    (message: string, tone: ToastTone, action?: ToastAction) => {
+    (message: string, tone: ToastTone, action?: ToastAction, icon?: IconName) => {
       const trimmed = message.trim();
-      if (trimmed === "") return;
+      if (trimmed === "") return null;
       const id = (nextId.current += 1);
       if (action?.lapse) lapses.current.set(id, action.lapse);
       setToasts((current) => [
-        ...current.slice(-2),
-        { id, message: trimmed, tone, ...(action ? { action } : {}) },
+        ...current.filter((toast) => !(icon && toast.icon && toast.message === trimmed)).slice(-2),
+        { id, message: trimmed, tone, ...(action ? { action } : {}), ...(icon ? { icon } : {}) },
       ]);
       timers.current.set(
         id,
-        window.setTimeout(() => dismiss(id), dwellMs[tone]),
+        window.setTimeout(() => dismiss(id), icon ? toastHintMs : dwellMs[tone]),
       );
+      return id;
     },
     [dismiss],
   );
@@ -164,10 +175,16 @@ function ToastLayer({ children }: { readonly children: ReactNode }) {
 
   const api = useMemo<ToastApi>(
     () => ({
-      error: (message: string) => push(message, "error"),
-      success: (message: string, action?: ToastAction) => push(message, "success", action),
+      error: (message: string) => void push(message, "error"),
+      success: (message: string, action?: ToastAction) => void push(message, "success", action),
+      hint: (message: string, icon: IconName) => {
+        const id = push(message, "success", undefined, icon);
+        return () => {
+          if (id !== null) dismiss(id);
+        };
+      },
     }),
-    [push],
+    [dismiss, push],
   );
 
   return (
@@ -185,7 +202,7 @@ function ToastLayer({ children }: { readonly children: ReactNode }) {
                 key={toast.id}
                 role={toast.tone === "error" ? "alert" : "status"}
               >
-                <Icon name={toast.tone === "error" ? "alert-circle" : "check"} />
+                <Icon name={toast.icon ?? (toast.tone === "error" ? "alert-circle" : "check")} />
                 <span className="toast__message">{toast.message}</span>
                 {toast.action ? (
                   <button
@@ -225,4 +242,4 @@ export function useToast(): ToastApi {
   return useContext(ToastContext) ?? noToasts;
 }
 
-const noToasts: ToastApi = { error: () => {}, success: () => {} };
+const noToasts: ToastApi = { error: () => {}, success: () => {}, hint: () => () => {} };

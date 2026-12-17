@@ -15,6 +15,7 @@ import {
   StyleSheet,
   View,
   type HostInstance,
+  type PressableProps,
   type StyleProp,
   type ViewProps,
   type ViewStyle,
@@ -136,26 +137,29 @@ export function ToolbarGroup(props: {
  * One round glass control in a toolbar: a symbol, a count drawn as a
  * browser's tab button draws how many tabs are open, or a face of its own.
  */
-export const ToolbarButton = memo(function ToolbarButton(props: {
-  readonly accessibilityHint?: string;
-  /** A count drawn over the control's corner; the label must say it too. */
-  readonly badge?: string;
-  /** A count drawn as the control's face, which its label says after `label` ("Tabs, 3"). */
-  readonly count?: number;
-  readonly disabled?: boolean;
-  /** What the control shows, where a symbol does not say enough. */
-  readonly face?: ReactNode;
-  readonly label: string;
-  readonly onPress: () => void;
-  readonly ref?: Ref<HostInstance>;
-  readonly selected?: boolean;
-  readonly symbol?: SFSymbolName;
-}): ReactNode {
+export const ToolbarButton = memo(function ToolbarButton(
+  props: {
+    readonly accessibilityHint?: string;
+    /** A count drawn over the control's corner; the label must say it too. */
+    readonly badge?: string;
+    /** A count drawn as the control's face, which its label says after `label` ("Tabs, 3"). */
+    readonly count?: number;
+    readonly disabled?: boolean;
+    /** What the control shows, where a symbol does not say enough. */
+    readonly face?: ReactNode;
+    readonly label: string;
+    readonly onPress: () => void;
+    readonly ref?: Ref<HostInstance>;
+    readonly selected?: boolean;
+    readonly symbol?: SFSymbolName;
+  } & Pick<PressableProps, "accessibilityActions" | "onAccessibilityAction">,
+): ReactNode {
   const disabled = props.disabled === true;
   const tint = disabled ? color.mutedDim : props.selected === true ? color.inkOnEmber : color.text;
   const count = props.count === undefined ? null : countFace(props.count);
   return (
     <Pressable
+      accessibilityActions={props.accessibilityActions}
       accessibilityHint={props.accessibilityHint}
       accessibilityLabel={count === null ? props.label : `${props.label}, ${count.said}`}
       accessibilityRole="button"
@@ -164,6 +168,7 @@ export const ToolbarButton = memo(function ToolbarButton(props: {
         ...(props.selected === undefined ? {} : { selected: props.selected }),
       }}
       disabled={disabled}
+      onAccessibilityAction={props.onAccessibilityAction}
       onPress={props.onPress}
       ref={props.ref}
       style={({ pressed }) => [styles.slot, pressed && styles.pressed]}

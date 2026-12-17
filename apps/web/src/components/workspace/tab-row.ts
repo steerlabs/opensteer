@@ -6,8 +6,8 @@ export const NEW_TAB = "new-tab";
 
 /**
  * The strip's row as it is drawn: one line of seats, the Host's tabs in their
- * one order with each group's chip before its tabs, and New tab at the end.
- * To that it adds what a browser's strip does. A tab that comes into the row
+ * one order, the pins first, with each group's chip before its tabs, and New
+ * tab at the end. To that it adds what a browser's strip does. A tab that comes into the row
  * unfolds where it stands; one that goes (closed, or put away with its
  * group) stays where it stood until it has folded away; and the tab New tab
  * opens takes New tab's seat, so neither moves.
@@ -19,6 +19,8 @@ export interface TabRow {
   readonly seats: readonly string[];
   /** The seats that are group chips. */
   readonly chips: ReadonlySet<string>;
+  /** The seats that are pins, one folding away included: they lead the row. */
+  readonly pins: ReadonlySet<string>;
   /** Seats that came into this row: they unfold. */
   readonly arriving: ReadonlySet<string>;
   /** Seats whose tab has gone: they fold away, then are settled out of the row. */
@@ -33,7 +35,7 @@ export function drawTabRow(
   shownKey: string | null,
 ): TabRow {
   const chips = new Set<string>();
-  const next: string[] = [];
+  const next: string[] = [...strip.pinned];
   for (const entry of strip.entries) {
     if (entry.kind === "tab") next.push(entry.tabId);
     else {
@@ -52,13 +54,18 @@ export function drawTabRow(
     key === NEW_TAB ? !handed : !held?.chips.has(key),
   );
   const drawn = new Set(next);
+  const leaving = new Set(seats.filter((key) => !drawn.has(key)));
   return {
     strip,
     launcher,
     seats,
     chips,
+    pins: new Set([
+      ...strip.pinned,
+      ...(held ? [...held.pins].filter((key) => leaving.has(key)) : []),
+    ]),
     arriving: new Set(opened.filter((key) => !(handed && key === shownKey))),
-    leaving: new Set(seats.filter((key) => !drawn.has(key))),
+    leaving,
   };
 }
 

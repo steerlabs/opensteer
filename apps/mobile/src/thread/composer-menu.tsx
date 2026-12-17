@@ -55,6 +55,8 @@ export type NativeMenuIcon =
   | "pencil"
   | "person.badge.key"
   | "photo"
+  | "pin"
+  | "pin.slash"
   | "plus.square.on.square"
   | "safari"
   | "server.rack"

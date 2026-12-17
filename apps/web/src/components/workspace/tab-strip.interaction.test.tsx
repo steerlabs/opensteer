@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { placeList, taskAttention, taskList } from "@opensteer/client/host";
 import {
@@ -87,6 +88,36 @@ describe("the tab strip", () => {
     await until("New tab never closed", () =>
       expect(document.querySelector('.tab-strip [aria-label="Close New tab"]')).toBeNull(),
     );
+  });
+
+  it("leads with the pins as their sites alone, which nothing but their menu closes", async () => {
+    putAway();
+    const [, second, third] = pages();
+    await mount(`/${tabSearch(second!)}`);
+    const pinned = pages().find(({ tab }) => tab.profile !== null && tab.tabId !== second!.key)!;
+    await act(async () => {
+      await client.organizeTabs({ group: null, pinned: true, tabIds: [pinned.key] });
+    });
+    const pins = () => [
+      ...document.querySelectorAll<HTMLElement>(".tab-strip__pins .tab-strip__tab"),
+    ];
+    expect(pins().map((node) => node.dataset["placeKey"])).toEqual([pinned.key]);
+    expect(
+      document.querySelector(`.tab-strip__tabs .tab-strip__tab[data-place-key="${pinned.key}"]`),
+    ).toBeNull();
+    expect(pins()[0]!.querySelector(".tab-strip__close")).toBeNull();
+    const close = vi.spyOn(client, "closeTabs");
+    const middle = (node: HTMLElement) =>
+      act(async () => {
+        node.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+      });
+    await middle(element(".tab-strip__main", pins()[0]!));
+    expect(close).not.toHaveBeenCalled();
+    await click(element(".tab-strip__main", pins()[0]!));
+    expect(shown()).toBe(pinned.key);
+    const other = [second!, third!].find(({ key }) => key !== pinned.key)!;
+    await middle(element(".tab-strip__main", stripTab(other.key)));
+    expect(close).toHaveBeenCalledExactlyOnceWith([other.key]);
   });
 
   it("offers All tabs only while the tabs overflow", async () => {

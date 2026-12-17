@@ -57,6 +57,7 @@ export * from "./idle-compaction.js";
 export * from "./references.js";
 export * from "./hrefs.js";
 
+export * from "./tab-layout.js";
 export * from "./tabs.js";
 export * from "./browser-navigation.js";
 export * from "./tool-error.js";

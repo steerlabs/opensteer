@@ -283,6 +283,17 @@
   display: none;
 }
 
+/* The pins stand before them and never scroll away: a site's icon each, in front or not. */
+.tab-strip__pins {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  align-self: stretch;
+  margin: 0 calc(-1 * var(--tab-radius)) 0 0;
+  padding: 0 0 0 var(--tab-radius);
+  list-style: none;
+}
+
 .tab-strip__tabs[data-fade-start] {
   mask-image: linear-gradient(to right, transparent, var(--mask-ink) var(--space-24));
 }
@@ -383,6 +394,19 @@
   color: var(--text);
   background: var(--fill-sheet);
   box-shadow: var(--edge-sheet);
+}
+
+.tab-strip__tab--pin,
+.tab-strip__tab--pin.is-active {
+  flex: none;
+  width: 40px;
+  min-width: 0;
+  padding: 0;
+}
+
+.tab-strip__tab--pin .tab-strip__main {
+  flex: 1;
+  justify-content: center;
 }
 
 .tab-strip__tab.is-active::before,
@@ -707,6 +731,20 @@
   flex: none;
   width: var(--control-height-sm);
   height: var(--control-height-sm);
+}
+
+/* Where an unpinned tab's close stands. */
+.all-tabs__pin {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-height-sm);
+  color: var(--muted);
+}
+
+.all-tabs__pin svg {
+  width: 12px;
+  height: 12px;
 }
 
 .all-tabs__close.icon-btn svg {
@@ -1150,10 +1188,24 @@
    tab's row comes on top of the rows Tabs shows by default and keeps at its
    floor. */
 .side-section--tabs {
-  flex: 0 1 var(--side-tabs-height, calc(var(--side-head) + 7 * var(--side-pitch)));
-  grid-template-rows: auto auto minmax(0, max-content);
+  /* The pins' rows with the space under each, on top of the rows Tabs shows and keeps. */
+  --side-pin-rows: 0;
+  --side-pin-height: 36px;
+  --side-pins-height: calc(
+    var(--side-pin-rows) * (var(--side-pin-height) + var(--space-4)) +
+      min(var(--side-pin-rows), 1) * var(--space-2)
+  );
+  flex: 0 1
+    var(
+      --side-tabs-height,
+      calc(var(--side-head) + var(--side-pins-height) + 7 * var(--side-pitch))
+    );
+  grid-template-rows: auto auto auto minmax(0, max-content);
   align-content: start;
-  min-height: calc(var(--side-head) + (var(--side-floor-rows) + 1) * var(--side-pitch) + 1px);
+  min-height: calc(
+    var(--side-head) + var(--side-pins-height) + (var(--side-floor-rows) + 1) * var(--side-pitch) +
+      1px
+  );
   max-height: var(--side-tabs-height, max-content);
   margin-top: var(--space-4);
   padding: 0 var(--space-2);
@@ -1161,6 +1213,17 @@
   border-bottom: 0;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   box-shadow: var(--edge-sheet);
+}
+
+/* Each has its own line, so the rest stand where they do with no pins between them. */
+.side-section--tabs > .side-pins {
+  grid-row: 2;
+}
+.side-section--tabs > .side-new {
+  grid-row: 3;
+}
+.side-section--tabs > .side-list {
+  grid-row: 4;
 }
 
 /* The seam along Tabs' top takes no height of its own: its grip reaches a
@@ -2132,6 +2195,68 @@
   opacity: 0.48;
 }
 
+/* The pins, over New tab: six across however wide the sidebar is, so a pin keeps its place on
+   every device, the first one's icon over the rows' own. Each is its site's icon, with one mark in
+   its corner for whoever is in it. A lifted one is drawn over New tab and the list as it leaves. */
+.side-pins {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0 0 var(--space-6);
+  list-style: none;
+}
+
+.side-pins:empty {
+  padding: 0;
+}
+
+.side-tab--pin:not(.is-active, .is-match) {
+  background-color: var(--fill-quiet);
+}
+
+.side-tab--pin:not(.is-active):hover {
+  background-color: var(--fill-plate-hover);
+}
+
+.side-tab--pin.is-dimmed {
+  opacity: 0.35;
+}
+
+.side-tab--pin .side-tab__main {
+  justify-content: center;
+  min-height: calc(var(--side-pin-height) - 2px);
+  padding: 0;
+}
+
+.side-tab--pin .place-mark {
+  width: 18px;
+  height: 18px;
+  margin-inline: 0;
+}
+
+.side-tab__state,
+.tab-strip__state {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--ring-bg);
+}
+
+:is(.side-tab__state, .tab-strip__state) :is(.task-state, .task-state__disc) {
+  width: 10px;
+  height: 10px;
+  font-size: 8px;
+}
+
+:is(.side-tab__state, .tab-strip__state) .working-ring {
+  inset: 0;
+}
+
 /* New tab, at the head of Tabs' list: a row like a tab's, quieter. It stands
    on the sidebar's own ground, above the list, so rows scrolling or arriving
    under it never show through, and keeps the list's scrollbar gutter, so it
@@ -2194,6 +2319,16 @@
 .side-new.is-active .side-new__main:hover {
   color: var(--text);
   background-color: transparent;
+}
+
+/* While a tab is dragged and nothing is pinned yet, it is where the first pin goes. */
+.side-new.is-target {
+  border-color: var(--ember-dim);
+  border-style: dashed;
+}
+
+.side-new.is-target .side-new__main {
+  color: var(--text);
 }
 
 .side-new:is(:hover, :focus-within) .side-row-action {
@@ -4615,6 +4750,10 @@
     min-height: var(--touch-target);
   }
 
+  .side-section--tabs {
+    --side-pin-height: calc(var(--touch-target) + 2px);
+  }
+
   .occupant-mark {
     width: var(--control-height);
     height: var(--control-height);
@@ -4686,13 +4825,13 @@
 .side-list[data-moving] {
   scroll-snap-type: none;
 }
-.side-list[data-sorting] > [data-motion-key] {
+:is(.side-list, .side-pins)[data-sorting] > [data-motion-key] {
   transition:
     translate 170ms var(--ease-out),
     margin-left var(--duration-fast) var(--ease-out);
 }
-.side-list[data-sorting] > [data-sort="lifted"],
-.side-list[data-sorting] > [data-sort="away"] {
+:is(.side-list, .side-pins)[data-sorting] > [data-sort="lifted"],
+:is(.side-list, .side-pins)[data-sorting] > [data-sort="away"] {
   z-index: 2;
   background: var(--sheen) var(--surface-elevated);
   box-shadow: var(--edge-plate), var(--lift-float);
@@ -4701,7 +4840,7 @@
     opacity var(--duration-fast) var(--ease-out);
   border-color: var(--rim-plate);
 }
-.side-list[data-sorting] > [data-sort="away"] {
+:is(.side-list, .side-pins)[data-sorting] > [data-sort="away"] {
   opacity: 0.55;
 }
 .side-tab[data-sort-place="root"] {
@@ -4815,7 +4954,7 @@ html[data-row-sorting] * {
 
 @media (prefers-reduced-motion: reduce) {
   .side-tab,
-  .side-list[data-sorting] > [data-motion-key],
+  :is(.side-list, .side-pins)[data-sorting] > [data-motion-key],
   .side-chevron,
   .workspace--work:not(.workspace--phone-stage) .workspace__conversation,
   .workspace--work.workspace--dock-closed .workspace__conversation,

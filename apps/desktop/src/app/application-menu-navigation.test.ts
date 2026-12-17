@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { createId, type DeploymentId } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -9,7 +10,9 @@ import type {
   WebContents,
 } from "electron";
 import type { DesktopUpdateState } from "@opensteer/protocol/desktop";
+import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
 import {
+  sendHeldTabClose,
   workspaceTabCommand,
   desktopBrowserAppFocusShortcut,
   desktopBrowserAppShortcut,
@@ -102,6 +105,26 @@ describe("browser navigation menu", () => {
       else expect(focus).not.toHaveBeenCalled();
       send.mockClear();
     }
+  });
+  it("marks a held close key, which the menu could not say, and leaves every press to the menu", () => {
+    const send = vi.fn();
+    const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, send });
+    sendHeldTabClose(contents as unknown as WebContents);
+    const press = (key: string, isAutoRepeat: boolean) => {
+      const preventDefault = vi.fn();
+      const mac = process.platform === "darwin";
+      const input = { type: "keyDown", key, isAutoRepeat, meta: mac, control: !mac };
+      contents.emit("before-input-event", { preventDefault }, input);
+      return preventDefault.mock.calls.length > 0;
+    };
+    expect(press("w", false)).toBe(false);
+    expect(press("t", true)).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(press("w", true)).toBe(true);
+    expect(send).toHaveBeenCalledExactlyOnceWith(desktopBridgeChannels.workspaceTabCommand, {
+      type: "close-tab",
+      held: true,
+    });
   });
   it("starts hard reload disabled until the selected session is known", () => {
     createDesktopApplicationMenu({ workspaceContents: () => null, browserKey: vi.fn() });

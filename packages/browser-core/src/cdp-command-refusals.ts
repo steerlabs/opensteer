@@ -28,18 +28,33 @@ export const extensionManagementRefusal =
   "Installing or removing browser extensions requires Full access. Install or remove it yourself from the browser toolbar, or give this task Full access.";
 
 const extensionMutationMethods = new Set(["Extensions.loadUnpacked", "Extensions.uninstall"]);
+const pageCloseMethods = new Set(["Page.close"]);
+
+/** Whether a CDP command, or one nested in its `Target.sendMessageToTarget`, is one of these. */
+function sendsMethod(
+  methods: ReadonlySet<string>,
+  method: string,
+  parameters: Parameters | undefined,
+  depth = 0,
+): boolean {
+  if (methods.has(method)) return true;
+  if (method !== "Target.sendMessageToTarget") return false;
+  const nested = decodeNestedCdpMessage(parameters?.message);
+  if (!nested || depth >= maximumNesting) return false;
+  return sendsMethod(methods, nested.method, nested.params, depth + 1);
+}
 
 /** Whether a CDP command (or a nested `Target.sendMessageToTarget`) persists or removes extensions. */
 export function isExtensionMutationCommand(
   method: string,
   parameters: Parameters | undefined,
-  depth = 0,
 ): boolean {
-  if (extensionMutationMethods.has(method)) return true;
-  if (method !== "Target.sendMessageToTarget") return false;
-  const nested = decodeNestedCdpMessage(parameters?.message);
-  if (!nested || depth >= maximumNesting) return false;
-  return isExtensionMutationCommand(nested.method, nested.params, depth + 1);
+  return sendsMethod(extensionMutationMethods, method, parameters);
+}
+
+/** Whether a CDP command (or a nested `Target.sendMessageToTarget`) closes the page it is sent to. */
+export function isPageCloseCommand(method: string, parameters: Parameters | undefined): boolean {
+  return sendsMethod(pageCloseMethods, method, parameters);
 }
 
 /** Editing commands that read the clipboard or write it, as Blink names them (any case). */

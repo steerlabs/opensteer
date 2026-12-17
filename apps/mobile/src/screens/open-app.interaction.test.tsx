@@ -475,7 +475,6 @@ it("shows Recent, then every place with how many it holds, and what lives where 
   expect(tile("Ferry tracker", section("recent")).textContent).toBe("Ferry tracker");
   // Nothing pinned: no section and no placeholder for it.
   expect(container.querySelector('[data-testid="new-tab-pinned"]')).toBeNull();
-  expect(container.textContent).not.toContain("Pinned");
 });
 
 it("opens on the person's own apps, shows each place's own tiles when chosen, and All apps opens the Apps screen", async () => {
@@ -588,7 +587,7 @@ it("leaves out a place with nothing in it", async () => {
   expect(tiles()).toEqual(["Calendar on Mac mini", "Notes on Mac mini"]);
   expect(button("Add an app on Mac mini")).toBeDefined();
   expect(container.textContent).not.toContain("Recent");
-  expect(container.textContent).not.toContain("Pinned");
+  expect(container.querySelector('[data-testid="new-tab-pinned"]')).toBeNull();
 });
 
 it("says what to do when there is nothing at all to show", async () => {
@@ -660,19 +659,19 @@ it("offers a Mac app's several windows in its long-press menu and opens exactly 
   ]);
 });
 
-it("pins and unpins from a tile's menu, keeps the pins, and leaves pinned things out of Recent", async () => {
+it("adds to Favorites and removes from a tile's menu, keeps them, and leaves them out of Recent", async () => {
   const w = await setup();
   await w.render();
   await waitFor(appsLoaded, "the apps loaded");
-  await fromMenu("Trip budget", "Pin");
+  await fromMenu("Trip budget", "Add to Favorites");
   const pinned = container.querySelector('[data-testid="new-tab-pinned"]')!;
-  expect(pinned.textContent).toContain("Pinned");
+  expect(pinned.textContent).toContain("Favorites");
   // The person's own app lives here: it says nothing more under its name.
   expect(tile("Trip budget", pinned).textContent).toBe("Trip budget");
   const trip = (await listed(w.host)).find((plugin) => plugin.name === "Trip budget")!;
   expect(w.host.browserPreferences.pinnedItems).toEqual([pluginItemKey(trip.id)]);
   // Pinning something recent takes it out of Recent; a phone among the pins says it is one.
-  await fromMenu("Pixel 7", "Pin");
+  await fromMenu("Pixel 7", "Add to Favorites");
   expect(
     [...pinned.querySelectorAll('[data-testid^="new-tab-tile:"]')].map((each) =>
       each.getAttribute("aria-label"),
@@ -683,16 +682,16 @@ it("pins and unpins from a tile's menu, keeps the pins, and leaves pinned things
   // Unpinned from Pinned itself, the last one leaves it.
   await act(async () => {
     const unpin = [...pinned.querySelectorAll<HTMLButtonElement>('[data-menu-action="pin"]')].find(
-      (each) => each.textContent === "Unpin",
+      (each) => each.textContent === "Remove from Favorites",
     )!;
     unpin.click();
   });
-  await fromMenu("Pixel 7", "Unpin");
+  await fromMenu("Pixel 7", "Remove from Favorites");
   expect(w.host.browserPreferences.pinnedItems).toEqual([]);
   expect(container.querySelector('[data-testid="new-tab-pinned"]')).toBeNull();
 });
 
-it("says why Pin does nothing once the pins are full, and Unpin still frees a place", async () => {
+it("says why nothing is added once Favorites is full, and removing one still frees a place", async () => {
   const w = await setup();
   const trip = (await listed(w.host)).find((plugin) => plugin.name === "Trip budget")!;
   const sites = Array.from({ length: startPagePinLimit - 1 }, (_, at) =>
@@ -702,15 +701,15 @@ it("says why Pin does nothing once the pins are full, and Unpin still frees a pl
   w.host.browserPreferences.pinnedItems = full;
   await w.render();
   await waitFor(appsLoaded, "the apps loaded");
-  await fromMenu("Inventory sync", "Pin");
+  await fromMenu("Inventory sync", "Add to Favorites");
   expect(w.host.browserPreferences.pinnedItems).toEqual(full);
   expect(container.querySelector('[data-role="action-line"]')?.textContent).toBe(
     startPagePinLimitReason,
   );
-  await fromMenu("Trip budget", "Unpin");
+  await fromMenu("Trip budget", "Remove from Favorites");
   expect(w.host.browserPreferences.pinnedItems).toEqual(sites);
   const inventory = (await listed(w.host)).find((plugin) => plugin.name === "Inventory sync")!;
-  await fromMenu("Inventory sync", "Pin");
+  await fromMenu("Inventory sync", "Add to Favorites");
   expect(w.host.browserPreferences.pinnedItems).toEqual([...sites, pluginItemKey(inventory.id)]);
   expect(container.querySelector('[data-role="action-line"]')).toBeNull();
 });
@@ -791,7 +790,7 @@ it("keeps cached apps visible on reopen without forgetting a new pin until a fre
       container
         .querySelector('[data-testid="new-tab-pinned"]')
         ?.textContent?.includes("Weather board") === true,
-    "Weather board drew in Pinned after the fresh read",
+    "Weather board drew in Favorites after the fresh read",
   );
   expect(w.host.browserPreferences.pinnedItems).toEqual([addedKey]);
 
@@ -845,7 +844,7 @@ it("keeps a pin through the phone's own storage, so it is there after a restart"
   preferences.setScope({ deploymentId: "deployment", userId: "user" });
   await w.render();
   await waitFor(appsLoaded, "the apps loaded");
-  await fromMenu("Trip budget", "Pin");
+  await fromMenu("Trip budget", "Add to Favorites");
   const after = new BrowserPreferences(createBrowsingChoiceStorage(file));
   after.setScope({ deploymentId: "deployment", userId: "user" });
   expect(after.pinnedItems).toEqual(preferences.pinnedItems);
@@ -1360,7 +1359,7 @@ it.each(["unmount", "blur"])(
   },
 );
 
-it("populates multi-window menus for Pinned and Recent Mac apps while Your apps is selected", async () => {
+it("populates multi-window menus for favorite and Recent Mac apps while Your apps is selected", async () => {
   const w = await setup();
   const keynote = w.approved.find(
     (app): app is typeof app & { target: { kind: "app" } } =>

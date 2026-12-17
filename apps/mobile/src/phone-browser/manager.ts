@@ -314,6 +314,11 @@ export class PhoneBrowserManager {
     return this.#local.onLocalPopupOpened(listener);
   }
 
+  /** Asked when a page of this phone's closes itself: true when its tab stays in the list. */
+  onLocalPageEnded(keeps: (tabId: TabId) => boolean): () => void {
+    return this.#local.onLocalPageEnded(keeps);
+  }
+
   listLocalTabs(): readonly LocalPhoneTabPresentation[] {
     return [...this.#tabs.values()]
       .filter((tab) => tab.deviceOwned && this.#localStanding(tab) !== "offline-expired")
@@ -924,7 +929,8 @@ export class PhoneBrowserManager {
     }
     if (tab.state === "closed" || event.generation !== tab.metadata.generation) return;
     if (event.type === "closed") {
-      await this.#closeTab(session, tab, true);
+      const closes = tab.deviceOwned && !this.#local.keepsTab(BrowserSurfaceIdSchema.parse(tab.id));
+      await this.#closeTab(session, tab, true, closes);
       return;
     }
     if (

@@ -567,6 +567,7 @@
     "apps/host/src/shell/shell-connect-error.ts",
     "apps/host/src/shell/shell-hub.ts",
     "apps/host/src/shell/shell-routes.ts",
+    "apps/host/src/tabs/pinned-tabs.ts",
     "apps/host/src/tabs/tab-authority.ts",
     "apps/host/src/tabs/tab-preview-routes.ts",
     "apps/host/src/tabs/tab-preview-service.ts",

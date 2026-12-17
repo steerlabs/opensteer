@@ -18,6 +18,7 @@ import {
   connectionCdpRefusal,
   extensionManagementRefusal,
   isExtensionMutationCommand,
+  isPageCloseCommand,
   type BrowserRuntime,
 } from "@opensteer/browser-runtime-core";
 import { browserPoolSessionGoneReason } from "@opensteer/protocol";
@@ -42,6 +43,7 @@ import {
   standardCdpMaxLivePerRunner,
 } from "./standard-cdp-transport.js";
 import type { AgentGrantTarget, DeviceId } from "@opensteer/core";
+import { pinnedTabRefusal } from "../tabs/pinned-tabs.js";
 import { authorizeTabTarget, tabReadAuthority } from "../tabs/tab-authority.js";
 import type { PageTabsPort, TabActor } from "../tabs/ports.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
@@ -6275,9 +6277,9 @@ export class BrowserService {
         pageGenerations.get(tabId) !== row.generation
       )
         continue;
-      const result = await tabs.close(
+      const result = await tabs.pageEnded(
         ownerId,
-        [tabId],
+        tabId,
         `physical-close:${record.id}:${tabId}:${row.generation}`,
         async (_tx, rows) => {
           const current = rows.find((row) => row.id === tabId);
@@ -6289,10 +6291,10 @@ export class BrowserService {
             throw new OpensteerError({ code: "conflict", message: "The page binding changed." });
         },
       );
-      if (result.tabIds.includes(tabId)) {
-        if (row.profileId === null) this.#recordClosedGuestTab?.(tabId);
-        this.#dropSessionHolds(record.id, { ownerId, tabId });
-      }
+      if (row.profileId === null && result.tabIds.includes(tabId))
+        this.#recordClosedGuestTab?.(tabId);
+      // Its page has ended, whether the tab closed with it or stays pinned: no work is in it.
+      this.#dropSessionHolds(record.id, { ownerId, tabId });
       pagesAwaitingNavigation.delete(tabId);
     }
     if (pending.size && pending.size < descriptors.length)
@@ -8303,6 +8305,16 @@ export class BrowserService {
                   code: "conflict",
                   message: "This tab is in use by another task.",
                 });
+              // A pinned tab is the person's to close. Refused before the page ends, so what is in
+              // it stays; one that ends another way leaves its tab behind (`pageEnded`).
+              if (
+                (isPageCloseCommand(command.method, command.parameters) ||
+                  (command.method === "Target.closeTarget" &&
+                    scriptTargetId !== undefined &&
+                    command.parameters?.targetId === scriptTargetId)) &&
+                (await this.#workspaceTabs?.isPinned(input.ownerId, input.scriptTabId))
+              )
+                throw pinnedTabRefusal("close");
               if (
                 command.method === browserHostMethods.resumeTab &&
                 (scriptOpening ||
@@ -8635,9 +8647,9 @@ export class BrowserService {
                     // absence is the shadow inventory's to report. Recording it never fails the close.
                     try {
                       let closedGuest = false;
-                      const closed = await tabs.close(
+                      const closed = await tabs.pageEnded(
                         input.ownerId,
-                        [tabId],
+                        tabId,
                         `cdp-close:${record.id}:${tabId}:${globalThis.crypto.randomUUID()}`,
                         async (tx, rows) => {
                           const row = rows.find((candidate) => candidate.id === tabId);
@@ -8657,10 +8669,9 @@ export class BrowserService {
                           row.pageBinding?.sessionId === record.id &&
                           row.pageBinding.surfaceId === tabId,
                       );
-                      if (closed.tabIds.includes(tabId)) {
-                        if (closedGuest) this.#recordClosedGuestTab?.(tabId);
-                        this.#dropSessionHolds(record.id, { ownerId: input.ownerId, tabId });
-                      }
+                      if (closedGuest && closed.tabIds.includes(tabId))
+                        this.#recordClosedGuestTab?.(tabId);
+                      this.#dropSessionHolds(record.id, { ownerId: input.ownerId, tabId });
                     } catch (error) {
                       this.#onError(error);
                     }

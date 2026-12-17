@@ -45,6 +45,7 @@ export {
   connectionPermissionRefusal,
   extensionManagementRefusal,
   isExtensionMutationCommand,
+  isPageCloseCommand,
 } from "./cdp-command-refusals.js";
 
 export interface SessionCdpRouterPorts {

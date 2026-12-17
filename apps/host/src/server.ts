@@ -4200,6 +4200,7 @@ export function advertisedCapabilities(
     "browser-control-retarget-v1",
     "browser-search-suggestions-v1",
     "tab-reopen-v1",
+    "tab-pins-v1",
     "browser-profile-manage-v1",
     ...(dependencies.assets ? (["agent-images-v1"] as const) : []),
     ...(dependencies.authenticator.identity.nativeOpenIdConfiguration()

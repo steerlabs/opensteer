@@ -76,7 +76,7 @@ export type OpenAppScreenProps = StaticScreenProps<OpenAppRoute>;
 /**
  * New tab: a page of its own, as a phone browser's is, with the bar a tab has at its foot, where a
  * thumb is — Back, then one field for websites, apps and devices where a tab's address stands —
- * and the profile sites open with just above it. Over it, what the person pinned, Recent across
+ * and the profile sites open with just above it. Over it, the Favorites the person keeps, Recent across
  * every kind, then the places the rest live — their own apps, each computer, their phones — as a
  * line of chips over what the chosen one holds. A site, an app and a phone are the same tile.
  * Typing replaces them with what matches. A choice opens as a tab in the one list, which takes
@@ -444,9 +444,9 @@ function OpenApp(props: OpenAppRoute & { readonly hostClient: HostClient }) {
       const entries: TileMenuEntry[] = [
         {
           id: "pin",
-          image: pinned ? "pin.slash" : "pin",
-          // The platform menu has no line under an entry to say why it is off, so Pin stays
-          // offered once the pins are full and says why at the foot instead of doing nothing.
+          image: pinned ? "star.slash" : "star",
+          // The platform menu has no line under an entry to say why it is off, so this stays
+          // offered once Favorites is full and says why at the foot instead of doing nothing.
           onPress: () => {
             if (pins.canPin(item.key)) {
               setPinRefusal(null);
@@ -459,7 +459,7 @@ function OpenApp(props: OpenAppRoute & { readonly hostClient: HostClient }) {
                 tone: "muted",
               });
           },
-          title: pinned ? "Unpin" : "Pin",
+          title: pinned ? "Remove from Favorites" : "Add to Favorites",
         },
       ];
       const app = item.art.kind === "app" ? item.art.app : null;
@@ -562,7 +562,7 @@ function OpenApp(props: OpenAppRoute & { readonly hostClient: HostClient }) {
               <>
                 {library.pinned.length === 0 ? null : (
                   <View testID="new-tab-pinned">
-                    <ShelfHeading>Pinned</ShelfHeading>
+                    <ShelfHeading>Favorites</ShelfHeading>
                     <TileGrid metrics={metrics}>
                       {library.pinned.map((item, at) =>
                         tileFor(item, item.provenance, pinnedWhere[at]!),

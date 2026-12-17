@@ -216,6 +216,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "packages/client/src/host/remote-access.ts": { count: 1, reason: reasons.local },
   "packages/client/src/mock/chat-parity.ts": { count: 2, reason: reasons.mock },
   "packages/client/src/mock/mock-host-client.ts": { count: 3, reason: reasons.mock },
+  "packages/client/src/mock/mock-tabs.ts": { count: 1, reason: reasons.mock },
 };
 
 const roots = ["packages/client/src", "apps/web/src", "apps/mobile/src", "apps/desktop/src"];

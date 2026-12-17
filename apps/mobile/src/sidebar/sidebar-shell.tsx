@@ -3,6 +3,7 @@ import { sideMemory } from "../side-memory.js";
 import { isTabsGrid } from "../navigation-places.js";
 import { layoutRoute, presentedFrom } from "../navigation-presentations.js";
 import { StackActions, type NavigationAction } from "@react-navigation/native";
+import type { TabId } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
   dockPlace,
@@ -42,7 +43,7 @@ import {
 } from "react-native-reserved-regions";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useVerticalBar } from "../ui/vertical-bar.js";
-import { paramsTabId } from "../browser/surface-route.js";
+import { paramsTabId, tabRoute } from "../browser/surface-route.js";
 import {
   deriveShell,
   edgesAround,
@@ -56,6 +57,7 @@ import { useHostUserId, useSelectedHostClient } from "../ui/mobile-client-contex
 import { appear, exit } from "../ui/motion.js";
 import { Pane, PaneClearance } from "../ui/pane.js";
 import { TabDockLayer } from "../shell/tab-dock.js";
+import { PinsLayer } from "../shell/pins-layer.js";
 import { TabZoomLayer } from "../shell/tab-zoom.js";
 import { SidebarDrawer, type SidebarDrawerMethods } from "./sidebar-drawer.js";
 import type { ScrollMemory } from "../ui/retained-scroll.js";
@@ -445,6 +447,17 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     [props.navigation],
   );
 
+  // A pinned tab opens over the chat it was chosen from, as from its grid: Back returns there.
+  const openPin = useCallback(
+    (tabId: TabId) => {
+      if (deploymentId !== null)
+        props.navigation.dispatch(
+          StackActions.push("WorkspaceBrowser", tabRoute(deploymentId, tabId)),
+        );
+    },
+    [deploymentId, props.navigation],
+  );
+
   const renderDrawer = useCallback(
     (progress: SharedValue<number>) =>
       docked ? null : (
@@ -525,14 +538,17 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
           testID="stack-column"
         >
           <TabZoomLayer enabled={wholeSurface}>
-            <TabDockLayer
-              covered={covered}
-              current={dock}
-              onSelect={switchPlace}
-              placement={deploymentId === null || docked ? null : verticalBar ? "rail" : "bar"}
-            >
-              {props.children}
-            </TabDockLayer>
+            <PinsLayer screen={front?.key ?? null}>
+              <TabDockLayer
+                covered={covered}
+                current={dock}
+                onOpenTab={openPin}
+                onSelect={switchPlace}
+                placement={deploymentId === null || docked ? null : verticalBar ? "rail" : "bar"}
+              >
+                {props.children}
+              </TabDockLayer>
+            </PinsLayer>
           </TabZoomLayer>
         </Pane>
       </View>
@@ -546,7 +562,9 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       destination,
       dock,
       docked,
+      front?.key,
       geometry,
+      openPin,
       props.children,
       scrollMemory,
       selectedThreadId,

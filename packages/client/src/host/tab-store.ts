@@ -1,4 +1,12 @@
-import type { Tab, TabId, TabLayout } from "@opensteer/core";
+import {
+  tabGroupOf,
+  tabLayoutIds,
+  withTab,
+  withTabAfter,
+  type Tab,
+  type TabId,
+  type TabLayout,
+} from "@opensteer/core";
 import type { TabBootstrap, TabStream } from "@opensteer/protocol";
 import { KeyedStreamReceiver, type KeyedStreamMessage } from "@opensteer/protocol/keyed-stream";
 import type { TabsReadModel } from "./tabs-contract.js";
@@ -83,6 +91,7 @@ function sameTabLayout(a: TabLayout, b: TabLayout): boolean {
     if (left.kind !== right.kind) return false;
     if (left.kind === "tab") {
       if (right.kind !== "tab" || left.tabId !== right.tabId) return false;
+      if ((left.pinned === true) !== (right.pinned === true)) return false;
       continue;
     }
     if (right.kind !== "group") return false;
@@ -101,37 +110,6 @@ function sameTabLayout(a: TabLayout, b: TabLayout): boolean {
     }
   }
   return true;
-}
-
-function insertLocalAfter(
-  items: TabLayout["items"][number][],
-  tabId: TabId,
-  afterTabId: TabId | undefined,
-): Tab["groupId"] {
-  if (afterTabId) {
-    for (let index = 0; index < items.length; index++) {
-      const item = items[index]!;
-      if (item.kind === "tab" && item.tabId === afterTabId) {
-        items.splice(index + 1, 0, { kind: "tab", tabId });
-        return null;
-      }
-      if (item.kind === "group") {
-        const memberIndex = item.group.tabIds.indexOf(afterTabId);
-        if (memberIndex >= 0) {
-          const nextIds = [...item.group.tabIds];
-          nextIds.splice(memberIndex + 1, 0, tabId);
-          items[index] = { kind: "group", group: { ...item.group, tabIds: nextIds } };
-          return item.group.groupId;
-        }
-      }
-    }
-  }
-  items.push({ kind: "tab", tabId });
-  return null;
-}
-
-export function layoutTabIds(layout: TabLayout): TabId[] {
-  return layout.items.flatMap((item) => (item.kind === "tab" ? [item.tabId] : item.group.tabIds));
 }
 
 /**
@@ -335,6 +313,11 @@ export class TabStore implements TabsReadModel {
     this.#publish();
   }
 
+  /** This device let go of the tab's page and the tab stays: the Host's row speaks for it again. */
+  releaseLocalTab(tabId: TabId): void {
+    if (this.#localPatches.delete(tabId)) this.#publish();
+  }
+
   /**
    * Immediately removes a locally closed tab from `rows` and `strip` at 0 ms while async
    * Host close/sync finishes.
@@ -353,7 +336,7 @@ export class TabStore implements TabsReadModel {
     acknowledged: readonly TabId[] = [],
   ): void {
     const current = effect.layout.revision >= this.#layout.revision;
-    const members = new Set(layoutTabIds(effect.layout));
+    const members = new Set(tabLayoutIds(effect.layout));
     if (current) {
       if (effect.layout.revision > this.#layout.revision)
         this.#ahead = { layout: effect.layout, rows: this.#ahead?.rows ?? new Map() };
@@ -504,14 +487,14 @@ export class TabStore implements TabsReadModel {
     const authoritativeLayout = this.#ahead?.layout ?? streamLayout;
     const authoritativeRows = new Map(base);
     if (this.#ahead) {
-      const members = new Set(layoutTabIds(authoritativeLayout));
-      for (const id of layoutTabIds(streamLayout))
+      const members = new Set(tabLayoutIds(authoritativeLayout));
+      for (const id of tabLayoutIds(streamLayout))
         if (!members.has(id)) authoritativeRows.delete(id);
       for (const [id, tab] of this.#ahead.rows)
         if (members.has(id) && !base.has(id)) authoritativeRows.set(id, tab);
     }
     if (this.#syncedRows.size) {
-      const members = new Set(layoutTabIds(authoritativeLayout));
+      const members = new Set(tabLayoutIds(authoritativeLayout));
       for (const [id, synced] of this.#syncedRows) {
         if (base.get(id) !== synced.base || !members.has(id)) this.#syncedRows.delete(id);
         else authoritativeRows.set(id, synced.tab);
@@ -520,7 +503,7 @@ export class TabStore implements TabsReadModel {
     // A reconnect can send only a prefix. Losing a known row here tells the native
     // browser to destroy the page, even though the layout still contains it.
     if (!this.#complete && this.#authoritativeRows.size) {
-      for (const id of layoutTabIds(authoritativeLayout)) {
+      for (const id of tabLayoutIds(authoritativeLayout)) {
         const previous = this.#authoritativeRows.get(id);
         if (previous && !authoritativeRows.has(id)) authoritativeRows.set(id, previous);
       }
@@ -532,7 +515,7 @@ export class TabStore implements TabsReadModel {
       if (authoritativeRows.has(tabId)) this.#localTabs.delete(tabId);
     }
     if (this.#complete && this.#localClosed.size) {
-      const members = new Set(layoutTabIds(authoritativeLayout));
+      const members = new Set(tabLayoutIds(authoritativeLayout));
       for (const [tabId, barrier] of this.#localClosed) {
         if (streamLayout.revision > barrier && !members.has(tabId) && !authoritativeRows.has(tabId))
           this.#localClosed.delete(tabId);
@@ -570,10 +553,10 @@ export class TabStore implements TabsReadModel {
       const needsLayoutOverlay =
         hasLocalTabs ||
         (hasLocalClosed &&
-          layoutTabIds(authoritativeLayout).some((id) => this.#localClosed.has(id)));
+          tabLayoutIds(authoritativeLayout).some((id) => this.#localClosed.has(id)));
       const provisionalGroups = new Map<TabId, Tab["groupId"]>();
       if (needsLayoutOverlay) {
-        const items: TabLayout["items"][number][] = [];
+        let items: TabLayout["items"][number][] = [];
         for (const item of authoritativeLayout.items) {
           if (item.kind === "tab") {
             if (!this.#localClosed.has(item.tabId)) items.push(item);
@@ -582,13 +565,13 @@ export class TabStore implements TabsReadModel {
             if (tabIds.length) items.push({ kind: "group", group: { ...item.group, tabIds } });
           }
         }
-        const present = new Set(
-          items.flatMap((item) => (item.kind === "tab" ? [item.tabId] : item.group.tabIds)),
-        );
+        const present = new Set(tabLayoutIds({ items }));
         for (const [tabId, entry] of this.#localTabs) {
           if (this.#localClosed.has(tabId) || present.has(tabId)) continue;
-          const groupId = insertLocalAfter(items, tabId, entry.afterTabId);
-          provisionalGroups.set(tabId, groupId);
+          items = entry.afterTabId
+            ? withTabAfter(items, tabId, entry.afterTabId)
+            : withTab(items, tabId);
+          provisionalGroups.set(tabId, tabGroupOf({ items }, tabId));
           present.add(tabId);
         }
         // Keep authoritative Host layout.revision untouched so Host updates always supersede cleanly.

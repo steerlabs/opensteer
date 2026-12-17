@@ -46,6 +46,8 @@ export type TabListInput = z.infer<typeof TabListInputSchema>;
 export const TabListResultSchema = z.object({
   tabs: z.array(TabViewSchema).max(50),
   groups: z.array(TabGroupViewSchema).max(200),
+  /** Which of these tabs the person pinned. */
+  pinnedTabIds: z.array(TabIdSchema).max(50),
   nextCursor: z.string().min(1).max(512).nullable(),
 });
 export type TabListResult = z.infer<typeof TabListResultSchema>;
@@ -68,7 +70,14 @@ export const TabOrganizeInputSchema = z.strictObject({
     "Tab ID from tab_list. Inside a group, inserts before that member. At root, a group’s first member anchors its top-level boundary. Whole-group moves use an outside anchor; omit it to append the block. Empty groups cannot be anchors.",
   ),
 });
-export type TabOrganizeInput = z.infer<typeof TabOrganizeInputSchema>;
+/**
+ * The same move as the person makes it, who alone pins. `pinned` pins or unpins the tabs; absent
+ * (an app from before pins), each stays as it is, and lands on its own side of the pins.
+ */
+export const PersonTabOrganizeInputSchema = TabOrganizeInputSchema.extend({
+  pinned: z.boolean().optional(),
+});
+export type TabOrganizeInput = z.infer<typeof PersonTabOrganizeInputSchema>;
 export const TabOrganizeResultSchema = z.object({
   tabs: z.array(TabViewSchema).max(500),
   groups: z.array(TabGroupViewSchema).max(200),
@@ -173,7 +182,7 @@ export const TabCommandSchema = z.discriminatedUnion("type", [
     type: z.literal("tab.activate"),
     tabId,
   }),
-  TabOrganizeInputSchema.extend({ ...command, type: z.literal("tab.organize") }),
+  PersonTabOrganizeInputSchema.extend({ ...command, type: z.literal("tab.organize") }),
   TabGroupUpdateInputSchema.safeExtend({ ...command, type: z.literal("tab.group.update") }),
   z.strictObject({ ...command, type: z.literal("tab.group.delete"), groupId }),
   /**

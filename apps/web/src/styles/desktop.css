@@ -115,8 +115,8 @@ html.electron-shell
     [role="checkbox"],
     [tabindex]:not([tabindex="-1"]),
     [contenteditable]:not([contenteditable="false"])
-  ):not(.tab-strip__tabs *),
-html.electron-shell #root .tab-strip__tabs {
+  ):not(:is(.tab-strip__pins, .tab-strip__tabs) *),
+html.electron-shell #root :is(.tab-strip__pins, .tab-strip__tabs) {
   app-region: no-drag;
 }
 

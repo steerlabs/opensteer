@@ -44,6 +44,27 @@ describe("the strip's row", () => {
     expect([...row.arriving, ...row.leaving]).toEqual([]);
   });
 
+  it("leads with the pins, one folding away among them still", () => {
+    const pins = (...ids: string[]) =>
+      tabStrip(
+        {
+          revision: 1,
+          items: [
+            ...ids.map((tabId) => ({ kind: "tab", pinned: true, tabId })),
+            { kind: "tab", tabId: "a" },
+          ],
+        } as unknown as TabLayout,
+        { has: () => true },
+      );
+    const row = drawTabRow(null, pins("p", "q"), true, null);
+    expect(row.seats).toEqual(["p", "q", "a", NEW_TAB]);
+    expect([...row.pins]).toEqual(["p", "q"]);
+    const closed = drawTabRow(row, pins("q"), true, null);
+    expect(closed.seats).toEqual(["p", "q", "a", NEW_TAB]);
+    expect([...closed.pins].toSorted()).toEqual(["p", "q"]);
+    expect([...settleTabRow(closed, "p").seats]).toEqual(["q", "a", NEW_TAB]);
+  });
+
   it("unfolds a tab that opens, once", () => {
     const opened = next(first("a", "b"), ["a", "c", "b"]);
     expect(opened.seats).toEqual(["a", "c", "b"]);

@@ -1,7 +1,7 @@
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
 import { mockBrowserPoolReport } from "@opensteer/client/mock";
 import { ClientOperationError, HostTransportError } from "@opensteer/client/connections";
-import { createId, DeviceIdSchema } from "@opensteer/core";
+import { BrowserProfileIdSchema, createId, DeviceIdSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 
 import { act, StrictMode, useEffect, type ReactNode } from "react";
@@ -40,6 +40,7 @@ import {
 import { homeDraftId } from "../home/home-draft.js";
 import { stackScreenOptions } from "../navigation-header.js";
 import { lastShownTab } from "../tabs/last-tab.js";
+import { PinsContext, type TabsHoldProps } from "../tabs/pins.js";
 import { WorkspaceBrowserScreen } from "./workspace-browser.js";
 import { tabViewerWaitsMs } from "../tabs/use-tab-viewer.js";
 import { addressWords } from "../ui/address-words.js";
@@ -111,6 +112,10 @@ const state = vi.hoisted(() => ({
   conversationMounts: 0,
   /** How the conversation beside the page shows one of its tabs there, as its live card does. */
   besideShowTab: null as ((tabId: string) => void) | null,
+  /** The tabs the Host holds pinned, in order. */
+  pinned: [] as string[],
+  /** What the shell gives every screen to pin with, once a test stands in for it. */
+  pins: null as import("../tabs/pins.js").Pins | null,
   pageMounts: 0,
   /** This phone's own browser, when a test puts a page on it. */
   phoneManager: null as unknown,
@@ -986,6 +991,8 @@ afterEach(() => {
   state.fontScale = 1;
   state.conversationMounts = 0;
   state.besideShowTab = null;
+  state.pinned = [];
+  state.pins = null;
   state.pageMounts = 0;
   state.phoneManager = null;
   state.localMounts = 0;
@@ -1150,7 +1157,16 @@ function syncTabs(): void {
   ];
   const layout = {
     revision: ++tabsRevision,
-    items: listed.map((tab) => ({ kind: "tab" as const, tabId: tab.tabId })),
+    items: [
+      ...state.pinned.map((id) => ({
+        kind: "tab" as const,
+        pinned: true as const,
+        tabId: TabIdSchema.parse(id),
+      })),
+      ...listed
+        .filter(({ tabId }) => !state.pinned.includes(tabId))
+        .map(({ tabId }) => ({ kind: "tab" as const, tabId })),
+    ],
   };
   tabs.replaceCurrent({ tabs: listed, layout, complete: state.tabsComplete });
 }
@@ -1359,17 +1375,12 @@ async function setup(
       syncTabs();
       for (const listener of clientListeners) listener();
     });
-    act(() =>
-      root.render(
-        options.strict ? (
-          <StrictMode>
-            <WorkspaceBrowserScreen route={route as unknown as { params: TabRoute }} />
-          </StrictMode>
-        ) : (
-          <WorkspaceBrowserScreen route={route as unknown as { params: TabRoute }} />
-        ),
-      ),
+    const screen = (
+      <PinsContext value={state.pins}>
+        <WorkspaceBrowserScreen route={route as unknown as { params: TabRoute }} />
+      </PinsContext>
     );
+    act(() => root.render(options.strict ? <StrictMode>{screen}</StrictMode> : screen));
     focus();
     await settle();
   };
@@ -1924,6 +1935,93 @@ describe("mobile pages", () => {
       popup: false,
       tabId: "page-2",
     });
+  });
+
+  it("swipes among the pins from a pin, and among the rest from any other tab", async () => {
+    const four = snapshot([
+      session("chosen", "ready", [
+        firstPage,
+        ...[2, 3, 4].map((at) => ({
+          id: `page-${at}`,
+          title: `Page ${at}`,
+          url: `https://${at}.example.com`,
+        })),
+      ]),
+    ]);
+    const swipe = (translationX: number) =>
+      act(() => state.swipe!.onDeactivate({ translationX, velocityX: 0 }));
+    const went = () =>
+      state.setParams.mock.calls.splice(0).map(([params]) => (params as { tabId: string }).tabId);
+    state.pinned = ["page-3", "page-1"];
+    await setup({ sessionId: "chosen" }, { snapshot: four });
+    // The last pin: the list's first tab stands after it, and is no neighbour of it.
+    swipe(-200);
+    expect(went()).toEqual([]);
+    swipe(200);
+    expect(went()).toEqual(["page-3"]);
+    for (const root of roots.splice(0)) act(() => root.unmount());
+    await setup({ sessionId: "chosen", tabId: "page-2" }, { snapshot: four });
+    swipe(200);
+    expect(went()).toEqual([]);
+    swipe(-200);
+    expect(went()).toEqual(["page-4"]);
+  });
+
+  it("pins from the page's menu, and holds Tabs to put a pinned tab in its place", async () => {
+    const held = vi.fn<(props: TabsHoldProps) => void>();
+    const say = vi.fn();
+    state.pins = {
+      Hold: (props) => {
+        held(props);
+        return props.children({});
+      },
+      holds: () => true,
+      say,
+      stands: () => () => undefined,
+    };
+    const organizeTabs = vi.fn(async () => undefined);
+    state.hostClient = { organizeTabs };
+    const profile = {
+      name: "Work",
+      profileId: BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-000000000001"),
+    };
+    const pages = snapshot([
+      session("chosen", "ready", [
+        { ...firstPage, profile },
+        { id: "page-2", profile, title: "Next", url: "https://next.example.com" },
+      ]),
+    ]) as HostSnapshot & { tabPinsAvailable: boolean };
+    pages.tabPinsAvailable = true;
+    const { render } = await setup({ sessionId: "chosen" }, { snapshot: pages });
+    await pressAsync(menu(), "Pin tab");
+    expect(organizeTabs).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pinned: true, tabIds: ["page-1"] }),
+    );
+    expect(say).toHaveBeenLastCalledWith("page-1", "Pinned. Hold Tabs to reach it.");
+    state.pinned = ["page-1"];
+    await render();
+    expect(menu().textContent).toContain("Unpin tab");
+    expect(menu().textContent).not.toContain("Pin tab");
+    const { front, onOpen } = held.mock.lastCall![0];
+    expect(front).toBe("page-1");
+    act(() => onOpen(TabIdSchema.parse("page-2")));
+    expect(state.setParams).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ tabId: "page-2" }),
+    );
+    expect(state.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("has no Pin for a Guest page", async () => {
+    state.pins = {
+      Hold: (props) => props.children({}),
+      holds: () => true,
+      say: vi.fn(),
+      stands: () => () => undefined,
+    };
+    const guest = { ...twoPages(), tabPinsAvailable: true };
+    await setup({ sessionId: "chosen" }, { snapshot: guest });
+    expect(menu().textContent).toContain("Close tab");
+    expect(menu().textContent).not.toContain("Pin tab");
   });
 
   it("shows a noninteractive preview only in a direction with a neighbour, with no extra activation", async () => {
@@ -2894,6 +2992,32 @@ describe("a plugin page open as a tab", () => {
     expect(appMenu().textContent).not.toContain("Open its conversation");
     expect(appMenu().textContent).not.toContain("Ask about this app");
     expect(appMenu().textContent).toContain("New task");
+  });
+
+  // The app's Tabs is the system's own bar button, which cannot be held, so the notice says where
+  // the pin is instead.
+  it("pins its tab from the bar's menu", async () => {
+    const say = vi.fn();
+    state.pins = {
+      Hold: (props) => props.children({}),
+      holds: () => false,
+      say,
+      stands: () => () => undefined,
+    };
+    await openApp();
+    const organizeTabs = vi.fn(async () => undefined);
+    Object.assign(state.hostClient, { organizeTabs });
+    state.snapshot = { ...withAgents([]), tabPinsAvailable: true };
+    syncTabs();
+    act(() => {
+      for (const listener of clientListeners) listener();
+    });
+    await settle();
+    await pressAsync(appMenu(), "Pin tab");
+    expect(organizeTabs).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pinned: true, tabIds: ["tab_budget"] }),
+    );
+    expect(say).toHaveBeenLastCalledWith("tab_budget", "Pinned. Find it on Tabs.");
   });
 
   it("closes only its tab from the bar, never its server, and leaves once the list drops it", async () => {

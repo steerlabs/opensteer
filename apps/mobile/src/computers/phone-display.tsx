@@ -46,6 +46,7 @@ import { mediaPictureGeometry, mediaPictureStatus } from "../browser/media-pictu
 import { MobileMediaSurface } from "../browser/mobile-media-surface.js";
 import { PlaceVoiceDock, usePlaceBanner } from "../browser/place-foot.js";
 import { Toolbar, ToolbarButton, ToolbarMenu } from "../browser/toolbar.js";
+import { useStandsAtFoot } from "../tabs/pins.js";
 import { color, controlFontScaleLimit, radius, space } from "../theme.js";
 import type { NativeMenuSection } from "../thread/composer-menu.js";
 import { GlassSurface } from "../ui/glass.js";
@@ -145,6 +146,7 @@ export function ComputerDisplay({
   // The picture and its touch layer ease into the room the banner leaves; the
   // stage keeps its size, so the picture it asks for does not change.
   const banner = usePlaceBanner(hostClient, bar?.tabId ?? null, false);
+  const foot = useStandsAtFoot(bar?.tabId ?? null);
   const [viewerWidth, setViewerWidth] = useState<number | null>(null);
   const { keyboardInBar, keyboardInMore, sharedWidth } = displayBarRoom({
     interactive,
@@ -794,52 +796,54 @@ export function ComputerDisplay({
       testID="display-viewer"
     >
       {stage}
-      <PlaceVoiceDock />
-      {interactive && phone ? (
-        // The phone's own keys, under its screen as its navigation bar is, with Keyboard.
-        <View style={styles.keysRow} testID="phone-keys">
-          {navigation.length > 0 ? (
-            <GlassSurface interactive shape="capsule" style={styles.keys}>
-              {navigation.map(({ label, to }) => (
-                <Pressable
-                  accessibilityLabel={navLabels[to] ?? label}
-                  accessibilityRole="button"
-                  accessibilityState={{ disabled: !navigable }}
-                  disabled={!navigable}
-                  key={to}
-                  onPress={() => go(to)}
-                  style={({ pressed }) => [styles.key, pressed && styles.pressed]}
-                >
-                  <Symbol
-                    name={navSymbols[to]}
-                    size={to === "back" ? 18 : 15}
-                    tint={navigable ? color.text : color.mutedDim}
-                    weight="semibold"
-                  />
-                </Pressable>
-              ))}
-            </GlassSurface>
-          ) : null}
-          {keyboard}
-        </View>
-      ) : null}
-      <Toolbar edge="bottom" testID="display-toolbar">
-        <ToolbarLeave />
-        <PlaceNameCapsule
-          app={bar.app}
-          hostClient={hostClient}
-          machineId={machineId}
-          phone={phone}
-          tabId={bar.tabId}
-          title={bar.title}
-          wide={viewerWidth !== null && viewerWidth >= 600}
-        />
-        {keyboardInBar ? keyboard : null}
-        <ToolbarTabs width={sharedWidth} />
-        {menu.some((section) => section.length > 0) ? (
-          <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={bar.title} />
+      <View collapsable={false} ref={foot}>
+        <PlaceVoiceDock />
+        {interactive && phone ? (
+          // The phone's own keys, under its screen as its navigation bar is, with Keyboard.
+          <View style={styles.keysRow} testID="phone-keys">
+            {navigation.length > 0 ? (
+              <GlassSurface interactive shape="capsule" style={styles.keys}>
+                {navigation.map(({ label, to }) => (
+                  <Pressable
+                    accessibilityLabel={navLabels[to] ?? label}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: !navigable }}
+                    disabled={!navigable}
+                    key={to}
+                    onPress={() => go(to)}
+                    style={({ pressed }) => [styles.key, pressed && styles.pressed]}
+                  >
+                    <Symbol
+                      name={navSymbols[to]}
+                      size={to === "back" ? 18 : 15}
+                      tint={navigable ? color.text : color.mutedDim}
+                      weight="semibold"
+                    />
+                  </Pressable>
+                ))}
+              </GlassSurface>
+            ) : null}
+            {keyboard}
+          </View>
         ) : null}
-      </Toolbar>
+        <Toolbar edge="bottom" testID="display-toolbar">
+          <ToolbarLeave />
+          <PlaceNameCapsule
+            app={bar.app}
+            hostClient={hostClient}
+            machineId={machineId}
+            phone={phone}
+            tabId={bar.tabId}
+            title={bar.title}
+            wide={viewerWidth !== null && viewerWidth >= 600}
+          />
+          {keyboardInBar ? keyboard : null}
+          <ToolbarTabs width={sharedWidth} />
+          {menu.some((section) => section.length > 0) ? (
+            <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={bar.title} />
+          ) : null}
+        </Toolbar>
+      </View>
     </View>
   );
 }

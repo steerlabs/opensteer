@@ -1,8 +1,8 @@
 import { Component, type ReactNode, type RefObject } from "react";
 import { placeInView, snapTop } from "./scroll-edges.js";
 
-/** Where each keyed row of a list stands on screen, from the list's top edge. */
-export type RowPositions = ReadonlyMap<string, number>;
+/** Where each keyed row of a list stands on screen, from the list's top left corner. */
+export type RowPositions = ReadonlyMap<string, { readonly x: number; readonly y: number }>;
 
 /** A slide's starting points, and the row it must land in view. */
 interface Held {
@@ -38,6 +38,9 @@ const enter = 200;
  *
  * A list that fits its rows changes height with them: a list growing shorter
  * eases down to its new height, so it never cuts off a row still sliding.
+ *
+ * `tiles` is the same for a grid, whose tiles slide sideways too. It eases to a
+ * taller height as well, so what stands under it moves down with it.
  */
 export class RowMotion extends Component<{
   readonly list: RefObject<HTMLElement | null>;
@@ -45,6 +48,7 @@ export class RowMotion extends Component<{
   readonly lifted: boolean;
   readonly snap?: boolean;
   readonly nested?: boolean;
+  readonly tiles?: boolean;
   readonly children: ReactNode;
 }> {
   #held: Held | null = null;
@@ -109,8 +113,9 @@ export class RowMotion extends Component<{
         list,
         before,
         () => this.props.lifted,
-        this.props.snap !== false,
+        this.props.snap !== false && !this.props.tiles,
         this.props.nested,
+        this.props.tiles,
       );
   }
 
@@ -119,13 +124,15 @@ export class RowMotion extends Component<{
   }
 }
 
-export function rowPositions(list: HTMLElement, nested = false): Map<string, number> {
-  const origin = list.getBoundingClientRect().top;
-  const positions = new Map<string, number>();
+export function rowPositions(list: HTMLElement, nested = false): RowPositions {
+  const origin = list.getBoundingClientRect();
+  const positions = new Map<string, { x: number; y: number }>();
   for (const row of list.querySelectorAll<HTMLElement>(
     nested ? "[data-motion-key]" : ":scope > [data-motion-key]",
-  ))
-    positions.set(row.dataset.motionKey!, row.getBoundingClientRect().top - origin);
+  )) {
+    const box = row.getBoundingClientRect();
+    positions.set(row.dataset.motionKey!, { x: box.left - origin.left, y: box.top - origin.top });
+  }
   return positions;
 }
 
@@ -143,6 +150,7 @@ function slideRows(
   lifted: () => boolean,
   snap: boolean,
   nested = false,
+  tiles = false,
 ): void {
   const rows = [
     ...list.querySelectorAll<HTMLElement>(
@@ -173,7 +181,7 @@ function slideRows(
   const appears = arrivals.length > 3;
   // Shorter, the list keeps its height until its rows have slid up into it: it eases down with them.
   const now = list.getBoundingClientRect().height;
-  if (height - now > 0.5)
+  if (tiles ? Math.abs(height - now) > 0.5 : height - now > 0.5)
     started.push(
       list.animate([{ height: `${height}px` }, { height: `${now}px` }], {
         duration: slide,
@@ -196,10 +204,13 @@ function slideRows(
       );
       continue;
     }
-    const dy = from - after.get(row.dataset.motionKey!)!;
-    if (Math.abs(dy) < 0.5) continue;
+    const to = after.get(row.dataset.motionKey!)!;
+    // A row's own indent eases in its styles.
+    const dx = tiles ? from.x - to.x : 0;
+    const dy = from.y - to.y;
+    if (Math.hypot(dx, dy) < 0.5) continue;
     started.push(
-      row.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], {
+      row.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], {
         duration: slide,
         easing,
         id: "row-motion",

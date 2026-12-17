@@ -2,6 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TabsHoldProps } from "../tabs/pins.js";
 
 /*
  * The tab dock, pressed and read the way a person does. What can go wrong:
@@ -20,7 +21,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * - the field beside it keeps room for a dock that is away;
  * - it stays beside a field being written in until an on-screen keyboard shows, which a hardware
  *   keyboard never does;
- * - a dot sits on the place in front, which already shows what the dot says.
+ * - a dot sits on the place in front, which already shows what the dot says;
+ * - Tabs cannot be held for the pinned tabs from a chat, or can be over Tabs itself, or beside the
+ *   screen's side bar raises them over that bar.
  */
 
 const harness = vi.hoisted(() => ({
@@ -111,6 +114,7 @@ vi.mock("./bottom-bar.js", async () => {
 });
 
 const { tabDockLength } = await import("./tab-dock-room.js");
+const { PinsContext } = await import("../tabs/pins.js");
 const { TabDockLayer } = await import("./tab-dock.js");
 const { useTabDockReserve, useTabDockScroll, useTabDockYield } = await import("./tab-dock-room.js");
 
@@ -153,6 +157,7 @@ function mount(props: {
       <TabDockLayer
         covered={props.covered === true}
         current={props.current}
+        onOpenTab={() => undefined}
         onSelect={props.onSelect ?? (() => undefined)}
         placement={props.placement === undefined ? "bar" : props.placement}
       >
@@ -170,6 +175,7 @@ function mount(props: {
         <TabDockLayer
           covered={covered}
           current={current}
+          onOpenTab={() => undefined}
           onSelect={props.onSelect ?? (() => undefined)}
           placement={props.placement === undefined ? "bar" : props.placement}
         >
@@ -190,6 +196,42 @@ function mount(props: {
   });
 }
 
+/** What the dock's Tabs button asks to be held for, at `current`. */
+function heldAt(current: "NewTask" | "Tabs" | "Thread", placement: "bar" | "rail" = "bar") {
+  const held: TabsHoldProps[] = [];
+  const opened: string[] = [];
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  act(() =>
+    root.render(
+      <PinsContext
+        value={{
+          Hold: (props) => {
+            held.push(props);
+            return props.children({});
+          },
+          holds: () => true,
+          say: () => undefined,
+          stands: () => () => undefined,
+        }}
+      >
+        <TabDockLayer
+          covered={false}
+          current={current}
+          onOpenTab={(tabId) => opened.push(tabId)}
+          onSelect={() => undefined}
+          placement={placement}
+        >
+          {null}
+        </TabDockLayer>
+      </PinsContext>,
+    ),
+  );
+  return { container, opened, props: held.at(-1)! };
+}
+
 const dock = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('[data-testid="tab-dock"]');
 const tab = (container: HTMLElement, id: "home" | "tabs") =>
@@ -206,6 +248,17 @@ const shown = (container: HTMLElement) => {
 };
 
 describe("the tab dock", () => {
+  it("lets Tabs be held for the pinned tabs anywhere but over Tabs, where they already are", () => {
+    const { container, opened, props } = heldAt("Thread");
+    expect(tab(container, "tabs").getAttribute("aria-label")).toBe("Tabs");
+    expect(props).toMatchObject({ beside: false, enabled: true, front: null });
+    props.onOpen("tab_pinned" as never);
+    expect(opened).toEqual(["tab_pinned"]);
+    expect(heldAt("NewTask").props.enabled).toBe(true);
+    expect(heldAt("Tabs").props.enabled).toBe(false);
+    expect(heldAt("Thread", "rail").props.beside).toBe(true);
+  });
+
   it("is two tabs of one bar, with the current one selected and filled", () => {
     const container = mount({ current: "NewTask" });
     expect(container.querySelectorAll('[role="tablist"]')).toHaveLength(1);

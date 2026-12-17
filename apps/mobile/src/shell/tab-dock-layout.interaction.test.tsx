@@ -265,6 +265,7 @@ async function tasks(
           <TabDockLayer
             covered={false}
             current="NewTask"
+            onOpenTab={() => undefined}
             onSelect={() => undefined}
             placement={placement}
           >

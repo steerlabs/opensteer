@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TabId } from "@opensteer/core";
 import {
   HostTransportError,
@@ -9,12 +9,14 @@ import {
   type ClientConnectionState,
 } from "@opensteer/client/connections";
 import type { HostClient } from "@opensteer/client/host";
+import { ToastProvider, toastHintMs } from "../toast.js";
 import { localSession } from "../use-action.js";
 import {
   TabCloserProvider,
   useTabCloseLine,
   useTabCloser,
   useTabCloseGuard,
+  useTabKeyCloser,
 } from "./tab-closer.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -35,11 +37,18 @@ function Row({
 }) {
   useTabCloseGuard(id, guard);
   const close = useTabCloser();
+  const closeByKey = useTabKeyCloser();
   const line = useTabCloseLine(id);
   return (
     <div>
       <button onClick={() => close({ key: id })} type="button">
         {id === tab ? "Close" : "Close other tab"}
+      </button>
+      <button onClick={() => closeByKey({ key: id })} type="button">
+        ⌘W
+      </button>
+      <button onClick={() => closeByKey({ key: id }, true)} type="button">
+        ⌘W held
       </button>
       <p data-line={id}>{line?.text ?? ""}</p>
       {line?.link ? (
@@ -55,6 +64,7 @@ function setup(
   closeTabs: HostClient["closeTabs"],
   open: (id: TabId) => boolean,
   guard: Parameters<typeof useTabCloseGuard>[1] = null,
+  pinned: readonly TabId[] = [],
 ) {
   const listeners = new Set<() => void>();
   let state: ClientConnectionState = localSession.connection.getSnapshot();
@@ -75,7 +85,7 @@ function setup(
       deploymentId: "device",
       user: { id: "person" },
       connection: state.network === "offline" ? "offline" : "connected",
-      tabs: { get: open },
+      tabs: { get: open, strip: { pinned } },
     }),
     rpc: {
       "tabs.get": vi.fn(async ({ tabId }: { tabId: TabId }, _options?: { signal: AbortSignal }) => {
@@ -93,9 +103,11 @@ function setup(
   root = createRoot(node);
   act(() =>
     root!.render(
-      <TabCloserProvider hostClient={hostClient}>
-        <Row guard={guard} />
-      </TabCloserProvider>,
+      <ToastProvider>
+        <TabCloserProvider hostClient={hostClient}>
+          <Row guard={guard} />
+        </TabCloserProvider>
+      </ToastProvider>,
     ),
   );
   return {
@@ -181,4 +193,68 @@ it("asks once before closing locally, honors Stay and syncs Leave after reconnec
   expect(view.hostClient.closeTabs).not.toHaveBeenCalled();
   await act(async () => view.reconnect());
   expect(view.hostClient.closeTabs).toHaveBeenCalledExactlyOnceWith([tab]);
+});
+
+describe("⌘W on a pinned tab", () => {
+  const hint = "Press ⌘W again to close the pinned tab";
+  const said = () => document.body.textContent?.split(hint).length! - 1;
+  const pinnedTab = () =>
+    setup(
+      async () => ({ closed: [tab], failed: [] }),
+      () => true,
+      null,
+      [tab],
+    );
+  const pass = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("asks first, and closes it on the next press", async () => {
+    const view = pinnedTab();
+    const press = () => act(async () => view.button("⌘W")!.click());
+    await press();
+    expect(said()).toBe(1);
+    expect(view.hostClient.closeTabs).not.toHaveBeenCalled();
+    await pass(400);
+    await press();
+    expect(view.hostClient.closeTabs).toHaveBeenCalledExactlyOnceWith([tab]);
+    expect(said()).toBe(0);
+  });
+
+  it("never takes a key held down for the second press, however slowly it repeats", async () => {
+    const view = pinnedTab();
+    await act(async () => view.button("⌘W")!.click());
+    for (let at = 0; at < 3; at++) {
+      await pass(500);
+      await act(async () => view.button("⌘W held")!.click());
+    }
+    expect(view.hostClient.closeTabs).not.toHaveBeenCalled();
+    expect(said()).toBe(1);
+    await act(async () => view.button("⌘W")!.click());
+    expect(view.hostClient.closeTabs).toHaveBeenCalledOnce();
+  });
+
+  it("asks again once what it said has gone", async () => {
+    const view = pinnedTab();
+    await act(async () => view.button("⌘W")!.click());
+    await pass(toastHintMs + 10);
+    expect(said()).toBe(0);
+    await act(async () => view.button("⌘W")!.click());
+    expect(view.hostClient.closeTabs).not.toHaveBeenCalled();
+    expect(said()).toBe(1);
+  });
+
+  it("closes it at once when asked by name, and any other tab at once", async () => {
+    const view = pinnedTab();
+    await act(async () => view.button("Close")!.click());
+    expect(view.hostClient.closeTabs).toHaveBeenCalledOnce();
+    act(() => root?.unmount());
+    const other = setup(
+      async () => ({ closed: [tab], failed: [] }),
+      () => true,
+    );
+    await act(async () => other.button("⌘W")!.click());
+    expect(other.hostClient.closeTabs).toHaveBeenCalledOnce();
+    expect(said()).toBe(0);
+  });
 });

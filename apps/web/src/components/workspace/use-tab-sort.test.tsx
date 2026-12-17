@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, useRef, useState } from "react";
+import { act, useMemo, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import type { TabId, TabLayout } from "@opensteer/core";
@@ -16,9 +16,17 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+/** A strip of these tabs; `*a` is a pin. */
 const stripOf = (...ids: string[]) =>
   tabStrip(
-    { revision: 1, items: ids.map((id) => ({ kind: "tab", tabId: id as TabId })) } as TabLayout,
+    {
+      revision: 1,
+      items: ids.map((id) =>
+        id.startsWith("*")
+          ? { kind: "tab", pinned: true, tabId: id.slice(1) as TabId }
+          : { kind: "tab", tabId: id as TabId },
+      ),
+    } as TabLayout,
     { has: () => true },
   );
 const rowsOf = (strip: TabStrip): SortRow[] =>
@@ -32,33 +40,51 @@ const rowsOf = (strip: TabStrip): SortRow[] =>
  * A list on the hook: the Host's order is `host`, a move is answered when the
  * test says, and every render's order is recorded.
  */
-function mount() {
+function mount(...first: string[]) {
   const renders: string[] = [];
   const held: (string | null)[] = [];
+  const moves: TabMove[] = [];
+  const said: string[] = [];
   const answers: ((host: TabStrip | null) => void)[] = [];
   let setHost: (strip: TabStrip) => void = () => undefined;
   function List() {
-    const [host, set] = useState(() => stripOf("a", "b", "c", "d"));
+    const [host, set] = useState(() => stripOf(...(first.length ? first : ["a", "b", "c", "d"])));
     setHost = set;
     const list = useRef<HTMLUListElement | null>(null);
     const motion = useRef({
       hold: (_positions: unknown, keep: string | null) => held.push(keep),
     } as unknown as RowMotion);
+    const grid = useRef<HTMLElement | null>(null);
+    const still = useRef<RowMotion | null>(null);
+    const pins = useMemo(
+      () => ({
+        divider: grid,
+        grid,
+        motion: still,
+        refusal: () => null,
+        refused: () => undefined,
+        section: grid,
+      }),
+      [],
+    );
     const sort = useTabSort({
       strip: host,
       rowsOf,
       movable: true,
       list,
       motion,
-      move: (_move: TabMove) =>
-        new Promise<void>((resolve) =>
+      pins,
+      move: (move: TabMove) => {
+        moves.push(move);
+        return new Promise<void>((resolve) =>
           answers.push((answer) => {
             // The Host's answer lands in its order before the move settles, as the store applies it.
             if (answer) set(answer);
             resolve();
           }),
-        ),
-      announce: () => undefined,
+        );
+      },
+      announce: (words) => said.push(words),
       title: (row) => row.key,
     });
     const shown = sort.lift?.strip ?? sort.strip;
@@ -81,15 +107,24 @@ function mount() {
     root = createRoot(host);
     root.render(<List />);
   });
-  const press = (key: string) =>
+  const press = (key: string, arrow = "ArrowDown") =>
     act(() => {
       const button = [...document.querySelectorAll("button")].find((b) => b.textContent === key)!;
       button.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "ArrowDown", metaKey: true, bubbles: true }),
+        new KeyboardEvent("keydown", { key: arrow, metaKey: true, bubbles: true }),
       );
     });
   const order = () => [...document.querySelectorAll("li")].map((li) => li.textContent).join(" ");
-  return { renders, held, answers, press, order, setHost: (strip: TabStrip) => setHost(strip) };
+  return {
+    renders,
+    held,
+    answers,
+    moves,
+    said,
+    press,
+    order,
+    setHost: (strip: TabStrip) => setHost(strip),
+  };
 }
 
 it("a move shows in the same render that holds the rows' places, and the Host's answer moves nothing more", async () => {
@@ -121,4 +156,26 @@ it("the Host's order changing meanwhile shows under the move still waiting for i
   expect(list.order()).toBe("a c b d e");
   await act(async () => list.answers[0]!(stripOf("a", "c", "b", "d", "e")));
   expect(list.order()).toBe("a c b d e");
+});
+
+it("moves a pin along the pins with ⌘←/⌘→, never past their ends, and a row with ⌘↑/⌘↓ alone", async () => {
+  const list = mount("*p", "*q", "*r", "a", "b");
+  list.press("p", "ArrowRight");
+  expect(list.order()).toBe("q p r a b");
+  expect(list.moves.at(-1)).toEqual({
+    item: { tabIds: ["p"] },
+    to: { before: { tabId: "r" }, pinned: true },
+  });
+  expect(list.said.at(-1)).toContain("2");
+  await act(async () => list.answers[0]!(stripOf("*q", "*p", "*r", "a", "b")));
+  list.press("r", "ArrowRight");
+  list.press("q", "ArrowLeft");
+  list.press("p", "ArrowDown");
+  list.press("a", "ArrowRight");
+  expect(list.moves).toHaveLength(1);
+  // The list's first row goes no higher: the pins are not its neighbours.
+  list.press("a", "ArrowUp");
+  expect(list.order()).toBe("q p r a b");
+  list.press("a", "ArrowDown");
+  expect(list.order()).toBe("q p r b a");
 });

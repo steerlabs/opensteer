@@ -1,4 +1,5 @@
 import type { HostClient } from "@opensteer/client/host";
+import type { TabId } from "@opensteer/core";
 import * as Haptics from "expo-haptics";
 import {
   useCallback,
@@ -43,6 +44,7 @@ import {
   type TabDockYield,
 } from "./tab-dock-room.js";
 import type { DockPlace, HomePlace } from "../top-level.js";
+import { TabsHold, type TabsHoldActions } from "../tabs/pins.js";
 import { useTabsGlance } from "../tabs/use-tabs-at-work.js";
 
 /**
@@ -62,6 +64,8 @@ export function TabDockLayer(props: {
   readonly children: ReactNode;
   readonly covered: boolean;
   readonly current: DockPlace | null;
+  /** A pinned tab, chosen by holding Tabs. */
+  readonly onOpenTab: (tabId: TabId) => void;
   readonly onSelect: (destination: DockPlace) => void;
   readonly placement: TabDockPlacement | null;
 }): ReactNode {
@@ -137,7 +141,14 @@ export function TabDockLayer(props: {
         <TabDockRoomContext value={room}>
           {props.children}
           {room === null ? null : (
-            <TabDock bar={bar} current={current} onSelect={select} room={room} visible={visible} />
+            <TabDock
+              bar={bar}
+              current={current}
+              onOpenTab={props.onOpenTab}
+              onSelect={select}
+              room={room}
+              visible={visible}
+            />
           )}
         </TabDockRoomContext>
       </TabDockYieldContext>
@@ -148,6 +159,7 @@ export function TabDockLayer(props: {
 function TabDock(props: {
   readonly bar: BottomBar;
   readonly current: DockPlace | null;
+  readonly onOpenTab: (tabId: TabId) => void;
   readonly onSelect: (destination: DockPlace) => void;
   readonly room: TabDockRoom;
   readonly visible: boolean;
@@ -239,7 +251,12 @@ function TabDock(props: {
           {hostClient === null ? (
             <DockItem {...tabs} label="Tabs" mark={null} />
           ) : (
-            <TabsDockItem {...tabs} hostClient={hostClient} />
+            <TabsDockItem
+              {...tabs}
+              hostClient={hostClient}
+              onOpenTab={props.onOpenTab}
+              rail={rail}
+            />
           )}
         </View>
       </GlassSurface>
@@ -264,28 +281,41 @@ interface DockItemProps {
 
 /**
  * Tabs, with the acting dot while an agent works in any open tab and Tabs is not in front, as
- * the cards each say once it is.
+ * the cards each say once it is. Held anywhere else, it raises the pinned tabs, which Tabs itself
+ * already shows.
  */
 function TabsDockItem(
-  props: Omit<DockItemProps, "label" | "mark"> & { readonly hostClient: HostClient },
+  props: Omit<DockItemProps, "label" | "mark"> & {
+    readonly hostClient: HostClient;
+    readonly onOpenTab: (tabId: TabId) => void;
+    readonly rail: boolean;
+  },
 ): ReactNode {
-  const { hostClient, ...item } = props;
+  const { hostClient, onOpenTab, rail, ...item } = props;
   const working = useTabsGlance(hostClient).working > 0;
-  return (
+  const button = (actions?: TabsHoldActions) => (
     <DockItem
       {...item}
+      {...actions}
       label={working ? "Tabs, an agent is working" : "Tabs"}
       mark={working && !item.current ? color.green : null}
     />
   );
+  return (
+    <TabsHold beside={rail} enabled={!item.current} front={null} onOpen={onOpenTab}>
+      {button}
+    </TabsHold>
+  );
 }
 
-function DockItem(props: DockItemProps): ReactNode {
+function DockItem(props: DockItemProps & TabsHoldActions): ReactNode {
   return (
     <Pressable
+      accessibilityActions={props.accessibilityActions}
       accessibilityLabel={props.label}
       accessibilityRole="tab"
       accessibilityState={{ selected: props.current }}
+      onAccessibilityAction={props.onAccessibilityAction}
       onPress={props.onPress}
       style={({ pressed }) => [styles.item, pressed && !props.current && styles.pressed]}
       testID={props.testID}

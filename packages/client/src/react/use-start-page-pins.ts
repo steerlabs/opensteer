@@ -67,12 +67,12 @@ export function useStartPagePlugins(
 }
 
 /**
- * The New tab items the person pinned, in order, and the one way to pin or
- * unpin one. Pins are kept on this device for this person (`BrowserPreferences`).
+ * New tab's Favorites, in order, and the one way to add or remove one: kept on this device for
+ * this person (`BrowserPreferences`). A pinned tab is another thing, the Host's (`TabLayout`).
  */
 export function useStartPagePins(hostClient: HostClient): {
   readonly pinned: readonly string[];
-  /** Whether Pin is offered for `key`: false once the pins are full (`startPagePinLimitReason`). */
+  /** Whether "Add to Favorites" is offered for `key`: false once the pins are full (`startPagePinLimitReason`). */
   readonly canPin: (key: string) => boolean;
   readonly toggle: (key: string) => void;
   /** Unpins what the library found gone (`StartPageLibrary.gone`). */

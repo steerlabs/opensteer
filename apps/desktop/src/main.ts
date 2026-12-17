@@ -174,6 +174,7 @@ import {
 } from "./app/electron-window.js";
 import {
   createDesktopApplicationMenu,
+  sendHeldTabClose,
   showDesktopHomeUiMenu,
   showDesktopUpdateMenuItem,
 } from "./app/application-menu.js";
@@ -2659,6 +2660,7 @@ async function runDesktop(
       const contents = window.webContents;
       workspaceContents = contents;
       appWindow = window;
+      sendHeldTabClose(contents);
       // Chromium treats `loadURL` to an identical URL with a `#fragment` as a
       // same-document scroll instead of a full navigation, which would skip
       // reloading when switching custom builds on a hashed route.

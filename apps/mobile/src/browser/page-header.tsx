@@ -36,6 +36,8 @@ export interface AppMenu {
   readonly onReport: () => void;
   /** Who can open it and its link; null for an app whose page cannot be shared. */
   readonly onShare: (() => void) | null;
+  /** Pin or Unpin; null where its tab takes no pin. */
+  readonly pin: NativeMenuOption | null;
 }
 
 /**
@@ -87,6 +89,7 @@ export function usePageHeader(props: {
   const appLive = props.app?.live === true;
   const appOpensThread = props.app?.onOpenThread != null;
   const appShares = props.app?.onShare != null;
+  const appPin = props.app?.pin ?? null;
   // An app's bar holds Tabs beside Ask, and Android's More too.
   const titleWidth = useBarTitleWidth(
     isApp ? (Platform.OS === "android" ? 3 : 2) * barItemWidth : barItemWidth,
@@ -110,6 +113,7 @@ export function usePageHeader(props: {
             onReload: () => latest.current.app?.onReload(),
             onReport: () => latest.current.app?.onReport(),
             onShare: appShares ? () => latest.current.app?.onShare?.() : null,
+            pin: appPin,
           },
           askChoices({ asksThread, onAsk: ask }),
         )
@@ -231,6 +235,7 @@ export function usePageHeader(props: {
     appClosable,
     appLive,
     appOpensThread,
+    appPin,
     appShares,
     asksThread,
     glass,
@@ -315,6 +320,7 @@ export function appMenuSections(
       },
     ],
     [
+      ...(app.pin === null ? [] : [app.pin]),
       {
         destructive: true,
         disabled: !app.closable,

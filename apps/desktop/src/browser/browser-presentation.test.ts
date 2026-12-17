@@ -754,6 +754,26 @@ describe("native presentation authority (retired A01–A07)", () => {
     expect(requestHumanClose).toHaveBeenCalledTimes(2);
   });
 
+  it("asks to close the page its key was pressed in, and says when the key is held", async () => {
+    const f = fixture();
+    Object.assign(f.surface.page, { requestHumanClose: vi.fn() });
+    f.socket("admitted");
+    const target = await f.manager.present(f.sender, f.request);
+    f.contents.send.mockClear();
+    const mac = process.platform === "darwin";
+    for (const isAutoRepeat of [false, true])
+      f.native.view.webContents.emit(
+        "before-input-event",
+        { preventDefault: vi.fn() },
+        { type: "keyDown", key: "w", code: "KeyW", meta: mac, control: !mac, isAutoRepeat },
+      );
+    const asked = { type: "close-requested", ...target, surfaceId };
+    expect(f.contents.send.mock.calls.map(([, event]) => event)).toEqual([
+      asked,
+      { ...asked, held: true },
+    ]);
+  });
+
   it("presents a local page before the first viewer connects", async () => {
     const f = fixture();
     const target = await f.manager.present(f.sender, f.request);

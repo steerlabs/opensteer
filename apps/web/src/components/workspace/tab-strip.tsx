@@ -13,6 +13,7 @@ import {
   actingOccupants,
   type HostClient,
   type PlaceItem,
+  type TabStrip as TabStripOrder,
   type TabStripEntry,
 } from "@opensteer/client/host";
 import { usePlace, usePlaceActivity, useTabStrip } from "@opensteer/client/react";
@@ -32,8 +33,10 @@ import { destinationPlaceKey, ownerPath } from "./navigation.js";
 import {
   OccupantMarks,
   occupantThreadIds,
+  pinStateWords,
   useFocusRescue,
   useOccupantDirectory,
+  usePinState,
 } from "./occupant-marks.js";
 import { PlaceMark } from "./place-mark.js";
 import { useNewTab } from "./start-page.js";
@@ -42,12 +45,13 @@ import { TabGroupEditor, tabGroupStyle } from "./tab-group.js";
 import { TabMenu } from "./tab-menu.js";
 import { NEW_TAB, useTabRow } from "./tab-row.js";
 import type { TaskDirectory } from "./task-directory.js";
+import { TaskState } from "./task-mark.js";
 import { useWorkspace } from "./workspace-context.js";
 
 /**
  * The tabs across the top, as a browser draws them, while the sidebar is put
- * away on a wide window: the way back to the sidebar, the tabs in the Host's
- * one order, New tab, a gap that moves the window, All tabs once they
+ * away on a wide window: the way back to the sidebar, the pins, always in
+ * view, the other tabs in the Host's one order, New tab, a gap that moves the window, All tabs once they
  * overflow, and the conversation's toggle at the far end. It stands in the
  * window's top above the place, a tab tall, and snaps in and out in one
  * layout; inside it a tab unfolds where it opens and folds away where it
@@ -170,6 +174,7 @@ export function TabStrip({
         onEditGroup={editGroup}
         onGone={settle}
         onOpen={open}
+        pinned={row.pins.has(key)}
         placeKey={key as TabId}
         presentation={presentations.byTab.get(key as TabId) ?? null}
         showBadge={presentations.badges}
@@ -179,6 +184,11 @@ export function TabStrip({
   return (
     <div className="tab-strip" data-overflow={edges.overflow ? "" : undefined}>
       <SidebarRestoreButton />
+      {row.pins.size > 0 ? (
+        <ul aria-label="Pinned tabs" className="tab-strip__pins">
+          {row.seats.filter((key) => row.pins.has(key)).map(tab)}
+        </ul>
+      ) : null}
       <ul
         aria-label="Tabs"
         className="tab-strip__tabs"
@@ -202,6 +212,7 @@ export function TabStrip({
         ref={scroller}
       >
         {row.seats.map((key) => {
+          if (row.pins.has(key)) return null;
           const entry = groups.get(key);
           return entry === undefined ? (
             tab(key)
@@ -270,7 +281,7 @@ export function TabStrip({
           hostClient={hostClient}
           onOpen={(place) => open(place.destination)}
           shownKey={shownKey}
-          tabIds={strip.ordered}
+          strip={strip}
         />
       ) : null}
       {trailing}
@@ -355,7 +366,10 @@ function NewTabTab(seat: Seat) {
   );
 }
 
-/** One tab: its site, its name, the agents in it, and its close. */
+/**
+ * One tab: its site, its name, the agents in it, and its close. A pinned one is its site alone,
+ * with the state of whoever is in it, and nothing a stray click closes.
+ */
 const StripTab = memo(function StripTab({
   active,
   directory,
@@ -363,6 +377,7 @@ const StripTab = memo(function StripTab({
   hostClient,
   onEditGroup,
   onOpen,
+  pinned,
   placeKey,
   presentation,
   showBadge,
@@ -375,6 +390,7 @@ const StripTab = memo(function StripTab({
   readonly onEditGroup: (groupId: string | null) => void;
   /** Shows the tab, with a task's conversation beside it when one is named. */
   readonly onOpen: (destination: PlaceItem["destination"], owner?: WorkOwner) => void;
+  readonly pinned: boolean;
   readonly placeKey: TabId;
   readonly presentation: BrowserPresentation | null;
   /** Two or more identities are in use: site icons wear profile badges. */
@@ -397,6 +413,7 @@ const StripTab = memo(function StripTab({
   const occupantIds = useMemo(() => occupantThreadIds(occupants), [occupants]);
   const marksDirectory = useOccupantDirectory(directory, occupantIds);
   const marksPlaces = useMemo(() => [placeKey], [placeKey]);
+  const state = usePinState(hostClient, placeKey, occupants, marksDirectory);
   const requestClose = useTabCloser();
   const [menuAt, setMenuAt] = useState<{ readonly x: number; readonly y: number } | null>(null);
   const mainRef = useRef<HTMLButtonElement | null>(null);
@@ -405,8 +422,12 @@ const StripTab = memo(function StripTab({
   if (!place) return null;
   const unavailable = place.availability === "unavailable";
   const tip = place.unavailableReason ? `${place.title} — ${place.unavailableReason}` : place.title;
+  const label = [tip, place.asleep ? "asleep" : null, pinned && state ? pinStateWords[state] : null]
+    .filter(Boolean)
+    .join(", ");
   const classes = [
     "tab-strip__tab",
+    pinned ? "tab-strip__tab--pin" : "",
     active ? "is-active" : "",
     unavailable ? "is-unavailable" : "",
     color ? "tab-strip__tab--grouped" : "",
@@ -420,7 +441,7 @@ const StripTab = memo(function StripTab({
       inert={seat.leaving}
       onAuxClick={(event) => {
         // The wheel button closes a tab, as on a browser's tab strip.
-        if (event.button === 1) requestClose(place);
+        if (event.button === 1 && !pinned) requestClose(place);
       }}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -435,7 +456,7 @@ const StripTab = memo(function StripTab({
       <button
         aria-current={active ? "true" : undefined}
         aria-haspopup="menu"
-        aria-label={place.asleep ? `${tip}, asleep` : tip}
+        aria-label={label}
         className="tab-strip__main"
         onClick={() => onOpen(place.destination)}
         onKeyDown={(event) => {
@@ -456,27 +477,39 @@ const StripTab = memo(function StripTab({
             </span>
           ) : null}
         </span>
-        <span className="tab-strip__title">{place.title}</span>
+        {pinned ? (
+          state ? (
+            <span className="tab-strip__state">
+              <TaskState state={state} />
+            </span>
+          ) : null
+        ) : (
+          <span className="tab-strip__title">{place.title}</span>
+        )}
       </button>
-      <OccupantMarks
-        className="tab-strip__marks"
-        directory={marksDirectory}
-        fallbackFocus={() => mainRef.current}
-        onOpen={(owner) => onOpen(place.destination, owner)}
-        occupants={occupants}
-        placeTitle={place.title}
-        places={marksPlaces}
-        size={16}
-      />
-      <button
-        aria-label={`Close ${place.title}`}
-        className="tab-strip__close"
-        onClick={() => requestClose(place)}
-        title="Close tab"
-        type="button"
-      >
-        <Icon name="close" />
-      </button>
+      {pinned ? null : (
+        <>
+          <OccupantMarks
+            className="tab-strip__marks"
+            directory={marksDirectory}
+            fallbackFocus={() => mainRef.current}
+            onOpen={(owner) => onOpen(place.destination, owner)}
+            occupants={occupants}
+            placeTitle={place.title}
+            places={marksPlaces}
+            size={16}
+          />
+          <button
+            aria-label={`Close ${place.title}`}
+            className="tab-strip__close"
+            onClick={() => requestClose(place)}
+            title="Close tab"
+            type="button"
+          >
+            <Icon name="close" />
+          </button>
+        </>
+      )}
       {menuAt && !seat.leaving && mainRef.current ? (
         <TabMenu
           anchor={mainRef.current}
@@ -497,12 +530,12 @@ function AllTabs({
   hostClient,
   onOpen,
   shownKey,
-  tabIds,
+  strip,
 }: {
   readonly hostClient: HostClient;
   readonly onOpen: (place: PlaceItem) => void;
   readonly shownKey: string | null;
-  readonly tabIds: readonly TabId[];
+  readonly strip: Pick<TabStripOrder, "ordered" | "pinned">;
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement | null>(null);
@@ -529,7 +562,7 @@ function AllTabs({
           label="All tabs"
           onClose={() => setOpen(false)}
         >
-          {tabIds.map((tabId) => (
+          {strip.ordered.map((tabId) => (
             <AllTabsRow
               active={tabId === shownKey}
               hostClient={hostClient}
@@ -538,6 +571,7 @@ function AllTabs({
                 setOpen(false);
                 onOpen(place);
               }}
+              pinned={strip.pinned.includes(tabId)}
               tabId={tabId}
             />
           ))}
@@ -551,11 +585,13 @@ function AllTabsRow({
   active,
   hostClient,
   onOpen,
+  pinned,
   tabId,
 }: {
   readonly active: boolean;
   readonly hostClient: HostClient;
   readonly onOpen: (place: PlaceItem) => void;
+  readonly pinned: boolean;
   readonly tabId: TabId;
 }) {
   const place = usePlace(hostClient, tabId);
@@ -576,15 +612,21 @@ function AllTabsRow({
         </span>
         <span className="picker__label">{place.title}</span>
       </button>
-      <button
-        aria-label={`Close ${place.title}`}
-        className="icon-btn all-tabs__close"
-        onClick={() => requestClose(place)}
-        title="Close tab"
-        type="button"
-      >
-        <Icon name="close" />
-      </button>
+      {pinned ? (
+        <span className="all-tabs__pin">
+          <Icon name="pushpin" title="Pinned" />
+        </span>
+      ) : (
+        <button
+          aria-label={`Close ${place.title}`}
+          className="icon-btn all-tabs__close"
+          onClick={() => requestClose(place)}
+          title="Close tab"
+          type="button"
+        >
+          <Icon name="close" />
+        </button>
+      )}
     </div>
   );
 }

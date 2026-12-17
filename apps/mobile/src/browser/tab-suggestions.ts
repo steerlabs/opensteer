@@ -1,4 +1,5 @@
-import { layoutTabIds, type HostClient, type TabsReadModel } from "@opensteer/client/host";
+import type { HostClient, TabsReadModel } from "@opensteer/client/host";
+import { tabLayoutIds } from "@opensteer/core";
 import { useHostSelector } from "@opensteer/client/react";
 import { useMemo, useSyncExternalStore } from "react";
 import type { OpenTabSuggestion } from "./address-bar.js";
@@ -21,7 +22,7 @@ export function tabSuggestions(model: TabsReadModel) {
     const next: OpenTabSuggestion[] = [];
     const nextById = new Map<string, OpenTabSuggestion>();
     let changed = false;
-    for (const tabId of layoutTabIds(model.layout)) {
+    for (const tabId of tabLayoutIds(model.layout)) {
       const tab = model.get(tabId);
       if (tab?.kind !== "page") continue;
       const site = pageSite(tab.url ?? "");

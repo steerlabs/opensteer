@@ -302,6 +302,7 @@ async function mountTabs(
         <TabDockLayer
           covered={false}
           current="Tabs"
+          onOpenTab={() => undefined}
           onSelect={() => undefined}
           placement={placement}
         >

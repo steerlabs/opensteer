@@ -105,7 +105,7 @@ export interface TileMenuEntry {
  * Anything New tab opens, as one tile: its picture, its name, and — where kinds
  * mix — one quiet line saying where it lives. What is happening there now sits small on
  * the picture: green on its corner while an agent works there, and how many tabs it is open in
- * once that is more than one. A long press offers Pin or Unpin, and a Mac app's own windows
+ * once that is more than one. A long press offers to keep it in Favorites or let it go, and a Mac app's own windows
  * where it has several.
  */
 export const LibraryTile = memo(function LibraryTile(props: {
@@ -356,7 +356,7 @@ function PhoneArt(): ReactNode {
   );
 }
 
-/** A section's quiet name over its tiles: Pinned, Recent, Apps and devices. */
+/** A section's quiet name over its tiles: Favorites, Recent, Apps and devices. */
 export function ShelfHeading(props: { readonly children: string }): ReactNode {
   return (
     <View accessibilityRole="header" style={styles.heading} testID="new-tab-heading">

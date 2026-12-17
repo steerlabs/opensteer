@@ -10117,6 +10117,9 @@ function memoryTabs() {
       return { ...row };
     },
     close,
+    // Nothing here is pinned, so a tab closes with its page.
+    isPinned: async () => false,
+    pageEnded: (owner: UserId, id: string) => close(owner, [id]),
   } as unknown as TabStore;
   return { rows, store, add, close };
 }
@@ -11867,6 +11870,88 @@ describe("work under a connection's authority never uses the clipboard or change
       );
     });
     connectedScript.close();
+  });
+
+  it("refuses a script's close of the page a pinned tab shows, before anything is sent", async () => {
+    const ownerId = createId("user");
+    const runId = createId("run");
+    const repository = new MemoryBrowserRepository(ownerId);
+    const keys = generateKeyPairSync("ed25519");
+    const runtime = await startFakeRuntime(keys.publicKey, "host-primary", {
+      scriptAttachments: true,
+    });
+    const scriptTabId = BrowserSurfaceIdSchema.parse("tab_pinned");
+    let pinned = true;
+    const { store } = memoryTabs();
+    store.isPinned = async (owner, tabId) => pinned && owner === ownerId && tabId === scriptTabId;
+    const service = freshService({
+      keys,
+      runtime,
+      repository,
+      connectionCommands: true,
+      surfaceState: true,
+      tabs: store,
+    });
+    cleanups.push(async () => service.close());
+    const profile = await repository.createBrowserProfile({ ownerId, name: "Pinned" });
+    const binding = { agentBindingId: `run:${runId}`, ownerId };
+    const opened = await service.openAgentSession({ ...binding, profileId: profile.id });
+    const script = await service.attachCdpForAgent(
+      { ...binding, sessionId: opened.session.id, scriptTabId },
+      () => {},
+    );
+    const budget = { maxBytes: 65_536, maxDepth: 16, maxEntries: 64 };
+    const nextCdpCommand = async () => {
+      for (;;) {
+        const command = await runtime.nextCommand();
+        if (command.type === "cdp.command") return command;
+      }
+    };
+    const bound = script.dispatch(
+      { method: browserHostMethods.resumeTab, parameters: { surfaceId: scriptTabId } },
+      { ...budget, eventBudget: budget },
+    );
+    const resumed = await nextCdpCommand();
+    runtime.sendServer({
+      type: "cdp.result",
+      requestId: resumed.requestId,
+      result: { surfaceId: scriptTabId, targetId: "pinned-target" },
+    });
+    await (
+      await bound
+    ).result;
+    const close = () =>
+      script.dispatch(
+        { method: "Target.closeTarget", parameters: { targetId: "pinned-target" } },
+        { ...budget, eventBudget: budget },
+      );
+    // The page's own session closes it as surely, and so does one command carried in another.
+    const pageClose = { id: 1, method: "Page.close", params: {} };
+    const others = [
+      { method: "Page.close", parameters: {}, sessionId: "page-session" },
+      {
+        method: "Target.sendMessageToTarget",
+        parameters: { sessionId: "child", message: JSON.stringify(pageClose) },
+        sessionId: "page-session",
+      },
+    ].map((command) => () => script.dispatch(command, { ...budget, eventBudget: budget }));
+    for (const refused of [close, ...others])
+      await expect(refused()).rejects.toMatchObject({
+        code: "forbidden",
+        message: "The person pinned this tab, so only they can close it.",
+      });
+    // Unpinned, the same command is the next the browser gets: the refused one never reached it.
+    pinned = false;
+    const closing = close();
+    const sent = await nextCdpCommand();
+    expect(sent.command).toMatchObject({ method: "Target.closeTarget" });
+    runtime.sendServer({
+      type: "cdp.result",
+      requestId: sent.requestId,
+      result: { success: true },
+    });
+    await expect((await closing).result).resolves.toEqual({ success: true });
+    script.close();
   });
 
   async function connectedRootAttachment(name: string, surfaceState = false) {

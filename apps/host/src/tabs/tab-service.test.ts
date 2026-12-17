@@ -581,7 +581,7 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
     storeMock.deleteGroup = vi.fn(async () => {
       layout = {
         revision: layout.revision + 1,
-        items: layout.items.flatMap((item) =>
+        items: layout.items.flatMap<TabLayout["items"][number]>((item) =>
           item.kind === "group" && item.group.groupId === groupId
             ? item.group.tabIds.map((id) => ({ kind: "tab" as const, tabId: id }))
             : [item],
@@ -1290,6 +1290,110 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
   });
 });
 
+describe("the person's pinned tabs", () => {
+  const agent: TabActor = {
+    kind: "browser-binding",
+    authority: { agentBindingId: "run:test", ownerId },
+    owner: { kind: "task", threadId: taskId },
+  };
+  /** Two pins and two listed tabs, over a store that runs its admissions as the real one does. */
+  function pinned() {
+    const rows = [row(), row(), row(), row()];
+    const f = fixture(rows);
+    const layout: TabLayout = {
+      revision: 3,
+      items: rows.map(({ id }, index) => ({
+        kind: "tab",
+        tabId: id,
+        ...(index < 2 ? { pinned: true as const } : {}),
+      })),
+    };
+    f.setLayout(layout);
+    const admit = async (authorize: TabAuthorization | undefined) =>
+      authorize?.({} as Parameters<TabAuthorization>[0], rows, structuredClone(layout));
+    f.options.store.close = async (_owner, ids, _key, authorize, include) => {
+      await admit(authorize);
+      return { tabIds: ids.filter((id) => include?.(rows.find((row) => row.id === id)!)), layout };
+    };
+    const organize = vi.fn(async (_owner, input, _key, authorize) => {
+      await admit(authorize);
+      return { tabIds: [...input.tabIds], layout };
+    }) as unknown as TabStore["organize"];
+    f.options.store.organize = organize;
+    return { ...f, ids: rows.map(({ id }) => id) };
+  }
+
+  it("stay open for an agent, which is told why and closes the rest", async () => {
+    const f = pinned();
+    const [pin, , listed] = f.ids as [TabRecord["id"], TabRecord["id"], TabRecord["id"]];
+    try {
+      expect(await f.service.close(agent, [pin, listed], "agent-close")).toEqual({
+        closed: [listed],
+        failed: [
+          {
+            tabId: pin,
+            error: expect.objectContaining({
+              code: "access_denied",
+              message: "The person pinned this tab, so only they can close it.",
+              next: expect.stringContaining("You can still work in it."),
+            }),
+          },
+        ],
+      });
+      expect(await f.service.close(actor, [pin], "person-close")).toEqual({
+        closed: [pin],
+        failed: [],
+      });
+    } finally {
+      f.service.dispose();
+    }
+  });
+
+  it("stay where they are: no agent moves, groups, pins or unpins one, by tool or command", async () => {
+    const f = pinned();
+    const [pin, , listed] = f.ids as [TabRecord["id"], TabRecord["id"], TabRecord["id"]];
+    try {
+      const group = { name: "Trip", color: "blue" } as const;
+      for (const input of [
+        { tabIds: [pin], group: null },
+        { tabIds: [listed, pin], group },
+        { tabIds: [listed], group: null, pinned: true },
+        { tabIds: [pin], group: null, pinned: false },
+      ]) {
+        await expect(f.service.organize(agent, input, "agent")).rejects.toMatchObject({
+          code: "forbidden",
+        });
+        await expect(
+          f.service.executeCommand(agent, {
+            type: "tab.organize",
+            idempotencyKey: "agent-command",
+            ...input,
+          }),
+        ).rejects.toMatchObject({ code: "forbidden" });
+      }
+      await f.service.organize(agent, { tabIds: [listed], group }, "agent-listed");
+      await f.service.organize(actor, { tabIds: [listed], group: null, pinned: true }, "person");
+      expect(vi.mocked(f.options.store.organize).mock.lastCall?.[1]).toMatchObject({
+        pinned: true,
+      });
+    } finally {
+      f.service.dispose();
+    }
+  });
+
+  it("are named to agents beside the tabs they list", async () => {
+    const f = pinned();
+    try {
+      expect((await f.service.list(agent, {})).pinnedTabIds).toEqual(f.ids.slice(0, 2));
+      f.options.canRead = async (_actor, tab) => tab.id !== f.ids[0];
+      f.service.changed(ownerId);
+      expect((await f.service.list(agent, {})).pinnedTabIds).toEqual([f.ids[1]]);
+    } finally {
+      f.service.dispose();
+    }
+  });
+});
+
 describe("closing a group", () => {
   it("answers a replay with the same key exactly as the first call answered", async () => {
     const [kept, closed] = [row(), row()];
@@ -1774,6 +1878,8 @@ describe("closing a group", () => {
       expect(cleared.tabs[0]?.navigationError).toBeUndefined();
       expect(cleared.tabs[0]?.pendingUrl).toBeUndefined();
       expect(cleared.tabs[0]?.residency).toBeUndefined();
+      // A device that says nothing of a page holds none: so a pinned page that ended sleeps.
+      expect(cleared.tabs[0]?.state).toBe("asleep");
       expect(storeSyncCalls).toBe(1);
 
       // Persisted title change DOES write to Postgres.

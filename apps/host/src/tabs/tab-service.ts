@@ -22,7 +22,11 @@ import {
   type WindowId,
   type WorkOwner,
   type WorkOwnerKey,
+  pinnedTabIds,
+  refused,
+  tabGroupOf,
   tabHolder,
+  tabLayoutIds,
   tabOpenedBy,
   tabWorkOwner,
   workOwnerKey,
@@ -31,7 +35,7 @@ import {
   TabCloseInputSchema,
   TabGroupUpdateInputSchema,
   TabListInputSchema,
-  TabOrganizeInputSchema,
+  PersonTabOrganizeInputSchema,
   TabRegisterLocalInputSchema,
   TabSyncLocalInputSchema,
   type TabBootstrap,
@@ -56,8 +60,6 @@ import {
   TabStore,
   isGuestPageTab,
   storablePageUrl,
-  tabGroupOf,
-  tabLayoutIds,
   tabMutationMeta,
   type TabAuthorization,
   type TabDatabase,
@@ -65,6 +67,7 @@ import {
   type TabWrite,
 } from "@opensteer/database";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
+import { keptPins, pinnedTabRefusal } from "./pinned-tabs.js";
 import type {
   PluginTabPort,
   PageTabsPort,
@@ -1054,6 +1057,7 @@ export class TabService implements TabServicePort {
     return {
       tabs: page,
       groups,
+      pinnedTabIds: pinnedTabIds(layout).filter((id) => page.some((tab) => tab.tabId === id)),
       nextCursor:
         start + page.length < filtered.length
           ? Buffer.from(
@@ -1352,8 +1356,9 @@ export class TabService implements TabServicePort {
       ownerId,
       tabIds,
       operationKey(actor, key),
-      async (tx, rows, _layout, replayedTabIds) => {
+      async (tx, rows, layout, replayedTabIds) => {
         const denied = (await this.options.deniedRows?.(actor, rows, tx)) ?? new Set<TabId>();
+        const kept = keptPins(actor, layout);
         for (const tabId of tabIds) {
           try {
             const row = rows.find((row) => row.id === tabId);
@@ -1367,6 +1372,7 @@ export class TabService implements TabServicePort {
             if (expectedGeneration !== undefined && row.generation !== expectedGeneration)
               conflict();
             await this.options.authorizeMembership(actor, tx);
+            if (kept.has(tabId)) throw pinnedTabRefusal("close");
             permitted.add(tabId);
             // A closed tab ends its page, whoever opened it and whatever holds it: the person
             // is told it closed, so nothing of it may go on running in the browser.
@@ -1378,7 +1384,7 @@ export class TabService implements TabServicePort {
               error: normalizeToolError({
                 code: error instanceof OpensteerError ? error.code : "internal_error",
                 message: error instanceof OpensteerError ? error.message : "Unable to close tab.",
-                next: null,
+                next: error instanceof OpensteerError ? (error.next ?? null) : null,
               }),
             });
           }
@@ -1662,18 +1668,25 @@ export class TabService implements TabServicePort {
     key: string,
     fingerprintInput: TabOrganizeInput = input,
   ): Promise<TabOrganizeResult & { layout: TabLayout }> {
-    TabOrganizeInputSchema.parse(input);
+    PersonTabOrganizeInputSchema.parse(input);
     const ownerId = owner(actor);
     const database = this.options.store.database;
+    if (input.pinned !== undefined && actor.kind !== "person")
+      throw refused("forbidden", "Only the person pins and unpins tabs.", "Leave pins to them.");
+    const admitted = this.#authorize(
+      actor,
+      [...input.tabIds, ...(input.beforeTabId ? [input.beforeTabId] : [])],
+      input.group && "groupId" in input.group ? [input.group.groupId] : [],
+    );
     const result = await this.options.store.organize(
       ownerId,
       input,
       operationKey(actor, key),
-      this.#authorize(
-        actor,
-        [...input.tabIds, ...(input.beforeTabId ? [input.beforeTabId] : [])],
-        input.group && "groupId" in input.group ? [input.group.groupId] : [],
-      ),
+      async (tx, rows, layout, replayed) => {
+        await admitted(tx, rows, layout, replayed);
+        const kept = keptPins(actor, layout);
+        if (!replayed && input.tabIds.some((id) => kept.has(id))) throw pinnedTabRefusal("move");
+      },
       fingerprintInput,
     );
     const meta = tabMutationMeta(result);

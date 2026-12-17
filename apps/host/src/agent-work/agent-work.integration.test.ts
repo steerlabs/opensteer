@@ -199,7 +199,7 @@ async function setUp(
     throw new Error("This fixture runs scripts by profile ID.");
   };
   const tabs: TabServicePort & Pick<BrowserToolPorts["tabs"], "bindBrowserScript"> = {
-    list: async () => ({ tabs: [], groups: [], nextCursor: null }),
+    list: async () => ({ tabs: [], groups: [], pinnedTabIds: [], nextCursor: null }),
     open: options.browserConnect?.open ?? unexpectedTabOperation,
     connectionTab: unexpectedTabOperation,
     bindBrowserScript: options.browserConnect?.bindBrowserScript ?? unexpectedTabOperation,

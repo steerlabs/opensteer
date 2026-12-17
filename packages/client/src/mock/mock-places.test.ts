@@ -1,8 +1,16 @@
-import { BrowserSurfaceIdSchema, DeviceIdSchema, type TabId } from "@opensteer/core";
+import {
+  BrowserSurfaceIdSchema,
+  DeviceIdSchema,
+  guestTabPinWords,
+  pinnedTabIds,
+  pinnedTabsFullWords,
+  pinnedTabsMax,
+  tabLayoutIds,
+  type TabId,
+} from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import { MockHostClient } from "./mock-host-client.js";
 import { unwrapRpcResult } from "../host/host-session-client.js";
-import { layoutTabIds } from "../host/tab-store.js";
 import { placeList } from "../host/places.js";
 import { runPages } from "../host/surfaces.js";
 
@@ -254,7 +262,7 @@ it("moves a mixed list of page, window, phone and app tabs through the tab comma
     expect(new Set(group.group.tabIds.map((id) => tabs.get(id)?.kind))).toEqual(
       new Set(["page", "window", "phone", "plugin"]),
     );
-    const order = () => layoutTabIds(client.getSnapshot().tabs.layout);
+    const order = () => tabLayoutIds(client.getSnapshot().tabs.layout);
     const loose = order().filter((id) => !group.group.tabIds.includes(id));
     const moved = loose[0]!;
     await client.organizeTabs({ tabIds: [moved], group: { groupId: group.group.groupId } });
@@ -458,6 +466,48 @@ it("draws a task's window and an owner view as the Home resolves them to a windo
 
 // Failure modes: the mock accepts an anchor the Host refuses, or keeps a group in place that
 // the Host moves, so a drop the sidebar offers lands differently against the real Host.
+it("keeps pins as the Host does: first, in order, up to the limit, and back where they were", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    await client.load();
+    const layout = () => client.getSnapshot().tabs.layout;
+    const rows = () => [...client.getSnapshot().tabs.rows.values()];
+    const pins = () => pinnedTabIds(layout());
+    const pin = (tabId: TabId, beforeTabId?: TabId) =>
+      client.organizeTabs({
+        group: null,
+        pinned: true,
+        tabIds: [tabId],
+        ...(beforeTabId ? { beforeTabId } : {}),
+      });
+    const named = (title: string) => rows().find((tab) => tab.title === title)!.tabId;
+    const [grouped, page, phone] = ["Launch plan", "Le Petit Jardin", "Pixel 7"].map(named);
+    expect(client.getSnapshot().tabPinsAvailable).toBe(true);
+    await pin(page!);
+    await pin(grouped!);
+    await pin(phone!, page!);
+    expect(pins()).toEqual([phone, page, grouped]);
+    expect(tabLayoutIds(layout()).slice(0, 3)).toEqual(pins());
+    await client.closeTabs([page!]);
+    expect(pins()).toEqual([phone, grouped]);
+    expect((await client.reopenTab(page!))?.tabId).toBe(page);
+    expect(pins()).toEqual([phone, page, grouped]);
+    await expect(
+      pin(rows().find((tab) => tab.kind === "page" && tab.profile === null)!.tabId),
+    ).rejects.toThrow(guestTabPinWords);
+    const profileId = rows().find((tab) => tab.kind === "page" && tab.profile)!.profile!.profileId;
+    const open = async (at: number) =>
+      (await client.openTab({ kind: "page", profileId, url: `https://${at}.example/` })).tabId;
+    while (pins().length < pinnedTabsMax) await pin(await open(pins().length));
+    await expect(pin(await open(99))).rejects.toThrow(pinnedTabsFullWords);
+    await client.organizeTabs({ group: null, pinned: false, tabIds: [phone!] });
+    expect(pins()).toHaveLength(pinnedTabsMax - 1);
+    expect(tabLayoutIds(layout()).at(-1)).toBe(phone);
+  } finally {
+    client.dispose();
+  }
+});
+
 it("organizes blocks as the Host does: a group's place, a whole group, a foreign anchor", async () => {
   const client = new MockHostClient({ latencyMs: 0 });
   try {
@@ -467,7 +517,7 @@ it("organizes blocks as the Host does: a group's place, a whole group, a foreign
     const group = layout().items.find((item) => item.kind === "group");
     if (group?.kind !== "group") throw new Error("Expected a seeded group");
     const [first, second] = group.group.tabIds;
-    const loose = layoutTabIds(layout()).filter((id) => !group.group.tabIds.includes(id));
+    const loose = tabLayoutIds(layout()).filter((id) => !group.group.tabIds.includes(id));
     // A loose tab before the group's first member lands just before the group.
     await client.organizeTabs({ tabIds: [loose.at(-1)!], group: null, beforeTabId: first });
     const at = shape().findIndex((item) => Array.isArray(item));
@@ -484,7 +534,7 @@ it("organizes blocks as the Host does: a group's place, a whole group, a foreign
     const members = group.group.tabIds.slice(1);
     await client.organizeTabs({ tabIds: members, group: { groupId: group.group.groupId } });
     expect(shape().at(-1)).toEqual(members);
-    expect(layoutTabIds(layout())).toHaveLength(new Set(layoutTabIds(layout())).size);
+    expect(tabLayoutIds(layout())).toHaveLength(new Set(tabLayoutIds(layout())).size);
   } finally {
     client.dispose();
   }

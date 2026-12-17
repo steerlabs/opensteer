@@ -18,6 +18,8 @@ const words = (label: string, done: string, happened: string): ScreenActionSpec<
 export const tabActionSpecs = {
   close: words("close this tab", "closed", "this tab closed"),
   move: words("move this tab", "moved", "this tab moved"),
+  pin: words("pin this tab", "pinned", "this tab was pinned"),
+  unpin: words("unpin this tab", "unpinned", "this tab was unpinned"),
   open: words("open this tab", "opened", "this tab opened"),
   reopen: words("reopen this tab", "reopened", "this tab reopened"),
   reopenLast: words("reopen a closed tab", "reopened", "a closed tab reopened"),

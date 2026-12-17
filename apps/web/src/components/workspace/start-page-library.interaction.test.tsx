@@ -283,9 +283,9 @@ describe("New tab's library", () => {
         }),
       );
     });
-    const unpin = await until("The tile's menu never offered Unpin", () =>
+    const unpin = await until("The tile's menu never offered to remove it", () =>
       [...document.querySelectorAll<HTMLElement>(".popover [role=menuitem]")].find(
-        (node) => node.textContent === "Unpin",
+        (node) => node.textContent === "Remove from Favorites",
       )!,
     );
     await click(unpin);
@@ -296,7 +296,7 @@ describe("New tab's library", () => {
     await until("The pinned shelf never left with its last pin", () => expect(pinned()).toBeNull());
   });
 
-  it("lets go of pins that are gone, keeps an away computer's, and says why Pin is off when full", async () => {
+  it("lets go of pins that are gone, keeps an away computer's, and says why nothing is added when full", async () => {
     const gone = pluginItemKey("plugin-removed");
     let away = "";
     const sites = Array.from({ length: startPagePinLimit - 2 }, (_, n) =>
@@ -326,7 +326,7 @@ describe("New tab's library", () => {
 
     const full = pinOf("Pixel 7", phones);
     expect(full.getAttribute("aria-disabled")).toBe("true");
-    expect(full.title).toBe(`You can pin up to ${startPagePinLimit}`);
+    expect(full.title).toBe(`You can have up to ${startPagePinLimit} favorites`);
     await click(full);
     expect(client.browserPreferences.pinnedItems).not.toContain(
       element<HTMLElement>(".start-tile[aria-label^='Pixel 7']", phones).dataset.itemKey,
@@ -345,11 +345,13 @@ describe("New tab's library", () => {
         }),
       );
     });
-    const pin = await until("The tile's menu never offered Pin", () =>
+    const pin = await until("The tile's menu never offered to add it", () =>
       element<HTMLButtonElement>(".popover [role=menuitem]"),
     );
     expect(pin.disabled).toBe(true);
-    expect(pin.textContent).toBe(`PinYou can pin up to ${startPagePinLimit}`);
+    expect(pin.textContent).toBe(
+      `Add to FavoritesYou can have up to ${startPagePinLimit} favorites`,
+    );
   });
 
   it("keeps cached apps visible on reopen without forgetting a new pin until a fresh read succeeds", async () => {
@@ -409,7 +411,7 @@ describe("New tab's library", () => {
 
     // Once the fresh read brings Mail, the kept pin draws in Pinned.
     await act(async () => pendingFresh.resolve([...initialApps, addedApp]));
-    await until("Mail never drew in Pinned after the fresh read", () =>
+    await until("Mail never drew in Favorites after the fresh read", () =>
       expect(tileNames(element<HTMLElement>("section[aria-labelledby$='-pinned']"))).toContain(
         "Mail",
       ),

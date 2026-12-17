@@ -1909,8 +1909,10 @@ export type DesktopAppLink = z.infer<typeof DesktopAppLinkSchema>;
 export const DesktopPersonalTabCommandSchema = z.union([
   DesktopWebLinkSchema,
   z.strictObject({
-    type: z.enum(["new-tab", "close-tab", "reopen-closed-tab", "next-tab", "previous-tab"]),
+    type: z.enum(["new-tab", "reopen-closed-tab", "next-tab", "previous-tab"]),
   }),
+  /** `held`: the key is being held down, not pressed again. */
+  z.strictObject({ type: z.literal("close-tab"), held: z.literal(true).optional() }),
   z.strictObject({ type: z.literal("select-tab"), index: z.number().int().min(1).max(9) }),
 ]);
 export type DesktopPersonalTabCommand = z.infer<typeof DesktopPersonalTabCommandSchema>;
@@ -2098,6 +2100,8 @@ export const DesktopBrowserPresentationEventSchema = z.discriminatedUnion("type"
     presentationId: DesktopBrowserPresentationIdSchema,
     revision: DesktopBrowserPresentationRevisionSchema,
     surfaceId: BrowserSurfaceIdSchema,
+    /** The key is being held down, not pressed again. */
+    held: z.literal(true).optional(),
   }),
   z.strictObject({
     type: z.literal("navigation"),

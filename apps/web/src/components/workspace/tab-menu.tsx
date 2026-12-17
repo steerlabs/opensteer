@@ -1,4 +1,13 @@
-import type { BrowserCommand, HostClient, PlaceItem } from "@opensteer/client/host";
+import {
+  isTabPinned,
+  pinRefusal,
+  pinTabInput,
+  tabTakesPin,
+  unpinTabInput,
+  type BrowserCommand,
+  type HostClient,
+  type PlaceItem,
+} from "@opensteer/client/host";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { useHostSelector, useTabLayout } from "@opensteer/client/react";
 import { deviceElsewhere } from "@opensteer/client/computers";
@@ -27,7 +36,7 @@ import { useWorkspace } from "./workspace-context.js";
 /**
  * One menu for every kind of tab: a page's own actions (Reload, Duplicate,
  * Open this page in…, Copy link) while this device views it, a window's Use on
- * this Mac, grouping, Close and Reopen. Closing only takes the tab off the list.
+ * this Mac, its pin, grouping, Close and Reopen. Closing only takes the tab off the list.
  */
 export function TabMenu({
   anchor,
@@ -55,6 +64,10 @@ export function TabMenu({
   const toast = useToast();
   const requestClose = useTabCloser();
   const tabId = place.key;
+  const pinnable = useHostSelector(hostClient, (snapshot) => tabTakesPin(snapshot, place.tab));
+  const pinned = isTabPinned(layout, tabId);
+  // Every pin's place is taken: said on the row, where it is still of use.
+  const full = pinRefusal(layout, place.tab);
   const groups = layout.items.flatMap((item) => (item.kind === "group" ? [item.group] : []));
   const currentGroup = groups.find((group) => group.tabIds.includes(tabId));
   const otherGroups = groups.filter((group) => group.groupId !== currentGroup?.groupId);
@@ -189,6 +202,23 @@ export function TabMenu({
       () => hostClient.organizeTabs({ tabIds: [tabId], group }),
     );
   };
+  const pinning: SurfaceMenuItem = {
+    detail: full ?? undefined,
+    disabled: full !== null,
+    icon: "pushpin",
+    label: pinned ? "Unpin tab" : "Pin tab",
+    onSelect: () =>
+      void act(
+        hostClient,
+        pinned
+          ? { label: "unpin this tab", done: "unpinned", happened: "this tab was unpinned" }
+          : { label: "pin this tab", done: "pinned", happened: "this tab was pinned" },
+        () =>
+          hostClient.organizeTabs(
+            pinned ? unpinTabInput(layout, tabId, "top") : pinTabInput(tabId),
+          ),
+      ).catch(failed),
+  };
   return (
     <Popover
       anchor={anchor}
@@ -227,37 +257,41 @@ export function TabMenu({
         </div>
       ) : null}
       <div className="picker__section">
-        <SurfaceSubmenuRow icon="plus" label="Add to group">
-          <div className="picker__section">
-            <SurfaceMenuRow
-              item={{ icon: "plus", label: "New group" }}
-              onChoose={() =>
-                void organize({ name: "New group", color: nextGroupColor(groups) }).then(
-                  (result) => onEditGroup(groupOf(result.groups, tabId)),
-                  failed,
-                )
-              }
-            />
-          </div>
-          {otherGroups.length > 0 ? (
+        {pinnable ? <SurfaceMenuRow item={pinning} onChoose={choose(pinning)} /> : null}
+        {/* A pin stands apart from the list and its groups. */}
+        {pinned ? null : (
+          <SurfaceSubmenuRow icon="plus" label="Add to group">
             <div className="picker__section">
-              {otherGroups.map((group) => (
-                <button
-                  className="picker__row"
-                  key={group.groupId}
-                  onClick={() => void organize({ groupId: group.groupId }).catch(failed)}
-                  role="menuitem"
-                  type="button"
-                >
-                  <span className="picker__check">
-                    <span className="tab-group-dot" style={tabGroupStyle(group.color)} />
-                  </span>
-                  <span className="picker__label">{group.name}</span>
-                </button>
-              ))}
+              <SurfaceMenuRow
+                item={{ icon: "plus", label: "New group" }}
+                onChoose={() =>
+                  void organize({ name: "New group", color: nextGroupColor(groups) }).then(
+                    (result) => onEditGroup(groupOf(result.groups, tabId)),
+                    failed,
+                  )
+                }
+              />
             </div>
-          ) : null}
-        </SurfaceSubmenuRow>
+            {otherGroups.length > 0 ? (
+              <div className="picker__section">
+                {otherGroups.map((group) => (
+                  <button
+                    className="picker__row"
+                    key={group.groupId}
+                    onClick={() => void organize({ groupId: group.groupId }).catch(failed)}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <span className="picker__check">
+                      <span className="tab-group-dot" style={tabGroupStyle(group.color)} />
+                    </span>
+                    <span className="picker__label">{group.name}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </SurfaceSubmenuRow>
+        )}
         {currentGroup ? (
           <SurfaceMenuRow
             item={{ icon: "browser", label: "Remove from group" }}

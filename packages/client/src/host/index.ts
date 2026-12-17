@@ -77,6 +77,7 @@ export { faviconInk, type FaviconInk } from "./favicon-ink.js";
 export * from "./navigation-input.js";
 export * from "./computer-view-retention.js";
 export * from "./action-review.js";
+export * from "./tab-pins.js";
 export * from "./tab-strip.js";
 export * from "./tab-store.js";
 export * from "./tabs-client.js";

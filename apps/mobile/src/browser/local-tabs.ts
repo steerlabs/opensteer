@@ -1,5 +1,5 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
-import { machineSelfRunnerId, type HostClient } from "@opensteer/client/host";
+import { keepPinnedTab, machineSelfRunnerId, type HostClient } from "@opensteer/client/host";
 import type { LocalTabDescriptor } from "@opensteer/protocol/tabs";
 import {
   BrowserProfileIdSchema,
@@ -468,6 +468,13 @@ export function bindLocalTabs(
     if (connected) update();
   }
   const unsubscribe = manager.onLocalSyncNeeded(update);
+  const stopEnded = manager.onLocalPageEnded((tabId) => {
+    if (!current() || !keepPinnedTab(client, RunnerIdSchema.parse(manager.runnerId), tabId))
+      return false;
+    watched.get(tabId)?.();
+    watched.delete(tabId);
+    return true;
+  });
   const detach = client.subscribe(connection);
   connected = client.getSnapshot().connection === "connected";
   update();
@@ -483,6 +490,7 @@ export function bindLocalTabs(
     acknowledged.clear();
     binding.starting.clear();
     unsubscribe();
+    stopEnded();
     for (const stop of watched.values()) stop();
     watched.clear();
     closeReceipts.clear();

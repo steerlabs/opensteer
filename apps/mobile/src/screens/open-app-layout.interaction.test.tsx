@@ -285,7 +285,7 @@ describe("New tab's one edge", () => {
         // Pinned, Recent, and the places, one under the next.
         const headings = all(container, '[data-testid="new-tab-heading"]');
         expect(headings.map((heading) => heading.textContent)).toEqual([
-          "Pinned",
+          "Favorites",
           "Recent",
           "Apps and devices",
         ]);

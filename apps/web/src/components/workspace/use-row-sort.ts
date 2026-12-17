@@ -6,9 +6,10 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { typingTarget } from "../../ui-utils.js";
 import { rowPositions, type RowMotion } from "./row-motion.js";
-import { nearestSlot, type SortGeometry, type SortSlot } from "./row-sort.js";
+import { nearestSlot, nearestTile, type SortGeometry, type SortSlot } from "./row-sort.js";
 import { snapTop } from "./scroll-edges.js";
 
 /** How far a press travels before it lifts the row, as Chrome waits before dragging a tab. */
@@ -17,6 +18,10 @@ const liftAfter = 6;
 const scrollMax = 18;
 /** How much of the way left to a whole row a gliding list goes each frame. */
 const glide = 0.3;
+/** How far outside the sidebar a lifted row is let go of rather than moved. */
+const awayAfter = 32;
+/** How long rows settle after one joins or leaves the shelf: until then the list moves under it. */
+const settling = 300;
 
 /** A row drag-and-drop moves or moves past: a `[data-motion-key]` child of the list. */
 export interface SortableRow {
@@ -51,7 +56,44 @@ export interface SortPlan<Model, Row extends SortableRow, Slot extends SortSlot,
   readonly undress?: (lifted: HTMLElement) => void;
 }
 
-/** A lift in progress: the list shows `model` as it was until the drop. */
+/**
+ * Tiles above the list, which a row can be dragged into, out of and among
+ * (⌘←/⌘→ from the keyboard): Tabs' pins. A row held over them is drawn and
+ * dragged as the tile it would become, and a tile held over the list as a row.
+ */
+export interface SortShelf<Model, Row extends SortableRow, Slot extends SortSlot, Move> {
+  readonly grid: RefObject<HTMLElement | null>;
+  readonly motion: RefObject<RowMotion | null>;
+  /** What stands between the tiles and the list: a row held past it changes sides. */
+  readonly divider: RefObject<HTMLElement | null>;
+  /** What holds both: it keeps its height during a drag, so nothing moves under the pointer. */
+  readonly section: RefObject<HTMLElement | null>;
+  /** The tiles' keys, in order. */
+  readonly tiles: (model: Model) => readonly string[];
+  /** Whether this kind of row is ever a tile. */
+  readonly takes: (row: Row) => boolean;
+  /** Why this row cannot be a tile now, in words for the person, or null when it can. */
+  readonly refusal: (key: string) => string | null;
+  /** Says it, when the row is dropped on the tiles all the same. */
+  readonly refused: (words: string) => void;
+  /** The model with the row on the other side, or the same model where it cannot go. */
+  readonly cross: (model: Model, key: string, to: SortZone) => Model;
+  /** What making `key` the tile at `index`, counted once it is one, asks for. */
+  readonly move: (tiles: readonly string[], key: string, index: number) => Move;
+  readonly words: (index: number, count: number) => string;
+  /** What dropping a tile in the list asks for, every slot being a new place for it, and its words. */
+  readonly leave: (pick: SortPick<Row>, slot: Slot) => Move;
+  readonly leaveWords: (pick: SortPick<Row>, slot: Slot) => string;
+}
+
+/** The two places a row can be held over and dropped in. */
+export type SortZone = "list" | "shelf";
+
+/**
+ * A lift in progress: the list shows `model` as it was until the drop, but for
+ * a row held on the other side of the shelf's divider, which stands there. On
+ * the shelf it has no row in the list, so `rows` is empty.
+ */
 export interface SortLift<Model, Row extends SortableRow> extends SortPick<Row> {
   readonly model: Model;
   readonly key: string;
@@ -65,32 +107,60 @@ export interface RowSortHandle {
   readonly held: () => boolean;
 }
 
-interface Drag<Row extends SortableRow, Slot extends SortSlot> {
+/** The list's rows as they stand at rest, the lifted one among them. */
+interface Geometry<Row extends SortableRow, Slot extends SortSlot> {
+  readonly pick: SortPick<Row>;
+  readonly elements: readonly HTMLElement[];
+  readonly slots: readonly Slot[];
+  /** The lifted row's centre where layout puts it, in the list's scrolled content. */
+  readonly centre: number;
+  /**
+   * How far the lifted row's centre is drawn: inside the list's rows, since
+   * a row drawn past them would lengthen what the list scrolls, and a drag
+   * at the foot would scroll on into empty space.
+   */
+  readonly reach: readonly [number, number];
+  readonly step: number;
+  readonly bounds: DOMRect;
+}
+
+/** The shelf's tiles as they stand at rest, the lifted one among them. */
+interface Tiles {
+  readonly keys: readonly string[];
+  readonly from: number;
+  readonly elements: readonly HTMLElement[];
+  /** Each tile's centre, from the grid's top left corner. */
+  readonly cells: readonly { readonly x: number; readonly y: number }[];
+  readonly step: number;
+  readonly bounds: DOMRect;
+  /** Where the section starts: a tile pulled far above it is let go of. */
+  readonly top: number;
+}
+
+interface Drag<Model, Row extends SortableRow, Slot extends SortSlot> {
   readonly pointerId: number;
+  /** The row or tile pressed. */
   readonly row: HTMLElement;
+  /** What holds the pointer while it is lifted: the list, as the pressed row may change sides. */
+  captor: HTMLElement | null;
   readonly key: string;
   readonly startX: number;
   readonly startY: number;
-  /** How far below the row's centre the press caught it. */
-  readonly grab: number;
+  /** How far right of and below its centre the press caught it; nothing once it changes shape. */
+  grabX: number;
+  grab: number;
   x: number;
   y: number;
   lifted: boolean;
-  geometry: {
-    readonly pick: SortPick<Row>;
-    readonly elements: readonly HTMLElement[];
-    readonly slots: readonly Slot[];
-    /** The lifted row's centre where layout puts it, in the list's scrolled content. */
-    readonly centre: number;
-    /**
-     * How far the lifted row's centre is drawn: inside the list's rows, since
-     * a row drawn past them would lengthen what the list scrolls, and a drag
-     * at the foot would scroll on into empty space.
-     */
-    readonly reach: readonly [number, number];
-    readonly step: number;
-    readonly bounds: DOMRect;
-  } | null;
+  /** The model as the row lifted, where it stood then, and where it is held now. */
+  model: Model;
+  home: SortZone;
+  zone: SortZone;
+  /** Until when the list may still be moving on its own under the lifted row. */
+  chase: number;
+  /** The shelf while the row is held on it, as `geometry` is the list while it is there. */
+  tiles: Tiles | null;
+  geometry: Geometry<Row, Slot> | null;
   slot: number;
   away: boolean;
   frame: number;
@@ -118,6 +188,9 @@ interface Drag<Row extends SortableRow, Slot extends SortSlot> {
  * neighbours move under it), so the drag lands the list on whole rows itself
  * whenever its scroll stops — a push at an edge, or the person's own scroll —
  * as the snap would: the drop then moves only the rows the new order moves.
+ *
+ * With a `shelf`, crossing over is the one other render of a drag: the model it
+ * shows then has the row on the other side.
  */
 export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot, Move>(input: {
   /** The order the list shows now. */
@@ -130,6 +203,8 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
   readonly snap: boolean;
   readonly list: RefObject<HTMLElement | null>;
   readonly motion: RefObject<RowMotion | null>;
+  /** The tiles above the list, where it has them and a row may join them now. */
+  readonly shelf?: SortShelf<Model, Row, Slot, Move> | null;
   /** Applies a move: the list shows it from the render this call is made in. */
   readonly send: (move: Move) => void;
   readonly announce: (words: string) => void;
@@ -138,23 +213,26 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
   readonly handle: RowSortHandle;
 } {
   const [lift, setLift] = useState<SortLift<Model, Row> | null>(null);
-  const latest = useRef(input);
-  latest.current = input;
-  const drag = useRef<Drag<Row, Slot> | null>(null);
+  const latest = useRef({ ...input, lift });
+  latest.current = { ...input, lift };
+  const drag = useRef<Drag<Model, Row, Slot> | null>(null);
   const refocus = useRef<string | null>(null);
 
   const finish = (commit: boolean) => {
+    // The release point decides, even when no frame has painted it yet: which side first.
+    if (commit) cross();
     const current = drag.current;
     if (!current) return;
     drag.current = null;
     current.stop.abort();
     cancelAnimationFrame(current.frame);
-    if (current.row.hasPointerCapture(current.pointerId))
-      current.row.releasePointerCapture(current.pointerId);
+    if (current.captor?.hasPointerCapture(current.pointerId))
+      current.captor.releasePointerCapture(current.pointerId);
     document.documentElement.removeAttribute("data-row-sorting");
-    const geometry = current.geometry;
-    const { list: listRef, motion, plan } = latest.current;
+    const { geometry, tiles } = current;
+    const { list: listRef, motion, plan, shelf = null } = latest.current;
     const list = listRef.current;
+    const grid = shelf?.grid.current ?? null;
     if (!current.lifted) return;
     // The click that ends a drag is not a click on the row.
     const swallow = (event: MouseEvent) => {
@@ -163,12 +241,11 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
     };
     window.addEventListener("click", swallow, { capture: true, once: true });
     setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
-    // The release point decides, even when no frame has painted it yet.
     if (commit && geometry && list) follow(current, geometry, list);
+    if (commit && tiles && grid) followTile(current, tiles, grid);
+    const refusal = commit ? refusedBy(current, shelf) : null;
     const chosen =
-      commit && geometry && !current.away
-        ? plan.move(geometry.pick, geometry.slots, current.slot)
-        : null;
+      commit && !current.away && refusal === null ? chosenMove(current, plan, shelf) : null;
     if (list) {
       const positions = rowPositions(list);
       // Released while its scroll moves, the list lands where that scroll was taking it,
@@ -178,27 +255,90 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
         current.aim ??
         (current.velocity && latest.current.snap ? landing(list, current.velocity) : null);
       if (aim !== null) list.scrollTop = aim;
-      motion.current?.hold(positions, chosen ? current.key : null);
-      list.removeAttribute("data-sorting");
+      motion.current?.hold(positions, chosen !== null && geometry ? current.key : null);
       list.style.minHeight = "";
-      for (const element of geometry?.elements ?? []) {
-        element.style.translate = "";
-        element.removeAttribute("data-sort");
-      }
-      if (geometry) plan.undress?.(geometry.elements[geometry.pick.from]!);
     }
-    if (chosen !== null && geometry)
-      latest.current.announce(plan.words(geometry.pick, geometry.slots[current.slot]!));
+    if (grid) shelf?.motion.current?.hold(rowPositions(grid), null);
+    settle(current, list, grid, plan);
+    const section = shelf?.section.current;
+    if (section) section.style.minHeight = section.style.maxHeight = "";
+    if (chosen !== null) latest.current.announce(dropWords(current, plan, shelf));
+    if (refusal !== null) shelf?.refused(refusal);
     setLift(null);
     if (chosen !== null) latest.current.send(chosen);
   };
 
-  const paint = () => {
+  /**
+   * Draws the row on the side of the shelf's divider it is now held: a row past
+   * it becomes a tile, and a tile past it a row. The divider's own height
+   * apart, so it never flickers between the two. True when it has changed
+   * sides, with everything placed for the new one.
+   */
+  const cross = (): boolean => {
     const current = drag.current;
-    const geometry = current?.geometry;
+    const { list, motion, plan, shelf } = latest.current;
+    const bar = shelf?.divider.current?.getBoundingClientRect();
+    if (!current || !shelf || !bar || !list.current) return false;
+    const shown = current.tiles ?? current.geometry;
+    if (!shown || beside(current, shown.bounds)) return false;
+    const { geometry } = current;
+    if (geometry && !shelf.takes(geometry.pick.rows[geometry.pick.from]!)) return false;
+    // With no tiles yet, all of the divider but its foot is where the first one is dropped.
+    const first = shelf.tiles(current.model).length === 0;
+    const zone: SortZone =
+      current.zone === "shelf"
+        ? current.y > bar.bottom
+          ? "list"
+          : "shelf"
+        : current.y < (first ? bar.bottom - bar.height / 4 : bar.top + bar.height / 2)
+          ? "shelf"
+          : "list";
+    if (zone === current.zone) return false;
+    if (zone === "shelf" && shelf.refusal(current.key) !== null) return false;
+    const model =
+      zone === current.home ? current.model : shelf.cross(current.model, current.key, zone);
+    if (zone !== current.home && model === current.model) return false;
+    const pick = zone === "list" ? plan.pick(model, current.key) : { rows: [], from: -1 };
+    if (!pick) return false;
+    const grid = shelf.grid.current;
+    motion.current?.hold(rowPositions(list.current), null);
+    if (grid) shelf.motion.current?.hold(rowPositions(grid), null);
+    settle(current, list.current, grid, plan);
+    list.current.style.minHeight = "";
+    current.zone = zone;
+    current.tiles = null;
+    current.geometry = null;
+    current.slot = -1;
+    current.away = false;
+    current.velocity = 0;
+    current.aim = null;
+    current.grab = 0;
+    current.grabX = 0;
+    current.chase = performance.now() + settling;
+    // Committed at once, so no frame shows the row on neither side.
+    flushSync(() => setLift({ ...pick, model, key: current.key }));
+    return true;
+  };
+
+  const paint = () => {
+    if (drag.current) drag.current.frame = 0;
+    if (!cross()) draw();
+  };
+
+  /** Puts the lifted row, and all that makes way for it, where the pointer has them now. */
+  const draw = () => {
+    const current = drag.current;
+    if (!current) return;
+    const { geometry, tiles } = current;
     const list = latest.current.list.current;
-    if (!current || !geometry || !list) return;
-    current.frame = 0;
+    const grid = latest.current.shelf?.grid.current;
+    const chasing = performance.now() < current.chase;
+    if (tiles && grid) {
+      followTile(current, tiles, grid);
+      if (chasing) schedule();
+      return;
+    }
+    if (!geometry || !list) return;
     // A lifted row pushed past the list's edge scrolls it, faster the further it is
     // pushed (as Chrome's vertical tabs do); a row grabbed at the edge does not.
     const view = list.getBoundingClientRect();
@@ -234,7 +374,7 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
     }
     follow(current, geometry, list);
     const moving = speed ? current.velocity !== 0 : current.aim !== null;
-    if (moving) current.frame = requestAnimationFrame(paint);
+    if (moving || chasing) schedule();
   };
 
   /** A scroll of the person's own that stopped between rows lands on whole rows, gliding. */
@@ -260,8 +400,8 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
    * row from the pointer.
    */
   const follow = (
-    current: Drag<Row, Slot>,
-    geometry: NonNullable<Drag<Row, Slot>["geometry"]>,
+    current: Drag<Model, Row, Slot>,
+    geometry: Geometry<Row, Slot>,
     list: HTMLElement,
   ) => {
     const origin = list.getBoundingClientRect().top + list.clientTop - list.scrollTop;
@@ -269,7 +409,7 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
     const [first, last] = geometry.reach;
     const dy = Math.min(Math.max(centre, first), last) - geometry.centre;
     geometry.elements[geometry.pick.from]!.style.translate = `0 ${dy}px`;
-    const away = current.x < geometry.bounds.left - 32 || current.x > geometry.bounds.right + 32;
+    const away = beside(current, geometry.bounds);
     const plan = latest.current.plan;
     const slot = away
       ? plan.home(geometry.pick, geometry.slots)
@@ -280,40 +420,92 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
     arrange(geometry, slot, away, plan);
   };
 
+  /** The same for a tile on the shelf: under the pointer both ways, the others closing up. */
+  const followTile = (current: Drag<Model, Row, Slot>, tiles: Tiles, grid: HTMLElement) => {
+    const box = grid.getBoundingClientRect();
+    const x = current.x - current.grabX - box.left;
+    const y = current.y - current.grab - box.top;
+    const rest = tiles.cells[tiles.from]!;
+    tiles.elements[tiles.from]!.style.translate = `${x - rest.x}px ${y - rest.y}px`;
+    const away = beside(current, tiles.bounds) || current.y < tiles.top - awayAfter;
+    const slot = away
+      ? tiles.from
+      : nearestTile(tiles.cells, Math.max(current.slot, 0), x, y, tiles.step);
+    if (slot === current.slot && away === current.away) return;
+    current.slot = slot;
+    current.away = away;
+    arrangeTiles(tiles, slot, away);
+  };
+
   const schedule = () => {
     const current = drag.current;
-    if (current && current.geometry && current.frame === 0)
+    if (current && (current.geometry || current.tiles) && current.frame === 0)
       current.frame = requestAnimationFrame(paint);
   };
 
-  const begin = (current: Drag<Row, Slot>) => {
-    const { model, plan } = latest.current;
+  const begin = (current: Drag<Model, Row, Slot>) => {
+    const { model, plan, shelf } = latest.current;
+    const list = latest.current.list.current;
     const pick = plan.pick(model, current.key);
-    if (!pick) {
+    const tiled = !pick && shelf?.tiles(model).includes(current.key) === true;
+    if (!list || !(pick || tiled)) {
       finish(false);
       return;
     }
     current.lifted = true;
-    current.row.setPointerCapture(current.pointerId);
+    current.model = model;
+    current.home = current.zone = tiled ? "shelf" : "list";
+    current.captor = list;
+    list.setPointerCapture(current.pointerId);
     // A row still sliding from the last reorder lands now, so it sits exactly under the pointer.
     for (const animation of current.row.getAnimations())
       if (animation.id === "row-motion") animation.finish();
     // The list keeps its height while a row is lifted: rows folding away never
     // shorten it, so nothing below moves and the list has nothing to scroll. Its
     // exact height: a rounded one would resize it, and refit its window under the pointer.
-    const list = latest.current.list.current;
-    if (list) list.style.minHeight = `${list.getBoundingClientRect().height}px`;
+    list.style.minHeight = `${list.getBoundingClientRect().height}px`;
+    // What holds the shelf keeps its own too, so a row changing sides moves nothing around it.
+    const section = shelf?.section.current;
+    if (section)
+      section.style.minHeight =
+        section.style.maxHeight = `${section.getBoundingClientRect().height}px`;
+    const { signal } = current.stop;
+    // However the list scrolls, the row stays under the pointer, and a snapping list lands on whole rows.
+    list.addEventListener("scroll", schedule, { signal });
+    list.addEventListener("scrollend", rested, { signal });
+    list.addEventListener(
+      "lostpointercapture",
+      () => {
+        if (drag.current === current) finish(false);
+      },
+      { signal },
+    );
     // A drag moves a row, never selects the text it passes.
     window.getSelection()?.removeAllRanges();
     document.documentElement.setAttribute("data-row-sorting", "");
-    setLift({ ...pick, model, key: current.key });
+    setLift({ ...(pick ?? { rows: [], from: -1 }), model, key: current.key });
   };
 
   // Measured once the lift has rendered (rows it folds away gone), before it paints.
   useLayoutEffect(() => {
     const current = drag.current;
     const list = input.list.current;
-    if (!lift || !current || current.geometry || !list) return;
+    if (!lift || !current || current.geometry || current.tiles || !list) return;
+    if (current.zone === "shelf") {
+      const { shelf } = latest.current;
+      const grid = shelf?.grid.current;
+      const tiles =
+        shelf && grid
+          ? tilesOf(grid, shelf.tiles(lift.model), lift.key, list, shelf.section.current ?? grid)
+          : null;
+      if (!grid || !tiles) return finish(false);
+      current.tiles = tiles;
+      current.slot = tiles.from;
+      grid.setAttribute("data-sorting", "");
+      arrangeTiles(tiles, tiles.from, false);
+      draw();
+      return;
+    }
     const elements = lift.rows.map((row) =>
       list.querySelector<HTMLElement>(`:scope > [data-motion-key="${CSS.escape(row.key)}"]`),
     );
@@ -343,13 +535,10 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
       bounds: (list.closest("nav") ?? list).getBoundingClientRect(),
     };
     current.slot = plan.home(lift, slots);
-    // However the list scrolls, the row stays under the pointer, and a snapping list lands on whole rows.
-    list.addEventListener("scroll", schedule, { signal: current.stop.signal });
-    list.addEventListener("scrollend", rested, { signal: current.stop.signal });
     list.setAttribute("data-sorting", "");
     present[from]!.setAttribute("data-sort", "lifted");
     arrange(current.geometry, current.slot, false, plan);
-    paint();
+    draw();
   }, [lift, input.list]);
 
   // A keyboard move keeps the moved row focused (the list re-sorted it under the focus);
@@ -359,7 +548,10 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
     const list = input.list.current;
     if (!key || !list) return;
     refocus.current = null;
-    const row = list.querySelector<HTMLElement>(`:scope > [data-motion-key="${CSS.escape(key)}"]`);
+    const at = `:scope > [data-motion-key="${CSS.escape(key)}"]`;
+    const row =
+      list.querySelector<HTMLElement>(at) ??
+      input.shelf?.grid.current?.querySelector<HTMLElement>(at);
     const target = row?.querySelector<HTMLElement>(latest.current.grip);
     if (target && document.activeElement !== target) target.focus({ preventScroll: true });
   });
@@ -370,19 +562,24 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
       if (event.button !== 0 || event.pointerType === "touch") return;
       if (!(event.target as Element).closest(latest.current.grip)) return;
       const stop = new AbortController();
-      const current: Drag<Row, Slot> = {
+      const box = event.currentTarget.getBoundingClientRect();
+      const current: Drag<Model, Row, Slot> = {
         pointerId: event.pointerId,
         row: event.currentTarget,
+        captor: null,
         key,
         startX: event.clientX,
         startY: event.clientY,
-        grab: (() => {
-          const box = event.currentTarget.getBoundingClientRect();
-          return event.clientY - (box.top + box.height / 2);
-        })(),
+        grabX: event.clientX - (box.left + box.width / 2),
+        grab: event.clientY - (box.top + box.height / 2),
         x: event.clientX,
         y: event.clientY,
         lifted: false,
+        model: latest.current.model,
+        home: "list",
+        zone: "list",
+        chase: 0,
+        tiles: null,
         geometry: null,
         slot: -1,
         away: false,
@@ -437,21 +634,28 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
         { capture: true, signal: stop.signal },
       );
       window.addEventListener("blur", () => finish(false), options);
-      current.row.addEventListener(
-        "lostpointercapture",
-        () => {
-          if (drag.current === current && current.lifted) finish(false);
-        },
-        options,
-      );
     },
     keyMove: (event, key) => {
       if (!latest.current.movable || drag.current || typingTarget(event.target)) return;
-      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      const { model, plan, shelf } = latest.current;
+      const tiles = shelf?.tiles(model) ?? [];
+      const tile = tiles.indexOf(key);
+      // Tiles run across, so their own keys do too.
+      const keys = tile < 0 ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+      if (!keys.includes(event.key)) return;
       event.preventDefault();
       event.stopPropagation();
-      const { model, plan } = latest.current;
+      if (shelf && tile >= 0) {
+        const to = tile + (event.key === "ArrowLeft" ? -1 : 1);
+        if (to < 0 || to >= tiles.length) return;
+        refocus.current = key;
+        const grid = shelf.grid.current;
+        if (grid) shelf.motion.current?.hold(rowPositions(grid), null);
+        latest.current.announce(shelf.words(to, tiles.length));
+        latest.current.send(shelf.move(tiles, key, to));
+        return;
+      }
       const pick = plan.pick(model, key);
       if (!pick) return;
       // One step to the next place that moves the row; onto a row is a drop's alone.
@@ -476,6 +680,108 @@ export function useRowSort<Model, Row extends SortableRow, Slot extends SortSlot
   return { lift, handle };
 }
 
+/** The tiles as they stand, with the lifted one among them, or null when one is not drawn. */
+function tilesOf(
+  grid: HTMLElement,
+  keys: readonly string[],
+  lifted: string,
+  list: HTMLElement,
+  section: HTMLElement,
+): Tiles | null {
+  const elements = keys.flatMap((key) => {
+    const tile = grid.querySelector<HTMLElement>(`:scope > [data-motion-key="${CSS.escape(key)}"]`);
+    return tile ? [tile] : [];
+  });
+  const from = keys.indexOf(lifted);
+  if (from < 0 || elements.length !== keys.length) return null;
+  return {
+    keys,
+    from,
+    elements,
+    cells: elements.map((tile) => ({
+      x: tile.offsetLeft + tile.offsetWidth / 2,
+      y: tile.offsetTop + tile.offsetHeight / 2,
+    })),
+    step: elements[from]!.offsetWidth,
+    bounds: (list.closest("nav") ?? section).getBoundingClientRect(),
+    top: section.getBoundingClientRect().top,
+  };
+}
+
+/** Whether the pointer is off to the side of the sidebar, where a drop moves nothing. */
+function beside(current: { readonly x: number }, bounds: DOMRect): boolean {
+  return current.x < bounds.left - awayAfter || current.x > bounds.right + awayAfter;
+}
+
+/** What the drop asks for, or null when the row would stay where it was. */
+function chosenMove<Model, Row extends SortableRow, Slot extends SortSlot, Move>(
+  { geometry, home, key, slot, tiles }: Drag<Model, Row, Slot>,
+  plan: SortPlan<Model, Row, Slot, Move>,
+  shelf: SortShelf<Model, Row, Slot, Move> | null,
+): Move | null {
+  if (tiles)
+    return !shelf || (home === "shelf" && slot === tiles.from)
+      ? null
+      : shelf.move(tiles.keys, key, slot);
+  if (!geometry) return null;
+  if (home === "list" || !shelf) return plan.move(geometry.pick, geometry.slots, slot);
+  return shelf.leave(geometry.pick, geometry.slots[slot]!);
+}
+
+/** Why a row dropped on the shelf is no tile, or null when it was not dropped there. */
+function refusedBy<Model, Row extends SortableRow, Slot extends SortSlot, Move>(
+  { away, geometry, key, y }: Drag<Model, Row, Slot>,
+  shelf: SortShelf<Model, Row, Slot, Move> | null,
+): string | null {
+  const bar = shelf?.divider.current?.getBoundingClientRect();
+  if (!shelf || !bar || !geometry || away || y >= bar.top) return null;
+  return shelf.takes(geometry.pick.rows[geometry.pick.from]!) ? shelf.refusal(key) : null;
+}
+
+/** Where the row was dropped, in words, for the live region. */
+function dropWords<Model, Row extends SortableRow, Slot extends SortSlot, Move>(
+  { geometry, home, slot, tiles }: Drag<Model, Row, Slot>,
+  plan: SortPlan<Model, Row, Slot, Move>,
+  shelf: SortShelf<Model, Row, Slot, Move> | null,
+): string {
+  if (tiles) return shelf?.words(slot, tiles.keys.length) ?? "";
+  if (!geometry) return "";
+  const at = geometry.slots[slot]!;
+  return home === "shelf" && shelf
+    ? shelf.leaveWords(geometry.pick, at)
+    : plan.words(geometry.pick, at);
+}
+
+/** Takes the drag's looks and shifts off everything it moved, and ends both sides' sorting. */
+function settle<Model, Row extends SortableRow, Slot extends SortSlot, Move>(
+  { geometry, tiles }: Drag<Model, Row, Slot>,
+  list: HTMLElement | null,
+  grid: HTMLElement | null,
+  plan: SortPlan<Model, Row, Slot, Move>,
+): void {
+  list?.removeAttribute("data-sorting");
+  grid?.removeAttribute("data-sorting");
+  for (const element of (tiles ?? geometry)?.elements ?? []) {
+    element.style.translate = "";
+    element.removeAttribute("data-sort");
+  }
+  if (geometry) plan.undress?.(geometry.elements[geometry.pick.from]!);
+}
+
+/** Stands every tile where the lifted one at `slot` puts it, reading order kept. */
+function arrangeTiles({ cells, elements, from }: Tiles, slot: number, away: boolean): void {
+  const gap = away ? from : slot;
+  for (const [index, element] of elements.entries()) {
+    if (index === from) continue;
+    const rest = index > from ? index - 1 : index;
+    const to = cells[rest >= gap ? rest + 1 : rest]!;
+    const at = cells[index]!;
+    const [x, y] = [to.x - at.x, to.y - at.y];
+    element.style.translate = x || y ? `${x}px ${y}px` : "";
+  }
+  elements[from]!.dataset.sort = away ? "away" : "lifted";
+}
+
 /**
  * The whole row a list scrolling `velocity` a frame comes to rest at, gliding
  * on as `paint` does: of those ahead of it, the one nearest where that glide
@@ -486,8 +792,8 @@ function landing(list: HTMLElement, velocity: number): number {
 }
 
 /** A glide the person's own scroll has moved the list under gives way to it: its end lands the list. */
-function giveWay<Row extends SortableRow, Slot extends SortSlot>(
-  current: Drag<Row, Slot>,
+function giveWay(
+  current: { aim: number | null; velocity: number; readonly wrote: number },
   list: HTMLElement,
 ): void {
   if (current.aim === null || Math.abs(list.scrollTop - current.wrote) <= 0.5) return;
@@ -501,7 +807,7 @@ function giveWay<Row extends SortableRow, Slot extends SortSlot>(
  * it would land, and a row it would drop onto lights up.
  */
 function arrange<Model, Row extends SortableRow, Slot extends SortSlot, Move>(
-  geometry: NonNullable<Drag<Row, Slot>["geometry"]>,
+  geometry: Geometry<Row, Slot>,
   slot: number,
   away: boolean,
   plan: SortPlan<Model, Row, Slot, Move>,

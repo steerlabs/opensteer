@@ -534,6 +534,7 @@ describe("Host signing keys", () => {
           "browser-control-retarget-v1",
           "browser-search-suggestions-v1",
           "tab-reopen-v1",
+          "tab-pins-v1",
           "browser-profile-manage-v1",
         ],
       });
@@ -689,6 +690,7 @@ describe("Host signing keys", () => {
           "browser-control-retarget-v1",
           "browser-search-suggestions-v1",
           "tab-reopen-v1",
+          "tab-pins-v1",
           "browser-profile-manage-v1",
           "native-oauth",
           "personal-session-header",
