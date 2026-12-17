@@ -331,6 +331,42 @@ it("applies a retried setup's choices to a device an earlier enrollment already 
   }
 });
 
+it("only narrows a device a retried setup finds already on, and opens one that is off whole", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  try {
+    const id = client
+      .getSnapshot()
+      .machines.find((entry) => entry.access && entry.ownership === "mine")!.id;
+    const access = () => client.getSnapshot().machines.find((entry) => entry.id === id)!.access!;
+    const set = (policy: object) =>
+      client.updateMachineAccess({
+        runnerId: id,
+        expectedRevision: access().revision,
+        policy: { ...access().policy, ...policy },
+      });
+    const all = { browser: true, apps: true, files: true };
+    // Files were turned off in Devices, and the device left on.
+    await set({ use: true, browser: true, apps: true, reach: "nobody", commands: false });
+    const { revision } = access();
+    await expect(applyDeviceAccess(client, id, all)).resolves.toMatchObject({
+      use: true,
+      apps: true,
+      files: false,
+    });
+    expect(access().revision).toBe(revision);
+    await expect(applyDeviceAccess(client, id, { ...all, apps: false })).resolves.toMatchObject({
+      use: true,
+      browser: true,
+      apps: false,
+      files: false,
+    });
+    await set({ use: false });
+    await expect(applyDeviceAccess(client, id, all)).resolves.toMatchObject({ use: true, ...all });
+  } finally {
+    client.dispose();
+  }
+});
+
 it("keeps a screen Device independent from its Mac across CAS detach, reattach and removal", async () => {
   const client = new MockHostClient({ latencyMs: 0, iphoneScreen: "ready" });
   try {

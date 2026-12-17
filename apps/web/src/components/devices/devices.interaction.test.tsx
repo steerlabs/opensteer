@@ -287,11 +287,8 @@ it("keeps Add and Change off while a retry on a joined computer saves its choice
 });
 
 it("changes nothing on a joined computer it finds already on, and says where to look", async () => {
+  // macOS allows nothing yet, as a Mac that just joined.
   const setup = await attach({ remote: "connect", runnerId: null, rules: true });
-  setup.bridge.computerUsePermissionsGet = async () => ({
-    accessibility: "granted",
-    screenRecording: "granted",
-  });
   // The first attempt joins, then its first save is refused, leaving the computer off.
   vi.spyOn(setup.host, "setAccess").mockRejectedValueOnce(new Error("No answer"));
   await render(setup);
@@ -300,13 +297,15 @@ it("changes nothing on a joined computer it finds already on, and says where to 
   await vi.waitFor(() => expect(button("Add this computer").disabled).toBe(false), {
     timeout: 3_000,
   });
-  // Meanwhile it is turned on from Devices.
+  // Meanwhile it is turned on from Devices, without apps.
   const joined = DeviceIdSchema.parse(
     setup.host.getSnapshot().machines.find((machine) => machine.name === "Preview MacBook")!.id,
   );
   await act(async () => {
+    await setup.host.setAccess({ kind: "apps", deviceId: joined, rule: "refuse" });
     await setup.host.setAccess({ kind: "device", deviceId: joined, access: "ask" });
   });
+  expect(container().querySelector(".join-access__summary")?.textContent).toBe("Full access");
   const before = (await setup.host.getAccess()).devices.find((d) => d.deviceId === joined);
   const save = vi.spyOn(setup.host, "setAccess");
   save.mockClear();
@@ -317,6 +316,46 @@ it("changes nothing on a joined computer it finds already on, and says where to 
   );
   expect(save).not.toHaveBeenCalled();
   expect((await setup.host.getAccess()).devices.find((d) => d.deviceId === joined)).toEqual(before);
+  // What it holds, not the choices that were never applied; and macOS isn't asked for those.
+  expect(container().querySelector(".join-access__summary")?.textContent).toBe("Custom");
+  expect(container().textContent).not.toContain("Allow Computer Use");
+});
+
+it("keeps what was turned off on a computer already on, on a Home without access rules", async () => {
+  const setup = await attach({ remote: "connect", runnerId: null });
+  // The first attempt joins, then can't read what the computer allows.
+  const refresh = setup.host.refresh.bind(setup.host);
+  const reads = vi.spyOn(setup.host, "refresh").mockRejectedValue(new Error("No answer"));
+  await render(setup);
+  await waitForText("Add this computer to", "the setup step");
+  await act(async () => button("Add this computer").click());
+  await waitForText("This computer isn’t added yet", "the setup bar");
+  reads.mockImplementation(refresh);
+  const joined = () =>
+    setup.host.getSnapshot().machines.find((machine) => machine.name === "Preview MacBook")!;
+  // Meanwhile it is turned on from Devices with only the browser.
+  await act(async () => {
+    const { policy, revision } = joined().access!;
+    await setup.host.updateMachineAccess({
+      deviceId: joined().id,
+      expectedRevision: revision,
+      policy: {
+        ...policy,
+        use: true,
+        browser: true,
+        apps: false,
+        reach: "nobody",
+        commands: false,
+      },
+    });
+  });
+  const before = joined().access;
+  await act(async () => button("Add this computer").click());
+  await waitForText("Add this computer to", "the setup step again");
+  await act(async () => button("Add this computer").click());
+  await waitForText("Added", "the computer added in place");
+  expect(joined().access).toEqual(before);
+  expect(container().textContent).not.toContain("Allow Computer Use");
 });
 
 it("opens the workspace with the fix when Home's Remote access is off, minting nothing", async () => {

@@ -13,6 +13,7 @@ import {
   type JoinDeviceRow,
 } from "@opensteer/client/computers";
 import { AccessPanel } from "../access/access-panel.js";
+import { useAccessRead } from "../access/editor.js";
 import { accessSummary } from "../access/access-panel-model.js";
 import { setupAppSource, setupFolderPicker, useAccessDraft } from "../access/setup.js";
 import { useShell } from "../app-shell.js";
@@ -110,6 +111,13 @@ function AddComputer({
   const accessId = useId();
   const dialogId = useId();
   const phase = device.step === "ready" ? "added" : device.settingUp ? "adding" : "new";
+  // Once added, what the Home holds for this computer, never the draft: it may have been on
+  // already, or changed in Devices since.
+  const access = useAccessRead(hostClient);
+  const shown =
+    phase === "added"
+      ? access.data?.devices.find((entry) => entry.deviceId === device.machineId)
+      : target;
   const name = device.machine?.name ?? device.choice?.name ?? device.computerName;
   // A Cloud Computer or a server the agents run on is On or Not responding, never asleep.
   const rows = joinDeviceRows(snapshot.machines, device.machineId, {
@@ -213,7 +221,7 @@ function AddComputer({
             type="button"
           >
             <Icon name="shield" />
-            <span className="join-access__summary">{accessSummary(target)}</span>
+            <span className="join-access__summary">{shown ? accessSummary(shown) : null}</span>
             <span className="join-access__change">Change</span>
             <Icon name="chevron-right" />
           </button>

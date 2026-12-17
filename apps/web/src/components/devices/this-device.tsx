@@ -191,6 +191,9 @@ export function useThisDeviceLifecycle(input: {
       setNotice(null);
       // Held until setup lands on its next screen, so nothing on this one changes meanwhile.
       setSettingUp(true);
+      // What decides the macOS step: a Home without access rules answers with what it allows.
+      let allowed = next.access;
+      let alreadyOn = false;
       try {
         const result = await setUpThisDevice(
           {
@@ -226,11 +229,12 @@ export function useThisDeviceLifecycle(input: {
             },
             applyAccess: async (runnerId, access) => {
               if (!next.rules) {
-                await applyDeviceAccess(hostClient, runnerId, access);
+                allowed = await applyDeviceAccess(hostClient, runnerId, access);
                 return;
               }
               await applySetupRules(hostClient, next.rules, runnerId).catch((error: unknown) => {
                 if (!(error instanceof AlreadyOn)) throw error;
+                alreadyOn = true;
                 setNotice(error.words);
               });
             },
@@ -247,12 +251,17 @@ export function useThisDeviceLifecycle(input: {
         // Notifications start on; the first one is what asks the system to allow them.
         if (deviceNotificationsOn(deploymentId))
           void bridge.testNotification().catch(() => undefined);
+        // Nothing chosen here was applied, so nothing here asks macOS for it.
+        if (alreadyOn) {
+          goTo("ready");
+          return;
+        }
         // macOS's own permissions follow only where they are still missing for what was allowed.
         const target = next.rules?.devices[0];
         const apps = target
           ? target.access !== "none" && target.apps?.rule !== "refuse"
-          : next.access.apps;
-        const files = !target && next.access.files;
+          : allowed.apps;
+        const files = !target && allowed.files;
         const grants =
           localStatus?.platform === "macos" && (apps || files)
             ? await readMacosGrants(bridge)

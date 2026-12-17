@@ -125,6 +125,27 @@ describe("Set up this phone", () => {
     });
   });
 
+  it("leaves off what was turned off on a phone already on, and says so", async () => {
+    const { controller } = fakeController({});
+    const hostClient = host(true);
+    const { access } = hostClient.getSnapshot().machines[0]!;
+    await hostClient.updateMachineAccess({
+      deviceId: "rnr_phone",
+      expectedRevision: access!.revision,
+      policy: { ...access!.policy, use: true, browser: false },
+    });
+    const state = await new PhoneSetup(draft).run({
+      controller,
+      deploymentId,
+      draft,
+      hostClient,
+      notifications: { choose: async () => "on" as const },
+    });
+    expect(state.phase.kind).toBe("ready");
+    expect(state.browser).toBe("off");
+    expect(hostClient.getSnapshot().machines[0]!.access!.policy.browser).toBe(false);
+  });
+
   it("applies Notifications Off without a prompt, and reads back how it settled", async () => {
     const { controller } = fakeController({});
     const off = { ...draft, apps: {}, notifications: false };
