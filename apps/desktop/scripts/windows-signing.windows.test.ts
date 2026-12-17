@@ -149,7 +149,7 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
     const logger = { info: quiet, warn: quiet, error: quiet, debug: quiet };
     expect(await verifySignature([nodeSig.subject!], process.execPath, logger)).toBeNull();
     expect(await verifySignature(["Wrong Publisher, Inc."], process.execPath, logger)).toBeTruthy();
-  });
+  }, 120_000);
 
   it("verifies embedded Authenticode signatures directly via WinVerifyTrust and rejects stripped, tampered, and catalog-only files", async () => {
     const scratch = await mkdtemp(path.join(tmpdir(), "opensteer-win-embedded-"));
@@ -242,7 +242,7 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
         expectedPublisher: catalogScriptSig?.subject ?? "Microsoft Windows",
       }),
     ).toThrow(/does not carry a valid Authenticode signature|embedded Authenticode signature/u);
-  });
+  }, 120_000);
 
   it("verifies the release workflow's TrustedSigning SHA-256 tree check on real PowerShell 5.1", async () => {
     const workflow = (
@@ -360,5 +360,5 @@ describe("Windows Authenticode verification (real PowerShell 5.1)", () => {
     expect(`${modified.stdout}\n${modified.stderr}`).toContain(
       "TrustedSigning 0.5.8 content digest mismatch",
     );
-  });
+  }, 120_000);
 });

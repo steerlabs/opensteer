@@ -511,7 +511,7 @@ async function main(): Promise<void> {
     );
 
     await removeDirectory(output);
-    await rename(staging, output);
+    await renameDirectory(staging, output);
     if (releaseIdentity) {
       await replacePrivateFileAtomically(
         `${output}.provenance.json`,
@@ -1990,7 +1990,24 @@ async function buildGo(options: {
 async function removeDirectory(directory: string): Promise<void> {
   // A finished bundle is read-only by design, so make it removable first.
   await allowOwnerWrites(directory).catch(() => undefined);
-  await rm(directory, { force: true, recursive: true });
+  await rm(directory, { force: true, recursive: true, maxRetries: 6, retryDelay: 250 });
+}
+
+async function renameDirectory(source: string, target: string): Promise<void> {
+  // On Windows, Defender or teardown handles right after probing staged executables
+  // can transiently reject directory renames with EPERM/EBUSY/EACCES.
+  const maxAttempts = process.platform === "win32" ? 12 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await rename(source, target);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      const retryable = code === "EPERM" || code === "EBUSY" || code === "EACCES";
+      if (!retryable || attempt === maxAttempts) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(250 * attempt, 1_000)));
+    }
+  }
 }
 
 async function allowOwnerWrites(target: string): Promise<void> {
