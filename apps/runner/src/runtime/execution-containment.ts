@@ -288,6 +288,7 @@ export class ExecutionContainment {
   readonly #installation: string;
   readonly #list: ProcessLister | undefined;
   readonly #probeAlive: ProcessProbe | undefined;
+  readonly #supervisorPids: () => Iterable<number>;
   readonly #terminationGraceMs: number;
   readonly #cgroups: LinuxExecutionCgroups | null;
   /** The shell that starts each launch at `oom_score_adj` 1000; none off Linux. */
@@ -301,6 +302,7 @@ export class ExecutionContainment {
     readonly dataDirectory: string;
     readonly listProcesses?: ProcessLister;
     readonly probeAlive?: ProcessProbe;
+    readonly supervisorPids?: () => Iterable<number>;
     readonly platform?: NodeJS.Platform;
     readonly terminationGraceMs?: number;
     /** Optional preconfigured cgroup manager (auto-discovered on Linux when delegated). */
@@ -320,6 +322,8 @@ export class ExecutionContainment {
       (options.listProcesses === undefined && (platform === "linux" || platform === "darwin")
         ? defaultProbeAlive
         : undefined);
+    this.#supervisorPids =
+      options.supervisorPids ?? (() => runningSupervisedProcesses().map((running) => running.pid));
     this.#terminationGraceMs = options.terminationGraceMs ?? terminationGraceMs;
     this.#cgroups = options.cgroups ?? null;
     const oomShell = options.oomShell ?? "/bin/sh";
@@ -404,29 +408,86 @@ export class ExecutionContainment {
   }
 
   /**
-   * How many process trees `executionId` runs: its processes whose parent is
-   * outside it. One is exactly what the Runner launched, so nothing it started
-   * lives on detached; none is an execution whose engine is shared and that
-   * left nothing behind. A warm engine is kept for the next Run only on this
-   * proof.
+   * How many process trees `executionId` runs, as used by warm-engine parking
+   * (`#keepWarmEngine`). One is the supervised launch; none is an execution
+   * whose engine is shared and that left nothing behind.
+   *
+   * On Linux, `opensteer-process-supervisor` enables `PR_SET_CHILD_SUBREAPER`,
+   * so a detached program (such as a dev server started with `nohup ... &`) is
+   * re-parented onto the supervisor and remains counted inside the supervisor's
+   * tree (`1`), preserving today's PCC behavior where the engine can park and
+   * the detached program lives until idle eviction, Stop, or retirement. Use
+   * `liveProcessRoots()` (and `serviceCgroupOnlyContains()` for sleep) whenever
+   * subreaper-adopted orphans must be counted separately.
    */
-  async liveRoots(executionId: string): Promise<number | "unverifiable"> {
+  liveRoots(executionId: string): Promise<number | "unverifiable"> {
+    return this.#countRoots(executionId, false);
+  }
+
+  /**
+   * True count of independent process trees in `executionId`, unwrapping
+   * running Linux `opensteer-process-supervisor` subreapers so a supervised
+   * engine plus any `PR_SET_CHILD_SUBREAPER`-adopted orphan counts as 2 (never
+   * 1). When a supervisor has no listed children (as on Windows, where
+   * `listSupervisedProcesses` lists supervisors only), it remains counted as 1
+   * root. Used for audits that must see detached orphans rather than warm
+   * engine parking.
+   */
+  liveProcessRoots(executionId: string): Promise<number | "unverifiable"> {
+    return this.#countRoots(executionId, true);
+  }
+
+  async #countRoots(
+    executionId: string,
+    unwrapSubreaper: boolean,
+  ): Promise<number | "unverifiable"> {
     const list = this.#list;
     if (!list) return "unverifiable";
     const scope = this.scope(executionId);
     const matches = (candidate: string) => candidate === scope;
     const scan = normalizeInventory(await list(executionScopeVariable));
     if (scan.incomplete) return "unverifiable";
-    const members = membersOf(scan.processes, matches, new Set());
+    const seeded = new Set<string>();
+    if (this.#cgroups) {
+      const cgroupPids = this.#cgroups.readProcs(this.#bootId, executionId);
+      if (cgroupPids === null) return "unverifiable";
+      if (cgroupPids.length > 0) {
+        const byPid = new Map(scan.processes.map((proc) => [proc.pid, proc]));
+        for (const pid of cgroupPids) {
+          if (pid === process.pid) continue;
+          const listed = byPid.get(pid);
+          if (!listed) return "unverifiable";
+          seeded.add(listed.identity);
+        }
+      }
+    }
+    const members = membersOf(scan.processes, matches, seeded);
     const roots = ownRootPids();
     if (
-      hasRelevantUnreadable(scan.processes, members, matches, new Set(), roots) ||
-      hasVanishedMemberCandidate(scan.vanishedPids, members, new Set(), roots)
+      hasRelevantUnreadable(scan.processes, members, matches, seeded, roots) ||
+      hasVanishedMemberCandidate(scan.vanishedPids, members, seeded, roots)
     ) {
       return "unverifiable";
     }
     const pids = new Set(members.map(({ pid }) => pid));
-    return members.filter(({ ppid }) => !pids.has(ppid)).length;
+    const unwrappedSupervisors = new Set<number>();
+    if (unwrapSubreaper) {
+      for (const supervisorPid of this.#supervisorPids()) {
+        if (
+          supervisorPid > 0 &&
+          pids.has(supervisorPid) &&
+          members.some((member) => member.ppid === supervisorPid)
+        ) {
+          unwrappedSupervisors.add(supervisorPid);
+        }
+      }
+    }
+    const parentPids = new Set(
+      members.filter(({ pid }) => !unwrappedSupervisors.has(pid)).map(({ pid }) => pid),
+    );
+    return members.filter(
+      ({ pid, ppid }) => !unwrappedSupervisors.has(pid) && !parentPids.has(ppid),
+    ).length;
   }
 
   /** Reaps a stopped owner's boot without touching a replacement already running. */

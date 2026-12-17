@@ -275,6 +275,22 @@ export class LinuxExecutionCgroups {
   }
 
   /**
+   * Lists the live PIDs currently inside the execution's cgroup leaf. Returns
+   * `[]` when the leaf does not exist, and `null` when it exists but cannot be
+   * read so callers fail closed.
+   */
+  readProcs(bootId: string, executionId: string): readonly number[] | null {
+    const dir = this.directoryPath(bootId, executionId);
+    if (!this.#fs.exists(dir)) return [];
+    try {
+      return parseProcs(this.#fs.readFile(path.posix.join(dir, "cgroup.procs")));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+      return null;
+    }
+  }
+
+  /**
    * Creates the per-execution cgroup directory and applies `memory.max` when
    * configured and supported by the delegated subtree. Returns `null` if the
    * directory could not be prepared so the caller falls back cleanly.
