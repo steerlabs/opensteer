@@ -334,6 +334,10 @@ test("read-only preflight, secret-free discovery and only stable publication app
   assert.ok(workflow.jobs["publish-insider"].needs.includes("account"));
   assert.match(workflow.jobs.account.if, /channel == 'beta'/);
   const account = workflow.jobs.account;
+  assert.equal(
+    account.env.OPENSTEER_ACCOUNT_COOKIE_STAGE,
+    "${{ vars.OPENSTEER_ACCOUNT_COOKIE_STAGE }}",
+  );
   assert.equal(account.env.SHA, "${{ needs.preflight.outputs.sha }}");
   assert.equal(account.env.VERSION, "${{ needs.preflight.outputs.version }}");
   const stamp = account.steps.findIndex((step) => step.run?.includes("stampReleaseVersion"));
