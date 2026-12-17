@@ -18,8 +18,8 @@ export { homePlace, type HomePlace, type StackView, type TopLevelTarget };
  * The dock can open ThreadTabs directly over a Thread at any depth. The route below
  * the grid is the return address, including a task opened from Search or another task.
  *
- * A root is anything the sidebar opens: Home itself, always mounted at the bottom, a task, a
- * connected agent's view, Done, Search, Automations, or the Home's own page. Roots are beside one
+ * A root is a place the sidebar opens: Home itself, always mounted at the bottom, a task, a
+ * connected agent's view, Done, Automations, or the Home's own page. Roots are beside one
  * another, never one deeper than another: entering one replaces whichever root stood over Home
  * (`openTopLevel`), so there is nothing behind a root to go back to. Its bar leads with the Menu,
  * its swipe from the leading side opens the sidebar where every other root is, switching between
@@ -38,6 +38,10 @@ export { homePlace, type HomePlace, type StackView, type TopLevelTarget };
  * with the native Back and its swipe back to what it stands on, and nothing else leads its bar.
  * Sheets and modals over either leave the screen beneath them in charge.
  *
+ * Search is a drill-in too, wherever it is opened from: a way to find a task rather than a
+ * place to be, it opens over the screen the person was on, and its Cancel, like Back, returns
+ * them there (`screens/task-search.tsx`).
+ *
  * Whether a screen is a root, and which place Home shows, is read from the stack's state alone,
  * never from how it got there, so the Menu, the swipe, the transition, the dock and the
  * sidebar's mark cannot disagree.
@@ -53,7 +57,6 @@ export const rootNames: ReadonlySet<string> = new Set([
   "Deployment",
   "DoneTasks",
   "Schedules",
-  "TaskSearch",
   "Thread",
 ]);
 
@@ -163,4 +166,13 @@ export function enterTopLevel(
   if (action === null) return false;
   navigation.dispatch(action);
   return true;
+}
+
+/**
+ * Opens Search over the screen in front, from Home's bar or the sidebar: a drill-in, so its
+ * Cancel and Back return to that screen. React Navigation's navigate pushes it, unless Search is
+ * already in front, which then stays as it is rather than opening a second one over itself.
+ */
+export function openSearch(deploymentId: string): NavigationAction {
+  return { type: "NAVIGATE", payload: { name: "TaskSearch", params: { deploymentId } } };
 }

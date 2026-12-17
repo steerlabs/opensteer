@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from "react";
-import { Platform, StyleSheet, View, type GestureResponderEvent } from "react-native";
+import { StyleSheet, View, type GestureResponderEvent } from "react-native";
 import { softKeyboardUp } from "./keyboard.js";
 import { focusedNativeField, type NativeField } from "./native-field-focus.js";
 
@@ -9,33 +9,19 @@ const tapSlop = 10;
 const longPressMs = 500;
 
 /**
- * On Android, a tap on the content under the docked composer, where nothing in it takes the tap,
- * lowers the keyboard, as a tap does outside a React Native `TextInput` in a scroll view with
- * `keyboardShouldPersistTaps="handled"`. Android has no gesture of its own for this, and React
- * Native's (`TextInputState`) never sees the native composer (`native-field-focus.ts`).
+ * A tap on the content under the docked composer, where nothing in it takes the tap, lowers the
+ * keyboard, on every platform: the rule a scroll view with `keyboardShouldPersistTaps="handled"`
+ * keeps for a React Native `TextInput`. React Native keeps it only for the fields its
+ * `TextInputState` tracks, and the composer is a native editor of our own that it never sees
+ * (`native-field-focus.ts`), so neither a scroll view's taps nor `Keyboard.dismiss` reach it.
  *
  * The content keeps the touch: this layer never becomes the responder, so a row's own press, a
  * swipe a child claims as it moves, and scrolling all go on as before. A tap reaches it only when
- * nothing under the finger took it; a scroll, a long press (selecting text), a second finger and
- * a tap on the field itself leave focus where it is. iOS keeps its own interactive dismissal and
- * renders the content as it was.
+ * nothing under the finger took it; a scroll, a drag (iOS's interactive dismissal included), a
+ * long press (selecting text), a second finger and a tap on the field itself leave focus where it
+ * is.
  */
 export function FieldTapAway(props: { readonly children: ReactNode }): ReactNode {
-  return Platform.OS === "android" ? (
-    <AndroidFieldTapAway>{props.children}</AndroidFieldTapAway>
-  ) : (
-    props.children
-  );
-}
-
-interface Tap {
-  readonly field: NativeField;
-  readonly x: number;
-  readonly y: number;
-  readonly at: number;
-}
-
-function AndroidFieldTapAway(props: { readonly children: ReactNode }): ReactNode {
   const tap = useRef<Tap | null>(null);
   // Asked only after every view between the finger and here declined the touch: no press, no
   // pan and no capturing scroll view took it. Notes the tap and declines too.
@@ -75,7 +61,7 @@ function AndroidFieldTapAway(props: { readonly children: ReactNode }): ReactNode
     <View
       onStartShouldSetResponder={unclaimed}
       onTouchCancel={() => {
-        // A scroll view that starts scrolling takes the touch back from React Native.
+        // A scroll view or a native gesture that takes the touch back from React Native.
         tap.current = null;
       }}
       onTouchEnd={ended}
@@ -85,6 +71,13 @@ function AndroidFieldTapAway(props: { readonly children: ReactNode }): ReactNode
       {props.children}
     </View>
   );
+}
+
+interface Tap {
+  readonly field: NativeField;
+  readonly x: number;
+  readonly y: number;
+  readonly at: number;
 }
 
 const styles = StyleSheet.create({ fill: { flex: 1 } });

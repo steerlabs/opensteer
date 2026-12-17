@@ -196,6 +196,10 @@ try {
         `${web.origin}/agents/${encodeURIComponent(grok)}?mock-agents&mock-agent-work`,
       );
       await page.locator(".operation-request__by .agent-mark").waitFor();
+      // The card slides in, and a box read part way can round to just off its size.
+      await page
+        .locator(".request-card:has(.operation-request__by)")
+        .evaluate((card) => Promise.all(card.getAnimations().map(({ finished }) => finished)));
       const sizeOf = (selector: string) =>
         page.locator(selector).evaluate((mark) => {
           const box = mark.getBoundingClientRect();
