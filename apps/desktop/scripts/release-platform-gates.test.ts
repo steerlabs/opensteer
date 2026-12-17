@@ -593,23 +593,23 @@ describe("Windows release signing", () => {
     await expect(signing.signWindowsPrograms(["app.exe", "notes.txt"], azure)).rejects.toThrow(
       /Not a signable Windows program: notes\.txt/u,
     );
-    // `Invoke-TrustedSigning -Files` splits its one argument at commas.
+    // Legacy `Invoke-TrustedSigning -Files` splits its one argument at commas.
     await expect(
-      signing.signWindowsPrograms(["C:/build/app.exe", "C:/build/a,b.dll"], azure),
+      signing.signWindowsPrograms(["C:/build/app.exe", "C:/build/a,b.dll"], {
+        ...azure,
+        OPENSTEER_WINDOWS_SIGNER: "trusted-signing",
+      }),
     ).rejects.toThrow(/must not have a comma in its path: C:\/build\/a,b\.dll/u);
-    expect(signing.azureSignerMode(azure)).toBe("trusted-signing");
-    expect(signing.azureSignerMode({ ...azure, OPENSTEER_WINDOWS_SIGNER: "pinned-jar" })).toBe(
-      "pinned-jar",
+    expect(signing.azureSignerMode(azure)).toBe("pinned-jar");
+    expect(signing.azureSignerMode({ ...azure, OPENSTEER_WINDOWS_SIGNER: "trusted-signing" })).toBe(
+      "trusted-signing",
     );
     expect(() =>
       signing.azureSignerMode({ ...azure, OPENSTEER_WINDOWS_SIGNER: "unknown" }),
     ).toThrow(/Unsupported OPENSTEER_WINDOWS_SIGNER/u);
-    await expect(
-      signing.signWindowsPrograms(["C:/build/bad\n.exe"], {
-        ...azure,
-        OPENSTEER_WINDOWS_SIGNER: "pinned-jar",
-      }),
-    ).rejects.toThrow(/quotes or newlines/u);
+    await expect(signing.signWindowsPrograms(["C:/build/bad\n.exe"], azure)).rejects.toThrow(
+      /quotes or newlines/u,
+    );
     await expect(
       signing.signWindowsPrograms(["app.exe"], { ...azure, WIN_CSC_LINK: "cert.pfx" }),
     ).rejects.toThrow(/ambiguous/u);

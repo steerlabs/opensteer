@@ -576,9 +576,10 @@ jobs:
           Set-Location $tooling
           pnpm install --frozen-lockfile --prefer-offline
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      # Invoke-TrustedSigning runs in Windows PowerShell, which reads its own module path.
+      # Legacy TrustedSigning + Azure CLI login: kept only so pre-pinned-jar Insiders can still
+      # promote to Stable. New checkouts carry windows-signer.json and use direct Entra OIDC.
       - name: Install TrustedSigning module
-        if: needs.preflight.outputs.preview != 'true'
+        if: hashFiles('apps/desktop/scripts/windows-signer.json') == ''
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -635,14 +636,14 @@ jobs:
           if ($treeHash -ne $expectedTreeHash) {
             throw "TrustedSigning 0.5.8 content digest mismatch: got $treeHash ($($entries -join '; '))"
           }
-      - if: needs.preflight.outputs.preview != 'true'
+      - if: hashFiles('apps/desktop/scripts/windows-signer.json') == ''
         uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Check Azure Artifact Signing access
-        if: needs.preflight.outputs.preview != 'true'
+        if: hashFiles('apps/desktop/scripts/windows-signer.json') == ''
         shell: pwsh
         run: |
           az account get-access-token --resource https://codesigning.azure.net --output none
@@ -651,7 +652,6 @@ jobs:
         shell: pwsh
         env:
           OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: ${{ needs.agent-phone.outputs.receipt_sha256 }}
-          OPENSTEER_WINDOWS_SIGNER: ${{ needs.preflight.outputs.preview == 'true' && 'pinned-jar' || '' }}
         run: |
           pnpm desktop:build-release:windows --out (Join-Path $env:RUNNER_TEMP windows-build)
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
