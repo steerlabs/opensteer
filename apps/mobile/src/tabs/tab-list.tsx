@@ -1,8 +1,13 @@
 import { useWorkspaceItems } from "../voice/workspace-items.js";
 import {
+  isTabPinned,
+  pinRefusal,
+  pinTabInput,
   placeFilterList,
   placeHasAgents,
   tabGroupOf,
+  tabTakesPin,
+  unpinTabInput,
   type HostClient,
   type HostSnapshot,
   type PlaceItem,
@@ -20,6 +25,7 @@ import {
   useVoiceOn,
 } from "@opensteer/client/react";
 import {
+  tabPosition,
   TabGroupColorSchema,
   type TabGroup,
   type TabGroupColor,
@@ -28,7 +34,7 @@ import {
   type WorkOwner,
 } from "@opensteer/core";
 import type { TabOrganizeInput } from "@opensteer/protocol";
-import type { MenuComponentRef } from "@expo/ui/community/menu";
+import * as Haptics from "expo-haptics";
 import {
   createContext,
   memo,
@@ -48,12 +54,10 @@ import {
   Alert,
   FlatList,
   I18nManager,
-  Platform,
   Pressable,
   StyleSheet,
   useWindowDimensions,
   View,
-  type AccessibilityActionEvent,
   type HostInstance,
   type LayoutChangeEvent,
 } from "react-native";
@@ -94,7 +98,10 @@ import { physicalPadding } from "../ui/physical-edges.js";
 import { AppText, Field, SecondaryButton } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { FloatingToast, toastGap, type ToastNotice } from "../ui/toast.js";
-import { HoldMenu, holdMenuChoices, runHoldMenuChoice, type HoldMenuItem } from "./hold-menu.js";
+import { HoldMenu, type HoldMenuItem } from "./hold-menu.js";
+import { pinPlate } from "./pin-plate.js";
+import { PinnedShelf, PinOutcome } from "./pinned-shelf.js";
+import { selectTabPins } from "./pins.js";
 import {
   closeTabGroup,
   closeTabs,
@@ -133,6 +140,7 @@ import {
   tabTitle,
 } from "./tab-entries.js";
 import { TabsBar, type TabsBarOverlayState } from "./tabs-bar.js";
+import { useHeldMenu } from "./use-held-menu.js";
 import { useTabListSpans } from "./use-tabs.js";
 
 /** Chrome's group tints, as the web draws them. */
@@ -174,13 +182,13 @@ const everyTab: ScopeFilter = { agents: false, computerId: null };
 // memoized while the page and grid hand off, including on a large tablet.
 const PreviewVisit = createContext<number | null>(null);
 
-/** A tab just closed, which Undo brings back. */
-interface Closed {
+/** What just happened to a tab, said over the bar, with its way back. */
+interface Said {
   readonly id: number;
-  readonly tabId: TabId;
-  readonly title: string;
+  readonly message: string;
+  readonly undo: { readonly label: string; readonly run: () => void } | null;
 }
-/** How long Undo stays offered after a close. */
+/** How long it stays, and its Undo is offered. */
 const undoMs = 5_000;
 
 /** How the person chose a tab: tapping a card (zooming from its picture) or through the omnibox bar. */
@@ -322,8 +330,11 @@ export function TabList(props: TabListProps): ReactNode {
     },
     [arriving, reduceMotion],
   );
-  const [closed, setClosed] = useState<Closed | null>(null);
-  const closeSeq = useRef(0);
+  const [said, setSaid] = useState<Said | null>(null);
+  const saySeq = useRef(0);
+  const say = useCallback((message: string, undo: Said["undo"] = null) => {
+    setSaid({ id: ++saySeq.current, message, undo });
+  }, []);
   const bottomBar = useBottomBar();
   const [overlayTyping, setOverlayTyping] = useState(false);
   const [containerHeight, setContainerHeight] = useState(0);
@@ -331,7 +342,7 @@ export function TabList(props: TabListProps): ReactNode {
   const handleOverlay = useCallback((next: TabsBarOverlayState) => {
     if (next.engaged) {
       setMoving(null);
-      setClosed(null);
+      setSaid(null);
       // Returning from search restores any unsaved rename draft without reclaiming keyboard focus.
       setNaming((current) => (current && current.focus ? { ...current, focus: false } : current));
     }
@@ -426,10 +437,13 @@ export function TabList(props: TabListProps): ReactNode {
   const rows = useMemo(() => cardRows(cells, columns), [cells, columns]);
 
   const organize = useCallback(
-    (input: TabOrganizeInput | null, groupId?: string) => {
+    (input: TabOrganizeInput | null, groupId?: string, done?: () => void) => {
       setMoving(null);
       if (input === null) return;
-      const work = () => client.organizeTabs(input);
+      const work = async () => {
+        await client.organizeTabs(input);
+        done?.();
+      };
       const tabId = input.tabIds[0];
       if (groupId !== undefined) act("changeGroup", groupId, work);
       else if (tabId !== undefined) act("move", tabId, work);
@@ -447,6 +461,51 @@ export function TabList(props: TabListProps): ReactNode {
     },
     [layout, moving, organize],
   );
+  // The tile goes to the grid's foot, or a card to the pins: said, with the way back to where it was.
+  const setPinned = useCallback(
+    (tabId: TabId, title: string, pinned: boolean) => {
+      setSaid(null);
+      const { tabs } = client.getSnapshot();
+      const tab = tabs.get(tabId);
+      const refusal = pinned && tab ? pinRefusal(tabs.layout, tab) : null;
+      if (refusal !== null) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        say(refusal);
+        return;
+      }
+      const was = tabPosition(tabs.layout.items, tabId);
+      organize(
+        pinned ? pinTabInput(tabId) : unpinTabInput(tabs.layout, tabId, "foot"),
+        undefined,
+        () =>
+          say(`${pinned ? "Pinned" : "Unpinned"} “${title}”`, {
+            label: `Undo ${pinned ? "pinning" : "unpinning"} ${title}`,
+            run: () =>
+              organize({
+                group: was.groupId === null ? null : { groupId: was.groupId },
+                pinned: was.pinned === true,
+                tabIds: [tabId],
+                ...(was.beforeTabId === null ? {} : { beforeTabId: was.beforeTabId }),
+              }),
+          }),
+      );
+    },
+    [client, organize, say],
+  );
+  const reopen = useScreenAction(
+    hostClient,
+    tabActionKey("reopenLast", "list"),
+    tabActionSpecs.reopenLast,
+  );
+  const { run: runReopen } = reopen;
+  const sayClosed = useCallback(
+    (tabId: TabId, title: string) =>
+      say(`Closed “${title}”`, {
+        label: `Undo closing ${title}`,
+        run: () => void runReopen(() => client.reopenTab(tabId)),
+      }),
+    [client, runReopen, say],
+  );
   const cancelReceipt = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => cancelReceipt.current?.(), [client]);
   const close = useCallback(
@@ -457,13 +516,13 @@ export function TabList(props: TabListProps): ReactNode {
       const saved = tab?.kind === "page" && tab.profile && !tabs.isLocalProvisional(tabId);
       const local = closeOnPhone(client, tabId);
       if (local) {
-        setClosed(null);
+        setSaid(null);
         // A Guest leaves no undo entry. A saved profile can use normal Undo once the
         // Host knows about the close, provided it answers while the offer is relevant.
         if (saved && connection === "connected") {
           const deadline = Date.now() + undoMs;
           cancelReceipt.current = onLocalCloseSynced(client, tabId, () => {
-            if (Date.now() < deadline) setClosed({ id: ++closeSeq.current, tabId, title });
+            if (Date.now() < deadline) sayClosed(tabId, title);
           });
         }
         void local.catch(() => Alert.alert("Couldn’t finish closing the tab."));
@@ -471,36 +530,55 @@ export function TabList(props: TabListProps): ReactNode {
       }
       act("close", tabId, async () => {
         await closeTabs(client, [tabId]);
-        if (tab?.kind !== "page" || tab.profile)
-          setClosed({ id: ++closeSeq.current, tabId, title });
+        if (tab?.kind !== "page" || tab.profile) sayClosed(tabId, title);
       });
     },
-    [act, client],
+    [act, client, sayClosed],
   );
-  const reopen = useScreenAction(
-    hostClient,
-    tabActionKey("reopenLast", "list"),
-    tabActionSpecs.reopenLast,
-  );
-  const undo = useCallback(() => {
-    if (closed === null) return;
-    const target = closed;
-    setClosed(null);
-    void reopen.run(() => client.reopenTab(target.tabId));
-  }, [client, closed, reopen]);
   useEffect(() => {
-    if (closed === null) return;
-    const timer = setTimeout(() => setClosed(null), undoMs);
+    if (said === null) return;
+    const timer = setTimeout(() => setSaid(null), undoMs);
     return () => clearTimeout(timer);
-  }, [closed]);
+  }, [said]);
   useEffect(() => {
-    if (!shown) setClosed(null);
+    if (!shown) setSaid(null);
   }, [shown]);
 
-  // What holding a tab's card offers: where it goes, which group it is in, and closing it.
+  // What holding a tab's card or its pin offers: pinning it, where it goes, which group it is in,
+  // and closing it.
+  const canPin = useHostSelector(hostClient, selectTabPins);
   const tabActions = useCallback(
     (place: PlaceItem): readonly HoldMenuItem[] => {
       const tab = place.tab;
+      const title = tabTitle(tab);
+      const pinned = isTabPinned(layout, tab.tabId);
+      const moveItem: HoldMenuItem = {
+        icon: "arrow.up.left.and.arrow.down.right",
+        id: "move",
+        label: "Move…",
+        onPress: () => {
+          setSaid(null);
+          setMoving({ kind: "tab", tabId: tab.tabId, title });
+        },
+      };
+      const closeItem: HoldMenuItem = {
+        destructive: true,
+        icon: "xmark.circle",
+        id: "close",
+        label: "Close tab",
+        onPress: () => close(tab.tabId, title),
+      };
+      const pinItems: readonly HoldMenuItem[] = tabTakesPin({ tabPinsAvailable: canPin }, tab)
+        ? [
+            {
+              icon: pinned ? "pin.slash" : "pin",
+              id: "pin",
+              label: pinned ? "Unpin tab" : "Pin tab",
+              onPress: () => setPinned(tab.tabId, title, !pinned),
+            },
+          ]
+        : [];
+      if (pinned) return [...pinItems, moveItem, closeItem];
       const current = tabGroupOf(layout, tab.tabId);
       const others = groups.filter((group) => group.groupId !== current?.groupId);
       const newGroup: HoldMenuItem = {
@@ -508,20 +586,13 @@ export function TabList(props: TabListProps): ReactNode {
         id: "new-group",
         label: "New group…",
         onPress: () => {
-          setClosed(null);
+          setSaid(null);
           setNaming({ draft: "", focus: true, kind: "new-group", tabId: tab.tabId });
         },
       };
       return [
-        {
-          icon: "arrow.up.left.and.arrow.down.right",
-          id: "move",
-          label: "Move…",
-          onPress: () => {
-            setClosed(null);
-            setMoving({ kind: "tab", tabId: tab.tabId, title: tabTitle(tab) });
-          },
-        },
+        ...pinItems,
+        moveItem,
         // With no other group to choose, a new one is the only place to put it.
         others.length === 0
           ? newGroup
@@ -547,16 +618,10 @@ export function TabList(props: TabListProps): ReactNode {
                 onPress: () => organize({ group: null, tabIds: [tab.tabId] }),
               },
             ]),
-        {
-          destructive: true,
-          icon: "xmark.circle",
-          id: "close",
-          label: "Close tab",
-          onPress: () => close(tab.tabId, tabTitle(tab)),
-        },
+        closeItem,
       ];
     },
-    [close, groups, layout, organize],
+    [canPin, close, groups, layout, organize, setPinned],
   );
   // What a group can do, for the menu its card opens when held and the one over its own tabs.
   const groupChoices = useCallback(
@@ -586,7 +651,7 @@ export function TabList(props: TabListProps): ReactNode {
                 id: "move",
                 label: "Move group…",
                 onPress: () => {
-                  setClosed(null);
+                  setSaid(null);
                   setOpenGroupId(null);
                   setMoving({ group, kind: "group" });
                 },
@@ -597,7 +662,7 @@ export function TabList(props: TabListProps): ReactNode {
         id: "rename",
         label: "Rename",
         onPress: () => {
-          setClosed(null);
+          setSaid(null);
           setNaming({ draft: group.name, focus: true, group, kind: "rename" });
         },
       },
@@ -662,9 +727,9 @@ export function TabList(props: TabListProps): ReactNode {
 
   const { onNewGuestTab, onOpen } = props;
   const reopenLast = useCallback(() => {
-    setClosed(null);
-    void reopen.run(() => client.reopenTab());
-  }, [client, reopen]);
+    setSaid(null);
+    void runReopen(() => client.reopenTab());
+  }, [client, runReopen]);
   const task = props.task ?? null;
   const showAll = useCallback(() => {
     setFilter(everyTab);
@@ -895,10 +960,18 @@ export function TabList(props: TabListProps): ReactNode {
     ],
   );
 
+  // The pins stand under an empty grid, so it never says there are no tabs when one is pinned.
+  const pinsMatch = strip.pinned.some((tabId) => matches === null || matches.has(tabId));
   const empty =
     rows.length > 0 ? null : narrowed ? (
-      <EmptyTabs title="No tabs match">
+      <EmptyTabs title={pinsMatch ? "No other tabs match" : "No tabs match"}>
         <SecondaryButton compact label="Show all tabs" onPress={showAll} />
+      </EmptyTabs>
+    ) : pinsMatch ? (
+      <EmptyTabs title="No other tabs open">
+        {props.onNewTab === null ? null : (
+          <SecondaryButton compact label="New tab" onPress={props.onNewTab} />
+        )}
       </EmptyTabs>
     ) : (
       (props.empty ?? null)
@@ -949,7 +1022,7 @@ export function TabList(props: TabListProps): ReactNode {
   const title = <TabHeading {...heading} count={count} onHeaderChange={props.onHeaderChange} />;
   const header = props.header ?? null;
   const hasHead = header !== null || !props.onHeaderChange || Boolean(props.topInset);
-  const aboveBar =
+  const banner =
     moving === null && naming === null && reopen.line === null ? null : (
       <Animated.View entering={enter} exiting={exit} style={[styles.dock, dockPad]}>
         {moving === null ? null : (
@@ -957,7 +1030,14 @@ export function TabList(props: TabListProps): ReactNode {
             moving={moving}
             onCancel={() => setMoving(null)}
             onEnd={
-              moving.kind === "tab" ? () => organize({ group: null, tabIds: [moving.tabId] }) : null
+              moving.kind === "tab"
+                ? () =>
+                    organize(
+                      isTabPinned(layout, moving.tabId)
+                        ? pinTabInput(moving.tabId)
+                        : { group: null, tabIds: [moving.tabId] },
+                    )
+                : null
             }
           />
         )}
@@ -977,22 +1057,95 @@ export function TabList(props: TabListProps): ReactNode {
         {reopen.line === null ? null : <ActionLine line={reopen.line} onDismiss={reopen.dismiss} />}
       </Animated.View>
     );
-  const closedToast = useMemo<ToastNotice | null>(
+  // The pins, over the bar wherever the grid is scrolled. They give way to a name being typed.
+  const movingPins = useMemo(() => {
+    if (moving === null) return null;
+    const tab = moving.kind === "tab" ? client.getSnapshot().tabs.get(moving.tabId) : undefined;
+    const refused = tab === undefined || pinRefusal(layout, tab) !== null || !canPin;
+    return (tabId: TabId) =>
+      tab?.tabId === tabId ? ("moving" as const) : refused ? ("refused" as const) : null;
+  }, [canPin, client, layout, moving]);
+  const pinsShown = strip.pinned.length > 0 && naming === null;
+  const barPad = useMemo(
+    () => physicalPadding(bottomBar.left, bottomBar.right, rtl),
+    [bottomBar.left, bottomBar.right, rtl],
+  );
+  const { onOpenAgent } = props;
+  const selectedTabId = props.selectedTabId ?? null;
+  const shelf = useMemo(
     () =>
-      closed === null || overlayTyping || moving !== null || naming !== null || reopen.line !== null
+      pinsShown ? (
+        <View key="pins" pointerEvents="box-none" style={[styles.pins, bottomBar.column, barPad]}>
+          {strip.pinned.map((tabId) => (
+            <PinOutcome hostClient={hostClient} key={tabId} tabId={tabId} />
+          ))}
+          <PinnedShelf
+            hostClient={hostClient}
+            matches={matches}
+            menu={tabActions}
+            moving={movingPins}
+            onOpen={movingPins === null ? openFromBar : placeBefore}
+            onOpenAgent={onOpenAgent}
+            pinned={strip.pinned}
+            room={bottomBar.width}
+            selectedTabId={selectedTabId}
+            showProfile={spans.showProfile}
+          />
+        </View>
+      ) : null,
+    [
+      barPad,
+      bottomBar.column,
+      bottomBar.width,
+      hostClient,
+      matches,
+      movingPins,
+      onOpenAgent,
+      openFromBar,
+      pinsShown,
+      placeBefore,
+      selectedTabId,
+      spans.showProfile,
+      strip.pinned,
+      tabActions,
+    ],
+  );
+  const aboveBar = useMemo(
+    () =>
+      banner === null && shelf === null ? null : (
+        <>
+          {banner}
+          {shelf}
+        </>
+      ),
+    [banner, shelf],
+  );
+  const toast = useMemo<ToastNotice | null>(
+    () =>
+      said === null || overlayTyping || moving !== null || naming !== null || reopen.line !== null
         ? null
         : {
-            action: {
-              accessibilityLabel: `Undo closing ${closed.title}`,
-              label: "Undo",
-              onPress: undo,
-            },
-            key: String(closed.id),
-            message: `Closed “${closed.title}”`,
+            action:
+              said.undo === null
+                ? null
+                : {
+                    accessibilityLabel: said.undo.label,
+                    label: "Undo",
+                    onPress: () => {
+                      setSaid(null);
+                      said.undo?.run();
+                    },
+                  },
+            key: String(said.id),
+            message: said.message,
           },
-    [closed, moving, naming, overlayTyping, reopen.line, undo],
+    [moving, naming, overlayTyping, reopen.line, said],
   );
-  const toastBottom = bottomBar.bottom + bottomBar.height + toastGap;
+  const toastBottom =
+    bottomBar.bottom +
+    bottomBar.height +
+    toastGap +
+    (pinsShown ? pinPlate(strip.pinned.length, bottomBar.width).height + space[8] : 0);
   return (
     <View onLayout={measureRoot} style={styles.switcher}>
       <View
@@ -1043,7 +1196,7 @@ export function TabList(props: TabListProps): ReactNode {
         bottom={toastBottom}
         column={bottomBar.column}
         left={bottomBar.left}
-        notice={closedToast}
+        notice={toast}
         right={bottomBar.right}
         testID="tabs-closed-toast"
       />
@@ -1190,37 +1343,6 @@ function NameField(props: {
       </View>
     </View>
   );
-}
-
-/**
- * What a card needs for the menu holding it opens: the same choices as a screen reader's actions
- * on the card itself, and `hold`, which each of the card's presses hands to its long press on
- * Android, whose menu opens from that handle. iOS lifts the card into its context menu from the
- * hold itself. While the menu is `off` (a move is being placed, or the card's last change is
- * still under way) it offers nothing.
- */
-function useHeldMenu(
-  items: readonly HoldMenuItem[],
-  off: boolean,
-): {
-  readonly actions: readonly { readonly label: string; readonly name: string }[];
-  readonly hold: (() => void) | undefined;
-  readonly menuRef: RefObject<MenuComponentRef | null>;
-  readonly onAction: (event: AccessibilityActionEvent) => void;
-} {
-  const menuRef = useRef<MenuComponentRef | null>(null);
-  const actions = useMemo(
-    () => (off ? [] : holdMenuChoices(items).map(({ id, label }) => ({ label, name: id }))),
-    [items, off],
-  );
-  return {
-    actions,
-    hold: !off && Platform.OS === "android" ? () => menuRef.current?.show() : undefined,
-    menuRef,
-    onAction: (event) => {
-      if (!off) runHoldMenuChoice(items, event.nativeEvent.actionName);
-    },
-  };
 }
 
 /**
@@ -1860,6 +1982,7 @@ const styles = StyleSheet.create({
   // A tab's picture, or what stands for one: the whole card but its caption. Its edge is drawn
   // over it (`edge`), since a picture would cover a rim of its own.
   picture: { backgroundColor: plateFill, borderRadius: radius.lg, overflow: "hidden" },
+  pins: { alignItems: "flex-end", gap: space[6], paddingTop: space[8] },
   outcome: {
     backgroundColor: color.scrimBadge,
     borderColor: color.lineStrong,

@@ -1,10 +1,19 @@
 import {
+  OpensteerError,
   TabSchema,
   TabGroupColorSchema,
   createId,
   deriveBrowserSecurityState,
+  guestTabPinWords,
+  organizedTabs,
+  tabLayoutIds,
+  tabPosition,
   tabWorkRef,
+  withTab,
+  withTabAfter,
+  withoutTabs,
   workOwnerKey,
+  type ClosedPosition,
   type Tab,
   type TabGroup,
   type TabGroupId,
@@ -24,7 +33,7 @@ import type {
 } from "@opensteer/protocol";
 import { KeyedStreamPublisher } from "@opensteer/protocol/keyed-stream";
 import { HostClientRequestError, type HostSnapshot } from "../host/client.js";
-import { layoutTabIds, TabStore } from "../host/tab-store.js";
+import { TabStore } from "../host/tab-store.js";
 import type { MockBrowserSource } from "./mock-browser-source.js";
 import { mockBrowserRows } from "./mock-browser-stream.js";
 
@@ -64,8 +73,7 @@ export class MockTabCatalog {
   readonly #hiddenPages = new Set<TabId>();
   readonly #closed: {
     readonly tabId: TabId;
-    readonly groupId: TabGroupId | null;
-    readonly beforeTabId: TabId | null;
+    readonly position: ClosedPosition;
     readonly native?: MockNativeTab;
   }[] = [];
   #items: LayoutItem[] = [];
@@ -92,7 +100,7 @@ export class MockTabCatalog {
   }
   addNative(tab: MockNativeTab, groupId?: TabGroupId): void {
     this.#native.set(tab.tabId, tab);
-    this.#place(tab.tabId, groupId ?? null, null);
+    this.#place(tab.tabId, { groupId: groupId ?? null, beforeTabId: null });
   }
   /** The app quit or closed this window, as the Host then reports its tab. */
   closeWindow(tabId: TabId): void {
@@ -102,17 +110,14 @@ export class MockTabCatalog {
   /** Seeds a group over tabs already listed, as a person would have arranged it. */
   group(name: string, color: TabGroup["color"], tabIds: readonly TabId[]): TabGroupId {
     const groupId = createId("tabGroup");
-    const ids = new Set(tabIds);
-    const first = this.#items.findIndex((item) =>
-      item.kind === "tab" ? ids.has(item.tabId) : item.group.tabIds.some((id) => ids.has(id)),
-    );
-    this.#remove(ids);
-    this.#items.splice(Math.max(0, Math.min(first, this.#items.length)), 0, {
-      kind: "group",
-      group: { groupId, name, color, collapsed: false, tabIds: [...tabIds] },
-    });
+    this.#items = organizedTabs(this.#items, { tabIds, group: { name, color } }, () => groupId);
     this.#revision++;
     return groupId;
+  }
+  /** Seeds pins, in order, as the person would have pinned them. */
+  pin(tabIds: readonly TabId[]): void {
+    this.#items = organizedTabs(this.#items, { tabIds, group: null, pinned: true });
+    this.#revision++;
   }
 
   /** Rebuilds the rows from the world and streams what changed. */
@@ -131,7 +136,7 @@ export class MockTabCatalog {
         rows.set(native.tabId, this.#nativeTab(source, native));
     }
     // New tabs append ungrouped; tabs gone from the world leave the layout.
-    const listed = new Set(layoutTabIds(this.layout()));
+    const listed = new Set(tabLayoutIds(this.layout()));
     const missing = [...listed].filter((id) => !rows.has(id));
     if (missing.length) {
       this.#remove(new Set(missing));
@@ -139,7 +144,7 @@ export class MockTabCatalog {
     }
     const added = [...rows.keys()].filter((id) => !listed.has(id));
     if (added.length) {
-      for (const id of added) this.#items.push({ kind: "tab", tabId: id });
+      for (const id of added) this.#items = withTab(this.#items, id);
       this.#revision++;
     }
     const groups = new Map<TabId, TabGroupId>();
@@ -206,12 +211,12 @@ export class MockTabCatalog {
       }
       const existing = this.#rows.get(tabId);
       const isGuest = existing?.kind === "page" && existing.profile === null;
-      const position = this.#position(tabId);
+      const position = tabPosition(this.#items, tabId);
       const native = this.#native.get(tabId);
       if (isGuest) {
         this.#closedGuestIds.add(tabId);
       } else {
-        this.#closed.unshift({ tabId, ...position, ...(native ? { native } : {}) });
+        this.#closed.unshift({ tabId, position, ...(native ? { native } : {}) });
       }
       if (native) this.#native.delete(tabId);
       else if (this.#localPages.has(tabId)) this.#localPages.delete(tabId);
@@ -235,7 +240,7 @@ export class MockTabCatalog {
     const [entry] = this.#closed.splice(index, 1);
     if (entry!.native) this.#native.set(entry!.tabId, entry!.native);
     else this.#hiddenPages.delete(entry!.tabId);
-    this.#place(entry!.tabId, entry!.groupId, entry!.beforeTabId);
+    this.#place(entry!.tabId, entry!.position);
     return entry!.tabId;
   }
   syncLocal(input: TabSyncLocalInput, source: HostSnapshot): TabLocalSyncResult {
@@ -250,7 +255,7 @@ export class MockTabCatalog {
       computerId: machine?.id ?? input.runnerId,
       name: machine?.name ?? "This device",
     };
-    const listed = new Set(layoutTabIds(this.layout()));
+    const listed = new Set(tabLayoutIds(this.layout()));
     let changed = false;
     for (const entry of input.tabs) {
       if (closedSet.has(entry.tabId)) continue;
@@ -295,15 +300,10 @@ export class MockTabCatalog {
       synced.set(entry.tabId, tab);
       this.#localPages.set(entry.tabId, tab);
       if (!listed.has(entry.tabId)) {
-        if (entry.afterTabId && listed.has(entry.afterTabId)) {
-          const idx = this.#items.findIndex(
-            (item) => item.kind === "tab" && item.tabId === entry.afterTabId,
-          );
-          if (idx >= 0) this.#items.splice(idx + 1, 0, { kind: "tab", tabId: entry.tabId });
-          else this.#items.push({ kind: "tab", tabId: entry.tabId });
-        } else {
-          this.#items.push({ kind: "tab", tabId: entry.tabId });
-        }
+        this.#items =
+          entry.afterTabId && listed.has(entry.afterTabId)
+            ? withTabAfter(this.#items, entry.tabId, entry.afterTabId)
+            : withTab(this.#items, entry.tabId);
         listed.add(entry.tabId);
       }
       changed = true;
@@ -334,87 +334,20 @@ export class MockTabCatalog {
       if (this.#closed[i]!.native?.pluginId === pluginId) this.#closed.splice(i, 1);
   }
 
-  /**
-   * The Host's organize semantics: a top-level anchor that heads a group (its
-   * first member left once the moved tabs go) stands for that group's place;
-   * a whole group moves as a block, before its anchor's block or to the end;
-   * any other anchor outside the destination is a conflict.
-   */
+  /** As the Home's store does it, by the same rules, refused in the same words. */
   organize(input: TabOrganizeInput): void {
-    const ids = new Set(input.tabIds);
-    if (!ids.size || ids.size !== input.tabIds.length)
-      fail("bad_request", "Supply unique tab IDs within the mutation limit.", 400);
-    for (const id of ids) this.tab(id);
-    const listed = layoutTabIds(this.layout());
-    const before = input.beforeTabId;
-    if (before && (ids.has(before) || !listed.includes(before)))
-      fail("conflict", "The destination tab is no longer a valid anchor.", 409);
-    const groupOf = (id: TabId) =>
-      this.#items.find((item) => item.kind === "group" && item.group.tabIds.includes(id));
-    const targetId = input.group && "groupId" in input.group ? input.group.groupId : null;
-    const target = targetId
-      ? this.#items.find((item) => item.kind === "group" && item.group.groupId === targetId)
-      : undefined;
-    if (targetId && target?.kind !== "group") fail("not_found", "Tab group not found.", 404);
-    const anchorGroup = before ? groupOf(before) : undefined;
-    const wholeGroup =
-      target?.kind === "group" &&
-      target.group.tabIds.length === ids.size &&
-      target.group.tabIds.every((id) => ids.has(id));
-    const outside = !!before && (target ? anchorGroup !== target : anchorGroup !== undefined);
-    const creating = input.group !== null && "name" in input.group;
-    const heads = (item: LayoutItem | undefined) =>
-      item?.kind === "group" && item.group.tabIds.find((id) => !ids.has(id)) === before;
-    const boundary = input.group === null && heads(anchorGroup);
-    if (outside && !creating && !wholeGroup && !boundary)
-      fail("conflict", "The anchor belongs to another destination.", 409);
-    const firstIndex = this.#items.findIndex((item) =>
-      item.kind === "tab" ? ids.has(item.tabId) : item.group.tabIds.some((id) => ids.has(id)),
-    );
-    this.#remove(ids);
-    // The top-level index of the anchor's block, or the end.
-    const at = () =>
-      before
-        ? this.#items.findIndex((item) =>
-            item.kind === "tab" ? item.tabId === before : item.group.tabIds.includes(before),
-          )
-        : this.#items.length;
-    if (target?.kind === "group") {
-      const current = this.#items.find(
-        (item) => item.kind === "group" && item.group.groupId === targetId,
-      )!;
-      if (current.kind !== "group") fail("conflict", "The destination group changed.", 409);
-      if (wholeGroup && (outside || !before)) {
-        this.#items = this.#items.filter((item) => item !== current);
-        this.#items.splice(at(), 0, {
-          kind: "group",
-          group: { ...current.group, tabIds: [...input.tabIds] },
-        });
-      } else {
-        const tabIds = [...current.group.tabIds];
-        tabIds.splice(before ? tabIds.indexOf(before) : tabIds.length, 0, ...input.tabIds);
-        this.#items = this.#items.map((item) =>
-          item === current ? { kind: "group", group: { ...current.group, tabIds } } : item,
-        );
-      }
-    } else if (input.group && "name" in input.group) {
-      const created: LayoutItem = {
-        kind: "group",
-        group: {
-          groupId: createId("tabGroup"),
-          name: input.group.name,
-          color: input.group.color,
-          collapsed: false,
-          tabIds: [...input.tabIds],
-        },
-      };
-      this.#items.splice(before ? at() : Math.min(firstIndex, this.#items.length), 0, created);
-    } else
-      this.#items.splice(
-        at(),
-        0,
-        ...input.tabIds.map((tabId) => ({ kind: "tab" as const, tabId })),
-      );
+    for (const id of input.tabIds) {
+      const tab = this.tab(id);
+      if (input.pinned && tab.kind === "page" && tab.profile === null)
+        fail("bad_request", guestTabPinWords, 400);
+    }
+    try {
+      this.#items = organizedTabs(this.#items, input);
+    } catch (error) {
+      if (!(error instanceof OpensteerError)) throw error;
+      const status = { bad_request: 400, not_found: 404 }[error.code as string] ?? 409;
+      fail(error.code, error.message, status);
+    }
     this.#revision++;
   }
   updateGroup(input: TabGroupUpdateInput): TabGroup {
@@ -468,60 +401,12 @@ export class MockTabCatalog {
     return this.#items.flatMap((item) => (item.kind === "group" ? [item.group] : []));
   }
 
-  #position(tabId: TabId): { groupId: TabGroupId | null; beforeTabId: TabId | null } {
-    for (const [index, item] of this.#items.entries()) {
-      if (item.kind === "tab" && item.tabId === tabId) {
-        const next = this.#items[index + 1];
-        return {
-          groupId: null,
-          beforeTabId: next
-            ? next.kind === "tab"
-              ? next.tabId
-              : (next.group.tabIds[0] ?? null)
-            : null,
-        };
-      }
-      if (item.kind === "group") {
-        const at = item.group.tabIds.indexOf(tabId);
-        if (at >= 0)
-          return { groupId: item.group.groupId, beforeTabId: item.group.tabIds[at + 1] ?? null };
-      }
-    }
-    return { groupId: null, beforeTabId: null };
-  }
-  #place(tabId: TabId, groupId: TabGroupId | null, beforeTabId: TabId | null): void {
-    const group = groupId
-      ? this.#items.find((item) => item.kind === "group" && item.group.groupId === groupId)
-      : undefined;
-    if (group?.kind === "group") {
-      const tabIds = [...group.group.tabIds];
-      const at = beforeTabId ? tabIds.indexOf(beforeTabId) : -1;
-      tabIds.splice(at < 0 ? tabIds.length : at, 0, tabId);
-      this.#items = this.#items.map((item) =>
-        item === group ? { kind: "group", group: { ...group.group, tabIds } } : item,
-      );
-    } else {
-      // A gone group is never recreated: the tab returns ungrouped.
-      const at = beforeTabId
-        ? this.#items.findIndex((item) => item.kind === "tab" && item.tabId === beforeTabId)
-        : -1;
-      this.#items.splice(at < 0 ? this.#items.length : at, 0, { kind: "tab", tabId });
-    }
+  #place(tabId: TabId, position: ClosedPosition): void {
+    this.#items = withTab(this.#items, tabId, position);
     this.#revision++;
   }
   #remove(ids: ReadonlySet<TabId>): void {
-    this.#items = this.#items.flatMap((item): LayoutItem[] =>
-      item.kind === "tab"
-        ? ids.has(item.tabId)
-          ? []
-          : [item]
-        : [
-            {
-              kind: "group",
-              group: { ...item.group, tabIds: item.group.tabIds.filter((id) => !ids.has(id)) },
-            },
-          ],
-    );
+    this.#items = withoutTabs(this.#items, ids);
   }
   #computer(source: HostSnapshot, computerId: string): Tab["computer"] {
     const machine = source.machines.find((value) => value.id === computerId);

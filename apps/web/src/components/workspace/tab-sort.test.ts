@@ -1,9 +1,12 @@
 import { expect, it } from "vitest";
-import type { TabGroupId, TabId, TabLayout } from "@opensteer/core";
+import { pinnedTabsMax, type TabGroupId, type TabId, type TabLayout } from "@opensteer/core";
 import { tabStrip, type TabStrip } from "@opensteer/client/host";
+import { nearestTile } from "./row-sort.js";
 import {
+  listHeadMove,
   movedStrip,
   organizeInput,
+  pinMove,
   slotMove,
   sortSlots,
   type SortRow,
@@ -145,4 +148,86 @@ it("a move whose anchor or group is gone shows nothing moved, as the Host refuse
   expect(movedStrip(strip, { item: { groupId: "X" }, to: { groupId: null, before: null } })).toBe(
     strip,
   );
+});
+
+// [p q] · a · G[b c] · d · H[e]
+const pinnedLayout: TabLayout = {
+  revision: 2,
+  items: [
+    { kind: "tab", pinned: true, tabId: id("p") },
+    { kind: "tab", pinned: true, tabId: id("q") },
+    ...layout.items,
+  ],
+};
+const pinned = tabStrip(pinnedLayout, { has: () => true });
+/** The pins and the list in short: `[p q] a G[b c]`. */
+const both = (shown: TabStrip) => `[${shown.pinned.join(" ")}] ${words(shown)}`;
+
+it("shows a drop among the pins, or out of them, at once and as the Host will order it", () => {
+  for (const [move, after] of [
+    // Into the pins, before one and last; out of a group it leaves the group.
+    [pinMove(["p", "q"], "a", 1), "[p a q] G[b c] d H[e]"],
+    [pinMove(["p", "q"], "c", 2), "[p q c] a G[b] d H[e]"],
+    // Among the pins, counted without the one that moves.
+    [pinMove(["p", "q"], "p", 1), "[q p] a G[b c] d H[e]"],
+    [pinMove(["p", "q"], "q", 0), "[q p] a G[b c] d H[e]"],
+    // Out of them: to the list's top, and into a group, which a pin cannot be in.
+    [listHeadMove(pinned, "q"), "[p] q a G[b c] d H[e]"],
+    [
+      { item: { tabIds: ["p"] }, to: { groupId: "G", before: { tabId: "c" } } },
+      "[q] a G[b p c] d H[e]",
+    ],
+  ] as [TabMove, string][]) {
+    const shown = movedStrip(pinned, move);
+    expect(both(shown)).toBe(after);
+    expect(both(movedStrip(shown, move))).toBe(after);
+  }
+});
+
+it("says a pin or an unpin only of a tab whose side changes, for a Home that knows neither", () => {
+  expect(organizeInput(pinMove(["p", "q"], "a", 0), pinnedLayout)).toEqual({
+    beforeTabId: "p",
+    group: null,
+    pinned: true,
+    tabIds: ["a"],
+  });
+  expect(organizeInput(listHeadMove(pinned, "q"), pinnedLayout)).toEqual({
+    beforeTabId: "a",
+    group: null,
+    pinned: false,
+    tabIds: ["q"],
+  });
+  expect(
+    organizeInput({ item: { tabIds: ["a"] }, to: { groupId: null, before: null } }, pinnedLayout),
+  ).not.toHaveProperty("pinned");
+  // A whole group is no pin.
+  expect(
+    organizeInput({ item: { groupId: "G" }, to: { before: null, pinned: true } }, pinnedLayout),
+  ).toBeNull();
+});
+
+it("shows nothing moved when every pin's place is taken", () => {
+  const full = tabStrip(
+    {
+      revision: 1,
+      items: [
+        ...Array.from({ length: pinnedTabsMax }, (_, at) => ({
+          kind: "tab" as const,
+          pinned: true as const,
+          tabId: id(`p${at}`),
+        })),
+        ...layout.items,
+      ],
+    },
+    { has: () => true },
+  );
+  expect(movedStrip(full, pinMove(full.pinned, "a", 0))).toBe(full);
+  expect(movedStrip(full, pinMove(full.pinned, "p3", 0)).pinned[0]).toBe("p3");
+});
+
+it("keeps a tile until another is clearly nearer, so it never flickers on an edge", () => {
+  const tiles = [0, 40, 80].map((x) => ({ x, y: 0 }));
+  expect(nearestTile(tiles, 0, 21, 0, 40)).toBe(0);
+  expect(nearestTile(tiles, 0, 30, 0, 40)).toBe(1);
+  expect(nearestTile(tiles, 2, 5, 3, 40)).toBe(0);
 });

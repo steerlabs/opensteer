@@ -4327,6 +4327,7 @@
     "tab.reopen tabId": "same class; omitted: the most recently closed tab (tab-service.ts reopen)",
     "tab.organize group.color": "same class",
     "tab.organize beforeTabId": "same class; omitted: moved to the end (schema only)",
+    "tab.organize pinned": "same class for the person, who alone pins: an agent's is refused, as is its move of a pinned tab (tab-service.ts #organize); omitted: each tab stays pinned or not",
     "tab.group.update name": "same class; omitted: unchanged (schema only)",
     "tab.group.update color": "same class; omitted: unchanged (schema only)",
     "tab.group.update collapsed": "same class; omitted: unchanged (schema only)",

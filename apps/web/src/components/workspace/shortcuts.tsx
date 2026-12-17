@@ -9,7 +9,7 @@ import { useToast } from "../toast.js";
 import { act, toastFailure } from "../use-action.js";
 import { copyLink } from "./copy-link.js";
 import { destinationPlaceKey, isSetupPath, taskAt, useSettingsOpen } from "./navigation.js";
-import { useTabCloser } from "./tab-closer.js";
+import { useTabKeyCloser } from "./tab-closer.js";
 import { useWorkspace } from "./workspace-context.js";
 
 type WorkspaceAction =
@@ -247,7 +247,7 @@ export function useWorkspaceShortcuts({
   readonly onShowShortcuts: () => void;
 }) {
   const { nav, selection, sidebar, startPage } = useWorkspace();
-  const requestClose = useTabCloser();
+  const requestClose = useTabKeyCloser();
   const toast = useToast();
   const navigate = useNavigate();
   const { pathname } = useLocation();

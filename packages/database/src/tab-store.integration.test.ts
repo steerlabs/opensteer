@@ -1,4 +1,13 @@
-import { DeviceIdSchema, TabIdSchema, WindowIdSchema, createId } from "@opensteer/core";
+import {
+  DeviceIdSchema,
+  TabIdSchema,
+  WindowIdSchema,
+  createId,
+  pinnedTabIds,
+  pinnedTabsMax,
+  tabLayoutIds,
+  type TabId,
+} from "@opensteer/core";
 import { createBrowserSessionId } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { createHash, randomUUID } from "node:crypto";
@@ -9,7 +18,7 @@ import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { cloneTestDatabase, ownTestDatabaseProducer } from "./test-database.test-support.js";
 import { OpensteerStore } from "./store.js";
 import { createBrowserSession, listBrowserSessions } from "./browser-session-store.js";
-import { TabStore, tabLayoutIds, tabMutationMeta, type TabWrite } from "./tab-store.js";
+import { TabStore, tabMutationMeta, type TabWrite } from "./tab-store.js";
 
 // The integration launcher supplies an isolated PostgreSQL database.
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
@@ -166,6 +175,139 @@ integration("workspace tabs", () => {
   }
   const groupIn = (layout: Awaited<ReturnType<TabStore["snapshot"]>>["layout"], groupId: string) =>
     layout.items.find((item) => item.kind === "group" && item.group.groupId === groupId);
+
+  describe("pinned tabs", () => {
+    /** `count` app tabs, opened in order. */
+    async function listed(count: number) {
+      const f = await fixture();
+      const ids = Array.from({ length: count }, () => id());
+      for (const [index, tabId] of ids.entries())
+        await f.tabs.open(
+          f.write("plugin", { id: tabId, pluginId: `app_${randomUUID()}` }),
+          `open-${index}`,
+        );
+      let calls = 0;
+      const pin = (tabId: (typeof ids)[number], extra = {}) =>
+        f.tabs.organize(
+          f.ownerId,
+          { tabIds: [tabId], group: null, pinned: true, ...extra },
+          `pin-${calls++}`,
+        );
+      const layout = async () => (await f.tabs.snapshot(f.ownerId)).layout;
+      return { ...f, ids, pin, layout };
+    }
+
+    it("keeps pins ahead of the list for every device, through closes, reopens and replays", async () => {
+      const { tabs, ownerId, ids, pin, layout } = await listed(4);
+      const [a, b, c, d] = ids as [TabId, TabId, TabId, TabId];
+      await pin(c);
+      const pinned = await pin(d, { beforeTabId: c });
+      expect(pinnedTabIds(pinned.layout)).toEqual([d, c]);
+      expect(tabLayoutIds(await layout())).toEqual([d, c, a, b]);
+      expect(await tabs.isPinned(ownerId, d)).toBe(true);
+      expect(await tabs.isPinned(ownerId, a)).toBe(false);
+      // Undo brings a pin back as a pin, where it was.
+      await tabs.close(ownerId, [d], "close-pin");
+      expect(pinnedTabIds(await layout())).toEqual([c]);
+      expect(await tabs.isPinned(ownerId, d)).toBe(false);
+      const reopened = await tabs.reopen(ownerId, undefined, "undo");
+      expect(reopened.tabIds).toEqual([d]);
+      expect(pinnedTabIds(reopened.layout)).toEqual([d, c]);
+      // A retry answers as the first time and changes nothing.
+      const replayed = await tabs.reopen(ownerId, undefined, "undo");
+      expect(pinnedTabIds(replayed.layout)).toEqual([d, c]);
+      expect((await layout()).revision).toBe(reopened.layout.revision);
+      // An app from before pins moves one: it stays pinned.
+      await tabs.organize(ownerId, { tabIds: [d], group: null }, "old-app");
+      expect(pinnedTabIds(await layout())).toEqual([c, d]);
+      await tabs.organize(
+        ownerId,
+        { tabIds: [c], group: null, pinned: false, beforeTabId: a },
+        "unpin",
+      );
+      expect(pinnedTabIds(await layout())).toEqual([d]);
+      expect(tabLayoutIds(await layout())).toEqual([d, c, a, b]);
+    });
+
+    it("refuses a thirteenth from a second device, and lists one that comes back to full pins", async () => {
+      const { tabs, ownerId, ids, pin, layout } = await listed(pinnedTabsMax + 2);
+      for (const tabId of ids.slice(0, pinnedTabsMax - 1)) await pin(tabId);
+      // Two devices pin the last place at once: one has it.
+      const [x, y] = ids.slice(pinnedTabsMax - 1) as [TabId, TabId];
+      const raced = await Promise.allSettled([pin(x), pin(y)]);
+      expect(raced.map(({ status }) => status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(raced.find(({ status }) => status === "rejected")).toMatchObject({
+        reason: { code: "conflict", message: "You can pin up to 12 tabs. Unpin one first." },
+      });
+      expect(pinnedTabIds(await layout())).toHaveLength(pinnedTabsMax);
+      const gone = ids[0]!;
+      await tabs.close(ownerId, [gone], "close");
+      await pin(pinnedTabIds(await layout()).includes(x) ? y : x);
+      const back = await tabs.reopen(ownerId, gone, "reopen");
+      expect(pinnedTabIds(back.layout)).toHaveLength(pinnedTabsMax);
+      expect(tabLayoutIds(back.layout)[pinnedTabsMax]).toBe(gone);
+    });
+
+    it("lists a tab opened from a pin, and reopens a singleton as the pin it was", async () => {
+      const { tabs, ownerId, ids, pin, write, layout, database } = await listed(2);
+      const [a, b] = ids as [TabId, TabId];
+      const phone = write("phone");
+      await tabs.open(phone, "phone");
+      await pin(phone.id);
+      const opened = write("plugin", { pluginId: `app_${randomUUID()}`, openerTabId: phone.id });
+      await tabs.open(opened, "from-pin");
+      expect(pinnedTabIds(await layout())).toEqual([phone.id]);
+      expect(tabLayoutIds(await layout())).toEqual([phone.id, opened.id, a, b]);
+      await tabs.close(ownerId, [phone.id], "close-phone");
+      expect((await tabs.open({ ...phone, id: id() }, "open-again")).tabIds).toEqual([phone.id]);
+      expect(pinnedTabIds(await layout())).toEqual([phone.id]);
+      expect((await tabs.resourceTabs(database, ownerId, { limit: 10 })).length).toBe(4);
+    });
+
+    it("keeps a pinned page whose page ended, asleep, and closes any other with its page", async () => {
+      const { tabs, ownerId, computerId, legacy, write, layout, pin } = await listed(0);
+      const sessionId = createBrowserSessionId();
+      await new OpensteerStore(legacy).createBrowserSession({
+        id: sessionId,
+        runnerId: computerId,
+        ownerId,
+        origin: "agent",
+        opener: { kind: "person", userId: ownerId },
+        placementKey: "test",
+        profileId: null,
+        runtimeId: "test",
+      });
+      const page = (tabId: TabId) =>
+        write("page", {
+          id: tabId,
+          url: "https://calendar.example/",
+          profileId: createId("browserProfile"),
+          profileName: "Work",
+          pageBinding: { lineageId: sessionId, sessionId, surfaceId: tabId },
+        });
+      const kept = id(),
+        other = id(),
+        guest = id();
+      await tabs.open(page(kept), "kept");
+      await tabs.open(page(other), "other");
+      await tabs.open({ ...page(guest), profileId: null, profileName: null }, "guest");
+      await pin(kept);
+      await expect(pin(guest)).rejects.toMatchObject({ code: "bad_request" });
+      const before = await layout();
+      const ended = (tabId: TabId) =>
+        tabs.pageEnded(ownerId, tabId, `ended-${tabId}`, async () => undefined);
+      expect((await ended(kept)).tabIds).toEqual([]);
+      expect(await layout()).toEqual(before);
+      expect(await tabs.get(ownerId, kept)).toMatchObject({
+        closedAt: null,
+        pageBinding: null,
+        generation: 2,
+        url: "https://calendar.example/",
+      });
+      expect((await ended(other)).tabIds).toEqual([other]);
+      expect(tabLayoutIds(await layout())).toEqual([kept, guest]);
+    });
+  });
 
   it("closes a group's members as they are when it closes, a tab back by Undo Close included, and the group with them", async () => {
     const { tabs, ownerId, members, outside, groupId } = await groupOf(2);

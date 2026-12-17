@@ -93,9 +93,12 @@ const harness = vi.hoisted(() => ({
   dock: null as null | {
     readonly covered: boolean;
     readonly current: string | null;
+    readonly onOpenTab: (tabId: string) => void;
     readonly onSelect: (destination: "NewTask" | "Tabs" | "Thread" | "ThreadTabs") => void;
     readonly placement: string | null;
   },
+  /** The screen the raised pins belong to: another in front puts them away. */
+  pinsScreen: null as string | null,
   openDrawer: vi.fn(),
   closeDrawer: vi.fn(),
 }));
@@ -107,17 +110,26 @@ vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => harness.vertical
 vi.mock("../shell/tab-zoom.js", () => ({
   TabZoomLayer: ({ children }: { readonly children?: ReactNode }) => children,
 }));
+// Raising the pinned tabs is its own business too (pins-layer.interaction.test.tsx).
+vi.mock("../shell/pins-layer.js", () => ({
+  PinsLayer: ({ children, screen }: { readonly children?: ReactNode; screen: string | null }) => {
+    harness.pinsScreen = screen;
+    return children;
+  },
+}));
 vi.mock("../shell/tab-dock.js", () => ({
   TabDockLayer: (props: {
     children?: ReactNode;
     covered: boolean;
     current: string | null;
+    onOpenTab: (tabId: string) => void;
     onSelect: (destination: "NewTask" | "Tabs" | "Thread" | "ThreadTabs") => void;
     placement: string | null;
   }) => {
     harness.dock = {
       covered: props.covered,
       current: props.current,
+      onOpenTab: props.onOpenTab,
       onSelect: props.onSelect,
       placement: props.placement,
     };
@@ -279,6 +291,7 @@ afterEach(() => {
   harness.i18n.isRTL = false;
   harness.verticalBar = false;
   harness.dock = null;
+  harness.pinsScreen = null;
 });
 
 const mounts = { count: 0, unmounts: 0 };
@@ -622,6 +635,19 @@ describe("the sidebar as the window changes shape", () => {
     expect(harness.dispatch).toHaveBeenLastCalledWith(showing(onTabs, 0));
     expect(harness.dispatch).toHaveBeenCalledTimes(2);
     expect(mounts).toEqual({ count: 1, unmounts: 0 });
+  });
+
+  it("opens a pinned tab chosen by holding Tabs over the screen it was chosen from", async () => {
+    const { render } = await mount([home, threadA]);
+    const screen = harness.pinsScreen;
+    act(() => harness.dock?.onOpenTab(tabB));
+    expect(harness.dispatch).toHaveBeenLastCalledWith({
+      payload: { name: "WorkspaceBrowser", params: tabBRoute },
+      type: "PUSH",
+    });
+    // The screen that comes up is another one, which puts the raised pins away.
+    await render([home, threadA, { key: "page", name: "WorkspaceBrowser", params: tabBRoute }]);
+    expect(harness.pinsScreen).not.toBe(screen);
   });
 
   it("keeps the exact thread under its grid, including a task opened from Search", async () => {

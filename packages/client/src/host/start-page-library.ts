@@ -294,11 +294,11 @@ export function siteItemName(origin: string): string {
   }
 }
 
-/** At most a row and a half on a wide New tab: pins are a few, not a second Recent. */
+/** At most a row and a half on a wide New tab: favorites are a few, not a second Recent. */
 export const startPagePinLimit = 12;
 
-/** Why Pin is unavailable once the pins are full, wherever Pin is offered. */
-export const startPagePinLimitReason = `You can pin up to ${startPagePinLimit}`;
+/** Why "Add to Favorites" is unavailable once Favorites is full, wherever it is offered. */
+export const startPagePinLimitReason = `You can have up to ${startPagePinLimit} favorites`;
 
 /** Whether `key` can be pinned now: there is room for it. Unpinning is always possible. */
 export function canPin(pinned: readonly string[], key: string): boolean {

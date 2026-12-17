@@ -108,9 +108,11 @@ import { usePhoneBrowserManager } from "../phone-browser/runtime.js";
 import type { PhonePresentationAdmission, PhoneTabPresentation } from "../phone-browser/manager.js";
 import { usePhoneTabSelector } from "../phone-browser/presentation.js";
 import { ComputerOwnerView } from "../computers/phone-display.js";
+import { useRailDock } from "../shell/rail-dock.js";
 import { useTabZoom } from "../shell/tab-zoom.js";
 import { rememberShownTab } from "../tabs/last-tab.js";
 import { tabTitle } from "../tabs/tab-entries.js";
+import { TabsHold, usePinChoice } from "../tabs/pins.js";
 import { useListedTabCount } from "../tabs/use-tabs.js";
 import { useTabViewer, type OpenIntent } from "../tabs/use-tab-viewer.js";
 import { computerSymbols } from "./settings-model.js";
@@ -901,6 +903,7 @@ function Focused(
   const title = tab.title.trim() || shownPage?.title || tabTitle(tab);
   // Closing only takes the tab off the list: an app's server and an agent's work go on.
   const closing = useTabClose(hostClient, tab.tabId);
+  const pinChoice = usePinChoice(hostClient, tab.tabId);
   const appId = viewer.kind === "plugin" ? viewer.pluginId : null;
   const appReload = useRef<(() => void) | null>(null);
   const reloadApp = useCallback(() => appReload.current?.(), []);
@@ -929,6 +932,7 @@ function Focused(
             onReload: reloadApp,
             onReport: reportApp,
             onShare: shareable ? shareAppSheet : null,
+            pin: pinChoice,
           },
     [
       appId,
@@ -936,6 +940,7 @@ function Focused(
       closing.close,
       closing.closing,
       openAppThread,
+      pinChoice,
       reloadApp,
       reportApp,
       shareAppSheet,
@@ -978,16 +983,20 @@ function Focused(
     () => ({ onAsk: () => onAsk("task"), onShowAgents }),
     [onAsk, onShowAgents],
   );
+  // A page's Tabs button stands in the rail wherever there is one (`BrowserPage`).
+  const rail = useRailDock() !== null && viewer.kind === "page";
   const tabsButton = useMemo(
     () => (
       <PlaceTabsButton
+        beside={rail}
         hostClient={hostClient}
+        onOpenTab={onSwitchTab}
         onPress={onShowTabs}
         tabId={tab.tabId}
         threadId={route.threadId ?? null}
       />
     ),
-    [hostClient, onShowTabs, route.threadId, tab.tabId],
+    [hostClient, onShowTabs, onSwitchTab, rail, route.threadId, tab.tabId],
   );
   const appPaired = paired && companionShown && appId !== null;
   // Beside its Thread an app has its own row, with Back, wherever the screen is.
@@ -1068,7 +1077,7 @@ function Focused(
         hostClient={hostClient}
         key={`${viewer.view.viewId}:${viewer.view.generation}`}
         machineId={viewer.view.machineId}
-        menu={[closeItem]}
+        menu={pinChoice === null ? [closeItem] : [pinChoice, closeItem]}
         onReopen={props.onReactivate}
         onTyping={setTyping}
         reconnect={props.reconnect}
@@ -1091,6 +1100,7 @@ function Focused(
         onTyping={setTyping}
         onViewing={setPage}
         pair={pair}
+        pinChoice={pinChoice}
         sessionId={viewer.sessionId}
         pendingStatus={props.pendingStatus}
         tabId={viewer.surfaceId}
@@ -1240,22 +1250,29 @@ function PlaceHeader(
 /**
  * The Tabs button on a tab's own bar: as many tabs as the list it opens shows as it opens
  * (`useListedTabCount`), the one number it draws and says. It reads the count itself, so the tab
- * redraws nothing for it.
+ * redraws nothing for it. Held, it raises the pinned tabs, and one chosen takes this tab's place.
  */
 const PlaceTabsButton = memo(function PlaceTabsButton(props: {
+  readonly beside: boolean;
   readonly hostClient: HostClient;
+  readonly onOpenTab: (tabId: TabId) => void;
   readonly onPress: () => void;
   readonly tabId: TabId;
   readonly threadId: string | null;
 }): ReactNode {
   const count = useListedTabCount(props.hostClient, props.threadId, props.tabId);
   return (
-    <ToolbarButton
-      accessibilityHint={props.threadId === null ? "Shows your tabs" : "Shows this task’s tabs"}
-      count={count}
-      label="Tabs"
-      onPress={props.onPress}
-    />
+    <TabsHold beside={props.beside} front={props.tabId} onOpen={props.onOpenTab}>
+      {(actions) => (
+        <ToolbarButton
+          {...actions}
+          accessibilityHint={props.threadId === null ? "Shows your tabs" : "Shows this task’s tabs"}
+          count={count}
+          label="Tabs"
+          onPress={props.onPress}
+        />
+      )}
+    </TabsHold>
   );
 });
 
@@ -1352,6 +1369,7 @@ function BrowserTab(props: {
   readonly onViewing: (page: BrowserPageContentPart | null) => void;
   /** What the page's bar adds while a Thread is beside it. */
   readonly pair: PagePairChrome | null;
+  readonly pinChoice: NativeMenuOption | null;
   readonly sessionId: string | undefined;
   readonly tabId: TabId;
 }): ReactNode {
@@ -1586,6 +1604,7 @@ function BrowserTab(props: {
       onOpenTab={props.onOpenTab}
       onSwitchTab={props.onSwitchTab}
       pair={props.pair}
+      pinChoice={props.pinChoice}
       onTyping={props.onTyping}
       onViewing={props.onViewing}
       phoneManager={phoneManager}

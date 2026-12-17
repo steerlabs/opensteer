@@ -1,4 +1,4 @@
-import type { TabGroup, TabId, TabLayout } from "@opensteer/core";
+import { pinnedTabIds, type TabGroup, type TabId, type TabLayout } from "@opensteer/core";
 
 export type TabStripEntry =
   | { readonly kind: "tab"; readonly tabId: TabId }
@@ -10,11 +10,32 @@ export type TabStripEntry =
  * apart from another.
  */
 export interface TabStrip {
+  /** The pinned tabs, which every surface draws apart from the list and ahead of it. */
+  readonly pinned: readonly TabId[];
+  /** The list: every other tab, and the groups. */
   readonly entries: readonly TabStripEntry[];
-  /** Every known tab in layout order, collapsed groups included. */
+  /** Every known tab in layout order, pins first, collapsed groups included. */
   readonly ordered: readonly TabId[];
   /** What a person sees: collapsed groups' tabs left out. */
   readonly visible: readonly TabId[];
+}
+
+/** A strip of these pins and this list, with the orders that follow from them. */
+export function stripOf(pinned: readonly TabId[], entries: readonly TabStripEntry[]): TabStrip {
+  return {
+    pinned,
+    entries,
+    ordered: [
+      ...pinned,
+      ...entries.flatMap((entry) => (entry.kind === "tab" ? [entry.tabId] : entry.tabIds)),
+    ],
+    visible: [
+      ...pinned,
+      ...entries.flatMap((entry) =>
+        entry.kind === "tab" ? [entry.tabId] : entry.group.collapsed ? [] : entry.tabIds,
+      ),
+    ],
+  };
 }
 
 function sameIds(a: readonly TabId[], b: readonly TabId[]): boolean {
@@ -32,10 +53,11 @@ export function tabStrip(
       entry,
     ]),
   );
+  const pinned = pinnedTabIds(layout).filter((id) => known.has(id));
   const entries: TabStripEntry[] = [];
   for (const item of layout.items) {
     if (item.kind === "tab") {
-      if (!known.has(item.tabId)) continue;
+      if (item.pinned || !known.has(item.tabId)) continue;
       const old = reuse.get(item.tabId);
       entries.push(old?.kind === "tab" ? old : { kind: "tab", tabId: item.tabId });
       continue;
@@ -51,18 +73,17 @@ export function tabStrip(
         : { kind: "group", group: item.group, tabIds },
     );
   }
-  const ordered = entries.flatMap((entry) => (entry.kind === "tab" ? [entry.tabId] : entry.tabIds));
-  const visible = entries.flatMap((entry) =>
-    entry.kind === "tab" ? [entry.tabId] : entry.group.collapsed ? [] : entry.tabIds,
-  );
-  return previous &&
-    previous.entries.length === entries.length &&
-    previous.entries.every((entry, index) => entry === entries[index])
+  // Unchanged parts keep their identity: a pin redraws no list, and a moved tab no pins.
+  const samePins = previous !== undefined && sameIds(previous.pinned, pinned);
+  const sameList =
+    previous?.entries.length === entries.length &&
+    previous.entries.every((entry, index) => entry === entries[index]);
+  return samePins && sameList
     ? previous
-    : { entries, ordered, visible };
+    : stripOf(samePins ? previous.pinned : pinned, sameList ? previous.entries : entries);
 }
 
-/** The tab ⌘1–⌘8 name by position, and ⌘9 the last, among visible tabs. */
+/** The tab ⌘1–⌘8 name by position, pins first, and ⌘9 the last, among visible tabs. */
 export function tabAtShortcut(strip: TabStrip, digit: number): TabId | null {
   if (!Number.isInteger(digit) || digit < 1 || digit > 9) return null;
   const tabs = strip.visible;

@@ -129,9 +129,9 @@ export class BrowserPreferences {
       : null;
   }
   /**
-   * The New tab items the person pinned, in their order: item keys from
+   * New tab's Favorites, in the person's order: item keys from
    * `startPageLibrary`, any kind mixed. Kept on this device for this person and
-   * this Opensteer, one stored entry per pin so each stays small. Another window
+   * this Opensteer, one stored entry each so each stays small. Another window
    * of the app shares them: what it writes is read here as it lands.
    */
   get pinnedItems(): readonly string[] {

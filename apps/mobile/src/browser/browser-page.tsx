@@ -140,6 +140,7 @@ import type { PagePresence } from "../ui/page-presence.js";
 import { Toolbar, ToolbarButton, ToolbarCapsule, ToolbarMenu } from "./toolbar.js";
 import { systemBrowserLabel } from "./system-browser.js";
 import { failureWords, refusal } from "../ui/client-feedback.js";
+import { useStandsAtFoot } from "../tabs/pins.js";
 import { tabActionSpecs } from "../tabs/tab-actions.js";
 import type { SentencePart } from "../ui/sentence-parts.js";
 import { PageDialog } from "./page-dialog.js";
@@ -238,6 +239,8 @@ export function BrowserPage(props: {
   /** Transient page-level action notices rendered under the top chrome rather than pushing it down. */
   readonly notices?: ReactNode;
   readonly pair?: PagePairChrome | null;
+  /** Pin or Unpin, in More; null where the tab takes no pin. */
+  readonly pinChoice?: NativeMenuOption | null;
 }): ReactNode {
   const { hostClient, onSwitchTab, onTyping, onViewing, session, sessionId, tabId } = props;
   const { interactive } = props.presence;
@@ -940,14 +943,17 @@ export function BrowserPage(props: {
       : null;
   const tabIds = useMemo(() => {
     const tabs = hostClient.getSnapshot().tabs;
+    // From a pin it goes among the pins, and from the list among the list, as each is drawn.
+    const pins = new Set<string>(strip.pinned);
     return strip.ordered.filter((id) => {
+      if (pins.has(id) !== pins.has(tabId)) return false;
       const other = tabs.get(id);
       return (
         other?.kind === "page" &&
         `${other.computer.computerId}:${other.profile?.profileId ?? ""}` === browser
       );
     }) as readonly string[];
-  }, [browser, hostClient, strip]);
+  }, [browser, hostClient, strip, tabId]);
   const tabs = useTabSuggestions(hostClient, addressOpen);
   const otherTabs = useMemo(() => tabs.filter(({ id }) => id !== tabId), [tabId, tabs]);
   const position = useMemo(() => tabIds.indexOf(tabId), [tabId, tabIds]);
@@ -1119,6 +1125,7 @@ export function BrowserPage(props: {
     () => ({ left: heldInsets.left, right: heldInsets.right }),
     [heldInsets.left, heldInsets.right],
   );
+  const footView = useStandsAtFoot(tabId);
   const [liveFootHeight, setLiveFootHeight] = useState(0);
   const [liveHeadHeight, setLiveHeadHeight] = useState(0);
   // Keep latest chrome measurements across address editing / veiling and commit them as soon as
@@ -1363,6 +1370,7 @@ export function BrowserPage(props: {
           ],
         ]),
     [
+      ...(props.pinChoice ? [props.pinChoice] : []),
       {
         destructive: true,
         disabled: !local && (!props.connected || session?.state !== "ready" || !tab),
@@ -1602,6 +1610,7 @@ export function BrowserPage(props: {
     <PageEdge
       bar={top ? null : addressOpen ? editor : bar}
       edge="bottom"
+      edgeRef={footView}
       floating={floats && !top && !addressOpen ? floating : null}
       label={expandLabel}
       lead={lead}

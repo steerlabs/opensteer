@@ -67,7 +67,7 @@ import type { BrowserPresentation } from "../workspace/identity.js";
 import { PlaceMark } from "../workspace/place-mark.js";
 import { ViewerPoint } from "../point/viewer-point.js";
 import { ProfileChip } from "../workspace/profile-chip.js";
-import { useTabCloser, useTabCloseGuard } from "../workspace/tab-closer.js";
+import { useTabCloser, useTabCloseGuard, useTabKeyCloser } from "../workspace/tab-closer.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { BrowserToolbar } from "./browser-chrome.js";
 import { useBrowserCommandKeys } from "./browser-command-keys.js";
@@ -203,6 +203,7 @@ export function PlaceBrowserView({
   const [signInOpen, setSignInOpen] = useState(false);
   const [menuButton, setMenuButton] = useState<HTMLButtonElement | null>(null);
   const closeTab = useTabCloser();
+  const closeTabByKey = useTabKeyCloser();
   const [keyboardOffered, setKeyboardOffered] = useState(false);
   const [fitAvailable, setFitAvailable] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -846,11 +847,13 @@ export function PlaceBrowserView({
           event.type === "close-requested" &&
           event.surfaceId === tabId &&
           event.presentationId === nativeTarget.current?.presentationId &&
-          event.revision === nativeTarget.current.revision
+          event.revision === nativeTarget.current.revision &&
+          place
         )
-          requestClose();
+          // Sent only for ⌘W pressed in the page.
+          closeTabByKey(place);
       }),
-    [nativePresentation.bridge, nativeTarget, requestClose, tabId],
+    [nativePresentation.bridge, nativeTarget, closeTabByKey, place, tabId],
   );
   const hasBrowser = session !== null || dormant || localReady;
   const menu: SurfaceMenuItem[] = hasBrowser

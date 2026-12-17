@@ -10,6 +10,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type Ref,
 } from "react";
 import {
   I18nManager,
@@ -381,6 +382,7 @@ export const PageEdge = memo(function PageEdge(
     | {
         readonly bar: ReactNode;
         readonly edge: "bottom";
+        readonly edgeRef?: Ref<HostInstance>;
         readonly floating: FloatingBar | null;
         readonly label: string;
         readonly lead?: ReactNode;
@@ -476,6 +478,7 @@ export const PageEdge = memo(function PageEdge(
     <View
       onLayout={onLayout}
       pointerEvents="box-none"
+      ref={props.edgeRef}
       style={[
         styles.edge,
         { bottom: 0, paddingBottom: props.outset },

@@ -1,16 +1,22 @@
-import { tabGroupOf } from "@opensteer/client/host";
+import { isTabPinned, pinTabInput, tabGroupOf } from "@opensteer/client/host";
 import type { Tab, TabGroup, TabId, TabKind, TabLayout } from "@opensteer/core";
 import type { TabOrganizeInput } from "@opensteer/protocol";
 import type { SFSymbolName } from "../ui/symbol.js";
 import { tabSiteLabel } from "../browser/site-label.js";
 
-/** Moves one tab to just before another, into that tab's group or out of every group. */
+/**
+ * Moves one tab to just before another, to stand as that one does: pinned among the pins, in its
+ * group, or out of every group.
+ */
 export function moveBefore(layout: TabLayout, tabId: TabId, anchorId: TabId): TabOrganizeInput {
+  if (isTabPinned(layout, anchorId)) return pinTabInput(tabId, anchorId);
   const group = tabGroupOf(layout, anchorId);
   return {
     beforeTabId: anchorId,
     group: group === null ? null : { groupId: group.groupId },
     tabIds: [tabId],
+    // Said only where it changes something: a Home from before pins knows no such word.
+    ...(isTabPinned(layout, tabId) ? { pinned: false } : {}),
   };
 }
 

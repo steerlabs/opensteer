@@ -6414,6 +6414,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       harnessUpdateAvailable: available.has("harness-update-v1"),
       agentImagesAvailable: available.has("agent-images-v1"),
       tabReopenAvailable: available.has("tab-reopen-v1"),
+      tabPinsAvailable: available.has("tab-pins-v1"),
       browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
       programmableAppsAvailable: available.has("programmable-apps-v1"),
       searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),

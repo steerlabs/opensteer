@@ -1,16 +1,30 @@
-import type { TabGroupColor, TabId, TabLayout } from "@opensteer/core";
+import {
+  organizedTabs,
+  pinnedTabIds,
+  type TabGroupColor,
+  type TabId,
+  type TabLayout,
+  type TabLayoutItem,
+} from "@opensteer/core";
 import type { TabOrganizeInput } from "@opensteer/protocol";
-import type { TabStrip, TabStripEntry } from "@opensteer/client/host";
+import { pinTabInput, stripOf, type TabStrip, type TabStripEntry } from "@opensteer/client/host";
 import { sortRest, type SortGeometry, type SortSlot as RowSlot } from "./row-sort.js";
 
 type BrowserTabGroupColor = TabGroupColor;
-/** A drop: one tab or a whole group, into a group or the top level, before a row or at the end. */
+/** A drop: one tab or a whole group, to a place in the list or, for a tab, among the pins. */
 export interface TabMove {
   readonly item: { readonly tabIds: readonly string[] } | { readonly groupId: string };
-  readonly to: {
-    readonly groupId: string | null;
-    readonly before: { readonly tabId: string } | { readonly groupId: string } | null;
-  };
+  readonly to: ListPlace | PinPlace;
+}
+/** Into a group or the list's top level, before a row or at the end. A pin dropped here is unpinned. */
+interface ListPlace {
+  readonly groupId: string | null;
+  readonly before: { readonly tabId: string } | { readonly groupId: string } | null;
+}
+/** Among the pins, before one of them or last. */
+interface PinPlace {
+  readonly pinned: true;
+  readonly before: { readonly tabId: string } | null;
 }
 
 /**
@@ -149,10 +163,39 @@ export function slotMove(
 ): TabMove | null {
   const target = slots[slot];
   if (!target || slot === homeSlot(rows, from, slots)) return null;
-  const lifted = rows[from]!;
+  return moveTo(rows[from]!, target);
+}
+
+/** The move that puts `lifted` in `slot`: for a pin out of its tiles, every slot is one. */
+export function moveTo(lifted: SortRow, slot: SortSlot): TabMove {
   return {
     item: lifted.kind === "group" ? { groupId: lifted.groupId } : { tabIds: [lifted.tabId] },
-    to: { groupId: target.group?.id ?? null, before: target.before },
+    to: { groupId: slot.group?.id ?? null, before: slot.before },
+  };
+}
+
+/** The move that makes `tabId` the pin at `index`, counted among the pins once it is one. */
+export function pinMove(pinned: readonly string[], tabId: string, index: number): TabMove {
+  const before = pinned.filter((id) => id !== tabId)[index];
+  return {
+    item: { tabIds: [tabId] },
+    to: { pinned: true, before: before === undefined ? null : { tabId: before } },
+  };
+}
+
+/** The move that takes a tab to the list's top, where a pin leaving its tiles first stands. */
+export function listHeadMove(strip: TabStrip, tabId: string): TabMove {
+  const head = strip.entries[0];
+  return {
+    item: { tabIds: [tabId] },
+    to: {
+      groupId: null,
+      before: !head
+        ? null
+        : head.kind === "tab"
+          ? { tabId: head.tabId }
+          : { groupId: head.group.groupId },
+    },
   };
 }
 
@@ -175,6 +218,10 @@ export function organizeInput(move: TabMove, layout: TabLayout): TabOrganizeInpu
   const tabIds = ("tabIds" in move.item ? move.item.tabIds : (lifted?.tabIds ?? [])).map(
     (id) => id as TabId,
   );
+  if ("pinned" in move.to) {
+    const before = (move.to.before?.tabId as TabId | undefined) ?? null;
+    return lifted || tabIds.length !== 1 ? null : pinTabInput(tabIds[0]!, before);
+  }
   const before = move.to.before;
   const beforeTabId =
     before && "groupId" in before
@@ -183,6 +230,7 @@ export function organizeInput(move: TabMove, layout: TabLayout): TabOrganizeInpu
   if (before && !beforeTabId) return null;
   const anchor = beforeTabId ? { beforeTabId } : {};
   if (lifted) return { tabIds, group: { groupId: lifted.groupId }, ...anchor };
+  const pinned = new Set(pinnedTabIds(layout));
   return {
     tabIds,
     group: move.to.groupId
@@ -193,80 +241,56 @@ export function organizeInput(move: TabMove, layout: TabLayout): TabOrganizeInpu
           >["groupId"],
         }
       : null,
+    // Said only of a pin: without it a pin stays one, at the foot of the pins.
+    ...(tabIds.some((id) => pinned.has(id)) ? { pinned: false } : {}),
     ...anchor,
   };
 }
 
 /**
- * The strip as a move leaves it, read as the Host's organize reads it: what
- * the list shows from the drop until the Host answers. A group its last tab
- * leaves goes from the list, as no strip draws a group with no tab; a top-level anchor
- * stands for the block that holds it. A move whose anchor or group is gone
- * leaves the strip as it is, as the Host refuses it. Applied to the Host's
- * answer, it changes nothing.
+ * The strip as a move leaves it, by the Host's own rules: what the list shows
+ * from the drop until the Host answers. A move the Host would refuse (its
+ * anchor or group is gone, or every pin's place is taken) leaves the strip as
+ * it is. Applied to the Host's answer, it changes nothing.
  */
 export function movedStrip(strip: TabStrip, move: TabMove): TabStrip {
-  const liftedGroup =
-    "groupId" in move.item
-      ? strip.entries.find(
-          (entry) =>
-            entry.kind === "group" &&
-            entry.group.groupId === (move.item as { groupId: string }).groupId,
-        )
-      : undefined;
-  if ("groupId" in move.item && !liftedGroup) return strip;
-  const tabIds = "tabIds" in move.item ? move.item.tabIds.map((tabId) => tabId as TabId) : [];
-  const moving = new Set<string>(tabIds);
-  const entries = strip.entries.flatMap((entry): TabStripEntry[] => {
-    if (entry === liftedGroup) return [];
-    if (entry.kind === "tab") return moving.has(entry.tabId) ? [] : [entry];
-    if (!entry.tabIds.some((tabId) => moving.has(tabId))) return [entry];
-    const members = entry.tabIds.filter((tabId) => !moving.has(tabId));
-    return members.length ? [withMembers(entry, members)] : [];
-  });
-  const before = move.to.before;
-  if (liftedGroup || move.to.groupId === null) {
-    const at =
-      before === null
-        ? entries.length
-        : entries.findIndex((entry) =>
-            "groupId" in before
-              ? entry.kind === "group" && entry.group.groupId === before.groupId
-              : entry.kind === "tab"
-                ? entry.tabId === before.tabId
-                : entry.tabIds.includes(before.tabId as TabId),
-          );
-    if (at < 0) return strip;
-    entries.splice(
-      at,
-      0,
-      ...(liftedGroup ? [liftedGroup] : tabIds.map((tabId) => ({ kind: "tab" as const, tabId }))),
-    );
-  } else {
-    const index = entries.findIndex(
-      (entry) => entry.kind === "group" && entry.group.groupId === move.to.groupId,
-    );
-    const target = entries[index];
-    if (target?.kind !== "group" || (before !== null && !("tabId" in before))) return strip;
-    const members = [...target.tabIds];
-    const at = before === null ? members.length : members.indexOf(before.tabId as TabId);
-    if (at < 0) return strip;
-    members.splice(at, 0, ...tabIds);
-    entries[index] = withMembers(target, members);
-  }
-  const ordered = entries.flatMap((entry) => (entry.kind === "tab" ? [entry.tabId] : entry.tabIds));
-  const visible = entries.flatMap((entry) =>
-    entry.kind === "tab" ? [entry.tabId] : entry.group.collapsed ? [] : entry.tabIds,
+  const entries = new Map<TabLayoutItem, TabStripEntry>(
+    strip.entries.map((entry) => [
+      entry.kind === "tab"
+        ? { kind: "tab", tabId: entry.tabId }
+        : { kind: "group", group: { ...entry.group, tabIds: [...entry.tabIds] } },
+      entry,
+    ]),
   );
-  return { entries, ordered, visible };
-}
-
-/** A group's entry drawing these of its members, in this order. */
-function withMembers(
-  entry: Extract<TabStripEntry, { kind: "group" }>,
-  tabIds: readonly TabId[],
-): TabStripEntry {
-  return { ...entry, tabIds };
+  const items: TabLayoutItem[] = [
+    ...strip.pinned.map((tabId): TabLayoutItem => ({ kind: "tab", tabId, pinned: true })),
+    ...entries.keys(),
+  ];
+  const input = organizeInput(move, { revision: 0, items });
+  if (!input) return strip;
+  let moved: TabLayoutItem[];
+  try {
+    moved = organizedTabs(items, input);
+  } catch {
+    return strip;
+  }
+  const groups = new Map(
+    strip.entries.flatMap((entry) =>
+      entry.kind === "group" ? [[entry.group.groupId, entry.group] as const] : [],
+    ),
+  );
+  return stripOf(
+    pinnedTabIds({ items: moved }),
+    moved.flatMap((item): TabStripEntry[] => {
+      const kept = entries.get(item);
+      if (kept) return [kept];
+      if (item.kind === "tab") return item.pinned ? [] : [{ kind: "tab", tabId: item.tabId }];
+      // No strip draws a group with no tab.
+      const { groupId, tabIds } = item.group;
+      const group = groups.get(groupId) ?? item.group;
+      return tabIds.length ? [{ kind: "group", group, tabIds }] : [];
+    }),
+  );
 }
 
 /** Where a slot is, in words, for the live region. */

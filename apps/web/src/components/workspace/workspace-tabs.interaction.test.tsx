@@ -63,8 +63,12 @@ describe("one tab list", () => {
     expect(new Set(members.tabIds.map((id) => row(id).dataset.kind))).toEqual(
       new Set(["page", "window", "phone", "plugin"]),
     );
-    // New tab heads the list, outside it, under Tabs' heading: it never scrolls away with the rows.
+    // The pins, then New tab, head the list, outside it, under Tabs' heading: neither scrolls away
+    // with the rows.
     expect(element(".side-section--tabs .side-head").nextElementSibling?.className).toContain(
+      "side-pins",
+    );
+    expect(element(".side-section--tabs .side-pins").nextElementSibling?.className).toContain(
       "side-new",
     );
     expect(element(".side-section--tabs .side-new").nextElementSibling?.className).toContain(

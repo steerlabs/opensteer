@@ -38,6 +38,28 @@ describe("moves where dragging is impractical", () => {
     });
   });
 
+  it("stands as the anchor does: pinned before a pin, and no longer pinned before anything else", () => {
+    const { items, revision } = layout();
+    const pinned: TabLayout = {
+      items: [{ kind: "tab", pinned: true, tabId: other! }, ...items.slice(0, -1)],
+      revision,
+    };
+    expect(moveBefore(pinned, window!, other!)).toEqual({
+      beforeTabId: other,
+      group: null,
+      pinned: true,
+      tabIds: [window],
+    });
+    expect(moveBefore(pinned, other!, phone!)).toEqual({
+      beforeTabId: phone,
+      group: { groupId: groupId(1) },
+      pinned: false,
+      tabIds: [other],
+    });
+    // A Home from before pins is sent only words it knows.
+    expect(moveBefore(pinned, page!, app!)).not.toHaveProperty("pinned");
+  });
+
   it("moves a whole group as one block, refusing an anchor of its own", () => {
     expect(moveGroupBefore(work(false), page!)).toEqual({
       beforeTabId: page,

@@ -4,6 +4,7 @@ import type { WorkOwner } from "@opensteer/core";
 import { memo, useCallback, useEffect, useState, type ReactNode } from "react";
 import { StyleSheet, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
 import Animated, { useSharedValue, withTiming, type SharedValue } from "react-native-reanimated";
+import { useStandsAtFoot } from "../tabs/pins.js";
 import { color, controlFontScaleLimit, space, type as textType, touchTarget } from "../theme.js";
 import { AnswerPill } from "../thread/answer-pill.js";
 import { GlassSurface } from "../ui/glass.js";
@@ -102,6 +103,7 @@ export function usePlaceBanner(
     (event: LayoutChangeEvent) => setMeasured(event.nativeEvent.layout.height),
     [],
   );
+  const view = useStandsAtFoot(tabId);
   const least = bannerHeight(fontScale);
   // The room stays while the foot is taken, so the picture keeps its size under the keyboard.
   const height = waiting !== null ? Math.max(least, measured) : 0;
@@ -118,6 +120,7 @@ export function usePlaceBanner(
           entering={appear}
           exiting={exit}
           onLayout={onLayout}
+          ref={view}
           style={[styles.slot, { minHeight: least }]}
         >
           <NeedsYouBanner agent={waiting} onAnswer={onAnswer} />

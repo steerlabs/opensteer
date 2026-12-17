@@ -5,6 +5,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -24,6 +25,7 @@ import { classifyClientFailure } from "@opensteer/client/connections";
 import { unwrapRpcResult, type HostClient, type PlaceItem } from "@opensteer/client/host";
 import { useClientAction } from "@opensteer/client/react";
 import type { ActionLineValue } from "../action-line.js";
+import { toastHintMs, useToast, type ToastApi } from "../toast.js";
 import { actionLine } from "../use-action.js";
 
 /**
@@ -35,6 +37,9 @@ import { actionLine } from "../use-action.js";
  *
  * A close that didn't happen leaves the tab in the list, so its outcome is
  * said on that tab's row, whichever control asked: never a toast.
+ *
+ * A pinned tab is closed on purpose only: by name from a menu, or by ⌘W
+ * pressed twice. Nothing a stray click reaches closes one.
  */
 type CloseGuard = (
   command: DesktopBrowserLocalCommand,
@@ -43,6 +48,7 @@ interface TabCloser {
   readonly guards: Map<TabId, CloseGuard>;
   remember(tabId: TabId, sessionId: BrowserSessionId): void;
   close(tabIds: readonly TabId[]): void;
+  closeByKey(tabId: TabId): void;
   outcome(tabId: TabId): ClientAction<TabId, void> | null;
   subscribe(tabId: TabId, listener: () => void): () => void;
 }
@@ -57,6 +63,12 @@ function useCloser(): TabCloser {
 export function useTabCloser(): (place: Pick<PlaceItem, "key">) => void {
   const closer = useCloser();
   return useCallback((place) => closer.close([place.key]), [closer]);
+}
+
+/** ⌘W, wherever it was pressed: it closes a tab at once, and a pinned one when pressed again. */
+export function useTabKeyCloser(): (place: Pick<PlaceItem, "key">) => void {
+  const closer = useCloser();
+  return useCallback((place) => closer.closeByKey(place.key), [closer]);
 }
 
 /** The selected native page supplies its revision-fenced command to every close gesture. */
@@ -86,6 +98,8 @@ const noAction = {
 
 /** How long a "Not closed" line stays when nothing else clears it. */
 const notSentMs = 6_000;
+/** Presses closer together than this are one key held down, which never closes a pinned tab. */
+const heldKeyMs = 250;
 
 /** The line a tab's row shows for its last close that didn't happen; null otherwise. */
 export function useTabCloseLine(tabId: TabId): ActionLineValue | null {
@@ -126,14 +140,21 @@ export function TabCloserProvider({
   readonly children: ReactNode;
   readonly hostClient: HostClient;
 }) {
-  const closer = useMemo(() => createTabCloser(hostClient), [hostClient]);
+  const toast = useRef(useToast());
+  const closer = useMemo(
+    () => createTabCloser(hostClient, (words, icon) => toast.current.hint(words, icon)),
+    [hostClient],
+  );
   useEffect(() => () => closer.dispose(), [closer]);
   return <TabCloserContext.Provider value={closer}>{children}</TabCloserContext.Provider>;
 }
 
 const keptOutcomes = 32;
 
-function createTabCloser(hostClient: HostClient): TabCloser & { dispose(): void } {
+function createTabCloser(
+  hostClient: HostClient,
+  hint: ToastApi["hint"],
+): TabCloser & { dispose(): void } {
   const latest = new Map<TabId, ClientAction<TabId, void>>();
   const listeners = new Map<() => void, TabId>();
   const publish = () => listeners.forEach((_tabId, listener) => listener());
@@ -153,6 +174,8 @@ function createTabCloser(hostClient: HostClient): TabCloser & { dispose(): void 
   const guards = new Map<TabId, CloseGuard>();
   const background = new Map<TabId, { sessionId: BrowserSessionId; dispose(): void }>();
   const confirming = new Set<TabId>();
+  /** The pinned tab the next ⌘W closes, until its hint goes. */
+  let asked: { tabId: TabId; until: number; pressed: number; unsay: () => void } | null = null;
   const confirm = async (
     id: TabId,
     guard: CloseGuard | undefined,
@@ -186,8 +209,29 @@ function createTabCloser(hostClient: HostClient): TabCloser & { dispose(): void 
       },
     );
   };
-  return {
+  const closer: TabCloser & { dispose(): void } = {
     guards,
+    closeByKey(tabId) {
+      const now = Date.now();
+      const pinned = hostClient.getSnapshot().tabs.strip.pinned.includes(tabId);
+      if (pinned && (asked?.tabId !== tabId || now >= asked.until)) {
+        asked?.unsay();
+        asked = {
+          tabId,
+          until: now + toastHintMs,
+          pressed: now,
+          unsay: hint("Press ⌘W again to close the pinned tab", "pushpin"),
+        };
+        return;
+      }
+      if (pinned && asked && now - asked.pressed < heldKeyMs) {
+        asked.pressed = now;
+        return;
+      }
+      asked?.unsay();
+      asked = null;
+      closer.close([tabId]);
+    },
     remember(id, sessionId) {
       if (background.get(id)?.sessionId === sessionId) return;
       background.get(id)?.dispose();
@@ -274,4 +318,5 @@ function createTabCloser(hostClient: HostClient): TabCloser & { dispose(): void 
       listeners.clear();
     },
   };
+  return closer;
 }

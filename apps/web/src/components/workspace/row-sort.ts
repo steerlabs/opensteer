@@ -77,3 +77,17 @@ export function nearestSlot(
   const margin = rowStep * (sameGap ? 0.4 : 1 / 6);
   return Math.abs(y - slots[best]!.y) + margin < Math.abs(y - slots[current]!.y) ? best : current;
 }
+
+/** The tile nearest a point, keeping `current` until another is nearer by a sixth of a tile. */
+export function nearestTile(
+  tiles: readonly { readonly x: number; readonly y: number }[],
+  current: number,
+  x: number,
+  y: number,
+  step: number,
+): number {
+  const far = (index: number) => Math.hypot(tiles[index]!.x - x, tiles[index]!.y - y);
+  let best = current;
+  for (const index of tiles.keys()) if (far(index) < far(best)) best = index;
+  return far(best) + step / 6 < far(current) ? best : current;
+}

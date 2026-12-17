@@ -28,6 +28,8 @@ import type {
 import {
   allTabs,
   browserSiteLabel,
+  pinRefusal,
+  stripOf,
   devicesElsewhere,
   placeDeviceLabels,
   sameDevicesElsewhere,
@@ -93,8 +95,10 @@ import {
 import {
   OccupantMarks,
   occupantThreadIds,
+  pinStateWords,
   useFocusRescue,
   useOccupantDirectory,
+  usePinState,
 } from "./workspace/occupant-marks.js";
 import { PlaceMark } from "./workspace/place-mark.js";
 import type { DeviceElsewhere } from "@opensteer/client/computers";
@@ -148,7 +152,7 @@ import {
   type TaskSortRow,
 } from "./workspace/task-sort.js";
 import { useRowSort, type RowSortHandle } from "./workspace/use-row-sort.js";
-import { useTabSort } from "./workspace/use-tab-sort.js";
+import { useTabSort, type TabSortPins } from "./workspace/use-tab-sort.js";
 import { useTaskSnapshot } from "./task-rows.js";
 import { SidebarFooter } from "./workspace/sidebar-footer.js";
 
@@ -255,6 +259,27 @@ export function Sidebar({
   const tabsList = useRef<HTMLUListElement | null>(null);
   const newTabRow = useRef<HTMLDivElement | null>(null);
   const motion = useRef<RowMotion | null>(null);
+  const pinsGrid = useRef<HTMLUListElement | null>(null);
+  const pinsMotion = useRef<RowMotion | null>(null);
+  const canPin = useHostSelector(hostClient, selectTabPinsAvailable);
+  const pins = useMemo<TabSortPins | null>(
+    () =>
+      canPin
+        ? {
+            grid: pinsGrid,
+            motion: pinsMotion,
+            divider: newTabRow,
+            section: tabsSection,
+            refusal: (tabId) => {
+              const { tabs } = hostClient.getSnapshot();
+              const tab = tabs.get(tabId);
+              return tab ? pinRefusal(tabs.layout, tab) : null;
+            },
+            refused: toast.error,
+          }
+        : null,
+    [canPin, hostClient, toast],
+  );
   const announcer = useRef<HTMLParagraphElement | null>(null);
   const sort = useTabSort({
     strip: liveStrip,
@@ -262,6 +287,7 @@ export function Sidebar({
     movable: true,
     list: tabsList,
     motion,
+    pins,
     move: (move) => {
       const input = organizeInput(move, layout);
       if (!input) return null;
@@ -618,12 +644,12 @@ export function Sidebar({
       .finally(() => setLoadingEarlier(false));
   };
   const activeCount = list.pinned.length + list.open.length;
-  const pinnedTabKeys = useMemo(
+  const keptTabKeys = useMemo(
     () => [shownPlaceKey ?? "", editingGroup ?? "", "filter-empty", "syncing"],
     [editingGroup, shownPlaceKey],
   );
-  const tabEntries = useMemo(() => {
-    const tabRow = (tabId: TabId, index: number, groupColor?: TabGroupColor) => (
+  const tabRow = useCallback(
+    (tabId: TabId, groupColor?: TabGroupColor, pin?: "pin" | "pin-dimmed") => (
       <TabRowItem
         sort={sort.handle}
         groupColor={groupColor}
@@ -633,16 +659,32 @@ export function Sidebar({
         directory={directory}
         elsewhere={elsewhere}
         hostClient={hostClient}
-        index={index}
+        index={tabIndices.get(tabId)!}
         hereId={hereId}
         key={tabId}
         onOpen={openPlace}
         onOpenMark={openMark}
+        pin={pin}
         placeKey={tabId}
         highlight={workspace.highlight}
         presentation={presentations.byTab.get(tabId) ?? null}
       />
-    );
+    ),
+    [
+      directory,
+      elsewhere,
+      hereId,
+      hostClient,
+      openMark,
+      openPlace,
+      presentations,
+      shownPlaceKey,
+      sort.handle,
+      tabIndices,
+      workspace.highlight,
+    ],
+  );
+  const tabEntries = useMemo(() => {
     const listEntries: TabEntry[] = [];
     const pushEntry = (key: string, render: () => ReactNode) => listEntries.push({ key, render });
     if (matched && matched.size === 0)
@@ -665,7 +707,7 @@ export function Sidebar({
     for (const row of strip.entries) {
       if (row.kind === "tab") {
         const tabId = row.tabId;
-        pushEntry(tabId, () => tabRow(tabId, tabIndices.get(tabId)!));
+        pushEntry(tabId, () => tabRow(tabId));
         continue;
       }
       // A group on the move folds its tabs under its header until it lands.
@@ -686,29 +728,23 @@ export function Sidebar({
         />
       ));
       if (!group.collapsed && !moving)
-        for (const tabId of tabIds)
-          pushEntry(tabId, () => tabRow(tabId, tabIndices.get(tabId)!, group.color));
+        for (const tabId of tabIds) pushEntry(tabId, () => tabRow(tabId, group.color));
     }
     return listEntries;
   }, [
     directory,
     editingGroup,
-    elsewhere,
     filter,
     filterDeviceName,
-    hereId,
     hostClient,
     matched,
     openMark,
-    openPlace,
-    presentations,
     shownPlaceKey,
     sort.handle,
     sort.lift?.groupId,
     strip.entries,
-    tabIndices,
+    tabRow,
     tabsSyncing,
-    workspace.highlight,
   ]);
   // Put away, the sidebar is gone entirely; the restore control in the
   // conversation's or the place's head and ⌘\ bring it back.
@@ -849,6 +885,12 @@ export function Sidebar({
     onCloseMobile();
     onNewTab();
   };
+  // With no pin yet there are no tiles to drop among: New tab's row says where the first one goes.
+  const pinHere =
+    sort.lift !== null &&
+    sort.lift.groupId === null &&
+    strip.pinned.length === 0 &&
+    pins?.refusal(sort.lift.key) === null;
 
   return (
     <nav
@@ -1057,7 +1099,12 @@ export function Sidebar({
           aria-labelledby="sidebar-tabs"
           className="side-section side-section--tabs"
           ref={tabsSection}
-          style={sectionFloor(tabCount)}
+          style={{
+            ...sectionFloor(tabCount - fullStrip.pinned.length),
+            ...({
+              "--side-pin-rows": Math.ceil(strip.pinned.length / pinsAcross),
+            } as CSSProperties),
+          }}
         >
           <div className="side-head">
             <h2 className="side-head__title" id="sidebar-tabs" tabIndex={-1}>
@@ -1070,9 +1117,38 @@ export function Sidebar({
               value={filter}
             />
           </div>
+          {/* The pins, two rows at most, always in view: a filter dims those it leaves out, so each
+              keeps its place. */}
+          <ul
+            aria-hidden={strip.pinned.length === 0 || undefined}
+            aria-label="Pinned tabs"
+            className="side-pins"
+            ref={pinsGrid}
+          >
+            <RowMotion
+              lifted={sort.lift !== null}
+              list={pinsGrid}
+              ref={pinsMotion}
+              signature={strip.pinned.join(",")}
+              tiles
+            >
+              {strip.pinned.map((tabId) =>
+                tabRow(
+                  tabId,
+                  undefined,
+                  matched && tabId !== shownPlaceKey && !matched.has(tabId) ? "pin-dimmed" : "pin",
+                ),
+              )}
+            </RowMotion>
+          </ul>
           {/* New tab heads the list and never scrolls away with its rows. While the start page
               is open, this row is its tab: lit, with its close, never a second "New tab". */}
-          <div className={startPageOpen ? "side-new is-active" : "side-new"} ref={newTabRow}>
+          <div
+            className={["side-new", startPageOpen ? "is-active" : "", pinHere ? "is-target" : ""]
+              .filter(Boolean)
+              .join(" ")}
+            ref={newTabRow}
+          >
             <button
               aria-current={startPageOpen ? "true" : undefined}
               aria-keyshortcuts={desktopWindowChrome ? "Meta+T" : undefined}
@@ -1080,9 +1156,9 @@ export function Sidebar({
               onClick={newTab}
               type="button"
             >
-              <Icon name="plus" />
-              <span>New tab</span>
-              {desktopWindowChrome && !startPageOpen ? (
+              <Icon name={pinHere ? "pushpin" : "plus"} />
+              <span>{pinHere ? "Drop here to pin" : "New tab"}</span>
+              {desktopWindowChrome && !startPageOpen && !pinHere ? (
                 <kbd aria-hidden className="side-new__keys">
                   ⌘T
                 </kbd>
@@ -1110,9 +1186,9 @@ export function Sidebar({
               <WindowedTabRows
                 all={sort.lift !== null}
                 entries={tabEntries}
+                kept={keptTabKeys}
                 list={tabsList}
                 newTabRow={newTabRow}
-                pinned={pinnedTabKeys}
               />
             </RowMotion>
           </SideList>
@@ -1145,16 +1221,17 @@ interface TabEntry {
 function WindowedTabRows({
   all,
   entries,
+  kept,
   list,
   newTabRow,
-  pinned,
 }: {
   /** A drag measures every row, so all are drawn until it drops. */
   readonly all: boolean;
   readonly entries: readonly TabEntry[];
+  /** The rows drawn wherever the list is scrolled. */
+  readonly kept: readonly string[];
   readonly list: RefObject<HTMLUListElement | null>;
   readonly newTabRow: RefObject<HTMLDivElement | null>;
-  readonly pinned: readonly string[];
 }) {
   const [focused, setFocused] = useState<string | null>(null);
   useEffect(() => {
@@ -1177,17 +1254,14 @@ function WindowedTabRows({
     };
   }, [list]);
   const keys = useMemo(() => entries.map(({ key }) => key), [entries]);
-  const allPinned = useMemo(
-    () => (focused === null ? pinned : [...pinned, focused]),
-    [focused, pinned],
-  );
+  const allKept = useMemo(() => (focused === null ? kept : [...kept, focused]), [focused, kept]);
   const plan = useWindowedRows({
     list,
     keys,
     // New tab stays mounted and shares the ordinary tabs' CSS sizing.
     sample: newTabRow,
     estimatedHeight: 32,
-    pinned: allPinned,
+    pinned: allKept,
     all,
   });
   return plan.map((item, order) =>
@@ -1203,6 +1277,9 @@ function WindowedTabRows({
     ),
   );
 }
+
+/** Pins stand six across on every device, so each keeps its place on all of them. */
+const pinsAcross = 6;
 
 /** Neither section shrinks below its first few rows (or all of them, when fewer). */
 function sectionFloor(rows: number): CSSProperties {
@@ -1623,6 +1700,7 @@ const TabRow = memo(function TabRow({
   index,
   onOpen,
   onOpenMark,
+  pin,
   place,
   presentation,
 }: {
@@ -1644,6 +1722,11 @@ const TabRow = memo(function TabRow({
   readonly index: number;
   readonly onOpen: (place: PlaceItem) => void;
   readonly onOpenMark: (place: PlaceItem, owner: WorkOwner) => void;
+  /**
+   * Drawn as a pin: a tile with the site's icon, which nothing a stray click reaches closes.
+   * Dimmed while a filter leaves it out.
+   */
+  readonly pin?: "pin" | "pin-dimmed" | undefined;
   readonly place: PlaceItem;
   /** Who the tab browses as, in words, for its name and tooltip. */
   readonly presentation: BrowserPresentation | null;
@@ -1694,9 +1777,14 @@ const TabRow = memo(function TabRow({
       .filter(Boolean)
       .join(" · ") || null;
   const tip = where ? `${place.title} — ${where}` : place.title;
-  const label = [tip, place.asleep ? "asleep" : null].filter(Boolean).join(", ");
+  const state = usePinState(hostClient, placeKey, occupants, directory);
+  const label = [tip, place.asleep ? "asleep" : null, pin && state ? pinStateWords[state] : null]
+    .filter(Boolean)
+    .join(", ");
   const classes = [
     "side-tab",
+    pin ? "side-tab--pin" : "",
+    pin === "pin-dimmed" ? "is-dimmed" : "",
     groupColor ? "side-tab--grouped" : "",
     active ? "is-active" : "",
     lit ? "is-match" : "",
@@ -1719,7 +1807,7 @@ const TabRow = memo(function TabRow({
       data-voice-row={voiceRowKey({ kind: "place", destination: place.destination })}
       // The wheel button closes a tab, as on a browser's tab strip, and never starts autoscroll.
       onAuxClick={(event) => {
-        if (event.button === 1) requestClose(place);
+        if (event.button === 1 && !pin) requestClose(place);
       }}
       onClickCapture={(event) => {
         // A long press opened the menu; the finger lifting is not a click on the row.
@@ -1791,21 +1879,39 @@ const TabRow = memo(function TabRow({
             </span>
           ) : null}
         </span>
-        <span className="side-tab__title">{place.title}</span>
-        {device ? <DeviceLabel className="side-tab__device" device={device} iconOnly /> : null}
+        {pin ? (
+          state ? (
+            <span className="side-tab__state">
+              <TaskState state={state} />
+            </span>
+          ) : null
+        ) : (
+          <>
+            <span className="side-tab__title">{place.title}</span>
+            {device ? <DeviceLabel className="side-tab__device" device={device} iconOnly /> : null}
+          </>
+        )}
       </button>
-      <OccupantMarks
-        className="side-tab__marks"
-        directory={directory}
-        fallbackFocus={() => (mainRef.current?.isConnected ? mainRef.current : neighbourRow(index))}
-        onOpen={(owner) => onOpenMark(place, owner)}
-        occupants={occupants}
-        placeTitle={place.title}
-        places={markPlaces}
-        size={16}
-      />
-      <CloseTabButton fallback={fallbackRef} place={place} />
-      <TabCloseOutcome tabId={place.key} />
+      {pin ? (
+        <PinCloseOutcome tabId={place.key} />
+      ) : (
+        <>
+          <OccupantMarks
+            className="side-tab__marks"
+            directory={directory}
+            fallbackFocus={() =>
+              mainRef.current?.isConnected ? mainRef.current : neighbourRow(index)
+            }
+            onOpen={(owner) => onOpenMark(place, owner)}
+            occupants={occupants}
+            placeTitle={place.title}
+            places={markPlaces}
+            size={16}
+          />
+          <CloseTabButton fallback={fallbackRef} place={place} />
+          <TabCloseOutcome tabId={place.key} />
+        </>
+      )}
       {menuAt && mainRef.current ? (
         <TabMenu
           anchor={mainRef.current}
@@ -1898,6 +2004,19 @@ const TabCloseOutcome = memo(function TabCloseOutcome({
   );
 });
 
+/** The same for a pin, whose tile has no line to say it on. */
+function PinCloseOutcome({ tabId }: { readonly tabId: PlaceItem["key"] }) {
+  const line = useTabCloseLine(tabId);
+  const toast = useToast();
+  const said = useRef<string | null>(null);
+  useEffect(() => {
+    if (!line || said.current === line.key) return;
+    said.current = line.key;
+    toast.error(line.text);
+  }, [line, toast]);
+  return null;
+}
+
 /**
  * Takes exactly this tab off the list; it quits and stops nothing. Its row
  * leaves with it, so focus on it goes on to the neighbouring row.
@@ -1928,6 +2047,7 @@ function CloseTabButton({
 
 const selectThreadRenameAvailable = (snapshot: HostSnapshot) => snapshot.threadRenameAvailable;
 const selectTaskMarksAvailable = (snapshot: HostSnapshot) => snapshot.taskMarksAvailable;
+const selectTabPinsAvailable = (snapshot: HostSnapshot) => snapshot.tabPinsAvailable === true;
 
 /** Every tab row and group header in layout order, as drag-and-drop sees them. */
 function sortRowsOf(strip: TabStrip): SortRow[] {
@@ -1954,18 +2074,14 @@ function sortRowsOf(strip: TabStrip): SortRow[] {
   });
 }
 
-/** The strip with only these tabs; a group keeps its header while any member shows. */
+/** The strip with only these tabs in its list; a group keeps its header while any member shows. */
 function filterStrip(strip: TabStrip, shown: (tabId: TabId) => boolean): TabStrip {
   const entries = strip.entries.flatMap((row): TabStripEntry[] => {
     if (row.kind === "tab") return shown(row.tabId) ? [row] : [];
     const tabIds = row.tabIds.filter(shown);
     return tabIds.length ? [{ ...row, tabIds }] : [];
   });
-  const ordered = entries.flatMap((row) => (row.kind === "tab" ? [row.tabId] : row.tabIds));
-  const visible = entries.flatMap((row) =>
-    row.kind === "tab" ? [row.tabId] : row.group.collapsed ? [] : row.tabIds,
-  );
-  return { entries, ordered, visible };
+  return stripOf(strip.pinned, entries);
 }
 
 function rowTitle(hostClient: HostClient, strip: TabStrip, row: SortRow): string {

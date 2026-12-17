@@ -849,7 +849,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         )
           tabs.push(tab);
       }
-      return { tabs, groups: [], nextCursor: null };
+      return { tabs, groups: [], pinnedTabIds: [], nextCursor: null };
     };
     const tabs = {
       list,

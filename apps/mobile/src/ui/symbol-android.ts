@@ -151,6 +151,9 @@ const menuOnlyMaterialSymbol = {
   "person.badge.key": "passkey",
   "plus.square.on.square": "library_add",
   "selection.pin.in.out": "select_all",
+  star: "star",
+  // Material has no crossed-out star; the row's words say which way it goes.
+  "star.slash": "star",
   stop: "stop",
   "xmark.circle": "cancel",
 } as const satisfies Record<Exclude<NativeMenuIcon, SFSymbolName>, AndroidSymbol> &

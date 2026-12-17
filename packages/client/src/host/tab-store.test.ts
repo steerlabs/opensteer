@@ -187,6 +187,28 @@ describe("TabStore", () => {
     expect(changed).toHaveBeenCalledOnce();
   });
 
+  it("heads the list with a tab this device opens from a pin, and tells of a pin alone", () => {
+    const store = new TabStore();
+    const [a, b] = [tab("a"), tab("b")];
+    const pinned: TabLayout = {
+      items: [
+        { kind: "tab", pinned: true, tabId: a.tabId },
+        { kind: "tab", tabId: b.tabId },
+      ],
+      revision: 6,
+    };
+    store.seed({ tabs: [a, b], layout: layout(5, "a", "b"), complete: true });
+    const changed = vi.fn();
+    store.subscribeStructure(changed);
+    // The same tabs in the same order: only that one of them is a pin now.
+    store.replaceLayout(pinned);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(store.strip.pinned).toEqual(["a"]);
+    store.upsertLocalTab(tab("bsf_local1"), { afterTabId: a.tabId });
+    expect(store.strip.pinned).toEqual(["a"]);
+    expect(store.strip.ordered).toEqual(["a", "bsf_local1", "b"]);
+  });
+
   it("projects local provisional tabs at 0 ms without mutating layout.revision and merges cleanly on Host confirmation", () => {
     const store = new TabStore();
     const a = tab("a");

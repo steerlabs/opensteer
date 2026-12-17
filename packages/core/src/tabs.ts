@@ -35,6 +35,11 @@ export const tabsMaxPerOwner = 1000;
 export const tabGroupsMaxPerOwner = 200;
 export const tabsMaxPerMutation = 500;
 export const tabLayoutMaxBytes = 128 * 1024;
+/**
+ * The most tabs a person pins: two rows of six on the narrowest phone and in the sidebar, so every
+ * pin is on screen and in one slide's reach on every device. They are one set, so it is one number.
+ */
+export const pinnedTabsMax = 12;
 export const TabGroupColorSchema = z.enum([
   "grey",
   "blue",
@@ -320,7 +325,15 @@ export const TabLayoutSchema = z
     items: z
       .array(
         z.union([
-          z.strictObject({ kind: z.literal("tab"), tabId: TabIdSchema }),
+          z.strictObject({
+            kind: z.literal("tab"),
+            tabId: TabIdSchema,
+            /**
+             * Pinned tabs head the layout (see `tab-layout.ts`). A flag, not a kind of its own: an
+             * app from before pins drops it and still lists the tab.
+             */
+            pinned: z.boolean().optional(),
+          }),
           z.strictObject({ kind: z.literal("group"), group: TabGroupSchema }),
         ]),
       )
@@ -340,6 +353,8 @@ export type PageBinding = z.infer<typeof PageBindingSchema>;
 export const ClosedPositionSchema = z.strictObject({
   groupId: TabGroupIdSchema.nullable(),
   beforeTabId: TabIdSchema.nullable(),
+  /** It closed while pinned, so Reopen pins it again. */
+  pinned: z.literal(true).optional(),
 });
 export type ClosedPosition = z.infer<typeof ClosedPositionSchema>;
 
@@ -350,7 +365,11 @@ export const TabLayoutViewSchema = z
     items: z
       .array(
         z.union([
-          z.object({ kind: z.literal("tab"), tabId: TabIdSchema }),
+          z.object({
+            kind: z.literal("tab"),
+            tabId: TabIdSchema,
+            pinned: z.boolean().optional(),
+          }),
           z.object({ kind: z.literal("group"), group: TabGroupViewSchema }),
         ]),
       )

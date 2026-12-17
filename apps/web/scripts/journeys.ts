@@ -28,6 +28,7 @@ export const webJourneys: readonly WebJourney[] = [
   { name: "omnibox", seconds: 34 },
   { name: "pane-seams", seconds: 16 },
   { name: "phone-setup", seconds: 95 },
+  { name: "pinned-tabs", seconds: 14 },
   { name: "sidebar-search", seconds: 20 },
   { name: "sidebar-split", seconds: 63 },
   { name: "start-page-computers", seconds: 5 },

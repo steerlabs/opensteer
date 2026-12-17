@@ -173,6 +173,8 @@ export const HostCapabilitySchema = z.enum([
   "model-access-v1",
   "notification-preview-v1",
   "tab-reopen-v1",
+  /** The person can pin tabs: `tab.organize` takes `pinned`, and the layout marks them. */
+  "tab-pins-v1",
   "iphone-apps-v1",
   "ownerViewWindows",
   /** Browser viewers can observe a target without requesting pictures. */

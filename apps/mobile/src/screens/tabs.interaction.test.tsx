@@ -4,7 +4,13 @@ import type { NativeStackNavigationOptions as Header } from "@react-navigation/n
 import { bindLocalTabs } from "../browser/local-tabs.js";
 import { setup as phoneSetup } from "../phone-browser/manager.test-support.js";
 import { MockHostClient } from "@opensteer/client/mock";
-import { BrowserProfileIdSchema, TabIdSchema, type TabId } from "@opensteer/core";
+import {
+  BrowserProfileIdSchema,
+  pinnedTabsFullWords,
+  pinnedTabsMax,
+  TabIdSchema,
+  type TabId,
+} from "@opensteer/core";
 import {
   createContext,
   act,
@@ -44,6 +50,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * - a move, group, ungroup or close sends a different layout change than the
  *   Host's organize rules expect, or a failure is swallowed;
  * - an unavailable tab hides why;
+ * - a pin is drawn twice, or is lost to a search, a filter, an open group or an empty grid;
+ * - pinning or unpinning cannot be undone to exactly where the tab was, its group included;
+ * - a pin has no way to its agents, its place or its close, or a move lands on the wrong side;
  * - the page's tab sheet replaces the page with anything but the chosen tab, or
  *   narrows to another conversation's tabs than the one the tab was opened from;
  * - the Tabs root offers a Done with nowhere to go, goes untitled beside the
@@ -448,7 +457,12 @@ function Stack({ deploymentId, threadId }: { deploymentId: string; threadId: str
   );
 }
 
-async function mount(screen: "tabs" | "sheet" | "thread" = "tabs", threadId: string | null = null) {
+async function mount(
+  screen: "tabs" | "sheet" | "thread" = "tabs",
+  threadId: string | null = null,
+  /** What differs in this Home before anything is drawn from it. */
+  differ: (host: MockHostClient) => void = () => undefined,
+) {
   const host = new MockHostClient({
     automations: "absent",
     latencyMs: 0,
@@ -458,6 +472,7 @@ async function mount(screen: "tabs" | "sheet" | "thread" = "tabs", threadId: str
   const actualDeploymentId = host.getSnapshot().deploymentId!;
   // The world holds still: an agent acts in a tab only when this test says so.
   const places = host.scriptPlaces();
+  differ(host);
   harness.client = host;
   const container = document.createElement("div");
   document.body.append(container);
@@ -1528,7 +1543,8 @@ describe("holding a card", () => {
       [...container.querySelectorAll(`[aria-label="${title} actions"] > button`)].map(
         (each) => each.textContent,
       );
-    // Launch prep is the one group, so it is where an ungrouped tab can be added.
+    // Launch prep is the one group, so it is where an ungrouped tab can be added. A Guest tab
+    // keeps nothing once closed, so it has no Pin.
     expect(choices("Coffee shortlist")).toEqual([
       "Move…",
       "Launch prep",
@@ -1538,6 +1554,7 @@ describe("holding a card", () => {
     await openGroup(container, "Launch prep");
     // Inside its group there is no other to move to: a new one, or out of it.
     expect(choices("Ferry tracker")).toEqual([
+      "Pin tab",
       "Move…",
       "New group…",
       "Remove from group",
@@ -1568,6 +1585,167 @@ describe("holding a card", () => {
     } finally {
       Object.assign(Platform, { OS: os });
     }
+  });
+});
+
+describe("pinned tabs", () => {
+  const pinsOf = (host: MockHostClient) =>
+    host
+      .getSnapshot()
+      .tabs.layout.items.flatMap((item) => (item.kind === "tab" && item.pinned ? item.tabId : []));
+  const shelf = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('[data-testid="pinned-tabs"]');
+  const pins = (container: HTMLElement) =>
+    [...container.querySelectorAll<HTMLButtonElement>('button[data-testid^="pin:"]')].map(
+      (each) => each.getAttribute("aria-label")!.split(", ")[0]!,
+    );
+  const pin = (container: HTMLElement, title: string) => {
+    const found = [
+      ...container.querySelectorAll<HTMLButtonElement>('button[data-testid^="pin:"]'),
+    ].find((each) => each.getAttribute("aria-label")!.split(", ")[0] === title);
+    if (!found) throw new Error(`No pin ${title}: ${pins(container).join(" | ")}`);
+    return found;
+  };
+  const choices = (container: HTMLElement, title: string) =>
+    [...container.querySelectorAll(`[aria-label="${title} actions"] > button`)].map(
+      (each) => each.textContent,
+    );
+  async function pinned(...titles: string[]) {
+    const world = await mount();
+    await act(async () => {
+      for (const title of titles)
+        await world.host.organizeTabs({
+          group: null,
+          pinned: true,
+          tabIds: [idOf(world.host, title)],
+        });
+    });
+    return world;
+  }
+
+  it("takes a card out of the grid into the shelf, in order, and opens from there", async () => {
+    const { container, host } = await mount();
+    expect(shelf(container)).toBeNull();
+    await press(menuChoice(container, "Q4 roadmap – Linear actions", "Pin tab"));
+    await openGroup(container, "Launch prep");
+    await press(menuChoice(container, "Ferry tracker actions", "Pin tab"));
+    expect(pins(container)).toEqual(["Q4 roadmap – Linear", "Ferry tracker"]);
+    expect(cardLabels(container)).toEqual(launchPrep.filter((title) => title !== "Ferry tracker"));
+    await press(button(container, "Tabs"));
+    expect(cardLabels(container)).toEqual([
+      "[Launch prep]",
+      ...outside.filter((title) => title !== "Q4 roadmap – Linear"),
+    ]);
+    await press(pin(container, "Ferry tracker"));
+    expect(pushes()).toEqual([
+      {
+        name: "WorkspaceBrowser",
+        params: expect.objectContaining({ tabId: idOf(host, "Ferry tracker") }),
+      },
+    ]);
+  });
+
+  it("puts a tab back exactly where it was with Undo, from either way", async () => {
+    const { container, host } = await mount();
+    const before = host.getSnapshot().tabs.layout.items;
+    await openGroup(container, "Launch prep");
+    await press(menuChoice(container, "Launch plan actions", "Pin tab"));
+    expect(container.textContent).toContain("Pinned “Launch plan”");
+    await press(button(container, "Undo pinning Launch plan"));
+    expect(shelf(container)).toBeNull();
+    expect(host.getSnapshot().tabs.layout.items).toEqual(before);
+    await press(menuChoice(container, "Launch plan actions", "Pin tab"));
+    await press(menuChoice(container, "Launch plan actions", "Unpin tab"));
+    // At the grid's foot, nearest the hand, with the way back to its pin.
+    expect(shelf(container)).toBeNull();
+    await press(button(container, "Tabs"));
+    expect(cardLabels(container).at(-1)).toBe("Launch plan");
+    await press(button(container, "Undo unpinning Launch plan"));
+    expect(pins(container)).toEqual(["Launch plan"]);
+  });
+
+  it("holds a pin for its agents, its place and its close, which Undo brings back pinned", async () => {
+    const { container, host } = await pinned("Le Petit Jardin", "Pixel 7", "Q4 roadmap – Linear");
+    const [agent, ...rest] = choices(container, "Le Petit Jardin");
+    expect(agent).toMatch(/^Open ./u);
+    expect(rest).toEqual(["Unpin tab", "Move…", "Close tab"]);
+    expect(choices(container, "Q4 roadmap – Linear")).toEqual(["Unpin tab", "Move…", "Close tab"]);
+    await press(menuChoice(container, "Le Petit Jardin actions", agent!));
+    expect(pushes()).toHaveLength(1);
+    await press(menuChoice(container, "Pixel 7 actions", "Close tab"));
+    await waitFor(() => !pins(container).includes("Pixel 7"), "the pin closed");
+    await press(button(container, "Undo closing Pixel 7"));
+    await waitFor(() => pins(container).includes("Pixel 7"), "the pin came back");
+    expect(pins(container)).toEqual(["Le Petit Jardin", "Pixel 7", "Q4 roadmap – Linear"]);
+    expect(pinsOf(host)).toHaveLength(3);
+  });
+
+  it("moves among the pins, into them and out of them, as the place chosen stands", async () => {
+    const { container, host } = await pinned("Le Petit Jardin", "Pixel 7");
+    await press(menuChoice(container, "Pixel 7 actions", "Move…"));
+    expect(pin(container, "Pixel 7").disabled).toBe(true);
+    await press(pin(container, "Le Petit Jardin"));
+    expect(pins(container)).toEqual(["Pixel 7", "Le Petit Jardin"]);
+    await press(menuChoice(container, "Q4 roadmap – Linear actions", "Move…"));
+    await press(pin(container, "Le Petit Jardin"));
+    expect(pins(container)).toEqual(["Pixel 7", "Q4 roadmap – Linear", "Le Petit Jardin"]);
+    await press(menuChoice(container, "Pixel 7 actions", "Move…"));
+    await press(row(container, "Running shoes – Allbirds"));
+    expect(pins(container)).toEqual(["Q4 roadmap – Linear", "Le Petit Jardin"]);
+    const cards = cardLabels(container);
+    expect(cards.indexOf("Pixel 7")).toBe(cards.indexOf("Running shoes – Allbirds") - 1);
+    await press(menuChoice(container, "Q4 roadmap – Linear actions", "Move…"));
+    await press(button(container, "Move to end"));
+    expect(pins(container)).toEqual(["Le Petit Jardin", "Q4 roadmap – Linear"]);
+    expect(pinsOf(host)).toHaveLength(2);
+  });
+
+  it("will not take a Guest tab among the pins, while it is being moved", async () => {
+    const { container } = await pinned("Le Petit Jardin");
+    expect(choices(container, "Coffee shortlist")).not.toContain("Pin tab");
+    await press(menuChoice(container, "Coffee shortlist actions", "Move…"));
+    expect(pin(container, "Le Petit Jardin").disabled).toBe(true);
+    await press(button(container, "Cancel"));
+    expect(pin(container, "Le Petit Jardin").disabled).toBe(false);
+  });
+
+  it("says why when every place is taken, and sends nothing", async () => {
+    const { container, host } = await mount();
+    const work = host.getSnapshot().browserProfiles.find((profile) => profile.name === "Work")!;
+    await act(async () => {
+      for (let at = 0; at < pinnedTabsMax; at++) {
+        const { tabId } = await host.openTab({
+          kind: "page",
+          profileId: BrowserProfileIdSchema.parse(work.id),
+          url: `https://pinned-${at}.example/`,
+        });
+        await host.organizeTabs({ group: null, pinned: true, tabIds: [tabId] });
+      }
+    });
+    const organize = vi.spyOn(host, "organizeTabs");
+    await press(menuChoice(container, "Le Petit Jardin actions", "Pin tab"));
+    expect(container.textContent).toContain(pinnedTabsFullWords);
+    expect(organize).not.toHaveBeenCalled();
+    expect(pins(container)).toHaveLength(pinnedTabsMax);
+  });
+
+  it("keeps the pins under a filter that leaves them out, and gives way to a name being typed", async () => {
+    const { container } = await pinned("Q4 roadmap – Linear");
+    await press(scope(container, "Agents"));
+    expect(pins(container)).toEqual(["Q4 roadmap – Linear"]);
+    expect(rowTitles(container)).not.toContain("Q4 roadmap – Linear");
+    await press(menuChoice(container, "Le Petit Jardin actions", "New group…"));
+    expect(shelf(container)).toBeNull();
+    await press(button(container, "Cancel"));
+    expect(shelf(container)).not.toBeNull();
+  });
+
+  it("offers no pin where the Home keeps none", async () => {
+    const { container } = await mount("tabs", null, (host) => {
+      const before = { ...host.getSnapshot(), tabPinsAvailable: false };
+      vi.spyOn(host, "getSnapshot").mockReturnValue(before);
+    });
+    expect(choices(container, "Q4 roadmap – Linear")).not.toContain("Pin tab");
   });
 });
 

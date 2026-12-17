@@ -48,6 +48,47 @@ describe("tabStrip", () => {
     expect(strip.ordered).toEqual(["page-1", "page-2"]);
   });
 
+  it("stands the pins apart from the list and ahead of it, for every shortcut too", () => {
+    const layout: TabLayout = {
+      ...mixed(true),
+      items: [
+        { kind: "tab", tabId: id("pin-1"), pinned: true },
+        { kind: "tab", tabId: id("pin-2"), pinned: true },
+        { kind: "tab", tabId: id("pin not received yet"), pinned: true },
+        ...mixed(true).items,
+      ],
+    };
+    const strip = tabStrip(layout, { has: (tabId) => !tabId.includes("not received") });
+    expect(strip.pinned).toEqual(["pin-1", "pin-2"]);
+    expect(strip.entries.map((entry) => (entry.kind === "tab" ? entry.tabId : "work"))).toEqual([
+      "page-1",
+      "work",
+      "window-2",
+    ]);
+    expect(strip.visible).toEqual(["pin-1", "pin-2", "page-1", "window-2"]);
+    expect(tabAtShortcut(strip, 1)).toBe("pin-1");
+    expect(tabAtShortcut(strip, 3)).toBe("page-1");
+    expect(tabBeside(strip, "window-2", 1)).toBe("pin-1");
+    // Nothing stands before the first pin, and the last one's neighbour is the list's first tab.
+    expect(tabAfterClose(strip, "pin-2")).toBe("page-1");
+  });
+
+  it("redraws only the side a change touches", () => {
+    const pinned = (first: string, items = mixed().items): TabLayout => ({
+      revision: 5,
+      items: [{ kind: "tab", tabId: id(first), pinned: true }, ...items],
+    });
+    const { items } = mixed();
+    const before = tabStrip(pinned("pin-1", items), all);
+    const otherPin = tabStrip(pinned("pin-2", items), all, before);
+    expect(otherPin.entries).toBe(before.entries);
+    expect(otherPin.pinned).not.toBe(before.pinned);
+    const otherList = tabStrip(pinned("pin-1", items.slice(0, 1)), all, before);
+    expect(otherList.pinned).toBe(before.pinned);
+    expect(otherList.entries).not.toBe(before.entries);
+    expect(tabStrip(pinned("pin-1", items), all, before)).toBe(before);
+  });
+
   it("hides a collapsed group's tabs from the visible order only", () => {
     const strip = tabStrip(mixed(true), all);
     expect(strip.visible).toEqual(["page-1", "window-2"]);

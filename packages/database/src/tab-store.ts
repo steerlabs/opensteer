@@ -9,14 +9,24 @@ import {
   TabLayoutSchema,
   TabOpenedBySchema,
   createId,
+  guestTabPinWords,
+  organizedTabs,
+  pinnedTabIds,
+  pinsLead,
   tabGroupsMaxPerOwner,
+  tabLayoutIds,
+  tabPosition,
   tabsMaxPerMutation,
   tabsMaxPerOwner,
+  withOpenedTab,
+  withTab,
+  withTabAfter,
+  withoutTabs,
   type BrowserProfileId,
   type BrowserSessionId,
-  type ClosedPosition,
   type DeviceId,
   type PageBinding,
+  type TabArrangement,
   type TabGroupId,
   type TabId,
   type TabLayout,
@@ -25,9 +35,9 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { BrowserFaviconSchema } from "@opensteer/protocol";
-import type { TabGroupUpdateInput, TabOrganizeInput } from "@opensteer/protocol";
+import type { TabGroupUpdateInput } from "@opensteer/protocol";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   expressionBuilder,
   sql,
@@ -161,6 +171,8 @@ interface TabMutationState {
   rows: TabRecord[];
   layout: TabLayout;
   insertedPage?: TabRecord;
+  /** Tabs whose rows changed with no change to the layout. */
+  changedTabIds?: TabId[];
 }
 interface TabMutationMeta {
   readonly replayed: boolean;
@@ -282,83 +294,6 @@ async function allowsPreview(
 
 function failure(code: "not_found" | "conflict" | "bad_request", message: string): never {
   throw new OpensteerError({ code, message });
-}
-export function tabLayoutIds(layout: TabLayout): TabId[] {
-  return layout.items.flatMap((item) => (item.kind === "tab" ? [item.tabId] : item.group.tabIds));
-}
-export function tabGroupOf(layout: TabLayout, tabId: TabId): TabGroupId | null {
-  for (const item of layout.items)
-    if (item.kind === "group" && item.group.tabIds.includes(tabId)) return item.group.groupId;
-  return null;
-}
-function removeIds(layout: TabLayout, ids: ReadonlySet<TabId>): void {
-  layout.items = layout.items.flatMap<TabLayout["items"][number]>((item) =>
-    item.kind === "tab"
-      ? ids.has(item.tabId)
-        ? []
-        : [item]
-      : [
-          {
-            kind: "group" as const,
-            group: { ...item.group, tabIds: item.group.tabIds.filter((id) => !ids.has(id)) },
-          },
-        ],
-  );
-}
-function position(layout: TabLayout, id: TabId): ClosedPosition {
-  const groupId = tabGroupOf(layout, id);
-  const ids =
-    groupId === null
-      ? layout.items.flatMap((item) => (item.kind === "tab" ? [item.tabId] : []))
-      : layout.items.flatMap((item) =>
-          item.kind === "group" && item.group.groupId === groupId ? item.group.tabIds : [],
-        );
-  return { groupId, beforeTabId: ids[ids.indexOf(id) + 1] ?? null };
-}
-function insert(layout: TabLayout, id: TabId, destination?: ClosedPosition | null): void {
-  const group = destination?.groupId
-    ? layout.items.find(
-        (item) => item.kind === "group" && item.group.groupId === destination.groupId,
-      )
-    : undefined;
-  if (
-    group?.kind === "group" &&
-    (!destination?.beforeTabId || group.group.tabIds.includes(destination.beforeTabId))
-  ) {
-    const index = destination?.beforeTabId
-      ? group.group.tabIds.indexOf(destination.beforeTabId)
-      : group.group.tabIds.length;
-    group.group.tabIds.splice(index, 0, id);
-  } else if (
-    destination?.groupId === null &&
-    destination.beforeTabId &&
-    layout.items.some((item) => item.kind === "tab" && item.tabId === destination.beforeTabId)
-  ) {
-    layout.items.splice(
-      layout.items.findIndex(
-        (item) => item.kind === "tab" && item.tabId === destination.beforeTabId,
-      ),
-      0,
-      { kind: "tab", tabId: id },
-    );
-  } else layout.items.push({ kind: "tab", tabId: id });
-}
-function insertAfter(layout: TabLayout, id: TabId, afterTabId: TabId): void {
-  for (let i = 0; i < layout.items.length; i++) {
-    const item = layout.items[i]!;
-    if (item.kind === "tab" && item.tabId === afterTabId) {
-      layout.items.splice(i + 1, 0, { kind: "tab", tabId: id });
-      return;
-    }
-    if (item.kind === "group") {
-      const idx = item.group.tabIds.indexOf(afterTabId);
-      if (idx >= 0) {
-        item.group.tabIds.splice(idx + 1, 0, id);
-        return;
-      }
-    }
-  }
-  layout.items.push({ kind: "tab", tabId: id });
 }
 export function tabIconRef(lineageId: BrowserSessionId, favicon: string): string {
   return createHash("sha256").update(lineageId).update("\0").update(favicon).digest("base64url");
@@ -620,7 +555,8 @@ export class TabStore {
       ids.length !== open.size ||
       new Set(ids).size !== ids.length ||
       ids.some((id) => !open.has(id)) ||
-      new Set(groups).size !== groups.length
+      new Set(groups).size !== groups.length ||
+      !pinsLead(layout.items)
     )
       failure("conflict", "The tab layout does not match open membership.");
     TabLayoutSchema.parse(layout);
@@ -691,6 +627,10 @@ export class TabStore {
         mutation.bumpResource("tab-layout");
         mutation.bumpResource("tab");
         mutation.changeTabs(tabIds);
+      }
+      if (state.changedTabIds?.length) {
+        mutation.bumpResource("tab");
+        mutation.changeTabs(state.changedTabIds);
       }
       const result = { tabIds, layout: state.layout };
       if (state.insertedPage)
@@ -789,7 +729,7 @@ export class TabStore {
               })
               .where("id", "=", held.id)
               .execute(databaseOperationOptions());
-            insert(layout, held.id, held.closedPosition);
+            layout.items = withTab(layout.items, held.id, held.closedPosition);
           }
           return [held.id];
         }
@@ -829,10 +769,10 @@ export class TabStore {
             await insertTab.returningAll().executeTakeFirstOrThrow(databaseOperationOptions()),
           );
         else await insertTab.execute(databaseOperationOptions());
-        if (input.openerTabId && tabLayoutIds(layout).includes(input.openerTabId)) {
-          const opener = position(layout, input.openerTabId);
-          insert(layout, input.id, opener);
-        } else insert(layout, input.id);
+        layout.items =
+          input.openerTabId && tabLayoutIds(layout).includes(input.openerTabId)
+            ? withOpenedTab(layout.items, input.id, input.openerTabId)
+            : withTab(layout.items, input.id);
         return [input.id];
       },
       input,
@@ -866,6 +806,52 @@ export class TabStore {
       tabIds,
     );
   }
+  /**
+   * A page that ended without the person closing its tab: the site closed it, or an agent's
+   * browser did. Its tab closes with it, unless it is pinned. A pinned tab outlives its page: it
+   * lets go of it and stays, asleep, to load its address again when it is next opened. `tabIds` in
+   * the result names the tab when it closed.
+   */
+  pageEnded(
+    ownerId: UserId,
+    tabId: TabId,
+    key: string,
+    authorize: TabAuthorization,
+    canClose?: (row: TabRecord) => boolean,
+  ): Promise<TabMutation> {
+    return this.#mutate(
+      ownerId,
+      key,
+      "tab.close",
+      { tabIds: [tabId] },
+      authorize,
+      async (tx, state) => {
+        const row = state.rows.find((row) => row.id === tabId && !row.closedAt);
+        if (!row || (canClose && !canClose(row))) return [];
+        if (!pinnedTabIds(state.layout).includes(tabId)) {
+          await this.#closeRows(tx, [row], state.layout);
+          return [tabId];
+        }
+        await tx
+          .updateTable("personalTabs")
+          .set({ pageBinding: null, generation: row.generation + 1, updatedAt: new Date() })
+          .where("id", "=", tabId)
+          .execute(databaseOperationOptions());
+        state.changedTabIds = [tabId];
+        return [];
+      },
+      [tabId],
+    );
+  }
+  /** Whether the person has this tab pinned now. */
+  async isPinned(ownerId: UserId, tabId: TabId): Promise<boolean> {
+    const { entries } = await this.resourceLayout(this.database, ownerId, {
+      after: 0,
+      id: tabId,
+      limit: 1,
+    });
+    return pinnedTabIds({ items: entries.map(({ item }) => item) }).includes(tabId);
+  }
   reopen(
     ownerId: UserId,
     tabId: TabId | undefined,
@@ -898,126 +884,40 @@ export class TabStore {
             })
             .where("id", "=", row.id)
             .execute(databaseOperationOptions());
-          insert(layout, row.id, row.closedPosition);
+          layout.items = withTab(layout.items, row.id, row.closedPosition);
         }
         return [row.id];
       },
       tabId ? [tabId] : "latest",
     );
   }
+  /** Moves, groups, pins and unpins tabs; `organizedTabs` holds the rules. */
   organize(
     ownerId: UserId,
-    input: TabOrganizeInput,
+    input: TabArrangement,
     key: string,
     authorize?: TabAuthorization,
-    wire: TabOrganizeInput = input,
+    wire: TabArrangement = input,
   ): Promise<TabMutation> {
-    return this.#mutate(ownerId, key, "tab.organize", wire, authorize, async (_tx, { layout }) => {
-      const ids = new Set(input.tabIds);
-      if (!ids.size || ids.size !== input.tabIds.length || ids.size > tabsMaxPerMutation)
-        failure("bad_request", "Supply unique tab IDs within the mutation limit.");
-      if (input.tabIds.some((id) => !tabLayoutIds(layout).includes(id)))
-        failure("not_found", "A tab is no longer open.");
-      if (
-        input.beforeTabId &&
-        (ids.has(input.beforeTabId) || !tabLayoutIds(layout).includes(input.beforeTabId))
-      )
-        failure("conflict", "The destination tab is no longer a valid anchor.");
-      const original = structuredClone(layout);
-      const targetGroupId = input.group && "groupId" in input.group ? input.group.groupId : null;
-      const target = targetGroupId
-        ? layout.items.find((item) => item.kind === "group" && item.group.groupId === targetGroupId)
-        : undefined;
-      if (input.group && "groupId" in input.group && target?.kind !== "group")
-        failure("not_found", "Tab group not found.");
-      const anchorGroup = input.beforeTabId ? tabGroupOf(layout, input.beforeTabId) : null;
-      const wholeGroup =
-        target?.kind === "group" &&
-        target.group.tabIds.length === ids.size &&
-        target.group.tabIds.every((id) => ids.has(id));
-      const outside =
-        input.beforeTabId &&
-        (target?.kind === "group" ? anchorGroup !== target.group.groupId : anchorGroup !== null);
-      const creating = input.group !== null && "name" in input.group;
-      // A group's place is named by its first member that is not moving.
-      const rootBoundary =
-        input.group === null &&
-        layout.items.some(
-          (item) =>
-            item.kind === "group" &&
-            item.group.tabIds.find((id) => !ids.has(id)) === input.beforeTabId,
-        );
-      if (outside && !creating && !wholeGroup && !rootBoundary)
-        failure("conflict", "The anchor belongs to another destination.");
-      removeIds(layout, ids);
-      if (target?.kind === "group") {
-        const current = layout.items.find(
-          (item) => item.kind === "group" && item.group.groupId === target.group.groupId,
-        )!;
-        if (current.kind !== "group") failure("conflict", "The destination group changed.");
-        if (wholeGroup && (outside || !input.beforeTabId)) {
-          current.group.tabIds = [...input.tabIds];
-          layout.items = layout.items.filter((item) => item !== current);
-          const anchor = input.beforeTabId
-            ? layout.items.findIndex((item) =>
-                item.kind === "tab"
-                  ? item.tabId === input.beforeTabId
-                  : item.group.tabIds.includes(input.beforeTabId!),
-              )
-            : layout.items.length;
-          layout.items.splice(anchor, 0, current);
-        } else {
-          const anchor = input.beforeTabId
-            ? current.group.tabIds.indexOf(input.beforeTabId)
-            : current.group.tabIds.length;
-          current.group.tabIds.splice(anchor, 0, ...input.tabIds);
-        }
-      } else if (creating) {
-        const group = TabGroupSchema.parse({
-          ...input.group,
-          groupId: `tgp_${randomUUID()}`,
-          collapsed: false,
-          tabIds: input.tabIds,
-        });
-        let anchor = layout.items.length;
-        if (input.beforeTabId)
-          anchor = layout.items.findIndex((item) =>
-            item.kind === "tab"
-              ? item.tabId === input.beforeTabId
-              : item.group.tabIds.includes(input.beforeTabId!),
-          );
-        else {
-          const first = original.items.findIndex((item) =>
-            item.kind === "tab" ? ids.has(item.tabId) : item.group.tabIds.some((id) => ids.has(id)),
-          );
-          const preceding = original.items.slice(0, first);
-          anchor = layout.items.filter((item) =>
-            preceding.some((old) =>
-              old.kind === "tab" && item.kind === "tab"
-                ? old.tabId === item.tabId
-                : old.kind === "group" &&
-                  item.kind === "group" &&
-                  old.group.groupId === item.group.groupId,
-            ),
-          ).length;
-        }
-        layout.items.splice(anchor, 0, { kind: "group", group });
-      } else {
-        const anchor = input.beforeTabId
-          ? layout.items.findIndex((item) =>
-              item.kind === "tab"
-                ? item.tabId === input.beforeTabId
-                : item.group.tabIds[0] === input.beforeTabId,
-            )
-          : layout.items.length;
-        layout.items.splice(
-          anchor,
-          0,
-          ...input.tabIds.map((tabId) => ({ kind: "tab" as const, tabId })),
-        );
-      }
-      return input.tabIds;
-    });
+    return this.#mutate(
+      ownerId,
+      key,
+      "tab.organize",
+      wire,
+      authorize,
+      async (_tx, { rows, layout }) => {
+        if (input.tabIds.length > tabsMaxPerMutation)
+          failure("bad_request", "Supply unique tab IDs within the mutation limit.");
+        // A Guest tab leaves nothing behind when it closes, so it has no place to be kept in.
+        if (
+          input.pinned &&
+          rows.some((row) => input.tabIds.includes(row.id) && isGuestPageTab(row))
+        )
+          failure("bad_request", guestTabPinWords);
+        layout.items = organizedTabs(layout.items, input);
+        return [...input.tabIds];
+      },
+    );
   }
   updateGroup(
     ownerId: UserId,
@@ -1132,7 +1032,7 @@ export class TabStore {
         continue;
       }
       retainedValues.push(
-        sql`(${row.id}::text, ${JSON.stringify(position(layout, row.id))}::jsonb)`,
+        sql`(${row.id}::text, ${JSON.stringify(tabPosition(layout.items, row.id))}::jsonb)`,
       );
     }
     if (retainedValues.length) {
@@ -1198,7 +1098,7 @@ export class TabStore {
         )
         .execute(databaseOperationOptions());
     }
-    removeIds(layout, new Set(open.map((row) => row.id)));
+    layout.items = withoutTabs(layout.items, new Set(open.map((row) => row.id)));
   }
 
   async closedGuestTabs(
@@ -1413,13 +1313,13 @@ export class TabStore {
           openerTabId: entry.openerTabId ?? null,
           closedPosition: null,
         });
-        if (entry.afterTabId && layoutIds.has(entry.afterTabId)) {
-          insertAfter(state.layout, entry.tabId, entry.afterTabId);
-        } else if (entry.openerTabId && layoutIds.has(entry.openerTabId)) {
-          insert(state.layout, entry.tabId, position(state.layout, entry.openerTabId));
-        } else {
-          insert(state.layout, entry.tabId);
-        }
+        const { items } = state.layout;
+        state.layout.items =
+          entry.afterTabId && layoutIds.has(entry.afterTabId)
+            ? withTabAfter(items, entry.tabId, entry.afterTabId)
+            : entry.openerTabId && layoutIds.has(entry.openerTabId)
+              ? withOpenedTab(items, entry.tabId, entry.openerTabId)
+              : withTab(items, entry.tabId);
         layoutIds.add(entry.tabId);
         rowsById.set(entry.tabId, {
           id: entry.tabId,
@@ -1873,7 +1773,7 @@ export class TabStore {
       for (const ownerId of [...new Set(owned.map((row) => row.ownerId))].sort()) {
         const ids = owned.filter((row) => row.ownerId === ownerId).map((row) => row.id);
         const { layout } = await this.#lock(tx, ownerId, ids);
-        removeIds(layout, new Set(ids));
+        layout.items = withoutTabs(layout.items, new Set(ids));
         await tx
           .deleteFrom("personalTabs")
           .where("ownerId", "=", ownerId)
