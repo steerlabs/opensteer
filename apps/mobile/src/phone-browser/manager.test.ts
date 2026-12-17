@@ -3732,4 +3732,122 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     });
     expect(f.native.output.length).toBeGreaterThan(relaysBefore);
   });
+
+  test("accepts old-epoch tab metadata updates across an app switch while still dropping old-epoch popups", async () => {
+    const f = await setup(platform);
+    await f.present();
+    const before = f.reference();
+    const committed = f.native.tabs.get(f.surfaceId)!.metadata;
+
+    // Provisional navigation starts before handing off to an external app.
+    await f.native.emit({
+      ...before,
+      type: "tabChanged",
+      metadata: {
+        ...committed,
+        revision: committed.revision + 1,
+        loading: true,
+        pendingUrl: "https://m.facebook.com/",
+      },
+    });
+    expect(f.presentation()).toMatchObject({
+      loading: true,
+      pendingUrl: "https://m.facebook.com/",
+      navigationFailed: false,
+      navigationError: null,
+    });
+
+    // External app opens -> lifecycle transition advances the epoch before the terminal tabChanged drains.
+    await f.native.transition("interrupted");
+    await f.native.transition("background");
+    expect(f.native.epoch).toBeGreaterThan(before.epoch);
+
+    // Terminal tabChanged from the pre-switch epoch clears loading and restores the committed URL.
+    const settledRevision = committed.revision + 2;
+    await f.native.emit({
+      ...before,
+      type: "tabChanged",
+      metadata: {
+        ...committed,
+        revision: settledRevision,
+        loading: false,
+        pendingUrl: null,
+        navigationFailed: false,
+        navigationError: null,
+      },
+    });
+    await f.native.transition("active");
+    expect(f.presentation()).toMatchObject({
+      url: committed.url,
+      loading: false,
+      pendingUrl: null,
+      navigationFailed: false,
+      navigationError: null,
+    });
+
+    // Equal-revision old-epoch metadata must NOT overwrite current metadata.
+    await f.native.emit({
+      ...before,
+      type: "tabChanged",
+      metadata: {
+        ...committed,
+        revision: settledRevision,
+        url: "https://stale-equal-revision.example/",
+        loading: true,
+      },
+    });
+    expect(f.presentation()).toMatchObject({
+      url: committed.url,
+      loading: false,
+    });
+
+    // Future-epoch metadata must be rejected.
+    await f.native.emit({
+      ...before,
+      epoch: f.native.epoch + 1,
+      type: "tabChanged",
+      metadata: {
+        ...committed,
+        revision: settledRevision + 1,
+        url: "https://future-epoch.example/",
+      },
+    });
+    expect(f.presentation().url).toBe(committed.url);
+
+    // Old-epoch navigationCommitted must NOT broadcast navigation.committed on a newer connection.
+    const commitsBefore = f.server().filter((message) => message.type === "navigation.committed").length;
+    await f.native.emit({
+      ...before,
+      type: "navigationCommitted",
+      navigationId: uuid(),
+      metadata: {
+        ...committed,
+        documentId: uuid(),
+        revision: settledRevision + 2,
+        url: "https://delayed-commit.example/",
+        loading: false,
+        pendingUrl: null,
+      },
+    });
+    expect(f.server().filter((message) => message.type === "navigation.committed")).toHaveLength(
+      commitsBefore,
+    );
+
+    // An old-epoch popup event must still be rejected by the epoch fence.
+    const popupId = BrowserSurfaceIdSchema.parse(`bsf_${uuid()}`);
+    await f.native.emit({
+      ...before,
+      tabId: popupId,
+      openerId: f.surfaceId,
+      type: "popup",
+      isPersonOwned: true,
+      metadata: {
+        ...committed,
+        revision: 1,
+        url: "https://m.facebook.com/",
+        residency: "retained",
+      },
+    });
+    expect(f.manager.getTabPresentation(popupId)).toBeNull();
+  });
 });

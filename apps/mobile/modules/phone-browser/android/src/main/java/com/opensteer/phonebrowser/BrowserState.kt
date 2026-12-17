@@ -49,6 +49,13 @@ internal object RetainedTabAdoption {
 }
 
 internal object BrowserUrlPolicy {
+  private val inPageSchemes = setOf("http", "https", "about", "blob", "data")
+
+  fun opensInPage(url: String): Boolean {
+    val colon = url.indexOf(':')
+    return colon > 0 && url.substring(0, colon).lowercase() in inPageSchemes
+  }
+
   fun validateHttpUrl(url: String): String {
     if (url.length > 8192) throw BrowserFailure("too-large")
     val uri = try { java.net.URI(url) } catch (_: Exception) { throw BrowserFailure("invalid-url") }
@@ -291,16 +298,25 @@ internal data class TabMetadataFingerprint(
 internal class BrowserNavigation {
   var attempt = 0L
     private set
+  var startedAttempt = -1L
+    private set
   var pending: String? = null
     private set
   var error: Map<String, String>? = null
     private set
   val failedUrl get() = error?.get("failedUrl")
+  /** True while a submitted attempt is still pre-commit (before Android's commit-time `onPageStarted`). */
+  val isPendingPreCommit get() = pending != null && startedAttempt != attempt
+  val activeAttempt get() = if (startedAttempt < 0) attempt else startedAttempt
 
   fun begin(url: String): Long {
     pending = url
     error = null
     return ++attempt
+  }
+  fun markStarted(): Long {
+    startedAttempt = attempt
+    return startedAttempt
   }
   fun matches(url: String): Boolean {
     val requested = pending ?: return false
@@ -308,12 +324,14 @@ internal class BrowserNavigation {
     // WebView adds "/" to a bare origin. Slashes inside a path are significant.
     return url == "$requested/" && requested.substringAfter("://").none { it in "/?#" }
   }
+  fun canSettlePreCommitFinish(url: String, committedViewUrl: String?): Boolean =
+    isPendingPreCommit && committedViewUrl != url && matches(url)
   fun finish(version: Long, url: String): Boolean {
     if (attempt != version || !matches(url)) return false
     pending = null
     return true
   }
-  fun stop() { attempt++; pending = null }
+  fun stop() { attempt++; startedAttempt = -1L; pending = null }
   fun fail(version: Long, url: String, code: Int, detail: String): Boolean {
     if (!finish(version, url)) return false
     // Some WebView providers send Chromium's cancellation as an unknown error.

@@ -98,8 +98,19 @@ describe("browser navigation contracts", () => {
       }),
     ).toMatchObject({ kind: "tls", code: "-1202" });
     expect(
-      classifyNavigationError({ code: 102, failedUrl: "https://policy.example/", platform: "ios" }),
-    ).toMatchObject({ kind: "blocked", code: "102" });
+      classifyNavigationError({ code: 104, failedUrl: "https://policy.example/", platform: "ios" }),
+    ).toMatchObject({ kind: "blocked", code: "104" });
+    expect(
+      classifyNavigationError({ code: 101, failedUrl: "https://policy.example/", platform: "ios" }),
+    ).toMatchObject({ kind: "blocked", code: "101" });
+    expect(
+      classifyNavigationError({
+        code: 102,
+        description: "Frame load interrupted by policy change",
+        failedUrl: "https://m.facebook.com/",
+        platform: "ios",
+      }),
+    ).toMatchObject({ kind: "unknown", code: "102" });
     expect(
       classifyNavigationError({ code: 2, failedUrl: "https://oom.example/", platform: "ios" }),
     ).toMatchObject({ kind: "crashed", code: "2" });
