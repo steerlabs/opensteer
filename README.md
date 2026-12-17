@@ -1,45 +1,27 @@
 # Opensteer
 
-The operating system for AI agents.
+The operating system for every AI agent.
 
-Bring any agent onto your devices and work alongside them from anywhere.
+Opensteer is a thin OS that runs on top of macOS, Linux, or Windows. It gives your AI agents access
+to everything you use like your browsers, apps, files, and phone. Manage your agents, work alongside
+them, and automate tasks from your computer or phone.
 
-Cloud sandboxes start blank, signed out of your accounts and stuck in a headless browser.
-Opensteer gives every AI agent you use a real computer: your signed-in browser, desktop apps,
-phone and files. Share the screen live, jump in anytime and steer your agents from your Mac, web
-or phone.
+Works with your AI subscriptions and local models.
 
-## How it fits together
+## Why Opensteer?
 
-- **Home.** Where your browser profiles, apps, plugins, tasks and automations live. It runs on your
-  own Mac, on a Linux server you run, or on an Opensteer Cloud Computer.
-- **Device.** Your Mac, phone, Windows PC or Chrome browser, connected once and reachable from your
-  Home.
-- **Agent.** Every AI you use in one place. Run coding agents directly on your devices, or connect
-  external AI apps over the Model Context Protocol (MCP).
-- **You.** Start tasks, share the screen live, jump in anytime and steer everything from desktop,
-  web or phone.
-
-## What works with it
-
-- **Connected agents.** Connect Claude, ChatGPT, Cursor, or any MCP client that supports OAuth
-  sign-in to use your browser profiles, Mac apps, phones, plugins and tasks.
-  A Home serves MCP over Streamable HTTP at `<home-origin>/mcp`; clients discover sign-in from
-  there. See [Connecting an agent](docs/connecting-an-agent.md).
-- **Coding agents.** Run Claude Code, Codex, Cursor, Grok, OpenCode, Pi, Antigravity, Muse Code,
-  Kiro and fx. Add GitHub Copilot CLI or another agent through the ACP Registry, or register
-  a local ACP command. See [AI engines](docs/ai-engines.md).
-- **Real browser.** Signed-in browser profiles on your Home. Approve a site to copy its
-  sign-in from Chrome into Opensteer.
-- **Desktop apps and phones.** Drive approved Mac apps, an Android Agent Phone, or an iPhone screen
-  through your Mac—including apps with no API.
-- **Chats.** Connect Slack and iMessage to give Opensteer work right from your messages.
-- **Automations.** Run scheduled routines or trigger tasks from webhooks.
-- **Saved logins and cards.** On your Mac, Opensteer fills them into the page when you approve and
-  does not return them to the agent. An agent working in that page can read what is on it. See
-  [Passwords](docs/passwords.md).
-- **Plugins.** Sandboxed tools for online services, with account links you review once and can
-  remove. See [Plugin accounts](docs/plugin-accounts.md).
+- **One workspace for all your agents.** Run every agent in one place, and choose what each one can
+  access.
+- **Collaborate with your agents.** Don't wait for a thread to reply. See what your agents are doing
+  in real time and work on the same page with them, even from your phone.
+- **Use your subscriptions.** Run agents on the Claude Code or Codex plan you already pay for instead
+  of paying API prices.
+- **Customizable interface.** Opensteer is built on thin APIs, and the UI is just a wrapper
+  around them. Ask an agent to change the UI on desktop, web, or parts of the phone app.
+- **Connect agents that run anywhere.** Agents on a remote server, including ChatGPT, can use the
+  apps, devices, and context you share with them.
+- **Open source and local.** Keep the context you need to automate work in one place, on your own
+  computer.
 
 ## Get started
 
@@ -68,16 +50,6 @@ pnpm install --frozen-lockfile
 pnpm setup:local
 pnpm dev
 ```
-
-## Security
-
-You decide what each agent can touch. Connected agents start in Supervised mode unless you pick
-Auto or Full access, and see only what you granted them (everything else looks as if it does not
-exist). Tasks you start in Opensteer begin in Full access; pick a stricter mode when you want an
-agent to ask before it acts. Disconnect ends an agent's access at once and stops what it started.
-Opensteer can stop what happens next, but can't undo what an agent already did.
-
-If you find a security problem, please tell us privately. See [SECURITY.md](SECURITY.md).
 
 ## Documents
 
