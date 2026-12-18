@@ -121,7 +121,10 @@ async function fixture(test: TestContext) {
       if (start) {
         if (!request.spec.snapshotDigest && request.spec.folder.computerId !== _runnerId)
           throw new Error("Agent home belongs to the Home computer");
-        const placement = await store.forComputer(home.userId, appId, _runnerId);
+        const placement = (await store.list(_runnerId)).find(
+          (row) =>
+            row.pluginId === appId && (row.staged?.generation === generation || !row.retired),
+        );
         const resourceId = placement?.installationId ?? appId;
         const attempt = (await store.attempts({ pluginId: resourceId, generation }))[0];
         expect(attempt).toMatchObject({
@@ -1276,6 +1279,58 @@ it("reads secret status only for the chosen installation", async (test) => {
     { name: "TOKEN", title: "Token", stored: false },
   ]);
   expect(read).toHaveBeenCalledWith(owner, id, otherRunnerId, pluginId);
+});
+
+it("moves a page server onto a retired installation and back", async (test) => {
+  const { f, owner, pluginId, server, install, id, otherRunnerId, catalogue } =
+    await twoInstallations(test);
+  await server.uninstall({
+    ...install,
+    command: { ...install.command, type: "plugins.server.uninstall", idempotencyKey: "remove" },
+  });
+  const retired = await f.store.get(owner, id);
+  expect(retired?.retired).toBe(true);
+  f.reconnectData();
+  await f.part.reconcile(otherRunnerId);
+  vi.spyOn(f.sources, "snapshot").mockResolvedValue("b".repeat(64));
+  await publisherOver(f, f.part).publish(
+    { owner },
+    {
+      type: "plugins.publish",
+      pluginId,
+      name: "Versioned",
+      idempotencyKey: "page",
+      parts: {
+        server: {
+          kind: "start",
+          source: "page",
+          start: "start",
+          page: true,
+          targetDeviceId: f.deviceId,
+        },
+      },
+    },
+  );
+  await f.part.install({ ...install, command: { ...install.command, idempotencyKey: "move" } });
+  expect(await f.store.installations(owner, pluginId)).toMatchObject([
+    { installationId: id, computerId: otherRunnerId, desiredState: "running" },
+  ]);
+  expect((await f.store.get(owner, id))!.generation).toBeGreaterThan(retired!.generation);
+  expect(await f.store.get(owner, pluginId)).toMatchObject({
+    retired: true,
+    desiredState: "stopped",
+  });
+  expect((await catalogue.row(owner, pluginId))?.providers).toMatchObject([
+    { alias: `app_server_${pluginId}` },
+  ]);
+  await f.part.install({
+    ...install,
+    deviceId: f.deviceId,
+    command: { ...install.command, deviceId: f.deviceId, idempotencyKey: "back" },
+  });
+  expect(await f.store.installations(owner, pluginId)).toMatchObject([
+    { installationId: pluginId, computerId: f.home.runnerId, desiredState: "running" },
+  ]);
 });
 
 it("moves a sandbox server on install and keeps one installation", async (test) => {
