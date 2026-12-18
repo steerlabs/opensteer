@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
+import { z } from "zod";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.js";
 
 // Failures: mutating full validation schemas, stripping named properties,
 // dropping meaningful nullable branches, or leaving dialect/regex/safe-integer noise.
-it("removes dialect, regex, safe-integer, and non-string enum noise without mutating source", () => {
+it("removes dialect, regex, safe-integer, non-string const/enum, and definitions noise without mutating source", () => {
   const schema = {
     $schema: "dialect",
     type: "object",
@@ -40,7 +41,7 @@ it("removes dialect, regex, safe-integer, and non-string enum noise without muta
     properties: {
       pattern: { type: "string", minLength: 1, maxLength: 5, default: "x" },
       $schema: { type: "integer" },
-      flag: { type: "boolean", const: true },
+      flag: { type: "boolean" },
       tag: { type: "string", enum: ["page"] },
       numEnum: { type: "number" },
       mixedEnum: { enum: ["a", "b"] },
@@ -52,7 +53,6 @@ it("removes dialect, regex, safe-integer, and non-string enum noise without muta
         items: { anyOf: [{ type: "string", format: "date-time" }, { type: "null" }] },
       },
     },
-    $defs: { pattern: { type: "string" } },
     required: ["pattern"],
   });
   expect(schema).toEqual(before);
@@ -125,7 +125,7 @@ it("deduplicates redundant union branches while preserving nested discriminated 
             properties: {
               kind: { type: "string", enum: ["page"] },
               url: { type: "string" },
-              guest: { type: "boolean", const: true },
+              guest: { type: "boolean" },
               computerId: { type: "string", description: "Computer ID; omit for Home." },
             },
             required: ["kind", "url", "guest"],
@@ -219,4 +219,268 @@ it("refuses a root it cannot advertise as one object", () => {
       oneOf: [{ type: "object", properties: {} }],
     }),
   ).toThrow(/root union/u);
+  expect(() => advertisedJsonSchema({ anyOf: [{ type: "object", properties: {} }, {}] })).toThrow(
+    /root union/u,
+  );
+});
+
+// Failures: advertising a cyclic `definitions` graph (OpenCode/Muse: "Recursive JSON schemas are not
+// currently supported"), unrolling one level of recursion, losing the description beside a
+// collapsed `$ref`, or leaving the draft-7 `allOf: [{ $ref }]` wrapper behind.
+it("collapses Zod z.json() recursion at its entry point, including draft-7 allOf wrappers", () => {
+  const schema = z.toJSONSchema(
+    z.strictObject({
+      bare: z.json(),
+      described: z.json().describe("Any JSON value."),
+      optional: z.json().optional(),
+      nullable: z.json().nullable().describe("JSON or null."),
+      record: z.record(z.string(), z.json()),
+      list: z.array(z.json()).max(3),
+    }),
+    { target: "draft-7", io: "input" },
+  ) as Record<string, unknown>;
+  expect(JSON.stringify(schema)).toContain('"$ref":"#/definitions/__schema');
+  const before = structuredClone(schema);
+  expect(advertisedJsonSchema(schema)).toEqual({
+    type: "object",
+    properties: {
+      bare: {},
+      described: { description: "Any JSON value." },
+      optional: {},
+      nullable: { description: "JSON or null." },
+      record: { type: "object" },
+      list: { type: "array", maxItems: 3, items: {} },
+    },
+    required: ["bare", "described", "nullable", "record", "list"],
+    additionalProperties: false,
+  });
+  expect(schema).toEqual(before);
+});
+
+it("collapses a root-recursive $ref and mutually recursive definitions, keeping siblings", () => {
+  expect(
+    advertisedJsonSchema({
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        child: { $ref: "#", description: "Same shape, nested." },
+        ping: { $ref: "#/$defs/ping" },
+      },
+      $defs: {
+        ping: { type: "object", properties: { pong: { $ref: "#/$defs/pong" } } },
+        pong: { type: "object", properties: { ping: { $ref: "#/$defs/ping" } } },
+      },
+    }),
+  ).toEqual({
+    type: "object",
+    properties: {
+      name: { type: "string" },
+      child: { description: "Same shape, nested." },
+      ping: {},
+    },
+  });
+});
+
+// Failures: misreading RFC 6901 escapes, dropping siblings beside an inlined `$ref`, leaving
+// `$defs`/`definitions` behind, or collapsing a definition that only uses a recursive one.
+it("inlines non-recursive local refs with RFC 6901 escapes and sibling keywords", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      slashed: { $ref: "#/$defs/a~1b", description: "Slash key." },
+      tilded: { $ref: "#/definitions/c~0d" },
+      chained: { $ref: "#/definitions/alias" },
+      indexed: { $ref: "#/properties/slashed" },
+      wrapper: { $ref: "#/definitions/wrapper" },
+      missing: { $ref: "#/definitions/nope", description: "Unresolvable." },
+      remote: { $ref: "https://example.com/schema.json" },
+    },
+    $defs: { "a/b": { type: "string", maxLength: 9, description: "Target text." } },
+    definitions: {
+      "c~d": { type: "integer", minimum: 1 },
+      alias: { $ref: "#/definitions/c~0d", description: "Alias." },
+      tree: { type: "array", items: { $ref: "#/definitions/tree" } },
+      wrapper: {
+        type: "object",
+        properties: { tree: { $ref: "#/definitions/tree" }, n: { $ref: "#/definitions/c~0d" } },
+      },
+    },
+  };
+  const before = structuredClone(schema);
+  expect(advertisedJsonSchema(schema)).toEqual({
+    type: "object",
+    properties: {
+      slashed: { type: "string", maxLength: 9, description: "Slash key." },
+      tilded: { type: "integer", minimum: 1 },
+      chained: { type: "integer", minimum: 1, description: "Alias." },
+      indexed: { type: "string", maxLength: 9, description: "Slash key." },
+      wrapper: {
+        type: "object",
+        properties: { tree: {}, n: { type: "integer", minimum: 1 } },
+      },
+      missing: { description: "Unresolvable." },
+      remote: {},
+    },
+  });
+  expect(schema).toEqual(before);
+});
+
+// Failures: treating data (`default`, property names) as schema keywords.
+it("leaves defaults and properties named like schema keywords untouched", () => {
+  const fallback = { $ref: "#", definitions: { x: 1 }, propertyNames: true, format: "uri" };
+  expect(
+    advertisedJsonSchema({
+      type: "object",
+      properties: {
+        definitions: { type: "string", default: "#/definitions/x" },
+        $ref: { type: "string" },
+        $defs: { type: "object", default: fallback },
+        propertyNames: { type: "boolean" },
+      },
+      required: ["$ref"],
+    }),
+  ).toEqual({
+    type: "object",
+    properties: {
+      definitions: { type: "string", default: "#/definitions/x" },
+      $ref: { type: "string" },
+      $defs: { type: "object", default: fallback },
+      propertyNames: { type: "boolean" },
+    },
+    required: ["$ref"],
+  });
+});
+
+it("strips open additionalProperties, propertyNames, and non-date-time formats", () => {
+  expect(
+    advertisedJsonSchema({
+      type: "object",
+      additionalProperties: {},
+      properties: {
+        env: {
+          type: "object",
+          propertyNames: { type: "string", minLength: 1, maxLength: 64 },
+          additionalProperties: { type: "string", maxLength: 100 },
+        },
+        tags: { type: "object", propertyNames: { type: "string" }, additionalProperties: true },
+        url: { type: "string", format: "uri", maxLength: 2048 },
+        email: { type: "string", format: "email" },
+        at: { type: "string", format: "date-time" },
+      },
+    }),
+  ).toEqual({
+    type: "object",
+    properties: {
+      env: { type: "object", additionalProperties: { type: "string", maxLength: 100 } },
+      tags: { type: "object" },
+      url: { type: "string", maxLength: 2048 },
+      email: { type: "string" },
+      at: { type: "string", format: "date-time" },
+    },
+  });
+});
+
+// Failures: advertising exclusive bounds strict validators reject, rounding a float bound,
+// loosening an existing tighter inclusive bound, or emitting an unsafe integer bound.
+it("rewrites integer exclusive bounds as inclusive ones and drops the rest", () => {
+  expect(
+    advertisedJsonSchema({
+      type: "object",
+      properties: {
+        version: z.toJSONSchema(z.number().int().positive()),
+        below: { type: "integer", exclusiveMaximum: 10, maximum: 5 },
+        both: { type: "integer", exclusiveMinimum: -1, exclusiveMaximum: 100 },
+        floor: { type: "integer", exclusiveMinimum: Number.MIN_SAFE_INTEGER - 1 },
+        edge: { type: "integer", exclusiveMaximum: Number.MAX_SAFE_INTEGER + 1 },
+        halfInt: { type: "integer", exclusiveMinimum: 0.5 },
+        ratio: { type: "number", exclusiveMinimum: 0, exclusiveMaximum: 1, maximum: 2 },
+      },
+    }),
+  ).toEqual({
+    type: "object",
+    properties: {
+      version: { type: "integer", minimum: 1 },
+      below: { type: "integer", maximum: 5 },
+      both: { type: "integer", minimum: 0, maximum: 99 },
+      floor: { type: "integer" },
+      edge: { type: "integer" },
+      halfInt: { type: "integer" },
+      ratio: { type: "number", maximum: 2 },
+    },
+  });
+});
+
+it("handles percent-encoded pointers, boolean ref targets, sibling conflicts, and DAG budgets", () => {
+  expect(
+    advertisedJsonSchema({
+      type: "object",
+      properties: {
+        spaced: { $ref: "#/$defs/A%20B" },
+        triviallyTrue: { description: "Always allowed.", allOf: [true] },
+        neverBranch: { anyOf: [{ type: "string" }, { $ref: "#/$defs/never" }] },
+        incompatibleRef: {
+          $ref: "#/$defs/strictX",
+          type: "object",
+          properties: { y: { type: "number" } },
+        },
+        incompatibleAllOf: {
+          type: "object",
+          properties: { y: { type: "number" } },
+          allOf: [
+            {
+              type: "object",
+              properties: { x: { type: "string" } },
+              required: ["x"],
+              additionalProperties: false,
+            },
+          ],
+        },
+      },
+      $defs: {
+        "A B": { type: "string", minLength: 1 },
+        never: false,
+        strictX: {
+          type: "object",
+          properties: { x: { type: "string" } },
+          required: ["x"],
+          additionalProperties: false,
+        },
+      },
+    }),
+  ).toEqual({
+    type: "object",
+    properties: {
+      spaced: { type: "string", minLength: 1 },
+      triviallyTrue: { description: "Always allowed." },
+      neverBranch: { type: "string" },
+      incompatibleRef: { type: "object", properties: { y: { type: "number" } } },
+      incompatibleAllOf: {
+        type: "object",
+        properties: { y: { type: "number" } },
+        allOf: [
+          {
+            type: "object",
+            properties: { x: { type: "string" } },
+            required: ["x"],
+            additionalProperties: false,
+          },
+        ],
+      },
+    },
+  });
+
+  // A deep acyclic DAG of refs cannot trigger exponential blowup.
+  const defs: Record<string, unknown> = { d0: { type: "string" } };
+  for (let i = 1; i <= 16; i++) {
+    defs[`d${i}`] = {
+      type: "object",
+      properties: { a: { $ref: `#/$defs/d${i - 1}` }, b: { $ref: `#/$defs/d${i - 1}` } },
+    };
+  }
+  const expanded = advertisedJsonSchema({
+    type: "object",
+    properties: { root: { $ref: "#/$defs/d16" } },
+    $defs: defs,
+  });
+  expect(JSON.stringify(expanded).length).toBeLessThan(32_000);
 });
