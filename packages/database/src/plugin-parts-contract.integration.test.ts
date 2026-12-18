@@ -40,6 +40,7 @@ import {
   browserSessionAccountGrantMigrationName,
   taskGroupOrderMigrationName,
   builtinPluginToolsMigrationName,
+  pluginInstallationsMigrationName,
   taskGroupsMigrationName,
   guestTabTombstonesMigrationName,
 } from "./migrations.js";
@@ -360,6 +361,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     { migrationName: taskGroupsMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
     { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database
@@ -432,6 +434,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: taskGroupsMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
     { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   expect(

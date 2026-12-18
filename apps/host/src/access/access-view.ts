@@ -109,6 +109,8 @@ export async function accessView(
           const target = { kind: "plugin" as const, pluginId: def.id, source };
           if (!reaches(target)) continue;
           ids.push(def.id);
+          // The connection remains this built-in's installation. Grants and the Messages
+          // channel share its identity and the access compiler owns its rule.
           const row = local.find((r) => r.integrationDefinitionId === def.id);
           const own = row?.computerRule ?? null;
           const plugin: AccessPluginView = plugins.get(def.id) ?? {
