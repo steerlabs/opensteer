@@ -8,8 +8,8 @@
  *   BBR-style `MediaLinkEstimator` per viewer link.
  * - Fan-out of one frame buffer to N viewers: no per-viewer payload
  *   copies, zero JSON, zero Zod on the frame hot path.
- * - Join without replay: CONFIG, STATE and the poster, then one coalesced
- *   keyframe request; a viewer's first frame is always a keyframe.
+ * - Join without replay: STATE and the poster, then one coalesced keyframe
+ *   request. Browser CONFIG travels with the first admitted picture of its epoch.
  * - The picture deadline: a stream that owes its viewers a picture for 3.5 s
  *   tells them `failed` / `no-picture` until the next keyframe.
  * - A brief low-cadence linger lets viewers switch back without a cold start.
@@ -105,6 +105,7 @@ const motionDownscaleMs = 800;
 const resolutionUpscaleHoldMs = 1_000;
 const resolutionUpscaleHeadroom = 1.15;
 const minProfileStep = 160;
+const smallUpscaleHoldMs = 1_500;
 const defaultMaxLongSide = 2560;
 const defaultMinLongSide = 256;
 const defaultHardMaxLongSide = 3840;
@@ -277,6 +278,97 @@ function hasControlAlias(sub: ViewerSubscription): boolean {
   return false;
 }
 
+// Rank control viewers above watch-only previews so a former driver's small
+// watcher never downgrades an active controller. Within each class, prefer the
+// active login (falling back to user-level matching when no login ID is known).
+function driverPriority(sub: ViewerSubscription): number {
+  const driver = sub.stream.lastDriver;
+  const { userId, authSessionId } = sub.viewer.identity;
+  const matches =
+    driver?.userId === userId &&
+    (driver.authSessionId === undefined || driver.authSessionId === authSessionId);
+  return (hasControlAlias(sub) ? 2 : 0) + (matches ? 1 : 0);
+}
+
+type KeyRequestReason =
+  "join" | "viewer-keyreq" | "pacer-ready" | "resubscribe" | "retarget" | "late-config";
+type RateReason =
+  "warm" | "resume" | "driver" | "lan-promotion" | "decode-limit" | "view" | "bandwidth";
+
+type StreamEvent = { readonly atMs: number; readonly epoch: number } & (
+  | {
+      readonly type: "epoch";
+      readonly previousEpoch: number;
+      readonly width: number;
+      readonly height: number;
+    }
+  | { readonly type: "KEYREQ"; readonly reason: KeyRequestReason }
+  | {
+      readonly type: "RATE";
+      readonly reason: RateReason;
+      readonly previousBitrateBps: number;
+      readonly previousLongSide: number;
+      readonly previousFps: number;
+      readonly maxBitrateBps: number;
+      readonly maxLongSide: number;
+      readonly maxFps: number;
+    }
+);
+
+const diagnosticWindowMs = 5_000;
+const diagnosticEventLimit = 64;
+
+/** Only structural transitions enter the history. Never retain frame buffers or identities. */
+class StreamDiagnostics {
+  readonly #events: StreamEvent[] = [];
+  readonly #epochs: number[] = [];
+  readonly #skips: number[] = [];
+  #lastBurstAtMs = -Infinity;
+  readonly denied = {
+    "waiting-for-key": 0,
+    congested: 0,
+    "credit-exhausted": 0,
+    "exceeds-max-long-side": 0,
+  };
+  idrCount = 0;
+  idrBytes = 0;
+  idrPixels = 0;
+  pacerSkipped = false;
+  pacerSkipCycles = 0;
+
+  record(event: StreamEvent): void {
+    if (this.#events.length === diagnosticEventLimit) this.#events.shift();
+    this.#events.push(event);
+  }
+
+  /** Keep only enough timestamps to detect a burst in a sliding window. */
+  burst(kind: "epochs" | "pacer-skips", now: number): boolean {
+    const times = kind === "epochs" ? this.#epochs : this.#skips;
+    const threshold = kind === "epochs" ? 3 : 4;
+    if (times.length === threshold) times.shift();
+    times.push(now);
+    if (
+      times.length < threshold ||
+      now - times[0]! > diagnosticWindowMs ||
+      now - this.#lastBurstAtMs < diagnosticWindowMs
+    )
+      return false;
+    this.#lastBurstAtMs = now;
+    return true;
+  }
+
+  snapshot() {
+    return {
+      events: this.#events.map((event) => ({ ...event })) as readonly StreamEvent[],
+      denied: { ...this.denied } as Readonly<typeof this.denied>,
+      idrCount: this.idrCount,
+      idrBytes: this.idrBytes,
+      idrBytesPerPixel: this.idrPixels ? this.idrBytes / this.idrPixels : 0,
+      pacerSkipCycles: this.pacerSkipCycles,
+    } as const;
+  }
+}
+
 interface MediaStreamEntry {
   readonly handle: number;
   readonly targetKey: string;
@@ -300,7 +392,12 @@ interface MediaStreamEntry {
   /** Provider-supplied deadline for initial startup before falling back to Hub picture timers. */
   firstPictureDeadlineMs: number | null;
   keyRequestedAtMs: number;
-  pendingKeyRequest: { readonly dueAtMs: number; readonly timer: NodeJS.Timeout } | null;
+  pendingKeyRequest: {
+    readonly dueAtMs: number;
+    readonly timer: NodeJS.Timeout;
+    readonly reason: KeyRequestReason;
+  } | null;
+  readonly diagnostics: StreamDiagnostics;
   producerGraceUntilMs: number | null;
   producerStarted: boolean;
   warmExpiresAtMs: number | null;
@@ -311,7 +408,9 @@ interface MediaStreamEntry {
   profileAtMs: number | null;
   rateDownscale: { readonly sinceMs: number; longSide: number } | null;
   lastRateDownscaleAtMs: number;
-  lastDriverUserId: UserId | null;
+  smallUpscale: { readonly longSide: number; readonly sinceMs: number } | null;
+  lastDriver: { readonly userId: UserId; readonly authSessionId?: string } | null;
+  hasCaptureAspect: boolean;
   viewportLongSide: number;
   captureAspectWidth: number;
   captureAspectHeight: number;
@@ -363,6 +462,27 @@ export class MediaHub {
 
   get viewerCount(): number {
     return this.#viewers.size;
+  }
+
+  /** Detached, chronological snapshot of a browser stream's recent transitions. */
+  streamDiagnostics(sessionId: string, surfaceId: string) {
+    return (
+      this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId))?.diagnostics.snapshot() ?? null
+    );
+  }
+
+  #logDiagnostics(
+    stream: MediaStreamEntry,
+    trigger: "epochs" | "pacer-skips" | "teardown",
+    reason?: string,
+  ): void {
+    this.#options.onLog?.("media.stream.diagnostics", {
+      stream: stream.handle,
+      kind: stream.target.kind,
+      trigger,
+      ...(reason === undefined ? {} : { reason }),
+      ...stream.diagnostics.snapshot(),
+    });
   }
 
   /** Claims a single-use Runner uplink ticket before HTTP→WS upgrade. */
@@ -624,16 +744,19 @@ export class MediaHub {
     socket.once("error", cleanup);
   }
 
-  /** Marks that `userId` sent input, so their active subscriptions drive the rate. */
-  markViewerInput(userId: UserId, sessionId: string, surfaceId: string): void {
+  /** Input and media arrive on separate sockets belonging to the same login. */
+  markViewerInput(
+    userId: UserId,
+    sessionId: string,
+    surfaceId: string,
+    authSessionId?: string,
+  ): void {
     const stream = this.#streamsByTarget.get(targetKeyOf(sessionId, surfaceId));
-    if (!stream || stream.lastDriverUserId === userId) return;
-    for (const sub of stream.subscribers) {
-      if (sub.viewer.identity.userId !== userId) continue;
-      stream.lastDriverUserId = userId;
-      this.#reconcileRate(stream, this.#now());
-      return;
-    }
+    if (!stream) return;
+    const driver = stream.lastDriver;
+    if (driver?.userId === userId && driver.authSessionId === authSessionId) return;
+    stream.lastDriver = authSessionId === undefined ? { userId } : { userId, authSessionId };
+    this.#reconcileRate(stream, this.#now(), "driver");
   }
 
   /** Discard the previous page's poster before another viewer can join. */
@@ -673,7 +796,7 @@ export class MediaHub {
       body: { state: "asleep", epoch: stream.epoch },
     });
     for (const sub of stream.subscribers) {
-      sub.pacer.invalidateToKey();
+      sub.pacer.resetInFlight();
       this.#sendBinary(sub.viewer.socket, stateRecord);
       if (stream.poster) this.#sendBinary(sub.viewer.socket, stream.poster);
     }
@@ -863,7 +986,7 @@ export class MediaHub {
     if (request.target.kind === "display" && auth.targetKey !== stream.targetKey) {
       if (stream.producerId === null) {
         this.#removeAlias(alias);
-        this.#join(viewer, request, auth);
+        this.#join(viewer, request, auth, true);
         return;
       }
       this.#closeAlias(alias, "window-not-current", mediaCloseCodes.tryAgain);
@@ -923,9 +1046,9 @@ export class MediaHub {
         }
         if (sub.pacer.readyForKey && !congested) wantsKeyframe = true;
       }
-      if (wantsKeyframe) this.#requestKeyframe(stream, now);
+      if (wantsKeyframe) this.#requestKeyframe(stream, now, "pacer-ready");
       if (stream.pendingKeyRequest && now >= stream.pendingKeyRequest.dueAtMs) {
-        this.#sendKeyRequest(stream, now);
+        this.#sendKeyRequest(stream, now, stream.pendingKeyRequest.reason);
       }
       this.#reconcileRate(stream, now);
     }
@@ -990,9 +1113,11 @@ export class MediaHub {
       );
     }
     const key = isKeyFrame(header);
+    const diagnostics = stream.diagnostics;
     stream.codec = header.codec;
     stream.producerGraceUntilMs = null;
-    if (header.epoch > stream.epoch) this.#advanceEpoch(stream, header.epoch, now);
+    if (header.epoch > stream.epoch)
+      this.#advanceEpoch(stream, header.epoch, now, header.width, header.height);
     stream.lastSequence = header.sequence;
     stream.documentFrameEpoch = header.epoch;
 
@@ -1002,6 +1127,15 @@ export class MediaHub {
         const normalized = normalizeH264ZeroReorder(payload);
         if (normalized !== payload && normalized.byteLength <= MEDIA_MAX_FRAME_PAYLOAD_BYTES)
           raw = encodeFrameRecord(header, normalized);
+        diagnostics.idrCount++;
+        diagnostics.idrBytes += raw.byteLength - MEDIA_FRAME_HEADER_BYTES;
+        diagnostics.idrPixels += header.width * header.height;
+        // Count one recovery attempt per encoder picture, even when several viewers skipped.
+        if (diagnostics.pacerSkipped) {
+          diagnostics.pacerSkipped = false;
+          diagnostics.pacerSkipCycles++;
+          if (diagnostics.burst("pacer-skips", now)) this.#logDiagnostics(stream, "pacer-skips");
+        }
       }
       stream.pictureOwedSinceMs = null;
       stream.firstPictureDeadlineMs = null;
@@ -1023,30 +1157,37 @@ export class MediaHub {
     for (const sub of stream.subscribers) {
       // A picture larger than this viewer decodes never reaches it; the resized one will.
       if (longSide > sub.maxLongSide) {
+        diagnostics.denied["exceeds-max-long-side"]++;
         sub.pacer.invalidateToKey();
         continue;
       }
-      if (
-        stream.config &&
-        stream.configEpoch === header.epoch &&
-        sub.pacer.lastSentConfigEpoch !== header.epoch
-      ) {
-        this.#sendBinary(sub.viewer.socket, stream.config);
-        sub.pacer.markConfigSent(header.epoch);
-      }
       const congested = this.#congested(sub);
+      const waiting = sub.pacer.waitingForKey;
       const prevCap = sub.viewer.link.capBps;
       if (sub.pacer.admit(frame, now, congested)) {
+        if (
+          stream.config &&
+          stream.configEpoch === header.epoch &&
+          sub.pacer.lastSentConfigEpoch !== header.epoch
+        ) {
+          this.#sendBinary(sub.viewer.socket, stream.config);
+          sub.pacer.markConfigSent(header.epoch);
+        }
         sub.delivered = true;
         this.#sendBinary(sub.viewer.socket, raw, key ? sub : undefined);
       } else {
+        if (waiting && !key) diagnostics.denied["waiting-for-key"]++;
+        else {
+          diagnostics.denied[congested ? "congested" : "credit-exhausted"]++;
+          diagnostics.pacerSkipped = true;
+        }
         if (sub.viewer.link.capBps !== prevCap) this.#reconcileRate(stream, now);
         if (sub.pacer.readyForKey && !congested) {
           wantsKeyframe = true;
         }
       }
     }
-    if (wantsKeyframe) this.#requestKeyframe(stream, now);
+    if (wantsKeyframe) this.#requestKeyframe(stream, now, "pacer-ready");
 
     // Acknowledge immediately to producer uplink so producer credit advances without waiting for viewers.
     conn.sink.send(encodeAckRecord(stream.handle, header.epoch, header.sequence));
@@ -1080,19 +1221,39 @@ export class MediaHub {
         }
       }
     }
-    if (epoch > stream.epoch) this.#advanceEpoch(stream, epoch, now);
+    if (epoch > stream.epoch)
+      this.#advanceEpoch(stream, epoch, now, rec.body.captureWidth, rec.body.captureHeight);
     // Exact-size copy so the cached CONFIG never pins a socket's receive slab.
     const kept = copyExact(raw);
     stream.codec = rec.body.codec;
     stream.config = kept;
     stream.configEpoch = epoch;
     stream.viewportLongSide = Math.max(rec.body.viewportWidth, rec.body.viewportHeight);
+    const hadAspect = stream.hasCaptureAspect;
     if (rec.body.captureWidth > 0 && rec.body.captureHeight > 0) {
+      stream.hasCaptureAspect = true;
       stream.captureAspectWidth = rec.body.captureWidth;
       stream.captureAspectHeight = rec.body.captureHeight;
     } else if (rec.body.viewportWidth > 0 && rec.body.viewportHeight > 0) {
+      stream.hasCaptureAspect = true;
       stream.captureAspectWidth = rec.body.viewportWidth;
       stream.captureAspectHeight = rec.body.viewportHeight;
+    }
+    if (stream.target.kind === "browser") {
+      // If a producer sent an epoch's keyframe before its CONFIG, deliver the late CONFIG
+      // immediately to viewers already decoding that epoch and schedule one coalesced IDR
+      // for decoders (such as native mobile views) that require CONFIG before a keyframe.
+      let sentLateConfig = false;
+      for (const sub of stream.subscribers) {
+        if (sub.pacer.lastAdmittedKeyEpoch === epoch && sub.pacer.lastSentConfigEpoch !== epoch) {
+          sub.pacer.markConfigSent(epoch);
+          this.#sendBinary(sub.viewer.socket, kept);
+          sentLateConfig = true;
+        }
+      }
+      if (sentLateConfig) this.#requestKeyframe(stream, now, "late-config");
+      if (!hadAspect && stream.hasCaptureAspect) this.#reconcileRate(stream, now);
+      return;
     }
     for (const sub of stream.subscribers) {
       sub.pacer.markConfigSent(epoch);
@@ -1101,13 +1262,27 @@ export class MediaHub {
   }
 
   /** A new epoch restarts every viewer at its first keyframe, which the producer now owes. */
-  #advanceEpoch(stream: MediaStreamEntry, epoch: number, now: number): void {
+  #advanceEpoch(
+    stream: MediaStreamEntry,
+    epoch: number,
+    now: number,
+    width: number,
+    height: number,
+  ): void {
+    stream.diagnostics.record({
+      type: "epoch",
+      atMs: now,
+      previousEpoch: stream.epoch,
+      epoch,
+      width,
+      height,
+    });
+    if (stream.diagnostics.burst("epochs", now)) this.#logDiagnostics(stream, "epochs");
     stream.epoch = epoch;
     stream.lastSequence = 0;
     if (stream.subscribers.size > 0) stream.pictureOwedSinceMs ??= now;
     for (const sub of stream.subscribers) {
       sub.pacer.onEpochChanged(epoch);
-      sub.pacer.invalidateToKey();
     }
   }
 
@@ -1134,8 +1309,7 @@ export class MediaHub {
       this.#cancelKeyRequest(stream);
       for (const sub of stream.subscribers) {
         sub.delivered = false;
-        sub.pacer.onEpochChanged(epoch + 1);
-        sub.pacer.invalidateToKey();
+        sub.pacer.resetInFlight();
       }
     } else {
       if (epoch <= stream.withheldThrough || (epoch === stream.epoch && stream.state === "live"))
@@ -1214,7 +1388,7 @@ export class MediaHub {
           if (sub.pacer.onAck(ack.epoch, ack.sequence, now)) {
             this.#pingViewer(viewer);
             if (sub.pacer.readyForKey && !this.#congested(sub)) {
-              this.#requestKeyframe(sub.stream, now);
+              this.#requestKeyframe(sub.stream, now, "pacer-ready");
             }
           }
           this.#reconcileRate(sub.stream, now);
@@ -1229,7 +1403,7 @@ export class MediaHub {
             viewer.socket.close(mediaCloseCodes.tryAgain, "Decoder resets did not drain");
             return;
           }
-          if (result.accepted) this.#requestKeyframe(sub.stream, now, true);
+          if (result.accepted) this.#requestKeyframe(sub.stream, now, "viewer-keyreq", true);
           return;
         }
         case MediaRecordType.RATE: {
@@ -1239,8 +1413,13 @@ export class MediaHub {
           if (rate.maxLongSide > 0) {
             const clamped = clampLongSide(rate.maxLongSide);
             if (clamped !== sub.viewLongSide) {
+              // A passive viewer resizing must not keep restarting the driver's debounce.
+              const view = this.#targetLongSide(sub.stream);
               sub.viewLongSide = clamped;
-              sub.stream.profileAtMs = now + defaultProfileHysteresisMs;
+              if (view !== this.#targetLongSide(sub.stream)) {
+                sub.stream.smallUpscale = null;
+                sub.stream.profileAtMs = now + defaultProfileHysteresisMs;
+              }
             }
           }
           return;
@@ -1345,10 +1524,12 @@ export class MediaHub {
     viewer: ViewerConnection,
     body: MediaSubscribeBody,
     auth: Extract<MediaViewerAuthorization, { allowed: true }>,
+    retarget = false,
   ): void {
     const target = body.target;
     const now = this.#now();
     let stream = this.#streamsByTarget.get(auth.targetKey);
+    const returning = stream?.warmExpiresAtMs != null;
     if (!stream) {
       const handle = this.#nextHandle++;
       stream = {
@@ -1372,6 +1553,7 @@ export class MediaHub {
         firstPictureDeadlineMs: null,
         keyRequestedAtMs: -Infinity,
         pendingKeyRequest: null,
+        diagnostics: new StreamDiagnostics(),
         producerGraceUntilMs: null,
         producerStarted: false,
         warmExpiresAtMs: null,
@@ -1382,10 +1564,13 @@ export class MediaHub {
         profileAtMs: null,
         rateDownscale: null,
         lastRateDownscaleAtMs: -Infinity,
-        lastDriverUserId: null,
+        smallUpscale: null,
+        lastDriver: null,
+        hasCaptureAspect: false,
         viewportLongSide: 0,
-        captureAspectWidth: 16,
-        captureAspectHeight: 10,
+        // Browser panes tend to be squarer than a whole screen. Budget at 4:3 until CONFIG.
+        captureAspectWidth: target.kind === "browser" ? 4 : 16,
+        captureAspectHeight: target.kind === "browser" ? 3 : 10,
         config: null,
         configEpoch: 0,
         poster: null,
@@ -1402,6 +1587,12 @@ export class MediaHub {
 
     const previous = viewer.aliases.get(body.requestId);
     const existing = viewer.subscriptions.get(stream.handle);
+    const keyReason =
+      retarget || (previous && previous.sub.stream !== stream)
+        ? "retarget"
+        : returning || existing
+          ? "resubscribe"
+          : "join";
     const sub: ViewerSubscription = existing ?? {
       viewer,
       stream,
@@ -1448,9 +1639,14 @@ export class MediaHub {
       if (stream.producerStarted) {
         stream.profileAtMs = now;
         this.#reconcileRate(stream, now);
-        this.#requestKeyframe(stream, now);
+        this.#requestKeyframe(stream, now, keyReason);
       }
       return;
+    }
+    // Replacing the same requestId on the same stream sends a fresh OPEN which resets
+    // client decoder state: require a fresh key and re-pair CONFIG without dropping wire credit.
+    if (existing && previous?.sub === existing) {
+      sub.pacer.invalidateConfigAndKey();
     }
 
     // Sleeping tab: STATE asleep + poster, and the tab is never woken.
@@ -1467,7 +1663,7 @@ export class MediaHub {
       stream.state = "starting";
     }
 
-    if (stream.config) {
+    if (stream.target.kind === "display" && stream.config) {
       this.#sendBinary(viewer.socket, stream.config);
       sub.pacer.markConfigSent(stream.configEpoch);
     }
@@ -1477,7 +1673,7 @@ export class MediaHub {
     if (stream.producerStarted) {
       if (this.#targetLongSide(stream) !== stream.maxLongSide) stream.profileAtMs = now;
       this.#reconcileRate(stream, now);
-      this.#requestKeyframe(stream, now);
+      this.#requestKeyframe(stream, now, keyReason);
       return;
     }
     stream.producerStarted = true;
@@ -1558,14 +1754,23 @@ export class MediaHub {
     stream.pictureOwedSinceMs = null;
     this.#cancelKeyRequest(stream);
     stream.rateDownscale = null;
+    stream.smallUpscale = null;
     stream.firstPictureDeadlineMs = null;
     // Nobody is owed a picture now: a viewer that returns is owed one afresh, with its own
     // deadline, and never told `failed` for the one before.
     if (stream.target.kind === "browser" && stream.state === "failed") stream.state = "starting";
     if (stream.warmPolicy === "provider") return;
     if (stream.target.kind === "browser") {
+      const previousFps = stream.maxFps;
       stream.maxFps = warmBrowserFps;
-      this.#sendRate(stream);
+      this.#sendRate(
+        stream,
+        this.#now(),
+        "warm",
+        stream.maxBitrateBps,
+        stream.maxLongSide,
+        previousFps,
+      );
     }
     stream.warmExpiresAtMs = this.#now() + this.#warmLingerMs;
     const warm = Array.from(this.#streamsByHandle.values())
@@ -1603,13 +1808,14 @@ export class MediaHub {
     stream.minGeneration = nextGen;
     stream.state = "starting";
     stream.rateDownscale = null;
+    stream.smallUpscale = null;
     stream.lastSequence = 0;
     stream.warmExpiresAtMs = null;
     stream.producerGraceUntilMs = null;
     stream.pictureOwedSinceMs = now;
     this.#cancelKeyRequest(stream);
     stream.producerStarted = true;
-    for (const sub of stream.subscribers) sub.pacer.invalidateToKey();
+    for (const sub of stream.subscribers) sub.pacer.resetInFlight();
     this.#broadcast(stream, this.#stateRecord(stream));
     this.#startProducer(stream);
   }
@@ -1722,6 +1928,7 @@ export class MediaHub {
       clearInterval(this.#timer);
       this.#timer = null;
     }
+    this.#logDiagnostics(stream, "teardown", reason);
   }
 
   #stopProducer(stream: MediaStreamEntry): void {
@@ -1735,7 +1942,12 @@ export class MediaHub {
   }
 
   /** Decoder retries can re-ask for an owed picture, never extending its deadline. */
-  #requestKeyframe(stream: MediaStreamEntry, now: number, force = false): void {
+  #requestKeyframe(
+    stream: MediaStreamEntry,
+    now: number,
+    reason: KeyRequestReason,
+    force = false,
+  ): void {
     if (
       !stream.producerStarted ||
       stream.state === "asleep" ||
@@ -1745,17 +1957,17 @@ export class MediaHub {
       return;
     stream.pictureOwedSinceMs ??= now;
     const dueAtMs = stream.keyRequestedAtMs + keyRequestCoalesceMs;
-    if (now >= dueAtMs) return this.#sendKeyRequest(stream, now);
+    if (now >= dueAtMs) return this.#sendKeyRequest(stream, now, reason);
     if (stream.pendingKeyRequest) return;
     const timer = setTimeout(
       () => {
         stream.pendingKeyRequest = null;
-        this.#requestKeyframe(stream, this.#now(), true);
+        this.#requestKeyframe(stream, this.#now(), reason, true);
       },
       Math.ceil(dueAtMs - now),
     );
     timer.unref();
-    stream.pendingKeyRequest = { dueAtMs, timer };
+    stream.pendingKeyRequest = { dueAtMs, timer, reason };
   }
 
   #cancelKeyRequest(stream: MediaStreamEntry): void {
@@ -1764,13 +1976,14 @@ export class MediaHub {
     stream.pendingKeyRequest = null;
   }
 
-  #sendKeyRequest(stream: MediaStreamEntry, now: number): void {
+  #sendKeyRequest(stream: MediaStreamEntry, now: number, reason: KeyRequestReason): void {
     stream.keyRequestedAtMs = now;
     this.#cancelKeyRequest(stream);
     if (stream.producerId === null) return;
-    this.#producers
-      .get(stream.producerId)
-      ?.sink.send(encodeKeyReqRecord(stream.handle, stream.epoch));
+    const producer = this.#producers.get(stream.producerId);
+    if (!producer) return;
+    stream.diagnostics.record({ type: "KEYREQ", atMs: now, epoch: stream.epoch, reason });
+    producer.sink.send(encodeKeyReqRecord(stream.handle, stream.epoch));
   }
 
   #publishState(
@@ -1779,7 +1992,10 @@ export class MediaHub {
     epoch = Math.max(stream.epoch, stream.publishedEpoch),
   ): void {
     stream.state = state;
-    if (state !== "live") stream.rateDownscale = null;
+    if (state !== "live") {
+      stream.rateDownscale = null;
+      stream.smallUpscale = null;
+    }
     stream.publishedEpoch = Math.max(stream.publishedEpoch, epoch);
     this.#options.onProducerState?.(this.#streamIdentity(stream), {
       state,
@@ -1844,14 +2060,16 @@ export class MediaHub {
    * largest view among those driving (control viewers when present).
    */
   #targetLongSide(stream: MediaStreamEntry): number {
-    const subs = [...stream.subscribers];
-    if (subs.length === 0) return stream.maxLongSide;
-    const controlSubs = subs.filter(hasControlAlias);
-    const drivers = controlSubs.length > 0 ? controlSubs : subs;
-    const side = Math.min(
-      this.#decodableLongSide(stream),
-      Math.max(...drivers.map((s) => s.viewLongSide)),
-    );
+    if (stream.subscribers.size === 0) return stream.maxLongSide;
+    let priority = -1;
+    let largest = 0;
+    for (const sub of stream.subscribers) {
+      const rank = driverPriority(sub);
+      if (rank < priority) continue;
+      largest = rank > priority ? sub.viewLongSide : Math.max(largest, sub.viewLongSide);
+      priority = rank;
+    }
+    const side = Math.min(this.#decodableLongSide(stream), largest);
     return stream.target.kind === "display"
       ? Math.max(displayMinMaxLongSide, Math.min(displayMaxMaxLongSide, side))
       : side;
@@ -1865,19 +2083,15 @@ export class MediaHub {
 
   #targetBitrate(stream: MediaStreamEntry): number {
     let cap = MEDIA_MAX_BITRATE_BPS;
-    let driverCap: number | null = null;
-    let driverControlCap: number | null = null;
-    let anyControlCap: number | null = null;
+    let priority = -1;
     for (const sub of stream.subscribers) {
+      const rank = driverPriority(sub);
+      if (rank < priority) continue;
       const subCap = sub.viewer.link.capBps ?? MEDIA_MAX_BITRATE_BPS;
-      cap = Math.min(cap, subCap);
-      const control = hasControlAlias(sub);
-      if (control) anyControlCap = Math.min(anyControlCap ?? subCap, subCap);
-      if (sub.viewer.identity.userId !== stream.lastDriverUserId) continue;
-      driverCap = Math.min(driverCap ?? subCap, subCap);
-      if (control) driverControlCap = Math.min(driverControlCap ?? subCap, subCap);
+      cap = rank > priority ? subCap : Math.min(cap, subCap);
+      priority = rank;
     }
-    return driverControlCap ?? driverCap ?? anyControlCap ?? cap;
+    return cap;
   }
 
   #rateLongSide(stream: MediaStreamEntry, view: number, now: number): number {
@@ -1918,7 +2132,9 @@ export class MediaHub {
     };
     const target = computeTarget(effectiveCap);
 
-    if (stream.state !== "live") {
+    // Once the first browser CONFIG arrives, even a correction to the startup
+    // estimate must survive the normal downscale hold before changing encoders.
+    if (stream.state !== "live" && (isDisplay || !stream.hasCaptureAspect)) {
       stream.rateDownscale = null;
       return Math.min(view, target);
     }
@@ -1958,12 +2174,15 @@ export class MediaHub {
     return Math.min(current, pending.longSide);
   }
 
-  #reconcileRate(stream: MediaStreamEntry, now: number): void {
+  #reconcileRate(stream: MediaStreamEntry, now: number, reason?: RateReason): void {
     if (!stream.producerStarted || stream.subscribers.size === 0) return;
 
     const nextCap = this.#targetBitrate(stream);
 
-    let changed = stream.maxFps !== defaultMaxFps;
+    const prevFps = stream.maxFps;
+    const prevLongSide = stream.maxLongSide;
+    let changed = prevFps !== defaultMaxFps;
+    if (changed) reason = "resume";
     stream.maxFps = defaultMaxFps;
     const prevBitrate = stream.maxBitrateBps;
     const decreasing = nextCap < stream.maxBitrateBps;
@@ -1986,6 +2205,17 @@ export class MediaHub {
 
     const view = this.#targetLongSide(stream);
     const next = this.#rateLongSide(stream, view, now);
+    // A final, sub-rung step to native size is worthwhile for text only after
+    // that exact target has held continuously. A dip or a new view restarts it.
+    const smallUpscale =
+      stream.target.kind === "browser" &&
+      next === view &&
+      next > stream.maxLongSide &&
+      next - stream.maxLongSide < minProfileStep;
+    if (!smallUpscale) stream.smallUpscale = null;
+    else if (stream.smallUpscale?.longSide !== next) {
+      stream.smallUpscale = { longSide: next, sinceMs: now };
+    }
     if (
       next < Math.min(view, stream.maxLongSide) ||
       (lanPromoted && next > stream.maxLongSide && next >= view)
@@ -2000,7 +2230,11 @@ export class MediaHub {
           : defaultProfileHysteresisMs;
       stream.profileAtMs ??= now + hysteresisMs;
     }
-    if (stream.profileAtMs !== null && now >= stream.profileAtMs) {
+    if (
+      stream.profileAtMs !== null &&
+      now >= stream.profileAtMs &&
+      (!stream.smallUpscale || now - stream.smallUpscale.sinceMs >= smallUpscaleHoldMs)
+    ) {
       stream.profileAtMs = null;
       // Hysteresis spares small jitter, never a picture a viewer cannot decode.
       const decodable = this.#decodableLongSide(stream);
@@ -2010,24 +2244,54 @@ export class MediaHub {
           (next - stream.maxLongSide >= minProfileStep || next >= Math.min(view, decodable))) ||
         stream.maxLongSide - next >= minProfileStep
       ) {
+        if (stream.maxLongSide > decodable) reason = "decode-limit";
+        else if (next === view && stream.maxBitrateBps === prevBitrate) reason ??= "view";
         stream.maxLongSide = next;
         changed = true;
       }
     }
 
-    if (changed) this.#sendRate(stream);
+    if (changed) {
+      this.#sendRate(
+        stream,
+        now,
+        reason ?? (lanPromoted ? "lan-promotion" : "bandwidth"),
+        prevBitrate,
+        prevLongSide,
+        prevFps,
+      );
+    }
   }
 
-  #sendRate(stream: MediaStreamEntry): void {
+  #sendRate(
+    stream: MediaStreamEntry,
+    now: number,
+    reason: RateReason,
+    previousBitrateBps: number,
+    previousLongSide: number,
+    previousFps: number,
+  ): void {
     if (stream.producerId === null) return;
-    this.#producers.get(stream.producerId)?.sink.send(
-      encodeRateRecord({
-        stream: stream.handle,
-        maxBitrateBps: stream.maxBitrateBps,
-        maxFps: stream.target.kind === "display" ? 0 : stream.maxFps,
-        maxLongSide: stream.maxLongSide,
-      }),
-    );
+    const producer = this.#producers.get(stream.producerId);
+    if (!producer) return;
+    const display = stream.target.kind === "display";
+    const rate = {
+      stream: stream.handle,
+      maxBitrateBps: stream.maxBitrateBps,
+      maxFps: display ? 0 : stream.maxFps,
+      maxLongSide: stream.maxLongSide,
+    };
+    stream.diagnostics.record({
+      type: "RATE",
+      atMs: now,
+      epoch: stream.epoch,
+      reason,
+      previousBitrateBps,
+      previousLongSide,
+      previousFps: display ? 0 : previousFps,
+      ...rate,
+    });
+    producer.sink.send(encodeRateRecord(rate));
   }
 
   #pingViewer(viewer: ViewerConnection): void {

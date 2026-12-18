@@ -249,3 +249,101 @@ it("reports the final demand as soon as both the seam and dock have settled", ()
   expect(resize.mock.calls).toEqual([[2000]]);
   expect(attachCanvas).toHaveBeenCalledOnce();
 });
+
+it("computes followsStage resolution from the stage without double-resizing and does not cancel debounce from onState", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const layout = new workspace.LayoutPhaseStore();
+  vi.spyOn(workspace, "useOptionalWorkspace").mockReturnValue({
+    layout,
+  } as workspace.WorkspaceState);
+  const setSurface = vi.fn();
+  const stage = document.createElement("div");
+  document.body.append(stage);
+  vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 756, 825));
+  vi.stubGlobal("devicePixelRatio", 2);
+  root = createRoot(stage);
+  const resize = vi.fn();
+  const attachCanvas = vi.fn<WebMediaViewerClient["attachCanvas"]>(() => ({
+    resize,
+    setSurface,
+    detach: vi.fn(),
+    setVisible: vi.fn(),
+  }));
+  const mediaViewer = { attachCanvas };
+  act(() =>
+    root!.render(
+      <MediaStreamCanvas
+        followsStage
+        mediaViewer={mediaViewer}
+        mode="control"
+        onState={vi.fn()}
+        stagePresentation
+        target={{ kind: "browser", sessionId: "browser-a", surfaceId }}
+      />,
+    ),
+  );
+  expect(attachCanvas.mock.calls[0]![1].viewLongSide).toBe(1650);
+  expect(attachCanvas.mock.calls[0]![1].surface).toMatchObject({
+    width: 756,
+    height: 825,
+    dpr: 2,
+    allowUpscale: false,
+  });
+
+  // Even when a narrower/different-aspect frame paints, followsStage stays locked to the stage.
+  act(() =>
+    attachCanvas.mock.calls[0]![1].onState({
+      key: "media",
+      phase: "live",
+      stale: false,
+      picture: "frame",
+      config,
+      displayedEpoch: 1,
+      displayedGeometryRevision: 5,
+    }),
+  );
+  expect(resize).not.toHaveBeenCalled();
+
+  // During divider drag, onState must NOT flush an intermediate resize.
+  layout.hold(true);
+  vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 848, 825));
+  act(() =>
+    attachCanvas.mock.calls[0]![1].onState({
+      key: "media",
+      phase: "live",
+      stale: false,
+      picture: "frame",
+      config: { ...config, epoch: 2 },
+      displayedEpoch: 2,
+      displayedGeometryRevision: 6,
+    }),
+  );
+  expect(resize).not.toHaveBeenCalled();
+
+  // Settling commits the final stage long side (848*2 = 1696) in one step and updates surface.
+  layout.hold(false);
+  expect(resize.mock.calls).toEqual([[1696]]);
+  expect(setSurface).toHaveBeenLastCalledWith(
+    expect.objectContaining({ width: 848, height: 825, dpr: 2 }),
+  );
+
+  // Touch zoom multiplies settled stage surface DPR so zoomed streams stay sharp (capped at 4096 px).
+  act(() =>
+    root!.render(
+      <MediaStreamCanvas
+        followsStage
+        mediaViewer={mediaViewer}
+        mode="control"
+        onState={vi.fn()}
+        stagePresentation
+        target={{ kind: "browser", sessionId: "browser-a", surfaceId }}
+        zoomScale={2}
+      />,
+    ),
+  );
+  vi.advanceTimersByTime(150);
+  expect(resize).toHaveBeenLastCalledWith(3392);
+  expect(setSurface).toHaveBeenLastCalledWith(
+    expect.objectContaining({ width: 848, height: 825, dpr: 4 }),
+  );
+});

@@ -1233,6 +1233,19 @@ button.surface-chip:hover {
   object-fit: contain;
   object-position: center top;
 }
+/* Interactive browser stage fills its container at fixed stage device pixels while the worker
+   letterboxes atomically inside drawImage (eliminating canvas reallocations and CSS/pixel races).
+   object-fit: contain matches fill whenever backing matches stage and prevents stretching a stale
+   canvas after hide -> resize -> show before the next keyframe arrives. */
+.browser-canvas.browser-frame > canvas {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  object-fit: contain;
+  object-position: center top;
+}
 
 .omnibox-results.omnibox-results--toolbar {
   margin: 0;
@@ -1609,6 +1622,9 @@ button.browser-download__file:hover {
     scale(var(--browser-touch-scale, 1));
   transform-origin: calc(0px - var(--browser-frame-left, 0px))
     calc(0px - var(--browser-frame-top, 0px));
+}
+.browser-touch-view .browser-canvas.browser-frame > canvas {
+  transform-origin: 0 0;
 }
 
 /* ---- A Cloud Computer's browser waking ---- */

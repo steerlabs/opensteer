@@ -218,7 +218,7 @@ describe("StreamEncoderWorker", () => {
     }
   });
 
-  it("P1-2: discards in-flight pre-updateConfig hardware chunks instead of stamping them with the new wire epoch", async () => {
+  it("P1-2: discards in-flight pre-updateConfig hardware chunks and reuses the epoch that carried no frame", async () => {
     const env = setupEnvironment();
     const worker = new StreamEncoderWorker({
       type: "start",
@@ -244,11 +244,10 @@ describe("StreamEncoderWorker", () => {
       await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(1));
 
       const epoch1 = (1 << 16) | 1;
-      const epoch2 = (1 << 16) | 2;
-      const cfg1 = env.posted.find((r) => r.type === MediaRecordType.CONFIG);
-      expect(cfg1?.type === MediaRecordType.CONFIG && cfg1.body.epoch).toBe(epoch1);
+      // CONFIG waits for the IDR it describes.
+      expect(env.posted.map((r) => r.type)).toEqual([MediaRecordType.OPEN]);
 
-      // Before frame 1 finishes encoding, updateConfig bumps #localEpoch -> 0x00010002.
+      // Before frame 1 finishes encoding, updateConfig supersedes it.
       worker.updateConfig(1, {
         viewportWidth: 1280,
         viewportHeight: 800,
@@ -256,7 +255,7 @@ describe("StreamEncoderWorker", () => {
         geometryRevision: 2,
       });
 
-      // Now hardware finishes the in-flight frame 1 from epoch1 -> MUST be discarded (never stamped with epoch2!).
+      // Now hardware finishes the in-flight frame 1 from epoch1 -> MUST be discarded.
       env.encoders[0]!.emitChunk({
         type: "key",
         timestamp: 1_000,
@@ -269,7 +268,7 @@ describe("StreamEncoderWorker", () => {
       expect(framesAfterStale).toHaveLength(0);
 
       // A new geometry revision outdates the retained frame, so it is not re-encoded: the next
-      // real frame is the keyframe, under epoch2.
+      // real frame is the keyframe.
       expect(env.encoders[0]!.encoded).toHaveLength(1);
       env.enqueueFrame(1280, 800, 2_000);
       await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(2));
@@ -286,8 +285,12 @@ describe("StreamEncoderWorker", () => {
 
       const frames = env.posted.filter((r) => r.type === MediaRecordType.FRAME);
       expect(frames).toHaveLength(1);
-      expect(frames[0]!.type === MediaRecordType.FRAME && frames[0]!.header.epoch).toBe(epoch2);
+      expect(frames[0]!.type === MediaRecordType.FRAME && frames[0]!.header.epoch).toBe(epoch1);
       expect(frames[0]!.type === MediaRecordType.FRAME && frames[0]!.header.sequence).toBe(1);
+      const configs = env.posted.filter((r) => r.type === MediaRecordType.CONFIG);
+      expect(configs.map((r) => r.body)).toEqual([
+        expect.objectContaining({ epoch: epoch1, geometryRevision: 2 }),
+      ]);
     } finally {
       await worker.stop();
     }
@@ -335,6 +338,120 @@ describe("StreamEncoderWorker", () => {
       env.enqueueFrame(1280, 800, 20_000);
       await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(2));
       expect(env.encoders[0]!.encoded[1]!.keyFrame).toBe(true);
+
+      // Emit a valid IDR to establish the epoch, then simulate an oversized mid-epoch IDR with
+      // an already-queued delta behind it: the queued delta must be dropped until a fresh IDR emits.
+      env.encoders[0]!.emitChunk({
+        type: "key",
+        timestamp: env.encoders[0]!.encoded[1]!.timestamp,
+        byteLength: 500,
+        copyTo(dest) {
+          dest.fill(0x11);
+        },
+      });
+      const framesAfterFirstIdr = env.posted.filter((r) => r.type === MediaRecordType.FRAME);
+      expect(framesAfterFirstIdr).toHaveLength(1);
+
+      env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(5, (1 << 16) | 1) });
+      await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(3));
+      const midIdrTs = env.encoders[0]!.encoded[2]!.timestamp;
+      env.enqueueFrame(1280, 800, 40_000);
+      await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(4));
+      const queuedDeltaTs = env.encoders[0]!.encoded[3]!.timestamp;
+
+      // Drop the mid-epoch IDR as oversized, then emit the already-queued delta.
+      env.encoders[0]!.emitChunk({
+        type: "key",
+        timestamp: midIdrTs,
+        byteLength: MEDIA_MAX_FRAME_PAYLOAD_BYTES + 1,
+        copyTo() {
+          throw new Error("should not copy oversized mid-epoch IDR");
+        },
+      });
+      env.encoders[0]!.emitChunk({
+        type: "delta",
+        timestamp: queuedDeltaTs,
+        byteLength: 200,
+        copyTo(dest) {
+          dest.fill(0x22);
+        },
+      });
+      // Queued delta must NOT have been emitted against the broken reference chain.
+      expect(env.posted.filter((r) => r.type === MediaRecordType.FRAME)).toHaveLength(1);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it("retries a recovery IDR when a hardware encoder silently drops a mid-epoch keyframe submission", async () => {
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 106,
+      stream: 6,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+
+    try {
+      // Establish live epoch with an initial valid IDR.
+      env.enqueueFrame(1280, 800, 1_000);
+      await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(1));
+      env.encoders[0]!.emitChunk({
+        type: "key",
+        timestamp: env.encoders[0]!.encoded[0]!.timestamp,
+        byteLength: 500,
+        copyTo(dest) {
+          dest.fill(0x11);
+        },
+      });
+      expect(env.posted.filter((r) => r.type === MediaRecordType.FRAME)).toHaveLength(1);
+
+      // Request a mid-epoch recovery IDR, then queue a subsequent delta.
+      env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(6, (1 << 16) | 1) });
+      await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(2));
+      expect(env.encoders[0]!.encoded[1]!.keyFrame).toBe(true);
+      env.enqueueFrame(1280, 800, 40_000);
+      await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(3));
+      expect(env.encoders[0]!.encoded[2]!.keyFrame).toBe(false);
+
+      // Hardware encoder silently drops encoded[1] (the recovery IDR) and outputs encoded[2] (delta).
+      env.encoders[0]!.emitChunk({
+        type: "delta",
+        timestamp: env.encoders[0]!.encoded[2]!.timestamp,
+        byteLength: 200,
+        copyTo(dest) {
+          dest.fill(0x22);
+        },
+      });
+
+      // Worker must immediately retry a fresh IDR from the retained frame without waiting for new motion.
+      await vi.waitFor(() => expect(env.encoders[0]?.encoded.length).toBe(4));
+      expect(env.encoders[0]!.encoded[3]!.keyFrame).toBe(true);
+
+      // Emitting the retry IDR satisfies the obligation cleanly.
+      env.encoders[0]!.emitChunk({
+        type: "key",
+        timestamp: env.encoders[0]!.encoded[3]!.timestamp,
+        byteLength: 500,
+        copyTo(dest) {
+          dest.fill(0x33);
+        },
+      });
+      const frames = env.posted.filter((r) => r.type === MediaRecordType.FRAME);
+      expect(frames.some((r) => r.type === MediaRecordType.FRAME && r.header.sequence === 3)).toBe(
+        true,
+      );
     } finally {
       await worker.stop();
     }
@@ -923,6 +1040,298 @@ describe("StreamEncoderWorker", () => {
         expect(last?.type === MediaRecordType.CONFIG && last.body.captureWidth).toBe(1440);
       } finally {
         await worker.stop();
+      }
+    });
+  });
+
+  describe("stream stability", () => {
+    const config = {
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      deviceScaleFactor: 1,
+      geometryRevision: 1,
+      captureRevision: 1,
+    };
+    const epoch1 = 0x1_0001;
+
+    async function live() {
+      vi.useFakeTimers();
+      const env = setupEnvironment();
+      const worker = new StreamEncoderWorker({
+        type: "start",
+        captureId: 301,
+        stream: 31,
+        epoch: 1,
+        maxLongSide: 2560,
+        maxBitrateBps: 4_000_000,
+        maxFps: 60,
+        config,
+        readable: env.readable,
+        uplinkPort: env.uplinkPort as unknown as MessagePort,
+      });
+      /** Finishes the oldest encode, as the IDR or delta it was submitted as. */
+      const output = (byteLength = 20_000) => {
+        const encoder = env.encoders.at(-1)!;
+        const submitted = encoder.encoded[encoder.encoded.length - encoder.encodeQueueSize]!;
+        encoder.emitChunk({
+          type: submitted.keyFrame ? "key" : "delta",
+          timestamp: submitted.timestamp,
+          byteLength,
+          copyTo: (dest) => dest.set([0, 0, 0, 1, submitted.keyFrame ? 0x65 : 0x41]),
+        });
+        const frame = env.posted.at(-1);
+        if (frame?.type === MediaRecordType.FRAME)
+          env.uplinkPort.onmessage?.({
+            data: encodeAckRecord(31, frame.header.epoch, frame.header.sequence),
+          });
+      };
+      const frame = async (width = 1280, height = 800) => {
+        await vi.advanceTimersByTimeAsync(20);
+        env.enqueueFrame(width, height, Math.round(performance.now() * 1_000));
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      const keyRequest = (epoch = epoch1) =>
+        env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(31, epoch) });
+      /** The wire as `OPEN`, `CONFIG <epoch>/<geometry>`, `KEY|DELTA|REFINE <epoch>#<sequence>`. */
+      const wire = () =>
+        env.posted.map((r) => {
+          if (r.type === MediaRecordType.CONFIG)
+            return `CONFIG ${r.body.epoch - 0x1_0000}/${r.body.captureRevision}`;
+          if (r.type !== MediaRecordType.FRAME)
+            return r.type === MediaRecordType.OPEN ? "OPEN" : "OTHER";
+          const kind =
+            r.header.flags & MediaFrameFlags.KEY
+              ? "KEY"
+              : r.header.flags & MediaFrameFlags.REFINE
+                ? "REFINE"
+                : "DELTA";
+          return `${kind} ${r.header.epoch - 0x1_0000}#${r.header.sequence}`;
+        });
+      const churn = () =>
+        env.workerEvents.filter((e) => (e as { kind?: string }).kind === "stream-churn");
+      const stop = async () => {
+        await worker.stop();
+        vi.useRealTimers();
+      };
+      await frame();
+      return { env, worker, output, frame, keyRequest, wire, churn, stop };
+    }
+
+    it("sends one CONFIG with its IDR however many updates supersede the encode", async () => {
+      const s = await live();
+      try {
+        // Nothing was sent on epoch 1 yet: updates supersede the encode and keep the epoch.
+        s.worker.updateConfig(1, { ...config, captureRevision: 2 });
+        s.worker.updateConfig(2, { ...config, captureRevision: 3 });
+        await vi.advanceTimersByTimeAsync(0);
+        while (s.env.encoders[0]!.encodeQueueSize > 0) s.output();
+        expect(s.wire()).toEqual(["OPEN", "CONFIG 1/3", "KEY 1#1"]);
+
+        // Epoch 1 has carried a frame: the next update starts epoch 2, and the two that
+        // supersede it before its IDR reuse it.
+        for (const captureRevision of [4, 5, 6])
+          s.worker.updateConfig(captureRevision, { ...config, captureRevision });
+        await vi.advanceTimersByTimeAsync(0);
+        while (s.env.encoders[0]!.encodeQueueSize > 0) s.output();
+        expect(s.wire().slice(3)).toEqual(["CONFIG 2/6", "KEY 2#1"]);
+        expect(s.env.encoders).toHaveLength(1);
+      } finally {
+        await s.stop();
+      }
+    });
+
+    it("leaves no CONFIG behind when the encoder fails before the IDR of a new epoch", async () => {
+      const s = await live();
+      try {
+        s.output();
+        s.worker.updateConfig(1, { ...config, captureRevision: 2 });
+        await vi.advanceTimersByTimeAsync(0);
+        s.env.encoders[0]!.emitError(new Error("hardware lost"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(s.env.encoders).toHaveLength(2);
+        expect(s.wire()).toEqual(["OPEN", "CONFIG 1/1", "KEY 1#1"]);
+        s.output();
+        expect(s.wire().slice(3)).toEqual(["CONFIG 2/2", "KEY 2#1"]);
+      } finally {
+        await s.stop();
+      }
+    });
+
+    it("never opens an epoch with a delta, and asks for the IDR that was lost", async () => {
+      const s = await live();
+      try {
+        await s.frame();
+        const encoder = s.env.encoders[0]!;
+        // The hardware drops the IDR and delivers the delta that followed it.
+        encoder.encodeQueueSize = 1;
+        s.output();
+        expect(s.wire()).toEqual(["OPEN"]);
+        // The worker retries the dropped IDR from its retained frame immediately.
+        expect(encoder.encoded.at(-1)!.keyFrame).toBe(true);
+        s.output();
+        expect(s.wire()).toEqual(["OPEN", "CONFIG 1/1", "KEY 1#1"]);
+      } finally {
+        await s.stop();
+      }
+    });
+
+    it("answers an uplink reconnect with CONFIG and an IDR, not the delta in flight", async () => {
+      const s = await live();
+      try {
+        s.output();
+        await s.frame();
+        s.keyRequest(0);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(s.env.encoders[0]!.encoded.map((e) => e.keyFrame)).toEqual([true, false, true]);
+        s.output();
+        s.output();
+        expect(s.wire().slice(3)).toEqual(["OPEN", "CONFIG 1/1", "KEY 1#2"]);
+        await s.frame();
+        s.output();
+        expect(s.wire().at(-1)).toBe("DELTA 1#3");
+        expect(s.env.encoders[0]!.encoded).toHaveLength(4);
+      } finally {
+        await s.stop();
+      }
+    });
+
+    it("starts a new epoch when the coded size changes after a reconnect", async () => {
+      const s = await live();
+      try {
+        s.output();
+        // The reconnect owes a CONFIG for epoch 1, whose frames had the old coded size.
+        s.keyRequest(0);
+        await s.frame(1440, 600);
+        s.output();
+        expect(s.wire().slice(-2)).toEqual(["CONFIG 2/1", "KEY 2#1"]);
+      } finally {
+        await s.stop();
+      }
+    });
+
+    it("answers requests with the IDR already in flight and never refines during motion", async () => {
+      const s = await live();
+      try {
+        s.output();
+        const encoder = s.env.encoders[0]!;
+        for (let i = 0; i < 30; i += 1) {
+          await s.frame();
+          if (i % 10 === 5) {
+            s.keyRequest();
+            s.keyRequest();
+            s.keyRequest();
+          }
+          await vi.advanceTimersByTimeAsync(0);
+          while (encoder.encodeQueueSize > 0) s.output();
+        }
+        const sent = s.wire();
+        expect(sent.filter((r) => r.startsWith("KEY"))).toHaveLength(4);
+        expect(sent.filter((r) => r.startsWith("REFINE"))).toHaveLength(0);
+        // Motion over, the page sharpens once.
+        await vi.advanceTimersByTimeAsync(100);
+        s.output(200);
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(s.wire().filter((r) => r.startsWith("REFINE"))).toHaveLength(1);
+      } finally {
+        await s.stop();
+      }
+    });
+
+    it("keeps its encoder and picture when a resize rounds to the same coded size", async () => {
+      const s = await live();
+      try {
+        s.output();
+        s.worker.updateConfig(1, { ...config, viewportWidth: 1281, captureRevision: 2 });
+        // The kept picture goes out at once under the new geometry: nothing is owed.
+        s.output();
+        expect(s.wire().slice(3)).toEqual(["CONFIG 2/2", "KEY 2#1"]);
+        await s.frame(1281, 800);
+        s.output();
+        expect(s.wire().at(-1)).toBe("DELTA 2#2");
+        expect(s.env.encoders).toHaveLength(1);
+        expect(s.env.workerEvents).not.toContainEqual(expect.objectContaining({ owed: true }));
+      } finally {
+        await s.stop();
+      }
+    });
+
+    it("rides out a 2 px resize on the same encoder and adopts it once it lasts", async () => {
+      const s = await live();
+      try {
+        s.output();
+        const resized = { ...config, viewportWidth: 1282, geometryRevision: 2 };
+        s.worker.updateConfig(1, resized);
+        await s.frame(1282, 800);
+        s.output();
+        expect(s.env.encoders).toHaveLength(1);
+        for (let i = 0; i < 80; i += 1) {
+          await s.frame(1282, 800);
+          while (s.env.encoders.at(-1)!.encodeQueueSize > 0) s.output();
+        }
+        expect(s.env.encoders).toHaveLength(2);
+        expect(s.env.encoders[1]!.configurations[0]).toMatchObject({ width: 1282, height: 800 });
+      } finally {
+        await s.stop();
+      }
+    });
+
+    it("reports a burst of keyframe requests once, with the session's totals", async () => {
+      const s = await live();
+      try {
+        s.output(100);
+        for (let i = 0; i < 3; i += 1) {
+          s.keyRequest();
+          s.output();
+        }
+        // Spread out, three more never make a burst.
+        for (let i = 0; i < 3; i += 1) {
+          // The encoder keeps up with the refinement of the resting page meanwhile.
+          for (let elapsed = 0; elapsed <= 5_000; elapsed += 100) {
+            await vi.advanceTimersByTimeAsync(100);
+            while (s.env.encoders[0]!.encodeQueueSize > 0) s.output();
+          }
+          s.keyRequest();
+          s.output();
+        }
+        expect(s.churn()).toEqual([]);
+        for (let i = 0; i < 8; i += 1) s.keyRequest();
+        expect(s.churn()).toEqual([
+          {
+            type: "diagnostic",
+            kind: "stream-churn",
+            captureId: 301,
+            recreationsInWindow: 0,
+            keyRequestsInWindow: 4,
+            initialEncoders: 1,
+            dimensionChanges: 0,
+            recoveries: 0,
+            keyRequests: 9,
+            idrs: 7,
+            blankIdrs: 1,
+            width: 1280,
+            height: 800,
+          },
+        ]);
+      } finally {
+        await s.stop();
+      }
+    });
+
+    it("reports encoders recreated by a resize storm, but not a single resize", async () => {
+      const s = await live();
+      try {
+        s.output();
+        for (const [index, width] of [1400, 1500, 1600].entries()) {
+          expect(s.churn()).toEqual([]);
+          s.worker.updateConfig(index + 1, { ...config, viewportWidth: width });
+          await s.frame(width, 800);
+          s.output();
+        }
+        expect(s.churn()).toEqual([
+          expect.objectContaining({ recreationsInWindow: 3, dimensionChanges: 3, recoveries: 0 }),
+        ]);
+      } finally {
+        await s.stop();
       }
     });
   });
@@ -1737,6 +2146,18 @@ describe("StreamEncoderWorker", () => {
       env.enqueueFrame(1280, 800, 1_000);
       await vi.advanceTimersByTimeAsync(0);
       expect(env.encoders).toHaveLength(1);
+      const emitKey = () => {
+        const encoder = env.encoders.at(-1)!;
+        encoder.emitChunk({
+          type: "key",
+          timestamp: encoder.encoded.at(-1)!.timestamp,
+          byteLength: 6,
+          copyTo(dest) {
+            dest.set([0, 0, 0, 1, 0x65, 0x01]);
+          },
+        });
+      };
+      emitKey();
       const initialConfigs = env.posted.filter((r) => r.type === MediaRecordType.CONFIG);
       expect(initialConfigs).toHaveLength(1);
       const epochBefore =
@@ -1761,6 +2182,7 @@ describe("StreamEncoderWorker", () => {
       env.enqueueFrame(900, 600, 51_000);
       await vi.advanceTimersByTimeAsync(0);
       expect(env.encoders).toHaveLength(2);
+      emitKey();
       const configsAfterResize = env.posted.filter((r) => r.type === MediaRecordType.CONFIG);
       expect(configsAfterResize).toHaveLength(2);
       const resizeEpoch =

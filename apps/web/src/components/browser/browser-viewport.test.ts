@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { BrowserFrameView } from "@opensteer/client/host";
 import { browserFrameContentRect } from "@opensteer/shared/browserPresentation";
 import {
+  browserTargetViewport,
   browserViewportSize,
   canMergeQueuedWheel,
+  createBrowserViewportAnnouncer,
   normalizedBrowserFramePoint,
   mappedBrowserBox,
   mappedBrowserCaret,
@@ -269,5 +271,175 @@ describe("canMergeQueuedWheel", () => {
     expect(canMergeQueuedWheel(make(18, 0), make(0, 18))).toBe(false);
     expect(canMergeQueuedWheel(make(0, 18), make(0, -18))).toBe(false);
     expect(canMergeQueuedWheel(make(0, 18, [], 1), make(0, 18, [], 2))).toBe(false);
+  });
+});
+
+describe("createBrowserViewportAnnouncer", () => {
+  const surface =
+    "srf_00000000-0000-4000-8000-000000000001" as BrowserFrameView["header"]["surfaceId"];
+
+  it("announces initial size immediately, suppresses dragging spam and 768px-floor 1-2px jitter, and commits settled size once", () => {
+    vi.useFakeTimers();
+    try {
+      const sent: Array<{ width: number; height: number }> = [];
+      const announcer = createBrowserViewportAnnouncer(
+        (_surfaceId, size) => {
+          sent.push(size);
+          return true;
+        },
+        () => false,
+      );
+
+      // Initial stage 756x825 -> 768x838 announces immediately (0 ms).
+      const initial = browserTargetViewport({ width: 756, height: 825 }, false)!;
+      expect(initial).toEqual({ width: 768, height: 838 });
+      announcer.observe(surface, initial, true, "settled", "self");
+      vi.advanceTimersByTime(0);
+      expect(sent).toEqual([{ width: 768, height: 838 }]);
+
+      // Transient 1-2 px jitter around the 768px floor is suppressed while bouncing,
+      // while a genuine settled 1-2 px OS resize still commits exact integer dimensions after 600 ms.
+      announcer.observe(
+        surface,
+        browserTargetViewport({ width: 755, height: 825 }, false),
+        true,
+        "settled",
+        "self",
+      );
+      vi.advanceTimersByTime(200);
+      // Bouncing back to the last sent size cancels the pending micro-jitter commit cleanly.
+      announcer.observe(surface, initial, true, "settled", "self");
+      vi.advanceTimersByTime(700);
+      expect(sent).toEqual([{ width: 768, height: 838 }]);
+
+      // A genuine settled 2 px change waits 600 ms and then commits exact size.
+      announcer.observe(
+        surface,
+        browserTargetViewport({ width: 758, height: 825 }, false),
+        true,
+        "settled",
+        "self",
+      );
+      vi.advanceTimersByTime(599);
+      expect(sent).toEqual([{ width: 768, height: 838 }]);
+      vi.advanceTimersByTime(1);
+      expect(sent).toEqual([
+        { width: 768, height: 838 },
+        { width: 768, height: 836 },
+      ]);
+
+      // Divider drag emits zero intermediate updates, then commits exact final size immediately on settle.
+      for (const width of [780, 800, 820, 848]) {
+        announcer.observe(
+          surface,
+          browserTargetViewport({ width, height: 825 }, false),
+          true,
+          "dragging",
+          "self",
+        );
+        vi.advanceTimersByTime(250);
+      }
+      expect(sent).toEqual([
+        { width: 768, height: 838 },
+        { width: 768, height: 836 },
+      ]);
+      announcer.observe(
+        surface,
+        browserTargetViewport({ width: 848, height: 825 }, false),
+        true,
+        "settled",
+        "self",
+      );
+      vi.advanceTimersByTime(0);
+      expect(sent).toEqual([
+        { width: 768, height: 838 },
+        { width: 768, height: 836 },
+        { width: 848, height: 825 },
+      ]);
+
+      // Continuous OS window resize (always "settled") coalesces behind the trailing quiet window.
+      announcer.observe(surface, { width: 900, height: 825 }, true, "settled", "self");
+      vi.advanceTimersByTime(100);
+      announcer.observe(surface, { width: 960, height: 825 }, true, "settled", "self");
+      vi.advanceTimersByTime(100);
+      announcer.observe(surface, { width: 1024, height: 825 }, true, "settled", "self");
+      vi.advanceTimersByTime(179);
+      expect(sent).toHaveLength(3);
+      vi.advanceTimersByTime(1);
+      expect(sent).toEqual([
+        { width: 768, height: 838 },
+        { width: 768, height: 836 },
+        { width: 848, height: 825 },
+        { width: 1024, height: 825 },
+      ]);
+      announcer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves exact post-drag commit across a pointer press deferral", () => {
+    vi.useFakeTimers();
+    try {
+      let pointerHeld = true;
+      const pendingTransitions: boolean[] = [];
+      const sent: Array<{ width: number; height: number }> = [];
+      const announcer = createBrowserViewportAnnouncer(
+        (_surfaceId, size) => {
+          sent.push(size);
+          return true;
+        },
+        () => pointerHeld,
+        (pending) => pendingTransitions.push(pending),
+      );
+
+      pointerHeld = false;
+      announcer.observe(surface, { width: 1000, height: 800 }, true, "settled", "self");
+      expect(pendingTransitions.at(-1)).toBe(true);
+      vi.advanceTimersByTime(0);
+      expect(sent).toEqual([{ width: 1000, height: 800 }]);
+      expect(pendingTransitions.at(-1)).toBe(false);
+
+      // Drag settles 2 px away while a pointer press holds delivery: pending stays true so Fit does not flash.
+      pointerHeld = true;
+      announcer.observe(surface, { width: 1002, height: 800 }, true, "dragging", "self");
+      expect(pendingTransitions.at(-1)).toBe(true);
+      announcer.observe(surface, { width: 1002, height: 800 }, true, "settled", "self");
+      vi.advanceTimersByTime(0);
+      expect(sent).toEqual([{ width: 1000, height: 800 }]);
+      expect(pendingTransitions.at(-1)).toBe(true);
+
+      // Releasing the pointer and re-observing commits the exact settled size immediately (0 ms) and clears pending.
+      pointerHeld = false;
+      announcer.observe(surface, { width: 1002, height: 800 }, true, "settled", "self");
+      vi.advanceTimersByTime(0);
+      expect(sent).toEqual([
+        { width: 1000, height: 800 },
+        { width: 1002, height: 800 },
+      ]);
+      expect(pendingTransitions.at(-1)).toBe(false);
+
+      // A failed send must also clear pending so Fit is never suppressed indefinitely.
+      let allowSend = false;
+      const failPending: boolean[] = [];
+      const failing = createBrowserViewportAnnouncer(
+        () => allowSend,
+        () => false,
+        (pending) => failPending.push(pending),
+      );
+      allowSend = true;
+      failing.observe(surface, { width: 1000, height: 800 }, true, "settled", "self");
+      vi.advanceTimersByTime(0);
+      expect(failPending.at(-1)).toBe(false);
+      allowSend = false;
+      failing.observe(surface, { width: 1002, height: 800 }, true, "settled", "self");
+      expect(failPending.at(-1)).toBe(true);
+      vi.advanceTimersByTime(600);
+      expect(failPending.at(-1)).toBe(false);
+      failing.dispose();
+      announcer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

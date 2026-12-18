@@ -14,6 +14,9 @@
  * - Strictly monotonic wire epoch `(sessionGen << 16) | localEpoch` owned by
  *   this worker, decoupled from `#hostConfigSeq` so geometry updates and
  *   dimension changes never collide or drop alternate resizes.
+ * - `CONFIG` is posted with the first IDR of its epoch, never at submit: an encode that a
+ *   resize, a recovery or an error supersedes leaves no orphaned `CONFIG` behind, and an
+ *   epoch that carried no frame is reused.
  * - Strictly monotonic frame timestamps on every re-encode (`REFINE`, `KEYREQ`,
  *   `RATE`) so VideoToolbox never rejects repeated timestamps.
  * - Single allocation + single `chunk.copyTo(buf.subarray(40))` transferred
@@ -109,11 +112,16 @@ type WorkerInbound =
 
 interface PendingEncodeMeta {
   readonly epoch: number;
+  /** The geometry this frame was submitted under; superseded once it is no longer current. */
+  readonly config: PageConfigPayload;
+  readonly keyFrame: boolean;
   readonly refineGeneration: number | null;
   readonly width: number;
   readonly height: number;
   readonly submittedAtMs: number;
 }
+
+type EncoderCreationReason = "initial" | "dimension-change" | "recovery";
 
 const H264_CODEC_CANDIDATES = [
   "avc1.640033",
@@ -145,6 +153,12 @@ const UPLINK_UPSCALE_HEADROOM = 1.15;
 const SOURCE_SCALE_SETTLE_MS = 1_500;
 const SOURCE_SCALE_MIN_FRAMES = 2;
 const ASPECT_RATIO_TOLERANCE = 0.02;
+const CHURN_WINDOW_MS = 5_000;
+const CHURN_ENCODER_RECREATIONS = 3;
+const CHURN_KEY_REQUESTS = 4;
+const CHURN_REPORT_INTERVAL_MS = 30_000;
+/** An IDR this small for its raster holds a flat picture: text or images cost far more. */
+const BLANK_IDR_MAX_BYTES_PER_PIXEL = 0.002;
 
 export class StreamEncoderWorker {
   readonly captureId: number;
@@ -165,6 +179,11 @@ export class StreamEncoderWorker {
   #sequence = 0;
   #currentKeySequence = 0;
   #needsKey = true;
+  /** Completion-based IDR obligation: cleared only once a valid current-geometry IDR actually emits. */
+  #keyFrameObligation = true;
+  /** Output reference chain is broken (dropped chunk/IDR); suppress deltas until a key emits. */
+  #outputNeedsKey = true;
+  #submitting = false;
   #configSentEpoch = 0;
   #codecString: string | null = null;
   #hardwareAcceleration: HardwareAcceleration = "prefer-hardware";
@@ -226,6 +245,18 @@ export class StreamEncoderWorker {
   /** Producer-side uplink shrink hysteresis state so uplink oscillation does not flap rungs. */
   #uplinkLongSide: number | null = null;
   #uplinkLastShrinkMs = -Infinity;
+  /** Structural counters for this session, reported only when a burst makes them interesting. */
+  readonly #encoderCreations: Record<EncoderCreationReason, number> = {
+    initial: 0,
+    "dimension-change": 0,
+    recovery: 0,
+  };
+  #keyRequests = 0;
+  #idrs = 0;
+  #blankIdrs = 0;
+  readonly #recentRecreations: number[] = [];
+  readonly #recentKeyRequests: number[] = [];
+  #lastChurnReportMs = -Infinity;
 
   constructor(msg: Extract<WorkerInbound, { type: "start" }>) {
     this.captureId = msg.captureId;
@@ -269,7 +300,12 @@ export class StreamEncoderWorker {
     return (((this.#sessionGen & 0xffff) << 16) | (this.#localEpoch & 0xffff)) >>> 0;
   }
 
-  #bumpLocalEpoch(): void {
+  /** Starts a new epoch, or keeps the current one when no frame was ever sent on it. */
+  #renewEpoch(): void {
+    this.#needsKey = true;
+    this.#keyFrameObligation = true;
+    this.#outputNeedsKey = true;
+    if (this.#sequence === 0) return;
     if (this.#localEpoch >= 0xffff) {
       this.#fail("epoch-wrap");
       return;
@@ -277,7 +313,6 @@ export class StreamEncoderWorker {
     this.#localEpoch += 1;
     this.#sequence = 0;
     this.#currentKeySequence = 0;
-    this.#needsKey = true;
   }
 
   updateConfig(configSeq: number, config: PageConfigPayload): void {
@@ -296,35 +331,41 @@ export class StreamEncoderWorker {
       staleSizes.push(this.#stableSourceSize);
     }
     this.#config = config;
-    this.#bumpLocalEpoch();
+    this.#renewEpoch();
     if (this.#closed) return;
     const expected = captureSize(config);
-    const sizeChanged = previous.width !== expected.width || previous.height !== expected.height;
+    // H.264 codes even sides: a change that rounds away keeps the encoder and its source size.
+    const sizeChanged = !sameCodedSize(
+      previous.width,
+      previous.height,
+      expected.width,
+      expected.height,
+    );
     const retained = this.#retainedFrame;
+    const retainedWidth = retained ? retained.displayWidth || retained.codedWidth : 0;
+    const retainedHeight = retained ? retained.displayHeight || retained.codedHeight : 0;
+    // Chromium may already have delivered the post-resize frame before captureRevision settled.
+    const retainedMatches =
+      sizeChanged &&
+      retained !== null &&
+      matchesExpectedCaptureSize(
+        retainedWidth,
+        retainedHeight,
+        expected,
+        Math.max(2_560, this.#maxLongSide),
+        staleSizes,
+      );
     if (previousConfig.geometryRevision !== config.geometryRevision) {
       // A new geometry revision (a navigation, a scale change) outdates the picture even at the
       // same size: re-encoding it would show the previous document as the current one.
       this.#stale = true;
     } else if (sizeChanged) {
-      // Chromium may already have delivered the post-resize frame before captureRevision settled.
-      this.#stale =
-        retained === null ||
-        !matchesExpectedCaptureSize(
-          retained.displayWidth || retained.codedWidth,
-          retained.displayHeight || retained.codedHeight,
-          expected,
-          Math.max(2_560, this.#maxLongSide),
-          staleSizes,
-        );
+      this.#stale = !retainedMatches;
     }
     if (sizeChanged) {
-      this.#stableSourceSize =
-        !this.#stale && retained
-          ? {
-              width: retained.displayWidth || retained.codedWidth,
-              height: retained.displayHeight || retained.codedHeight,
-            }
-          : null;
+      this.#stableSourceSize = retainedMatches
+        ? { width: retainedWidth, height: retainedHeight }
+        : null;
     }
     if (this.#stale && sizeChanged && expected.width > 0 && expected.height > 0) {
       this.#expectedCaptureSize = expected;
@@ -647,31 +688,6 @@ export class StreamEncoderWorker {
   ): VideoFrame | null {
     const encoder = this.#encoder;
     if (!encoder) return null;
-    const epoch = this.#wireEpoch;
-    if (this.#configSentEpoch !== epoch) {
-      this.#configSentEpoch = epoch;
-      this.#sendControl(
-        encodeControlRecord({
-          type: MediaRecordType.CONFIG,
-          stream: this.#stream,
-          body: {
-            epoch,
-            codec: MediaCodec.H264_ANNEX_B,
-            viewportWidth: this.#config.viewportWidth,
-            viewportHeight: this.#config.viewportHeight,
-            captureWidth: width,
-            captureHeight: height,
-            deviceScaleFactor: this.#config.deviceScaleFactor,
-            geometryRevision: this.#config.geometryRevision,
-            ...(this.#config.captureRevision !== undefined
-              ? { captureRevision: this.#config.captureRevision }
-              : {}),
-            ...(this.#config.crop ? { crop: this.#config.crop } : {}),
-          },
-        }),
-      );
-    }
-
     const ts = this.#nextTimestamp(frame.timestamp);
     let encodedFrame: VideoFrame | null = null;
     let targetFrame: VideoFrame;
@@ -684,20 +700,26 @@ export class StreamEncoderWorker {
 
     const keyFrame = this.#needsKey;
     this.#needsKey = false;
+    if (keyFrame) this.#keyFrameObligation = true;
     const submittedAtMs = performance.now();
     this.#lastSubmittedMs = submittedAtMs;
     this.#pendingEncodeMeta.set(ts, {
-      epoch,
+      epoch: this.#wireEpoch,
+      config: this.#config,
+      keyFrame,
       refineGeneration: keyFrame ? null : refineGeneration,
       width,
       height,
       submittedAtMs,
     });
+    this.#submitting = true;
     try {
       encoder.encode(targetFrame, { keyFrame });
     } catch (encodeError) {
       this.#pendingEncodeMeta.delete(ts);
       this.#recoverEncoder(encodeError instanceof Error ? encodeError.message : "encode-failed", 0);
+    } finally {
+      this.#submitting = false;
     }
     return encodedFrame;
   }
@@ -877,7 +899,7 @@ export class StreamEncoderWorker {
       this.#pendingSourceSize = null;
       return;
     }
-    if (Math.abs(rawW - current.width) <= 2 && Math.abs(rawH - current.height) <= 2) {
+    if (sameCodedSize(rawW, rawH, current.width, current.height)) {
       this.#pendingSourceSize = null;
       return;
     }
@@ -1041,13 +1063,17 @@ export class StreamEncoderWorker {
       }
     }
 
-    // Dimension change -> bump local epoch only if updateConfig hasn't already bumped past #configSentEpoch!
+    const reason: EncoderCreationReason = this.#needsEncoderReset
+      ? "recovery"
+      : this.#encoderWidth === 0
+        ? "initial"
+        : "dimension-change";
+    // An epoch has one coded size.
     if (
       this.#encoderWidth !== 0 &&
-      (this.#encoderWidth !== width || this.#encoderHeight !== height) &&
-      this.#configSentEpoch === this.#wireEpoch
+      (this.#encoderWidth !== width || this.#encoderHeight !== height)
     ) {
-      this.#bumpLocalEpoch();
+      this.#renewEpoch();
       if (this.#closed) return false;
     }
 
@@ -1102,42 +1128,114 @@ export class StreamEncoderWorker {
     this.#needsEncoderReset = false;
     this.#lastLiveConfigureMs = -Infinity;
     this.#needsKey = true;
+    this.#keyFrameObligation = true;
+    this.#encoderCreations[reason] += 1;
+    if (reason !== "initial") this.#noteChurn(this.#recentRecreations);
     this.#syncCaptureConstraints();
     return true;
   }
 
-  #takeEncodeMeta(timestamp: number): PendingEncodeMeta | undefined {
+  #takeEncodeMeta(timestamp: number): {
+    readonly meta: PendingEncodeMeta | undefined;
+    readonly skippedCurrentKey: boolean;
+  } {
     if (this.#pendingEncodeMeta.has(timestamp)) {
       const matched = this.#pendingEncodeMeta.get(timestamp)!;
-      for (const [key] of this.#pendingEncodeMeta) {
+      let skippedCurrentKey = false;
+      for (const [key, entry] of this.#pendingEncodeMeta) {
         this.#pendingEncodeMeta.delete(key);
+        if (
+          key < timestamp &&
+          entry.keyFrame &&
+          entry.epoch === this.#wireEpoch &&
+          entry.config === this.#config
+        ) {
+          skippedCurrentKey = true;
+        }
         if (key >= timestamp) break;
       }
-      return matched;
+      return { meta: matched, skippedCurrentKey };
     }
     const first = this.#pendingEncodeMeta.entries().next();
-    if (first.done) return undefined;
-    if (timestamp > 0 && timestamp < first.value[0]) return undefined;
+    if (first.done) return { meta: undefined, skippedCurrentKey: false };
+    if (timestamp > 0 && timestamp < first.value[0]) {
+      return { meta: undefined, skippedCurrentKey: false };
+    }
     this.#pendingEncodeMeta.delete(first.value[0]);
-    return first.value[1];
+    return { meta: first.value[1], skippedCurrentKey: false };
+  }
+
+  /** An IDR of the current geometry is being encoded, so whoever asks for one is about to get it. */
+  #keyFrameInFlight(): boolean {
+    const epoch = this.#wireEpoch;
+    for (const meta of this.#pendingEncodeMeta.values()) {
+      if (meta.keyFrame && meta.epoch === epoch && meta.config === this.#config) return true;
+    }
+    return false;
+  }
+
+  /** Retries an unfulfilled keyframe obligation from the pending or retained picture. */
+  #retryKeyFrame(): void {
+    if (this.#closed || this.#keyFrameInFlight()) return;
+    this.#needsKey = true;
+    if (!this.#pending.hasPending && this.#retainedFrame && !this.#stale) {
+      this.#queueRetainedFrame();
+    }
+    if (this.#submitting) {
+      this.#armCadenceTimer(1);
+      return;
+    }
+    this.#tryEncodeNext();
+  }
+
+  /** Encodes the newest withheld frame, or takes up the refinement an encode held back. */
+  #encodeWithheld(): void {
+    if (this.#keyFrameObligation && !this.#keyFrameInFlight()) {
+      this.#retryKeyFrame();
+      return;
+    }
+    if (this.#pending.hasPending) {
+      this.#tryEncodeNext();
+    } else {
+      this.#resumeDeferredRefine();
+    }
   }
 
   #onEncodedChunk(chunk: EncodedVideoChunk): void {
-    const meta = this.#takeEncodeMeta(chunk.timestamp);
-    if (this.#closed || chunk.byteLength < 1) return;
+    const { meta, skippedCurrentKey } = this.#takeEncodeMeta(chunk.timestamp);
+    if (this.#closed) return;
+    const metaIsCurrent =
+      meta !== undefined && meta.epoch === this.#wireEpoch && meta.config === this.#config;
+    const validCurrentKey =
+      metaIsCurrent &&
+      chunk.type === "key" &&
+      chunk.byteLength >= 1 &&
+      chunk.byteLength <= MEDIA_MAX_FRAME_PAYLOAD_BYTES;
+    if (
+      !validCurrentKey &&
+      (skippedCurrentKey ||
+        (metaIsCurrent && meta.keyFrame && (chunk.byteLength < 1 || chunk.type !== "key")))
+    ) {
+      this.#keyFrameObligation = true;
+      if (!this.#keyFrameInFlight()) this.#needsKey = true;
+    }
+    if (chunk.byteLength < 1) {
+      this.#encodeWithheld();
+      return;
+    }
     const now = performance.now();
     this.#encoderHasProduced = true;
     this.#usedCachedCodec = false;
 
-    // Discard in-flight chunks encoded under a superseded epoch (e.g. before
-    // updateConfig bumped #localEpoch) so they are never stamped with the newer epoch.
-    if (!meta || meta.epoch !== this.#wireEpoch) {
-      if (!meta) this.#needsKey = true;
-      if (this.#pending.hasPending) {
-        this.#tryEncodeNext();
-      } else {
-        this.#resumeDeferredRefine();
+    // Discard in-flight chunks encoded under superseded geometry so they are never stamped with
+    // the newer one. A reused epoch number alone does not tell them apart; their config does.
+    if (!meta || !metaIsCurrent) {
+      if (!meta) {
+        this.#needsKey = true;
+        this.#keyFrameObligation = true;
+        this.#outputNeedsKey = true;
       }
+      this.#encodeWithheld();
       return;
     }
 
@@ -1145,19 +1243,32 @@ export class StreamEncoderWorker {
     // hardware chunk never throws uncaught inside the VideoEncoder callback.
     if (chunk.byteLength > MEDIA_MAX_FRAME_PAYLOAD_BYTES) {
       this.#needsKey = true;
-      if (this.#pending.hasPending) {
-        this.#tryEncodeNext();
-      } else {
-        this.#resumeDeferredRefine();
-      }
+      this.#keyFrameObligation = true;
+      this.#outputNeedsKey = true;
+      this.#encodeWithheld();
       return;
     }
 
     const epoch = meta.epoch;
     const key = chunk.type === "key";
+    // Nothing decodes before its CONFIG and IDR, or after an earlier encoded picture in the
+    // reference chain was dropped (e.g. an oversized mid-epoch IDR).
+    if (!key && (this.#configSentEpoch !== epoch || this.#outputNeedsKey)) {
+      if (!this.#keyFrameInFlight()) this.#needsKey = true;
+      this.#encodeWithheld();
+      return;
+    }
     const sequence = ++this.#sequence;
-    if (key) this.#currentKeySequence = sequence;
-    else if (this.#currentKeySequence === 0) this.#currentKeySequence = sequence;
+    if (key) {
+      this.#needsKey = false;
+      this.#keyFrameObligation = false;
+      this.#outputNeedsKey = false;
+      this.#currentKeySequence = sequence;
+      this.#idrs += 1;
+      if (chunk.byteLength < meta.width * meta.height * BLANK_IDR_MAX_BYTES_PER_PIXEL) {
+        this.#blankIdrs += 1;
+      }
+    }
 
     const isRefine = meta.refineGeneration !== null && !key;
     const flags =
@@ -1180,6 +1291,10 @@ export class StreamEncoderWorker {
     });
     chunk.copyTo(out.subarray(MEDIA_FRAME_HEADER_BYTES));
 
+    if (this.#configSentEpoch !== epoch) {
+      this.#configSentEpoch = epoch;
+      this.#sendConfig(meta);
+    }
     this.#credit.sent(epoch, sequence, totalBytes, now);
     // Electron's MessagePortMain does not unpack Blink TransferableMessage ArrayBuffer
     // transfers; post the Uint8Array directly so Blink serializes it inline over Mojo.
@@ -1200,11 +1315,30 @@ export class StreamEncoderWorker {
     }
 
     // Drain any withheld newest raw frame immediately if credit allows, or resume deferred refinement.
-    if (this.#pending.hasPending) {
-      this.#tryEncodeNext();
-    } else {
-      this.#resumeDeferredRefine();
-    }
+    this.#encodeWithheld();
+  }
+
+  #sendConfig({ epoch, config, width, height }: PendingEncodeMeta): void {
+    this.#sendControl(
+      encodeControlRecord({
+        type: MediaRecordType.CONFIG,
+        stream: this.#stream,
+        body: {
+          epoch,
+          codec: MediaCodec.H264_ANNEX_B,
+          viewportWidth: config.viewportWidth,
+          viewportHeight: config.viewportHeight,
+          captureWidth: width,
+          captureHeight: height,
+          deviceScaleFactor: config.deviceScaleFactor,
+          geometryRevision: config.geometryRevision,
+          ...(config.captureRevision !== undefined
+            ? { captureRevision: config.captureRevision }
+            : {}),
+          ...(config.crop ? { crop: config.crop } : {}),
+        },
+      }),
+    );
   }
 
   #onHostRecord(data: unknown): void {
@@ -1235,7 +1369,8 @@ export class StreamEncoderWorker {
         this.#tryEncodeNext();
         this.#resumeDeferredRefine();
       } else if (rec.type === MediaRecordType.KEYREQ) {
-        this.#needsKey = true;
+        this.#keyRequests += 1;
+        this.#noteChurn(this.#recentKeyRequests);
         // On uplink connect/reconnect (epoch=0), reset producer credit so frames dropped
         // while disconnected can never deadlock encoding, and re-send OPEN + CONFIG + IDR.
         if (rec.epoch === 0) {
@@ -1249,7 +1384,13 @@ export class StreamEncoderWorker {
             }),
           );
         }
-        this.#keyframe();
+        // One IDR answers every request made before it is sent; another would only blur the
+        // picture again for the refinement to sharpen. Keep the obligation armed until one emits.
+        this.#keyFrameObligation = true;
+        if (!this.#keyFrameInFlight()) {
+          this.#needsKey = true;
+          this.#keyframe();
+        }
       } else if (rec.type === MediaRecordType.RATE) {
         let hostFpsChanged = false;
         if (rec.maxFps > 0 && rec.maxFps !== this.#hostMaxFps) {
@@ -1590,6 +1731,7 @@ export class StreamEncoderWorker {
     this.#encoderHasProduced = false;
     this.#lastLiveConfigureMs = -Infinity;
     this.#needsKey = true;
+    this.#keyFrameObligation = true;
 
     this.#notify({
       type: "diagnostic",
@@ -1607,6 +1749,37 @@ export class StreamEncoderWorker {
       this.#queueRetainedFrame();
     }
     this.#tryEncodeNext(true);
+  }
+
+  /** Counts one structural event; a burst of them within `CHURN_WINDOW_MS` is reported. */
+  #noteChurn(recent: number[]): void {
+    const now = performance.now();
+    recent.push(now);
+    for (const times of [this.#recentRecreations, this.#recentKeyRequests]) {
+      while (times.length > 0 && now - times[0]! > CHURN_WINDOW_MS) times.shift();
+    }
+    if (
+      (this.#recentRecreations.length < CHURN_ENCODER_RECREATIONS &&
+        this.#recentKeyRequests.length < CHURN_KEY_REQUESTS) ||
+      now - this.#lastChurnReportMs < CHURN_REPORT_INTERVAL_MS
+    ) {
+      return;
+    }
+    this.#lastChurnReportMs = now;
+    this.#notify({
+      type: "diagnostic",
+      kind: "stream-churn",
+      recreationsInWindow: this.#recentRecreations.length,
+      keyRequestsInWindow: this.#recentKeyRequests.length,
+      initialEncoders: this.#encoderCreations.initial,
+      dimensionChanges: this.#encoderCreations["dimension-change"],
+      recoveries: this.#encoderCreations.recovery,
+      keyRequests: this.#keyRequests,
+      idrs: this.#idrs,
+      blankIdrs: this.#blankIdrs,
+      width: this.#encoderWidth,
+      height: this.#encoderHeight,
+    });
   }
 
   #sendControl(record: Uint8Array): void {
@@ -1713,6 +1886,10 @@ function matchesExpectedCaptureSize(
 function evenDimension(value: number): number {
   const rounded = Math.round(value);
   return Math.max(2, rounded - (rounded % 2));
+}
+
+function sameCodedSize(w1: number, h1: number, w2: number, h2: number): boolean {
+  return evenDimension(w1) === evenDimension(w2) && evenDimension(h1) === evenDimension(h2);
 }
 
 function clampLongSide(value: number): number {

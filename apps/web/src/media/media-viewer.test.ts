@@ -38,13 +38,43 @@ import { StreamCanvasDecoder, type ViewerSurfaceSnapshot } from "./media-viewer.
 function makeFakeCanvas() {
   const drawImage = vi.fn();
   const clearRect = vi.fn();
+  const fillRect = vi.fn();
+  const save = vi.fn();
+  const restore = vi.fn();
+  const beginPath = vi.fn();
+  const roundRect = vi.fn();
+  const clip = vi.fn();
   const isContextLost = vi.fn(() => false);
+  const ctx = {
+    drawImage,
+    clearRect,
+    fillRect,
+    save,
+    restore,
+    beginPath,
+    roundRect,
+    clip,
+    isContextLost,
+    fillStyle: "",
+    imageSmoothingEnabled: true,
+    imageSmoothingQuality: "low",
+  };
   const canvas = Object.assign(new EventTarget(), {
     width: 0,
     height: 0,
-    getContext: vi.fn(() => ({ drawImage, clearRect, isContextLost })),
+    getContext: vi.fn(() => ctx),
   });
-  return { canvas: canvas as unknown as OffscreenCanvas, drawImage, clearRect, isContextLost };
+  return {
+    canvas: canvas as unknown as OffscreenCanvas,
+    ctx,
+    drawImage,
+    clearRect,
+    fillRect,
+    save,
+    restore,
+    clip,
+    isContextLost,
+  };
 }
 
 /** A stand-in subscription: records what the decoder tells the link. */
@@ -1120,10 +1150,321 @@ describe("a browser that cannot decode the stream", () => {
     stubs.decoders[1]!.error(new DOMException("corruption", "EncodingError"));
     s.deliver(s.record.keyframe(3));
     expect(stubs.decoders[2]!.config).toEqual(working);
-    s.decoder.onConfig({ ...sampleConfig, epoch: 2 });
-    s.decoder.onFrame(h264Header(1, true, 2), jpegBytes);
+    s.decoder.onConfig({
+      ...sampleConfig,
+      epoch: 2,
+      captureWidth: 1920,
+      captureHeight: 1080,
+    });
+    s.decoder.onFrame({ ...h264Header(1, true, 2), width: 1920, height: 1080 }, jpegBytes);
     expect(stubs.decoders[3]!.config).toEqual(working);
     s.decoder.dispose();
+  });
+
+  it("stages CONFIG until the matching epoch frame arrives, reuses decoder on same-size epochs, and keeps mid-stream resizes on rAF", () => {
+    const stubs = stubWebCodecs();
+    const { canvas, drawImage } = makeFakeCanvas();
+    const link = makeFakeLink();
+    const snapshots: ViewerSurfaceSnapshot[] = [];
+    const decoder = new StreamCanvasDecoder(
+      "staged",
+      canvas,
+      (snap) => snapshots.push(snap),
+      link.subscribe,
+      1650,
+    );
+    expect(canvas.getContext).toHaveBeenCalledWith("2d", { alpha: false });
+
+    const cfg1: MediaConfigBody = { ...sampleConfig, epoch: 1, geometryRevision: 1 };
+    const cfg2: MediaConfigBody = { ...sampleConfig, epoch: 2, geometryRevision: 2 };
+    const cfg3: MediaConfigBody = {
+      ...sampleConfig,
+      epoch: 3,
+      geometryRevision: 3,
+      captureWidth: 1696,
+      captureHeight: 1650,
+    };
+
+    link.callbacks.onConfig!(cfg1);
+    link.callbacks.onState!({ phase: "live", stale: false });
+    decoder.onFrame(h264Header(1, true, 1), new Uint8Array([0, 0, 0, 1, 0x65]));
+    stubs.decoders[0]!.dequeue(1, false);
+    stubs.decoders[0]!.output(stubs.videoFrame(1));
+    expect(drawImage).toHaveBeenCalledTimes(1);
+
+    // Queue a second epoch-1 frame onto rAF, then deliver epoch 2 CONFIG before epoch 2's frame.
+    decoder.onFrame(h264Header(2, false, 1), new Uint8Array([0, 0, 0, 1, 0x41]));
+    stubs.decoders[0]!.dequeue(1, false);
+    const pendingEpoch1 = stubs.videoFrame(2);
+    stubs.decoders[0]!.output(pendingEpoch1);
+    expect(stubs.rafQueue).toHaveLength(1);
+
+    link.callbacks.onConfig!(cfg2);
+    // Early CONFIG must NOT close the live decoder or discard epoch 1's pending rAF picture.
+    expect(stubs.decoders[0]!.state).toBe("configured");
+    expect(pendingEpoch1.close).not.toHaveBeenCalled();
+
+    // Same-dimension epoch 2 keyframe reuses the configured VideoDecoder without teardown.
+    decoder.onFrame(h264Header(1, true, 2), new Uint8Array([0, 0, 0, 1, 0x65]));
+    expect(stubs.decoders).toHaveLength(1);
+    expect(stubs.decoders[0]!.state).toBe("configured");
+    stubs.rafQueue.shift()!();
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    expect(pendingEpoch1.close).toHaveBeenCalledOnce();
+
+    // Coded-dimension change epoch 3 switches VideoDecoder on epoch 3's keyframe,
+    // staying on rAF because a live frame is already displayed.
+    link.callbacks.onConfig!(cfg3);
+    expect(stubs.decoders[0]!.state).toBe("configured");
+    decoder.onFrame(
+      { ...h264Header(1, true, 3), width: 1696, height: 1650 },
+      new Uint8Array([0, 0, 0, 1, 0x65]),
+    );
+    expect(stubs.decoders).toHaveLength(2);
+    expect(stubs.decoders[0]!.state).toBe("closed");
+    stubs.decoders[1]!.dequeue(1, false);
+    const epoch3Frame = {
+      ...stubs.videoFrame(stubs.decoders[1]!.decoded[0]!.timestamp),
+      displayWidth: 1696,
+      displayHeight: 1650,
+    };
+    stubs.decoders[1]!.output(epoch3Frame);
+    // Mid-stream resize paints on rAF rather than bypassing vsync.
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    expect(stubs.rafQueue).toHaveLength(1);
+    stubs.rafQueue.shift()!();
+    expect(drawImage).toHaveBeenCalledTimes(3);
+    expect(snapshots.at(-1)).toMatchObject({
+      displayedEpoch: 3,
+      displayedGeometryRevision: 3,
+    });
+    decoder.dispose();
+  });
+
+  it("keeps fixed stage backing across coded resolution changes, repaints retained frame on stage resize, and closes every VideoFrame", () => {
+    const stubs = stubWebCodecs();
+    const { canvas, drawImage, fillRect, clip } = makeFakeCanvas();
+    const link = makeFakeLink();
+    const snapshots: ViewerSurfaceSnapshot[] = [];
+    const decoder = new StreamCanvasDecoder(
+      "stage-mode",
+      canvas,
+      (snap) => snapshots.push(snap),
+      link.subscribe,
+      1650,
+      true,
+      {
+        width: 800,
+        height: 600,
+        dpr: 2,
+        allowUpscale: false,
+        background: "#121214",
+      },
+    );
+
+    // Full-bleed 4:3 browser page drawn at adaptive coded resolutions (1200x900 then 1600x1200).
+    link.callbacks.onConfig!({
+      epoch: 1,
+      codec: MediaCodec.H264_ANNEX_B,
+      viewportWidth: 800,
+      viewportHeight: 600,
+      captureWidth: 1200,
+      captureHeight: 900,
+      deviceScaleFactor: 2,
+      geometryRevision: 1,
+    });
+    decoder.onFrame({ ...h264Header(1, true, 1), width: 1200, height: 900 }, jpegBytes);
+    stubs.decoders[0]!.dequeue(1, false);
+    const f1 = {
+      ...stubs.videoFrame(1),
+      displayWidth: 1200,
+      displayHeight: 900,
+      codedWidth: 1200,
+      codedHeight: 900,
+    };
+    stubs.decoders[0]!.output(f1);
+
+    // Backing stays at stage device pixels (1600x1200) and full-bleed skips fillRect/clip.
+    expect(canvas.width).toBe(1600);
+    expect(canvas.height).toBe(1200);
+    expect(fillRect).not.toHaveBeenCalled();
+    expect(clip).not.toHaveBeenCalled();
+    expect(drawImage).toHaveBeenLastCalledWith(f1, 0, 0, 1600, 1200);
+    expect(f1.close).not.toHaveBeenCalled();
+
+    // Stage resizes wider (1000x600 @ 2x -> 2000x1200): retained f1 repaints atomically letterboxed.
+    decoder.setSurface({
+      width: 1000,
+      height: 600,
+      dpr: 2,
+      allowUpscale: false,
+      background: "#121214",
+    });
+    expect(canvas.width).toBe(2000);
+    expect(canvas.height).toBe(1200);
+    expect(fillRect).toHaveBeenCalledWith(0, 0, 2000, 1200);
+    expect(drawImage).toHaveBeenLastCalledWith(f1, 200, 0, 1600, 1200);
+    expect(snapshots.at(-1)?.stageBox).toEqual({
+      x: 200,
+      y: 0,
+      width: 1600,
+      height: 1200,
+      backingWidth: 2000,
+      backingHeight: 1200,
+    });
+
+    // Coded resolution change (1600x1200) on epoch 2 does NOT resize backing canvas and closes old f1.
+    link.callbacks.onConfig!({
+      epoch: 2,
+      codec: MediaCodec.H264_ANNEX_B,
+      viewportWidth: 800,
+      viewportHeight: 600,
+      captureWidth: 1600,
+      captureHeight: 1200,
+      deviceScaleFactor: 2,
+      geometryRevision: 1,
+    });
+    decoder.onFrame({ ...h264Header(1, true, 2), width: 1600, height: 1200 }, jpegBytes);
+    stubs.decoders[1]!.dequeue(1, false);
+    const f2 = {
+      ...stubs.videoFrame(stubs.decoders[1]!.decoded[0]!.timestamp),
+      displayWidth: 1600,
+      displayHeight: 1200,
+      codedWidth: 1600,
+      codedHeight: 1200,
+    };
+    stubs.decoders[1]!.output(f2);
+    stubs.rafQueue.shift()!();
+    expect(canvas.width).toBe(2000);
+    expect(canvas.height).toBe(1200);
+    expect(f1.close).toHaveBeenCalledOnce();
+    expect(f2.close).not.toHaveBeenCalled();
+
+    // Protected state immediately releases the retained VideoFrame.
+    link.callbacks.onState!({ phase: "protected", stale: true, reason: "locked" });
+    expect(f2.close).toHaveBeenCalledOnce();
+    decoder.dispose();
+  });
+
+  it("prevents codec transitions (JPEG <-> H.264) from painting stale epochs over newer frames", async () => {
+    const stubs = stubWebCodecs();
+    const pendingBitmaps: Array<{
+      resolve: (bitmap: ImageBitmap) => void;
+      bitmap: ImageBitmap & { close: ReturnType<typeof vi.fn> };
+    }> = [];
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(
+        () =>
+          new Promise<ImageBitmap>((resolve) => {
+            const bitmap = { close: vi.fn() } as unknown as ImageBitmap & {
+              close: ReturnType<typeof vi.fn>;
+            };
+            pendingBitmaps.push({ resolve, bitmap });
+          }),
+      ),
+    );
+    const { canvas } = makeFakeCanvas();
+    const link = makeFakeLink();
+    const snapshots: ViewerSurfaceSnapshot[] = [];
+    const decoder = new StreamCanvasDecoder(
+      "codec-switch",
+      canvas,
+      (snap) => snapshots.push(snap),
+      link.subscribe,
+      1280,
+    );
+
+    const jpegCfg: MediaConfigBody = {
+      ...sampleConfig,
+      epoch: 1,
+      codec: MediaCodec.JPEG,
+      geometryRevision: 1,
+    };
+    const h264Cfg: MediaConfigBody = {
+      ...sampleConfig,
+      epoch: 2,
+      codec: MediaCodec.H264_ANNEX_B,
+      geometryRevision: 2,
+    };
+
+    // Start epoch 1 JPEG decode, then switch to epoch 2 H.264 before JPEG finishes decoding.
+    link.callbacks.onConfig!(jpegCfg);
+    decoder.onFrame({ ...h264Header(1, true, 1), codec: MediaCodec.JPEG }, jpegBytes);
+    expect(pendingBitmaps).toHaveLength(1);
+
+    link.callbacks.onConfig!(h264Cfg);
+    decoder.onFrame(h264Header(1, true, 2), new Uint8Array([0, 0, 0, 1, 0x65]));
+    stubs.decoders[0]!.dequeue(1, false);
+    stubs.decoders[0]!.output(stubs.videoFrame(stubs.decoders[0]!.decoded[0]!.timestamp));
+    expect(snapshots.at(-1)).toMatchObject({ displayedEpoch: 2, displayedGeometryRevision: 2 });
+
+    // Resolving the stale epoch 1 JPEG bitmap must close it and NEVER regress displayed epoch/geometry.
+    pendingBitmaps[0]!.resolve(pendingBitmaps[0]!.bitmap);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pendingBitmaps[0]!.bitmap.close).toHaveBeenCalledOnce();
+    expect(snapshots.at(-1)).toMatchObject({ displayedEpoch: 2, displayedGeometryRevision: 2 });
+
+    // Now switch back H.264 (epoch 2) -> JPEG (epoch 3); epoch 2 H.264 decoder is closed cleanly.
+    const jpegCfg3: MediaConfigBody = {
+      ...sampleConfig,
+      epoch: 3,
+      codec: MediaCodec.JPEG,
+      geometryRevision: 3,
+    };
+    link.callbacks.onConfig!(jpegCfg3);
+    decoder.onFrame({ ...h264Header(1, true, 3), codec: MediaCodec.JPEG }, jpegBytes);
+    expect(stubs.decoders[0]!.state).toBe("closed");
+    pendingBitmaps[1]!.resolve(pendingBitmaps[1]!.bitmap);
+    await Promise.resolve();
+    await Promise.resolve();
+    stubs.rafQueue.shift()?.();
+    expect(snapshots.at(-1)).toMatchObject({ displayedEpoch: 3, displayedGeometryRevision: 3 });
+
+    // Late epoch 2 H.264 frame arriving after epoch 3 JPEG is dropped without reopening H.264.
+    decoder.onFrame(h264Header(2, true, 2), new Uint8Array([0, 0, 0, 1, 0x65]));
+    expect(stubs.decoders).toHaveLength(1);
+    decoder.dispose();
+  });
+
+  it("recovers and publishes stale state when a retained-picture redraw throws in setSurface or late CONFIG", () => {
+    const stubs = stubWebCodecs();
+    const { canvas, drawImage } = makeFakeCanvas();
+    const link = makeFakeLink();
+    const snapshots: ViewerSurfaceSnapshot[] = [];
+    const decoder = new StreamCanvasDecoder(
+      "redraw-fail",
+      canvas,
+      (snap) => snapshots.push(snap),
+      link.subscribe,
+      1280,
+      true,
+      { width: 800, height: 600, dpr: 1, allowUpscale: false, background: "#000" },
+    );
+
+    link.callbacks.onState!({ phase: "live", stale: false });
+    decoder.onFrame(h264Header(1, true, 1), new Uint8Array([0, 0, 0, 1, 0x65]));
+    stubs.decoders[0]!.dequeue(1, false);
+    const f1 = stubs.videoFrame(1);
+    stubs.decoders[0]!.output(f1);
+    expect(snapshots.at(-1)).toMatchObject({ picture: "frame", stale: false });
+
+    // Simulate drawImage failing during a stage resize redraw.
+    drawImage.mockImplementationOnce(() => {
+      throw new Error("gpu draw failure");
+    });
+    decoder.setSurface({
+      width: 900,
+      height: 600,
+      dpr: 1,
+      allowUpscale: false,
+      background: "#000",
+    });
+    expect(f1.close).toHaveBeenCalledOnce();
+    expect(link.keyRequests()).toBe(1);
+    expect(snapshots.at(-1)).toMatchObject({ picture: "none", stale: true });
+    decoder.dispose();
   });
 
   it.each(["silent stall", "synchronous throw"])(
