@@ -608,7 +608,7 @@ function fingerprintFixture(platform: "ios" | "android") {
       if (entry === "iphone-apps") {
         cpSync(source, destination, {
           recursive: true,
-          filter: (file) => !file.endsWith("IphoneContracts.generated.swift"),
+          filter: (file) => !file.endsWith(".generated.swift"),
         });
       } else {
         symlinkSync(source, destination);

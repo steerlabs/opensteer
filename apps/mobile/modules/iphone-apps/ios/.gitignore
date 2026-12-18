@@ -1,3 +1,4 @@
 .build/
 .swiftpm/
 Sources/IphoneAppsCore/IphoneContracts.generated.swift
+Sources/IphoneAppsCore/IphonePluginTools.generated.swift
