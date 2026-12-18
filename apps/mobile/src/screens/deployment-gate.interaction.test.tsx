@@ -29,6 +29,7 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("../navigation-ref.js", () => ({ resetToDeployments: navigation.reset }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({}),
+  useMobileSelector: (select: (state: unknown) => unknown) => select(mobile),
   useMobileState: () => mobile,
 }));
 vi.mock("../ui/shell-gate.js", () => ({ useShellGate: () => undefined }));

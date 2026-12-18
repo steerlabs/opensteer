@@ -61,6 +61,7 @@ vi.mock("../iphone-apps/context.js", () => ({
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({}),
+  useMobileSelector: (select: (state: unknown) => unknown) => select({}),
   useMobileState: () => ({}),
   useSelectedHostClient: () => null,
 }));

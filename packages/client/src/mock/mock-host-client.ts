@@ -16494,7 +16494,6 @@ class MockHostState {
     ) {
       this.snapshot = {
         ...this.snapshot,
-        savedViewReadiness: { tasksReady: true },
       };
     }
     this.snapshot = {

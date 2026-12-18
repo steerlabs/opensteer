@@ -356,3 +356,45 @@ it("skips preconnectRemotePageMedia when unauthenticated or when logout/deployme
     host.dispose();
   }
 });
+
+it("pops the opening route and reports a synchronous preconnect failure", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  await host.load();
+  try {
+    const failure = new Error("Unable to prepare media");
+    registerMobileMediaHost(host, {
+      origin: "https://media.example",
+      authorization: {
+        cached: () => {
+          throw failure;
+        },
+        current: async () => null,
+      },
+    });
+    const failed = vi.fn();
+    const dispatch = vi.fn();
+    const address = "https://example.com/";
+    await openMobileTab({
+      address,
+      deploymentId: "dep_1",
+      failed,
+      hostClient: host,
+      navigation: {
+        dispatch,
+        getState: () => ({
+          key: "stack",
+          routes: [{ key: "opening", ...dispatch.mock.calls[0]![0].payload }],
+        }),
+      } as never,
+      target: {
+        kind: "page",
+        profileId: BrowserProfileIdSchema.parse(host.getSnapshot().browserProfiles[0]!.id),
+        url: address,
+      },
+    });
+    expect(dispatch).toHaveBeenLastCalledWith({ type: "POP", source: "opening", target: "stack" });
+    expect(failed).toHaveBeenCalledWith(failure);
+  } finally {
+    host.dispose();
+  }
+});

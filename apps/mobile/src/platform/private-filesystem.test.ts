@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fileCheckpointStorage } from "../client/personal-checkpoint-files.js";
 import {
+  checkpointRoot,
   createDocumentPrivateFilesystem,
   type DocumentDirectory,
   type DocumentFile,
@@ -102,6 +103,30 @@ const dieAt = (platform: MemoryDocumentFilesystem, step: string): void => {
     if (current === step) throw new Error("The operating system stopped this app.");
   };
 };
+
+describe("checkpointRoot", () => {
+  it("uses the native backup-excluded Application Support URL on iOS", () => {
+    const support = "file:///app/Library/Application%20Support/checkpoints";
+    expect(checkpointRoot("ios", root, () => `${support}/`)).toBe(support);
+  });
+
+  it("never falls back to Documents if backup exclusion fails", () => {
+    expect(
+      checkpointRoot("ios", root, () => {
+        throw new Error("protected");
+      }),
+    ).toBeNull();
+  });
+
+  it("uses a separate persistent filesDir subtree on Android", () => {
+    const files = "file:///data/user/0/com.opensteer.mobile/files";
+    expect(
+      checkpointRoot("android", `${files}/`, () => {
+        throw new Error("iOS only");
+      }),
+    ).toBe(`${files}/checkpoints`);
+  });
+});
 
 describe("createDocumentPrivateFilesystem", () => {
   it.each(["atomic", "exclusive"] as const)(
@@ -268,6 +293,17 @@ describe("createDocumentPrivateFilesystem", () => {
     platform.interrupt = () => undefined;
     expect(await files.readFile(catalog, 1_024)).toBeNull();
     expect(await files.fileExists(catalog)).toBe(false);
+  });
+
+  it("propagates an unreadable Documents root instead of reporting no denial markers", async () => {
+    const files = createDocumentPrivateFilesystem(
+      Object.assign(new MemoryDocumentFilesystem(), {
+        listRoot: async () => {
+          throw new Error("Access denied");
+        },
+      }),
+    );
+    await expect(files.listFiles(files.root)).rejects.toThrow("Access denied");
   });
 
   it("names the files in a directory, journals included, and none for a missing one", async () => {

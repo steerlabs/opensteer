@@ -60,10 +60,14 @@ vi.mock("../navigation-ref.js", () => ({
   },
 }));
 vi.mock("../screens/deployment-recovery.js", () => ({ runDeploymentRecovery: vi.fn() }));
-vi.mock("./mobile-client-context.js", () => ({
-  useMobileClient: () => ({}),
-  useMobileState: () => ({ selection: { row: null, session: null } }),
-}));
+vi.mock("./mobile-client-context.js", () => {
+  const snapshot = () => ({ selection: { row: null, session: null } });
+  return {
+    useMobileClient: () => ({}),
+    useMobileSelector: (select: (state: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 
 const { ConnectionRouteGate } = await import("./route-gate.js");
 const { shellAction } = await import("./connection-shell.js");
@@ -209,6 +213,41 @@ it("respects presenter retry authority on the mobile route gate and connection s
     expect(host.textContent).toContain("this phone from the App Store, TestFlight");
     expect(host.textContent).toContain("If no update is available");
     expect(host.querySelector("button")?.textContent).toBe("Update");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("names what this phone doesn't hold with a way to ask again, only while the connection is in the way", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const missing = "This task isn't saved on this phone, so it needs a connection to open.";
+  const offline = (issue: ClientConnectionState["issue"]) => ({
+    ...baseState,
+    issue,
+    network: "offline" as const,
+    phase: "recovering" as const,
+    trying: false,
+  });
+  const retry = vi.fn();
+  try {
+    const away = fakeConnection(offline({ code: "connection", reason: "offline" }), retry);
+    act(() => root.render(<ConnectionRouteGate connection={away} missing={missing} />));
+    expect(host.querySelector("h1")?.textContent).toBe("You're offline");
+    expect(host.querySelector("p")?.textContent).toBe(missing);
+    act(() => host.querySelector("button")!.click());
+    expect(retry).toHaveBeenCalledOnce();
+
+    // A sign-in owed or an app too old is what to say, and its own button the way on.
+    act(() =>
+      root.render(
+        <ConnectionRouteGate connection={away} issue={{ code: "update-app" }} missing={missing} />,
+      ),
+    );
+    expect(host.textContent).not.toContain(missing);
+    expect([...host.querySelectorAll("button")].map((each) => each.textContent)).toEqual([
+      "Update",
+    ]);
   } finally {
     act(() => root.unmount());
   }

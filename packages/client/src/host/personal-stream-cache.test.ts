@@ -77,19 +77,83 @@ test("a write that fails midway leaves the previous checkpoint readable", async 
   expect(storage.values.size).toBe(0);
 });
 
-test("keeps the newest checkpoints within the entry budget", async () => {
+function shell(id = deploymentId, version = epoch) {
+  const base = checkpoint("shell", "1");
+  return {
+    ...base,
+    kind: "shell",
+    scope: { ...base.scope, deploymentId: id, epoch: version },
+    cursor: { ...base.cursor, deploymentId: id, epoch: version },
+  } as PersonalStreamCheckpoint;
+}
+
+const phoneBudget = { entries: 64, bytes: 32 * 1024 * 1024 };
+
+test("keeps 16 details and 8 MiB unless a larger budget is asked for", async () => {
   const storage = memoryCheckpointStorage();
   const cache = createPersonalStreamCache(storage);
-  const threads = Array.from({ length: 20 }, () => createId("thread"));
-  for (const id of threads)
+  const kept = shell();
+  await cache.commit(kept, () => true, 0);
+  const threads = Array.from({ length: 20 }, () => checkpoint(`thread:${createId("thread")}`, "1"));
+  for (const detail of threads) await cache.commit(detail, () => true, 0);
+  expect(storage.values.size).toBe(17);
+  expect(await cache.latestShell(deploymentId)).toEqual(kept);
+  expect(await cache.load(threads[3]!.scope)).toBeNull();
+  expect(await cache.load(threads[4]!.scope)).toEqual(threads[4]);
+});
+
+test("keeps each Deployment's newest shell alongside the newest 64 details", async () => {
+  const storage = memoryCheckpointStorage();
+  const cache = createPersonalStreamCache(storage, { detailBudget: phoneBudget });
+  const first = shell();
+  const second = shell(createId("deployment"));
+  const replacement = shell(deploymentId, crypto.randomUUID());
+  for (const item of [first, second, replacement]) await cache.commit(item, () => true, 0);
+  const threads = Array.from({ length: 70 }, () => checkpoint(`thread:${createId("thread")}`, "1"));
+  for (const detail of threads) await cache.commit(detail, () => true, 0);
+  expect(storage.values.size).toBe(66);
+  expect(await cache.latestShell(deploymentId)).toEqual(replacement);
+  expect(await cache.latestShell(second.scope.deploymentId)).toEqual(second);
+  expect(await cache.load(first.scope)).toBeNull();
+  expect(await cache.load(threads[5]!.scope)).toBeNull();
+  expect(await cache.load(threads[6]!.scope)).toEqual(threads[6]);
+  expect(await cache.load(threads[69]!.scope)).toEqual(threads[69]);
+});
+
+test("a replacement shell wins even if both writes share a timestamp", async () => {
+  const storage = memoryCheckpointStorage();
+  const list = storage.list;
+  storage.list = async () => (await list()).map((entry) => ({ ...entry, savedAt: 1 }));
+  const cache = createPersonalStreamCache(storage);
+  const replacement = shell(deploymentId, crypto.randomUUID());
+  await cache.commit(shell(), () => true, 0);
+  await cache.commit(replacement, () => true, 0);
+  expect(await cache.latestShell(deploymentId)).toEqual(replacement);
+});
+
+test("limits details to 32 MiB across Deployments without charging for shells", async () => {
+  const storage = memoryCheckpointStorage();
+  // Report full-sized entries without repeatedly encoding 32 MiB of fixture data.
+  const list = storage.list;
+  storage.list = async () => (await list()).map((entry) => ({ ...entry, bytes: 1024 * 1024 }));
+  const cache = createPersonalStreamCache(storage, { detailBudget: phoneBudget });
+  const other = shell(createId("deployment"));
+  await cache.commit(other, () => true, 0);
+  const oldest = checkpoint(`thread:${threadId}`, "1");
+  await cache.commit(oldest, () => true, 0);
+  for (let i = 0; i < 32; i++) {
+    const detail = checkpoint(`thread:${createId("thread")}`, "1");
     await cache.commit(
-      { ...checkpoint(`thread:${id}`, "1"), state: { thread: { id } } } as never,
+      { ...detail, scope: { ...detail.scope, deploymentId: other.scope.deploymentId } },
       () => true,
       0,
     );
-  expect(storage.values.size).toBe(16);
-  expect(await cache.load({ ...identity, scopeKey: `thread:${threads[0]}` })).toBeNull();
-  expect(await cache.load({ ...identity, scopeKey: `thread:${threads[19]}` })).not.toBeNull();
+  }
+  expect(storage.values.size).toBe(33);
+  expect(await cache.load(oldest.scope)).toBeNull();
+  expect(await cache.latestShell(other.scope.deploymentId)).toEqual(other);
+  await cache.commit(checkpoint(`thread:${threadId}`, "x".repeat(1024 * 1024)), () => true, 0);
+  expect(await cache.load(oldest.scope)).toBeNull();
 });
 
 test("a clear in one process refuses another's later write and a fresh load of anything older", async () => {

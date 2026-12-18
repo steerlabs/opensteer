@@ -97,7 +97,6 @@ import type { BrowserPreferences } from "./browser-preferences.js";
 import type { ComputerViewRetention } from "./computer-view-retention.js";
 import type { ExecutionChoice, ExecutionSelection } from "./execution-preferences.js";
 import type { WebSocketClient } from "./host-session-client.js";
-import type { SavedViewReadiness } from "./saved-host-view.js";
 import type { NativeViewerSource } from "./surfaces.js";
 
 import type { BrowserContextCandidate } from "@opensteer/protocol";
@@ -924,7 +923,6 @@ export interface HostSnapshot {
    * tells each agent with open work again). Read it through `agentLiveOf`.
    */
   readonly agentLive?: Readonly<Record<string, import("@opensteer/core").AgentLive>>;
-  readonly savedViewReadiness?: SavedViewReadiness;
   /**
    * Per conversation this client shows, whether its browser usage has been
    * read: `loading` only until the first answer, never on a later reread.
@@ -1260,6 +1258,8 @@ export interface WaitingMessageEditor {
 }
 
 export interface HostClient extends TabsClient {
+  /** Settles after an immediate local shell read, including a cache miss. */
+  readonly initialSavedState?: Promise<void>;
   readonly connection: import("../connections/connection-controller.js").ClientConnection;
   /**
    * The person's own copy of everything in this Opensteer, as one file: the Home's export, for

@@ -27,12 +27,16 @@ vi.mock("../navigation-ref.js", () => ({
   navigationRef: { isReady: () => false, navigate: vi.fn() },
 }));
 vi.mock("../screens/deployment-recovery.js", () => ({ runDeploymentRecovery: vi.fn() }));
-vi.mock("./mobile-client-context.js", () => ({
-  useMobileClient: () => ({}),
-  useMobileState: () => ({
+vi.mock("./mobile-client-context.js", () => {
+  const snapshot = () => ({
     selection: { row: { deploymentId: "dep_1", name: "Mac mini" }, session: harness.session },
-  }),
-}));
+  });
+  return {
+    useMobileClient: () => ({}),
+    useMobileSelector: (select: (state: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 
 const { ConnectionPill } = await import("./connection-shell.js");
 const { barConnectionStatus } = await import("./connection-status.js");

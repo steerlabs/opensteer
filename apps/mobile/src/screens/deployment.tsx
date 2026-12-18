@@ -6,7 +6,8 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "
 import { PersonAvatar } from "../account/person-avatar.js";
 import { shellPerson, type ShellPerson } from "../account/shell-person.js";
 import { failureWords } from "../ui/client-feedback.js";
-import { useHostValue, useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import type { MobileClientState } from "../client/mobile-client.js";
+import { useHostValue, useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import { useOptionalMobileNotifications } from "../ui/notifications-context.js";
 import { useAttachedHost } from "./deployment-gate.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
@@ -29,12 +30,32 @@ export type AccountDestination =
  * Renders without waiting for the main computer to be reachable so signing out or switching
  * still works while the main computer is asleep or offline.
  */
+interface DeploymentAccountSlice {
+  readonly account: MobileClientState["account"]["account"];
+  readonly currentRow: MobileClientState["rows"][number] | null;
+}
+
+const sameDeploymentAccountSlice = (
+  left: DeploymentAccountSlice,
+  right: DeploymentAccountSlice,
+): boolean => left.account === right.account && left.currentRow === right.currentRow;
+
 export function DeploymentScreen(props: DeploymentScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
   const navigation = useNavigation();
   const client = useMobileClient();
   const notifications = useOptionalMobileNotifications();
-  const { account, rows } = useMobileState();
+  const selectDeploymentAccount = useCallback(
+    ({ account, rows }: MobileClientState): DeploymentAccountSlice => ({
+      account: account.account,
+      currentRow: rows.find((candidate) => candidate.deploymentId === deploymentId) ?? null,
+    }),
+    [deploymentId],
+  );
+  const { account, currentRow } = useMobileSelector(
+    selectDeploymentAccount,
+    sameDeploymentAccountSlice,
+  );
   const host = useAttachedHost(deploymentId);
   const cloudIds = useCloudComputerIds();
   const iphoneApps = useOptionalIphoneApps();
@@ -49,13 +70,11 @@ export function DeploymentScreen(props: DeploymentScreenProps): ReactNode {
   }, [navigation]);
 
   const person = shellPerson({
-    account: account.account,
+    account,
     ownerProfile,
     user,
   });
-  const accountSignedIn =
-    account.account.status === "signed-in" && account.account.identity !== null;
-  const currentRow = rows.find((candidate) => candidate.deploymentId === deploymentId) ?? null;
+  const accountSignedIn = account.status === "signed-in" && account.identity !== null;
   const canSignOut =
     accountSignedIn ||
     (currentRow !== null &&
@@ -144,7 +163,7 @@ export function DeploymentScreen(props: DeploymentScreenProps): ReactNode {
   return (
     <NativeSettingsPage
       sections={accountScreenSections({
-        canSignIn: !accountSignedIn && account.account.available,
+        canSignIn: !accountSignedIn && account.available,
         canSignOut,
         deploymentId,
         error,

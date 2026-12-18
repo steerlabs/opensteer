@@ -33,7 +33,6 @@ import { AgentEngine, threadEngine } from "../thread/agent-mark.js";
 import { AgentGround } from "../thread/agent-ground.js";
 import { AgentMemoryContext } from "../thread/subagent-rows.js";
 import { TaskScopeContext, type TaskScope } from "../thread/task-line.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useGutter } from "../ui/screen.js";
@@ -41,7 +40,9 @@ import { SheetBar } from "../ui/sheet-bar.js";
 import { UnavailableState } from "../ui/unavailable-state.js";
 import { ActionLine } from "../ui/action-line.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
-import { useShowsLive } from "../ui/connection-live.js";
+import { useConnectionReady, useShowsLive } from "../ui/connection-live.js";
+import { useAttachedHost } from "./deployment-gate.js";
+import { ConnectionSheetGate, DeploymentSheetGate } from "./sheet-gate.js";
 
 export type ConversationActivityScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -64,15 +65,14 @@ export type ConversationActivityScreenProps = StaticScreenProps<{
  */
 export function ConversationActivityScreen(props: ConversationActivityScreenProps): ReactNode {
   const { anchorMessageId, deploymentId, runId, threadId, turnKey } = props.route.params;
-  const { selection } = useMobileState();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
-    return <Unavailable detail="This Opensteer is no longer open." />;
-  }
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null)
+    return <DeploymentSheetGate deploymentId={deploymentId} title={activitySheetTitle} />;
   return (
     <ReplyActivity
       messageId={props.route.params.messageId ?? null}
       deploymentId={deploymentId}
-      hostClient={selection.hostClient}
+      hostClient={hostClient}
       run={runId && anchorMessageId ? { anchorMessageId, runId } : null}
       threadId={threadId}
       turnKey={turnKey ?? null}
@@ -160,6 +160,7 @@ function ReplyActivity(props: {
   const load = useRunLoad(hostClient, threadId, run, activity !== null, synchronized);
   const environment = snapshot.environments.find(({ id }) => id === thread?.environmentId);
   const engine = threadEngine(snapshot, threadId);
+  const ready = useConnectionReady(hostClient.connection);
   const live = useShowsLive(hostClient.connection) && environment?.status === "connected";
   // A step, a page and a helper each open over the conversation, never over this sheet: the
   // sheet closes first, so closing what opened returns to the conversation.
@@ -203,6 +204,15 @@ function ReplyActivity(props: {
     [hostClient, openPlace, threadId],
   );
 
+  // Not among what this phone holds, and nothing can be read to find it until it reconnects.
+  if (activity === null && !synchronized && !ready)
+    return (
+      <ConnectionSheetGate
+        connection={hostClient.connection}
+        missing="These run details aren't saved on this phone, so they need a connection to open."
+        title={activitySheetTitle}
+      />
+    );
   if (activity === null && run !== null) {
     return load.state === "loading" ? (
       <Frame status={null}>

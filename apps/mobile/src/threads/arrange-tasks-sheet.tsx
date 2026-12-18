@@ -57,7 +57,8 @@ import {
   touchTarget,
 } from "../theme.js";
 import { outcomeLine } from "../ui/client-feedback.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
+import { useAttachedHost } from "../screens/deployment-gate.js";
+import { DeploymentSheetGate } from "../screens/sheet-gate.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
@@ -97,10 +98,9 @@ const title = "Arrange Tasks";
  */
 export function ArrangeTasksScreen(props: ArrangeTasksScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
-  const { selection } = useMobileState();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null)
-    return <Unavailable detail="It may have been deleted, or you don't have access." />;
-  return <ArrangeTasks hostClient={selection.hostClient} />;
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null) return <DeploymentSheetGate deploymentId={deploymentId} title={title} />;
+  return <ArrangeTasks hostClient={hostClient} />;
 }
 
 /** How far a line slides to a new place, as every list here slides; Reduce Motion lands it. */
@@ -773,18 +773,6 @@ const MovableRow = memo(function MovableRow(props: {
   );
 });
 
-function Unavailable(props: { readonly detail: string }): ReactNode {
-  const navigation = useNavigation();
-  return (
-    <View style={styles.sheet}>
-      <SheetBar onClose={() => navigation.goBack()} title={title} />
-      <View style={styles.unavailable}>
-        <Notice detail={props.detail} title="This isn't available" tone="neutral" />
-      </View>
-    </View>
-  );
-}
-
 /** A task's mark, and where its title starts in the sheet: past the line's inset, the mark and its gap. */
 const markWidth = 24;
 const titleInset = space[8] + space[12] + markWidth + space[12];
@@ -845,13 +833,13 @@ const styles = StyleSheet.create({
     color: color.text,
     flex: 1,
   },
-  unavailable: {
-    padding: space[24],
-  },
   words: {
     alignItems: "center",
     flex: 1,
     flexDirection: "row",
     gap: space[12],
+  },
+  unavailable: {
+    padding: space[24],
   },
 });

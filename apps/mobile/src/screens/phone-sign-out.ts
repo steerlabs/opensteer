@@ -151,8 +151,8 @@ export interface AccountSignOut {
 /**
  * The one way this phone signs out of the account. It asks first only when that takes something
  * from this phone, then hands `run` the sign-out to start, so each screen shows its own progress
- * and failure. The client signs out in order: saved views go, notifications are withdrawn while
- * the account credential still holds, and then the account signs out.
+ * and failure. The client clears cached tasks and transcripts and withdraws notifications while
+ * it still holds the account credential. Then it signs out of the account.
  */
 export function signOutOfAccount(
   input: AccountSignOut,

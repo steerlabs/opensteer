@@ -1,6 +1,5 @@
 import { canRespondToRequests } from "@opensteer/client/host";
 import { useThreadTranscript } from "@opensteer/client/react";
-import type { ClientSession } from "@opensteer/client/connections";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import {
   canContinueThreadOnPlacement,
@@ -46,7 +45,9 @@ import {
   type ThreadModelPicker,
 } from "../thread/settings/settings-controller.js";
 import { useThreadMutation } from "../thread/thread-mutation-registry.js";
-import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import type { MobileClientState } from "../client/mobile-client.js";
+import { useConnectionReady } from "../ui/connection-live.js";
+import { useMobileClient } from "../ui/mobile-client-context.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { ActionLine } from "../ui/action-line.js";
 import { unreadyIssue } from "../ui/client-feedback.js";
@@ -59,6 +60,8 @@ import {
   ModelOptions,
   PickerChoice,
 } from "../thread/settings/model-picker-view.js";
+import { useAttachedHost } from "./deployment-gate.js";
+import { ConnectionSheetGate, DeploymentSheetGate } from "./sheet-gate.js";
 import { placementSignIn, useAccountSignInStep } from "./use-account-sign-in.js";
 
 export type ThreadSettingsScreenProps = StaticScreenProps<{
@@ -77,22 +80,15 @@ export type NewThreadScreenProps = StaticScreenProps<{
 
 /** The route gate prevents an old sheet from ever subscribing to a replacement Host. */
 export function ThreadSettingsScreen(props: ThreadSettingsScreenProps): ReactNode {
-  const navigation = useNavigation();
   const { deploymentId, threadId, conversation } = props.route.params;
-  const { selection } = useMobileState();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
-    return (
-      <UnavailableSheet
-        detail="This Opensteer is no longer open."
-        onDone={() => navigation.goBack()}
-      />
-    );
-  }
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null)
+    return <DeploymentSheetGate deploymentId={deploymentId} title={pickerSheetTitle} />;
   return (
     <SubscribedThreadSettings
       conversation={conversation ?? false}
       deploymentId={deploymentId}
-      hostClient={selection.hostClient}
+      hostClient={hostClient}
       key={`${deploymentId}:${threadId}`}
       threadId={threadId}
     />
@@ -109,11 +105,21 @@ function SubscribedThreadSettings(props: {
   // Keeps the task's runs current, so a review can say whether a reply is in progress.
   useThreadTranscript(props.hostClient, props.threadId);
   const navigation = useNavigation();
+  const ready = useConnectionReady(props.hostClient.connection);
   const userId = snapshot.user?.id ?? null;
   const thread = snapshot.threads.find(({ id }) => id === props.threadId) ?? null;
   if (readOnlyVoice(snapshot, props.threadId)) {
     return <UnavailableSheet detail={earlierCalls} onDone={() => navigation.goBack()} />;
   }
+  // Deleted is the computer's to say: until it has, a task this phone doesn't hold only waits.
+  if (thread === null && !ready && snapshot.threadLookups[props.threadId] !== "missing")
+    return (
+      <ConnectionSheetGate
+        connection={props.hostClient.connection}
+        missing="This task isn't saved on this phone, so it needs a connection to open."
+        title={pickerSheetTitle}
+      />
+    );
   if (thread === null) {
     const loading =
       snapshot.connection !== "offline" && snapshot.threadLookups[props.threadId] === undefined;
@@ -239,11 +245,10 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
         readonly thread: ThreadSummary;
       }
     | { readonly error: string } => {
-    const selected = client.getSnapshot().selection;
-    if (selected.deploymentId !== props.deploymentId || selected.hostClient !== props.hostClient) {
-      return { error: "This computer is no longer open." };
-    }
-    const unsent = notSent(props.hostClient);
+    const unsent = notSent(client.getSnapshot().selection, {
+      deploymentId: props.deploymentId,
+      hostClient: props.hostClient,
+    });
     if (unsent !== null) return { error: unsent };
     const snapshot = props.hostClient.getSnapshot();
     if (snapshot.user?.id !== props.snapshot.user?.id) {
@@ -853,8 +858,18 @@ function ModelPickerList(
         if (mounted.current) setRefreshingKey(null);
       });
   };
+  const ready = useConnectionReady(props.hostClient.connection);
   if (accountSignIn.step !== null) return accountSignIn.step;
   const { picker } = props;
+  // No AI to pick is the computer's to say: until it has, a picker with none only waits.
+  if (!ready && picker.menu.ready.length === 0 && picker.menu.unavailable.length === 0)
+    return (
+      <ConnectionSheetGate
+        connection={props.hostClient.connection}
+        missing="Your AIs aren't saved on this phone, so they need a connection to show."
+        title={pickerSheetTitle}
+      />
+    );
   const conversation = picker.step.kind === "conversation";
   const disabled = props.disabledReason !== null || refreshingKey !== null;
   const access = accessModeOptions.find((o) => o.mode === props.accessMode);
@@ -1023,29 +1038,22 @@ function ModelPickerList(
  * exists. A choice becomes the person's latest task default.
  */
 export function NewThreadScreen(props: NewThreadScreenProps): ReactNode {
-  const navigation = useNavigation();
   const { deploymentId, environmentId, pickerAttemptId, conversation } = props.route.params;
-  const { selection } = useMobileState();
-  const unavailable = selection.deploymentId !== deploymentId || selection.hostClient === null;
+  const hostClient = useAttachedHost(deploymentId);
+  const unavailable = hostClient === null;
   useEffect(() => {
     if (unavailable && pickerAttemptId !== undefined) {
       cancelFirstMessagePickerAttempt(pickerAttemptId);
     }
   }, [pickerAttemptId, unavailable]);
-  if (unavailable || selection.hostClient === null) {
-    return (
-      <UnavailableSheet
-        detail="This Opensteer is no longer open."
-        onDone={() => navigation.goBack()}
-      />
-    );
-  }
+  if (hostClient === null)
+    return <DeploymentSheetGate deploymentId={deploymentId} title={pickerSheetTitle} />;
   return (
     <SubscribedNewThread
       conversation={conversation ?? false}
       deploymentId={deploymentId}
       {...(environmentId === undefined ? {} : { environmentId })}
-      hostClient={selection.hostClient}
+      hostClient={hostClient}
       key={deploymentId}
       {...(pickerAttemptId === undefined ? {} : { pickerAttemptId })}
     />
@@ -1168,21 +1176,14 @@ function SubscribedNewThread(props: {
     ): void => {
       if (working.current || disabledReason !== null) return;
       const selected = client.getSnapshot().selection;
-      if (
-        selected.deploymentId !== props.deploymentId ||
-        selected.hostClient !== props.hostClient
-      ) {
-        setFailure("This computer is no longer open.");
-        return;
-      }
       const live = props.hostClient.getSnapshot();
-      if (live.user?.id !== pickerUserId.current) {
-        setFailure("The signed-in user changed. Choose the model again.");
-        return;
-      }
-      const unsent = notSent(props.hostClient);
+      const unsent = notSent(selected, props);
       if (unsent !== null) {
         setFailure(unsent);
+        return;
+      }
+      if (live.user?.id !== pickerUserId.current) {
+        setFailure("The signed-in user changed. Choose the model again.");
         return;
       }
       const livePlacements = threadPlacementOptions(live.environments, live.harnesses);
@@ -1273,15 +1274,11 @@ function SubscribedNewThread(props: {
       if (working.current) return;
       const selected = client.getSnapshot().selection;
       const live = props.hostClient.getSnapshot();
-      if (
-        selected.deploymentId !== props.deploymentId ||
-        selected.hostClient !== props.hostClient ||
-        live.user?.id !== pickerUserId.current
-      ) {
+      if (selected.deploymentId !== props.deploymentId || live.user?.id !== pickerUserId.current) {
         setFailure("The computer or signed-in user changed. Reopen the draft to change access.");
         return;
       }
-      const unsent = notSent(props.hostClient);
+      const unsent = notSent(selected, props);
       if (unsent !== null) {
         setFailure(unsent);
         return;
@@ -1401,11 +1398,21 @@ class SettingsChanged extends Error {
   }
 }
 
-/** Known before anything is sent: the computer can't be reached right now. */
-function notSent(session: ClientSession): string | null {
-  const issue = unreadyIssue(session, "changed");
+/**
+ * Known before anything is sent: another computer is open now, or this one can't be reached. The
+ * same computer between one connection and the next has only lost this sheet's client, not closed.
+ */
+function notSent(
+  selected: MobileClientState["selection"],
+  sheet: { readonly deploymentId: string; readonly hostClient: HostClient },
+): string | null {
+  if (selected.deploymentId !== sheet.deploymentId) return "This computer is no longer open.";
+  const issue =
+    unreadyIssue(sheet.hostClient, "changed") ??
+    (selected.hostClient === sheet.hostClient ? null : changedAgain);
   return issue === null ? null : presentClientIssue(issue).title;
 }
+const changedAgain = { code: "not-sent", done: "changed" } as const;
 
 /** A change that didn't land, in the sheet's own words or the shared outcome words. */
 function changeFailure(error: unknown): string | null {
@@ -1414,12 +1421,15 @@ function changeFailure(error: unknown): string | null {
   return issue === null ? null : presentClientIssue(issue).title;
 }
 
+/** The picker's name in its bar, before and while it has anything to pick from. */
+const pickerSheetTitle = "AI";
+
 function UnavailableSheet(props: {
   readonly detail?: string;
   readonly onDone: () => void;
 }): ReactNode {
   return (
-    <SheetScroll bar={<SheetBar onClose={props.onDone} title="AI" />}>
+    <SheetScroll bar={<SheetBar onClose={props.onDone} title={pickerSheetTitle} />}>
       {props.detail === undefined ? (
         <AppText role="secondary" tone="muted">
           Opening this thread…

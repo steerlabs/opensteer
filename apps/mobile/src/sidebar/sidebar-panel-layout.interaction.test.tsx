@@ -114,7 +114,6 @@ vi.mock("../ui/pane.js", () => ({
     },
 }));
 vi.mock("../ui/retained-scroll.js", () => ({ useRetainedScroll: () => ({ ref: null }) }));
-vi.mock("./saved-tasks.js", () => ({ SavedTasks: () => null }));
 vi.mock("../threads/use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
 vi.mock("../ui/mobile-client-context.js", () => {
   const rows = [
@@ -145,7 +144,6 @@ vi.mock("../ui/mobile-client-context.js", () => {
         rows,
         selection: { deploymentId: "dep_1", hostClient: geometry.host },
       }),
-    useSavedSurface: () => ({ source: "live" }),
     useSelectedHostClient: () => null,
   };
 });

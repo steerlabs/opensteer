@@ -92,6 +92,8 @@ export interface ConnectionController extends ClientConnection {
   start(): void;
   wake(): void;
   stop(): void;
+  /** Local storage only. A saved scope cannot admit a connection or replace a live one. */
+  setLocalScope(scope: ClientScope | null): void;
   invalidateScope(): void;
   setPresentation(presentation: ConnectionPresentation): void;
   dispose(): void;
@@ -281,6 +283,14 @@ class SessionConnectionController implements ConnectionController {
     this.#cancel();
     this.#clearHold();
     this.#publish({ phase: "idle", trying: false, showInterruption: false, issue: null });
+  };
+  setLocalScope = (scope: ClientScope | null): void => {
+    if (
+      this.#disposed ||
+      (scope && (this.#state.phase === "ready" || this.#state.phase === "blocked"))
+    )
+      return;
+    if (clientScopeKey(scope) !== clientScopeKey(this.#state.scope)) this.#publish({ scope });
   };
   invalidateScope = (): void => {
     this.#recovery++;

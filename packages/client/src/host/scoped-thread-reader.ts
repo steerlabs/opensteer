@@ -33,6 +33,8 @@ export interface ThreadViewState {
   readonly runQueue: readonly RunQueueEntry[];
   readonly inputQueue: PersonalInputQueue | null;
   readonly synchronized: boolean;
+  /** Local lookup finished. With no cuts, there was no saved transcript to show. */
+  readonly savedStateRead?: boolean;
   readonly generation?: number;
   /** Counts the Host's repairs of this scope: each replaced what the reader holds. */
   readonly repairs?: number;
@@ -198,6 +200,7 @@ export class ScopedThreadReader implements ThreadViewSource {
 
   #update() {
     const state = this.#detail.transcript.getSnapshot();
+    const savedStateRead = this.#detail.saved === "read" || state.snapshot !== null;
     const changed = this.#rows !== state.items;
     if (changed || this.#bodyGeneration !== state.generation) {
       for (const [id, item] of this.#rows ?? [])
@@ -313,6 +316,7 @@ export class ScopedThreadReader implements ThreadViewSource {
       state.cuts !== this.#view.cuts ||
       inputQueueError !== this.#view.inputQueueError ||
       inputQueue !== this.#view.inputQueue ||
+      savedStateRead !== this.#view.savedStateRead ||
       state.synchronized !== this.#view.synchronized
     ) {
       this.#publish({
@@ -332,6 +336,7 @@ export class ScopedThreadReader implements ThreadViewSource {
         repairs: state.repairs,
         cuts: state.cuts,
         inputQueueError,
+        savedStateRead,
         synchronized: state.synchronized,
       });
     }

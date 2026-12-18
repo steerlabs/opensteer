@@ -1,5 +1,9 @@
 import type { ComponentType, ReactNode } from "react";
+import type { MobileClientState } from "../client/mobile-client.js";
 import { useMobileSelector } from "../ui/mobile-client-context.js";
+
+const selectOpenComputerWanted = (state: MobileClientState): boolean =>
+  state.pendingComputer !== null && state.pendingComputer.status !== "empty-account";
 
 /**
  * The Open your computer sheet, over everything while the client has a link that needs sign-in or
@@ -7,9 +11,7 @@ import { useMobileSelector } from "../ui/mobile-client-context.js";
  * account switch started from the sheet, so it stays up until the person sees how that went.
  */
 export function OpenComputerOverlay(props: { readonly load: () => ComponentType }): ReactNode {
-  const wanted = useMobileSelector(
-    (state) => state.pendingComputer !== null && state.pendingComputer.status !== "empty-account",
-  );
+  const wanted = useMobileSelector(selectOpenComputerWanted);
   if (!wanted) return null;
   const Sheet = props.load();
   return <Sheet />;

@@ -52,13 +52,19 @@ vi.mock("expo-haptics", () => ({
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/action-line.js", () => ({ ActionLine: () => null }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: () => ({}),
-  useMobileState: () => ({
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({
     account: { account: { available: true, detail: null } },
+    accountSignIn: null,
     pendingComputer: geometry.pending,
-  }),
-}));
+    signInHint: null,
+  });
+  return {
+    useMobileClient: () => ({}),
+    useMobileSelector: (select: (state: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 
 const { OpenComputer } = await import("./open-computer.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;

@@ -78,8 +78,8 @@ export interface ObservedDetail {
   revision: number;
   /** Counts subscriptions; a checkpoint taken under an earlier one is not written. */
   subscriptions: number;
-  /** The saved checkpoint for this scope was read, or is being read (`"reading"`). */
-  saved?: "reading" | "read";
+  /** A selected scope can share its pending read with the socket's attach. */
+  saved?: "read" | { read: Promise<void>; timer?: ReturnType<typeof setTimeout> | null };
   /**
    * A saved cut whose task the current shell did not list: it only supplies the resume cursor, and
    * is installed once the Host's first reply on `generation` confirms the scope.
@@ -112,6 +112,8 @@ type ShellCandidate = {
 
 /** How long a subscription, or the socket's attach, waits for saved state before going without. */
 export const savedStartWaitMs = 150;
+
+export type SavedStartPolicy = "after-confirmation" | "immediate";
 
 /** Saved checkpoints are written together, at most this often, in idle time. */
 const checkpointIntervalMs = 2_000;
@@ -148,6 +150,10 @@ export class ScopedPersonalStream {
   #quietRequest: { cancel?: () => void } | undefined;
   readonly #whenQuiet: CheckpointQuietGate | undefined;
   #candidate: ShellCandidate | undefined;
+  /** Arrived too late to supply this socket's cursor. Never settle it against that attach. */
+  #lateShell: ShellCandidate | undefined;
+  /** Only login-bound storage can be read and shown before a socket attempt. */
+  #startup: Promise<void> | "read" | undefined;
   #identity: ScopedPersonalIdentity | undefined;
   #sessionId: AuthSessionId | undefined;
   #generation = 0;
@@ -185,6 +191,7 @@ export class ScopedPersonalStream {
     released?: () => void,
     acceptDeferredWork?: () => boolean,
     whenQuiet?: CheckpointQuietGate,
+    savedStart: SavedStartPolicy = "after-confirmation",
   ) {
     this.cache = cache;
     this.#whenQuiet = whenQuiet ?? cache?.whenQuiet;
@@ -192,6 +199,15 @@ export class ScopedPersonalStream {
     this.#cacheDeploymentId = cacheDeploymentId;
     this.#released = released;
     this.#acceptDeferredWork = acceptDeferredWork ?? (() => false);
+    if (savedStart === "immediate") {
+      const authority = this.#authority;
+      this.#startup = this.#restore()
+        .catch(() => undefined)
+        .then(() => {
+          this.#startup = "read";
+          if (authority === this.#authority && !this.#identity && !this.#send) this.#reconcile();
+        });
+    }
   }
 
   /** Told after the stream lets go of an inactive scope, so what was built on it can go too. */
@@ -262,17 +278,32 @@ export class ScopedPersonalStream {
     });
   }
 
-  /**
-   * Reads the newest saved shell, and the selected task's saved detail, for a cold start. Nothing
-   * from them is shown until the socket's attach reply confirms the same viewer, Deployment, epoch
-   * and session; until then they only supply the resume cursors.
-   */
+  /** Join the early read (including the selected scope), or read just for this attach. */
   async restore() {
+    if (!this.#startup) return this.#restore();
+    if (this.#identity) return;
+    await this.#startup;
+    const saved = this.#selected ? this.#details.get(this.#selected)?.saved : undefined;
+    if (saved && saved !== "read") await saved.read;
+  }
+
+  async #restore() {
     if (!this.cache || this.#send || this.#identity) return;
     const authority = this.#authority;
     const shell = await this.cache.latestShell(this.#cacheDeploymentId).catch(() => null);
-    const candidate = shell && validShellCheckpoint(shell);
-    if (!candidate || this.#authority !== authority || this.#send || this.#identity) return;
+    if (!shell || this.#authority !== authority || this.#identity || (this.#send && !this.#startup))
+      return;
+    const candidate = validShellCheckpoint(shell);
+    if (!candidate) return;
+    if (this.#startup) {
+      if (this.#send) {
+        this.#lateShell = candidate;
+        return;
+      }
+      this.#candidate = candidate;
+      this.#installShell(candidate);
+      return;
+    }
     const details = new Map<string, DetailCheckpoint>();
     const selected = this.#selected ? this.#details.get(this.#selected) : undefined;
     if (selected) {
@@ -288,6 +319,11 @@ export class ScopedPersonalStream {
     }
     if (this.#authority !== authority || this.#send || this.#identity) return;
     this.#candidate = { ...candidate, details };
+  }
+
+  /** The login is still provisional until the Host answers the attach. */
+  get showingSavedStart() {
+    return this.#startup !== undefined && this.#candidate !== undefined;
   }
 
   /** Counts sockets; a scope repair on one socket keeps its attachment. */
@@ -355,8 +391,27 @@ export class ScopedPersonalStream {
     this.#early.length = 0;
     this.#earlyBytes = 0;
     this.#deferred.clear();
-    for (const detail of this.#slots.values()) this.#deactivate(detail);
+    for (const detail of this.#slots.values()) {
+      this.#deactivate(detail);
+      // A read that missed this subscription's cursor can still paint after a transient close.
+      const late = detail.unconfirmed;
+      if (this.#startup && late?.generation === 0)
+        queueMicrotask(() => {
+          if (this.#send || detail.unconfirmed !== late || !this.#canShowSaved(detail)) return;
+          delete detail.unconfirmed;
+          this.#installDetail(detail, late.saved, detail.transcript.getSnapshot().generation);
+        });
+    }
     this.shell.begin(++this.#generation, true);
+    // A refusal also disconnects, then clears the viewer in the same turn.
+    if (this.#lateShell)
+      queueMicrotask(() => {
+        if (!this.#lateShell || this.#send) return;
+        this.#candidate = this.#lateShell;
+        this.#lateShell = undefined;
+        this.#installShell(this.#candidate);
+        this.#reconcile();
+      });
   }
 
   revokeDetails(affected: readonly PersonalSubscriptionId[]) {
@@ -368,6 +423,8 @@ export class ScopedPersonalStream {
     );
     for (const detail of this.#details.values()) {
       if (!scopes.includes(detail.scope) && !roots.has(detail.scope.threadId)) continue;
+      detail.saved = "read";
+      delete detail.unconfirmed;
       const generation = detail.transcript.getSnapshot().generation;
       detail.transcript.apply({
         type: "host.removed",
@@ -379,9 +436,20 @@ export class ScopedPersonalStream {
       this.#deactivate(detail);
       this.#removeCheckpoint(detail.scope);
     }
+    // A future offline launch must not restore a revoked row from the last shell.
+    if (roots.size && this.#startup) {
+      if (this.#readIdentity()) this.#removeCheckpoint(shellScope);
+      else {
+        // The socket beat the saved read. No viewer is known to narrow the purge to.
+        this.#authority++;
+        this.#lateShell = undefined;
+        this.#purge(undefined);
+      }
+    }
     for (const threadId of roots) {
+      if (this.#warmCheckpoint?.threadId === threadId) this.#warmCheckpoint = undefined;
       this.shell.removeTask(threadId);
-      const identity = this.#identity;
+      const identity = this.#readIdentity();
       if (identity && this.cache)
         this.#enqueue(`thread-cache:${threadId}`, () =>
           this.cache!.removeThread(identity, threadId),
@@ -408,6 +476,7 @@ export class ScopedPersonalStream {
 
   /** This viewer is the socket's: its writes from now on carry the cache's current fence. */
   #confirm(identity: ScopedPersonalIdentity) {
+    this.#lateShell = undefined;
     const changed =
       !this.#identity ||
       this.#identity.deploymentId !== identity.deploymentId ||
@@ -435,6 +504,7 @@ export class ScopedPersonalStream {
   }
 
   clear(removeCheckpoints: boolean) {
+    this.#lateShell = undefined;
     this.disconnect();
     this.#authority++;
     this.#warmCheckpoint = undefined;
@@ -447,9 +517,9 @@ export class ScopedPersonalStream {
     this.#cancelFlush();
     this.shell.begin(++this.#generation, false);
     for (const detail of this.#details.values()) {
+      delete detail.saved;
       detail.transcript.begin(++this.#generation, false);
       detail.text.clear();
-      delete detail.saved;
       delete detail.unconfirmed;
     }
     if (removeCheckpoints) this.#purge(identity);
@@ -561,6 +631,7 @@ export class ScopedPersonalStream {
     // A cut behind what this client holds means the Host's history moved back.
     if (
       frame.type === "host.snapshot" &&
+      this.#identity &&
       previous.through !== null &&
       BigInt(frame.throughSequence) < BigInt(previous.through)
     ) {
@@ -635,47 +706,62 @@ export class ScopedPersonalStream {
         epoch !== candidate.identity.epoch ||
         session?.sessionId !== candidate.sessionId
       ) {
-        // Another viewer, session or history: the saved state was never shown and is removed.
-        this.#purge(candidate.identity);
-        for (const detail of this.#details.values()) delete detail.unconfirmed;
+        // The incoming snapshot replaces the shell on its attach generation. Its identity
+        // change lets the client forget the old viewer before publishing the replacement.
+        if (this.#startup) {
+          this.#discardViewerCheckpoints(candidate.identity);
+          for (const detail of this.#slots.values()) this.#subscribe(detail, false, true);
+        } else {
+          this.#purge(candidate.identity);
+          for (const detail of this.#details.values()) delete detail.unconfirmed;
+        }
         return;
       }
     }
     // A reply that is not a snapshot resumed from the saved cursor under the saved session.
     this.#confirm(candidate.identity);
     this.#sessionId = candidate.sessionId;
-    if (frame.type !== "host.snapshot") {
-      this.shell.apply({
-        type: "host.snapshot",
-        scope: shellScope,
-        subscriptionId: "shell",
-        generation: frame.generation,
-        throughSequence: candidate.shell.cursor.afterSequence,
-        snapshot: candidate.shell.state,
-      });
-    }
+    if (frame.type !== "host.snapshot" && !this.#startup) this.#installShell(candidate);
   }
 
-  #discardViewerCheckpoints() {
+  #installShell(candidate: ShellCandidate) {
+    this.shell.apply({
+      type: "host.snapshot",
+      scope: shellScope,
+      subscriptionId: "shell",
+      generation: this.shell.getSnapshot().generation,
+      throughSequence: candidate.shell.cursor.afterSequence,
+      snapshot: candidate.shell.state,
+    });
+  }
+
+  #discardViewerCheckpoints(identity = this.#identity) {
     this.#authority++;
     this.#warmCheckpoint = undefined;
-    this.#purge(this.#identity);
+    this.#purge(identity);
     this.#dirty.clear();
     this.#cancelFlush();
     this.#early.length = 0;
     this.#earlyBytes = 0;
     for (const detail of this.#details.values()) {
+      delete detail.saved;
       detail.transcript.begin(++this.#generation, false);
       detail.text.clear();
-      delete detail.saved;
       delete detail.unconfirmed;
     }
   }
 
-  /** Whether the socket's current synchronized shell lists this task. */
+  /** A saved login may supply read keys and resume cursors, never authority to write. */
+  #readIdentity() {
+    return this.#identity ?? (this.#startup ? this.#candidate?.identity : undefined);
+  }
+
   #listsTask(threadId: string) {
     const shell = this.shell.getSnapshot();
-    return this.#shellReady && shell.synchronized && shell.tasks.has(threadId);
+    return (
+      ((this.#shellReady && shell.synchronized) || this.showingSavedStart) &&
+      shell.tasks.has(threadId)
+    );
   }
 
   /** A task the shell no longer holds: its saved and retained cuts go, here and on disk. */
@@ -684,11 +770,12 @@ export class ScopedPersonalStream {
     for (const [key, detail] of this.#details) {
       if (detail.scope.threadId !== threadId) continue;
       delete detail.unconfirmed;
+      if (this.#startup) detail.saved = "read";
       if (detail.slot) continue;
       this.#dirty.delete(key);
       if (detail.observers > 0 || key === this.#selected) {
-        detail.transcript.begin(++this.#generation, false);
         delete detail.saved;
+        detail.transcript.begin(++this.#generation, false);
       } else {
         this.#details.delete(key);
         this.#released?.();
@@ -725,6 +812,7 @@ export class ScopedPersonalStream {
       this.#liveReset(detail, frame);
       return;
     }
+    if (this.#startup) detail.saved = "read";
     // The Host's first reply confirms a saved cut it resumed from; a snapshot or removal replaces it.
     const unconfirmed = detail.unconfirmed;
     if (unconfirmed) {
@@ -929,28 +1017,55 @@ export class ScopedPersonalStream {
       threadId: scope.threadId,
       authority: this.#authority,
       until: now + 5_000,
-      read: cache.load(key).catch(() => null),
+      read: this.#load(key),
     };
   }
 
   /** Whether a scope must first read its saved checkpoint, so it can paint it and resume from it. */
   #mustLoad(detail: ObservedDetail) {
-    const identity = this.#identity;
-    if (!this.cache || !identity || detail.saved === "read") return false;
+    if (detail.saved === "read") return false;
     if (detail.transcript.getSnapshot().snapshot) {
       detail.saved = "read";
       return false;
     }
-    if (detail.saved === "reading") return true;
-    detail.saved = "reading";
+    const identity = this.#readIdentity();
+    if (!identity || !this.cache) {
+      if (!this.#send && this.#startup === "read") {
+        detail.saved = "read";
+        detail.transcript.begin(++this.#generation, false);
+      }
+      return false;
+    }
+    if (!detail.saved) detail.saved = { read: this.#readDetail(detail, identity) };
+    const pending = detail.saved;
+    // Only a socket needs a deadline. A slow disk can still supply a cut while offline.
+    if (this.#send && pending.timer === undefined) {
+      pending.timer = setTimeout(() => {
+        delete pending.timer;
+        if (!this.#send || detail.saved !== pending) return;
+        // An immediate start may still need this read if the socket drops before replying.
+        if (this.#startup) pending.timer = null;
+        else detail.saved = "read";
+        if (this.#details.get(scopeKey(detail.scope)) === detail) this.#reconcile();
+      }, savedStartWaitMs);
+    }
+    return pending.timer !== null;
+  }
+
+  #canShowSaved(detail: ObservedDetail) {
+    const { threadId } = detail.scope;
+    return (
+      this.showingSavedStart ||
+      this.#listsTask(threadId) ||
+      (this.#startup &&
+        !this.#send &&
+        this.#identity &&
+        this.shell.getSnapshot().tasks.has(threadId))
+    );
+  }
+
+  async #readDetail(detail: ObservedDetail, identity: Identity) {
     const authority = this.#authority;
-    // Storage never holds a subscription: past a short wait the scope subscribes without its
-    // saved cut, and a read that lands later is dropped.
-    const waited = setTimeout(() => {
-      if (this.#authority !== authority || detail.saved !== "reading") return;
-      detail.saved = "read";
-      if (this.#details.get(scopeKey(detail.scope)) === detail) this.#reconcile();
-    }, savedStartWaitMs);
     const key = {
       ...identity,
       scopeKey: scopeKey(detail.scope),
@@ -959,26 +1074,30 @@ export class ScopedPersonalStream {
     const warm = this.#warmCheckpoint;
     const matches = detail.scope.kind === "thread" && warm?.threadId === detail.scope.threadId;
     if (matches) this.#warmCheckpoint = undefined;
-    const read =
-      matches && warm.authority === authority && warm.until > Date.now()
-        ? warm.read
-        : this.cache.load(key).catch(() => null);
-    void read.then((held) => {
-      clearTimeout(waited);
-      if (this.#authority !== authority || detail.saved !== "reading") return;
-      detail.saved = "read";
-      const saved = held && validDetailCheckpoint(held, detail.scope, identity);
-      if (saved && !detail.slot && !detail.transcript.getSnapshot().snapshot) {
-        // Painted now only for a task the current shell lists; otherwise the Host confirms it.
-        if (this.#listsTask(detail.scope.threadId)) {
-          const generation = ++this.#generation;
-          detail.transcript.begin(generation, false);
-          this.#installDetail(detail, saved, generation);
-        } else detail.unconfirmed = { saved, generation: 0 };
-      }
-      if (this.#details.get(scopeKey(detail.scope)) === detail) this.#reconcile();
-    });
-    return true;
+    const held = await (matches && warm.authority === authority && warm.until > Date.now()
+      ? warm.read
+      : this.#load(key));
+    if (this.#authority !== authority || !detail.saved || detail.saved === "read") return;
+    if (detail.saved.timer !== null) clearTimeout(detail.saved.timer);
+    detail.saved = "read";
+    const saved = held && validDetailCheckpoint(held, detail.scope, identity);
+    if (!detail.transcript.getSnapshot().snapshot) {
+      // A login-bound checkpoint can also cover a thread beyond the saved shell's bounded list.
+      // Once the Host answers, unlisted scopes need their own subscription's confirmation.
+      if (saved && !detail.slot && this.#canShowSaved(detail)) {
+        this.#installDetail(detail, saved, detail.transcript.getSnapshot().generation);
+      } else if (saved) detail.unconfirmed = { saved, generation: 0 };
+      else if (this.#startup && !detail.slot) detail.transcript.begin(++this.#generation, false);
+    }
+    if (this.#details.get(scopeKey(detail.scope)) === detail) this.#reconcile();
+  }
+
+  async #load(key: PersonalCacheScope) {
+    try {
+      return await this.cache!.load(key);
+    } catch {
+      return null;
+    }
   }
 
   #installDetail(detail: ObservedDetail, saved: DetailCheckpoint, generation: number) {
@@ -991,7 +1110,7 @@ export class ScopedPersonalStream {
         throughSequence: saved.cursor.afterSequence,
         snapshot: saved.state,
       },
-      this.#identity,
+      this.#readIdentity(),
     );
   }
 
@@ -1073,8 +1192,9 @@ export class ScopedPersonalStream {
         if ((!expanded && kept <= 2) || (kept <= retainedDetails && text <= retainedTextBudget))
           continue;
       }
-      if (detail.observers > 0) detail.transcript.begin(++this.#generation, false);
-      else {
+      if (detail.observers > 0) {
+        if (items.size) detail.transcript.begin(++this.#generation, false);
+      } else {
         this.#details.delete(key);
         this.#released?.();
       }
@@ -1094,13 +1214,15 @@ export class ScopedPersonalStream {
   }
 
   #key(scope: PersonalScope): PersonalCacheScope | undefined {
-    if (!this.#identity) return;
-    return { ...this.#identity, scopeKey: scopeKey(scope), format: personalCacheFormat };
+    const identity = this.#readIdentity();
+    if (!identity) return;
+    return { ...identity, scopeKey: scopeKey(scope), format: personalCacheFormat };
   }
 
   #cursor(scope: PersonalScope, through: string | null): PersonalResumeCursor | undefined {
-    if (!this.#identity || through === null) return;
-    return { ...this.#identity, scopeKey: scopeKey(scope), afterSequence: through };
+    const identity = this.#readIdentity();
+    if (!identity || through === null) return;
+    return { ...identity, scopeKey: scopeKey(scope), afterSequence: through };
   }
 
   #checkpoint(scope: PersonalScope, detail?: ObservedDetail) {

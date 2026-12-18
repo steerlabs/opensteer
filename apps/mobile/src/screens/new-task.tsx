@@ -1,12 +1,9 @@
 import { useDraftVersion } from "../thread/use-draft-version.js";
-import {
-  classifyClientFailure,
-  clientScopeKey,
-  type ClientConnection,
-} from "@opensteer/client/connections";
+import { classifyClientFailure, clientScopeKey } from "@opensteer/client/connections";
 import { clientIssue, clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
 import {
   useClientConnection,
+  useHostSelector,
   useHostSelectorWhen,
   useMainComputerAway,
   useWorkspaceWake,
@@ -14,10 +11,9 @@ import {
 } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
-import { notSent, notSentIssue } from "../ui/connection-live.js";
+import { notSentIssue } from "../ui/connection-live.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import {
-  emptyExecutionPreferences,
   isAbsoluteThreadFolder,
   normalizeThreadFolder,
   provisionalThreadTitle,
@@ -125,8 +121,6 @@ interface NewTaskProps {
   readonly groupId?: string | undefined;
   readonly onClearGroup?: () => void;
   readonly hostClient: HostClient | null;
-  /** The selected computer's connection while only its saved view is available. */
-  readonly savedConnection?: ClientConnection | null | undefined;
   /** The native editor can take focus without a touch, including from a keyboard. */
   readonly onEditorFocus?: (() => void) | undefined;
   /** Clears the drafted task folder so the task starts in Agent home instead. */
@@ -142,24 +136,28 @@ interface NewTaskProps {
   readonly topInset?: number | undefined;
   /** Home's composer: with nothing written, its circle starts Voice. */
   readonly voice?: boolean;
-  /** Whose saved view is on screen, until the Host has said who is signed in. */
-  readonly savedUserId?: UserId | null;
   /** Drawn as Home rather than beside a page. */
   readonly root?: HomeRoot | undefined;
 }
 
 /** The draft owns the native editor. Attaching its Host must not replace a focused field. */
 export function NewTaskPane(props: NewTaskProps): ReactNode {
-  const userId =
-    useHostSelectorWhen(props.hostClient, true, selectUserId, null) ?? props.savedUserId ?? null;
-  if (userId === null) {
+  const userId = useHostSelectorWhen(props.hostClient, true, selectUserId, null);
+  if (props.hostClient === null || userId === null) {
     return (
       <View style={styles.waiting}>
         <ActivityIndicator color={color.muted} />
       </View>
     );
   }
-  return <NewTask {...props} key={`${props.deploymentId}:${userId}`} userId={userId} />;
+  return (
+    <NewTask
+      {...props}
+      hostClient={props.hostClient}
+      key={`${props.deploymentId}:${userId}`}
+      userId={userId}
+    />
+  );
 }
 
 interface ComputerPick {
@@ -182,18 +180,14 @@ function draftExecution(
   );
 }
 
-function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
+function NewTask(
+  props: NewTaskProps & { readonly hostClient: HostClient; readonly userId: UserId },
+): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
   const drafts = client.drafts;
   const { deploymentId, hostClient, onClearFolder, onClearGroup, onStarted, userId } = props;
-  const snapshot = useHostSelectorWhen(
-    hostClient,
-    true,
-    selectNewTaskHost,
-    savedHost,
-    sameNewTaskHost,
-  );
+  const snapshot = useHostSelector(hostClient, selectNewTaskHost, sameNewTaskHost);
   const root = props.root ?? null;
   const draftId = homeDraftId;
   const draftKey = newTaskDraftKey(draftId);
@@ -213,9 +207,9 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   const normalizedAgentHome = agentHome ? normalizeThreadFolder(agentHome) : null;
   const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
   const text = draft?.text ?? "";
-  const connection = hostClient?.connection ?? props.savedConnection ?? null;
+  const connection = hostClient.connection;
   const state = useClientConnection(connection);
-  const scope = hostClient ? (state?.scope ?? null) : null;
+  const scope = state?.scope ?? null;
   const phase = state?.phase;
   const readyRevision = state?.readyRevision;
   const selectComputerName = useCallback(
@@ -317,7 +311,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       latestPick.current = nextPick;
       choose(nextPick);
       if (next !== null) {
-        void hostClient?.rememberExecution({ selection: next }).catch(noop);
+        void hostClient.rememberExecution({ selection: next }).catch(noop);
       }
     },
     [choose, hostClient, snapshot.environments, snapshot.executionPreferences, snapshot.harnesses],
@@ -327,8 +321,9 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   const away = useMainComputerAway(connection);
   // While Opensteer moves or is paused a new task waits and says so above the field.
   const hold = mainComputerHold(snapshot.mainComputer);
+  // Until the socket confirms a scope, we cannot judge the saved workspace owner.
   const wake = useWorkspaceWake(
-    hostClient,
+    scopeKey === null ? null : hostClient,
     selectedComputer,
     chosenEnvironmentId,
     scopeKey,
@@ -353,7 +348,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
     !places.reading && staged.items.every((item) => draftAttachmentPart(item) !== null);
   const blocker = away
     ? { choose: false, reason: away.title }
-    : hostClient === null
+    : scopeKey === null && phase !== "ready"
       ? null
       : wake
         ? wake.send && attachmentsReady
@@ -387,21 +382,6 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       committedText?: string,
     ): Promise<void> => {
       if (inFlight.current || (existing === null && wake && !wake.send)) return;
-      if (hostClient === null) {
-        const current = connection?.getSnapshot();
-        const issue = notSent("started", {
-          name: current?.name ?? computerName,
-          network: current?.network ?? "unknown",
-          target: "computer",
-        });
-        setLine(issueLine(issue, `not-started:${Date.now()}`));
-        return;
-      }
-      const ownedScope = hostClient.connection.getSnapshot().scope;
-      const ownerScope = clientScopeKey(ownedScope);
-      if (!ownedScope || !ownerScope || (existing && existing.ownerScope !== ownerScope)) return;
-      const isCurrent = () =>
-        clientScopeKey(hostClient.connection.getSnapshot().scope) === ownerScope;
       // Offline a new task isn't started: nothing is written down or sent,
       // and the draft stays where it is.
       const unsent = existing === null ? notSentIssue(hostClient, "started") : null;
@@ -409,6 +389,11 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
         setLine(issueLine(unsent, `not-started:${Date.now()}`));
         return;
       }
+      const ownedScope = hostClient.connection.getSnapshot().scope;
+      const ownerScope = clientScopeKey(ownedScope);
+      if (!ownedScope || !ownerScope || (existing && existing.ownerScope !== ownerScope)) return;
+      const isCurrent = () =>
+        clientScopeKey(hostClient.connection.getSnapshot().scope) === ownerScope;
       // The field's last keystroke can still be on its way to React: read what it holds now.
       const field = input.current;
       let words = (committedText ?? text).trim();
@@ -692,8 +677,6 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       aiSharing,
       chosenEnvironmentId,
       client,
-      computerName,
-      connection,
       confirmedOutsideFolder,
       target,
       deploymentId,
@@ -745,7 +728,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
         if (cleared) {
           releaseWorkspace();
           forgetDraftFiles(files, record.localUris ?? []);
-          if (hostClient && scope && record.ownerScope === scopeKey)
+          if (scope && record.ownerScope === scopeKey)
             void hostMessageOutbox(hostClient)
               ?.forgetHandoff(scope, record.idempotencyKey)
               .catch(noop);
@@ -755,7 +738,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       () => setLine(issueLine({ code: "storage-unavailable" }, record.idempotencyKey)),
     );
   };
-  const otherStart = hostClient && held === null ? savedStart : null;
+  const otherStart = held === null ? savedStart : null;
   const otherStartLine: ActionLineValue | null =
     otherStart && scopeKey
       ? {
@@ -794,10 +777,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
         }
       : null;
   const sent = held ?? starting ?? handedOff;
-  const status = homeComputerStatus(
-    selectedComputer,
-    hostClient === null ? "saved" : phase === "ready" ? "ready" : "offline",
-  );
+  const status = homeComputerStatus(selectedComputer, phase === "ready" ? "ready" : "offline");
   const contextLine =
     status || (selectedComputer && computers.options.length > 1) ? (
       <HomeContextLine
@@ -902,7 +882,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
 
   return (
     <FirstMessageComposer
-      attach={hostClient !== null}
+      attach
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
@@ -968,7 +948,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       text={starting === null ? text : ""}
       topInset={props.topInset}
     >
-      {sent !== null && hostClient !== null ? (
+      {sent !== null ? (
         <View style={styles.invitation}>
           <FirstMessageStarted
             hostClient={hostClient}
@@ -1002,19 +982,6 @@ function DraftUnsaved(): ReactNode {
   const { title, detail } = presentClientIssue({ code: "draft-unsaved" });
   return <Notice detail={detail ?? ""} title={title} tone="neutral" />;
 }
-
-const savedHost: ReturnType<typeof selectNewTaskHost> = {
-  accountsKnown: false,
-  canCreate: false,
-  agentHome: null,
-  environments: [],
-  executionPreferences: emptyExecutionPreferences,
-  executionResourcesLoaded: false,
-  executionResourcesUnreadable: false,
-  harnesses: [],
-  machines: [],
-  mainComputer: undefined,
-};
 
 function noop(): void {}
 

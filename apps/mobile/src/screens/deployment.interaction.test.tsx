@@ -73,25 +73,29 @@ vi.mock("./deployment-gate.js", () => ({
   useAttachedHost: () => state.host,
   DeploymentGate: () => <p>Gate</p>,
 }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: () => ({
-    accountSignOutRemoves: () => state.removal,
-    getSnapshot: () => ({ rows: state.rows }),
-    refreshDirectory: vi.fn(async () => undefined),
-    signInAccount: vi.fn(async () => undefined),
-    signOut: state.signOutDeployment,
-    signOutAccount: state.signOutAccount,
-  }),
-  useMobileState: () => ({
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({
     account: { account: state.account },
     rows: state.rows,
-  }),
-  useHostValue: <T,>(
-    host: HostClient | null,
-    select: (snapshot: HostSnapshot) => T,
-    fallback: T,
-  ) => (host === null ? fallback : select(host.getSnapshot())),
-}));
+  });
+  return {
+    useMobileClient: () => ({
+      accountSignOutRemoves: () => state.removal,
+      getSnapshot: () => ({ rows: state.rows }),
+      refreshDirectory: vi.fn(async () => undefined),
+      signInAccount: vi.fn(async () => undefined),
+      signOut: state.signOutDeployment,
+      signOutAccount: state.signOutAccount,
+    }),
+    useMobileSelector: (select: (value: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+    useHostValue: <T,>(
+      host: HostClient | null,
+      select: (snapshot: HostSnapshot) => T,
+      fallback: T,
+    ) => (host === null ? fallback : select(host.getSnapshot())),
+  };
+});
 vi.mock("../ui/notifications-context.js", () => ({
   useOptionalMobileNotifications: () => ({
     registration: { signOut: state.notificationSignOut },

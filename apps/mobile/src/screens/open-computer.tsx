@@ -2,7 +2,8 @@ import { clientIssue } from "@opensteer/client/feedback";
 import { accountSignInProviderLabel } from "@opensteer/core";
 import { useState, type ReactNode } from "react";
 import { ActivityIndicator, Modal, ScrollView, StyleSheet } from "react-native";
-import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import type { MobileClientState } from "../client/mobile-client.js";
+import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import { useOptionalMobileNotifications } from "../ui/notifications-context.js";
 import { ActionLine } from "../ui/action-line.js";
 import { AppText, DisplayTitle, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
@@ -16,15 +17,39 @@ import { signOutOfAccount } from "./phone-sign-out.js";
  * `displayFontScaleLimit`, where its widest word fits the narrowest phone. The link is the
  * client's; this sheet shows it, with its own progress and failure line.
  */
+interface OpenComputerSlice {
+  readonly pending: MobileClientState["pendingComputer"];
+  readonly accountAvailable: boolean;
+  readonly accountDetail: string | null;
+  readonly signingIn: boolean;
+  readonly signInHint: MobileClientState["signInHint"];
+}
+
+const selectOpenComputer = (state: MobileClientState): OpenComputerSlice => ({
+  pending: state.pendingComputer,
+  accountAvailable: state.account.account.available,
+  accountDetail: state.account.account.detail,
+  signingIn: state.accountSignIn !== null,
+  signInHint: state.signInHint,
+});
+
+const sameOpenComputer = (left: OpenComputerSlice, right: OpenComputerSlice): boolean =>
+  left.pending === right.pending &&
+  left.accountAvailable === right.accountAvailable &&
+  left.accountDetail === right.accountDetail &&
+  left.signingIn === right.signingIn &&
+  left.signInHint === right.signInHint;
+
 export function OpenComputer(): ReactNode {
   const client = useMobileClient();
   const notifications = useOptionalMobileNotifications();
   const cloudIds = useCloudComputerIds();
-  const { pendingComputer: pending, account, accountSignIn, signInHint } = useMobileState();
+  const { pending, accountAvailable, accountDetail, signingIn, signInHint } = useMobileSelector(
+    selectOpenComputer,
+    sameOpenComputer,
+  );
   const [failure, setFailure] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
-  // The client's, whichever screen started it: Home's "Sign in with … instead" included.
-  const signingIn = accountSignIn !== null;
   // An account with no Opensteer at all is the empty-account screen's to explain: it carries
   // the provider the Mac's link hinted and the way to sign in with it instead.
   if (pending === null || pending.status === "empty-account") return null;
@@ -59,7 +84,7 @@ export function OpenComputer(): ReactNode {
             ) : null}
             <PrimaryButton
               busy={signingIn}
-              disabled={!account.account.available || signingIn}
+              disabled={!accountAvailable || signingIn}
               label={signingIn ? "Signing in…" : "Sign in"}
               onPress={() =>
                 void run(
@@ -103,11 +128,11 @@ export function OpenComputer(): ReactNode {
             ) : null}
           </>
         )}
-        {failure || account.account.detail ? (
+        {failure || accountDetail ? (
           <ActionLine
             line={{
-              key: failure ?? account.account.detail ?? "",
-              text: failure ?? account.account.detail ?? "",
+              key: failure ?? accountDetail ?? "",
+              text: failure ?? accountDetail ?? "",
               tone: "muted",
             }}
           />

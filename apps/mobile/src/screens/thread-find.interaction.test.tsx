@@ -77,8 +77,18 @@ vi.mock("@react-navigation/native", () => ({
   },
   useNavigation: () => ({ dispatch: harness.dispatch, goBack: harness.goBack }),
 }));
+vi.mock("./deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(
+    () => harness.selection.hostClient,
+  ),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
 vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileState: () => ({ selection: harness.selection }),
+  useMobileSelector: (select: (state: unknown) => unknown) =>
+    select({ rows: [{ deploymentId: "dep" }], selection: harness.selection }),
 }));
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -96,6 +106,7 @@ vi.mock("../ui/screen.js", () => ({
 vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 
 const { ThreadFindScreen } = await import("./thread-find.js");
+const { heldConnection } = await import("../../test-support/gate-mocks.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const roots: Root[] = [];
@@ -148,7 +159,10 @@ describe("Find in conversation", () => {
       ],
       window: { nextBefore: null },
     }));
-    harness.selection = { deploymentId: "dep", hostClient: { searchThreadMessages } };
+    harness.selection = {
+      deploymentId: "dep",
+      hostClient: { connection: heldConnection(), searchThreadMessages },
+    };
     const container = render();
     const list = container.firstElementChild!;
     expect(list.hasAttribute("data-list")).toBe(true);
@@ -182,5 +196,35 @@ describe("Find in conversation", () => {
       },
       type: "POP_TO",
     });
+  });
+
+  it("says a search was not made while offline, and makes it once the connection returns", async () => {
+    const searchThreadMessages = vi.fn(async () => ({
+      messages: [],
+      window: { nextBefore: null },
+    }));
+    const hostClient = { connection: heldConnection("recovering"), searchThreadMessages };
+    harness.selection = { deploymentId: "dep", hostClient };
+    const container = render();
+    const field = container.querySelector<HTMLInputElement>('[aria-label="Find in conversation"]')!;
+    const submit = () =>
+      act(async () => {
+        field.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
+      });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        field,
+        "ferry",
+      );
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await submit();
+    expect(searchThreadMessages).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Not searched. You're offline.");
+    expect(container.textContent).not.toContain("Couldn't search");
+    hostClient.connection = heldConnection();
+    await submit();
+    expect(searchThreadMessages).toHaveBeenCalledOnce();
+    expect(container.textContent).not.toContain("Not searched");
   });
 });

@@ -46,7 +46,7 @@ import {
 import { useHostSelector } from "@opensteer/client/react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { tabRoute } from "../browser/surface-route.js";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Linking, Platform, StyleSheet, View } from "react-native";
 import { ComputerSetupApprovals } from "../computers/computer-app-approval.js";
 import {
@@ -70,7 +70,8 @@ import { RemoteIphoneAppsBlock } from "../iphone-apps/remote-iphone-apps-block.j
 import { resetToDeployments } from "../navigation-ref.js";
 import { notDone, readLine, settingsFooter, useScreenAction } from "../ui/client-feedback.js";
 import { space } from "../theme.js";
-import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import type { MobileClientState } from "../client/mobile-client.js";
+import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import { wantsAlerts } from "../notifications/push-registration.js";
 import { useMobileNotifications, usePushRegistration } from "../ui/notifications-context.js";
 import { confirmDestructive } from "./confirm.js";
@@ -132,7 +133,12 @@ function DevicePage(props: {
 }): ReactNode {
   const navigation = useNavigation();
   const client = useMobileClient();
-  const { rows } = useMobileState();
+  const selectDeploymentName = useCallback(
+    ({ rows }: MobileClientState) =>
+      rows.find((row) => row.deploymentId === props.deploymentId)?.name ?? "Opensteer",
+    [props.deploymentId],
+  );
+  const deploymentName = useMobileSelector(selectDeploymentName);
   const home = usePhoneHome({
     exposure: useHostSelector(props.hostClient, selectHomeExposure),
     homeKind: useHostSelector(props.hostClient, selectHomeKind),
@@ -352,8 +358,6 @@ function DevicePage(props: {
   };
 
   const agents = deviceAgents(machine, { homeKind });
-  const deploymentName =
-    rows.find((row) => row.deploymentId === props.deploymentId)?.name ?? "Opensteer";
   const opensteer = opensteerOn(deploymentName);
   const view =
     apps.data === null || thisDevice

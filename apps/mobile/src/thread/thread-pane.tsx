@@ -13,6 +13,7 @@ import { useOutboxTranscript } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
 import { useConnectionReady, useShowsLive } from "../ui/connection-live.js";
+import { ConnectionGate } from "../ui/connection-gate.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { UnavailableState } from "../ui/unavailable-state.js";
 import { MessageDeliveryContext, type MessageDeliveryControls } from "./message-delivery.js";
@@ -238,6 +239,9 @@ function selectThreadStructure(view: ThreadTranscriptSnapshot) {
     moreTools: view.moreTools,
     moreNodes: view.moreNodes,
     moreRequests: view.moreRequests,
+    // No transcript has been installed, saved or live: an empty list says nothing of the task yet.
+    opening: !view.synchronized && (view.cuts ?? 0) === 0,
+    savedStateRead: view.savedStateRead === true,
   };
 }
 
@@ -255,7 +259,9 @@ function sameThreadStructure(
     left.hasMore === right.hasMore &&
     left.moreTools === right.moreTools &&
     left.moreNodes === right.moreNodes &&
-    left.moreRequests === right.moreRequests
+    left.moreRequests === right.moreRequests &&
+    left.opening === right.opening &&
+    left.savedStateRead === right.savedStateRead
   );
 }
 
@@ -640,6 +646,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const connectionLive = useShowsLive(props.hostClient.connection);
   const live = threadDetail.synchronized && connectionLive && environment?.status === "connected";
   const connectionReady = useConnectionReady(props.hostClient.connection);
+  // Nothing of this task is on this phone, and nothing can be read until there is a connection.
+  const unsaved = threadDetail.opening && threadDetail.savedStateRead && !connectionReady;
   // A failed read is asked again once the connection is back; it says nothing until then.
   const subscribeConnection = useCallback(
     (listener: () => void) => hostClient.connection.subscribe(listener),
@@ -1432,10 +1440,12 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         time: place?.time ?? null,
       };
     });
-    if (indicator !== null) rows.push({ indicator, key: "working", kind: "working" });
+    // A task with nothing to draw but its own row's "Working" says why it is empty instead.
+    if (indicator !== null && !(unsaved && rows.length === 0))
+      rows.push({ indicator, key: "working", kind: "working" });
     // Spaced as if the held turn were drawn, so drawing it later changes nothing below it.
     return heldHead === 0 ? rows : rows.slice(heldHead);
-  }, [conversational, drawn, groups, heldHead, indicator, outcomes, viewerUserId]);
+  }, [conversational, drawn, groups, heldHead, indicator, outcomes, unsaved, viewerUserId]);
   useLayoutEffect(() => {
     const position = above.current;
     position.rows = items;
@@ -1771,14 +1781,19 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     [besidePage, deploymentId, navigation, threadId],
   );
   // Beside a page, before anything has been said, the page is the subject.
-  const lookupLoading = snapshot.lookup === "loading";
+  const opening = threadDetail.opening || snapshot.lookup === "loading";
   const hasWaiting = Boolean(waiting?.length);
+  const { connection } = hostClient;
   const listEmpty = useMemo(
     () =>
-      !besidePage && (lookupLoading || !hasWaiting) ? (
-        <EmptyThread loading={lookupLoading} voice={voiceThread} />
+      unsaved || (opening && !besidePage) ? (
+        <View style={styles.opening}>
+          <ThreadOpening connection={connection} unsaved={unsaved} voice={voiceThread} />
+        </View>
+      ) : !besidePage && !hasWaiting ? (
+        <EmptyThread voice={voiceThread} />
       ) : undefined,
-    [besidePage, hasWaiting, lookupLoading, voiceThread],
+    [besidePage, connection, hasWaiting, opening, unsaved, voiceThread],
   );
 
   const onAnchorReleased = props.onAnchorReleased;
@@ -1796,14 +1811,16 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     // connection's to explain, and the gate does, or the read is under way. Its way
     // out is the page's own Back or the companion's Close, and it leaves on its own.
     if (snapshot.lookup === "missing") return <UnavailableState />;
-    if (!connectionReady)
+    if (snapshot.lookup !== "failed" || !connectionReady)
       return (
-        <ConnectionRouteGate
+        <ThreadOpening
           connection={hostClient.connection}
-          secondary={{ label: "Back", onPress: onGone }}
+          onBack={onGone}
+          unsaved={!connectionReady}
+          voice={false}
         />
       );
-    return snapshot.lookup === "failed" ? (
+    return (
       <View style={[styles.centred, sides]}>
         <ActionLine
           line={issueLine({ code: "read-failed", resource: "this task" }, "lookup", {
@@ -1812,7 +1829,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           })}
         />
       </View>
-    ) : null;
+    );
   }
 
   const disabledReason =
@@ -1851,6 +1868,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                 paddingLeft={sides.paddingLeft}
                 paddingRight={sides.paddingRight}
                 data={items}
+                fill={items.length === 0 && (unsaved || opening)}
                 keyboardDismissMode="interactive"
                 keyboardShouldPersistTaps="handled"
                 keyExtractor={transcriptItemKey}
@@ -2250,6 +2268,7 @@ const TranscriptRowItem = memo(function TranscriptRowItem(props: {
 const TranscriptList = memo(function TranscriptList({
   clearance,
   contentTop,
+  fill,
   indicatorTop,
   listRef,
   paddingLeft,
@@ -2258,6 +2277,8 @@ const TranscriptList = memo(function TranscriptList({
 }: FlatListProps<TranscriptItem> & {
   clearance: number;
   contentTop: number;
+  /** The empty list is the gate's whole room, which still scrolls where that room is short. */
+  fill: boolean;
   indicatorTop: number;
   listRef: React.RefObject<FlatList<TranscriptItem> | null>;
   paddingLeft: number;
@@ -2269,8 +2290,9 @@ const TranscriptList = memo(function TranscriptList({
       paddingRight,
       paddingBottom: clearance + space[16],
       paddingTop: contentTop,
+      ...(fill ? { flexGrow: 1 } : {}),
     }),
-    [clearance, contentTop, paddingLeft, paddingRight],
+    [clearance, contentTop, fill, paddingLeft, paddingRight],
   );
   const scrollIndicatorInsets = useMemo(
     () => ({ bottom: clearance, top: indicatorTop }),
@@ -2440,16 +2462,32 @@ function sameEntries(left: readonly object[], right: readonly object[]): boolean
   return left.length === right.length && left.every((entry, index) => entry === right[index]);
 }
 
-/** Opening reads back past turns it does not draw, so "nothing yet" waits for that. */
-function EmptyThread(props: { readonly loading: boolean; readonly voice: boolean }): ReactNode {
-  if (props.loading)
+/**
+ * A task whose messages aren't here: on their way, said in one quiet line only once that takes a
+ * moment, or not saved on this phone and out of reach, with the way to try again. Both stand in
+ * the same place, so a connection that comes back goes from one to the other to the messages.
+ */
+function ThreadOpening(props: {
+  readonly connection: HostClient["connection"];
+  readonly onBack?: () => void;
+  readonly unsaved: boolean;
+  readonly voice: boolean;
+}): ReactNode {
+  if (!props.unsaved)
     return (
-      <View style={styles.empty}>
-        <AppText role="secondary" tone="muted">
-          Loading messages…
-        </AppText>
-      </View>
+      <ConnectionGate detail="Loading messages…" stateKey="loading" symbol={null} title={null} />
     );
+  return (
+    <ConnectionRouteGate
+      connection={props.connection}
+      missing={`This ${props.voice ? "conversation" : "task"} isn't saved on this phone, so it needs a connection to open.`}
+      secondary={props.onBack ? { label: "Back", onPress: props.onBack } : null}
+    />
+  );
+}
+
+/** A task nothing has been said in yet. */
+function EmptyThread(props: { readonly voice: boolean }): ReactNode {
   return (
     <View style={styles.empty}>
       <DisplayTitle size="small">
@@ -2468,6 +2506,7 @@ const styles = StyleSheet.create({
   body: { flex: 1 },
   centred: { flex: 1, gap: space[12], justifyContent: "center" },
   empty: { gap: space[12], paddingVertical: space[48] },
+  opening: { flexGrow: 1, minHeight: 320 },
   header: { gap: space[8] },
   requester: {
     alignItems: "center",

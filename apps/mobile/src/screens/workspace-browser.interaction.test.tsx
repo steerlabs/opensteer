@@ -263,14 +263,18 @@ vi.mock("@opensteer/client/react", async () => {
     },
   };
 });
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useHostValue: () => 0,
-  useMobileClient: () => ({ drafts: state.drafts }),
-  useMobileState: () => ({
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({
     selection: { deploymentId: state.deploymentId, hostClient: state.hostClient },
-  }),
-  useSelectedHostClient: () => null,
-}));
+  });
+  return {
+    useHostValue: () => 0,
+    useMobileClient: () => ({ drafts: state.drafts }),
+    useMobileSelector: (select: (value: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+    useSelectedHostClient: () => null,
+  };
+});
 vi.mock("../sidebar/sidebar-context.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../sidebar/sidebar-context.js")>()),
   useSidebarControl: () => ({ close: vi.fn(), open: state.openSidebar }),

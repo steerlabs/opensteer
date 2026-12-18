@@ -86,6 +86,13 @@ vi.mock("@expo/ui/community/menu", () => ({
   MenuView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
+vi.mock("./deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => state.hostClient),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({ openDeployment: vi.fn() }),
   useMobileState: () => ({

@@ -45,10 +45,14 @@ vi.mock("./deployment-gate.js", () => ({
   useAttachedHost: () => state.host,
   DeploymentGate: () => null,
 }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: () => ({}),
-  useMobileState: () => ({ rows: [] }),
-}));
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({ rows: [] });
+  return {
+    useMobileClient: () => ({}),
+    useMobileSelector: (select: (value: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 vi.mock("../computers/home-kind.js", () => ({
   selectHomeExposure: () => undefined,
   selectHomeKind: () => undefined,

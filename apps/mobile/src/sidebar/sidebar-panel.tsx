@@ -3,9 +3,9 @@ import { useWorkspaceSidebar } from "../voice/workspace-sidebar.js";
 import { earlierCallsLabel } from "@opensteer/client/voice";
 import { useVoiceAction } from "../voice/use-voice-action.js";
 import { useListScrolling } from "../lib/use-list-scrolling.js";
-import { useShowsLive } from "../ui/connection-live.js";
+import { retryConnection, useConnectionLine, useShowsLive } from "../ui/connection-live.js";
 import type { MobileClientState } from "../client/mobile-client.js";
-import { presentClientIssue } from "@opensteer/client/feedback";
+import { clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -23,7 +23,7 @@ import {
   type SidebarBlocks,
 } from "./phone-tree.js";
 import { useTaskOrigins } from "../threads/use-task-origins.js";
-import { SavedTasks } from "./saved-tasks.js";
+import { deploymentStatusDetail } from "../client/deployment-rows.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import {
   doneTaskList,
@@ -93,12 +93,7 @@ import {
   space,
   touchTarget,
 } from "../theme.js";
-import {
-  useHostUserId,
-  useMobileClient,
-  useMobileSelector,
-  useSavedSurface,
-} from "../ui/mobile-client-context.js";
+import { useHostUserId, useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import {
   plainTaskTextInset,
   setTaskDone,
@@ -249,6 +244,52 @@ function useSidebarModel(
   return useSyncExternalStore(subscribe, read, read);
 }
 
+const selectSelection = (state: MobileClientState) => state.selection;
+
+/** Explain the empty task area without taking over the route or its connection pill. */
+function TaskConnection({ deploymentId }: { deploymentId: string }): ReactNode {
+  const client = useMobileClient();
+  const selection = useMobileSelector(selectSelection);
+  const current = selection.deploymentId === deploymentId;
+  const row = current ? selection.row : null;
+  const connection = (current ? selection.session?.connection : null) ?? null;
+  const line = useConnectionLine(connection, row?.name);
+  // A row that owes a sign-in or a repair says so itself; otherwise the connection speaks.
+  const owed = row && (row.signIn || row.verification || !connection);
+  const title = (owed ? deploymentStatusDetail(row) : null) || line;
+  const retry = () => {
+    if (connection && !row?.verification && !row?.signIn) retryConnection(connection);
+    else if (current) void client.retrySelection().catch(() => undefined);
+    else void client.select(deploymentId).catch(() => undefined);
+  };
+  return (
+    <View style={styles.connection}>
+      <AppText role="secondary" tone="muted">
+        {title}
+      </AppText>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={clientIssueActions.retry}
+        onPress={retry}
+        style={styles.retry}
+      >
+        <AppText role="secondaryMedium">{clientIssueActions.retry}</AppText>
+      </Pressable>
+    </View>
+  );
+}
+
+const sameFooterMobile = (
+  left: {
+    readonly account: MobileClientState["account"]["account"];
+    readonly status: FooterStatus | null;
+  },
+  right: {
+    readonly account: MobileClientState["account"]["account"];
+    readonly status: FooterStatus | null;
+  },
+): boolean => left.account === right.account && sameFooterStatus(left.status, right.status);
+
 /** The person and any problem status for the drawer footer, held across unrelated updates. */
 function useFooterIdentity(
   deploymentId: string | null,
@@ -264,10 +305,7 @@ function useFooterIdentity(
     },
     [deploymentId],
   );
-  const mobile = useMobileSelector(
-    selectMobile,
-    (left, right) => left.account === right.account && sameFooterStatus(left.status, right.status),
-  );
+  const mobile = useMobileSelector(selectMobile, sameFooterMobile);
   const subscribe = useCallback(
     (listener: () => void) => hostClient?.subscribe(listener) ?? (() => undefined),
     [hostClient],
@@ -389,12 +427,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   );
   const hostClient = useMobileSelector(selectHost);
   const live = useShowsLive(hostClient?.connection ?? null);
-  const savedTasks = useSavedSurface(deploymentId, "tasks");
-  const model = useSidebarModel(
-    savedTasks.source !== "saved" ? hostClient : null,
-    selectedThreadId,
-    props.shelves,
-  );
+  const model = useSidebarModel(hostClient, selectedThreadId, props.shelves);
   const rail = props.rail === true && !docked;
   const rtl = I18nManager.isRTL;
   const duoBarInset = useDuoBottomBarInset();
@@ -775,11 +808,9 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         ),
       // Tasks asking something carry their own amber dot.
       needsYou: null,
-      // Pinned, Recent and the person’s groups, or what stands in for them while the
-      // Host's tasks are saved or still on their way.
       tasks: (exclude, nested) => {
-        const saved = savedTasks.source === "saved";
-        if (loaded === null && !saved && !waitingModel) return null;
+        if (hostClient === null)
+          return deploymentId === null ? null : <TaskConnection deploymentId={deploymentId} />;
         const omitted = exclude?.length ? new Set(exclude) : null;
         const { pinned, rest } = loaded
           ? taskSections(
@@ -822,11 +853,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         );
         return (
           <View>
-            {saved ? (
-              <Arrive order={3} progress={progress} style={styles.saved}>
-                <SavedTasks tasks={savedTasks.content} capturedAt={savedTasks.capturedAt} />
-              </Arrive>
-            ) : null}
             {waitingModel ? (
               <Arrive order={3} progress={progress} style={styles.loading}>
                 <PlaceholderRows />
@@ -980,7 +1006,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       movedCount,
       progress,
       rowArrives,
-      savedTasks,
       shown,
       taskRow,
       waitingModel,
@@ -1650,7 +1675,8 @@ const styles = StyleSheet.create({
     width: touchTarget,
   },
   roundPressed: { ...material.quiet, transform: [{ scale: 0.94 }] },
-  saved: { paddingHorizontal: space[12], paddingTop: space[16] },
+  connection: { paddingHorizontal: space[12], paddingTop: space[16] },
+  retry: { justifyContent: "center", minHeight: touchTarget },
   scheduled: { marginTop: 0, paddingStart: plainTaskTextInset },
   scroll: { flex: 1 },
 });

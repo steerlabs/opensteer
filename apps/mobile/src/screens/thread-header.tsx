@@ -11,7 +11,6 @@ import { enterTopLevel } from "../top-level.js";
 import { ThreadMenu, ThreadMenuChevron } from "../thread/thread-menu.js";
 import { useAssignmentStopLine } from "../thread/reviewed-stop.js";
 import { ThreadName, ThreadSubtitle } from "../thread/thread-subtitle.js";
-import { AppText } from "../ui/primitives.js";
 import { BarControl } from "../ui/bar-control.js";
 import { useBarTitleWidth } from "../ui/bar-title.js";
 import { barOverContentOptions } from "../ui/bar-over-content.js";
@@ -90,11 +89,6 @@ export function useThreadHeader(props: {
   readonly deploymentId: string;
   /** What the bar says while no current header has been reported. */
   readonly fallbackTitle: string;
-  readonly savedSubtitle?: {
-    readonly label: string;
-    readonly capturedAt: string;
-    readonly onRetry?: () => void;
-  };
   /** The pane's header values, scoped by `useScopedThreadHeader`. */
   readonly header: ThreadHeaderState | null;
   /** The attached Host, or null while the screen is waiting for one. */
@@ -103,51 +97,35 @@ export function useThreadHeader(props: {
 }): void {
   const navigation = useNavigation();
   const glass = useLiquidGlass();
-  const { deploymentId, fallbackTitle, header, hostClient, threadId, savedSubtitle } = props;
+  const { deploymentId, fallbackTitle, header, hostClient, threadId } = props;
   useLayoutEffect(() => {
     const attached = hostClient !== null && threadId !== null;
     navigation.setOptions({
-      ...(attached && header !== null && !savedSubtitle ? {} : trailingOptions(null)),
+      ...(attached && header !== null ? {} : trailingOptions(null)),
       ...barOverContentOptions(glass),
       headerTransparent: true,
       // Both keys are always written: the navigator merges options, so a title
       // left out would keep whatever an earlier header put there.
-      ...(savedSubtitle
-        ? {
+      ...(header === null || hostClient === null || threadId === null
+        ? { headerTitle: fallbackTitle, title: fallbackTitle }
+        : {
             headerTitle: () => (
-              <View
-                accessibilityLabel={`${fallbackTitle}. Saved view, last updated ${savedSubtitle.capturedAt}.`}
-              >
-                <AppText role="title">{fallbackTitle}</AppText>
-                <ThreadSubtitle
-                  connectionLabel={savedSubtitle.label}
-                  onRetry={savedSubtitle.onRetry}
-                  task={null}
-                />
-              </View>
+              <ThreadTitle
+                {...header}
+                deploymentId={deploymentId}
+                threadId={threadId}
+                hostClient={hostClient}
+                onOpenThread={(id) =>
+                  navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId: id }))
+                }
+              />
             ),
-            title: fallbackTitle,
-          }
-        : header === null || hostClient === null || threadId === null
-          ? { headerTitle: fallbackTitle, title: fallbackTitle }
-          : {
-              headerTitle: () => (
-                <ThreadTitle
-                  {...header}
-                  deploymentId={deploymentId}
-                  threadId={threadId}
-                  hostClient={hostClient}
-                  onOpenThread={(id) =>
-                    navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId: id }))
-                  }
-                />
-              ),
-              // The route keeps a plain name as well: it is what a back control
-              // on the screen above this one has to say.
-              title: header.title,
-            }),
+            // The route keeps a plain name as well: it is what a back control
+            // on the screen above this one has to say.
+            title: header.title,
+          }),
     });
-  }, [deploymentId, fallbackTitle, glass, header, hostClient, navigation, threadId, savedSubtitle]);
+  }, [deploymentId, fallbackTitle, glass, header, hostClient, navigation, threadId]);
 }
 
 /**

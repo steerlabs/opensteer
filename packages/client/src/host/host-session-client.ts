@@ -51,7 +51,11 @@ import {
 import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PersonalShellStore } from "./personal-shell-store.js";
 import { PersonalResourceReads, type ResourceInterest } from "./personal-resource-reads.js";
-import { savedStartWaitMs, ScopedPersonalStream } from "./scoped-personal-stream.js";
+import {
+  savedStartWaitMs,
+  ScopedPersonalStream,
+  type SavedStartPolicy,
+} from "./scoped-personal-stream.js";
 import type { ClientCommandInput } from "./device-commands.js";
 import type { HostClient } from "./client.js";
 import {
@@ -79,7 +83,6 @@ import type { AgentConnectionId, AgentLive } from "@opensteer/core";
 import type { PersonShowMessage, PluginEngineStateView } from "@opensteer/protocol";
 import { sharedDisplayStreams } from "../integrations/phone-display-stream.js";
 import { BrowserPasskeys, type BrowserPasskeyPort } from "./browser-passkeys.js";
-import { emptySavedViewReadiness } from "./saved-host-view.js";
 import { BrowserEditingStore } from "./browser-editing.js";
 import { BrowserPreferences } from "./browser-preferences.js";
 import type { HostCapability as AuthorityHostCapability } from "@opensteer/deployment-authority";
@@ -259,6 +262,8 @@ export interface HttpHostClientOptions {
   readonly assetRoute?: AssetRoute;
   readonly desktopMedia?: boolean;
   readonly streamCache?: PersonalStreamCache;
+  /** Only use "immediate" with storage bound to the locally held login. Defaults to "after-confirmation". */
+  readonly savedStart?: SavedStartPolicy;
   readonly cacheDeploymentId?: string;
   readonly passkeys?: BrowserPasskeyPort;
   /** How this device proves the person present when the Home asks (`presence.ts`). */
@@ -339,6 +344,7 @@ export class HttpHostClient {
   readonly rpc: HostApiClient;
   readonly #baseUrl: URL;
   readonly #stream: ScopedPersonalStream;
+  readonly initialSavedState?: Promise<void>;
   readonly #prepareSocket: HttpHostClientOptions["prepareSocket"];
   readonly #currentApiVersion: HttpHostClientOptions["currentApiVersion"];
   #probe: { nonce: string; finish(): void; abort(): void } | undefined;
@@ -789,6 +795,9 @@ export class HttpHostClient {
     } catch {
       auth = null;
     }
+    // Native images bypass the Host transport. A mobile route without a
+    // verified, cached header cannot supply a preview yet.
+    if (this.initialSavedState && !auth) return null;
     return {
       uri,
       ...(auth ? { headers: { Authorization: auth } } : {}),
@@ -888,7 +897,6 @@ export class HttpHostClient {
   readonly #threadDeployment = new Map<string, string>();
   #viewerGeneration = 0;
   #sessionGeneration = 0;
-  #savedViewReadiness = emptySavedViewReadiness();
   readonly #notificationListeners = new Set<(notification: NotificationView) => void>();
   readonly #pluginChangeListeners = new Set<
     (message: { type: "host.plugins-changed" } & PluginChange) => void
@@ -980,7 +988,9 @@ export class HttpHostClient {
       apply: (pages, revision) => this.#applyResource(pages, revision),
       // Signed out, nothing can be read; signing in attaches, which reads what is watched.
       canRead: () =>
-        this.#visibility !== "background" && this.#snapshot.session !== "authentication-required",
+        this.#visibility !== "background" &&
+        this.#snapshot.session !== "authentication-required" &&
+        (options.savedStart !== "immediate" || this.#stream.ready),
       watchChanged: () => this.#stream.watchResources(),
       // Rows stay on screen; the inventory is only no longer known to be complete.
       behind: (kind) => kind === "tab" && this.#tabs.markInventoryStale(),
@@ -1006,7 +1016,10 @@ export class HttpHostClient {
       options.cacheDeploymentId,
       () => this.#sweepSoon(),
       () => this.#capabilities?.includes("transcript-deferred-work-v1") === true,
+      undefined,
+      options.savedStart,
     );
+    if (options.savedStart === "immediate") this.initialSavedState = this.#stream.restore();
     this.browserPasskeys = new BrowserPasskeys(options.passkeys);
     this.iphoneSetup = options.iphoneSetup
       ? createIphoneSetupPort(options.iphoneSetup, (command) => this.dispatch(command))
@@ -1054,7 +1067,9 @@ export class HttpHostClient {
       return (
         origin === undefined ||
         (origin.sessionGeneration === this.#sessionGeneration &&
-          origin.sessionId === this.#snapshot.sessionId)
+          // A local shell landing during a request cannot overrule a refusal from the Host.
+          (origin.sessionId === this.#snapshot.sessionId ||
+            (origin.sessionId === undefined && this.#stream.showingSavedStart)))
       );
     };
     this.rpc = createHttpHostApiClient({
@@ -1168,7 +1183,6 @@ export class HttpHostClient {
     this.#snapshot = {
       ...this.#snapshot,
       network: this.#network,
-      savedViewReadiness: this.#savedViewReadiness,
       ...this.#flags.snapshot,
     };
     this.#visibility = lifecycle?.visibility ?? "foreground";
@@ -2098,6 +2112,7 @@ export class HttpHostClient {
     if (!sameSession) {
       this.#sessionGeneration++;
       this.#admittedSession = null;
+      if (this.initialSavedState) this.connection.setLocalScope(null);
     }
     clearRunPageViews(this);
     clearRunPlacePictures(this);
@@ -2451,9 +2466,16 @@ export class HttpHostClient {
       }
     }
     if (doneMoves.length) this.#moveDone(doneMoves, state.through);
+    // Native avatar views fetch this URL directly, outside the Host transport.
+    const user =
+      this.#stream.showingSavedStart && session?.user.image
+        ? { ...session.user, image: null }
+        : session?.user;
     if (
       session &&
-      (this.#snapshot.user?.id !== session.user.id ||
+      user &&
+      (this.#snapshot.user?.id !== user.id ||
+        (this.initialSavedState && this.#snapshot.user.image !== user.image) ||
         this.#snapshot.sessionId !== session.sessionId ||
         this.#snapshot.role !== session.role ||
         !sameCapabilities(this.#snapshot.can, session.can))
@@ -2464,12 +2486,16 @@ export class HttpHostClient {
         ...(session.role ? { role: session.role } : {}),
         deploymentId: shell.deploymentId,
         deploymentShape: { kind: "personal" },
-        user: session.user,
+        user,
         can: session.can,
         session: "authenticated",
         sessionId: session.sessionId,
         sessionSurface: session.sessionSurface,
       });
+      // Local storage can be opened before the Host answers. Only #connectionAdmit
+      // records an admitted session and makes delivery possible.
+      if (this.#stream.showingSavedStart && this.#clientScope)
+        this.connection.setLocalScope(this.#clientScope());
     }
     const mainComputerChanged =
       JSON.stringify(this.#snapshot.mainComputer) !== JSON.stringify(shell.mainComputer);
@@ -2499,8 +2525,6 @@ export class HttpHostClient {
               replaced ? undefined : { tasks: old?.tasks, changes: state.taskChanges },
             )
           : undefined;
-      if (state.synchronized && !this.#savedViewReadiness.tasksReady)
-        this.#savedViewReadiness = { tasksReady: true };
       // The rows carrying the Home's answer and the placement they settle publish together.
       if (taskLists) this.#settleTaskPlacements(state.through);
       this.#update(
@@ -5691,7 +5715,7 @@ export class HttpHostClient {
       if (scope && scopeKey && sessionId) {
         this.#admittedSession = { scopeKey, sessionId };
         attempt.acceptScope(scope);
-      }
+      } else if (this.initialSavedState) this.connection.setLocalScope(null);
       if (attempt.signal.aborted) return;
       attempt.admit?.(lease);
       ready.resolve(lease);
@@ -5853,9 +5877,9 @@ export class HttpHostClient {
     if (this.#visibility === "foreground") this.#resumeForeground();
     await this.#prepareSocket?.();
     attempt.signal.throwIfAborted();
-    // The saved state is read while the socket opens; the attach reply decides whether it is ours.
-    // Storage never holds the attach: past a short wait the socket attaches without a cursor, and
-    // a read that lands later is dropped.
+    // Join the construction-time read, or start it now for clients that wait for confirmation.
+    // Past a short wait the socket attaches without a cursor. A late local cut can
+    // still be shown if the socket disconnects before confirming a viewer.
     const restored = this.#stream.restore().catch(() => undefined);
     let handshakeFailed = false;
     const failed = (error = new HostTransportError("unreachable"), reason?: string) => {
@@ -6355,8 +6379,6 @@ export class HttpHostClient {
   #update(snapshot: HostSnapshot, projectThreadState = false): void {
     if (this.#disposed) return;
 
-    if (snapshot.session !== "authenticated" && this.#savedViewReadiness.tasksReady)
-      this.#savedViewReadiness = emptySavedViewReadiness();
     if (!this.#flags.taskFamily && Object.keys(snapshot.threadAutomations).length > 0)
       snapshot = { ...snapshot, threadAutomations: {} };
     const tabRows = this.#tabs.rows;
@@ -6509,7 +6531,6 @@ export class HttpHostClient {
     }
     this.#snapshot = {
       ...snapshot,
-      savedViewReadiness: this.#savedViewReadiness,
       taskPlacements: this.#taskPlacementView,
       ...this.#flags.snapshot,
       network: this.#network,
@@ -6651,7 +6672,6 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     environments: [],
     executionPreferences: emptyExecutionPreferences,
     harnesses: [],
-    savedViewReadiness: emptySavedViewReadiness(),
 
     voiceThreadId: null,
 

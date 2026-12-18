@@ -101,6 +101,13 @@ vi.mock(
   "../ui/placeholder.js",
   async () => (await import("../../test-support/action-line-mocks.js")).placeholder,
 );
+vi.mock("./deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => harness.hostClient),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
 vi.mock("../ui/mobile-client-context.js", () => ({
   useHostUserId: () => null,
   useMobileState: () => ({
@@ -473,6 +480,24 @@ describe("Run details", () => {
     );
     press(sheet, "Close");
     expect(harness.goBack).toHaveBeenCalled();
+  });
+
+  it("waits for a connection for run details it does not hold, and keeps the ones it does", () => {
+    const away = { connection: "offline", network: "offline" } as const;
+    const host = fakeHost({ ...snapshotWith([]), ...away });
+    const sheet = activity(`turn:run:${runA}`);
+    expect(sheet.querySelector('[data-testid="connection-gate"]')?.textContent).toContain(
+      "aren't saved on this phone",
+    );
+    expect(sheet.textContent).not.toContain("can't be shown");
+    press(sheet, "Close");
+    expect(harness.goBack).toHaveBeenCalledOnce();
+    host.move(snapshotWith(answered));
+    expect(sheet.querySelector('[data-testid="connection-gate"]')).toBeNull();
+    const shown = sheet.textContent;
+    expect(shown).toContain("Run details");
+    host.move({ ...snapshotWith(answered), ...away });
+    expect(sheet.querySelector('[data-testid="connection-gate"]')).toBeNull();
   });
 
   it("stays on a reply a message joined while the reply's next step arrives", () => {

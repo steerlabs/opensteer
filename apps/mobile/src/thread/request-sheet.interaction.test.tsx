@@ -253,10 +253,21 @@ vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: vi.fn(),
-  useMobileState: vi.fn(),
-}));
+vi.mock("../screens/deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => null),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
+vi.mock("../ui/mobile-client-context.js", () => {
+  const useMobileState = vi.fn();
+  return {
+    useMobileClient: vi.fn(),
+    useMobileSelector: (select: (state: unknown) => unknown) => select(useMobileState()),
+    useMobileState,
+  };
+});
 vi.mock("@react-navigation/native", () => ({
   StackActions: {
     push: (name: string, params: object) => ({ payload: { name, params }, type: "PUSH" }),
@@ -2193,6 +2204,53 @@ describe("RequestSheetScreen opened from a link", () => {
       payload: { name: "AgentView", params: { deploymentId, connectionId } },
       type: "PUSH",
     });
+  });
+
+  it("waits for its own computer and its connection, and calls neither an ask that is gone", async () => {
+    const deploymentId = "dep_00000000-0000-4000-8000-000000000001";
+    const goBack = vi.fn();
+    const session = controlledClientSession();
+    session.change({ network: "offline", phase: "recovering" });
+    const snapshot = { network: "offline", user: { id: "usr" } };
+    const hostClient = {
+      connection: session.connection,
+      getSnapshot: () => snapshot,
+      rpc: {},
+      subscribe: () => () => undefined,
+    };
+    vi.mocked(useNavigation).mockReturnValue({
+      dispatch: vi.fn(),
+      goBack,
+      isFocused: () => true,
+    } as never);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const show = async (selected: string, host: object | null) => {
+      vi.mocked(useMobileState).mockReturnValue({
+        rows: [{ deploymentId }],
+        selection: { deploymentId: selected, hostClient: host },
+      } as unknown as ReturnType<typeof useMobileState>);
+      await act(async () =>
+        root.render(
+          <RequestSheetScreen
+            route={{ params: { deploymentId, opened: "reference", requestId: settled } }}
+          />,
+        ),
+      );
+    };
+    const gate = (name: string) => container.querySelector(`[data-testid="${name}"]`);
+    await show(deploymentId, null);
+    expect(gate("deployment-gate")).not.toBeNull();
+    await show(deploymentId, hostClient);
+    expect(gate("connection-gate")).not.toBeNull();
+    expect(container.textContent).not.toContain("This isn't available");
+    await click("Close");
+    expect(goBack).toHaveBeenCalledOnce();
+    await show("dep_00000000-0000-4000-8000-000000000002", null);
+    expect(gate("connection-gate")).toBeNull();
+    expect(container.textContent).toContain("a computer that isn't open here now");
   });
 
   it("withholds the globally listed answer while the scoped Request review refreshes", async () => {

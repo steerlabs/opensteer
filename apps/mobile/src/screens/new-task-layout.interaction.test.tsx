@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeLayoutMetrics } from "../../modules/native-layout/index.js";
 import { DictationController } from "@opensteer/client/dictation";
 import { createUsageNoticeDismissals } from "@opensteer/client/host";
+import { createConnectionController } from "@opensteer/client/connections";
 import { MockHostClient } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { createThreadDraftStore, newTaskDraftKey } from "../client/thread-drafts.js";
@@ -322,6 +323,23 @@ async function home(
         options.text,
       );
     }
+  } else {
+    liveClient = new MockHostClient({
+      connectionController: createConnectionController({
+        driver: {
+          connect: async () => {
+            throw new Error("offline");
+          },
+        },
+      }),
+    });
+    liveClient.goOffline();
+    vi.spyOn(liveClient, "getSnapshot").mockReturnValue({
+      ...liveClient.getSnapshot(),
+      environments: [],
+      harnesses: [],
+      loadedResources: [],
+    });
   }
   const { paneTop, topInset } = posture(phone);
   const container = document.createElement("div");
@@ -335,11 +353,10 @@ async function home(
           <NewTaskPane
             autoFocus={false}
             avoidKeyboard
-            deploymentId={liveClient?.getSnapshot().deploymentId ?? "dep_mock"}
+            deploymentId={options.live ? liveClient!.getSnapshot().deploymentId! : "dep_mock"}
             hostClient={liveClient}
             onStarted={() => false}
             root={options.root ? { scrollRef: { current: null } } : undefined}
-            savedUserId={liveClient === null ? ("usr_mock" as never) : null}
             topInset={topInset}
           />
         </View>
@@ -411,8 +428,8 @@ describe("the Tasks screen's empty state", () => {
           "a text a person reads is broken or cut",
         ).toEqual([]);
         const dock = byTestId(container, "composer-dock-stack");
-        // What was saved on this phone, and from which computer: whole, never cut.
-        const context = textElement(container, "Studio Mac · Saved on this phone");
+        // The computer and its connection status stay together.
+        const context = textElement(container, "Studio Mac · Offline");
         expect(frames.cut(context), "the status line is cut").toBe(false);
         expect(
           readableAboveDock(frames, context, dock),

@@ -61,6 +61,8 @@ const harness = vi.hoisted(() => ({
     status: string;
   }[],
   host: null as unknown,
+  retry: vi.fn(),
+  retrySelection: vi.fn(async () => undefined),
   /** What each connected agent's open session is doing. */
   agents: [] as { state: "working" | "needs-you" | "quiet" }[],
   /** Sign-ins waiting for the reader's answer. */
@@ -255,7 +257,6 @@ vi.mock("../ui/retained-scroll.js", () => ({
     },
   }),
 }));
-vi.mock("./saved-tasks.js", () => ({ SavedTasks: () => null }));
 vi.mock("../threads/use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
 vi.mock("../account/person-avatar.js", () => ({
   PersonAvatar: (props: { person: { initials: string; image: string | null } }) => (
@@ -316,6 +317,7 @@ vi.mock("../ui/mobile-client-context.js", async () => {
       getSummaryVersion: () => 0,
     },
     getSnapshot: () => ({ rows: harness.rows }),
+    retrySelection: harness.retrySelection,
     collapsedTaskGroups: createCollapsedTaskGroups(new MemoryPrivateFilesystem(), "/groups.json"),
     quietSeen: quiet,
     subscribe: () => () => undefined,
@@ -327,9 +329,27 @@ vi.mock("../ui/mobile-client-context.js", async () => {
       select({
         account: { account: harness.account },
         rows: harness.rows,
-        selection: { deploymentId: "dep_1", hostClient: harness.host },
+        selection: {
+          deploymentId: "dep_1",
+          hostClient: harness.host,
+          row: harness.rows[0],
+          session:
+            harness.rows[0]?.status === "connecting"
+              ? null
+              : {
+                  connection: {
+                    subscribe: () => () => undefined,
+                    getSnapshot: () => ({
+                      network: "offline",
+                      issue: { code: "connection", reason: "offline" },
+                      showInterruption: true,
+                      target: "computer",
+                    }),
+                    retry: harness.retry,
+                  },
+                },
+        },
       }),
-    useSavedSurface: () => ({ source: "live" }),
   };
 });
 vi.mock("@opensteer/client/react", async (load) => ({
@@ -460,7 +480,7 @@ function actions(): Actions {
 
 async function panel(
   options: {
-    readonly host?: MockHostClient;
+    readonly host?: MockHostClient | null;
     readonly selected?: string;
     readonly agentWork?: boolean;
     readonly history?: boolean | "multiple";
@@ -485,14 +505,16 @@ async function panel(
     },
   ];
   harness.host =
-    options.host ??
-    hostWaiting(
-      options.needsYou ?? 0,
-      options.ownerName,
-      options.agentWork,
-      options.history,
-      options.pinned,
-    );
+    options.host === null
+      ? null
+      : (options.host ??
+        hostWaiting(
+          options.needsYou ?? 0,
+          options.ownerName,
+          options.agentWork,
+          options.history,
+          options.pinned,
+        ));
   const chosen = actions();
   const container = document.createElement("div");
   document.body.append(container);
@@ -528,6 +550,33 @@ function control(container: HTMLElement, label: RegExp): HTMLButtonElement {
   if (found.length !== 1) throw new Error(`${found.length} controls named ${label}`);
   return found[0]!;
 }
+
+it("opens a task from the real tree while the client shows an offline shell", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  host.goOffline();
+  const { actions, container } = await panel({ host, status: "offline" });
+  const task = container.querySelector<HTMLButtonElement>("[data-task]")!;
+  expect(host.getSnapshot().connection).toBe("offline");
+  expect(task).not.toBeNull();
+  await act(async () => task.click());
+  expect(actions.onOpenTask).toHaveBeenCalledWith("dep_1", task.dataset.thread, undefined);
+  host.dispose();
+});
+
+it("shows the connection's offline wording and retries when there is no client", async () => {
+  const { container } = await panel({ host: null, status: "offline" });
+  expect(container.textContent).toContain("You're offline");
+  expect(container.querySelector("[data-task]")).toBeNull();
+  await act(async () => control(container, /^Retry$/u).click());
+  expect(harness.retry).toHaveBeenCalledOnce();
+});
+
+it("offers Retry even before a connection controller exists", async () => {
+  const { container } = await panel({ host: null, status: "connecting" });
+  expect(container.textContent).toContain("This phone is opening the connection.");
+  await act(async () => control(container, /^Retry$/u).click());
+  expect(harness.retrySelection).toHaveBeenCalledOnce();
+});
 
 it("keeps task rows mounted when the drawer opens and closes", async () => {
   const { container, draw } = await panel({ visible: false });

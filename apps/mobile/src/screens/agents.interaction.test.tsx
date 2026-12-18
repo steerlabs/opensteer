@@ -72,6 +72,13 @@ vi.mock("../top-level.js", () => ({
     return true;
   },
 }));
+vi.mock("./deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => state.host),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({ selection: { deploymentId: "deployment-a", hostClient: state.host } }),
 }));
@@ -365,6 +372,37 @@ describe("the list of agents on the phone", () => {
     );
     expect(rows(page)).toHaveLength(0);
     expect(button(page, "Connect an agent")).toBeDefined();
+  });
+
+  it("waits for a connection instead of loading for ever, then lists the agents once it is back", async () => {
+    const client = seeded();
+    const { connection } = client;
+    const away = { ...connection.getSnapshot(), phase: "recovering" as const };
+    const listeners = new Set<() => void>();
+    let offline = true;
+    Object.defineProperty(client, "connection", {
+      value: {
+        dispose: () => connection.dispose(),
+        getSnapshot: () => (offline ? away : connection.getSnapshot()),
+        retry: () => undefined,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => void listeners.delete(listener);
+        },
+      },
+    });
+    const page = await open(client);
+    expect(page.querySelector('[data-testid="connection-gate"]')?.textContent).toContain(
+      "aren't saved on this phone",
+    );
+    expect(page.textContent).not.toContain("Loading");
+    expect(button(page, "Close")).toBeDefined();
+    offline = false;
+    await act(async () => {
+      for (const listener of listeners) listener();
+    });
+    await vi.waitFor(() => expect(rows(page).length).toBeGreaterThan(0));
+    expect(page.querySelector('[data-testid="connection-gate"]')).toBeNull();
   });
 
   it("closes from its bar", async () => {

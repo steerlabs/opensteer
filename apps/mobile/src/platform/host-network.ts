@@ -6,8 +6,10 @@ export type HostFetch = (input: URL | RequestInfo, init?: RequestInit) => Promis
 export interface HostAuthorization {
   /** The header the next request should carry, refreshed if it has to be. */
   current(): Promise<string | null>;
-  /** The header the last request obtained, for a socket that cannot await. */
+  /** A synchronous media hint. Unavailable while the route is unverified. */
   cached(): string | null;
+  /** Attached sockets must fail closed even though media can wait for a credential. */
+  socketHeader?(): string;
 }
 
 /**
@@ -90,7 +92,8 @@ export function createHostNetwork(options: {
 
     webSocketFactory: (url) => {
       fence(url);
-      const authorization = options.authorization.cached();
+      const authorization =
+        options.authorization.socketHeader?.() ?? options.authorization.cached();
       return options.openWebSocket(
         url,
         authorization === null ? {} : { Authorization: authorization },

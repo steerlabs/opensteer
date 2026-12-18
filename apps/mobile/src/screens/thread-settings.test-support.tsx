@@ -336,6 +336,13 @@ vi.mock(
 );
 const usageNotices = createUsageNoticeDismissals({ read: () => [], write: () => undefined });
 const mobile = vi.hoisted(() => ({ hostClient: null as HostClient | null }));
+vi.mock("./deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => mobile.hostClient),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({
     selection: { deploymentId: "test-deployment", hostClient: mobile.hostClient },

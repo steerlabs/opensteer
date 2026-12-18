@@ -27,12 +27,12 @@ import { HomeMenu } from "./profile-home-menu.js";
 import { color, material, space, touchTarget } from "../theme.js";
 import { Symbol } from "../ui/symbol.js";
 import { computerSymbols } from "./settings-model.js";
-import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
+import { ActionLine } from "../ui/action-line.js";
 import { notDone, useScreenAction } from "../ui/client-feedback.js";
-import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, Field, Notice, RowGroup, SecondaryButton } from "../ui/primitives.js";
 import { Screen, useListContentInsets } from "../ui/screen.js";
+import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
 export type BrowserProfilesDestination = { readonly deploymentId: string };
 
@@ -40,44 +40,8 @@ export function BrowserProfilesScreen({
   route,
 }: StaticScreenProps<BrowserProfilesDestination>): ReactNode {
   const { deploymentId } = route.params;
-  const client = useMobileClient();
-  const { rows, selection } = useMobileState();
-  const [opening, setOpening] = useState(false);
-  const [failure, setFailure] = useState<ActionLineValue | null>(null);
-  const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
-  const hostClient =
-    selection.deploymentId === deploymentId && row?.signIn === null ? selection.hostClient : null;
-
-  if (hostClient === null || row === undefined) {
-    return (
-      <Screen>
-        <View style={styles.away}>
-          <AppText role="secondary" tone="muted">
-            {row === undefined
-              ? "This Opensteer is no longer on this phone."
-              : `Open ${row.name} to manage its browser profiles.`}
-          </AppText>
-          {failure === null ? null : <ActionLine line={failure} />}
-          {row === undefined ? null : (
-            <SecondaryButton
-              busy={opening}
-              label={`Open ${row.name}`}
-              onPress={() => {
-                setOpening(true);
-                setFailure(null);
-                void client
-                  .openDeployment(deploymentId)
-                  .catch(() =>
-                    setFailure({ key: "open", text: `Couldn't open ${row.name}.`, tone: "muted" }),
-                  )
-                  .finally(() => setOpening(false));
-              }}
-            />
-          )}
-        </View>
-      </Screen>
-    );
-  }
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null) return <DeploymentGate deploymentId={deploymentId} />;
   return (
     <SignedInBrowserProfiles
       key={deploymentId}
@@ -506,7 +470,6 @@ const selectUserId = (snapshot: HostSnapshot) =>
   snapshot.session === "authenticated" ? (snapshot.user?.id ?? null) : null;
 const styles = StyleSheet.create({
   actions: { flexDirection: "row", flexWrap: "wrap", gap: space[8] },
-  away: { gap: space[12], paddingTop: space[24] },
   content: { gap: space[24], paddingTop: space[12] },
   fill: { flex: 1 },
   row: { gap: space[10], paddingHorizontal: space[16], paddingVertical: space[12] },

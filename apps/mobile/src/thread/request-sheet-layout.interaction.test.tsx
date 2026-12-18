@@ -97,6 +97,13 @@ vi.mock("../ui/glass.js", () => ({ GlassSurface: () => null, useLiquidGlass: () 
 vi.mock("../markdown/markdown.js", () => ({ Markdown: () => null }));
 vi.mock("./waiting-questions.js", () => ({ QuestionCard: () => null }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
+vi.mock("../screens/deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => null),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({}),
   useMobileState: () => ({}),

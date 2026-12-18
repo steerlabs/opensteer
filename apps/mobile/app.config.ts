@@ -390,7 +390,9 @@ const config: ExpoConfig = {
     "./plugins/with-android-modern-alert-dialog.cjs",
     "./plugins/with-android-input-background.cjs",
     "./plugins/with-single-url-scheme.cjs",
-    "expo-secure-store",
+    // Checkpoints live in filesDir. SecureStore's sharedpref-only rules exclude that
+    // directory from both cloud backups and device transfers on Android.
+    ["expo-secure-store", { configureAndroidBackup: true }],
     [
       "expo-local-authentication",
       { faceIDPermission: "Opensteer uses Face ID to confirm using your saved logins and cards." },

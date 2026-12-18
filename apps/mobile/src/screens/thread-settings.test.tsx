@@ -269,6 +269,43 @@ describe("Expo engine/account/model journeys", () => {
     expect(execution).not.toHaveBeenCalled();
   });
 
+  it("waits for a connection for a task or AIs this phone does not hold, and never calls them gone", async () => {
+    const gate = () => document.querySelector('[data-testid="connection-gate"]');
+    await mount();
+    const held = snapshot;
+    await act(async () => move({ ...held, connection: "offline", network: "offline" }));
+    // What it holds stays, with the connection gone.
+    expect(gate()).toBeNull();
+    expect(document.querySelector('[aria-label="This conversation"]')).not.toBeNull();
+    await act(async () =>
+      move({ ...held, connection: "offline", network: "offline", threads: [] }),
+    );
+    expect(gate()?.textContent).toContain("This task isn't saved on this phone");
+    expect(document.body.textContent).not.toContain("deleted");
+    await act(async () => move(held));
+    expect(gate()).toBeNull();
+    expect(document.querySelector('[aria-label="This conversation"]')).not.toBeNull();
+
+    await act(async () => root?.unmount());
+    document.body.replaceChildren();
+    await mount(true);
+    await act(async () =>
+      move({ ...snapshot, connection: "offline", harnesses: [], network: "offline" }),
+    );
+    expect(gate()?.textContent).toContain("Your AIs aren't saved on this phone");
+  });
+
+  it("says a choice made offline was not changed, not that the computer closed", async () => {
+    await mount(true);
+    await act(async () => move({ ...snapshot, connection: "offline", network: "offline" }));
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="This conversation"]')!.click(),
+    );
+    await press("Full access");
+    expect(document.body.textContent).toContain("Not changed. You're offline.");
+    expect(document.body.textContent).not.toContain("no longer open");
+  });
+
   it("browses engines and accounts without committing and reviews incompatible accounts", async () => {
     await mount();
     await browseSecond();
