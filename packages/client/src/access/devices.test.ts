@@ -120,6 +120,37 @@ describe("Devices", () => {
       rows: [{ summary: "Always on", destination: null }],
     });
   });
+  it("lists installed server plugins on a device alongside built-in plugins", () => {
+    const withInstalled: AccessView = {
+      ...view,
+      plugins: [
+        ...view.plugins,
+        {
+          pluginId: "plg_notes_search",
+          name: "Notes Search",
+          icon: null,
+          fromDevice: false,
+          revision: "1",
+          tools: null,
+          sources: [
+            {
+              name: air.name,
+              source: { kind: "device", deviceId: air.deviceId },
+              grantTarget: { kind: "installed", pluginId: "plg_notes_search" },
+              decision: "allow",
+              own: null,
+              tools: allTools,
+              needs: null,
+              agents: [],
+            },
+          ],
+        },
+      ],
+    };
+    const row = deviceAccessView(withInstalled, air).rows.find((r) => r.title === "Plugins");
+    expect(row).toMatchObject({ summary: "5" });
+    expect(row?.detail).toContain("Notes Search");
+  });
 });
 describe("Computer Use", () => {
   it.each([

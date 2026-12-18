@@ -3879,6 +3879,8 @@ export class HttpHostClient {
   readonly accessRulesAvailable = () => this.#capabilities?.includes("access-rules-v1") === true;
   readonly pluginAccountAccessAvailable = () =>
     this.#capabilities?.includes("plugin-account-access-v1") === true;
+  readonly pluginInstallationsAvailable = () =>
+    this.#capabilities?.includes("plugin-installations-v1") === true;
   readonly modelAccessAvailable = () => this.#capabilities?.includes("model-access-v1") === true;
   #verifiedForAttach = false;
   readonly automaticModelsAvailable = () =>

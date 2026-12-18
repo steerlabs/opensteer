@@ -45,7 +45,15 @@ export function appStatus(
   pending: AppAction | null,
 ): AppStatus | null {
   if (pending === "open") return { label: "Opening…", tone: "busy" };
-  return plugin.server ? serverStatus[plugin.server.state] : null;
+  if (!plugin.server) return null;
+  const installations = plugin.server.installations;
+  if (installations && installations.length > 1) {
+    if (installations.some((row) => row.state === "running")) return serverStatus.running;
+    if (installations.some((row) => row.state === "failed")) return serverStatus.failed;
+    if (installations.some((row) => row.state === "offline")) return serverStatus.offline;
+    return serverStatus.stopped;
+  }
+  return serverStatus[plugin.server.state];
 }
 
 /**
@@ -107,7 +115,11 @@ export const appsFilters: readonly { readonly label: string; readonly value: App
 
 /** A server whose process answers now. A page without a server has nothing to run. */
 function isRunning(plugin: Pick<PluginSummaryView, "server">): boolean {
-  return plugin.server !== null && plugin.server.state === "running";
+  if (plugin.server === null) return false;
+  return (
+    plugin.server.installations?.some((row) => row.state === "running") ??
+    plugin.server.state === "running"
+  );
 }
 
 /** The plugins a filter keeps, in the list's own order. Search goes through `usePluginsList({ query })`. */

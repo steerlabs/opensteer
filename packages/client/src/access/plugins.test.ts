@@ -85,6 +85,62 @@ describe("Plugin access", () => {
       pluginAccessView(view, plugin("Calendar"), { setupDeviceId: mac.deviceId }),
     ).toMatchObject({ sources: [{ title: mac.name }], who: [] });
   });
+  it("reads an installed plugin on two computers with its own heading, revision, and explicit rules", () => {
+    const installedServer = {
+      pluginId: "plg_notes_search",
+      name: "Notes Search",
+      icon: null,
+      fromDevice: false,
+      revision: "7",
+      tools: [{ name: "search_notes", title: "Search notes", readOnly: true }],
+      sources: [
+        {
+          name: mac.name,
+          source: { kind: "device" as const, deviceId: mac.deviceId },
+          grantTarget: { kind: "installed" as const, pluginId: "plg_notes_search" },
+          decision: "allow" as const,
+          own: null,
+          tools: allTools,
+          needs: null,
+          agents: [],
+        },
+        {
+          name: air.name,
+          source: { kind: "device" as const, deviceId: air.deviceId },
+          grantTarget: { kind: "installed" as const, pluginId: "plg_notes_search" },
+          decision: "ask" as const,
+          own: "ask" as const,
+          tools: allTools,
+          needs: null,
+          agents: [],
+        },
+      ],
+    };
+    const withServer: AccessView = { ...view, plugins: [...view.plugins, installedServer] };
+    const row = pluginAccessRows(withServer).find((r) => r.plugin.pluginId === "plg_notes_search");
+    expect(row).toMatchObject({
+      title: "Notes Search",
+      detail: "Studio Mac and MacBook Air",
+      summary: "Varies",
+    });
+    const page = pluginAccessView(withServer, installedServer);
+    expect(page.heading).toBe("Computers");
+    expect(page.detail).toBe("Installed by you");
+    // Setting a decision equal to the device's preset keeps an explicit rule rather than clearing it.
+    expect(page.sources[0]!.change("allow")).toEqual({
+      kind: "plugin",
+      pluginId: "plg_notes_search",
+      source: { kind: "device", deviceId: mac.deviceId },
+      rule: "allow",
+    });
+    // Installed plugin installations check the plugin's revision, not the device's.
+    expect(accessRevision(withServer, page.sources[0]!.target)).toBe("7");
+    const single = pluginAccessView(withServer, {
+      ...installedServer,
+      sources: [installedServer.sources[0]!],
+    });
+    expect(single.heading).toBe("Computer");
+  });
   it("keeps the other account and tool choice intact and writes only the field changed", () => {
     const page = pluginAccessView(view, gmail, { connections: agents });
     expect(page.heading).toBe("Accounts");

@@ -1563,6 +1563,7 @@ export interface HostClient extends TabsClient {
     expectedRevision?: string,
   ): Promise<import("../access/client.js").AccessSaveResult>;
   readonly pluginAccountAccessAvailable?: () => boolean;
+  readonly pluginInstallationsAvailable?: () => boolean;
   readonly modelAccessAvailable?: () => boolean;
   /** Reads the verified Host descriptor's optional target-control capability. */
   readonly browserTargetControlAvailable?: () => Promise<boolean | null>;

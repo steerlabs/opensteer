@@ -8,6 +8,7 @@ import {
   pluginCatalogReader,
   pluginEngineNotice,
   pluginInstalledGroups,
+  pluginServerCountLabel,
   agentHomeSkills,
   pluginStatusView,
   type PluginCatalogEntryView,
@@ -216,7 +217,7 @@ function Plugins({ deploymentId, host }: { deploymentId: string; host: HostClien
           detail: [
             access.available && plugin.status === "ready" ? words.missing : status.label,
             plugin.hasPage ? "Page" : null,
-            plugin.server ? "Server" : null,
+            plugin.server ? (pluginServerCountLabel(plugin.server) ?? "Server") : null,
             plugin.author === "agent" ? "Written by an agent" : null,
           ]
             .filter(Boolean)
