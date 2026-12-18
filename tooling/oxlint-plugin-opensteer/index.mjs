@@ -522,18 +522,30 @@ const rules = {
           def.node.type === "ImportDefaultSpecifier"
         );
       };
-      // An options object that names the session the request travels on.
+      // `x.defaultSession`, directly or through a local it was assigned to.
+      const isDefaultSession = (node) => {
+        const value = unwrap(node);
+        if (member(value) === "defaultSession") return true;
+        if (value?.type !== "Identifier") return false;
+        const init = binding(source, value)?.node?.init;
+        return init !== undefined && init !== null && member(unwrap(init)) === "defaultSession";
+      };
+      // An options object that names a session of its own: not the default session, by object or
+      // by its partition name (the empty string).
       const ownSession = (options) =>
         options?.type === "ObjectExpression" &&
-        options.properties.some(
-          (prop) => prop.type === "Property" && ["session", "partition"].includes(name(prop.key)),
-        );
+        options.properties.some((prop) => {
+          if (prop.type !== "Property") return false;
+          if (name(prop.key) === "session") return !isDefaultSession(prop.value);
+          if (name(prop.key) === "partition")
+            return !(prop.value.type === "Literal" && prop.value.value === "");
+          return false;
+        });
       return {
         MemberExpression(node) {
           if (member(node) === "fetch") {
             // net.fetch always travels the default session; so does defaultSession.fetch.
-            if (isElectronNet(node.object) || member(node.object) === "defaultSession")
-              report(node, message);
+            if (isElectronNet(node.object) || isDefaultSession(node.object)) report(node, message);
             return;
           }
           if (member(node) !== "request" || !isElectronNet(node.object)) return;

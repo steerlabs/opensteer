@@ -56,6 +56,32 @@ const cases = [
     'import { net } from "electron"; export const s = new net.WebSocket("wss://x.example");',
     false,
   ],
+  // Naming the default session outright is no session of its own.
+  [
+    "net.request on the default session",
+    'import { net, session } from "electron"; export const r = net.request({ url: "https://x.example", session: session.defaultSession });',
+    false,
+  ],
+  [
+    "net.WebSocket on the default session",
+    'import { net, session } from "electron"; export const s = new net.WebSocket("wss://x.example", { session: session.defaultSession });',
+    false,
+  ],
+  [
+    "net.request on the default partition",
+    'import { net } from "electron"; export const r = net.request({ url: "https://x.example", partition: "" });',
+    false,
+  ],
+  [
+    "the default session through a local",
+    'import { net, session } from "electron"; const shared = session.defaultSession; export const r = net.request({ url: "https://x.example", session: shared });',
+    false,
+  ],
+  [
+    "the default session's fetch through a local",
+    'import { session } from "electron"; const shared = session.defaultSession; export const r = shared.fetch("https://x.example");',
+    false,
+  ],
 
   // Allowed: a dedicated session, or no request at all.
   [
