@@ -514,6 +514,7 @@ function rowOf(
   const lastVisitedAt = snapshot.threadVisits[thread.id] ?? thread.lastVisitedAt;
   const unread = isThreadUnread({ ...thread, lastVisitedAt });
   const unprovenStop = thread.status === "failed" && rawFailureCode === runTerminationUnprovenCode;
+  const stopHold = thread.runStartHoldReason === "previous-stop-unconfirmed";
   const usageLimit = thread.status === "failed" && rawFailureCode === harnessUsageLimitFailureCode;
   const unseenFailure =
     thread.status === "failed" &&
@@ -533,7 +534,11 @@ function rowOf(
       ? "needs-you"
       : taskTone(thread, work, { unprovenStop, usageLimit, unseenFailure, onlyStalledChildren });
   const failureCode =
-    tone === "failed" || (tone === "waiting" && unprovenStop) ? rawFailureCode : null;
+    tone === "failed"
+      ? rawFailureCode
+      : tone === "waiting" && (unprovenStop || stopHold)
+        ? runTerminationUnprovenCode
+        : null;
   const done = thread.doneAt !== null;
   const stopped = tone === "finished" || tone === "failed" || (tone === "waiting" && unprovenStop);
   const surface = tone === "working" ? workingSurface(snapshot, thread.id) : null;

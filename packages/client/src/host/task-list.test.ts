@@ -932,6 +932,7 @@ describe("taskWaitingReason", () => {
     expect(list.open[0]).toMatchObject({
       title: "Held follow-up",
       tone: "waiting",
+      failureCode: "execution_termination_unproven",
       stopped: false,
     });
     expect(list.open[0]!.line.toLowerCase()).toContain("couldn’t confirm");
