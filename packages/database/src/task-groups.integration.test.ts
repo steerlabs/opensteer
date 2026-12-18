@@ -602,3 +602,39 @@ it("deletes a group and leaves its open tasks where it stood, in their order", a
   expect(await published(gone)).toEqual([]);
   expect(b).toBeDefined();
 });
+
+it("deletes a pinned group cleanly in lock order even when ungrouping respaces another group", async () => {
+  const { database, file, group, list, make, move, pins, userId } = await fixture();
+  const a = await make("a");
+  await make("b");
+  const [first, second] = [await group("First"), await group("Second")].toSorted() as [
+    TaskGroupId,
+    TaskGroupId,
+  ];
+  const label = async (id: TaskGroupId) =>
+    (
+      await database
+        .selectFrom("taskGroups")
+        .select("name")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow()
+    ).name;
+  const [firstName, secondName] = [await label(first), await label(second)];
+  // `first` has the lower primary key and is deleted while `second` is respaced in the same
+  // transaction; lock order requires locking `task_groups` rows in ascending primary-key order.
+  await file(a, first);
+  await move(first, null, true);
+  const minKey = `${"0".repeat(taskOrderKeyMaxLength - 1)}1`;
+  await database
+    .updateTable("taskGroups")
+    .set({ orderKey: minKey })
+    .where("id", "=", second)
+    .execute();
+  expect(await pins()).toEqual([`${firstName}[a]`]);
+
+  await deleteTaskGroup(database, { ownerId: userId, groupId: first });
+
+  expect((await readTaskGroups(database, userId)).map(({ id }) => id)).toEqual([second]);
+  expect(await pins()).toEqual([]);
+  expect(await list()).toEqual(["a", `${secondName}[]`, "b"]);
+});

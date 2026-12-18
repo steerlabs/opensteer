@@ -265,13 +265,12 @@ export async function deleteTaskGroup(
       .where("groupId", "=", group.id)
       .execute();
     await lockListedTasks(tx, [...held, ...left]);
-    await writeTaskList(tx, left);
     await tx
       .updateTable("threads")
       .set({ groupId: null })
       .where("groupId", "=", group.id)
       .execute();
-    await tx.deleteFrom("taskGroups").where("id", "=", group.id).execute();
+    await writeTaskList(tx, left, { deleteGroupId: group.id });
     return {};
   });
 }

@@ -278,15 +278,26 @@ export async function lockListedTasks(
 export async function writeTaskList(
   database: PersonalMutationTransaction,
   writes: readonly TaskListWrite[],
+  options: { readonly deleteGroupId?: TaskGroupId } = {},
 ): Promise<void> {
   await commitPersonalMutation(database, async (tx, mutation) => {
     const updatedAt = new Date();
     await lockListedTasks(tx, writes);
+    const entries: readonly (
+      TaskListWrite | { readonly id: TaskGroupId; readonly remove: true }
+    )[] =
+      options.deleteGroupId === undefined
+        ? writes
+        : [...writes, { id: options.deleteGroupId, remove: true }];
     // In the order their rows lock (`databaseLockOrder`): tasks, then groups, as their ids sort.
-    for (const { id, orderKey, moved } of writes.toSorted((left, right) =>
-      left.id < right.id ? -1 : 1,
+    for (const write of entries.toSorted((left, right) =>
+      left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
     ))
-      if (isTaskGroup(id)) {
+      if ("remove" in write) {
+        await tx.deleteFrom("taskGroups").where("id", "=", write.id).execute();
+        mutation.bumpResource("settings");
+      } else if (isTaskGroup(write.id)) {
+        const { id, orderKey, moved } = write;
         await tx
           .updateTable("taskGroups")
           .set(moved ? { orderKey, pinned: moved.pinned, updatedAt } : { orderKey, updatedAt })
@@ -294,6 +305,7 @@ export async function writeTaskList(
           .execute();
         mutation.bumpResource("settings");
       } else {
+        const { id, orderKey, moved } = write;
         await tx
           .updateTable("threads")
           .set(moved ? { orderKey, ...moved, updatedAt } : { orderKey })
