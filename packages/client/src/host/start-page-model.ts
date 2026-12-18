@@ -1,3 +1,4 @@
+import { browserCapabilities } from "./browser-controller.js";
 import { machineSelfRunnerId } from "./device-projection.js";
 import { parseNavigationInput, webSearchUrl, type NavigationInput } from "./navigation-input.js";
 import {
@@ -282,7 +283,10 @@ export function startPageIndex(
       kind: "profile" as const,
       profileId: profile.id,
     })),
-    { kind: "guest" },
+    ...(snapshot.browserPlacements.length === 0 ||
+    snapshot.browserPlacements.some((placement) => browserCapabilities(placement).guest)
+      ? [{ kind: "guest" as const }]
+      : []),
   ];
   const choice = input.choice;
   if (

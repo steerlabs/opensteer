@@ -1,4 +1,5 @@
 import {
+  workspaceBrowsers,
   isTabPinned,
   pinRefusal,
   pinTabInput,
@@ -59,7 +60,9 @@ export function TabMenu({
   const { nav, localMachine } = useWorkspace();
   const layout = useTabLayout(hostClient);
   const machines = useHostSelector(hostClient, (snapshot) => snapshot.machines);
-  const viewer = useHostSelector(hostClient, () => hostClient.tabViewer(place.key));
+  const viewer = useHostSelector(hostClient, () =>
+    workspaceBrowsers(hostClient).forTab(place.key).tabViewer(place.key),
+  );
   const hereId = useHereId();
   const toast = useToast();
   const requestClose = useTabCloser();
@@ -115,16 +118,18 @@ export function TabMenu({
                 happened: "this tab was duplicated",
               },
               () =>
-                hostClient.openTab(
-                  (page.profile
-                    ? { kind: "page", url, profileId: page.profile.profileId }
-                    : {
-                        kind: "page",
-                        url,
-                        guest: true,
-                        computerId: page.computer.computerId,
-                      }) as TabTarget,
-                ),
+                workspaceBrowsers(hostClient)
+                  .forTab(tabId)
+                  .openTab(
+                    (page.profile
+                      ? { kind: "page", url, profileId: page.profile.profileId }
+                      : {
+                          kind: "page",
+                          url,
+                          guest: true,
+                          computerId: page.computer.computerId,
+                        }) as TabTarget,
+                  ),
             ).then((opened) => show({ kind: "tab", tabId: opened.tabId }), failed);
           },
         },
@@ -170,7 +175,7 @@ export function TabMenu({
       void act(
         hostClient,
         { label: "reopen the tab", done: "reopened", happened: "the tab reopened" },
-        () => hostClient.reopenTab(),
+        () => workspaceBrowsers(hostClient).reopenTab(),
       ).then((tab) => show({ kind: "tab", tabId: tab.tabId }), failed);
     },
   };
@@ -199,7 +204,7 @@ export function TabMenu({
     return act(
       hostClient,
       { label: "move this tab", done: "moved", happened: "this tab moved" },
-      () => hostClient.organizeTabs({ tabIds: [tabId], group }),
+      () => workspaceBrowsers(hostClient).organizeTabs({ tabIds: [tabId], group }),
     );
   };
   const pinning: SurfaceMenuItem = {
@@ -214,7 +219,7 @@ export function TabMenu({
           ? { label: "unpin this tab", done: "unpinned", happened: "this tab was unpinned" }
           : { label: "pin this tab", done: "pinned", happened: "this tab was pinned" },
         () =>
-          hostClient.organizeTabs(
+          workspaceBrowsers(hostClient).organizeTabs(
             pinned ? unpinTabInput(layout, tabId, "top") : pinTabInput(tabId),
           ),
       ).catch(failed),
@@ -331,11 +336,11 @@ export function sendToTab(
   tabId: string,
   command: BrowserCommand,
 ): Promise<void> {
+  const controller = workspaceBrowsers(hostClient).forTab(tabId);
   let refusal: unknown = null;
   const attempt = () => {
     try {
-      hostClient.sendBrowserCommand(sessionId, command);
-      return true;
+      return controller.sendBrowserCommand(sessionId, command);
     } catch (error) {
       refusal = error;
       return false;
@@ -357,7 +362,7 @@ export function sendToTab(
       else reject(refusal instanceof Error ? refusal : new Error("The tab is unavailable."));
     };
     try {
-      release = hostClient.retainBrowserViewer(sessionId, tabId);
+      release = controller.retainBrowserViewer(sessionId, tabId);
     } catch (error) {
       reject(error instanceof Error ? error : new Error(String(error)));
       return;

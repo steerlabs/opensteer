@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import {
+  workspaceBrowsers,
   newTabTarget,
   pageOpenTarget,
   parseNavigationInput,
@@ -53,14 +54,14 @@ export function useOpenPageIn(hostClient: HostClient) {
       void act(
         hostClient,
         { label: "open this page", done: "opened", happened: "this page opened" },
-        () =>
-          hostClient.openTab(
-            pageOpenTarget(
-              newTabTarget(hostClient.getSnapshot(), profile.identity, hereId),
-              parsed.url,
-              hostClient.getSnapshot().machines,
-            ),
-          ),
+        () => {
+          const target = pageOpenTarget(
+            newTabTarget(hostClient.getSnapshot(), profile.identity, hereId),
+            parsed.url,
+            hostClient.getSnapshot().machines,
+          );
+          return workspaceBrowsers(hostClient).forTarget(target).openTab(target);
+        },
       )
         .then((tab) => {
           show({ kind: "tab", tabId: tab.tabId });

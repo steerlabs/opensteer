@@ -7,6 +7,7 @@ import {
   type ComputerDisplayTarget,
   type DisplayLease,
 } from "../integrations/phone-display-stream.js";
+import { workspaceBrowsers } from "./browser-controller.js";
 import type { HostClient } from "./client.js";
 import { hostSnapshotStore } from "./host-snapshot-store.js";
 import { runPlacePictureSession, runPlaceSessionId, type RunPlace } from "./run-place.js";
@@ -65,9 +66,8 @@ class PictureOwner {
   #activating: string | null = null;
   /** What the place's view drew, as it reported: the tab's media picture, poster or still. */
   #view: {
-    /** The page session whose Watch makes a page picture current; null for a window. */
-    readonly sessionId: string | null;
-    readonly tabId: string;
+    /** A page needs a live Watch as well as fresh pixels. A window needs only the pixels. */
+    readonly watching?: () => boolean;
     readonly awake: boolean;
     drawn: { readonly width: number; readonly height: number; readonly stale: boolean } | null;
   } | null = null;
@@ -207,16 +207,17 @@ class PictureOwner {
         if (streamKey !== this.#streamKey) {
           this.#stopStream();
           this.#streamKey = streamKey;
-          this.#view = { sessionId: null, tabId, awake, drawn: null };
+          this.#view = { awake, drawn: null };
         }
         this.#picturePublished();
         return;
       }
-      const viewer = this.client.tabViewer(tabId);
+      const controller = workspaceBrowsers(this.client).forTab(tabId);
+      const viewer = controller.tabViewer(tabId);
       if (viewer?.kind !== "page") {
         if (tab.state === "open" && this.#activating !== tabId) {
           this.#activating = tabId;
-          void this.client
+          void controller
             .activateTab(tabId)
             .then(() => {
               if (this.#activating === tabId) this.#activating = null;
@@ -233,11 +234,15 @@ class PictureOwner {
       if (streamKey !== this.#streamKey) {
         this.#stopStream();
         this.#streamKey = streamKey;
-        this.#view = { sessionId, tabId, awake, drawn: null };
+        this.#view = {
+          awake,
+          drawn: null,
+          watching: () => controller.browserWatchState(sessionId, tabId).status === "live",
+        };
         this.#streamStops.push(
-          this.client.subscribeBrowserWatch(sessionId, tabId, this.#picturePublished),
+          controller.subscribeBrowserWatch(sessionId, tabId, this.#picturePublished),
         );
-        if (awake) this.#streamStops.push(this.client.retainBrowserWatch(sessionId, tabId));
+        if (awake) this.#streamStops.push(controller.retainBrowserWatch(sessionId, tabId));
       }
       this.#picturePublished();
     } finally {
@@ -323,9 +328,7 @@ class PictureOwner {
     const view = this.#view;
     if (!view) return;
     const drawn = view.drawn;
-    const watching =
-      view.sessionId === null ||
-      this.client.browserWatchState(view.sessionId, view.tabId).status === "live";
+    const watching = view.watching?.() ?? true;
     this.#set({
       usable: drawn !== null,
       fresh: view.awake && drawn !== null && !drawn.stale && watching,

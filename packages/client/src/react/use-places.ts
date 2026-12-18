@@ -1,3 +1,4 @@
+import { workspaceBrowsers } from "../host/browser-controller.js";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { TabId } from "@opensteer/core";
 import type { RunPlace } from "../host/run-place.js";
@@ -120,18 +121,19 @@ export function useBrowserWatch(
   surfaceId: string,
   enabled = true,
 ) {
+  const controller = workspaceBrowsers(hostClient).forTab(surfaceId);
   const subscribe = useCallback(
-    (listener: () => void) => hostClient.subscribeBrowserWatch(sessionId, surfaceId, listener),
-    [hostClient, sessionId, surfaceId],
+    (listener: () => void) => controller.subscribeBrowserWatch(sessionId, surfaceId, listener),
+    [controller, sessionId, surfaceId],
   );
   const get = useCallback(
-    () => hostClient.browserWatchState(sessionId, surfaceId),
-    [hostClient, sessionId, surfaceId],
+    () => controller.browserWatchState(sessionId, surfaceId),
+    [controller, sessionId, surfaceId],
   );
   const state = useSyncExternalStore(subscribe, get, get);
   useEffect(
-    () => (enabled ? hostClient.retainBrowserWatch(sessionId, surfaceId) : undefined),
-    [hostClient, sessionId, surfaceId, enabled],
+    () => (enabled ? controller.retainBrowserWatch(sessionId, surfaceId) : undefined),
+    [controller, sessionId, surfaceId, enabled],
   );
   return state;
 }

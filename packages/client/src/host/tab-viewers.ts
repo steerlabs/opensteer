@@ -1,3 +1,4 @@
+import type { BrowserTabResidency } from "@opensteer/core";
 import { deviceDriverKey } from "./device-projection.js";
 import type { MachineSummary, TabViewer } from "@opensteer/protocol";
 
@@ -71,3 +72,153 @@ export class TabViewers {
     return followed;
   }
 }
+
+type TabReturn =
+  | { readonly kind: "kept" }
+  | {
+      readonly kind: "reloaded" | "lost";
+      readonly startAt: string | null;
+      readonly noticeId?: string;
+    };
+
+interface ReopenedTab {
+  readonly kind: "reloaded";
+  readonly typed: "no";
+  readonly reason: "tab-sleep";
+  readonly startAt: string;
+}
+
+export function reopenedTabNote() {
+  return {
+    title: "This page reloaded",
+    detail: "It was closed to free memory and opened again from its address.",
+    line: "This page reloaded because it was closed to free memory.",
+  };
+}
+
+/**
+ * TS7: a tab whose last wake opened it again at its address (the tab row's `reopenedAt`), on any
+ * Home: it was put to sleep by closing, so its history, scroll and page state are gone, and it says
+ * so once, as a page that reloaded after a browser restart does. A report's own note comes first.
+ */
+export function browserTabReturnOf<const T extends TabReturn>(
+  reported: T,
+  reopenedAt: number | null | undefined,
+): T | ReopenedTab {
+  if (reported.kind !== "kept" || !reopenedAt) return reported;
+  return {
+    kind: "reloaded",
+    typed: "no",
+    reason: "tab-sleep",
+    startAt: new Date(reopenedAt).toISOString(),
+  };
+}
+
+/** One note: a later loss of the same tab has its own notice id, so it is a new note. */
+export function noteKey(computerId: string, tabId: string, tab: TabReturn): string {
+  return JSON.stringify([
+    computerId,
+    tabId,
+    tab.kind,
+    tab.kind === "kept" ? null : tab.startAt,
+    tab.kind === "kept" ? null : (tab.noticeId ?? null),
+  ]);
+}
+
+/** Even without a browser restart report, show each reopening only once on this device. */
+export class TabReturnNotes {
+  readonly #seen = new Set<string>();
+  readonly #listeners = new Set<() => void>();
+  #version = 0;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  };
+  readonly version = (): number => this.#version;
+
+  has(key: string) {
+    return this.#seen.has(key);
+  }
+  markSeen(key: string, onSeen?: () => void) {
+    if (this.#seen.has(key)) return;
+    this.#seen.add(key);
+    onSeen?.();
+    this.#version += 1;
+    for (const listener of this.#listeners) listener();
+  }
+}
+
+/**
+ * TS10: whether the viewer this device holds for a tab still stands. A page is shown only while
+ * its tab is open: a tab this device looks at that is not open (it went to sleep before or under
+ * the Home's answer) is asked for again, and asking wakes it. One rule for the web and the phone.
+ */
+export function tabViewerStands(
+  viewer: TabViewer | null,
+  tabState: "open" | "asleep" | "unavailable" | undefined,
+  options?: {
+    readonly local?: boolean | undefined;
+    readonly residency?: BrowserTabResidency | undefined;
+  },
+): boolean {
+  if (options?.local) {
+    // A locally-owned live tab stands across Host syncs and reconnects unless
+    // explicitly sleeping, discarded, or crashed on this device.
+    if (
+      options.residency === "sleeping" ||
+      options.residency === "discarded" ||
+      options.residency === "crashed"
+    ) {
+      return false;
+    }
+    return tabState !== "unavailable";
+  }
+  if (viewer === null) return false;
+  if (viewer.kind === "page") return tabState === "open";
+  if (viewer.kind === "plugin") return true;
+  if (viewer.kind !== "window" && viewer.kind !== "phone") return false;
+  return viewer.view.state !== "closed" && viewer.view.state !== "expired";
+}
+
+/**
+ * V8: one ask for a tab's viewer, as the web and the phone hold it. An ask has an identity (the
+ * caller's own), and what comes after it is decided by its answer and the tab's row, never by a
+ * timer.
+ */
+export interface TabAsk {
+  /** The tab's state as the Home read it after this ask's activation; null when it did not say. */
+  readonly answeredState: "open" | "asleep" | "unavailable" | null;
+  /** The tab's row this device held when the answer came (the store's own object). */
+  readonly rowAtAnswer: unknown;
+}
+
+/**
+ * What follows an answered ask:
+ * - `show`: the tab is open, or the answer found it open and the row has said nothing since (the
+ *   answer is the newer word);
+ * - `ask-again`: the answer found it open and the row has since said it is not: it slept under
+ *   the view, and one new ask (with its own identity) wakes it;
+ * - `asleep`: the answer itself found it asleep (it slept again under the answer): the tab's
+ *   status with Try again, and nothing is asked by itself.
+ * A window or phone view stands until it is closed or expired, as `tabViewerStands` says.
+ */
+export function tabAskStep(
+  viewer: TabViewer,
+  ask: TabAsk,
+  row: { readonly state: "open" | "asleep" | "unavailable" } | undefined,
+): "show" | "ask-again" | "asleep" {
+  if (viewer.kind !== "page") return tabViewerStands(viewer, row?.state) ? "show" : "ask-again";
+  if (row === undefined || row.state !== "asleep") return "show";
+  if (ask.answeredState === "asleep") return "asleep";
+  return row === ask.rowAtAnswer ? "show" : "ask-again";
+}
+
+/**
+ * V10: what the stage says while a sleeping tab wakes, above its address: never an empty stage,
+ * and never the browser starting (only the browser itself starts).
+ */
+export const tabWakingWords = "Waking this tab…";
+
+/** The words for a tab still asleep after its answer; it is shown with Try again. */
+export const tabAsleepAfterAnswer = "This tab went back to sleep before it opened.";

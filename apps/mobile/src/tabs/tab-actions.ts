@@ -1,4 +1,4 @@
-import type { HostClient } from "@opensteer/client/host";
+import { workspaceBrowsers, type HostClient } from "@opensteer/client/host";
 import type { TabGroupId, TabId } from "@opensteer/core";
 import { refusal, type ScreenActionSpec } from "../ui/client-feedback.js";
 
@@ -36,7 +36,7 @@ export function tabActionKey(kind: TabActionKind, id: string): string {
 
 /** Closes tabs, saying a refusal the answer carried as the refusal it is. */
 export async function closeTabs(client: HostClient, tabIds: readonly TabId[]): Promise<void> {
-  const result = await client.closeTabs([...tabIds]);
+  const result = await workspaceBrowsers(client).closeTabs([...tabIds]);
   const failed = result.failed[0];
   if (failed !== undefined) throw refusal(failed.error.code, failed.error.message);
 }
