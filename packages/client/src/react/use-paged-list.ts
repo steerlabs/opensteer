@@ -21,18 +21,25 @@ export function usePagedList<First extends KeysetPage<unknown>>(
   read: ((cursor: string | null) => Promise<First>) | null,
   key: string,
   session: ClientSession | null,
+  subscribeInvalidation?: (listener: () => void) => () => void,
 ) {
   const readRef = useRef(read);
   readRef.current = read;
+  const invalidationRef = useRef(subscribeInvalidation);
+  invalidationRef.current = subscribeInvalidation;
   const enabled = read !== null;
+  const hasInvalidation = subscribeInvalidation !== undefined;
   const list = useMemo(
     () =>
       enabled && session
-        ? new PagedList<First["items"][number], First>(session, (cursor) =>
-            readRef.current!(cursor),
+        ? new PagedList<First["items"][number], First>(
+            session,
+            (cursor) => readRef.current!(cursor),
+            undefined,
+            hasInvalidation ? (invalidate) => invalidationRef.current!(invalidate) : undefined,
           )
         : null,
-    [enabled, key, session],
+    [enabled, hasInvalidation, key, session],
   );
   const state = useSyncExternalStore(
     list?.subscribe ?? noSubscribe,

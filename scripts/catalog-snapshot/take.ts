@@ -9,6 +9,7 @@ import { buildSnapshot, iconPath, legacySourcePath, servableId, sha256 } from ".
 import {
   holdLock,
   lockOf,
+  readFirstParty,
   readSnapshot,
   realTarget,
   recoverBeside,
@@ -31,6 +32,8 @@ export interface SnapshotOptions {
   readonly feed?: string | undefined;
   /** A rule file's path. */
   readonly rules?: string | undefined;
+  /** A first-party catalog overlay file's path. */
+  readonly firstParty?: string | undefined;
   readonly concurrency?: string | undefined;
   readonly offline?: boolean | undefined;
 }
@@ -67,13 +70,30 @@ export async function takeSnapshot(
     cache: places.cache,
     report: places.report,
     failedReport: places.failedReport,
-    ...(values.rules === undefined ? {} : { rules: await realTarget(values.rules) }),
   };
   for (const [key, path] of Object.entries(inputs)) {
     const reserved = reservedBeside(places.out, path, [places.nextReport]);
     if (reserved !== undefined)
       throw new Error(
         `--${key} ${path} is or lies inside ${reserved}, which the tool reserves beside --out and may remove; choose another path`,
+      );
+  }
+  const externalInputs: Record<string, string> = {
+    ...(values.rules === undefined ? {} : { rules: await realTarget(values.rules) }),
+    ...(values.firstParty === undefined
+      ? {}
+      : { "first-party": await realTarget(values.firstParty) }),
+  };
+  for (const [key, path] of Object.entries(externalInputs)) {
+    const reserved = reservedBeside(places.out, path, [
+      places.out,
+      places.report,
+      places.nextReport,
+      places.failedReport,
+    ]);
+    if (reserved !== undefined)
+      throw new Error(
+        `--${key} ${path} is or lies inside ${reserved}, which the tool writes or may remove; choose another path`,
       );
   }
   // One run at a time per output: recovery below would otherwise take another run's staging
@@ -105,6 +125,10 @@ async function build(
     rulesText === undefined
       ? undefined
       : { rules: parseRules(rulesText), sha256: sha256(rulesText) };
+  const firstParty =
+    values.firstParty === undefined
+      ? undefined
+      : await readFirstParty(values.firstParty, repository);
 
   const exists = (path: string) =>
     stat(path).then(
@@ -219,6 +243,7 @@ async function build(
       return bytes === undefined ? undefined : new Uint8Array(bytes);
     },
     ...(rules ? { rules } : {}),
+    ...(firstParty ? { firstParty } : {}),
   });
   const { manifest, failures } = result;
   const manifestSha256 = sha256(result.files.get("manifest.json")!);
@@ -248,6 +273,7 @@ async function build(
         feedSha256: manifest.feed.sha256,
         manifestSha256,
         duplicateIds: manifest.duplicateIds,
+        ...(result.firstParty === undefined ? {} : { firstParty: result.firstParty }),
         largest: largest.map(([path, file]) => ({ path, bytes: file.bytes })),
         shared: report.shared,
         ruleFiles: report.ruleFiles,

@@ -11,6 +11,7 @@ import {
   pluginCatalogInstalled,
   pluginCatalogListView,
   pluginCatalogReader,
+  subscribePluginCatalogInvalidation,
   pluginEngineNotice,
   pluginInstalledGroups,
   pluginStatusView,
@@ -316,6 +317,7 @@ function PluginCatalog() {
     pluginCatalogReader(hostClient, search),
     `catalog:${search}`,
     hostClient,
+    subscribePluginCatalogInvalidation(hostClient),
   );
   const view = pluginCatalogListView(list, search);
   const [adding, setAdding] = useState<PluginCatalogEntryView | null>(null);

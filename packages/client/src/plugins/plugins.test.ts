@@ -8,6 +8,7 @@ import { controlledClientSession } from "../test-support/client-connection.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { unwrapRpcResult } from "../host/host-session-client.js";
 import { PagedList, type PagedListState } from "../reads/paged-list.js";
+import { bundledIntegrationIcon } from "../integrations/bundled-icons.js";
 import {
   readPluginWebhookSetup,
   removePluginWebhook,
@@ -18,9 +19,11 @@ import {
   pluginAccountComplete,
   createPluginAccountAttempt,
   pluginAccountValues,
+  pluginCatalogInstalled,
   pluginCatalogListView,
   pluginCatalogReader,
   pluginCatalogUnavailable,
+  subscribePluginCatalogInvalidation,
   pluginInputContent,
   pluginInputApprovalField,
   pluginInputForm,
@@ -927,4 +930,39 @@ it("pins current saved account IDs when one changes and excludes future accounts
   const updated = accountAccessRows([...users, { id: "new", label: "Work" }], limited);
   expect(updated.map((row) => row.value)).toEqual(["read", "read-write", "off"]);
   expect(updated[1]!.change("off")).toEqual([{ accountId: "work", access: "read" }]);
+});
+
+it("prefers the Host's exact installed flag over display-name matching and resolves Calendar MCP icon", () => {
+  const legacyInstalled = [{ name: "Google Calendar" }];
+  // Legacy plugin has the same display name, but Host reports this exact catalog ID is not installed.
+  expect(
+    pluginCatalogInstalled({ name: "Google Calendar", installed: false }, legacyInstalled),
+  ).toBe(false);
+  // Host reports this exact catalog ID is installed even if the local list is empty or renamed.
+  expect(pluginCatalogInstalled({ name: "Google Calendar", installed: true }, [])).toBe(true);
+  // Older Hosts omit `installed`; fall back to case-insensitive display-name matching.
+  expect(pluginCatalogInstalled({ name: "google calendar" }, legacyInstalled)).toBe(true);
+  expect(pluginCatalogInstalled({ name: "Linear" }, legacyInstalled)).toBe(false);
+  expect(bundledIntegrationIcon("google-calendar-mcp")).toBe("google-calendar");
+});
+
+it("invalidates catalog listings when installed plugins change", async () => {
+  const client = new MockHostClient();
+  const invalidate = vi.fn();
+  const unsubscribe = subscribePluginCatalogInvalidation(client)(invalidate);
+  try {
+    expect(invalidate).not.toHaveBeenCalled();
+    // Unrelated data-only plugin notice does not bump pluginsRevision or invalidate the catalog.
+    client.pluginsChanged({ dataPluginIds: ["plg_linear"] });
+    expect(invalidate).not.toHaveBeenCalled();
+    // Broad or plugin-inventory changes bump pluginsRevision and invalidate the catalog.
+    client.pluginsChanged({ pluginIds: ["plg_linear"] });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    client.pluginsChanged({});
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  } finally {
+    unsubscribe();
+  }
+  client.pluginsChanged({});
+  expect(invalidate).toHaveBeenCalledTimes(2);
 });

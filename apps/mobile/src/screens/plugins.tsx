@@ -6,6 +6,7 @@ import {
   pluginCatalogInstalled,
   pluginCatalogListView,
   pluginCatalogReader,
+  subscribePluginCatalogInvalidation,
   pluginEngineNotice,
   pluginInstalledGroups,
   agentHomeSkills,
@@ -407,7 +408,12 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
   const search = useDebouncedValue(query.trim());
   const installed = usePluginsList(host).state;
   const engine = usePluginEngine(host, installed.engine);
-  const list = usePagedList(pluginCatalogReader(host, search), `catalog:${search}`, host);
+  const list = usePagedList(
+    pluginCatalogReader(host, search),
+    `catalog:${search}`,
+    host,
+    subscribePluginCatalogInvalidation(host),
+  );
   const action = usePluginAction(host, "catalog", "install this plugin", "installed");
   const install = (entry: PluginCatalogEntryView) =>
     confirm({

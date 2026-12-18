@@ -425,6 +425,8 @@ export const PluginCatalogEntryViewSchema = z.object({
   auth: z
     .array(z.object({ method: name, kind: z.enum(["secrets", "oauth2"]), label: text(240) }))
     .max(8),
+  /** Whether this exact catalog entry is installed on this Home. Older Hosts omit it. */
+  installed: z.boolean().optional(),
 });
 export type PluginCatalogEntryView = z.infer<typeof PluginCatalogEntryViewSchema>;
 export const PluginCatalogPageViewSchema = z.object({
