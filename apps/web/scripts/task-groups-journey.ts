@@ -375,7 +375,9 @@ try {
         );
         const verifyStep = async (handle: Locator, direction: string) => {
           const focused = await handle.evaluate((el) => document.activeElement === el);
-          const words = await page.locator(".side-section--tabs [aria-live=polite]").textContent();
+          const words = await page
+            .locator(".side-section--tabs > p[aria-live=polite]")
+            .textContent();
           expectThat(
             { focused, words },
             focused && !!words?.includes(direction),
@@ -387,7 +389,7 @@ try {
         await groupHandle.tap();
         await page.getByRole("menuitem", { name: "Move down" }).tap();
         await settle(page);
-        await verifyStep(groupHandle, "moved down");
+        await verifyStep(groupHandle, "Sales moved down");
         await page.locator(".side-arrange-done").focus();
         await page.keyboard.press("Escape");
         await settle(page);
@@ -412,6 +414,8 @@ try {
         if (context.browser()?.browserType().name() === "chromium") {
           const session = await context.newCDPSession(page);
           const hold = async (target: Locator) => {
+            await target.scrollIntoViewIfNeeded();
+            await settle(page);
             const box = (await target.boundingBox())!;
             await session.send("Input.dispatchTouchEvent", {
               type: "touchStart",
