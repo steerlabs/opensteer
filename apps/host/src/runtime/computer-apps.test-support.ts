@@ -41,8 +41,6 @@ import {
   createHostTransport,
   type ComputerAppProvider,
   type ComputerAppModuleHandlerOptions,
-  type ComputerAppValue,
-  type HelperDataPort,
 } from "@opensteer/runner";
 import { macPluginTools, swiftPluginResponse } from "./swift-plugin-responder.test-support.js";
 import { z } from "zod";
@@ -710,12 +708,14 @@ export function scriptedHelper() {
     reminders: "requestable",
   };
   const invocations: unknown[] = [];
-  const script: { answer: () => ComputerAppValue } = {
+  const script: { answer: () => unknown } = {
     answer: () => {
       throw new Error("No step expects a call to the helper now");
     },
   };
-  const port = { dataGrants: async () => ({ ...grants }) } as HelperDataPort;
+  const port = { dataGrants: async () => ({ ...grants }) } as NonNullable<
+    Parameters<typeof createHelperAppProvider>[1]
+  >;
   return {
     grants,
     invocations,
@@ -730,7 +730,7 @@ export function scriptedHelper() {
       };
     },
     /** How the helper answers the calls of the step that is running. */
-    set answer(answer: () => ComputerAppValue) {
+    set answer(answer: () => unknown) {
       script.answer = answer;
     },
   };

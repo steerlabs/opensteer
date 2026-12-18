@@ -5,7 +5,7 @@ import { ComputerAppOperationSchema, type ComputerAppOperation } from "@openstee
 import {
   ComputerAppErrorCodeSchema,
   type ComputerAppFiles,
-  type RunnerIntegrationsResult,
+  type ComputerAppErrorCode,
 } from "@opensteer/protocol";
 import { z } from "zod";
 
@@ -41,6 +41,14 @@ export async function listDeviceTools(
   });
 }
 
+export type BuiltinToolOutcome =
+  | { readonly kind: "ok"; readonly value: Record<string, unknown> }
+  | {
+      readonly kind: "error";
+      readonly code: ComputerAppErrorCode | "lost" | "offline";
+      readonly message: string;
+    };
+
 export async function callDeviceTool(
   client: Pick<Client, "request">,
   call: {
@@ -49,7 +57,7 @@ export async function callDeviceTool(
     readonly files?: ComputerAppFiles | undefined;
   },
   options: RequestOptions,
-): Promise<RunnerIntegrationsResult["result"]> {
+): Promise<BuiltinToolOutcome> {
   // The SDK's callTool checks even a structured error against the success schema.
   // Parse the envelope first so a permission refusal reaches the usual setup path.
   const answer = await client.request(

@@ -278,8 +278,7 @@ integration("what a connection is shown", () => {
     const namespace = `tools[${JSON.stringify(namespaceOf(w.calendar))}]`;
     const path = pathForms(namespaceOf(w.calendar), "list_calendars")[0]!;
     // The first call reaches the Mac, which is removed while it answers.
-    w.helper.answer = (() =>
-      removeMac(w).then(() => ({ calendars: [] }))) as unknown as typeof w.helper.answer;
+    w.helper.answer = () => removeMac(w).then(() => ({ calendars: [] }));
     const reply = await agent.call("plugin_execute", {
       namespace,
       code: `const first = await ${path}({}); let second; try { second = await ${path}({}); } catch (error) { second = String(error.message ?? error); } return { first, second };`,
@@ -447,7 +446,7 @@ integration("what a connection is shown", () => {
     "shows a grant of %s nothing of anything else on the person's devices, in any reply of any tool",
     async (_, holding) => {
       const w = await world();
-      w.helper.answer = () => ({ calendars: [], events: [] }) as never;
+      w.helper.answer = () => ({ calendars: [], events: [] });
       // Reminders reports its permission missing before the sweep reads anything.
       await waitForCondition(async () =>
         JSON.stringify(
@@ -674,7 +673,7 @@ integration("what a connection is shown", () => {
 
   it("refuses wrong tool shapes with invalid_input before looking up the grant, identically whether or not the caller holds the target", async () => {
     const w = await world();
-    w.helper.answer = () => ({ calendars: [], events: [] }) as never;
+    w.helper.answer = () => ({ calendars: [], events: [] });
     const holder = keep(
       await connectAgent(
         w.host,

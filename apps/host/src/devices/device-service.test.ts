@@ -1,3 +1,4 @@
+import type { BuiltinToolOutcome } from "../plugins/parts/builtin-mcp-wire.js";
 import { DeviceIntegrationConnectionReaderSchema } from "@opensteer/integration-core";
 const deviceConnection = DeviceIntegrationConnectionReaderSchema.parse;
 import { DeviceIdSchema, RunnerIdSchema } from "@opensteer/core";
@@ -45,10 +46,7 @@ import {
 
 import { describe, expect, it, vi } from "vitest";
 import { IntegrationAuthorizationRequiredError } from "./integration-authorization-required.js";
-import type {
-  ComputerAppHub,
-  ComputerAppInvokeOutcome,
-} from "../computer-apps/computer-app-hub.js";
+import type { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { validateJsonSchema } from "@opensteer/shared/jsonSchemaValidation";
 import {
@@ -190,7 +188,7 @@ describe("DeviceService computer invocation", () => {
     readonly connectionAccess?: "read" | "read-write";
     readonly grantAccess?: "read" | "read-write";
     readonly moduleAttached?: boolean;
-    readonly outcome: ComputerAppInvokeOutcome | Promise<ComputerAppInvokeOutcome>;
+    readonly outcome: BuiltinToolOutcome | Promise<BuiltinToolOutcome>;
     readonly revoked?: boolean;
     readonly runnerConnected?: boolean;
   }) {
@@ -278,7 +276,6 @@ describe("DeviceService computer invocation", () => {
             : code === "invalid-arguments" || code === "failed"
               ? expected
               : "runner detail",
-        retryable: code === "busy" || code === "lost" || code === "offline",
       },
     });
     const result = await service.callTool(
@@ -298,7 +295,6 @@ describe("DeviceService computer invocation", () => {
         code: "outcome-unknown",
         kind: "error",
         message: "runner detail",
-        retryable: false,
       },
     });
     const call = service.callTool(
@@ -318,7 +314,6 @@ describe("DeviceService computer invocation", () => {
         code: "offline",
         kind: "error",
         message: "The integrations stream is not attached.",
-        retryable: true,
       },
       runnerConnected: true,
     });
@@ -396,8 +391,8 @@ describe("DeviceService computer invocation", () => {
   });
 
   it("releases admission before awaiting the computer's answer", async () => {
-    let resolve!: (outcome: ComputerAppInvokeOutcome) => void;
-    const outcome = new Promise<ComputerAppInvokeOutcome>((settle) => {
+    let resolve!: (outcome: BuiltinToolOutcome) => void;
+    const outcome = new Promise<BuiltinToolOutcome>((settle) => {
       resolve = settle;
     });
     const { callable, service } = invocationFixture({ outcome });

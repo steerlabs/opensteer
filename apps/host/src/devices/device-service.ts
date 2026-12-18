@@ -1,3 +1,4 @@
+import type { BuiltinToolOutcome } from "../plugins/parts/builtin-mcp-wire.js";
 import { ComputerAccessNeeded } from "../computer-use/computer-repl/computer-repl-service.js";
 import { computerMachineProblem } from "./computer-use-discovery.js";
 import { gatherComputerAccess } from "./computer-access.js";
@@ -111,10 +112,7 @@ import {
   iphoneAppsUnavailableDetail,
   phoneAvailabilityDetail,
 } from "../computer-apps/computer-app-availability.js";
-import type {
-  ComputerAppHub,
-  ComputerAppInvokeOutcome,
-} from "../computer-apps/computer-app-hub.js";
+import type { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
 import {
   ComputerReplService,
   type ComputerReplInvocation,
@@ -172,7 +170,6 @@ export type ComputerUseGateway = RoutedComputerUseGateway;
 type ComputerPlacement = NonNullable<
   Awaited<ReturnType<IntegrationPlatformStore["getDeviceComputerConnectionForCall"]>>
 >;
-type JsonObject = Readonly<Record<string, unknown>>;
 type PreparedIntegrationMaterial = Omit<InstallIntegrationInput, "actorUserId" | "requestId">;
 
 /** One installation as a discovery inventory lists it, with each server's and tool's readiness. */
@@ -1121,7 +1118,7 @@ export class DeviceService {
   }
 
   async #finishComputerTool(
-    result: Promise<ComputerAppInvokeOutcome>,
+    result: Promise<BuiltinToolOutcome>,
     route: RunFileRoute | undefined,
     callable: CallableIntegrationTool,
     operation: ComputerAppOperation,
@@ -1144,19 +1141,13 @@ export class DeviceService {
       };
     const outcome =
       answer.kind === "ok" && delivered
-        ? { ...answer, value: { ...(answer.value as JsonObject), path: delivered } }
+        ? { ...answer, value: { ...answer.value, path: delivered } }
         : answer;
     if (outcome.kind === "ok")
       return sanitizeToolResult(
         {
           content: [{ type: "text", text: JSON.stringify(outcome.value) }],
-          ...(typeof outcome.value === "object" &&
-          outcome.value !== null &&
-          !Array.isArray(outcome.value)
-            ? {
-                structuredContent: z.record(z.string(), z.json()).parse(outcome.value),
-              }
-            : {}),
+          structuredContent: z.record(z.string(), z.json()).parse(outcome.value),
         },
         null,
       );

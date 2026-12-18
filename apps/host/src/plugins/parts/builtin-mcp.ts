@@ -13,12 +13,9 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import type { Kysely } from "kysely";
 import {
   ComputerMcpSessionError,
-  lossOutcome,
-  outcomeForResult,
   type ComputerAppHub,
-  type ComputerAppInvokeOutcome,
 } from "../../computer-apps/computer-app-hub.js";
-import { callDeviceTool, listDeviceTools } from "./builtin-mcp-wire.js";
+import { callDeviceTool, listDeviceTools, type BuiltinToolOutcome } from "./builtin-mcp-wire.js";
 import { answeredMcpError, RunnerMcpTransport, ToolMcpClient } from "./server-mcp.js";
 
 type Hub = Pick<
@@ -229,7 +226,7 @@ export class BuiltinMcp {
     files: ComputerAppFiles | undefined;
     signal: AbortSignal | undefined;
     handoff: Handoff;
-  }): Promise<ComputerAppInvokeOutcome> {
+  }): Promise<BuiltinToolOutcome> {
     const { runnerId, pluginId, operation, signal } = input;
     const sessions = this.#peers.get(runnerId);
     let session = sessions?.get(pluginId);
@@ -247,10 +244,9 @@ export class BuiltinMcp {
         kind: "error",
         code: "offline",
         message: "That device is offline.",
-        retryable: true,
       };
     const { client, wire } = session;
-    return session.turns.run(async (): Promise<ComputerAppInvokeOutcome> => {
+    return session.turns.run(async (): Promise<BuiltinToolOutcome> => {
       signal?.throwIfAborted();
       let submitted = false;
       let finished = false;
@@ -268,22 +264,21 @@ export class BuiltinMcp {
           await send();
         });
       try {
-        return outcomeForResult(
-          await callDeviceTool(
-            client,
-            { name: operation.name, arguments: input.args, files: input.files },
-            { timeout: computerAppMaxTimeoutMs, ...(signal ? { signal } : {}) },
-          ),
+        return await callDeviceTool(
+          client,
+          { name: operation.name, arguments: input.args, files: input.files },
+          { timeout: computerAppMaxTimeoutMs, ...(signal ? { signal } : {}) },
         );
       } catch (error) {
         if (!submitted) throw error;
         if (answeredMcpError(error))
-          return outcomeForResult({
-            kind: "error",
-            code: "invalid-arguments",
-            message: error.message,
-          });
-        return lossOutcome(operation.effect, "The device did not confirm the call.");
+          return { kind: "error", code: "invalid-arguments", message: error.message };
+        // A submitted write may have taken effect even though its answer was lost.
+        return {
+          kind: "error",
+          code: operation.effect === "write" ? "outcome-unknown" : "lost",
+          message: "The device did not confirm the call.",
+        };
       } finally {
         finished = true;
         wire.handoffToolCall = undefined;

@@ -69,7 +69,6 @@ import {
   computerAppMaxTimeoutMs,
   runnerIntegrationsCompatibilityReason,
   RunnerAuxiliaryRequestIdSchema,
-  type ComputerAppErrorCode,
   type ComputerUseErrorCode,
   type ComputerUseHelperEvent,
   type HostIntegrationsComputerUse,
@@ -84,7 +83,6 @@ import {
   type RunnerAuxiliaryRequestId,
   sameRunnerAuxiliaryFence,
   type RunnerIntegrationsComputerUseResult,
-  type RunnerIntegrationsResult,
 } from "@opensteer/protocol";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 
@@ -157,12 +155,6 @@ interface McpSessionEntry {
   closing?: PromiseWithResolvers<void>;
 }
 
-/** The value a computer app returns, as the result frame carries it. */
-export type ComputerAppValue = Extract<
-  RunnerIntegrationsResult["result"],
-  { readonly kind: "ok" }
->["value"];
-
 /**
  * What the `integrations` module's stream can do, as whatever routes operations
  * over it sees. The fence, the lease and the Runner's identity all come from
@@ -188,24 +180,6 @@ export class ComputerAppSubmissionNotStartedError extends Error {
   }
 }
 
-/**
- * How one built-in tool call ended.
- *
- * Every expected condition is a value rather than a thrown error, because each
- * one becomes a sentence in a tool result: a computer that is asleep, an app
- * that needs a grant and an operation the computer's build does not know are
- * all ordinary answers, not faults of the Host.
- */
-export type ComputerAppInvokeOutcome =
-  | { readonly kind: "ok"; readonly value: ComputerAppValue }
-  | {
-      readonly code: ComputerAppErrorCode | "lost" | "offline";
-      readonly kind: "error";
-      readonly message: string;
-      /** Whether trying again could plausibly give a different answer. */
-      readonly retryable: boolean;
-    };
-
 /** The value one computer-use operation answers with, as the frame carries it. */
 export type ComputerUseValue = Extract<
   RunnerIntegrationsComputerUseResult["result"],
@@ -215,7 +189,7 @@ export type ComputerUseValue = Extract<
 /**
  * How one computer-use operation ended.
  *
- * The codes are computer use's own vocabulary rather than the invoke codes,
+ * The codes are computer use's own vocabulary,
  * plus `offline` for a Mac this Host cannot reach at all — which the helper
  * cannot say about itself, and which reads as a different sentence than any
  * refusal the helper makes.
@@ -3438,37 +3412,6 @@ export class ComputerAppHub {
     void this.#rebalanceAfterRunnerLoss(runnerId).catch(() => undefined);
     this.#options.onChanged(runnerId);
   }
-}
-
-/**
- * What ending a call without an answer means.
- *
- * Cancelling a write is not undoing it: the message may already have been
- * sent, so the only truthful answer is that nobody knows, and nothing may
- * retry on the agent's behalf. A read changed nothing on that computer, so it
- * is an ordinary failure the caller may try again.
- */
-export function lossOutcome(
-  effect: IntegrationToolEffect,
-  message: string,
-): ComputerAppInvokeOutcome {
-  return effect === "write"
-    ? { code: "outcome-unknown", kind: "error", message, retryable: false }
-    : { code: "lost", kind: "error", message, retryable: true };
-}
-
-export function outcomeForResult(
-  result: RunnerIntegrationsResult["result"],
-): ComputerAppInvokeOutcome {
-  if (result.kind === "ok") return { kind: "ok", value: result.value };
-  return {
-    code: result.code,
-    kind: "error",
-    message: result.message,
-    // Only a computer that was too busy to start says the same call could
-    // succeed unchanged; every other refusal needs something to change first.
-    retryable: result.code === "busy",
-  };
 }
 
 function computerUseOffline(message: string): ComputerUseOutcome {

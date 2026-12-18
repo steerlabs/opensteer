@@ -537,7 +537,6 @@ export class PluginPublisher {
     }
   }
 
-  /** Moves the server part to another computer; the store answers the version it now runs. */
   /**
    * Finishes what a stopped Host left: a new plugin whose publish never committed (skipped while
    * an attempt of its server is open), and a removal whose row was still waiting, by the steps a
