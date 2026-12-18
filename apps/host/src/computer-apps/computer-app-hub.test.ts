@@ -5,6 +5,7 @@ import { createIntegrationId, type IntegrationServerId } from "@opensteer/integr
 import {
   agentSessionGuardsCapability,
   DisplayStreamIdSchema,
+  iphoneIntegrationsProtocolVersion,
   macOwnerViewVersion,
   mintComputerUseSessionId,
   PhysicalInputSeatLeaseSchema,
@@ -192,6 +193,92 @@ describe("ComputerAppHub", () => {
     hub.close();
     vi.useRealTimers();
   });
+
+  it("refreshes device tools on attachment and build changes and accepts their readiness", async () => {
+    const changed = vi.fn();
+    hub = new ComputerAppHub({
+      knownDefinitionIds: () => known,
+      onChanged: () => {},
+      onBuiltinPluginsChanged: changed,
+    });
+    const peer = controlPeer();
+    const base = integrationsStream({ runnerId });
+    const stream: RunnerAuxiliaryStream = {
+      ...base,
+      identity: {
+        ...base.identity,
+        runtimeVersion: "1",
+        capabilities: ["builtin-plugins-v1"],
+        modules: {
+          integrations: { platform: "darwin", protocolVersion: runnerIntegrationsProtocolVersion },
+        },
+      },
+    };
+    hub.attach(peer, stream);
+    hub.renew(peer, stream);
+    expect(changed).toHaveBeenCalledTimes(1);
+    hub.renew(peer, { ...stream, identity: { ...stream.identity, runtimeVersion: "2" } });
+    expect(changed).toHaveBeenCalledTimes(2);
+    const app = ready(messages);
+    app.operations[0]!.operation = "from_newer_build";
+    await hub.handleMessage(peer, stream, statusFrame(stream, [app]));
+    expect(hub.appStatus(runnerId, messages)?.operations[0]?.operation).toBe("from_newer_build");
+  });
+
+  it.each([true, false])(
+    "opens a built-in on an iPhone only with its capability (%s)",
+    async (capable) => {
+      const peer = controlPeer();
+      const base = integrationsStream({ runnerId });
+      const stream: RunnerAuxiliaryStream = {
+        ...base,
+        identity: {
+          ...base.identity,
+          capabilities: capable ? ["builtin-plugins-v1"] : [],
+          modules: {
+            integrations: { platform: "ios", protocolVersion: iphoneIntegrationsProtocolVersion },
+          },
+        },
+      };
+      hub.attach(peer, stream);
+      const launch = { type: "builtin" as const, pluginId: "iphone-photos" };
+      const opening = hub.openMcpSession({
+        launch,
+        runnerId,
+        serverId: createIntegrationId("server"),
+        onclose: () => {},
+        onmessage: () => {},
+        secrets: { UNUSED: "private" },
+        signal: new AbortController().signal,
+      });
+      if (!capable) {
+        await expect(opening).rejects.toMatchObject({ code: "failed" });
+        expect(peer.sent.some(({ type }) => type.includes(".mcp."))).toBe(false);
+        return;
+      }
+      const frame = peer.sent.find((msg) => msg.type === "host.integrations.mcp.open")!;
+      expect(frame.launch).toEqual(launch);
+      expect(frame).not.toHaveProperty("packageSource");
+      await hub.handleMessage(peer, stream, {
+        ...stream.fence,
+        module: "integrations",
+        type: "runner.integrations.mcp.opened",
+        sessionId: frame.sessionId,
+      });
+      const session = await opening;
+      const close = session.close();
+      expect(peer.sent.at(-1)?.type).toBe("host.integrations.mcp.close");
+      await hub.handleMessage(peer, stream, {
+        ...stream.fence,
+        module: "integrations",
+        type: "runner.integrations.mcp.closed",
+        sessionId: frame.sessionId,
+        error: null,
+        confirmed: true,
+      });
+      await close;
+    },
+  );
 
   it.each([
     [true, false],
