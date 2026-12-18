@@ -109,10 +109,7 @@ type Service = Pick<
 export interface PluginOwnerApiOptions {
   readonly service: Service;
   /** Every change to which parts a plugin has. */
-  readonly publisher: Pick<
-    PluginPublisher,
-    "publish" | "install" | "activate" | "remove" | "place"
-  >;
+  readonly publisher: Pick<PluginPublisher, "publish" | "install" | "activate" | "remove">;
   /** The inventory every plugin list, screen and version list reads. */
   readonly catalogue: Pick<PluginCatalogue, "list" | "row" | "detail" | "versions">;
   readonly plugins: Pick<PluginStore, "get" | "rename" | "inventoryPage">;

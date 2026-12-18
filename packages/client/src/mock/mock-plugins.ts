@@ -2238,7 +2238,8 @@ export class MockPlugins {
         const installations = rows.filter(
           (row) =>
             row.deviceId !== deviceId &&
-            (command.type === "plugins.server.uninstall" || server.multiple),
+            (command.type === "plugins.server.uninstall" ||
+              (plugin.sandbox === false && server.kind !== "start")),
         );
         if (command.type !== "plugins.server.uninstall")
           installations.push(
