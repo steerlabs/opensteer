@@ -1,0 +1,256 @@
+{
+  "v": 1,
+  "method": "POST",
+  "examples": [
+    {
+      "path": "/first", "status": 200,
+      "body": {"order":"1","browser":"b1","allocation":"a1","who":"session-1","login":{"proxy":"px1","username":"example","password":"dummy"}},
+      "answer": {"url":"https://r0123456789abcdef01234567.h1.browsers.example/source/slot-3/?door=testfirst_________________________________A"}
+    },
+    {
+      "path": "/first", "status": 200,
+      "body": {"order":"2","browser":"b1","allocation":"a1","who":"session-1"},
+      "answer": {"waiting":"no exit: its proxy px1 wants a login, and this open carries none for it"}
+    },
+    {
+      "path": "/first", "status": 409,
+      "body": {"order":"3","browser":"b1","allocation":"other","who":"session-1"},
+      "answer": {"conflict":true}
+    },
+    {
+      "path": "/open", "status": 200,
+      "body": {"order":"4","browser":"b1","who":"session-1","login":{"proxy":"px1","username":"example","password":"dummy"}},
+      "answer": {"url":"https://r0123456789abcdef01234567.h1.browsers.example/source/slot-3/?door=testperson________________________________A"}
+    },
+    {
+      "path": "/open", "status": 200,
+      "body": {"order":"5","browser":"b1","who":"session-1"},
+      "answer": {"waiting":"opening"}
+    },
+    {
+      "path": "/open", "status": 200,
+      "body": {"order":"6","browser":"b1","who":"session-1","watch":true,"tab":"t1"},
+      "answer": {"url":"https://r0123456789abcdef01234567.h1.browsers.example/source/slot-3/browser.html?tab=t1&pin=1&door=testwatch_________________________________A"}
+    },
+    {
+      "path": "/open", "status": 200,
+      "body": {"order":"7","browser":"b1","who":"session-1","watch":true,"tab":"t1"},
+      "answer": {"asleep":true}
+    },
+    {
+      "path": "/open", "status": 200,
+      "body": {"order":"8","browser":"b1","who":"session-1","watch":true},
+      "answer": {"closed":true}
+    },
+    {
+      "path": "/agent", "status": 200,
+      "body": {"order":"9","browser":"b1","login":{"proxy":"px1","username":"example","password":"dummy"}},
+      "answer": {"url":"wss://r0123456789abcdef01234567.h1.browsers.example/source/slot-3/api/debug/cdpsocket?door=testagent_________________________________A"}
+    },
+    {
+      "path": "/agent", "status": 200,
+      "body": {"order":"10","browser":"b1"},
+      "answer": {"waiting":"starting"}
+    },
+    {
+      "path": "/agent", "status": 200,
+      "body": {"order":"11","browser":"b1","who":"agent:g-1","login":{"proxy":"px1","username":"example","password":"dummy"}},
+      "answer": {"url":"wss://r0123456789abcdef01234567.h1.browsers.example/source/slot-3/api/debug/cdpsocket?door=testscoped________________________________A"}
+    },
+    {
+      "path": "/end", "status": 200,
+      "body": {"order":"12","browser":"b1","who":"agent:g-1"},
+      "answer": {"ended":true}
+    },
+    {
+      "path": "/end", "status": 200,
+      "body": {"order":"13","browser":"b1","who":"session-1"},
+      "answer": {"ended":true}
+    },
+    {
+      "path": "/end", "status": 200,
+      "body": {"order":"14","browser":"b1","who":"agent"},
+      "answer": {"ended":true}
+    },
+    {
+      "path": "/end", "status": 200,
+      "body": {"order":"15","browser":"b1","who":null},
+      "answer": {"ended":true}
+    },
+    {
+      "path": "/first", "status": 200,
+      "body": {"browser":"b1","allocation":"a1","agentWho":"agent:g-1","order":"21"},
+      "answer": {"provisioned":true}
+    },
+    {
+      "path": "/first", "status": 200,
+      "body": {"browser":"b1","allocation":"a1","agentWho":"agent","order":"22"},
+      "answer": {"provisioned":true}
+    },
+    {
+      "path": "/first", "status": 409,
+      "body": {"browser":"b1","allocation":"a1","who":"s","order":"24"},
+      "answer": {"stopped":true}
+    },
+    {
+      "path": "/open", "status": 409,
+      "body": {"browser":"b1","who":"s","order":"25"},
+      "answer": {"stopped":true}
+    },
+    {
+      "path": "/open", "status": 409,
+      "body": {"browser":"b1","who":"s","order":"26","watch":true},
+      "answer": {"stopped":true}
+    },
+    {
+      "path": "/agent", "status": 409,
+      "body": {"browser":"b1","who":"agent:g-1","order":"27"},
+      "answer": {"stopped":true}
+    },
+    {
+      "path": "/first", "status": 400,
+      "body": {"browser":"b1","allocation":"a1","who":"s","agentWho":"agent","order":"28"},
+      "answer": {"error":"bad request"}
+    },
+    {
+      "path": "/first", "status": 400,
+      "body": {"browser":"b1","allocation":"a1"},
+      "answer": {"error":"bad request"}
+    },
+    {
+      "path": "/open", "status": 400,
+      "body": {"browser":"b1","who":"s"},
+      "answer": {"error":"bad request"}
+    },
+    {
+      "path": "/agent", "status": 400,
+      "body": {"browser":"b1","order":"01"},
+      "answer": {"error":"bad request"}
+    },
+    {
+      "path": "/end", "status": 400,
+      "body": {"browser":"b1","order":"9223372036854775808"},
+      "answer": {"error":"bad request"}
+    },
+    {
+      "path": "/end", "status": 200,
+      "body": {"browser":"b1","who":null,"order":"9223372036854775807"},
+      "answer": {"ended":true}
+    },
+    {
+      "path": "/end", "status": 503,
+      "body": {"browser":"b1","who":"s","order":"29"},
+      "answer": {"error":"unavailable"}
+    },
+    {
+      "path": "/exit/read", "status": 200,
+      "body": {"browser":"b1"},
+      "answer": {"exit":null,"version":0,"applied":null,"appliedVersion":null,"generation":null,"switching":false,"waiting":null,"unconfirmed":false,"verified":false,"expiresAt":null}
+    },
+    {
+      "path": "/device", "status": 200,
+      "body": {"device":"d1","owner":"owner-1","publicKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="},
+      "answer": {"device":"d1"}
+    },
+    {
+      "path": "/exit", "status": 200,
+      "body": {"browser":"b1","exit":{"kind":"device","deviceId":"d1"}},
+      "answer": {"exit":{"kind":"device","deviceId":"d1"},"applies":"next-start","version":1}
+    },
+    {
+      "path": "/exit/read", "status": 200,
+      "body": {"browser":"b1"},
+      "answer": {"exit":{"kind":"device","deviceId":"d1"},"version":1,"applied":null,"appliedVersion":null,"generation":null,"switching":false,"waiting":"no exit: device offline","unconfirmed":false,"verified":false,"expiresAt":null}
+    },
+    {
+      "path": "/device/beat", "status": 200,
+      "body": {"device":"d1","publicIp":"203.0.113.8","ipv6":true,"tz":"America/Los_Angeles"},
+      "answer": {"target":{"active":false}}
+    },
+    {
+      "path": "/device/beat", "status": 200,
+      "body": {"device":"d1"},
+      "answer": {"target":{"active":true,"browserId":"b1","host":"h1","slot":3,"peerPublicKey":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=","peerEndpoint":"203.0.113.9:51822","relayUdpAddr":null,"relayTcpAddr":null,"relayToken":"00000000000000000000000000000000"}}
+    },
+    {
+      "path": "/exit/read", "status": 200,
+      "body": {"browser":"b1"},
+      "answer": {"exit":{"kind":"device","deviceId":"d1"},"version":1,"applied":{"kind":"device","deviceId":"d1"},"appliedVersion":1,"generation":"run-1","switching":false,"waiting":null,"unconfirmed":false,"verified":true,"expiresAt":1700000090000}
+    },
+    {
+      "path": "/exit", "status": 409,
+      "body": {"browser":"b1","exit":{"kind":"proxy","endpointId":"px1","country":"US"}},
+      "answer": {"error":"browser is held"}
+    },
+    {
+      "path": "/exit", "status": 400,
+      "body": {"browser":"b1","exit":{"kind":"proxy","endpointId":"px1","country":"US"},"applyNow":true},
+      "answer": {"error":"bad request"}
+    },
+    {
+      "path": "/exit", "status": 409,
+      "body": {"browser":"b1","exit":{"kind":"proxy","endpointId":"px1","country":"US"},"applyNow":true,"ifVersion":0},
+      "answer": {"error":"exit version changed"}
+    },
+    {
+      "path": "/device/remove", "status": 200,
+      "body": {"device":"d1"},
+      "answer": {"removed":true}
+    },
+    {
+      "path": "/exit/read", "status": 200,
+      "body": {"browser":"b1"},
+      "answer": {"exit":null,"version":2,"applied":null,"appliedVersion":null,"generation":null,"switching":false,"waiting":"no exit: device removed","unconfirmed":false,"verified":false,"expiresAt":null}
+    },
+    {
+      "path": "/exit", "status": 200,
+      "body": {"browser":"b1","exit":{"kind":"proxy","endpointId":"px1","country":"US"}},
+      "answer": {"exit":{"kind":"proxy","endpointId":"px1","country":"US"},"applies":"next-start","version":3}
+    },
+    {
+      "path": "/exit/read", "status": 200,
+      "body": {"browser":"b1"},
+      "answer": {"exit":{"kind":"proxy","endpointId":"px1","country":"US"},"version":3,"applied":null,"appliedVersion":null,"generation":null,"switching":false,"waiting":null,"unconfirmed":false,"verified":false,"expiresAt":null}
+    },
+    {
+      "path": "/exit", "status": 200,
+      "body": {"browser":"b2","exit":{"kind":"proxy","endpointId":"px2","country":"US"},"applyNow":true,"ifVersion":1},
+      "answer": {"exit":{"kind":"proxy","endpointId":"px2","country":"US"},"applies":"next-start","version":2}
+    },
+    {
+      "path": "/exit/read", "status": 200,
+      "body": {"browser":"b2"},
+      "answer": {"exit":{"kind":"proxy","endpointId":"px2","country":"US"},"version":2,"applied":{"kind":"proxy","endpointId":"px1","country":"US"},"appliedVersion":1,"generation":"run-2","switching":true,"waiting":null,"unconfirmed":false,"verified":false,"expiresAt":null}
+    },
+    {
+      "path": "/exit", "status": 400,
+      "body": {"browser":"b1","exit":{"kind":"unknown"}},
+      "answer": {"error":"bad request"}
+    },
+    {
+      "path": "/close", "status": 200,
+      "body": {"browser":"b1","allocation":"a1"},
+      "answer": {"waiting":"deleting"}
+    },
+    {
+      "path": "/close", "status": 200,
+      "body": {"browser":"b1","allocation":"a1"},
+      "answer": {"closed":true,"ms":20000}
+    },
+    {
+      "path": "/first", "status": 200,
+      "body": {"order":"16","browser":"b1","allocation":"a1","who":"session-1"},
+      "answer": {"closed":true}
+    },
+    {
+      "path": "/open", "status": 200,
+      "body": {"order":"17","browser":"b1","who":"session-1"},
+      "answer": {"closed":true}
+    },
+    {
+      "path": "/agent", "status": 200,
+      "body": {"order":"18","browser":"b1"},
+      "answer": {"closed":true}
+    }
+  ]
+}

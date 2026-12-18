@@ -60,3 +60,8 @@ apps/mobile/modules/remote-text-input/ios/Tests/Cases/typing-sequences.json
 apps/mobile/modules/remote-text-input/ios/Tests/Cases/uikit-recordings.json
 # Written by the command table drift test (toMatchFileSnapshot), which compares it byte for byte.
 packages/protocol/src/command-table.md
+
+# Copied byte for byte from the hosted browser contracts.
+packages/control-plane-protocol/fixtures/cloud-browser/controller-legacy.json
+packages/control-plane-protocol/fixtures/cloud-browser/controller.json
+packages/control-plane-protocol/fixtures/cloud-browser/door.json

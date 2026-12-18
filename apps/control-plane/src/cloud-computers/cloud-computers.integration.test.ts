@@ -896,10 +896,13 @@ integration("Cloud Computer Account service", () => {
         computerId: id,
         needsRotation: false,
         url: proxy.url,
-        username: proxy.username,
+        country: null,
+        consentAt: null,
+        requiresCleartextAuth: false,
         publicAddress: "192.0.2.8",
       },
     ]);
+    expect(JSON.stringify(await run("egress-list"))).not.toMatch(/late-user|late-password/);
     const authorized = await read(credentials(oidc.clientSecret));
     expect(authorized.statusCode).toBe(200);
     expect(authorized.headers["cache-control"]).toBe("no-store");
