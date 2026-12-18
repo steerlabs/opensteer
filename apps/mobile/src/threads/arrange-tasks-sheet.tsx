@@ -261,11 +261,10 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
       const key = lifted.value;
       if (key === null || landing.value) return;
       const height = liftHeight.value;
-      const top = Math.min(
-        Math.max(0, startTop.value + translation.value + scrollY.value - startScroll.value),
-        Math.max(0, heightOf(shape.value) - height),
-      );
-      liftTop.value = top;
+      // The line stays within the list; its gap follows the finger, past the list's end too,
+      // where just after a last group is nearer than last in it.
+      const top = startTop.value + translation.value + scrollY.value - startScroll.value;
+      liftTop.value = Math.min(Math.max(0, top), Math.max(0, heightOf(shape.value) - height));
       const next = nearestGap(rest.value, height, top + height / 2, gap.value);
       if (next === gap.value) return;
       gap.value = next;

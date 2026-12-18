@@ -5348,6 +5348,10 @@ export class HttpHostClient {
       throw new Error("This Home does not support groups of tasks.");
     const generation = this.#viewerGeneration;
     const answer = this.#showPlacements(placed);
+    // The task a group is made from, and what was shown of where it stands until then.
+    const madeFrom = command.type === "task.group.create" ? command.threadId : undefined;
+    const shownBefore =
+      madeFrom === undefined ? undefined : this.#taskPlacements.get(madeFrom)?.token;
     const show = () => {
       if (generation !== this.#viewerGeneration || this.#disposed) return;
       this.#update({ ...this.#snapshot, taskGroups: this.#taskGroups.view() });
@@ -5364,15 +5368,16 @@ export class HttpHostClient {
       const result = await made;
       // A task's new key comes with the shell; a group's came with this answer.
       if (command.type !== "task.group.move") answeredAt = result.asOfSequence;
-      // A group and the task it was made from show together.
+      // A group and the task it was made from show together, unless the person has put the task
+      // somewhere since: that newer place, sent after this, stands until its own answer.
       if (
         result.type === "task.group.create" &&
-        command.type === "task.group.create" &&
-        command.threadId !== undefined &&
-        generation === this.#viewerGeneration
+        madeFrom !== undefined &&
+        generation === this.#viewerGeneration &&
+        this.#taskPlacements.get(madeFrom)?.token === shownBefore
       )
         this.#showPlacements([
-          [command.threadId, { pinned: false, groupId: result.group.id, after: null }],
+          [madeFrom, { pinned: false, groupId: result.group.id, after: null }],
         ])(answeredAt);
       return result;
     } finally {

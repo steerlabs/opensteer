@@ -376,6 +376,34 @@ describe("the arrange sheet", () => {
     ).toEqual([hiring, task, sales]);
   });
 
+  it("drops a task just after a group that ends the list, dragged past its end", async () => {
+    const task = order().open.at(-1)!;
+    const ops = await act(async () => host.createTaskGroup("Ops", task));
+    land();
+    const items = taskList(host.getSnapshot()).items.filter(
+      (item) => item.kind === "group" || !item.row.done,
+    );
+    expect(items.at(-1)?.id).toBe(ops);
+    expect(inset(task)).toBe(groupIndent);
+    const place = vi.spyOn(host, "placeTask");
+    const pan = harness.pans.get(titleOf(task))!;
+    act(() => pan.onActivate());
+    // The line stops at the list's end; the finger goes on, to just after Ops.
+    act(() => pan.onUpdate({ translationY: 40 }));
+    land();
+    expect(inset(task)).toBe(0);
+    await act(async () => {
+      pan.onDeactivate({ canceled: false });
+      await vi.waitFor(() =>
+        expect(place).toHaveBeenCalledWith(task, { pinned: false, groupId: null, after: ops }),
+      );
+    });
+    await settle();
+    land();
+    expect(harness.announced.at(-1)).toBe(`In Recent, ${items.length + 1} of ${items.length + 1}`);
+    expect(taskList(host.getSnapshot()).items.at(-1)?.id).toBe(task);
+  });
+
   it("pins a task dragged above Recent's heading", async () => {
     const { open } = order();
     const task = open[1]!;

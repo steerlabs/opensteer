@@ -6497,16 +6497,21 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
   const mock = new MockHostClient({ latencyMs: 5 });
   const host = new MockPersonalHost(mock);
   let refuse = false;
+  /** What a task's move waits for before it reaches the Home. */
+  let placing: Promise<void> | undefined;
   const client = new HttpHostClient({
     baseUrl: "http://scoped-host",
     capabilities: ["task-arrangement-v1", "task-groups-v1", "task-group-order-v1"],
-    fetch: async (input, init) =>
-      refuse && typeof init?.body === "string" && init.body.includes('"task.group.')
-        ? Response.json(
-            { ok: false, error: { code: "conflict", message: "No.", retryable: false } },
-            { status: 409 },
-          )
-        : host.fetch(input, init),
+    fetch: async (input, init) => {
+      const body = typeof init?.body === "string" ? init.body : "";
+      if (refuse && body.includes('"task.group.'))
+        return Response.json(
+          { ok: false, error: { code: "conflict", message: "No.", retryable: false } },
+          { status: 409 },
+        );
+      if (body.includes('"thread.place"')) await placing;
+      return host.fetch(input, init);
+    },
     webSocketFactory: host.connect,
   });
   /** The list as it is drawn, here or as the Home holds it: `a, [b, c], d`. */
@@ -6601,6 +6606,21 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
     expect(later.at(-1)).toEqual([[a], ...before]);
     for (const list of later) expect(list.flat()).toEqual([a, ...before]);
     expect(pinned()).not.toContain(a);
+
+    // Moved again before its group is made, the move reaching the Home after it: where it was put
+    // last stands, never in the group, which stands empty where the task stood.
+    const unmoved = drawn();
+    let reach = () => {};
+    placing = new Promise((resolve) => (reach = resolve));
+    const [, ...moved] = await through(async () => {
+      const made = client.createTaskGroup("Hiring", c);
+      const placed = client.placeTask(c, { pinned: false, groupId: null, after: null });
+      await made;
+      reach();
+      await placed;
+    });
+    for (const list of moved) expect(list[0]).toBe(c);
+    expect(moved.at(-1)).toEqual([c, ...unmoved.map((item) => (item === c ? [] : item))]);
   } finally {
     client.dispose();
     host.dispose();
