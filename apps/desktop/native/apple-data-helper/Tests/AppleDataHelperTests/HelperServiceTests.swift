@@ -56,6 +56,13 @@ private struct EchoProvider: DataProvider {
   }
 }
 
+private final class ByteCount: @unchecked Sendable {
+  private let lock = NSLock()
+  private var bytes = 0
+  func add(_ count: Int) { lock.withLock { bytes += count } }
+  var value: Int { lock.withLock { bytes } }
+}
+
 @MainActor
 private final class Client {
   private var descriptor: Int32
@@ -76,6 +83,22 @@ private final class Client {
     _ = fcntl(descriptor, F_SETFL, O_NONBLOCK)
     var one: Int32 = 1
     setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+  }
+
+  /// Counts what arrives on another thread, beginning only after `delay`.
+  func count(after delay: TimeInterval) -> ByteCount {
+    let total = ByteCount()
+    _ = fcntl(descriptor, F_SETFL, 0)
+    Thread.detachNewThread { [descriptor] in
+      Thread.sleep(forTimeInterval: delay)
+      var bytes = [UInt8](repeating: 0, count: 65_536)
+      while true {
+        let count = Darwin.read(descriptor, &bytes, bytes.count)
+        guard count > 0 else { return }
+        total.add(count)
+      }
+    }
+    return total
   }
 
   func close() {
@@ -118,6 +141,7 @@ private final class Client {
 final class HelperServiceTests: XCTestCase {
   private var folder: URL!
   private var exits = 0
+  private var onExit: () -> Void = {}
   private var clock = Date()
   private var service: HelperService?
   private var clients: [Client] = []
@@ -162,7 +186,10 @@ final class HelperServiceTests: XCTestCase {
         ]
       },
       version: "1.2.3", now: { [weak self] in self?.clock ?? Date() },
-      terminate: { [weak self] in self?.exits += 1 })
+      terminate: { [weak self] in
+        self?.exits += 1
+        self?.onExit()
+      })
     try service.start(
       socketURL: folder.appendingPathComponent("ipc.sock"), verifier: PeerVerifier(rule: .sameUser))
     self.service = service
@@ -406,6 +433,28 @@ final class HelperServiceTests: XCTestCase {
     XCTAssertEqual(exits, 0)
     await gate.open()
     try await untilExited()
+  }
+
+  /// The process ends with its queues, so it stays until the desktop has taken the last answer,
+  /// here one far larger than the socket holds.
+  func testTheLastAnswerIsWrittenBeforeTheProcessEnds() async throws {
+    let size = 3 * 1_024 * 1_024
+    let gate = Gate()
+    _ = try start(
+      providers: ["app": GatedProvider(gate: gate, value: .string(String(repeating: "x", count: size)))],
+      grants: FakeGrants([.contacts: .granted]))
+    let client = try connect()
+    try client.send(1, "data.invoke", look("app"))
+    await gate.waitUntilHeld()
+    try client.send(2, "helper.exit")
+    _ = try await client.next()
+    let received = client.count(after: 0.2)
+    var atExit = 0
+    onExit = { atExit = received.value }
+    await gate.open()
+    try await untilExited()
+    // What is in the socket itself outlives the process.
+    XCTAssertGreaterThan(atExit, size - 256 * 1_024)
   }
 
   func testAnIdleHelperQuitsAndAConnectedOneDoesNot() async throws {

@@ -20,6 +20,8 @@ public final class HelperService: IPCServerDelegate {
   /// How long a process that has to restart waits, so the answer to the
   /// request that found out has been read.
   static let restartDelay: TimeInterval = 0.5
+  /// The longest the process stays for answers it has given but not yet written.
+  static let finalWrites: TimeInterval = 2
 
   private let plane: DataPlane
   private let imessage: IMessageChannel
@@ -73,7 +75,8 @@ public final class HelperService: IPCServerDelegate {
   func stop() {
     ticker?.invalidate()
     ticker = nil
-    server?.stop()
+    // Only ever on the way out of the process.
+    server?.stop(writing: Self.finalWrites)
     server = nil
   }
 
