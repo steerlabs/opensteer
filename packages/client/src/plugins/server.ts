@@ -40,7 +40,7 @@ export interface PluginServerRow {
 
 export interface PluginServerPlacement {
   readonly mode: "add" | "move";
-  /** `install` on a Home with `plugin-installations-v1`; `place` on an older Home. */
+  /** `install` on a Home with `plugin-installations-v1` (except moving a non-`start` single-computer server, which uses `place`); `place` on an older Home. */
   readonly command: "install" | "place";
   readonly label: string;
   readonly buttonLabel: string;
@@ -150,7 +150,7 @@ export function pluginServerView(input: PluginServerViewInput): PluginServerScre
     };
   }
 
-  const allowsMultiple = server.kind !== "start";
+  const allowsMultiple = server.multiple ?? server.kind !== "start";
   const installedIds = new Set<string>();
   const rows: PluginServerRow[] = server.installations!.map((installation) => {
     const computer = findMachine(machines, installation.deviceId);
@@ -200,7 +200,7 @@ export function pluginServerView(input: PluginServerViewInput): PluginServerScre
           }
         : {
             mode: "move",
-            command: "install",
+            command: rows.length === 0 || server.kind === "start" ? "install" : "place",
             label: rows.length === 0 ? "Run on a computer" : "Run on another computer",
             buttonLabel: rows.length === 0 ? "Add" : "Move",
             targets,

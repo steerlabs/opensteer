@@ -1993,7 +1993,26 @@ export class MockPlugins {
         if (!plugin || plugin.sandbox !== false) await this.#ready();
         const found = this.#plugin(pluginId);
         if (!found.server) throw refusal("not_found", "This plugin has no server.");
-        const { row: selected } = this.#serverInstallation(found, deviceId);
+        const rows = this.#installations(found);
+        if (!deviceId && rows.length > 1)
+          return {
+            ok: false as const,
+            error: {
+              code: "bad_request" as const,
+              message: "Choose a device for this plugin server.",
+              retryable: false,
+            },
+          };
+        const selected = deviceId ? rows.find((entry) => entry.deviceId === deviceId) : rows[0];
+        if (!selected)
+          return {
+            ok: false as const,
+            error: {
+              code: "not_found" as const,
+              message: "That item is unavailable.",
+              retryable: false,
+            },
+          };
         const secrets = found.server.secretsByDevice?.[selected.deviceId] ?? found.server.secrets;
         return rpcSuccess({ secrets: secrets.map((secret) => ({ ...secret })) });
       },

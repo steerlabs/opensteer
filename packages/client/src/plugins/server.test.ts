@@ -3,6 +3,7 @@ import type { PluginServerView } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import { HostClientRequestError, unwrapRpcResult } from "../host/index.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
+import { MockPlugins } from "../mock/mock-plugins.js";
 import {
   pluginServerComputersLabel,
   pluginServerCountLabel,
@@ -139,7 +140,7 @@ describe("pluginServerView", () => {
             version: 1,
           },
         ],
-        { kind: "start", secretCount: 0 },
+        { kind: "start", multiple: false, secretCount: 0 },
       ),
       machines,
       installationsAvailable: true,
@@ -156,6 +157,52 @@ describe("pluginServerView", () => {
         { id: laptopId, name: "MacBook Pro" },
         { id: linuxId, name: "Linux Box" },
       ],
+    });
+  });
+
+  it("keeps Move without Remove and uses place for a launch server with multiple: false", () => {
+    const view = pluginServerView({
+      server: launchServer(
+        [
+          {
+            deviceId: studioId,
+            state: "running",
+            desiredState: "running",
+            lastError: null,
+            version: 1,
+          },
+        ],
+        { kind: "launch", multiple: false },
+      ),
+      machines,
+      installationsAvailable: true,
+      version: 1,
+    });
+    expect(view.allowsMultiple).toBe(false);
+    expect(view.rows[0]?.canRemove).toBe(false);
+    expect(view.placement).toEqual({
+      mode: "move",
+      command: "place",
+      label: "Run on another computer",
+      buttonLabel: "Move",
+      targets: [
+        { id: laptopId, name: "MacBook Pro" },
+        { id: linuxId, name: "Linux Box" },
+      ],
+    });
+
+    const empty = pluginServerView({
+      server: launchServer([], { kind: "launch", multiple: false }),
+      machines,
+      installationsAvailable: true,
+      version: 1,
+    });
+    expect(empty.allowsMultiple).toBe(false);
+    expect(empty.placement).toMatchObject({
+      mode: "move",
+      command: "install",
+      label: "Run on a computer",
+      buttonLabel: "Add",
     });
   });
 
@@ -298,6 +345,7 @@ describe("MockHostClient multi-installation plugin commands", () => {
       const detail = unwrapRpcResult(
         await client.rpc["plugins.get"]({ pluginId: "plg_notes_search" }),
       );
+      expect(detail.server?.multiple).toBe(true);
       expect(detail.server?.installations?.map((row) => row.deviceId)).toEqual([
         studioId,
         laptopId,
@@ -324,6 +372,30 @@ describe("MockHostClient multi-installation plugin commands", () => {
         secrets: { NOTES_TOKEN: "secret-laptop" },
         idempotencyKey: "secrets-laptop",
       });
+      const laptopSecrets = unwrapRpcResult(
+        await client.rpc["plugins.server.secrets.list"]({
+          pluginId: "plg_notes_search",
+          deviceId: laptopId,
+        }),
+      );
+      const studioSecrets = unwrapRpcResult(
+        await client.rpc["plugins.server.secrets.list"]({
+          pluginId: "plg_notes_search",
+          deviceId: studioId,
+        }),
+      );
+      expect(laptopSecrets.secrets).toEqual([
+        expect.objectContaining({ name: "NOTES_TOKEN", stored: true }),
+      ]);
+      expect(studioSecrets.secrets).toEqual([
+        expect.objectContaining({ name: "NOTES_TOKEN", stored: false }),
+      ]);
+      await expect(
+        client.rpc["plugins.server.secrets.list"]({ pluginId: "plg_notes_search" }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "bad_request" },
+      });
 
       await client.dispatch({
         type: "plugins.server.uninstall",
@@ -335,12 +407,54 @@ describe("MockHostClient multi-installation plugin commands", () => {
         await client.rpc["plugins.get"]({ pluginId: "plg_notes_search" }),
       );
       expect(afterUninstall.server?.installations?.map((row) => row.deviceId)).toEqual([studioId]);
+      // Ferry tracker is a start server and therefore reports multiple: false.
+      const startDetail = unwrapRpcResult(
+        await client.rpc["plugins.get"]({
+          pluginId: "app_10000000-0000-4000-8000-000000000002",
+        }),
+      );
+      expect(startDetail.server?.multiple).toBe(false);
     } finally {
       client.dispose();
     }
   });
 
-  it("omits installations and refuses install/uninstall when simulating an older Home", async () => {
+  it("refuses installing a sandbox plugin on a second computer and reports multiple: false", async () => {
+    const mock = new MockPlugins({ changed: () => {}, accountLinked: () => {} });
+    const base = mock.find("plg_notes_search")!;
+    mock.plugins.push({
+      ...base,
+      id: "plg_sandbox_server",
+      name: "Sandbox server",
+      sandbox: true,
+      server: { ...base.server! },
+    });
+    const detail = mock.detail(mock.find("plg_sandbox_server")!);
+    expect(detail.server?.multiple).toBe(false);
+    await expect(
+      mock.command({
+        type: "plugins.server.install",
+        pluginId: "plg_sandbox_server",
+        deviceId: laptopId,
+        idempotencyKey: "sandbox-second-computer",
+      }),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: "This plugin has a sandbox. Its server runs on one computer at a time.",
+    });
+    await mock.command({
+      type: "plugins.server.place",
+      pluginId: "plg_sandbox_server",
+      targetDeviceId: laptopId,
+      version: 1,
+      idempotencyKey: "sandbox-move",
+    });
+    expect(
+      mock.detail(mock.find("plg_sandbox_server")!).server?.installations?.map((r) => r.deviceId),
+    ).toEqual([laptopId]);
+  });
+
+  it("omits installations and multiple and refuses install/uninstall when simulating an older Home", async () => {
     const client = new MockHostClient({ latencyMs: 0, pluginInstallationsAvailable: false });
     try {
       await client.load();
@@ -349,6 +463,7 @@ describe("MockHostClient multi-installation plugin commands", () => {
         await client.rpc["plugins.get"]({ pluginId: "plg_notes_search" }),
       );
       expect(detail.server?.installations).toBeUndefined();
+      expect(detail.server?.multiple).toBeUndefined();
       await expect(
         client.dispatch({
           type: "plugins.server.install",
