@@ -69,10 +69,7 @@ export function PluginServer({
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
-  const changeState = (
-    type: "plugins.server.start" | "plugins.server.stop",
-    deviceId: DeviceId,
-  ) =>
+  const changeState = (type: "plugins.server.start" | "plugins.server.stop", deviceId: DeviceId) =>
     run(type === "plugins.server.start" ? "start the server" : "stop the server", () =>
       hostClient.dispatch({
         type,

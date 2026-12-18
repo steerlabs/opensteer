@@ -1,8 +1,5 @@
 import { markColors, type AppAccessView, type IconName, type MarkColor } from "@opensteer/core";
-import type {
-  PluginServerSummaryView,
-  PluginSummaryView,
-} from "@opensteer/protocol";
+import type { PluginServerSummaryView, PluginSummaryView } from "@opensteer/protocol";
 import type { AppAction } from "./apps.js";
 import type { HostSnapshot } from "./client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
@@ -70,12 +67,10 @@ export function appStatus(
  * can be told to stay stopped. A plugin without a server has neither.
  */
 export function appServerControls(plugin: {
-  readonly server:
-    | {
-        readonly state: PluginServerInstallationState;
-        readonly desiredState?: PluginServerInstallationDesiredState;
-      }
-    | null;
+  readonly server: {
+    readonly state: PluginServerInstallationState;
+    readonly desiredState?: PluginServerInstallationDesiredState;
+  } | null;
 }): {
   readonly start: boolean;
   readonly stop: boolean;

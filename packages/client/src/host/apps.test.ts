@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { createId, DeviceIdSchema } from "@opensteer/core";
 import {
   rpcSuccess,
   type PluginEngineStateView,
@@ -62,7 +62,7 @@ describe("PluginsList", () => {
       multiple: false,
       installations: [
         {
-          deviceId: computerId,
+          deviceId: DeviceIdSchema.parse(computerId),
           state,
           desiredState: state === "stopped" ? "stopped" : "running",
           lastError: null,

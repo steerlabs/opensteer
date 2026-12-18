@@ -1,4 +1,4 @@
-import { DeviceIdSchema, markColors, type AppAccessView, type RunnerId } from "@opensteer/core";
+import { DeviceIdSchema, RunnerIdSchema, markColors, type AppAccessView } from "@opensteer/core";
 import type { PluginServerView, PluginSummaryView } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import {
@@ -58,7 +58,8 @@ function plugin(change: Partial<PluginFixture> = {}): PluginFixture {
     ...change,
   };
 }
-const runnerDeviceId = DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
+const runnerId = RunnerIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
+const runnerDeviceId = DeviceIdSchema.parse(runnerId);
 
 function server(
   state: PluginServerInstallationState,
@@ -66,7 +67,7 @@ function server(
 ): PluginFixture {
   return plugin({
     server: {
-      computerId: runnerDeviceId as RunnerId,
+      computerId: runnerId,
       kind: "start",
       multiple: false,
       desiredState,
