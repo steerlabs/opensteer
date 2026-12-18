@@ -1,8 +1,8 @@
 import {
   accountSource,
+  aiComputers,
   aiEngineAccountRow,
   aiEngineActions,
-  aiSettingsEnvironment,
   automaticUpdatesRequest,
   automaticUpdatesView,
   cloudAiOffline,
@@ -37,7 +37,7 @@ interface EngineInput {
   readonly environmentId: string;
 }
 
-type Accounts = Pick<HostSnapshot, "environments" | "harnesses"> & {
+type Accounts = Pick<HostSnapshot, "environments" | "harnesses" | "machines"> & {
   readonly harnessUpdateAvailable: boolean;
 };
 
@@ -45,14 +45,17 @@ const selectAccounts = ({
   environments,
   harnesses,
   harnessUpdateAvailable,
+  machines,
 }: HostSnapshot): Accounts => ({
   environments,
   harnesses,
   harnessUpdateAvailable: harnessUpdateAvailable === true,
+  machines,
 });
 const sameAccounts = (left: Accounts, right: Accounts) =>
   left.environments === right.environments &&
   left.harnesses === right.harnesses &&
+  left.machines === right.machines &&
   left.harnessUpdateAvailable === right.harnessUpdateAvailable;
 
 type CopyResult = { readonly command: string; readonly copied: boolean };
@@ -126,10 +129,11 @@ export function useAiAccounts(
   /** Shows a tab of the Home's browser, where a sign-in that returns there is finished. */
   showTab?: (tabId: TabId) => void,
 ): {
+  readonly backgroundNote: string;
   readonly form: AiAccountsForm;
   readonly sheet: ReactNode;
 } {
-  const { environments, harnesses, harnessUpdateAvailable } = useHostSelector(
+  const { environments, harnesses, harnessUpdateAvailable, machines } = useHostSelector(
     host,
     selectAccounts,
     sameAccounts,
@@ -283,7 +287,15 @@ export function useAiAccounts(
   const line = signInFailure
     ? { text: signInFailure, tone: "danger" as const }
     : (settingsFooter(actionLine) ?? null);
-  const environment = aiSettingsEnvironment(environments, requestedEnvironment);
+  const computers = aiComputers({
+    environments,
+    // A phone runs no tasks, so it is at none of these.
+    hereId: null,
+    machines,
+    requestedEnvironmentId: requestedEnvironment,
+  });
+  const environment = computers.selected?.environment ?? null;
+  const computerName = computers.selected?.name ?? "";
   const engines = environment
     ? engineGroups(
         environment,
@@ -401,7 +413,7 @@ export function useAiAccounts(
             account.source?.kind === "compatible-endpoint"
               ? `Connect ${account.profile.name}`
               : `Sign in to ${engineName}`,
-          whereLabel: environment.name,
+          whereLabel: computerName,
         });
         return;
       case "refresh-models":
@@ -412,7 +424,7 @@ export function useAiAccounts(
         return;
       case "remove":
         Alert.alert(
-          `Remove ${account.row.name} from ${environment.name}?`,
+          `Remove ${account.row.name} from ${computerName}?`,
           `${
             account.profile.stateKind === "ambient"
               ? `The ${engineName} CLI on that computer keeps its sign-in — only Opensteer stops using it.`
@@ -432,6 +444,7 @@ export function useAiAccounts(
   };
 
   return {
+    backgroundNote: computers.backgroundNote,
     form: {
       busyId,
       confirmation,
@@ -475,11 +488,8 @@ export function useAiAccounts(
       automaticUpdates: automatic,
       locationId: environment?.id ?? null,
       locations:
-        environments.length > 1
-          ? environments.map(({ connected, id, name }) => ({
-              id,
-              title: connected ? name : `${name} · Offline`,
-            }))
+        computers.options.length > 1
+          ? computers.options.map(({ id, label }) => ({ id, title: label }))
           : [],
       onAction,
       onAutomaticUpdates: (enabled) => {
@@ -518,7 +528,7 @@ export function useAiAccounts(
         if (!engine || !environment) return;
         setConfirmation(null);
         setSignInFailure(null);
-        signIn.addAccount(engine, environment);
+        signIn.addAccount(engine, { ...environment, name: computerName });
       },
       onChooseLocation: (id) => {
         setCopyResult(null);

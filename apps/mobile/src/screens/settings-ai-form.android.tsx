@@ -8,7 +8,6 @@ import { semantics } from "@expo/ui/jetpack-compose/modifiers";
 import {
   backgroundModelRows,
   backgroundModelsFileError,
-  backgroundModelsNote,
   backgroundModelsTitle,
   notUsedForBackgroundWork,
 } from "@opensteer/client/host";
@@ -281,7 +280,7 @@ function BackgroundModels({ form }: { readonly form: BackgroundModelsForm }): Re
   const view = form.view;
   const fileError = view ? backgroundModelsFileError(view) : null;
   return (
-    <Section footer={backgroundModelsNote} title={backgroundModelsTitle}>
+    <Section footer={form.note} title={backgroundModelsTitle}>
       {view ? (
         backgroundModelRows(view).map((row) => (
           <LinkRow detail={row.detail} key={row.role} title={row.title} />

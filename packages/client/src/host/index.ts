@@ -147,6 +147,7 @@ export * from "./harness-authentication.js";
 export * from "./setup-ai.js";
 export * from "./account-name.js";
 export * from "./ai-accounts.js";
+export * from "./ai-computers.js";
 export * from "./model-servers.js";
 export * from "./subagent-model.js";
 export * from "./subagent-now.js";

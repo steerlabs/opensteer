@@ -31,7 +31,6 @@ import {
 import {
   backgroundModelRows,
   backgroundModelsFileError,
-  backgroundModelsNote,
   backgroundModelsTitle,
   notUsedForBackgroundWork,
 } from "@opensteer/client/host";
@@ -354,7 +353,7 @@ function BackgroundModels({ form }: { readonly form: BackgroundModelsForm }): Re
         <PlaceholderRow label="Not loaded yet" />
       )}
       {fileError ? <ErrorText detail={fileError} /> : null}
-      <Text modifiers={[secondary, footnote]}>{backgroundModelsNote}</Text>
+      <Text modifiers={[secondary, footnote]}>{form.note}</Text>
     </Section>
   );
 }
