@@ -1,4 +1,4 @@
-import { Button, Host, Menu, RNHostView, Section, Toggle } from "@expo/ui/swift-ui";
+import { Button, Host, Menu, RNHostView, Section, Text, Toggle } from "@expo/ui/swift-ui";
 import { disabled } from "@expo/ui/swift-ui/modifiers";
 import type { ReactNode } from "react";
 import type { NativeMenuOption, NativeMenuSection } from "./composer-menu.js";
@@ -58,7 +58,15 @@ function menuItem(
   onSelect: (option: NativeMenuOption) => void,
 ): ReactNode {
   const shared = {
-    label: option.label,
+    // A label of two texts is a title and the subtitle under it.
+    ...(option.detail === undefined
+      ? { label: option.label }
+      : {
+          children: [
+            <Text key="label">{option.label}</Text>,
+            <Text key="detail">{option.detail}</Text>,
+          ],
+        }),
     ...(option.icon === undefined ? {} : { systemImage: option.icon }),
     ...(option.disabled === true ? { modifiers: [disabled(true)] } : {}),
   };

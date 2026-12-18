@@ -1,6 +1,5 @@
 import { useMemo } from "react";
-import { I18nManager, Platform } from "react-native";
-import { space } from "../theme.js";
+import { I18nManager } from "react-native";
 import { useNativeLayoutMetrics } from "../ui/native-layout.js";
 import { useContentInsets } from "../ui/pane.js";
 import { physicalSide } from "../ui/physical-edges.js";
@@ -21,7 +20,9 @@ export interface RailDock {
 }
 
 /**
- * Computes the upright capsule frame at the foot of the vertical bar's column.
+ * Computes the upright capsule frame at the foot of the vertical bar's column, as far from the
+ * screen's edge as UIKit stands its own bar there (`inset`), so the two share one line.
+ *
  * UIKit's vertical bar edge is physical (Swift maps leading/trailing through RTL),
  * so we convert physical `left`/`right` into explicit logical `start`/`end` for React Native
  * so Yoga's default RTL mirroring never flips it a second time.
@@ -29,18 +30,19 @@ export interface RailDock {
 export function railDockFrame(input: {
   readonly side: "left" | "right";
   readonly column: number;
+  readonly inset: number;
   readonly bottom: number;
   readonly rtl?: boolean;
 }): RailDockFrame | null {
   const width = bottomBarHeight;
   const height = tabDockLength;
-  if (input.column < width + 2 * space[4]) return null;
-  const offset = (input.column - width) / 2;
+  if (!Number.isFinite(input.inset) || input.inset < 0 || input.column < input.inset + width)
+    return null;
   return {
     bottom: input.bottom,
     height,
     width,
-    ...physicalSide(input.side, offset, input.rtl === true),
+    ...physicalSide(input.side, input.inset, input.rtl === true),
   };
 }
 
@@ -52,20 +54,14 @@ export function useRailDock(): RailDock | null {
   const metrics = useNativeLayoutMetrics();
   const insets = useContentInsets();
   const bar = useBottomBar();
-  const side: "left" | "right" | null = metrics
-    ? metrics.verticalBarEdge === "none"
-      ? null
-      : metrics.verticalBarEdge
-    : Platform.OS === "ios" && insets.left !== insets.right
-      ? insets.right > insets.left
-        ? "right"
-        : "left"
-      : null;
+  const side: "left" | "right" | null =
+    metrics !== null && metrics.verticalBarEdge !== "none" ? metrics.verticalBarEdge : null;
   const rtl = I18nManager?.isRTL === true;
   const column = side === "right" ? insets.right : side === "left" ? insets.left : 0;
+  const inset = metrics?.verticalBarInset;
   return useMemo(() => {
-    if (side === null) return null;
-    const frame = railDockFrame({ bottom: bar.bottom, column, rtl, side });
+    if (side === null || inset === undefined) return null;
+    const frame = railDockFrame({ bottom: bar.bottom, column, inset, rtl, side });
     return frame === null ? null : { frame, side };
-  }, [bar.bottom, column, rtl, side]);
+  }, [bar.bottom, column, inset, rtl, side]);
 }

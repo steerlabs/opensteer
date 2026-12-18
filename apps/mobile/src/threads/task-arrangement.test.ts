@@ -6,6 +6,7 @@ import {
   arrangeLines,
   dropPlacement,
   gapTop,
+  groupDrop,
   nearestGap,
   placementWords,
   restOf,
@@ -94,7 +95,7 @@ describe("the arrange sheet's lines", () => {
       "x",
     ]);
     const layout = arrangeLayout(lines, { task: 50, heading: 40 });
-    expect(layout.heights).toEqual([40, 50, 40, 50, 40, 50, 50, 0, 50]);
+    expect(layout.heights).toEqual([40, 50, 40, 50, 50, 50, 50, 0, 50]);
     // Below its heading and its tasks a drop lands in the group; below its end, just after it.
     expect(layout.grouped).toEqual([false, false, false, false, true, true, true, false, false]);
     expect(layout.ends).toEqual([false, false, false, false, false, false, false, true, false]);
@@ -108,6 +109,55 @@ describe("the arrange sheet's lines", () => {
       "s2",
       "x",
     ]);
+  });
+
+  it("folds only the lifted group and offers only whole items in Recent as neighbors", () => {
+    const lines = arrangeLines(
+      listOf(
+        [row("p", { pinned: true })],
+        [
+          task(row("r")),
+          group("sales", "Sales", [row("s1"), row("s2")]),
+          group("ops", "Ops", [row("o1")]),
+          group("empty", "Empty", []),
+          task(row("x")),
+        ],
+      ),
+    );
+    const layout = arrangeLayout(lines, { task: 50, heading: 40 });
+    const from = layout.keys.indexOf("arrange:group:sales");
+    const rest = restOf(layout, from, true);
+    expect(rest.folded).toBe(100);
+    expect(rest.gaps.map((index) => rest.keys[index])).toEqual([
+      "arrange:recent",
+      "r",
+      "arrange:end:ops",
+      "arrange:end:empty",
+      "x",
+    ]);
+    expect(rest.keys).not.toContain("s1");
+    expect(rest.keys).toContain("o1");
+    const home = from - 1;
+    expect(rest.keys[nearestGap(rest, 50, -500, home)]).toBe("arrange:recent");
+    expect(rest.keys[nearestGap(rest, 50, 1000, home)]).toBe("x");
+    for (const gap of rest.gaps) {
+      expect(nearestGap(rest, 50, gapTop(rest, gap) + 25, home)).toBe(gap);
+    }
+    expect(groupDrop(lines, "sales", "arrange:recent")).toBeNull();
+    expect(groupDrop(lines, "sales", "arrange:end:empty")).toBe("empty");
+    expect(groupDrop(lines, "sales", "x")).toBe("x");
+    for (const key of [
+      "r",
+      "p",
+      "arrange:pinned",
+      "arrange:group:ops",
+      "o1",
+      "arrange:end:sales",
+      "gone",
+    ]) {
+      expect(groupDrop(lines, "sales", key)).toBeUndefined();
+    }
+    expect(groupDrop(lines, "gone", "x")).toBeUndefined();
   });
 
   it("drops a task into a group, last in it, just after it, and keeps its group when pinned", () => {

@@ -509,7 +509,7 @@ export function catalogEntry(entry: {
   category?: string | undefined;
   icons: unknown;
   auth: unknown[];
-}) {
+}): PluginCatalogEntryView {
   return {
     id: entry.id.slice(0, 240),
     name: entry.name.slice(0, 240),

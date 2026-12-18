@@ -3,6 +3,7 @@
 /* ---- Home: new task over your tasks ---- */
 
 .tasks-home {
+  container: tasks-home / inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -134,8 +135,170 @@
   gap: var(--space-14);
 }
 
+.tasks-home__hero .hero__title {
+  line-height: 1.14;
+}
+
 .tasks-home__hero .hero__subtitle {
   margin-top: 0;
+}
+
+/* In a narrow pane the question wraps, so it keeps the composer's leading edge, as on a phone. */
+@container tasks-home (width < 560px) {
+  .tasks-home__hero {
+    align-items: flex-start;
+    padding-inline: var(--space-4);
+  }
+
+  .tasks-home__hero :is(.hero__title, .hero__subtitle) {
+    text-align: start;
+  }
+}
+
+.task-wake {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  margin-bottom: var(--space-8);
+  font-size: var(--text-sm);
+}
+
+/* ---- Where a new task goes ----
+   The line is the base the composer's card stands on: a quiet tray of the same corners, its words
+   level with the ones being written. Prepositions step back, names are what can be pressed. */
+.task-place {
+  --composer-radius: 20px;
+  width: 100%;
+  max-width: var(--composer-max-width);
+  margin: 0 auto;
+  border-radius: var(--composer-radius);
+}
+
+.task-place:has(> .task-place__line) {
+  background: var(--fill-match);
+  box-shadow: inset 0 0 0 1px var(--rim-plate);
+  /* Forced colours drop the shadow and draw this instead. */
+  outline: 1px solid transparent;
+  outline-offset: -1px;
+}
+
+/* Alone with the AI in the toolbar, its name leads from the composer's own tools. */
+.task-place [data-fold-row] > .exec-controls {
+  margin-left: 0;
+}
+
+.task-place__line {
+  --name-inset: var(--space-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-4);
+  /* The composer's own text inset, past its 1px rim. */
+  padding: var(--space-6) var(--space-12) var(--space-6) calc(var(--space-14) + 1px);
+  color: var(--muted);
+  font-size: var(--text-lg);
+  line-height: 1.32;
+}
+
+/* Centred, not on a baseline: the folder's name starts with its icon, whose foot would be the
+   baseline the word before it sat on. */
+.task-place__part {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.task-place__part > span {
+  flex: none;
+}
+
+.task-place__name {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  min-height: 26px;
+  padding: var(--space-4) var(--name-inset);
+  border-radius: var(--radius-xs);
+  color: var(--text-soft);
+  font-weight: var(--weight-strong);
+  text-align: start;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.task-place__name:hover,
+.task-place__name[aria-expanded="true"] {
+  background-color: var(--fill-quiet);
+  color: var(--text);
+}
+
+/* Close in, so the ring clears the word before it. */
+.task-place__name:focus-visible {
+  outline-offset: 0;
+}
+
+.task-place__name.is-none {
+  color: var(--muted);
+  font-weight: inherit;
+}
+
+.task-place__name.is-none:is(:hover, [aria-expanded="true"]) {
+  color: var(--text-soft);
+}
+
+/* A choice that has stopped being runnable stays the line's subject, and looks answered-for. */
+.task-place__name.is-unavailable {
+  color: var(--red-text);
+}
+
+.task-place__words {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-place__name > .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+/* Every space of a folder's name stands, two running included: "A  B" is not the folder "A B". */
+.task-place__name.is-folder > .task-place__words {
+  white-space: pre;
+}
+
+.task-place__name.is-folder > .icon:first-child {
+  width: 14px;
+  height: 14px;
+}
+
+/* The folder's menu holds its whole path, every space of it, turning its lines between folders. */
+.task-place__folders .picker__detail {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* A fingertip's room around each name, shared with no other: the plate stays the words' own. */
+@media (pointer: coarse) {
+  .task-place__line {
+    --reach: calc((var(--touch-target) - 26px) / 2);
+    row-gap: calc(2 * var(--reach));
+    padding-block: var(--reach);
+  }
+
+  .task-place__name::before {
+    position: absolute;
+    inset: calc(-1 * var(--reach)) 0;
+    content: "";
+  }
 }
 
 .tasks-home .composer {

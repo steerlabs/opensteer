@@ -31,6 +31,7 @@ import {
   asideOf,
   holdLock,
   lockOf,
+  readFirstParty,
   readTree,
   recoverBeside,
   refuseLinks,
@@ -669,4 +670,241 @@ test("refuses a run with no source feed before it reads or changes anything", as
   await expect(takeSnapshot({ out: "/nonexistent-catalog-parent/snapshot" })).rejects.toThrow(
     "--feed <index.json URL> is required unless --offline",
   );
+});
+
+describe("first-party overlay on disk", () => {
+  const pkgJson = (id: string) =>
+    JSON.stringify({
+      name: `@opensteer-plugins/${id}`,
+      private: true,
+      type: "module",
+      dependencies: { apps: "*" },
+      pluginEngine: { title: "Demo App", description: "Demo description" },
+    });
+
+  test("reads the repository's own first-party.json and validates package files", async () => {
+    const repoRoot = join(import.meta.dirname, "..");
+    const overlay = await readFirstParty(
+      join(repoRoot, "scripts/catalog-snapshot/first-party.json"),
+      repoRoot,
+    );
+    expect(overlay.apps.length).toBeGreaterThan(0);
+    for (const app of overlay.apps) {
+      expect(app.package).toBe(`@opensteer-plugins/${app.id}`);
+      expect(app.document.files.map((file) => file.path)).toEqual(["index.ts", "package.json"]);
+    }
+  });
+
+  test("allows optional README.md and refuses symlinks, repo escapes, and extra files", async () => {
+    const repo = join(root, "repo");
+    const appDir = join(repo, "experiments/demo");
+    await mkdir(appDir, { recursive: true });
+    await writeFile(join(appDir, "index.ts"), "export default {};\n");
+    await writeFile(join(appDir, "package.json"), pkgJson("demo"));
+    await writeFile(join(appDir, "README.md"), "# Demo\n");
+    const configPath = join(repo, "first-party.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        version: 1,
+        apps: [{ id: "demo", directory: "experiments/demo", auth: [] }],
+        remove: [],
+      }),
+    );
+
+    const loaded = await readFirstParty(configPath, repo);
+    expect(loaded.apps).toHaveLength(1);
+    expect(loaded.apps[0]!.document.files.map((f) => f.path)).toEqual(["index.ts", "package.json"]);
+
+    // Extra unshipped source file is refused.
+    await writeFile(join(appDir, "helper.ts"), "export const x = 1;\n");
+    await expect(readFirstParty(configPath, repo)).rejects.toThrow("unexpected file helper.ts");
+    await rm(join(appDir, "helper.ts"));
+
+    // Symlinked config file is refused.
+    const linkedConfig = join(root, "linked-first-party.json");
+    await symlink(configPath, linkedConfig);
+    await expect(readFirstParty(linkedConfig, repo)).rejects.toThrow("symlinks are refused");
+
+    // Symlinked app directory pointing outside the repo is refused.
+    const outside = join(root, "outside-app");
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(outside, "index.ts"), "export default {};\n");
+    await writeFile(join(outside, "package.json"), pkgJson("demo"));
+    await symlink(outside, join(repo, "experiments/linked"));
+    const escapeConfig = join(repo, "escape.json");
+    await writeFile(
+      escapeConfig,
+      JSON.stringify({
+        version: 1,
+        apps: [{ id: "demo", directory: "experiments/linked", auth: [] }],
+        remove: [],
+      }),
+    );
+    await expect(readFirstParty(escapeConfig, repo)).rejects.toThrow("symlinks are refused");
+  });
+
+  test("stageRelease retains content-addressed documents and icons for entries removed in the new snapshot", async () => {
+    const previous = join(root, "previous");
+    await mkdir(previous, { recursive: true });
+    // Previous release has a duplicate display name (like Dec 3 live) and an entry that will be removed.
+    const prevBuilt = await buildSnapshot({
+      feed: JSON.stringify({
+        version: 1,
+        apps: [
+          {
+            id: "alpha",
+            package: "@acme.sh/alpha",
+            name: "Shared Name",
+            description: "a",
+            auth: [],
+            icons: [{ src: "icons/a.svg" }],
+            source: "apps/alpha.json",
+          },
+          {
+            id: "beta",
+            package: "@acme.sh/beta",
+            name: "Shared Name",
+            description: "b",
+            auth: [],
+            icons: [{ src: "icons/b.svg" }],
+            source: "apps/beta.json",
+          },
+        ],
+      }),
+      readSource: async (id) => JSON.stringify(documentFor(id, "prev")),
+      readIcon: async (path) => new TextEncoder().encode(`<svg id="${path}"/>`),
+    });
+    // buildSnapshot rejects duplicate names, while the files on disk still validate as a historical snapshot.
+    expect(prevBuilt.failures).toHaveLength(1);
+    await writeTree(previous, prevBuilt.files);
+
+    const next = join(root, "next");
+    await mkdir(next, { recursive: true });
+    const nextBuilt = await buildSnapshot({
+      feed: JSON.stringify({
+        version: 1,
+        apps: [
+          {
+            id: "alpha",
+            package: "@acme.sh/alpha",
+            name: "Shared Name",
+            description: "a",
+            auth: [],
+            icons: [{ src: "icons/a.svg" }],
+            source: "apps/alpha.json",
+          },
+        ],
+      }),
+      readSource: async (id) => JSON.stringify(documentFor(id, "next")),
+      readIcon: async (path) => new TextEncoder().encode(`<svg id="${path}"/>`),
+    });
+    expect(nextBuilt.failures).toEqual([]);
+    await writeTree(next, nextBuilt.files);
+
+    const staging = join(root, "staging");
+    const staged = await stageRelease({
+      snapshot: next,
+      previous: [previous],
+      staging,
+      site: "opensteer-catalog",
+      published,
+    });
+    const publicFiles = await readTree(join(staging, "public"));
+    const prevIndex = JSON.parse(await readFile(join(previous, "index.json"), "utf8")) as {
+      apps: { id: string; source: string; icons: { src: string }[] }[];
+    };
+    const removedBeta = prevIndex.apps.find((a) => a.id === "beta")!;
+    // Removed entry's immutable document and icon are retained, while its legacy path is not.
+    expect(publicFiles.has(removedBeta.source)).toBe(true);
+    expect(publicFiles.has(removedBeta.icons[0]!.src)).toBe(true);
+    expect(publicFiles.has("apps/beta.json")).toBe(false);
+    expect(staged.retained).toBeGreaterThanOrEqual(2);
+  });
+
+  test("takeSnapshot refuses --first-party inside --out or at report paths and builds cleanly over HTTP", async () => {
+    const out = join(root, "out");
+    for (const badPath of [
+      join(out, "first-party.json"),
+      `${out}.rewrites.json`,
+      `${out}.rewrites.failed.json`,
+    ]) {
+      await expect(
+        takeSnapshot({ out, offline: true, firstParty: badPath }, () => {}),
+      ).rejects.toThrow("which the tool writes or may remove");
+    }
+
+    const feed = {
+      version: 1,
+      apps: [
+        {
+          id: "google-calendar",
+          package: "@acme.sh/google-calendar",
+          name: "Google Calendar",
+          description: "Legacy Calendar",
+          category: "scheduling & booking",
+          auth: [{ kind: "oauth2", method: "oauth" }],
+          icons: [{ src: "icons/cal.svg", mimeType: "image/svg+xml" }],
+          source: "apps/google-calendar.json",
+        },
+        {
+          id: "yousearch",
+          package: "@acme.sh/yousearch",
+          name: "You.com",
+          description: "Working You.com",
+          auth: [{ kind: "secrets", method: "apiKey" }],
+          icons: [{ src: "icons/you.svg", mimeType: "image/svg+xml" }],
+          source: "apps/yousearch.json",
+        },
+        {
+          id: "youcom",
+          package: "@acme.sh/youcom",
+          name: "You.com",
+          description: "Broken You.com",
+          auth: [{ kind: "secrets", method: "apiKey" }],
+          icons: [{ src: "icons/you2.svg", mimeType: "image/svg+xml" }],
+          source: "apps/youcom.json",
+        },
+      ],
+    };
+    const server = createServer((request, response) => {
+      if (request.url === "/index.json") response.end(JSON.stringify(feed));
+      else if (request.url === "/apps/yousearch.json")
+        response.end(JSON.stringify(documentFor("yousearch")));
+      else if (request.url?.startsWith("/icons/")) response.end("<svg/>");
+      else response.writeHead(404).end();
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const feedUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/index.json`;
+    const repoRoot = join(import.meta.dirname, "..");
+    try {
+      await takeSnapshot(
+        {
+          out,
+          feed: feedUrl,
+          firstParty: join(repoRoot, "scripts/catalog-snapshot/first-party.json"),
+        },
+        () => {},
+      );
+      const built = JSON.parse(await readFile(join(out, "index.json"), "utf8")) as {
+        apps: { id: string; name: string; category?: string }[];
+      };
+      expect(
+        built.apps.map((app) => ({ id: app.id, name: app.name, category: app.category })),
+      ).toEqual([
+        {
+          id: "google-calendar-mcp",
+          name: "Google Calendar",
+          category: "scheduling & booking",
+        },
+        {
+          id: "yousearch",
+          name: "You.com",
+          category: undefined,
+        },
+      ]);
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
+  });
 });

@@ -1,12 +1,14 @@
 import { foldedSubagentSummary, turnSubagentCount } from "./subagent-model.js";
 import { pageSiteLabel } from "./surfaces.js";
 import {
+  retainedAnswerIds,
   runTerminationUnprovenCode,
   type AnsweredQuestion,
   type AssignmentSummary,
   type WaitingRequest,
   type MessageAuthor,
   type IntegrationCallSubject,
+  type TurnReplyEntry,
 } from "@opensteer/core";
 import {
   commandFrom,
@@ -149,6 +151,12 @@ export interface Turn {
    * completed. It stays in `work` where it happened; this names it.
    */
   readonly reply: MessageEntry | null;
+  /**
+   * Earlier answers in this completed turn that stay visible alongside `reply`
+   * when folded (explicit `final_answer` messages or a substantive answer
+   * preceding a thin sign-off), in chronological order and excluding `reply`.
+   */
+  readonly answers?: readonly MessageEntry[];
   /**
    * Steps, and everything the agent wrote, in the order it happened. A
    * subagent stands where it started, in place of the call that started it.
@@ -495,8 +503,18 @@ function turnFrom(
     work.findLast(
       (entry): entry is MessageEntry => entry.kind === "message" && replies.has(entry.id),
     ) ?? null;
+  const settled = run !== null ? isTerminalRunEntryStatus(run.status) : !work.some(isProducing);
+  const anchor =
+    reply ?? work.findLast((entry): entry is MessageEntry => entry.kind === "message") ?? null;
+  const answers =
+    settled && anchor !== null
+      ? retainedTurnAnswers(work, anchor.id, {
+          allowThinHeuristic: reply !== null && run?.status === "completed",
+        })
+      : [];
   return {
     assignments,
+    ...(answers.length > 0 ? { answers } : {}),
     ...(deferredWork.length ? { deferredWork } : {}),
     reply,
     run,
@@ -504,6 +522,48 @@ function turnFrom(
     work,
     nodes: all.filter((entry): entry is NodeEntry => entry.kind === "node"),
   };
+}
+
+function workEntryToTurnReplyEntry(entry: WorkEntry): TurnReplyEntry {
+  switch (entry.kind) {
+    case "message":
+      return {
+        kind: "assistant",
+        id: entry.id,
+        text: entry.body,
+        phase: entry.phase,
+        hasRichParts:
+          (entry.attachments?.length ?? 0) > 0 ||
+          (entry.pages?.length ?? 0) > 0 ||
+          (entry.places?.length ?? 0) > 0,
+      };
+    case "reasoning":
+      return entry.deferredWork ? { kind: "work" } : { kind: "reasoning" };
+    case "tool":
+      return {
+        kind: "tool",
+        namespace: entry.tool?.namespace,
+        name: entry.tool?.name,
+        stepKind: entry.step.kind,
+        deferredWork: entry.deferredWork !== undefined,
+      };
+    case "node":
+    case "place":
+    case "request":
+      return { kind: "work" };
+  }
+}
+
+function retainedTurnAnswers(
+  work: readonly WorkEntry[],
+  terminalId: string,
+  options: { readonly allowThinHeuristic?: boolean } = {},
+): readonly MessageEntry[] {
+  const ids = new Set(retainedAnswerIds(work.map(workEntryToTurnReplyEntry), terminalId, options));
+  if (ids.size === 0) return [];
+  return work.filter(
+    (entry): entry is MessageEntry => entry.kind === "message" && ids.has(entry.id),
+  );
 }
 
 function turnHasContent(turn: Turn): boolean {
@@ -663,10 +723,11 @@ export function turnOpen(turn: Turn, chosen: boolean | null): boolean {
  */
 export function turnWords(turn: Turn): readonly WorkEntry[] {
   const last = turn.reply ?? turn.work.findLast((entry) => entry.kind === "message");
+  const answers = turn.answers ?? [];
   const live = turn.work.filter(
     (entry) => entry.kind === "node" && entry.nodeKind !== "task" && entry.status === "running",
   );
-  return last === undefined ? live : [last, ...live];
+  return last === undefined ? live : [...answers, last, ...live];
 }
 
 /** Why a live turn's Run is still queued, when the client knows; otherwise null. */
@@ -697,6 +758,8 @@ export interface ConversationTurn {
   readonly composingLabel: string | null;
   /** Whether there is anything behind the reply to open. */
   readonly detailed: boolean;
+  /** Earlier retained answers shown before `reply` once the turn settles. */
+  readonly answers: readonly MessageEntry[];
   readonly reply: MessageEntry | null;
   /** Why the turn's Run has not started, said where typing would stand. */
   readonly startHold: string | null;
@@ -732,6 +795,7 @@ export function conversationTurn(turn: Turn): ConversationTurn {
     composing,
     composingLabel: composing ? liveLabel(turn, "live") : null,
     detailed: steps.length > 0,
+    answers: turn.answers ?? [],
     reply: turn.reply,
     startHold,
     steps,
@@ -1085,8 +1149,11 @@ export function incomingTranscriptMessages(
       }).flatMap(({ group }) =>
         group.kind === "message"
           ? [group.entry]
-          : group.kind === "turn" && group.turn.reply !== null
-            ? [group.turn.reply]
+          : group.kind === "turn"
+            ? [
+                ...(group.turn.answers ?? []),
+                ...(group.turn.reply !== null ? [group.turn.reply] : []),
+              ]
             : [],
       )
     : entries.filter((entry): entry is MessageEntry => entry.kind === "message");
@@ -1102,7 +1169,13 @@ export function incomingTranscriptMessages(
 
 /** What a turn did and wrote on the way to its reply. */
 function stepsOf(turn: Turn): readonly WorkEntry[] {
-  return turn.reply === null ? turn.work : turn.work.filter((entry) => entry !== turn.reply);
+  const answers = turn.answers;
+  if (turn.reply === null && (!answers || answers.length === 0)) return turn.work;
+  const visible = new Set<WorkEntry>([
+    ...(answers ?? []),
+    ...(turn.reply !== null ? [turn.reply] : []),
+  ]);
+  return turn.work.filter((entry) => !visible.has(entry));
 }
 
 function isProducing(entry: WorkEntry): boolean {
@@ -1925,19 +1998,21 @@ export function traceWindow(
   {
     showAll,
     keep,
-    replyId,
+    replyIds,
   }: {
     readonly showAll: boolean;
     readonly keep: string | null;
-    readonly replyId?: string | undefined;
+    /** Kept answer message IDs in order, with the terminal reply last when present. */
+    readonly replyIds?: readonly string[] | undefined;
   },
 ): { items: readonly TraceItem[]; hidden: number } {
+  const terminalId = replyIds?.at(-1);
   const answer =
-    replyId === undefined
+    terminalId === undefined
       ? undefined
       : items.findLast(
           (item) =>
-            item.kind === "row" && item.row.kind === "note" && item.row.entry.id === replyId,
+            item.kind === "row" && item.row.kind === "note" && item.row.entry.id === terminalId,
         );
   const ordered =
     answer && answer !== items.at(-1)
@@ -1949,7 +2024,22 @@ export function traceWindow(
     const index = ordered.findIndex((item) => traceHolds(item, keep));
     if (index >= 0) hidden = Math.min(hidden, index);
   }
-  return { items: hidden === 0 ? ordered : ordered.slice(hidden), hidden };
+  if (hidden === 0) return { items: ordered, hidden: 0 };
+  const earlierReplyIds = replyIds && replyIds.length > 1 ? new Set(replyIds.slice(0, -1)) : null;
+  if (!earlierReplyIds) {
+    return { items: ordered.slice(hidden), hidden };
+  }
+  const preserved: TraceItem[] = [];
+  for (let index = 0; index < hidden; index += 1) {
+    const item = ordered[index]!;
+    if (item.kind === "row" && item.row.kind === "note" && earlierReplyIds.has(item.row.entry.id)) {
+      preserved.push(item);
+    }
+  }
+  if (preserved.length === 0) {
+    return { items: ordered.slice(hidden), hidden };
+  }
+  return { items: [...preserved, ...ordered.slice(hidden)], hidden: hidden - preserved.length };
 }
 
 // Bounds what a long turn mounts and redraws on each streamed step on a phone.
@@ -3384,6 +3474,7 @@ export function runOutcomeTitle(
   options?: { readonly conversation?: boolean | undefined; readonly mobile?: boolean | undefined },
 ): string {
   if (isRunTerminationUnproven(run)) return "Couldn’t confirm this stopped";
+  if (run.error?.code === "harness_usage_limit") return "Usage limit reached";
   if (options?.conversation === true) return "Opensteer couldn’t finish";
   return options?.mobile === true ? "This run failed" : "Run failed";
 }
@@ -3391,6 +3482,9 @@ export function runOutcomeTitle(
 export function runOutcomeMessage(run: Pick<RunEntry, "error" | "status">): string | null {
   if (isRunTerminationUnproven(run)) {
     return "Stopping could not be confirmed. Something from this Run may still be running on that device.";
+  }
+  if (run.error?.code === "harness_usage_limit") {
+    return null;
   }
   return run.error?.ownerMessage ?? run.error?.message ?? null;
 }

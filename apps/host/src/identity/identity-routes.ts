@@ -1,3 +1,4 @@
+import { apiRead, browserAction, writeCookies } from "@opensteer/shared/browserCookies";
 import { afterResponse } from "../server/after-response.js";
 import { unversionedRoute } from "../server/unversioned-route.js";
 
@@ -143,10 +144,10 @@ export function registerIdentityRoutes(
   },
 ): void {
   const identity = authenticator.identity;
-  app.get("/v1/auth/session", async (request) => ({
+  app.get("/v1/auth/session", apiRead(), async (request) => ({
     session: await authenticator.authenticateSession(request.headers),
   }));
-  app.post("/v1/auth/account-adoption/proofs", async (request, reply) => {
+  app.post("/v1/auth/account-adoption/proofs", browserAction(), async (request, reply) => {
     const session = await authenticator.authenticateSession(request.headers, {
       mutation: true,
     });
@@ -171,46 +172,54 @@ export function registerIdentityRoutes(
     Params: {
       proofId: string;
     };
-  }>("/v1/auth/account-adoption/proofs/:proofId/consume", async (request, reply) => {
-    const proofId = HostAccountAdoptionProofIdSchema.parse(request.params.proofId);
-    const body = ConsumeHostAccountAdoptionProofRequestSchema.parse(request.body);
-    const consumed = await identity.consumeAccountAdoptionProof({
-      expectedAccount: body.expectedAccount,
-      expectedDeployment: body.expectedAuthority,
-      proofCredential: body.proofCredential,
-      proofId,
-    });
-    return reply.header("cache-control", "no-store").send(
-      ConsumeHostAccountAdoptionProofResponseSchema.parse({
-        account: consumed.account,
-        authority: consumed.deployment,
-        authorizedBy: consumed.authorizedBy,
-        consumedAt: consumed.consumedAt.toISOString(),
-        proofId: consumed.proofId,
-      }),
-    );
-  });
+  }>(
+    "/v1/auth/account-adoption/proofs/:proofId/consume",
+    browserAction(),
+    async (request, reply) => {
+      const proofId = HostAccountAdoptionProofIdSchema.parse(request.params.proofId);
+      const body = ConsumeHostAccountAdoptionProofRequestSchema.parse(request.body);
+      const consumed = await identity.consumeAccountAdoptionProof({
+        expectedAccount: body.expectedAccount,
+        expectedDeployment: body.expectedAuthority,
+        proofCredential: body.proofCredential,
+        proofId,
+      });
+      return reply.header("cache-control", "no-store").send(
+        ConsumeHostAccountAdoptionProofResponseSchema.parse({
+          account: consumed.account,
+          authority: consumed.deployment,
+          authorizedBy: consumed.authorizedBy,
+          consumedAt: consumed.consumedAt.toISOString(),
+          proofId: consumed.proofId,
+        }),
+      );
+    },
+  );
   // The identity provider sends the browser here; a navigation states no API version.
-  app.get("/v1/auth/oidc/callback", { config: unversionedRoute }, async (request, reply) => {
-    const incoming = new Request(
-      new URL(request.raw.url ?? request.url, authenticator.publicOrigin),
-      {
-        headers: requestHeaders(request),
-        method: "GET",
-      },
-    );
-    const response = await identity.handleOidcCallback(incoming);
-    copyResponseHeaders(reply, response.headers);
-    const body = Buffer.from(await response.arrayBuffer());
-    return reply.status(response.status).send(body);
-  });
+  app.get(
+    "/v1/auth/oidc/callback",
+    { config: { ...unversionedRoute, browser: "identity-return" } },
+    async (request, reply) => {
+      const incoming = new Request(
+        new URL(request.raw.url ?? request.url, authenticator.publicOrigin),
+        {
+          headers: requestHeaders(request),
+          method: "GET",
+        },
+      );
+      const response = await identity.handleOidcCallback(incoming);
+      copyResponseHeaders(reply, response.headers);
+      const body = Buffer.from(await response.arrayBuffer());
+      return reply.status(response.status).send(body);
+    },
+  );
 
   // Several focused Host service tests use a deliberately narrow authenticator
   // fake because they never exercise identity routes. Keep route registration
   // lazy while production still supplies the complete IdentityService.
   const nativeOpenIdConfiguration = identity?.nativeOpenIdConfiguration();
   if (nativeOpenIdConfiguration) {
-    app.get("/.well-known/openid-configuration", async (request, reply) => {
+    app.get("/.well-known/openid-configuration", apiRead(), async (request, reply) => {
       const response = await nativeOpenIdConfiguration(
         new Request(new URL(request.raw.url ?? request.url, authenticator.publicOrigin), {
           headers: requestHeaders(request),
@@ -221,7 +230,7 @@ export function registerIdentityRoutes(
     });
     const authorizationServerMetadata = identity.nativeOAuthAuthorizationServerMetadata();
     if (!authorizationServerMetadata) throw new Error("Native OAuth metadata is incomplete");
-    app.get("/.well-known/oauth-authorization-server", async (request, reply) => {
+    app.get("/.well-known/oauth-authorization-server", apiRead(), async (request, reply) => {
       const response = await authorizationServerMetadata(
         new Request(new URL(request.raw.url ?? request.url, authenticator.publicOrigin), {
           headers: requestHeaders(request),
@@ -240,18 +249,18 @@ export function registerIdentityRoutes(
         (_request, body, done) => done(null, body),
       );
       for (const route of [
-        { method: "GET", path: "/v1/auth/native/jwks" },
-        { method: "GET", path: "/v1/auth/native/oauth2/authorize" },
-        { method: "GET", path: "/v1/auth/native/oauth2/end-session" },
-        { method: "GET", path: "/v1/auth/native/oauth2/userinfo" },
-        { method: "POST", path: "/v1/auth/native/oauth2/end-session" },
-        { method: "POST", path: "/v1/auth/native/oauth2/revoke" },
-        { method: "POST", path: "/v1/auth/native/oauth2/token" },
+        { method: "GET", browser: "protocol", path: "/v1/auth/native/jwks" },
+        { method: "GET", browser: "authorization", path: "/v1/auth/native/oauth2/authorize" },
+        { method: "GET", browser: "protocol", path: "/v1/auth/native/oauth2/end-session" },
+        { method: "GET", browser: "protocol", path: "/v1/auth/native/oauth2/userinfo" },
+        { method: "POST", browser: "protocol", path: "/v1/auth/native/oauth2/end-session" },
+        { method: "POST", browser: "protocol", path: "/v1/auth/native/oauth2/revoke" },
+        { method: "POST", browser: "protocol", path: "/v1/auth/native/oauth2/token" },
       ] as const) {
         oauth.route({
           ...(route.method === "POST" ? { bodyLimit: maximumNativeOAuthBodyBytes } : {}),
           // Standard OAuth: a system browser and a token client state no Opensteer version.
-          config: unversionedRoute,
+          config: { ...unversionedRoute, browser: route.browser },
           handler: (request, reply) => handleNativeOAuth(identity, authenticator, request, reply),
           method: route.method,
           url: route.path,
@@ -278,7 +287,7 @@ function applyResponseHeaders(context: HostApiServerContext, headers: Headers): 
     context.setHeader(name, value);
   }
   const cookies = headers.getSetCookie();
-  if (cookies.length > 0) context.setHeader("set-cookie", cookies);
+  writeCookies(context, cookies);
 }
 function authSuccess<T>(context: HostApiServerContext, result: TokenFreeAuthResponse<T>) {
   applyResponseHeaders(context, result.headers);
@@ -328,7 +337,7 @@ export function copyResponseHeaders(reply: FastifyReply, headers: Headers): void
     reply.header(name, value);
   }
   const cookies = headers.getSetCookie();
-  if (cookies.length > 0) reply.header("set-cookie", cookies);
+  writeCookies(reply, cookies);
 }
 
 async function handleNativeOAuth(

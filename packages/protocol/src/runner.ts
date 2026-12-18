@@ -511,6 +511,7 @@ const pendingEventVariants = [
   pendingEventVariant("request.cancelled"),
   pendingEventVariant("request.opened"),
   pendingEventVariant("assistant.message"),
+  pendingEventVariant("assistant.message.phase"),
   pendingEventVariant("voice.heard"),
   pendingEventVariant("message.injected"),
   pendingEventVariant("reasoning.completed"),
@@ -544,6 +545,7 @@ export const PendingAgentEventSchema = z
 export const runEventsVersion = 2;
 export const runEventsCapability = "run-events-v2";
 export const runRetryCapability = "run-retry-v1";
+export const messagePhaseCapability = "message-phase-v1";
 export const runPlacementCapability = "run-placement-v1";
 export const runWorkingCapability = "run-working-v1";
 export const runEventsUpdateReason = "Update Opensteer on the Host and this computer to run tasks.";
@@ -2703,6 +2705,8 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     agentHomeHandover: AgentHomeHandoverOfferSchema.optional(),
     /** Present and true when the Host accepts `run.retry` events; sent only to a Runner advertising `run-retry-v1`. */
     runRetryEvents: z.literal(true).optional(),
+    /** Present and true when the Host accepts `phase` on `assistant.message` and `assistant.message.phase`; sent only to a Runner advertising `message-phase-v1`. */
+    messagePhaseEvents: z.literal(true).optional(),
     /** Present and true when the Host accepts `runner.run-working`; sent only to a Runner advertising `run-working-v1`. */
     acceptsRunWorking: z.literal(true).optional(),
     acceptsRunPlacement: z.literal(true).optional(),

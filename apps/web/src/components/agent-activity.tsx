@@ -48,14 +48,19 @@ import {
   providerRetryLabel,
 } from "@opensteer/client/host";
 import {
+  ActiveUsageLimitContext,
   useRunLabel,
   useTabRead,
   useTranscriptMessage,
   useTranscriptText,
+  useUsageLimitSteps,
+  type ActiveUsageLimit,
 } from "@opensteer/client/react";
 import { copyText } from "@opensteer/shared/clipboard";
 import { voiceCallSeed } from "@opensteer/core";
 import { AppCard } from "./apps/app-card.js";
+import { ExternalLink } from "./external-link.js";
+import { EngineMark } from "./model-picker.js";
 import { useTaskSnapshot } from "./task-rows.js";
 import { taskMark, threadMark } from "@opensteer/client/host";
 import {
@@ -79,6 +84,7 @@ import {
 } from "react";
 import {
   type BrowserSessionUseSummary,
+  CHATGPT_USAGE_URL,
   assistantByline,
   incomingMessageAction,
   conversationActivities,
@@ -95,6 +101,7 @@ import {
   isRunEngineRetired,
   isRunRestarting,
   isRunTerminationUnproven,
+  isUsageLimitRunFailure,
   runInterruptedMessage,
   runInterruptedTitle,
   runOutcomeMessage,
@@ -621,7 +628,13 @@ export const AgentTranscript = memo(function AgentTranscript({
           44 + Math.max(1, messageKind === "input" ? Math.min(20, lines(body)) : lines(body)) * 22
         );
       }
-      if (group.kind === "turn") return 60 + Math.max(2, lines(group.turn.reply?.body ?? "")) * 22;
+      if (group.kind === "turn") {
+        const answerLines = (group.turn.answers ?? []).reduce(
+          (total, answer) => total + lines(answer.body),
+          0,
+        );
+        return 60 + Math.max(2, answerLines + lines(group.turn.reply?.body ?? "")) * 22;
+      }
       return 84;
     },
     [rows],
@@ -893,6 +906,7 @@ function sameGroup(left: TranscriptGroup, right: TranscriptGroup): boolean {
   return (
     a.run === b.run &&
     a.reply === b.reply &&
+    same(a.answers, b.answers) &&
     a.runId === b.runId &&
     a.continued === b.continued &&
     a.since === b.since &&
@@ -1343,8 +1357,16 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
           )}
         </div>
       ) : null}
+      {view.answers.map((answer) => (
+        <ReplyBubble arrived={false} key={answer.id} message={answer} turnKey={null} />
+      ))}
       {view.reply ? (
-        <ReplyBubble arrived={typed.current} message={view.reply} turnKey={turnKey} />
+        <ReplyBubble
+          arrived={typed.current}
+          key={view.reply.id}
+          message={view.reply}
+          turnKey={turnKey}
+        />
       ) : composing ? (
         <Typing turnKey={turnKey} />
       ) : startHold !== null ? (
@@ -1947,10 +1969,27 @@ function TurnContent({
     return turnTrace(workRows(entries ?? turn.work, { active }), turn);
   }, [active, entries, folded, turn]);
   const agents = useTurnAgents(turn, folded);
+  const answerIds = useMemo(
+    () => new Set((turn.answers ?? []).map((answer) => answer.id)),
+    [turn.answers],
+  );
+  const replyIds = useMemo(() => {
+    if (!status || active) return undefined;
+    const anchorId =
+      turn.reply?.id ??
+      (turn.answers && turn.answers.length > 0
+        ? turn.work.findLast((entry) => entry.kind === "message")?.id
+        : undefined);
+    const ids = [
+      ...(turn.answers ?? []).map((answer) => answer.id),
+      ...(anchorId ? [anchorId] : []),
+    ];
+    return ids.length > 0 ? ids : undefined;
+  }, [active, status, turn.answers, turn.reply, turn.work]);
   const trace = traceWindow(items, {
     showAll: folded || showAll,
     keep: reveal,
-    replyId: status && !active ? turn.reply?.id : undefined,
+    replyIds,
   });
   const lastWord = active
     ? null
@@ -1998,7 +2037,7 @@ function TurnContent({
         if (row.kind === "note") {
           return (
             <Reply
-              copyable={item === lastWord}
+              copyable={item === lastWord || (!active && answerIds.has(row.entry.id))}
               key={row.key}
               message={row.entry}
               streaming={live && row.entry.streaming === true}
@@ -2922,7 +2961,7 @@ function TurnNotice({
   tone = "quiet",
 }: {
   children?: ReactNode;
-  icon: IconName;
+  icon: IconName | ReactNode;
   role?: "alert" | "status";
   title: ReactNode;
   tone?: "failed" | "quiet";
@@ -2933,13 +2972,64 @@ function TurnNotice({
       role={role}
     >
       <span aria-hidden className="turn-notice__icon">
-        <Icon name={icon} />
+        {typeof icon === "string" ? <Icon name={icon as IconName} /> : icon}
       </span>
       <div className="turn-notice__body">
         <span className="turn-notice__title">{title}</span>
         {children}
       </div>
     </div>
+  );
+}
+
+/** The limit the Thread waits on, where it stopped the work: when it resets, and what can be done. */
+function UsageLimitOutcome({ limit }: { limit: ActiveUsageLimit }) {
+  const client = useContext(TranscriptHostClientContext);
+  const { threadId } = useContext(Speakers);
+  const { driverKind, timing, title } = limit.model;
+  const steps = useUsageLimitSteps({ client, copy: copyText, limit, threadId });
+  return (
+    <TurnNotice
+      icon={driverKind ? <EngineMark driverKind={driverKind} /> : "clock"}
+      role="status"
+      title={
+        <>
+          <span className="turn-notice__subject">{title}</span>
+          {timing ? ` · ${timing}` : null}
+        </>
+      }
+    >
+      {steps.detail ? <p className="turn-notice__message">{steps.detail}</p> : null}
+      {steps.actions.length > 0 ? (
+        <div className="turn-notice__actions">
+          {steps.actions.map(({ disabled, kind, label, primary }) => {
+            const className = primary ? "btn btn--small" : "btn btn--small btn--ghost";
+            return kind === "manage-usage" ? (
+              <ExternalLink className={className} href={CHATGPT_USAGE_URL} key={kind}>
+                {label}
+                <Icon name="external-link" />
+              </ExternalLink>
+            ) : (
+              <button
+                aria-disabled={steps.busy || undefined}
+                className={className}
+                disabled={disabled}
+                key={kind}
+                type="button"
+                onClick={() => void steps.take(kind)}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+      {steps.error ? (
+        <p className="turn-notice__error" role="alert">
+          {steps.error}
+        </p>
+      ) : null}
+    </TurnNotice>
   );
 }
 
@@ -2953,17 +3043,21 @@ function RunOutcome({
 }) {
   const client = useContext(TranscriptHostClientContext);
   const { threadId } = useContext(Speakers);
+  const activeLimit = useContext(ActiveUsageLimitContext);
   const [rechecking, setRechecking] = useState(false);
   const [recheckNote, setRecheckNote] = useState<string | null>(null);
   if (run.status === "failed") {
+    const usageLimit = isUsageLimitRunFailure(run);
+    if (usageLimit && activeLimit?.model.runId === (run.runId ?? run.id))
+      return <UsageLimitOutcome limit={activeLimit} />;
     const message = runOutcomeMessage(run);
     const unproven = isRunTerminationUnproven(run);
     return (
       <TurnNotice
-        icon="alert-circle"
-        role="alert"
+        icon={usageLimit ? "clock" : "alert-circle"}
+        role={usageLimit ? "status" : "alert"}
         title={runOutcomeTitle(run, { conversation })}
-        tone="failed"
+        tone={usageLimit ? "quiet" : "failed"}
       >
         {message ? <p className="turn-notice__message">{message}</p> : null}
         {unproven && client && threadId ? (
@@ -2997,7 +3091,7 @@ function RunOutcome({
             {recheckNote ? <p className="action-note">{recheckNote}</p> : null}
           </div>
         ) : null}
-        {run.error?.retryable && !unproven ? (
+        {run.error?.retryable && !unproven && !usageLimit ? (
           <p className="action-note">This looks temporary — sending again may work.</p>
         ) : null}
       </TurnNotice>

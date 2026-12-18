@@ -131,6 +131,7 @@ export function BrowserViewport({
   const activeSurfaceRef = useRef(activeSurfaceId);
   activeSurfaceRef.current = activeSurfaceId;
   const [stageSize, setStageSize] = useState<BrowserViewportSize | null>(null);
+  const [followPending, setFollowPending] = useState(false);
   const [stageBox, setStageBox] = useState<{
     readonly left: number;
     readonly top: number;
@@ -562,6 +563,7 @@ export function BrowserViewport({
         return onCommandRef.current({ ...size, surfaceId, type: "viewport.follow" }) !== false;
       },
       () => pressedButton.current !== null,
+      (pending) => setFollowPending(pending),
     );
     let measuredRect = "";
     const measure = () => {
@@ -649,12 +651,19 @@ export function BrowserViewport({
       fitAvailableRef.current?.(true);
       return;
     }
+    // Suppress Fit while a viewport.follow announcement is still pending (mid-drag,
+    // resize/micro-jitter debounce, or pointer-press hold); start the fallback grace
+    // period only after the follow command has actually been sent.
+    if (followPending) {
+      fitAvailableRef.current?.(false);
+      return;
+    }
     // A view that sizes the page to itself shows another size only until its
     // own size lands. One that stays is someone else's: a phone's Fit, another
     // window's view or a page under a dialog, which Fit takes back.
     const settle = setTimeout(() => fitAvailableRef.current?.(true), followSettleMs);
     return () => clearTimeout(settle);
-  }, [frameHeight, frameWidth, pageFollowsView, phoneLayout, sizeOwner, stageSize]);
+  }, [followPending, frameHeight, frameWidth, pageFollowsView, phoneLayout, sizeOwner, stageSize]);
 
   // A picture kept through a pause or reconnect stays drawn but is not the current
   // subscription's: pointers wait until one that is has been decoded.
@@ -1180,12 +1189,14 @@ export function BrowserViewport({
         {pictureSource && activeSurfaceId ? (
           <MediaStreamCanvas
             ariaLabel="Live browser page"
+            followsStage={pageFollowsView && !phoneLayout && sizeOwner !== "other"}
             foreground={visible}
             key={pictureKey}
             mediaViewer={pictureSource}
             mode="control"
             onState={handlePicture}
             role="img"
+            stagePresentation
             target={{ kind: "browser", sessionId, surfaceId: activeSurfaceId }}
             zoomScale={transform.scale}
           />
@@ -1250,33 +1261,74 @@ export function browserTargetViewport(
   return browserViewportFits(width, height) ? { height, width } : null;
 }
 
+/** Trailing quiet window before committing a settled OS window resize. */
+const viewportResizeSettleMs = 180;
+/** Longer quiet window for 1-2 CSS px micro-jitter so transient bounces drop while exact final sizes still commit. */
+const viewportMicroJitterSettleMs = 600;
+/** Threshold (in CSS px) treated as micro-jitter when already sized. */
+const viewportMicroJitterPx = 2;
+
 /**
- * Follows the latest size: at most 20 Hz as a window is resized, 5 Hz while
- * the dock's divider is dragged, nothing while the dock slides, and once
- * more, straight away, when it settles. One latest size waits; an equal one
- * is never resent. A size waits while the person holds a press on the page,
- * so focusing the window with a click never resizes the page under that
- * click. Another viewer's size is never answered: only this view's own
- * layout, focus and visibility call `observe`.
+ * Follows the latest stage size cleanly without mid-drag encoder storms:
+ * - Initial open, tab switch, or reclaimed ownership announces immediately (0 ms).
+ * - While the workspace dock/divider is dragging or settling, the picture scales locally
+ *   with zero intermediate `viewport.follow` churn, then commits the exact size on `settled`
+ *   (and retains that exact-commit obligation if a pointer press defers delivery).
+ * - Outside workspace layout transitions (e.g. OS window resize), rapid size ticks coalesce
+ *   behind a trailing quiet timer (`viewportResizeSettleMs`) and 1-2 px layout jitter waits
+ *   for a longer quiet window (`viewportMicroJitterSettleMs`), always committing the exact
+ *   final integer size once motion stops.
+ * - A size waits while the person holds a press on the page so a focusing click never shifts
+ *   the page underneath it.
  */
-function createBrowserViewportAnnouncer(
+export function createBrowserViewportAnnouncer(
   send: (surfaceId: BrowserTabSummary["id"], size: BrowserViewportSize) => boolean | void,
   held: () => boolean,
+  onPendingChange?: (pending: boolean) => void,
 ) {
   let follows = false;
   let surfaceId: BrowserTabSummary["id"] | null = null;
   let latest: BrowserViewportSize | null = null;
   let lastSent: BrowserViewportSize | null = null;
-  let lastSentAt = Number.NEGATIVE_INFINITY;
+  let pendingExactCommit = false;
+  let pendingFollow = false;
   let sizeOwner: BrowserSizeOwner;
   let phase: LayoutPhase = "settled";
   let timer: ReturnType<typeof setTimeout> | null = null;
+  const setPending = (next: boolean) => {
+    if (pendingFollow === next) return;
+    pendingFollow = next;
+    onPendingChange?.(next);
+  };
   const cancel = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
   };
+  const schedule = (delayMs: number) => {
+    cancel();
+    timer = setTimeout(() => {
+      timer = null;
+      if (
+        !follows ||
+        !surfaceId ||
+        !latest ||
+        phase !== "settled" ||
+        sameBrowserViewportSize(latest, lastSent) ||
+        held()
+      )
+        return;
+      if (send(surfaceId, latest) !== false) {
+        lastSent = latest;
+        pendingExactCommit = false;
+      }
+      setPending(false);
+    }, delayMs);
+  };
   return {
-    dispose: cancel,
+    dispose: () => {
+      cancel();
+      setPending(false);
+    },
     observe: (
       nextSurfaceId: BrowserTabSummary["id"] | null,
       size: BrowserViewportSize | null,
@@ -1284,49 +1336,55 @@ function createBrowserViewportAnnouncer(
       nextPhase: LayoutPhase,
       nextSizeOwner: BrowserSizeOwner,
     ) => {
-      if (surfaceId !== nextSurfaceId || (nextFollows && !follows)) lastSent = null;
+      if (surfaceId !== nextSurfaceId || (nextFollows && !follows)) {
+        cancel();
+        lastSent = null;
+        pendingExactCommit = false;
+      }
       if (
         (sizeOwner === "self" && nextSizeOwner !== "self") ||
         (sizeOwner === "other" && nextSizeOwner === "none")
       ) {
         cancel();
         lastSent = null;
-        lastSentAt = Number.NEGATIVE_INFINITY;
+        pendingExactCommit = false;
       }
       const settledNow = phase !== "settled" && nextPhase === "settled";
+      if (settledNow) pendingExactCommit = true;
+      const sizeChanged = !sameBrowserViewportSize(size, latest);
       surfaceId = nextSurfaceId;
       follows = nextFollows;
       latest = size;
       phase = nextPhase;
       sizeOwner = nextSizeOwner;
-      if (!follows || !surfaceId || !latest || phase === "settling") {
+      if (!follows || !surfaceId || !latest) {
+        cancel();
+        setPending(false);
+        return;
+      }
+      if (sameBrowserViewportSize(latest, lastSent)) {
+        pendingExactCommit = false;
+        cancel();
+        setPending(false);
+        return;
+      }
+      setPending(true);
+      if (phase !== "settled") {
         cancel();
         return;
       }
-      if (settledNow) {
-        cancel();
-        lastSentAt = Number.NEGATIVE_INFINITY;
+      if (lastSent === null || pendingExactCommit) {
+        if (settledNow || timer === null || sizeChanged) schedule(0);
+        return;
       }
-      if (timer !== null || sameBrowserViewportSize(latest, lastSent)) return;
-      const interval = phase === "dragging" ? 200 : 50;
-      timer = setTimeout(
-        () => {
-          timer = null;
-          if (
-            !surfaceId ||
-            !latest ||
-            phase === "settling" ||
-            sameBrowserViewportSize(latest, lastSent) ||
-            held()
-          )
-            return;
-          if (send(surfaceId, latest) !== false) {
-            lastSent = latest;
-            lastSentAt = performance.now();
-          }
-        },
-        Math.max(0, Math.ceil(interval - (performance.now() - lastSentAt))),
-      );
+      const microJitter =
+        Math.abs(latest.width - lastSent.width) <= viewportMicroJitterPx &&
+        Math.abs(latest.height - lastSent.height) <= viewportMicroJitterPx;
+      // Coalesce continuous OS window resize ticks behind a trailing quiet window; 1-2 px
+      // micro-jitter waits longer so transient bounces are suppressed without losing exact sizes.
+      if (sizeChanged || timer === null) {
+        schedule(microJitter ? viewportMicroJitterSettleMs : viewportResizeSettleMs);
+      }
     },
   };
 }
@@ -1376,7 +1434,7 @@ export function normalizedBrowserFramePoint(
   };
 }
 
-/** Long past a follow's round trip and a drag's 50 ms beat, so Fit never flickers mid-drag. */
+/** Long past a sent viewport.follow's round trip, so Fit never flickers while the match lands. */
 const followSettleMs = 500;
 
 /** A trailing sample uses this frame's send. Allow a new leading sample after an idle frame. */

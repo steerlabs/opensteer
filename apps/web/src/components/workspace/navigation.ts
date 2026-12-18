@@ -436,6 +436,22 @@ export function taskAt(pathname: string): string | null {
   return match ? decodeURIComponent(match[1]!) : null;
 }
 
+/** The address of a new task that starts in a group, or in none. */
+export function newTaskPath(groupId: string | null): string {
+  return groupId === null ? "/" : `/?${new URLSearchParams({ group: groupId })}`;
+}
+
+/** The new task an address shows, with the group it names; null where it shows something else. */
+export function newTaskAt({
+  pathname,
+  search,
+}: {
+  readonly pathname: string;
+  readonly search: string;
+}): { readonly groupId: string | null } | null {
+  return pathname === "/" ? { groupId: new URLSearchParams(search).get("group") } : null;
+}
+
 /** The connected agent whose view a path shows, if it shows one. */
 export function agentAt(pathname: string): string | null {
   const match = /^\/agents\/([^/]+)/u.exec(pathname);

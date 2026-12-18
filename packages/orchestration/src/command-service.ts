@@ -252,6 +252,18 @@ export class CommandService {
       return result;
     });
   }
+  setThreadLimitRecovery(
+    input: Parameters<OpensteerStore["setThreadLimitRecovery"]>[0],
+  ): ReturnType<OpensteerStore["setThreadLimitRecovery"]> {
+    return this.#admission.execute([threadKey(input.threadId)], byteSize(input), async () => {
+      const result = await this.#store.setThreadLimitRecovery(input);
+      if (result.resumedImmediately) {
+        this.#onActivity?.();
+        this.#onExecutionQueued(result.thread.environmentId);
+      }
+      return result;
+    });
+  }
   delegateThread(input: DelegateThreadRequest): Promise<DelegatedThreadResult> {
     return this.#admission.execute(delegationKeys(input), byteSize(input), async () => {
       const result = await this.#store.delegateThread(input);

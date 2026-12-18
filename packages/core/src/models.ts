@@ -1,6 +1,11 @@
 import { DeviceIdSchema } from "./devices.js";
 import { CompactionReturnHintSchema } from "./idle-compaction.js";
 import { RunMaintenanceSchema, RunMaintenanceViewSchema } from "./idle-compaction.js";
+import { IsoDateTimeSchema } from "./iso-date-time.js";
+import {
+  ThreadLimitRecoverySchema,
+  ThreadLimitRecoveryViewSchema,
+} from "./usage-limit-recovery.js";
 import { z } from "zod";
 import { ComputerAppIdentityViewSchema } from "./computer-app.js";
 import { IdentityEmailSchema } from "./identity.js";
@@ -33,13 +38,7 @@ import { isBareOrigin } from "./origins.js";
 import { IconNameSchema } from "./icons.js";
 import { TaskOrderKeySchema } from "./task-order.js";
 
-// Keep accepted instants stable across validator upgrades: seconds are optional.
-export const IsoDateTimeSchema = z
-  .string()
-  .regex(
-    /^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d)))$/,
-  )
-  .meta({ format: "date-time" });
+export { IsoDateTimeSchema } from "./iso-date-time.js";
 
 /**
  * An IANA time zone this runtime's `Intl` recognizes, such as
@@ -205,6 +204,8 @@ export const RunnerCapabilitySchema = z.enum([
   "agent-session-guards-v1",
   // Emits durable `run.retry` events when the Host acknowledges `runRetryEvents: true` on welcome.
   "run-retry-v1",
+  // Emits `phase` on `assistant.message` and durable `assistant.message.phase` promotion events when the Host acknowledges `messagePhaseEvents: true`.
+  "message-phase-v1",
   // Reports when a starting Run finished engine startup and dispatched its prompt (`runner.run-working`).
   "run-working-v1",
   "run-placement-v1",
@@ -508,11 +509,18 @@ export const ThreadSchema = z.object({
   lastVisitedAt: IsoDateTimeSchema.nullable().default(null),
   latestRunCompletedAt: IsoDateTimeSchema.nullable().default(null),
   latestDirectMessageAt: IsoDateTimeSchema.nullable().optional(),
+  /** Reported reset time when the latest Run stopped on a usage limit. */
+  usageLimitResetAt: IsoDateTimeSchema.nullable().optional(),
+  /** Provider-specific failure code when the latest Run failed (e.g. ChatGPT sharing limit). */
+  failureProviderCode: z.string().min(1).max(160).nullable().optional(),
+  /** Per-thread usage-limit auto-resume state, bound to one failed Run and reset timestamp. */
+  limitRecovery: ThreadLimitRecoverySchema.nullable().optional(),
 });
 export const ThreadViewSchema = z.object({
   ...ThreadSchema.shape,
   // A colour a newer Host added reads as none rather than failing the view.
   color: MarkColorSchema.optional().catch(undefined),
+  limitRecovery: ThreadLimitRecoveryViewSchema.nullable().optional().catch(null),
   pinned: z.boolean().optional().catch(undefined),
   orderKey: TaskOrderKeySchema.optional().catch(undefined),
   groupId: TaskGroupIdSchema.nullable().optional().catch(null),
@@ -1034,8 +1042,12 @@ const runFailureShape = {
    * reply, a delegation result, or a follow-up Run's context.
    */
   ownerMessage: z.string().max(runFailureMessageMaxLength).optional(),
+  /** Provider-specific code preserved alongside a shared code such as `harness_usage_limit`. */
+  providerCode: z.string().min(1).max(160).nullable().optional(),
   retryable: z.boolean(),
   status: z.literal("failed"),
+  /** Reported ISO-8601 reset timestamp when the Run failed on a usage limit. */
+  usageLimitResetAt: IsoDateTimeSchema.nullable().optional(),
 } as const;
 export const RunFailureSchema = z.strictObject(runFailureShape);
 export const RunFailureViewSchema = z.object(runFailureShape);

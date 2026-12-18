@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MockHostClient } from "@opensteer/client/mock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DictationController } from "@opensteer/client/dictation";
+import type { NativeLayoutMetrics } from "../../modules/native-layout/index.js";
 import { layoutPanes, layoutPhones, type LayoutPhone } from "../../test-support/layout-phones.js";
 import { layout, layoutWindow, type Rect } from "../../test-support/yoga-frames.js";
 
@@ -13,7 +15,8 @@ import { layout, layoutWindow, type Rect } from "../../test-support/yoga-frames.
  *   differ by a point, so they read as two things that happen to be near each other;
  * - the composer runs under the dock, or leaves it no gap;
  * - beside iPhone Duo's vertical bar the dock lies across the screen instead of standing in the
- *   bar's column, or its foot is not level with the composer's;
+ *   bar's column, or its foot is not level with the composer's, or it stands off the line UIKit's
+ *   own bar and status items keep in that column;
  * - with the keyboard up, or beside a docked sidebar, the composer keeps room for a dock that is
  *   not there;
  * - the field takes focus with no on-screen keyboard (a hardware one) and the dock stays, so the
@@ -32,6 +35,8 @@ const geometry = vi.hoisted(() => ({
   /** Whether this phone can dictate. */
   dictation: false,
   voice: false,
+  /** What UIKit says of its bars, where the phone has native metrics. */
+  metrics: null as NativeLayoutMetrics | null,
 }));
 
 vi.mock(
@@ -85,6 +90,10 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => geometry.insets,
   useSafeAreaFrame: () => ({ ...geometry.frame, x: 0, y: 0 }),
   SafeAreaProvider: (props: { children?: ReactNode }) => props.children,
+}));
+vi.mock("../ui/native-layout.js", async (actual) => ({
+  ...(await actual<typeof import("../ui/native-layout.js")>()),
+  useNativeLayoutMetrics: () => geometry.metrics,
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { push: () => ({}) },
@@ -231,14 +240,17 @@ const { View } = (await import("../../test-support/yoga-frames.js")).layoutReact
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
+const hosts: MockHostClient[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
+  for (const host of hosts.splice(0)) host.dispose();
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
   geometry.keyboard = false;
   geometry.draft = null;
   geometry.dictation = false;
   geometry.voice = false;
+  geometry.metrics = null;
 });
 
 const bottom = (rect: Rect): number => rect.y + rect.height;
@@ -253,6 +265,18 @@ async function tasks(
   geometry.frame = phone.window;
   Object.assign(layoutWindow, phone.window, { fontScale: options.fontScale ?? 1 });
   const verticalBar = phone.insets.left !== phone.insets.right;
+  if (verticalBar && geometry.metrics === null) {
+    const side = phone.insets.right > phone.insets.left ? "right" : "left";
+    geometry.metrics = {
+      hasHinge: true,
+      ...phone.window,
+      horizontalSizeClass: "compact",
+      reservedRegions: [],
+      safeArea: phone.insets,
+      verticalBarEdge: side,
+      verticalBarInset: 24,
+    };
+  }
   const placement =
     options.placement === undefined ? (verticalBar ? "rail" : "bar") : options.placement;
   await act(async () => dictation.refresh());
@@ -260,6 +284,9 @@ async function tasks(
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
+  const host = new MockHostClient({ latencyMs: 0 });
+  host.goOffline();
+  hosts.push(host);
   const render = () =>
     act(async () =>
       root.render(
@@ -273,14 +300,15 @@ async function tasks(
           >
             <View style={{ flex: 1, paddingTop: verticalBar ? 0 : phone.header }}>
               <NewTaskPane
+                groupId={null}
+                onGroup={() => undefined}
                 avoidKeyboard
                 autoFocus={false}
-                hostClient={null}
+                hostClient={host}
                 onStarted={() => false}
                 deploymentId="dep_mock"
                 root={{ scrollRef: { current: null } }}
                 topInset={verticalBar ? phone.insets.top : 0}
-                savedUserId={"usr_mock" as never}
                 voice
               />
             </View>
@@ -384,13 +412,38 @@ describe("the tab dock beside Home's composer", () => {
       const second = frames.frame(byTestId(container, "tab-dock-tabs"));
       expect(second.y).toBeCloseTo(bottom(first), 1);
       expect(second.x).toBeCloseTo(first.x, 1);
-      // Centred in the bar's column, its foot level with the composer's.
+      // Aligned with UIKit's own vertical bar (24pt from screen edge), foot level with composer.
       expect(dock.x).toBeGreaterThanOrEqual(column.start);
       expect(right(dock)).toBeLessThanOrEqual(column.end);
-      expect(dock.x - column.start).toBeCloseTo(column.end - right(dock), 1);
+      expect(Math.abs(column.end - right(dock) - 24)).toBeLessThanOrEqual(0.5);
       expect(bottom(dock)).toBeCloseTo(bottom(bar), 1);
       // The composer keeps no room for it: it runs to its own gutter before the column.
       expect(right(bar)).toBeCloseTo(column.start - 8, 1);
+    });
+
+  for (const side of ["right", "left"] as const)
+    it(`stands on the line of UIKit's own vertical bar on the ${side}, not the column's centre`, async () => {
+      const column = duo.insets.right;
+      const phone: LayoutPhone = {
+        ...duo,
+        insets: { ...duo.insets, left: 0, right: 0, [side]: column },
+      };
+      geometry.metrics = {
+        hasHinge: true,
+        ...phone.window,
+        horizontalSizeClass: "compact",
+        reservedRegions: [],
+        safeArea: phone.insets,
+        verticalBarEdge: side,
+        verticalBarInset: 24,
+      };
+      const { container, frames } = await tasks(phone);
+      const dock = frames.frame(byTestId(container, "tab-dock"));
+      const gap = side === "right" ? phone.window.width - right(dock) : dock.x;
+      // Laid out on whole pixels.
+      expect(Math.abs(gap - 24)).toBeLessThanOrEqual(0.5);
+      // UIKit's 48pt bar is centred 48pt in from the edge; the column's centre is at 42.
+      expect(Math.abs(gap + dock.width / 2 - 48)).toBeLessThanOrEqual(0.5);
     });
 
   it("gives the composer the whole row while the keyboard is up", async () => {

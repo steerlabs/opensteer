@@ -20,7 +20,6 @@ import {
   type ReactNode,
 } from "react";
 import type { ScrollViewInstance } from "react-native";
-import type { MobileClientState } from "../client/mobile-client.js";
 import { searchHeaderOptions } from "../navigation-header.js";
 import { usePhoneSetup } from "../phone-setup/use-phone-setup.js";
 import { createHomePlacesNavigator } from "../shell/home-places.js";
@@ -36,7 +35,7 @@ import { color } from "../theme.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
 import { ConnectionTitle } from "../ui/connection-title.js";
-import { useMobileSelector, useSavedSurface } from "../ui/mobile-client-context.js";
+import { useHostUserId } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { Screen } from "../ui/screen.js";
 import { useVerticalBar } from "../ui/vertical-bar.js";
@@ -99,7 +98,10 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
     },
     [navigation],
   );
-  const onClearGroup = useCallback(() => setHomeParams({ groupId: undefined }), [setHomeParams]);
+  const onGroup = useCallback(
+    (next: string | null) => setHomeParams({ groupId: next ?? undefined }),
+    [setHomeParams],
+  );
   const onClearFolder = useMemo(
     () => (folder === null ? undefined : () => setHomeParams({ folder: undefined })),
     [folder, setHomeParams],
@@ -120,8 +122,8 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
           <NewTaskPlace
             deploymentId={deploymentId}
             folder={folder}
-            groupId={groupId}
-            onClearGroup={onClearGroup}
+            groupId={groupId ?? null}
+            onGroup={onGroup}
             onClearFolder={onClearFolder}
             onStarted={onStarted}
           />
@@ -185,15 +187,13 @@ function homeBar(
  * of it, so Back returns here. The reader's tasks — open ones, anything asking them first, then
  * Done and Scheduled — are in the sidebar, which the Menu or a swipe from anywhere on Home opens.
  *
- * Until the computer has answered once, or a saved view of it is on this phone, a task can't
- * start and there is nothing to show: the gate explains, as it does on the web. Over a saved view
- * the composer stays, under the pill.
+ * The saved shell identifies the draft owner even before the computer answers.
  */
 const NewTaskPlace = memo(function NewTaskPlace(props: {
   readonly deploymentId: string;
   readonly folder: string | null;
-  readonly groupId: string | undefined;
-  readonly onClearGroup: () => void;
+  readonly groupId: string | null;
+  readonly onGroup: (groupId: string | null) => void;
   readonly onClearFolder: (() => void) | undefined;
   /** Opens the task just sent, and says whether it did. */
   readonly onStarted: (threadId: string) => boolean;
@@ -207,24 +207,7 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
   const topInset = noRow ? insets.top : 0;
   const hostClient = useAttachedHostOf(deploymentId);
   const answered = useClientConnectionEverReady(hostClient?.connection ?? null);
-  const view = useSavedSurface(deploymentId, "tasks");
-  // A saved view stands in for the first answer, also while it hands over to
-  // the live list, and before this launch has reached the computer at all.
-  const savedUserId = view.source === "saved" ? view.userId : null;
-  const live = hostClient !== null && (answered || savedUserId !== null || view.source === "live");
-  const selectHeldHome = useCallback(
-    ({ rows, selection }: MobileClientState) => {
-      if (live || savedUserId === null || selection.deploymentId !== deploymentId) return null;
-      const row = rows.find((candidate) => candidate.deploymentId === deploymentId);
-      return row?.signIn === null ? { connection: selection.session?.connection ?? null } : null;
-    },
-    [deploymentId, live, savedUserId],
-  );
-  const held = useMobileSelector(
-    selectHeldHome,
-    (left, right) =>
-      left === right || (left !== null && right !== null && left.connection === right.connection),
-  );
+  const userId = useHostUserId(hostClient);
   const { onStarted: open } = props;
   const onStarted = useCallback(
     (threadId: string): boolean => {
@@ -243,7 +226,7 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
   return (
     <Gated
       gate={
-        live || held !== null ? null : (
+        hostClient !== null && (answered || userId !== null) ? null : (
           <DeploymentGate deploymentId={deploymentId} paddingTop={topInset} />
         )
       }
@@ -254,14 +237,13 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
         deploymentId={deploymentId}
         folder={folder}
         hostClient={hostClient}
+        answered={answered}
         key={deploymentId}
         onClearFolder={props.onClearFolder}
         groupId={props.groupId}
-        onClearGroup={props.onClearGroup}
+        onGroup={props.onGroup}
         onStarted={onStarted}
         root={root}
-        savedConnection={held?.connection}
-        savedUserId={savedUserId}
         topInset={topInset}
         voice
       />
@@ -273,7 +255,7 @@ const NewTaskPlace = memo(function NewTaskPlace(props: {
 const HomeComposer = memo(NewTaskPane);
 
 /** A late setup sheet must wait for the next visit once someone starts using Home. */
-function HomeContent(props: ComponentProps<typeof NewTaskPane>): ReactNode {
+function HomeContent(props: ComponentProps<typeof NewTaskPane> & { answered: boolean }): ReactNode {
   const focused = useIsFocused();
   const [interacted, setInteracted] = useState(false);
   // Removing the touch listener lets Fabric flatten the screen's children again.
@@ -285,7 +267,7 @@ function HomeContent(props: ComponentProps<typeof NewTaskPane>): ReactNode {
   const idle = focused && !interacted;
   return (
     <Screen edgeToEdge onInteractionStart={startInteraction}>
-      {idle && props.hostClient !== null ? (
+      {idle && props.answered && props.hostClient !== null ? (
         <HomeSetupPrompts deploymentId={props.deploymentId} hostClient={props.hostClient} />
       ) : null}
       <HomeComposer {...props} onEditorFocus={startInteraction} />

@@ -271,6 +271,7 @@ it("seeds Suggestions once, keeps a removal through a newer source, and installs
     icon: null,
     iconRef: null,
     auth: [],
+    installed: false,
   };
   expect((await testRpcData(origin, "plugins.catalog.list", {}, auth)).items[0]).toEqual(entry);
   expect(await testRpcData(origin, "plugins.catalog.get", { catalogId: entry.id }, auth)).toEqual(

@@ -882,11 +882,21 @@ export async function recordHarnessCatalogs(
         .execute();
       // Only a capture that passed the Runner generation and revision fences
       // can be evidence for a waiting Request, regardless of who refreshed it.
+      const usage = catalog.connections.find(
+        (connection) => connection.status === "connected",
+      )?.usage;
+      const exhaustedUsage = usage?.windows.some(
+        (window) => window.usedPercent >= 100 && window.resetsAt !== null,
+      )
+        ? usage
+        : undefined;
       mutation.react({
         type: "harnessCatalogRecorded",
+        environmentId: input.environmentId,
         harnessInstanceId: catalog.harnessInstanceId,
         status: catalog.status,
         inspectedAt,
+        ...(exhaustedUsage ? { exhaustedUsage } : {}),
       });
     }
     if (currentCatalogs.length) {

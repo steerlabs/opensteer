@@ -54,7 +54,7 @@ describe("Settings on a phone", () => {
     expect(document.body.textContent).not.toContain("Chrome");
   });
   it("shows the storage problem in General Settings", async () => {
-    const storageError = "Saved views and pending messages are unavailable for this sign-in.";
+    const storageError = "Offline tasks and pending messages are unavailable for this sign-in.";
     await render({ page: "general", storageError });
     expect(document.body.textContent).toContain(storageError);
   });

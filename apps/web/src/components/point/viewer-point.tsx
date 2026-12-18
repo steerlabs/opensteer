@@ -9,6 +9,7 @@ import {
 } from "@opensteer/client/composer-shelf";
 import type { PlaceItem } from "@opensteer/client/host";
 import type { PlaceContentPart } from "@opensteer/core";
+import { paintedStageBox } from "../../media/media-stream-canvas.js";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
 import { useNativeBrowserOverlay } from "../native-browser-overlays.js";
@@ -17,11 +18,22 @@ import { WindowLayer } from "../window-layer.js";
 import { usePoint } from "./point.js";
 import type { Picked } from "./submit.js";
 
+interface StagePictureCrop {
+  readonly fx: number;
+  readonly fy: number;
+  readonly fw: number;
+  readonly fh: number;
+  readonly backingWidth: number;
+  readonly backingHeight: number;
+}
+
 interface Frame {
   /** The picture as it was when the person pressed Point: never the live one. */
   canvas: HTMLCanvasElement;
   /** The live picture it was taken from, whose box the frozen one sits on. */
   live: HTMLCanvasElement;
+  /** Normalized content sub-rect when the live canvas includes worker-drawn letterbox bars. */
+  crop: StagePictureCrop | null;
   fit: string;
   position: string;
   place: Promise<PlaceContentPart | null>;
@@ -48,17 +60,54 @@ const liveFrame = (stage: HTMLElement | null) => {
   return live && live.width && live.height && live.getClientRects().length ? live : null;
 };
 
+function clampUnit(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+/**
+ * Reads the exact backing-pixel picture rectangle last painted by the media worker into `live`.
+ * Because this comes directly from the worker's last paint (never async main-thread CSS vars),
+ * it stays atomic with `live`'s pixels during resizes and never matches non-stage/mock canvases.
+ */
+function stagePictureCrop(live: HTMLCanvasElement): StagePictureCrop | null {
+  const box = paintedStageBox(live);
+  if (
+    !box ||
+    !(box.backingWidth > 0 && box.backingHeight > 0) ||
+    live.width !== box.backingWidth ||
+    live.height !== box.backingHeight
+  ) {
+    return null;
+  }
+  const fx = clampUnit(box.x / box.backingWidth);
+  const fy = clampUnit(box.y / box.backingHeight);
+  const fw = Math.min(clampUnit(box.width / box.backingWidth), 1 - fx);
+  const fh = Math.min(clampUnit(box.height / box.backingHeight), 1 - fy);
+  if (!(fw > 0 && fh > 0)) return null;
+  if (fx <= 0.001 && fy <= 0.001 && fw >= 0.999 && fh >= 0.999) return null;
+  return { fx, fy, fw, fh, backingWidth: live.width, backingHeight: live.height };
+}
+
 /** Use only the picture presented by this stage. A transferred canvas is a
  * valid drawImage source, even though only its worker can get its context. */
 export function freezeFrame(stage: HTMLElement | null) {
   const live = liveFrame(stage);
   if (!live) return null;
+  const crop = stagePictureCrop(live);
+  const sx = crop ? Math.round(crop.fx * live.width) : 0;
+  const sy = crop ? Math.round(crop.fy * live.height) : 0;
+  const sw = crop
+    ? Math.max(1, Math.min(live.width - sx, Math.round(crop.fw * live.width)))
+    : live.width;
+  const sh = crop
+    ? Math.max(1, Math.min(live.height - sy, Math.round(crop.fh * live.height)))
+    : live.height;
   const frame = document.createElement("canvas");
-  frame.width = live.width;
-  frame.height = live.height;
+  frame.width = sw;
+  frame.height = sh;
   const context = frame.getContext("2d", { alpha: false });
   if (!context) return null;
-  context.drawImage(live, 0, 0);
+  context.drawImage(live, sx, sy, sw, sh, 0, 0, sw, sh);
   return frame;
 }
 
@@ -169,6 +218,7 @@ export function ViewerPoint({
       const live = liveFrame(stage.current);
       const canvas = freezeFrame(stage.current);
       if (!live || !canvas) throw new Error("No picture");
+      const crop = stagePictureCrop(live);
       const style = getComputedStyle(live);
       // Only a matching, already viewed document may accompany its image.
       // A navigation can never substitute a new page or silently activate one.
@@ -193,6 +243,7 @@ export function ViewerPoint({
         return {
           canvas,
           live,
+          crop,
           fit: style.objectFit || "contain",
           position: style.objectPosition || "50% 50%",
           label,
@@ -246,16 +297,31 @@ function Region({ frame, close }: { frame: Frame; close: () => void }) {
     if (!host) return null;
     const live = frame.live.isConnected && frame.live.getClientRects().length ? frame.live : null;
     const source = (live ?? host).getBoundingClientRect();
-    const rect = { x: source.left, y: source.top, width: source.width, height: source.height };
+    const rawRect = { x: source.left, y: source.top, width: source.width, height: source.height };
+    let rect = rawRect;
+    let shown: PointBox;
+    if (live && frame.crop) {
+      const liveShown = shownBox(rawRect, live, frame.fit, frame.position);
+      const sameBacking =
+        live.width === frame.crop.backingWidth && live.height === frame.crop.backingHeight;
+      rect = sameBacking
+        ? {
+            x: liveShown.x + frame.crop.fx * liveShown.width,
+            y: liveShown.y + frame.crop.fy * liveShown.height,
+            width: frame.crop.fw * liveShown.width,
+            height: frame.crop.fh * liveShown.height,
+          }
+        : liveShown;
+      shown = shownBox(rect, frame.canvas, "contain", "50% 50%");
+    } else {
+      shown = shownBox(rect, frame.canvas, frame.fit, frame.position);
+    }
     if (live) {
       host.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
       host.style.width = `${rect.width}px`;
       host.style.height = `${rect.height}px`;
     }
-    const measured = {
-      rect,
-      shown: shownBox(rect, frame.canvas, frame.fit, frame.position),
-    };
+    const measured = { rect, shown };
     geometry.current = measured;
     const bar = hud.current;
     if (bar) {
@@ -330,8 +396,8 @@ function Region({ frame, close }: { frame: Frame; close: () => void }) {
     const host = picture.current!;
     const canvas = frame.canvas;
     canvas.className = "point-region__canvas";
-    canvas.style.objectFit = frame.fit;
-    canvas.style.objectPosition = frame.position;
+    canvas.style.objectFit = frame.crop ? "contain" : frame.fit;
+    canvas.style.objectPosition = frame.crop ? "50% 50%" : frame.position;
     host.prepend(canvas);
     node.showModal();
     measure();

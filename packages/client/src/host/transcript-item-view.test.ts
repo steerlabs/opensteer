@@ -214,6 +214,27 @@ it("carries usage on the terminal Run without losing its reply or failure", () =
   });
 });
 
+it("names the account a usage limit stopped, so a task moved off it waits on nothing", () => {
+  const harnessInstanceId = createId("harnessInstance");
+  const failure = {
+    code: "harness_usage_limit",
+    message: "Usage limit reached.",
+    retryable: false,
+    status: "failed" as const,
+  };
+  const run = {
+    ...base,
+    kind: "run" as const,
+    id: `run:${runId}`,
+    view: { status: "failed" as const },
+    replyMessageId: null,
+    failure,
+    endedAt,
+  };
+  expect(itemCard({ ...run, harnessInstanceId })).toMatchObject({ harnessInstanceId });
+  expect(itemCard(run)).not.toHaveProperty("harnessInstanceId");
+});
+
 it("hides model-control bodies and keeps Run recovery and addressed publications", () => {
   const item = message("Control text");
   const body = (kind: string, cause: string, text: string, addressedToUserId?: string) => ({
@@ -237,13 +258,14 @@ it("hides model-control bodies and keeps Run recovery and addressed publications
     transcriptCard(item, body("run-result", "assignment-result", "Private result")),
   ).toBeUndefined();
   expect(transcriptCard(item, body("continuation", "context-window", "Continue"))).toBeUndefined();
-  expect(
-    transcriptCard(item, body("continuation", "run-recovery", "Your conversation is intact.")),
-  ).toMatchObject({
-    messageKind: "continuation",
-    author: { kind: "platform", cause: "run-recovery" },
-    body: "Your conversation is intact.",
-  });
+  for (const cause of ["run-recovery", "usage-limit-recovery"])
+    expect(
+      transcriptCard(item, body("continuation", cause, "Your conversation is intact.")),
+    ).toMatchObject({
+      messageKind: "continuation",
+      author: { kind: "platform", cause },
+      body: "Your conversation is intact.",
+    });
   const addressed = transcriptCard(
     item,
     body("assistant", "transcript", "Milestone.", createId("user")),

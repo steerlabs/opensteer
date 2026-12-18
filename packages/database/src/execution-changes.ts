@@ -1,6 +1,12 @@
 import { projectThreadState, publishRunQueue } from "./thread-status.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
-import { utf8ByteLength, utf8Prefix, type RunId, type ThreadId } from "@opensteer/core";
+import {
+  harnessUsageLimitFailureCode,
+  utf8ByteLength,
+  utf8Prefix,
+  type RunId,
+  type ThreadId,
+} from "@opensteer/core";
 import { sql, type Insertable, type Selectable, type Kysely, type InferResult } from "kysely";
 import type {
   ExecutionRunChange,
@@ -28,6 +34,7 @@ export type TranscriptRunRow = InferResult<ReturnType<typeof transcriptRuns>>[nu
 export const transcriptRunColumns = [
   "id",
   "threadId",
+  "harnessInstanceId",
   "status",
   "createdAt",
   "completedAt",
@@ -91,6 +98,9 @@ export function describeTranscriptRun(
               : {}),
           },
         }
+      : {}),
+    ...(run.failure?.code === harnessUsageLimitFailureCode
+      ? { harnessInstanceId: run.harnessInstanceId }
       : {}),
     ...(active && !run.finishIntent && run.providerRetry?.status === "retrying"
       ? {

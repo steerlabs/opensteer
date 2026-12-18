@@ -55,13 +55,17 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ canGoBack: () => false, goBack: () => undefined, navigate: () => {} }),
 }));
 vi.mock("../navigation-ref.js", () => ({ resetToDeployments: () => undefined }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: () => ({ getSnapshot: () => ({ rows: state.rows, selection: {} }) }),
-  useMobileState: () => ({
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({
     rows: state.rows,
     selection: { deploymentId: state.deploymentId, hostClient: null },
-  }),
-}));
+  });
+  return {
+    useMobileClient: () => ({ getSnapshot: () => ({ rows: state.rows, selection: {} }) }),
+    useMobileSelector: (select: (state: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 vi.mock("../ui/shell-gate.js", () => ({ useShellGate: () => undefined }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/connection-gate.js", () => ({ ConnectionGate: () => null }));

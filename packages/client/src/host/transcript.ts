@@ -5,6 +5,7 @@ import { passwordSignInOutcome, passwordSignInReceipt } from "./passwords.js";
 import {
   answeredQuestion,
   contentSaysSomething,
+  recoveryNoteCauses,
   threadInputIsPublished,
   type ThreadInput,
   requestOutcomeText,
@@ -207,7 +208,7 @@ export function toMessageEntry(
   const recovery =
     message.kind === "continuation" &&
     message.author.kind === "platform" &&
-    message.author.cause === "run-recovery";
+    recoveryNoteCauses.has(message.author.cause);
   const kind = isTranscriptMessageKind(message.kind)
     ? message.kind
     : recovery
@@ -260,6 +261,7 @@ export function hydrateTranscriptMessage(
     ...(card.itemRevision ? { itemRevision: card.itemRevision } : {}),
     ...(card.position ? { position: card.position } : {}),
     ...(card.direct || full.direct ? { direct: true as const } : {}),
+    ...(card.phase ? { phase: card.phase } : {}),
     ...(card.delivery ? { delivery: card.delivery } : {}),
     ...(card.edit ? { edit: card.edit } : {}),
   };

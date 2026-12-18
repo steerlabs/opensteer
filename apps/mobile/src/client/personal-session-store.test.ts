@@ -116,7 +116,7 @@ describe("personalSessionFrom", () => {
   });
 });
 
-describe("Personal saved-view login lifetime", () => {
+describe("Personal local login lifetime", () => {
   it("allocates new IDs for replacements and deletes the key before changing the session", async () => {
     const records = createSecureRecordStore({
       keyPrefix: "test",

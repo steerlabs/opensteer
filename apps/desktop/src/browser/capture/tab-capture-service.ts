@@ -85,6 +85,22 @@ export type TabCaptureDiagnostic =
       readonly height: number;
     }
   | {
+      /** Encoder recreations or keyframe requests came in a burst; the totals are the session's. */
+      readonly event: "media.capture.stream-churn";
+      readonly owner: string;
+      readonly stream: number;
+      readonly recreationsInWindow: number;
+      readonly keyRequestsInWindow: number;
+      readonly initialEncoders: number;
+      readonly dimensionChanges: number;
+      readonly recoveries: number;
+      readonly keyRequests: number;
+      readonly idrs: number;
+      readonly blankIdrs: number;
+      readonly width: number;
+      readonly height: number;
+    }
+  | {
       readonly event: "media.capture.still-mode-entered";
       readonly owner: string;
       readonly stream: number;
@@ -926,6 +942,26 @@ export class TabCaptureService {
             typeof payload.recoveriesInWindow === "number" ? payload.recoveriesInWindow : 1,
           width: typeof payload.width === "number" ? payload.width : 0,
           height: typeof payload.height === "number" ? payload.height : 0,
+        },
+        capture.lease,
+      );
+    } else if (type === "diagnostic" && payload.kind === "stream-churn") {
+      const count = (value: unknown) => (typeof value === "number" ? value : 0);
+      this.#diagnostic(
+        {
+          event: "media.capture.stream-churn",
+          owner: capture.lease.options.owner,
+          stream: capture.request.stream,
+          recreationsInWindow: count(payload.recreationsInWindow),
+          keyRequestsInWindow: count(payload.keyRequestsInWindow),
+          initialEncoders: count(payload.initialEncoders),
+          dimensionChanges: count(payload.dimensionChanges),
+          recoveries: count(payload.recoveries),
+          keyRequests: count(payload.keyRequests),
+          idrs: count(payload.idrs),
+          blankIdrs: count(payload.blankIdrs),
+          width: count(payload.width),
+          height: count(payload.height),
         },
         capture.lease,
       );

@@ -3187,6 +3187,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.2.0
+      fastify:
+        specifier: 'catalog:'
+        version: 5.12.9
       typescript:
         specifier: 'catalog:'
         version: 7.0.2

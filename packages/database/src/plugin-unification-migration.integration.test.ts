@@ -48,6 +48,8 @@ import {
   unifiedPhonesMigrationName,
   browserSessionAccountGrantMigrationName,
   taskGroupOrderMigrationName,
+  usageLimitRecoveryMigrationName,
+  messagePhaseMigrationName,
   taskGroupsMigrationName,
 } from "./migrations.js";
 import { PluginStore } from "./plugin-store.js";
@@ -1541,6 +1543,8 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     { migrationName: browserSessionAccountGrantMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupsMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
+    { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
+    { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
     { kind: "plugin", pluginId: id },
@@ -2038,6 +2042,8 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     { migrationName: browserSessionAccountGrantMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupsMigrationName, direction: "Up", status: "Success" },
     { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
+    { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
+    { migrationName: messagePhaseMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database

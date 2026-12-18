@@ -1,3 +1,4 @@
+import { browserAction } from "@opensteer/shared/browserCookies";
 import { PassThrough, type Writable } from "node:stream";
 import { OpensteerError, archiveDownloadPresenceAction, type UserId } from "@opensteer/core";
 import type { FastifyInstance } from "fastify";
@@ -31,7 +32,7 @@ export function registerArchiveDownload(
   now: () => Date = () => new Date(),
 ): void {
   // A POST, so a page elsewhere cannot start an export with the person's cookie.
-  app.post(archiveDownloadPath, async (request, reply) => {
+  app.post(archiveDownloadPath, browserAction(), async (request, reply) => {
     const session = await auth.authenticateSession(request.headers, { mutation: true });
     await requireOwner(session.user.id);
     if (!(await stillMain()))

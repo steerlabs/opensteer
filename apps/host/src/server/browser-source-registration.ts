@@ -1,3 +1,4 @@
+import { protocolRoute } from "@opensteer/shared/browserCookies";
 import { OpensteerError, isLoopbackHostname, type UserId } from "@opensteer/core";
 import {
   BrowserSourcePairChallengeResultSchema,
@@ -252,7 +253,7 @@ export function registerBrowserSourceWire(
     hostInternalRoutePaths.browserSourcePair,
     hostInternalRoutePaths.browserSourcePairChallenge,
   ]) {
-    app.options(path, async (request, reply) => {
+    app.options(path, protocolRoute(), async (request, reply) => {
       if (!setBrowserSourceExtensionCors(reply, request.headers.origin)) {
         return reply.status(403).send();
       }
@@ -265,7 +266,7 @@ export function registerBrowserSourceWire(
   }
   app.post(
     hostInternalRoutePaths.browserSourcePairChallenge,
-    { bodyLimit: 1_024 },
+    { config: { browser: "protocol" }, bodyLimit: 1_024 },
     async (request, reply) => {
       if (!setBrowserSourceExtensionCors(reply, request.headers.origin))
         return reply.status(403).send();
@@ -281,7 +282,7 @@ export function registerBrowserSourceWire(
   );
   app.post(
     hostInternalRoutePaths.browserSourcePair,
-    { bodyLimit: 4_096 },
+    { config: { browser: "protocol" }, bodyLimit: 4_096 },
     async (request, reply) => {
       if (!setBrowserSourceExtensionCors(reply, request.headers.origin))
         return reply.status(403).send();
@@ -295,25 +296,29 @@ export function registerBrowserSourceWire(
       );
     },
   );
-  app.get(hostInternalRoutePaths.browserSourceConnect, { websocket: true }, (socket, request) => {
-    if (
-      request.headers.origin &&
-      !/^chrome-extension:\/\/[a-p]{32}$/u.test(request.headers.origin)
-    ) {
-      socket.close(1008, "Extension origin required");
-      return;
-    }
-    try {
-      service.acceptSocket(
-        socket,
-        browserSourceIngressOrigin(request, canonicalOrigin),
-        anonymousClientAddress(request),
-        new URL(request.url, "http://upgrade.invalid").searchParams,
-      );
-    } catch {
-      socket.close(1008, "Invalid source route");
-    }
-  });
+  app.get(
+    hostInternalRoutePaths.browserSourceConnect,
+    { config: { browser: "protocol" }, websocket: true },
+    (socket, request) => {
+      if (
+        request.headers.origin &&
+        !/^chrome-extension:\/\/[a-p]{32}$/u.test(request.headers.origin)
+      ) {
+        socket.close(1008, "Extension origin required");
+        return;
+      }
+      try {
+        service.acceptSocket(
+          socket,
+          browserSourceIngressOrigin(request, canonicalOrigin),
+          anonymousClientAddress(request),
+          new URL(request.url, "http://upgrade.invalid").searchParams,
+        );
+      } catch {
+        socket.close(1008, "Invalid source route");
+      }
+    },
+  );
 }
 
 function browserSourceIngressOrigin(request: FastifyRequest, canonicalOrigin: string): string {

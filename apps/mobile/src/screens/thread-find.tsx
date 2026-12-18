@@ -1,4 +1,4 @@
-import { clientIssue } from "@opensteer/client/feedback";
+import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import { formatRelativeTime, messageAuthorName, type HostClient } from "@opensteer/client/host";
 import type { ThreadMessagePage } from "@opensteer/protocol";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -13,11 +13,13 @@ import {
   type ListRenderItemInfo,
 } from "react-native";
 import { color, radius, space, touchTarget, type } from "../theme.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
 import { ActionLine } from "../ui/action-line.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { useListContentInsets } from "../ui/screen.js";
 import { SheetBar } from "../ui/sheet-bar.js";
+import { unreadyIssue } from "../ui/client-feedback.js";
+import { useAttachedHost } from "./deployment-gate.js";
+import { DeploymentSheetGate } from "./sheet-gate.js";
 
 /** The Host's cap on a query; a longer one is refused, so it is not sent. */
 const queryLimit = 256;
@@ -39,24 +41,11 @@ export type ThreadFindScreenProps = StaticScreenProps<{
  * sheet's one way out is its bar's Close.
  */
 export function ThreadFindScreen(props: ThreadFindScreenProps): ReactNode {
-  const navigation = useNavigation();
   const { deploymentId, threadId } = props.route.params;
-  const { selection } = useMobileState();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
-    return (
-      <View style={styles.sheet}>
-        <SheetBar onClose={() => navigation.goBack()} title={findTitle} />
-        <View style={styles.centred}>
-          <AppText role="secondary" tone="muted">
-            This Opensteer is no longer open.
-          </AppText>
-        </View>
-      </View>
-    );
-  }
-  return (
-    <ThreadFind deploymentId={deploymentId} hostClient={selection.hostClient} threadId={threadId} />
-  );
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null)
+    return <DeploymentSheetGate deploymentId={deploymentId} title={findTitle} />;
+  return <ThreadFind deploymentId={deploymentId} hostClient={hostClient} threadId={threadId} />;
 }
 
 function ThreadFind(props: {
@@ -77,6 +66,12 @@ function ThreadFind(props: {
     (before?: string): void => {
       const trimmed = query.trim();
       if (trimmed === "" || searching) return;
+      // The computer does the searching, so out of its reach nothing is asked and the line says why.
+      const unready = unreadyIssue(props.hostClient, "searched");
+      if (unready !== null) {
+        setFailure(presentClientIssue(unready).title);
+        return;
+      }
       setSearching(true);
       setFailure(null);
       void props.hostClient
@@ -239,7 +234,6 @@ function excerpt(message: FoundMessage): string {
 }
 
 const styles = StyleSheet.create({
-  centred: { alignItems: "center", gap: space[12], padding: space[24] },
   field: {
     backgroundColor: color.surface,
     borderRadius: radius.md,

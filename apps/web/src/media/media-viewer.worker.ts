@@ -25,6 +25,10 @@ import {
   type MediaSubscribeTarget,
 } from "@opensteer/media";
 import {
+  browserFrameCornerRadii,
+  browserPictureContentRect,
+} from "@opensteer/shared/browserPresentation";
+import {
   MediaLinkClient,
   type BinaryMediaTransport,
   type BinaryMediaTransportCallbacks,
@@ -33,6 +37,25 @@ import {
   type MediaViewPhase,
   type MediaViewState,
 } from "@opensteer/client/media";
+
+/** Stage box geometry in CSS pixels plus DPR and ground fill for atomic worker letterboxing. */
+export interface MediaSurfacePresentation {
+  readonly width: number;
+  readonly height: number;
+  readonly dpr: number;
+  readonly allowUpscale: boolean;
+  readonly background: string;
+}
+
+/** Exact backing-pixel picture rectangle last painted inside a stage-backed canvas. */
+export interface MediaPaintedStageBox {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly backingWidth: number;
+  readonly backingHeight: number;
+}
 
 export type ViewerWorkerCommand =
   | { readonly type: "connect-ws"; readonly url: string }
@@ -47,8 +70,14 @@ export type ViewerWorkerCommand =
       readonly canvas: OffscreenCanvas;
       readonly viewLongSide: number;
       readonly visible: boolean;
+      readonly surface?: MediaSurfacePresentation | null;
     }
   | { readonly type: "resize"; readonly key: string; readonly viewLongSide: number }
+  | {
+      readonly type: "surface";
+      readonly key: string;
+      readonly surface: MediaSurfacePresentation | null;
+    }
   | { readonly type: "visible"; readonly key: string; readonly visible: boolean }
   | { readonly type: "detach"; readonly key: string }
   | { readonly type: "pause" }
@@ -77,6 +106,8 @@ export interface ViewerSurfaceSnapshot {
   /** The CONFIG of the frame drawn, once one is; before that, the newest CONFIG. */
   readonly config: MediaConfigBody | null;
   readonly posterSize?: { readonly width: number; readonly height: number };
+  /** Present when painted into a stage-backed canvas; describes the exact picture sub-rect in backing pixels. */
+  readonly stageBox?: MediaPaintedStageBox;
   readonly displayedEpoch: number | null;
   readonly displayedGeometryRevision: number | null;
 }
@@ -97,6 +128,80 @@ const decoderUnsupportedReason = "decoder-unsupported";
 const bufferedPictureSettleMs = 250;
 const decoderStallMs = 900;
 const maxDecodeAgeMs = 1_800;
+const maxStagedConfigs = 8;
+
+function isValidSurface(
+  surface: MediaSurfacePresentation | null | undefined,
+): surface is MediaSurfacePresentation {
+  return (
+    surface !== null &&
+    surface !== undefined &&
+    Number.isFinite(surface.width) &&
+    surface.width > 0 &&
+    Number.isFinite(surface.height) &&
+    surface.height > 0 &&
+    Number.isFinite(surface.dpr) &&
+    surface.dpr > 0
+  );
+}
+
+function samePaintedStageBox(
+  left: MediaPaintedStageBox | null,
+  right: MediaPaintedStageBox | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.x === right.x &&
+    left.y === right.y &&
+    left.width === right.width &&
+    left.height === right.height &&
+    left.backingWidth === right.backingWidth &&
+    left.backingHeight === right.backingHeight
+  );
+}
+
+function sameSurface(
+  left: MediaSurfacePresentation | null,
+  right: MediaSurfacePresentation | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.width === right.width &&
+    left.height === right.height &&
+    left.dpr === right.dpr &&
+    left.allowUpscale === right.allowUpscale &&
+    left.background === right.background
+  );
+}
+
+function traceRoundedRect(
+  ctx: OffscreenCanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radii: readonly [number, number, number, number],
+): void {
+  if (typeof ctx.roundRect === "function") {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, [...radii]);
+    return;
+  }
+  const [tl, tr, br, bl] = radii;
+  ctx.beginPath();
+  ctx.moveTo(x + tl, y);
+  ctx.lineTo(x + w - tr, y);
+  if (tr > 0) ctx.arcTo(x + w, y, x + w, y + tr, tr);
+  ctx.lineTo(x + w, y + h - br);
+  if (br > 0) ctx.arcTo(x + w, y + h, x + w - br, y + h, br);
+  ctx.lineTo(x + bl, y + h);
+  if (bl > 0) ctx.arcTo(x, y + h, x, y + h - bl, bl);
+  ctx.lineTo(x, y + tl);
+  if (tl > 0) ctx.arcTo(x, y, x + tl, y, tl);
+  ctx.closePath();
+}
 
 const H264_DECODER_CONFIGS: readonly VideoDecoderConfig[] = [
   { codec: "avc1.640033", hardwareAcceleration: "prefer-hardware", optimizeForLatency: true },
@@ -222,18 +327,29 @@ export class StreamCanvasDecoder {
 
   #handle: MediaSubscriptionHandle | null = null;
   #viewLongSide: number;
+  #surface: MediaSurfacePresentation | null = null;
   #state: MediaViewState = { phase: "connecting", stale: true };
   #picture: ViewerSurfaceSnapshot["picture"] = "none";
+  #posterSize: { readonly width: number; readonly height: number } | null = null;
   #paintImmediately = true;
   #recovering = false;
   #config: MediaConfigBody | null = null;
+  /** Staged per-epoch configs so a new CONFIG never tears down an active decoder prematurely. */
+  readonly #configsByEpoch = new Map<number, MediaConfigBody>();
   #displayedConfig: MediaConfigBody | null = null;
   #displayedEpoch: number | null = null;
   #displayedGeometryRevision: number | null = null;
+  #paintedStageBox: MediaPaintedStageBox | null = null;
+  #publishedStageBox: MediaPaintedStageBox | null = null;
 
   #decoder: VideoDecoder | null = null;
   #decoderConfigIndex = 0;
   #decoderProducedFrame = false;
+  #activeCodec: MediaFrameHeader["codec"] | null = null;
+  #activeDecodeEpoch: number | null = null;
+  #activeDecodeWidth = 0;
+  #activeDecodeHeight = 0;
+  #displayedPosition: FramePosition | null = null;
   #decodeTimestamp = 0;
   #waitingForKey = true;
   #lastKeyReqMs = -Infinity;
@@ -259,6 +375,14 @@ export class StreamCanvasDecoder {
     readonly header: MediaFrameHeader;
     readonly config: MediaConfigBody | null;
   } | null = null;
+  /** Last painted picture retained in stage-presentation mode so stage resizes repaint without flashing. */
+  #retainedPicture: {
+    readonly picture: VideoFrame | ImageBitmap;
+    readonly width: number;
+    readonly height: number;
+    config: MediaConfigBody | null;
+    readonly isPoster: boolean;
+  } | null = null;
   #rafId: number | null = null;
   #displayedJpeg: FramePosition | null = null;
   #failedJpeg: FramePosition | null = null;
@@ -281,15 +405,17 @@ export class StreamCanvasDecoder {
     subscribe: MediaSurfaceSubscriber,
     viewLongSide: number,
     visible = true,
+    surface: MediaSurfacePresentation | null = null,
   ) {
     this.key = key;
     this.#canvas = canvas;
-    this.#ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+    this.#ctx = canvas.getContext("2d", { alpha: false });
     canvas.addEventListener?.("contextlost", this.#contextLost);
     canvas.addEventListener?.("contextrestored", this.#contextRestored);
     this.#emit = emit;
     this.#subscribe = subscribe;
     this.#viewLongSide = viewLongSide;
+    this.#surface = isValidSurface(surface) ? surface : null;
     if (visible) this.setVisible(true);
     else this.#publish();
   }
@@ -297,6 +423,38 @@ export class StreamCanvasDecoder {
   resize(viewLongSide: number): void {
     this.#viewLongSide = viewLongSide;
     this.#handle?.setViewLongSide(viewLongSide);
+  }
+
+  setSurface(surface: MediaSurfacePresentation | null): void {
+    const next = isValidSurface(surface) ? surface : null;
+    if (sameSurface(this.#surface, next)) return;
+    this.#surface = next;
+    if (!next) {
+      this.#releaseRetainedPicture();
+      this.#paintedStageBox = null;
+      if (this.#publishedStageBox !== null) this.#publish();
+      return;
+    }
+    if (
+      this.#retainedPicture &&
+      !this.#closed &&
+      !this.#protected() &&
+      this.#ctx &&
+      !this.#ctx.isContextLost?.()
+    ) {
+      const ok = this.#draw(
+        this.#retainedPicture.picture,
+        this.#retainedPicture.width,
+        this.#retainedPicture.height,
+        this.#retainedPicture.config,
+        this.#retainedPicture.isPoster,
+      );
+      if (!ok) {
+        this.#failRetainedRedraw(this.#retainedPicture.isPoster);
+      } else if (!samePaintedStageBox(this.#paintedStageBox, this.#publishedStageBox)) {
+        this.#publish();
+      }
+    }
   }
 
   /** A hidden view holds no subscription; showing it again subscribes, which brings a keyframe. */
@@ -308,6 +466,7 @@ export class StreamCanvasDecoder {
           onState: (state) => this.onState(state),
           onReset: () => {
             this.#config = null;
+            this.#configsByEpoch.clear();
             this.#resetPictureDecodes();
           },
           onConfig: (config) => this.onConfig(config),
@@ -319,7 +478,9 @@ export class StreamCanvasDecoder {
       return;
     }
     this.#resetPictureDecodes();
+    this.#releaseRetainedPicture();
     this.#config = null;
+    this.#configsByEpoch.clear();
     this.#handle?.unsubscribe();
     this.#handle = null;
     this.#state = { phase: "connecting", stale: true };
@@ -335,13 +496,33 @@ export class StreamCanvasDecoder {
 
   onConfig(config: MediaConfigBody): void {
     if (this.#closed) return;
-    // Resize changes the stream epoch, not the device's supported decoder profiles.
-    if (this.#config && this.#config.epoch !== config.epoch) this.#resetPictureDecodes();
+    // Stage each epoch's CONFIG without tearing down the live decoder prematurely:
+    // the active decoder switches cleanly when the first frame of the new epoch arrives.
+    this.#configsByEpoch.delete(config.epoch);
+    this.#configsByEpoch.set(config.epoch, config);
+    if (this.#configsByEpoch.size > maxStagedConfigs) {
+      const oldest = this.#configsByEpoch.keys().next().value;
+      if (oldest !== undefined && oldest !== config.epoch) this.#configsByEpoch.delete(oldest);
+    }
     this.#config = config;
     if (this.#picture === "frame") {
       // A late CONFIG can describe a frame already drawn by this subscription.
       if (this.#displayedConfig || this.#state.stale || this.#displayedEpoch !== config.epoch)
         return;
+      if (this.#retainedPicture && !this.#retainedPicture.isPoster && this.#surface) {
+        const ok = this.#draw(
+          this.#retainedPicture.picture,
+          this.#retainedPicture.width,
+          this.#retainedPicture.height,
+          config,
+          false,
+        );
+        if (!ok) {
+          this.#failRetainedRedraw(false);
+          return;
+        }
+        this.#retainedPicture.config = config;
+      }
       this.#displayedConfig = config;
       this.#displayedGeometryRevision = config.geometryRevision;
     }
@@ -366,6 +547,7 @@ export class StreamCanvasDecoder {
         : payload.slice();
     void createImageBitmap(new Blob([blobBytes], { type: mime }))
       .then((bitmap) => {
+        let retained = false;
         try {
           if (
             this.#closed ||
@@ -376,11 +558,17 @@ export class StreamCanvasDecoder {
           ) {
             return;
           }
-          if (!this.#draw(bitmap, header.width, header.height)) return;
+          const posterConfig = this.#configForEpoch(header.epoch);
+          if (!this.#draw(bitmap, header.width, header.height, posterConfig, true)) return;
+          if (this.#surface) {
+            this.#retainPicture(bitmap, header.width, header.height, posterConfig, true);
+            retained = true;
+          }
           this.#picture = "poster";
+          this.#posterSize = { width: header.width, height: header.height };
           this.#publish();
         } finally {
-          bitmap.close();
+          if (!retained) bitmap.close();
         }
       })
       .catch(() => undefined);
@@ -394,12 +582,56 @@ export class StreamCanvasDecoder {
       this.#handle?.acknowledged(header);
       return;
     }
+    const key = isKeyFrame(header);
+    // Drop late frames belonging to an epoch strictly older than the active decode epoch
+    // across both H.264 and JPEG pipelines.
+    if (this.#activeDecodeEpoch !== null && header.epoch < this.#activeDecodeEpoch) {
+      this.#handle?.acknowledged(header);
+      return;
+    }
+    // Switching codecs within a subscription invalidates the outgoing pipeline cleanly while
+    // retaining the currently displayed picture until the replacement frame paints.
+    if (this.#activeCodec !== null && this.#activeCodec !== header.codec) {
+      if (!key) {
+        this.#waitingForKey = true;
+        this.#handle?.acknowledged(header);
+        if (!this.#recovering) this.#askForKeyframe();
+        return;
+      }
+      if (this.#activeCodec === MediaCodec.H264_ANNEX_B) {
+        this.#closeDecoder({
+          preservePendingPaint: true,
+          immediatePaint: this.#picture === "none",
+        });
+      } else {
+        this.#cancelJpegDecodes();
+      }
+      this.#activeCodec = null;
+    }
     if (header.codec === MediaCodec.JPEG) {
+      this.#activeCodec = MediaCodec.JPEG;
+      this.#activeDecodeEpoch = header.epoch;
       this.#decodeJpegFrame(header, payload);
       return;
     }
-
-    const key = isKeyFrame(header);
+    // Switch epochs only once a frame of the new epoch actually arrives.
+    if (this.#activeDecodeEpoch !== null && header.epoch > this.#activeDecodeEpoch) {
+      if (!key) {
+        this.#waitingForKey = true;
+        this.#handle?.acknowledged(header);
+        if (!this.#recovering) this.#askForKeyframe();
+        return;
+      }
+      if (header.width !== this.#activeDecodeWidth || header.height !== this.#activeDecodeHeight) {
+        this.#switchDecoderForResize();
+      }
+    } else if (
+      key &&
+      this.#activeDecodeWidth > 0 &&
+      (header.width !== this.#activeDecodeWidth || header.height !== this.#activeDecodeHeight)
+    ) {
+      this.#switchDecoderForResize();
+    }
     // The Host starts every subscription at a keyframe. Flushing or recovering the decoder
     // can require another keyframe during the same subscription.
     if (this.#waitingForKey && !key) {
@@ -421,7 +653,7 @@ export class StreamCanvasDecoder {
     this.#decodedMeta.set(timestamp, {
       submitted: this.#lastArrival,
       header,
-      config: this.#config,
+      config: this.#configForEpoch(header.epoch),
     });
     this.#queued.push(header);
     try {
@@ -433,6 +665,10 @@ export class StreamCanvasDecoder {
       decoder.decode(
         new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp, data: chunkBytes }),
       );
+      this.#activeCodec = header.codec;
+      this.#activeDecodeEpoch = header.epoch;
+      this.#activeDecodeWidth = header.width;
+      this.#activeDecodeHeight = header.height;
     } catch (error) {
       this.#recoverDecoder(error);
       return;
@@ -447,13 +683,15 @@ export class StreamCanvasDecoder {
     this.#canvas.removeEventListener?.("contextlost", this.#contextLost);
     this.#canvas.removeEventListener?.("contextrestored", this.#contextRestored);
     this.#resetPictureDecodes();
+    this.#releaseRetainedPicture();
+    this.#configsByEpoch.clear();
     this.#handle?.unsubscribe();
     this.#handle = null;
   }
 
   #ensureH264Decoder(): boolean {
     if (this.#decoder && this.#decoder.state === "configured") return true;
-    this.#closeDecoder();
+    if (this.#decoder) this.#closeDecoder();
     if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined")
       return this.#cannotPlay();
     // Each profile this browser refuses outright falls back to the next; refusing all of them
@@ -500,6 +738,7 @@ export class StreamCanvasDecoder {
     if (this.#unplayable || this.#closed) return false;
     this.#unplayable = true;
     this.#resetPictureDecodes();
+    this.#releaseRetainedPicture();
     this.#handle?.unsubscribe();
     this.#handle = null;
     this.#publish();
@@ -588,16 +827,33 @@ export class StreamCanvasDecoder {
       this.#decodedMeta.delete(timestamp);
     }
     if (this.#decodedMeta.size === 0) this.#cancelSettleTimer();
-    // Coalesce to the single newest decoded frame per animation frame.
+    // Coalesce to the single newest decoded frame per animation frame without regressing order.
+    if (
+      !this.#queuePendingPaint(
+        frame,
+        frame.displayWidth || frame.codedWidth,
+        frame.displayHeight || frame.codedHeight,
+        meta.header,
+        meta.config,
+      )
+    ) {
+      frame.close();
+    }
+  }
+
+  #queuePendingPaint(
+    picture: VideoFrame | ImageBitmap,
+    width: number,
+    height: number,
+    header: MediaFrameHeader,
+    config: MediaConfigBody | null,
+  ): boolean {
+    if (this.#pendingPaint && !isNewerFrame(header, this.#pendingPaint.header)) return false;
+    if (this.#displayedPosition && !isNewerFrame(header, this.#displayedPosition)) return false;
     this.#pendingPaint?.picture.close();
-    this.#pendingPaint = {
-      picture: frame,
-      width: frame.displayWidth || frame.codedWidth,
-      height: frame.displayHeight || frame.codedHeight,
-      header: meta.header,
-      config: meta.config,
-    };
+    this.#pendingPaint = { picture, width, height, header, config };
     this.#schedulePaint();
+    return true;
   }
 
   #schedulePaint(): void {
@@ -608,13 +864,20 @@ export class StreamCanvasDecoder {
       this.#pendingPaint = null;
       if (!pending) return;
       const { picture, width, height, header, config } = pending;
+      const resolvedConfig = this.#resolveFrameConfig(header.epoch, config);
+      let retained = false;
       try {
         if (this.#closed) return;
-        if (this.#draw(picture, width, height)) this.#shown(header, config);
-        else if (this.#ctx?.isContextLost?.()) this.#contextLost();
+        if (this.#draw(picture, width, height, resolvedConfig, false)) {
+          if (this.#surface) {
+            this.#retainPicture(picture, width, height, resolvedConfig, false);
+            retained = true;
+          }
+          this.#shown(header, resolvedConfig);
+        } else if (this.#ctx?.isContextLost?.()) this.#contextLost();
         else this.#recoverDecoder();
       } finally {
-        picture.close();
+        if (!retained) picture.close();
       }
     };
     if (!this.#paintImmediately && typeof requestAnimationFrame === "function") {
@@ -625,7 +888,7 @@ export class StreamCanvasDecoder {
   }
 
   #decodeJpegFrame(header: MediaFrameHeader, payload: Uint8Array): void {
-    const entry = { header, payload, config: this.#config };
+    const entry = { header, payload, config: this.#configForEpoch(header.epoch) };
     // Bound JPEG decoding to 1 active createImageBitmap + 1 newest pending slot so slow
     // decodes drop superseded intermediates instead of piling up parallel bitmap allocations.
     if (this.#activeJpeg !== null) {
@@ -671,16 +934,13 @@ export class StreamCanvasDecoder {
               this.#cancelKeyReqTimer();
             }
             this.#handle?.acknowledged(header);
-            this.#pendingPaint?.picture.close();
-            this.#pendingPaint = {
-              picture: bitmap,
-              width: header.width,
-              height: header.height,
+            handedOff = this.#queuePendingPaint(
+              bitmap,
+              header.width,
+              header.height,
               header,
-              config: frameConfig,
-            };
-            handedOff = true;
-            this.#schedulePaint();
+              frameConfig,
+            );
           } finally {
             if (!handedOff) bitmap.close();
             if (revision === this.#pictureRevision && !this.#closed && !this.#protected()) {
@@ -718,21 +978,31 @@ export class StreamCanvasDecoder {
     this.#startJpegDecode(next);
   }
 
+  #configForEpoch(epoch: number): MediaConfigBody | null {
+    return this.#configsByEpoch.get(epoch) ?? (this.#config?.epoch === epoch ? this.#config : null);
+  }
+
+  #resolveFrameConfig(epoch: number, config: MediaConfigBody | null): MediaConfigBody | null {
+    return config?.epoch === epoch ? config : this.#configForEpoch(epoch);
+  }
+
   #shown(header: MediaFrameHeader, config: MediaConfigBody | null): void {
     const { epoch } = header;
-    const current = config?.epoch === epoch ? config : this.#config;
-    const nextConfig = current?.epoch === epoch ? current : null;
+    const nextConfig = this.#resolveFrameConfig(epoch, config);
     const geometryRevision = nextConfig?.geometryRevision ?? 0;
     const changed =
       this.#picture !== "frame" ||
       this.#displayedConfig !== nextConfig ||
       this.#displayedEpoch !== epoch ||
-      this.#displayedGeometryRevision !== geometryRevision;
+      this.#displayedGeometryRevision !== geometryRevision ||
+      !samePaintedStageBox(this.#paintedStageBox, this.#publishedStageBox);
     this.#paintImmediately = false;
     this.#picture = "frame";
+    this.#posterSize = null;
     this.#displayedConfig = nextConfig;
     this.#displayedEpoch = epoch;
     this.#displayedGeometryRevision = geometryRevision;
+    this.#displayedPosition = { epoch, sequence: header.sequence };
     // decoded() can synchronously publish the transition to fresh. All fields must
     // already name the drawn picture when that callback runs.
     const previous = this.#state;
@@ -752,14 +1022,159 @@ export class StreamCanvasDecoder {
     this.#askForKeyframe();
   };
 
-  #draw(picture: VideoFrame | ImageBitmap, width: number, height: number): boolean {
+  #retainPicture(
+    picture: VideoFrame | ImageBitmap,
+    width: number,
+    height: number,
+    config: MediaConfigBody | null,
+    isPoster: boolean,
+  ): void {
+    const previous = this.#retainedPicture;
+    this.#retainedPicture = { picture, width, height, config, isPoster };
+    if (previous && previous.picture !== picture) {
+      try {
+        previous.picture.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+
+  #releaseRetainedPicture(): void {
+    const retained = this.#retainedPicture;
+    this.#retainedPicture = null;
+    if (!retained) return;
+    try {
+      retained.picture.close();
+    } catch {
+      // Ignore close errors.
+    }
+  }
+
+  #draw(
+    picture: VideoFrame | ImageBitmap,
+    width: number,
+    height: number,
+    config: MediaConfigBody | null = null,
+    isPoster = false,
+  ): boolean {
     const ctx = this.#ctx;
     if (!ctx || width < 1 || height < 1 || ctx.isContextLost?.()) return false;
     try {
-      if (this.#canvas.width !== width) this.#canvas.width = width;
-      if (this.#canvas.height !== height) this.#canvas.height = height;
-      ctx.drawImage(picture, 0, 0, width, height);
-      return !ctx.isContextLost?.();
+      const surface = this.#surface;
+      if (!surface) {
+        this.#paintedStageBox = null;
+        if (this.#canvas.width !== width) this.#canvas.width = width;
+        if (this.#canvas.height !== height) this.#canvas.height = height;
+        ctx.drawImage(picture, 0, 0, width, height);
+        return !ctx.isContextLost?.();
+      }
+
+      const backingW = Math.max(1, Math.round(surface.width * surface.dpr));
+      const backingH = Math.max(1, Math.round(surface.height * surface.dpr));
+      if (this.#canvas.width !== backingW) this.#canvas.width = backingW;
+      if (this.#canvas.height !== backingH) this.#canvas.height = backingH;
+
+      const container = { left: 0, top: 0, width: surface.width, height: surface.height };
+      const capture =
+        config && (config.captureRevision !== undefined || config.crop)
+          ? {
+              width: config.crop?.width ?? config.viewportWidth,
+              height: config.crop?.height ?? config.viewportHeight,
+            }
+          : undefined;
+      const rect = config
+        ? browserPictureContentRect(
+            container,
+            {
+              rasterWidth: config.captureWidth || width,
+              rasterHeight: config.captureHeight || height,
+              viewportWidth: config.viewportWidth,
+              viewportHeight: config.viewportHeight,
+              capture,
+            },
+            surface.allowUpscale,
+          )
+        : browserPictureContentRect(
+            container,
+            {
+              rasterWidth: width,
+              rasterHeight: height,
+              viewportWidth: width,
+              viewportHeight: height,
+            },
+            isPoster || surface.allowUpscale,
+          );
+      if (!rect) return false;
+
+      const radii = browserFrameCornerRadii(container, rect);
+      const hasRadius = radii.some((r) => r > 0);
+      const dx = rect.left * surface.dpr;
+      const dy = rect.top * surface.dpr;
+      const dw = rect.width * surface.dpr;
+      const dh = rect.height * surface.dpr;
+      const fullBleed =
+        !hasRadius &&
+        dx <= 0.5 &&
+        dy <= 0.5 &&
+        Math.abs(dw - backingW) <= 1 &&
+        Math.abs(dh - backingH) <= 1;
+
+      if ("imageSmoothingEnabled" in ctx) ctx.imageSmoothingEnabled = true;
+      if ("imageSmoothingQuality" in ctx) ctx.imageSmoothingQuality = "high";
+
+      if (fullBleed) {
+        ctx.drawImage(picture, 0, 0, backingW, backingH);
+        const ok = !ctx.isContextLost?.();
+        if (ok) {
+          this.#paintedStageBox = {
+            x: 0,
+            y: 0,
+            width: backingW,
+            height: backingH,
+            backingWidth: backingW,
+            backingHeight: backingH,
+          };
+        }
+        return ok;
+      }
+
+      if (typeof ctx.fillRect === "function") {
+        ctx.fillStyle = surface.background;
+        ctx.fillRect(0, 0, backingW, backingH);
+      }
+      if (hasRadius && typeof ctx.save === "function" && typeof ctx.clip === "function") {
+        const scaledRadii = [
+          radii[0] * surface.dpr,
+          radii[1] * surface.dpr,
+          radii[2] * surface.dpr,
+          radii[3] * surface.dpr,
+        ] as const;
+        ctx.save();
+        try {
+          traceRoundedRect(ctx, dx, dy, dw, dh, scaledRadii);
+          ctx.clip();
+          ctx.drawImage(picture, dx, dy, dw, dh);
+        } finally {
+          ctx.restore();
+        }
+      } else {
+        ctx.drawImage(picture, dx, dy, dw, dh);
+      }
+      const ok = !ctx.isContextLost?.();
+      if (ok) {
+        const x = Math.max(0, Math.min(backingW - 1, Math.round(dx)));
+        const y = Math.max(0, Math.min(backingH - 1, Math.round(dy)));
+        this.#paintedStageBox = {
+          x,
+          y,
+          width: Math.max(1, Math.min(backingW - x, Math.round(dw))),
+          height: Math.max(1, Math.min(backingH - y, Math.round(dh))),
+          backingWidth: backingW,
+          backingHeight: backingH,
+        };
+      }
+      return ok;
     } catch {
       return false;
     }
@@ -775,11 +1190,43 @@ export class StreamCanvasDecoder {
    */
   #clearPicture(): void {
     this.#resetPictureDecodes();
+    this.#releaseRetainedPicture();
+    this.#configsByEpoch.clear();
     this.#ctx?.clearRect(0, 0, this.#canvas.width, this.#canvas.height);
     this.#picture = "none";
+    this.#posterSize = null;
     this.#displayedConfig = null;
     this.#displayedEpoch = null;
     this.#displayedGeometryRevision = null;
+    this.#displayedPosition = null;
+    this.#paintedStageBox = null;
+  }
+
+  #failRetainedRedraw(isPoster: boolean): void {
+    this.#releaseRetainedPicture();
+    this.#paintedStageBox = null;
+    if (isPoster) {
+      if (this.#picture === "poster") {
+        this.#picture = "none";
+        this.#posterSize = null;
+      }
+      if (this.#ctx?.isContextLost?.()) this.#contextLost();
+      else this.#publish();
+      return;
+    }
+    if (this.#picture === "frame") {
+      this.#picture = "none";
+      this.#displayedConfig = null;
+      this.#displayedEpoch = null;
+      this.#displayedGeometryRevision = null;
+      this.#displayedPosition = null;
+    }
+    if (this.#ctx?.isContextLost?.()) {
+      this.#contextLost();
+      return;
+    }
+    this.#recoverDecoder();
+    this.#publish();
   }
 
   #askForKeyframe(): void {
@@ -826,10 +1273,8 @@ export class StreamCanvasDecoder {
     this.#askForKeyframe();
   }
 
-  #resetPictureDecodes(): void {
+  #cancelJpegDecodes(): void {
     this.#pictureRevision += 1;
-    this.#closeDecoder();
-    this.#recovering = false;
     const last = this.#queuedJpeg?.header ?? this.#activeJpeg;
     if (last) this.#handle?.acknowledged(last);
     this.#activeJpeg = null;
@@ -837,21 +1282,46 @@ export class StreamCanvasDecoder {
     this.#displayedJpeg = null;
     this.#failedJpeg = null;
     this.#cancelKeyReqTimer();
+  }
+
+  #resetPictureDecodes(): void {
+    this.#closeDecoder();
+    this.#cancelJpegDecodes();
+    this.#activeCodec = null;
+    this.#displayedPosition = null;
+    this.#recovering = false;
     this.#lastKeyReqMs = -Infinity;
   }
 
-  #closeDecoder(): void {
-    this.#paintImmediately = true;
-    if (this.#rafId !== null) cancelAnimationFrame(this.#rafId);
-    this.#rafId = null;
+  /**
+   * Replaces the H.264 decoder on an incoming coded-dimension change while preserving
+   * any already-decoded pending paint and keeping mid-stream updates on rAF.
+   */
+  #switchDecoderForResize(): void {
+    this.#closeDecoder({ preservePendingPaint: true, immediatePaint: this.#picture === "none" });
+  }
+
+  #closeDecoder(options?: {
+    readonly preservePendingPaint?: boolean;
+    readonly immediatePaint?: boolean;
+  }): void {
+    const preservePendingPaint = options?.preservePendingPaint === true;
+    this.#paintImmediately = options?.immediatePaint ?? true;
+    if (!preservePendingPaint) {
+      if (this.#rafId !== null) cancelAnimationFrame(this.#rafId);
+      this.#rafId = null;
+      this.#pendingPaint?.picture.close();
+      this.#pendingPaint = null;
+    }
     if (this.#progressTimer !== null) clearTimeout(this.#progressTimer);
     this.#progressTimer = null;
     this.#cancelSettleTimer();
     this.#cancelKeyReqTimer();
     this.#waitingForKey = true;
+    this.#activeDecodeEpoch = null;
+    this.#activeDecodeWidth = 0;
+    this.#activeDecodeHeight = 0;
     this.#decodedMeta.clear();
-    this.#pendingPaint?.picture.close();
-    this.#pendingPaint = null;
     const decoder = this.#decoder;
     this.#decoder = null;
     const last = this.#queued.at(-1);
@@ -870,15 +1340,19 @@ export class StreamCanvasDecoder {
     const state: MediaViewState = this.#unplayable
       ? { phase: "failed", reason: decoderUnsupportedReason, stale: true }
       : this.#state;
+    const posterSize =
+      this.#picture === "poster"
+        ? (this.#posterSize ?? { width: this.#canvas.width, height: this.#canvas.height })
+        : undefined;
+    this.#publishedStageBox = this.#paintedStageBox;
     this.#emit({
       key: this.key,
       phase: state.phase,
       ...(state.reason !== undefined ? { reason: state.reason } : {}),
       stale: state.stale || this.#picture !== "frame",
       picture: this.#picture,
-      ...(this.#picture === "poster"
-        ? { posterSize: { width: this.#canvas.width, height: this.#canvas.height } }
-        : {}),
+      ...(posterSize ? { posterSize } : {}),
+      ...(this.#paintedStageBox ? { stageBox: this.#paintedStageBox } : {}),
       config: this.#picture === "frame" ? this.#displayedConfig : this.#config,
       displayedEpoch: this.#displayedEpoch,
       displayedGeometryRevision: this.#displayedGeometryRevision,
@@ -917,6 +1391,7 @@ function attachSurface(cmd: Extract<ViewerWorkerCommand, { type: "attach" }>): v
       }),
     cmd.viewLongSide,
     cmd.visible,
+    cmd.surface ?? null,
   );
   surfaces.set(cmd.key, decoder);
 }
@@ -1017,9 +1492,36 @@ if (isDedicatedWorker) {
       case "attach":
         attachSurface(cmd);
         return;
-      case "resize":
-        surfaces.get(cmd.key)?.resize(cmd.viewLongSide);
+      case "resize": {
+        const active = surfaces.get(cmd.key);
+        if (active) {
+          active.resize(cmd.viewLongSide);
+        } else {
+          const queuedIdx = queuedAttachments.findIndex((entry) => entry.key === cmd.key);
+          if (queuedIdx !== -1) {
+            queuedAttachments[queuedIdx] = {
+              ...queuedAttachments[queuedIdx]!,
+              viewLongSide: cmd.viewLongSide,
+            };
+          }
+        }
         return;
+      }
+      case "surface": {
+        const active = surfaces.get(cmd.key);
+        if (active) {
+          active.setSurface(cmd.surface);
+        } else {
+          const queuedIdx = queuedAttachments.findIndex((entry) => entry.key === cmd.key);
+          if (queuedIdx !== -1) {
+            queuedAttachments[queuedIdx] = {
+              ...queuedAttachments[queuedIdx]!,
+              surface: cmd.surface,
+            };
+          }
+        }
+        return;
+      }
       case "visible":
         surfaces.get(cmd.key)?.setVisible(cmd.visible);
         return;

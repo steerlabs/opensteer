@@ -9,8 +9,8 @@ import type { SetTabHeader } from "../tabs/tab-heading.js";
  * Home is a new task's composer, never a list — the tasks are in the sidebar —
  * and a task can't start before the computer has answered. A first launch with
  * no connection showed the composer under the pill on iOS while the web showed
- * the gate. A saved view keeps the composer: on a cold offline launch, before
- * any Host client exists, and as the saved list hands over to the live one.
+ * the gate. The shell's user keeps the composer on a cold offline launch
+ * and while the Host reconnects.
  * The composer shares its row with the tab dock throughout.
  *
  * Its bar has a row for its Menu and Search, and the stack lays it out below
@@ -31,7 +31,7 @@ const harness = vi.hoisted(() => ({
   options: [] as object[],
   tabHeader: undefined as SetTabHeader | undefined,
   readyRevision: 0,
-  saved: "pending" as "pending" | "saved" | "live",
+  user: false,
   top: 0,
   verticalBar: false,
   dispatched: [] as { name: string; params: object; type?: string }[],
@@ -120,13 +120,7 @@ vi.mock("../shell/tab-dock-room.js", () => ({
   },
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileSelector: (select: (snapshot: unknown) => unknown) =>
-    select({
-      rows: [{ deploymentId: "dep_1", name: "Mac mini", signIn: null }],
-      selection: { deploymentId: "dep_1", session: null },
-    }),
-  useSavedSurface: () =>
-    harness.saved === "saved" ? { source: "saved", userId: "usr_1" } : { source: harness.saved },
+  useHostUserId: () => (harness.attached && harness.user ? "usr_1" : null),
 }));
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => "gate",
@@ -142,16 +136,9 @@ vi.mock("./deployment-gate.js", () => ({
       : null,
 }));
 vi.mock("./new-task.js", () => ({
-  NewTaskPane: (props: {
-    root?: typeof harness.root;
-    topInset?: number;
-    hostClient: unknown;
-    savedUserId?: string | null;
-  }) => {
+  NewTaskPane: (props: { root?: typeof harness.root; topInset?: number; hostClient: unknown }) => {
     harness.root = props.root ?? null;
     harness.pane = props as Record<string, unknown>;
-    if (props.hostClient === null && props.savedUserId === "usr_1" && props.root)
-      return "saved root composer";
     return `${props.root ? "root " : ""}composer${props.topInset ? ` below ${props.topInset}` : ""}`;
   },
 }));
@@ -213,8 +200,8 @@ describe("Home", () => {
   it.each(["touch", "editor focus"])(
     "defers late setup sheets to the next visit after %s on saved Home",
     (event) => {
-      Object.assign(harness, { attached: false, readyRevision: 0, saved: "saved" });
-      expect(home()).toBe("saved root composer");
+      Object.assign(harness, { attached: true, readyRevision: 0, user: true });
+      expect(home()).toBe("root composer");
       const before = harness.pane;
       const touch = harness.interact!;
       const interact = event === "touch" ? touch : (harness.pane!.onEditorFocus as () => void);
@@ -222,7 +209,7 @@ describe("Home", () => {
       expect(harness.interact).toBe(touch);
       expect(harness.pane).toBe(before);
       const redraw = () => act(() => root!.render(<HomeScreen route={harness.home as never} />));
-      Object.assign(harness, { attached: true, readyRevision: 1, saved: "live" });
+      Object.assign(harness, { attached: true, readyRevision: 1, user: true });
       redraw();
       expect(document.body.textContent).toBe("root composer");
       expect(harness.phoneSetup).not.toHaveBeenCalled();
@@ -237,31 +224,30 @@ describe("Home", () => {
   );
 
   it("keeps the composer mounted without running the setup prompts behind another route", () => {
-    Object.assign(harness, { attached: true, focused: false, readyRevision: 1, saved: "pending" });
+    Object.assign(harness, { attached: true, focused: false, readyRevision: 1, user: false });
     expect(home()).toContain("composer");
     expect(harness.phoneSetup).not.toHaveBeenCalled();
     expect(harness.notificationsIntro).not.toHaveBeenCalled();
   });
 
   it.each([
-    { attached: true, readyRevision: 0, saved: "pending", shows: "gate" },
-    { attached: true, readyRevision: 0, saved: "saved", shows: "root composer" },
-    { attached: true, readyRevision: 0, saved: "live", shows: "root composer" },
-    { attached: true, readyRevision: 1, saved: "pending", shows: "root composer" },
-    { attached: false, readyRevision: 0, saved: "saved", shows: "saved root composer" },
-    { attached: false, readyRevision: 0, saved: "pending", shows: "gate" },
+    { attached: true, readyRevision: 0, user: false, shows: "gate" },
+    { attached: true, readyRevision: 0, user: true, shows: "root composer" },
+    { attached: true, readyRevision: 1, user: false, shows: "root composer" },
+    { attached: false, readyRevision: 0, user: true, shows: "gate" },
+    { attached: false, readyRevision: 0, user: false, shows: "gate" },
   ] as const)(
-    "shows the $shows when attached is $attached, ever ready is $readyRevision and the saved view is $saved",
-    ({ attached, readyRevision, saved, shows }) => {
+    "shows the $shows when attached is $attached, ever ready is $readyRevision and user known is $user",
+    ({ attached, readyRevision, user, shows }) => {
       harness.attached = attached;
       harness.readyRevision = readyRevision;
-      harness.saved = saved;
+      harness.user = user;
       expect(home()).toBe(shows);
     },
   );
 
   it("is a new task with nothing to open from it but what it starts, the tasks being in the sidebar", () => {
-    Object.assign(harness, { attached: true, readyRevision: 1, saved: "live" });
+    Object.assign(harness, { attached: true, readyRevision: 1, user: true });
     home();
     // Drawn as the root, with what scrolls above its composer and nothing else.
     expect(harness.root).toEqual({ scrollRef: expect.anything() });
@@ -272,7 +258,7 @@ describe("Home", () => {
   });
 
   it("ends its bar with Search, which opens over the new task as the sidebar's does", () => {
-    Object.assign(harness, { attached: true, readyRevision: 1, saved: "live" });
+    Object.assign(harness, { attached: true, readyRevision: 1, user: true });
     home();
     const options = harness.options.at(-1) as { headerRight: () => void };
     act(() => options.headerRight());
@@ -283,7 +269,7 @@ describe("Home", () => {
   });
 
   it("keeps its row under the Menu and clears nothing the stack already cleared", () => {
-    Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", top: 62 });
+    Object.assign(harness, { attached: true, readyRevision: 1, user: true, top: 62 });
     expect(home()).toBe("root composer");
     // Its row says the connection's own trying where a title would stand.
     expect(harness.options.at(-1)).toEqual({
@@ -297,7 +283,7 @@ describe("Home", () => {
   });
 
   it("has no row beside the vertical bar, and clears only the status bar", () => {
-    Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", top: 24 });
+    Object.assign(harness, { attached: true, readyRevision: 1, user: true, top: 24 });
     harness.verticalBar = true;
     expect(home()).toBe("root composer below 24");
     expect(harness.options.at(-1)).toEqual({
@@ -311,7 +297,7 @@ describe("Home", () => {
   });
 
   it("titles the bar Tabs while Tabs is in front, keeping none of the new task's Search", () => {
-    Object.assign(harness, { attached: true, readyRevision: 1, saved: "live" });
+    Object.assign(harness, { attached: true, readyRevision: 1, user: true });
     home("Tabs");
     const tabs = harness.options.at(-1) as Record<string, unknown>;
     expect(tabs).toEqual({
@@ -356,7 +342,7 @@ describe("Home", () => {
   });
 
   it("keeps the same bar, with no row, for Tabs beside the vertical bar, so a switch moves nothing", () => {
-    Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", top: 24 });
+    Object.assign(harness, { attached: true, readyRevision: 1, user: true, top: 24 });
     harness.verticalBar = true;
     home("Tabs");
     expect(harness.options.at(-1)).toMatchObject({

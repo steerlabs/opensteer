@@ -182,10 +182,12 @@ vi.mock("../navigation-ref.js", () => ({
 }));
 vi.mock("../ui/mobile-client-context.js", async () => {
   const { useSyncExternalStore } = await import("react");
+  const useMobileState = () => useSyncExternalStore(state.client.subscribe, state.getSnapshot);
   return {
     useMobileClient: () => state.client,
+    useMobileSelector: <Value,>(select: (snapshot: unknown) => Value) => select(useMobileState()),
     // Subscribed, as the real one is: the client's state redraws the screen.
-    useMobileState: () => useSyncExternalStore(state.client.subscribe, state.getSnapshot),
+    useMobileState,
     useSelectedHostClient: () => null,
   };
 });

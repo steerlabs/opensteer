@@ -25,15 +25,19 @@ import {
 } from "react-native";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { enterTopLevel } from "../top-level.js";
-import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
+import { useAttachedHost } from "../screens/deployment-gate.js";
+import { DeploymentSheetGate } from "../screens/sheet-gate.js";
+import { useMobileClient } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
-import { AppText, Notice, PrimaryButton } from "../ui/primitives.js";
+import { AppText, PrimaryButton } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { TaskMark } from "../ui/task-mark.js";
 import { useTaskOrigins } from "./use-task-origins.js";
 import { runTaskDone, TaskDoneLine } from "./task-row.js";
 
 export type QuietlyMovedScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
+
+const movedTitle = "Moved to Done for you";
 
 /** How many tasks "Move all back" asks the Host to reopen at once. */
 const moveBackConcurrency = 4;
@@ -45,11 +49,10 @@ const moveBackConcurrency = 4;
  */
 export function QuietlyMovedScreen(props: QuietlyMovedScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
-  const { selection } = useMobileState();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
-    return <Unavailable />;
-  }
-  return <QuietlyMoved deploymentId={deploymentId} hostClient={selection.hostClient} />;
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null)
+    return <DeploymentSheetGate deploymentId={deploymentId} title={movedTitle} />;
+  return <QuietlyMoved deploymentId={deploymentId} hostClient={hostClient} />;
 }
 
 function QuietlyMoved(props: {
@@ -144,7 +147,7 @@ function QuietlyMoved(props: {
             : `No activity in ${days} ${days === 1 ? "day" : "days"}`
         }
         onClose={() => navigation.goBack()}
-        title="Moved to Done for you"
+        title={movedTitle}
       />
       <View
         style={[
@@ -233,22 +236,6 @@ function QuietlyMoved(props: {
   );
 }
 
-function Unavailable(): ReactNode {
-  const navigation = useNavigation();
-  return (
-    <View style={styles.sheet}>
-      <SheetBar onClose={() => navigation.goBack()} title="Moved to Done for you" />
-      <View style={styles.unavailable}>
-        <Notice
-          detail="It may have been deleted, or you don't have access."
-          title="This isn't available"
-          tone="neutral"
-        />
-      </View>
-    </View>
-  );
-}
-
 const sheetInset = space[16];
 
 const styles = StyleSheet.create({
@@ -282,5 +269,4 @@ const styles = StyleSheet.create({
   sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
   title: { color: color.textSoft },
   words: { flex: 1, minWidth: 0 },
-  unavailable: { flex: 1, justifyContent: "center", padding: space[24] },
 });

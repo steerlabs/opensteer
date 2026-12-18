@@ -53,10 +53,14 @@ vi.mock("../ui/cant-wake.js", () => ({ CantWake: () => null }));
 vi.mock("../navigation-ref.js", () => ({ navigationRef: {} }));
 vi.mock("../screens/deployment-recovery.js", () => ({ runDeploymentRecovery: vi.fn() }));
 vi.mock("../threads/deployment-identity.js", () => ({ deploymentMark: vi.fn() }));
-vi.mock("../ui/mobile-client-context.js", () => ({
-  useMobileClient: () => ({}),
-  useMobileState: () => ({ selection: { row: null, session: null } }),
-}));
+vi.mock("../ui/mobile-client-context.js", () => {
+  const snapshot = () => ({ selection: { row: null, session: null } });
+  return {
+    useMobileClient: () => ({}),
+    useMobileSelector: (select: (state: unknown) => unknown) => select(snapshot()),
+    useMobileState: snapshot,
+  };
+});
 
 const { ConnectionRouteGate } = await import("../ui/route-gate.js");
 const { ConnectionPill } = await import("../ui/connection-shell.js");

@@ -30,6 +30,7 @@ import { MessagingPage } from "../messaging-page.js";
 import { AccountSection } from "./sections/account.js";
 import { AiEnginesSection } from "./sections/ai-engines.js";
 import { IdleCompactionSection } from "./sections/idle-compaction.js";
+import { UsageLimitRecoverySection } from "./sections/usage-limit-recovery.js";
 import { BrowserProfilesSection } from "./sections/browser-profiles.js";
 import { ChromeSection } from "./sections/chrome.js";
 import { GeneralSection } from "./sections/general.js";
@@ -164,6 +165,7 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
       content = (
         <>
           <AiEnginesSection />
+          <UsageLimitRecoverySection />
           <IdleCompactionSection />
         </>
       );

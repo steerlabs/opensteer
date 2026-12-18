@@ -4,7 +4,6 @@ import { StackActions, useNavigation, type StaticScreenProps } from "@react-navi
 import { useCallback, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
@@ -19,7 +18,10 @@ import {
   signInAgentRow,
   type AgentRowModel,
 } from "./agent-row.js";
+import { useConnectionReady } from "../ui/connection-live.js";
 import { useConnectAgentFlow } from "./connect-agent-flow.js";
+import { useAttachedHost } from "./deployment-gate.js";
+import { ConnectionSheetGate, DeploymentSheetGate } from "./sheet-gate.js";
 import { useWorkspaceSheetRows, WorkspaceRows } from "../voice/workspace-items.js";
 
 export type AgentsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
@@ -36,17 +38,9 @@ const title = "Connected agents";
  */
 export function AgentsScreen(props: AgentsScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
-  const { selection } = useMobileState();
-  const navigation = useNavigation();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null)
-    return (
-      <SheetScroll bar={<SheetBar onClose={() => navigation.goBack()} title={title} />}>
-        <AppText role="secondary" tone="muted">
-          This Opensteer is no longer open.
-        </AppText>
-      </SheetScroll>
-    );
-  return <AgentsList deploymentId={deploymentId} hostClient={selection.hostClient} />;
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null) return <DeploymentSheetGate deploymentId={deploymentId} title={title} />;
+  return <AgentsList deploymentId={deploymentId} hostClient={hostClient} />;
 }
 
 function AgentsList(props: {
@@ -95,8 +89,17 @@ function AgentsList(props: {
     useContentInsets().bottom,
     !flow.connecting,
   );
+  const ready = useConnectionReady(hostClient.connection);
   const unreadable = roster === null && flow.agents.error !== null;
   const empty = roster !== null && active.length === 0 && quiet.length === 0;
+  if (roster === null && !ready)
+    return (
+      <ConnectionSheetGate
+        connection={hostClient.connection}
+        missing="Your agents aren't saved on this phone, so they need a connection to show."
+        title={title}
+      />
+    );
   return (
     <>
       <SheetScroll

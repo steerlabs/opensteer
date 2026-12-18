@@ -17,6 +17,7 @@ export * from "./composer-surface.js";
 export * from "./question-answers.js";
 export * from "./connection-usage.js";
 export * from "./execution-computers.js";
+export * from "./new-task-place.js";
 export * from "./execution-menu.js";
 export * from "./execution-preferences.js";
 export * from "./host-api-client.js";
@@ -45,6 +46,7 @@ export * from "./waiting-inputs.js";
 export * from "./waiting-draft.js";
 export * from "./transcript.js";
 export * from "./usage-notice.js";
+export * from "./usage-limit-recovery.js";
 export * from "./paused-task.js";
 export * from "./browser-presentation.js";
 export * from "./surfaces.js";
@@ -92,7 +94,6 @@ export * from "./browser-preferences.js";
 export * from "./autofill.js";
 export * from "./password-save.js";
 export * from "./browser-editing.js";
-export * from "./saved-host-view.js";
 
 export * from "./browser-passkeys.js";
 

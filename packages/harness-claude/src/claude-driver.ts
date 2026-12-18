@@ -13,6 +13,7 @@ import {
   type HarnessModelDescriptor,
   resolveLightModel,
 } from "@opensteer/harness";
+import { claudeHookSettings } from "./workspace-hooks.js";
 import { ClaudeWorkflowNodes } from "./workflow-nodes.js";
 import {
   CLAUDE_WORKFLOW_TASK_TYPE,
@@ -45,7 +46,7 @@ import { ClaudeContextMeasurement } from "./context-measurement.js";
 import { mergeEnvironment } from "@opensteer/shared/userEnvironment";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, openSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
@@ -78,6 +79,7 @@ import {
   ModelProviderIdSchema,
   OpensteerError,
   type ExecutionNodeId,
+  type MessageId,
   RequestFormAnswersSchema,
   RunUsageSchema,
   createId,
@@ -656,6 +658,7 @@ function spawnClaudeAuthenticationProcess(
 const claudeInspectionOptions = {
   disallowedTools: [...claudeDelegationTools],
   managedSettings: claudeManagedBoundarySettings,
+  settings: { disableAllHooks: true },
   permissionMode: "default",
   persistSession: false,
   settingSources: [],
@@ -1604,6 +1607,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
             env: environment,
             pathToClaudeCodeExecutable: this.#dependencies.executable,
             managedSettings: claudeManagedBoundarySettings,
+            settings: { disableAllHooks: true },
             skills: [],
             plugins: [],
             tools: [],
@@ -1767,6 +1771,7 @@ class ClaudeHarnessSession implements HarnessSession {
    * restates the last text block, which is already recorded.
    */
   #lastTextSegment: string | undefined;
+  #stopCandidate: MessageId | undefined;
   /**
    * A text segment held until the turn goes on past it. Text Claude delivered
    * whole, without streaming it, may be an API failure's detail rather than
@@ -1782,6 +1787,7 @@ class ClaudeHarnessSession implements HarnessSession {
         input: ClaudeTurnInput;
         abort: AbortController;
         selection: ModelSelection;
+        hookDigest: string;
       }
     | undefined;
   #ledger: SDKResultMessage | undefined;
@@ -1983,6 +1989,7 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#unrestatedBlocks.thinking = 0;
     this.#streamMessageId = undefined;
     this.#lastTextSegment = undefined;
+    this.#stopCandidate = undefined;
     this.#heldText = undefined;
     this.#activeTurn = active;
     this.#settled = new Deferred<void>();
@@ -2281,6 +2288,11 @@ class ClaudeHarnessSession implements HarnessSession {
           throw new OpensteerError({ code: "bad_request", message: "Compaction seed is missing" });
         await this.#pushInput(active, seed, { prompt: "/compact", shouldQuery: true });
       } else await this.#pushTurnInputs(active, run.inputs, run, run.attachments);
+      const hookSettings = run.maintenance
+        ? { disableAllHooks: true }
+        : await claudeHookSettings(this.#context, this.#dependencies.nodeExecutable);
+      const hookDigest = createHash("sha256").update(JSON.stringify(hookSettings)).digest("hex");
+      if (this.#live && this.#live.hookDigest !== hookDigest) this.#closeQuery();
       await this.#applySelection();
       active.sawInit = this.#live !== undefined;
       active.usageBaseline = this.#ledger;
@@ -2321,9 +2333,15 @@ class ClaudeHarnessSession implements HarnessSession {
         }
       } else {
         const abort = new AbortController();
-        const options = this.#queryOptions(environment, abort);
+        const options = this.#queryOptions(environment, abort, hookSettings);
         const query = this.#dependencies.sdk.query({ options, prompt: active.input });
-        const live = { query, input: active.input, abort, selection: this.#context.modelSelection };
+        const live = {
+          query,
+          input: active.input,
+          abort,
+          hookDigest,
+          selection: this.#context.modelSelection,
+        };
         this.#live = live;
         void this.#readQuery(live);
       }
@@ -2524,12 +2542,17 @@ class ClaudeHarnessSession implements HarnessSession {
     active.pendingLifecycleReceipts.add(uuid);
     if (!options.shouldQuery) active.contextOnly.add(uuid);
     else if (options.steered) active.unanswered.add(uuid);
+    if (options.steered) {
+      this.#releaseHeldText();
+      this.#stopCandidate = undefined;
+    }
     active.input.push(contentToUserMessage(input, prompt, { ...options, blocks, uuid }));
   }
 
   #queryOptions(
     environment: Record<string, string | undefined>,
     abortController: AbortController,
+    hookSettings: Awaited<ReturnType<typeof claudeHookSettings>>,
   ): Omit<Options, "maxTurns" | "maxBudgetUsd"> {
     const access = claudeAccessModeConfiguration(this.#context.accessMode);
     const systemAppend = this.#systemPromptAppend();
@@ -2676,7 +2699,10 @@ class ClaudeHarnessSession implements HarnessSession {
       ...claudeEffortOptions(selectedOptions),
       // Flag settings are the Agent SDK's opt-in to fast mode; without one
       // Claude Code refuses it as `sdk_opt_in_required`.
-      ...(selectedOptions[claudeFastModeOptionId] === true ? { settings: { fastMode: true } } : {}),
+      settings: {
+        ...hookSettings,
+        ...(selectedOptions[claudeFastModeOptionId] === true ? { fastMode: true } : {}),
+      },
     };
     return options;
   }
@@ -3251,6 +3277,22 @@ class ClaudeHarnessSession implements HarnessSession {
     }
     if (message.type === "user") {
       if (!("isReplay" in message && message.isReplay === true)) this.#ensureRunStarted(active);
+      const content = message.message.content;
+      const first = Array.isArray(content) ? content[0] : undefined;
+      const text = typeof content === "string" ? content : first?.type === "text" ? first.text : "";
+      if (message.isSynthetic && text.startsWith("Stop hook feedback:\n")) {
+        this.#releaseHeldText();
+        const messageId = this.#stopCandidate;
+        this.#stopCandidate = undefined;
+        if (messageId)
+          this.#publish({
+            type: "assistant.message.phase",
+            data: { messageId, phase: "final_answer" },
+          });
+      } else if (!message.isSynthetic) {
+        this.#releaseHeldText();
+        this.#stopCandidate = undefined;
+      }
       this.#handleUserContent(
         message.message.content,
         isRecord(message.tool_use_result) &&
@@ -3505,6 +3547,7 @@ class ClaudeHarnessSession implements HarnessSession {
       this.#releaseHeldText();
       const contentBlock = isRecord(event.content_block) ? event.content_block : undefined;
       if (contentBlock?.type === "tool_use") {
+        this.#stopCandidate = undefined;
         const callId = requireNonEmptyString(contentBlock.id, "Claude tool call id");
         const name = requireNonEmptyString(contentBlock.name, "Claude tool name");
         if (typeof event.index === "number") this.#streamToolCalls.set(event.index, callId);
@@ -3616,6 +3659,7 @@ class ClaudeHarnessSession implements HarnessSession {
       }
       this.#releaseHeldText();
       if (block.type === "tool_use") {
+        this.#stopCandidate = undefined;
         const callId = requireNonEmptyString(block.id, "Claude tool call id");
         const name = requireNonEmptyString(block.name, "Claude tool name");
         const restates = this.#streamedArgumentToolCalls.delete(callId);
@@ -3711,8 +3755,9 @@ class ClaudeHarnessSession implements HarnessSession {
   }
 
   #publishText(text: string): void {
+    this.#stopCandidate = createId("message");
     this.#publish({
-      data: { content: [{ text, type: "text" }], messageId: createId("message") },
+      data: { content: [{ text, type: "text" }], messageId: this.#stopCandidate },
       type: "assistant.message",
     });
   }
@@ -4066,16 +4111,17 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#cancelPendingRequests("Claude Run ended before the user responded", "run-ended");
     active.nodes.endAll();
     this.#publishUsage(active);
+    const usageLimit = "category" in error && error.category === "usage_limit";
     this.#publish(
       runFailedEvent({
-        code:
-          "category" in error && error.category === "usage_limit"
-            ? harnessUsageLimitFailureCode
-            : error.code === "harness_error"
-              ? "claude_harness_error"
-              : error.code,
+        code: usageLimit
+          ? harnessUsageLimitFailureCode
+          : error.code === "harness_error"
+            ? "claude_harness_error"
+            : error.code,
         message: sanitizeErrorMessage(error.message, active.environment, maxErrorMessageBytes),
         retryable: error.retryable,
+        ...("resetAt" in error && error.resetAt ? { usageLimitResetAt: error.resetAt } : {}),
       }),
     );
   }

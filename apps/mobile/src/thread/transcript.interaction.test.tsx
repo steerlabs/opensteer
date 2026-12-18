@@ -14,6 +14,8 @@ import { createId } from "@opensteer/core";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CHATGPT_USAGE_URL,
+  CHATGPT_WORKSPACE_ADMIN_REQUEST,
   groupTranscriptEntries,
   placeList,
   type AnsweredQuestionEntry,
@@ -27,7 +29,9 @@ import {
   type RunEntry,
   type ToolEntry,
   type TranscriptEntry,
+  type UsageLimitRecoveryModel,
 } from "@opensteer/client/host";
+import { ActiveUsageLimitContext, type ActiveUsageLimit } from "@opensteer/client/react";
 import { mockComputerUseToolRefs, mockComputerUseTurn, withToolStep } from "@opensteer/client/mock";
 import { MockHostClient } from "@opensteer/client/mock";
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
@@ -54,6 +58,8 @@ const appWebView = vi.hoisted(() => ({
   props: null as WebViewProps | null,
   injectJavaScript: vi.fn<(script: string) => void>(),
 }));
+const copied = vi.hoisted(() => vi.fn(async (_text: string) => true));
+vi.mock("expo-clipboard", () => ({ setStringAsync: copied }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
 vi.mock("react-native-webview", () => ({
   WebView: (
@@ -331,6 +337,7 @@ function setup(conversation = false, surfaces: TranscriptSurfaces | null = null)
       grouping: Parameters<typeof groupTranscriptEntries>[1] = {},
       /** Whether the Host is in reach. */
       live = true,
+      around: (row: ReactNode) => ReactNode = (row) => row,
     ) {
       const groups = groupTranscriptEntries(entries, grouping);
       const group = groups[0];
@@ -339,18 +346,20 @@ function setup(conversation = false, surfaces: TranscriptSurfaces | null = null)
         root.render(
           <AgentMemoryContext value={memory}>
             <TranscriptSurfacesContext value={surfaces}>
-              <PaneRow
-                activityKey={replyActivityKeys(groups).get(group.key) ?? null}
-                conversation={conversation}
-                group={group}
-                highlightRequestId={null}
-                live={live}
-                onOpenActivity={onOpenActivity}
-                onOpenStep={onOpenStep}
-                onOpenThread={onOpenThread}
-                spacingTop={0}
-                viewerUserId={null}
-              />
+              {around(
+                <PaneRow
+                  activityKey={replyActivityKeys(groups).get(group.key) ?? null}
+                  conversation={conversation}
+                  group={group}
+                  highlightRequestId={null}
+                  live={live}
+                  onOpenActivity={onOpenActivity}
+                  onOpenStep={onOpenStep}
+                  onOpenThread={onOpenThread}
+                  spacingTop={0}
+                  viewerUserId={null}
+                />,
+              )}
             </TranscriptSurfacesContext>
           </AgentMemoryContext>,
         ),
@@ -596,6 +605,116 @@ describe("native transcript prose", () => {
     expect(container.textContent).not.toContain(note.body);
     expect(container.textContent).not.toContain("1.6k in");
     expect(container.textContent).not.toContain("Execution details");
+  });
+
+  describe("the usage limit a Thread waits on", () => {
+    const limited: RunEntry = {
+      ...run,
+      error: { code: "harness_usage_limit", message: "Limit reached.", retryable: true },
+      status: "failed",
+    };
+    const model: UsageLimitRecoveryModel = {
+      runId: "a",
+      driverKind: "codex",
+      chatGptKind: "personal",
+      title: "ChatGPT usage limit reached",
+      timing: "Resets Dec 21, 5:28 PM",
+      detail: null,
+      resetAt: "2026-12-21T22:28:00.000Z",
+      resetPassed: false,
+      canSchedule: true,
+      scheduled: false,
+      resuming: false,
+      resumeActionLabel: "Resume at reset",
+      holdsMessages: true,
+    };
+    const setThreadLimitRecovery = vi.fn(async () => ({}));
+    const hostClient = Object.assign(new MockHostClient({ latencyMs: 0 }), {
+      setThreadLimitRecovery,
+    }) as unknown as HostClient;
+    const switchAccount = { title: "Codex 2", disabled: false, run: vi.fn(async () => undefined) };
+    function draw(limit: Partial<ActiveUsageLimit> | null, conversation = false) {
+      const screen = setup(conversation);
+      screen.render([limited], {}, true, (row) => (
+        <TranscriptHostClientContext value={hostClient}>
+          <TaskScopeContext
+            value={{
+              focused: true,
+              hostClient,
+              onOpenSubagent: () => undefined,
+              onViewWork: () => undefined,
+              threadId: "thread-1",
+            }}
+          >
+            <ActiveUsageLimitContext
+              value={limit && { canRespond: true, model, switchAccount, ...limit }}
+            >
+              {row}
+            </ActiveUsageLimitContext>
+          </TaskScopeContext>
+        </TranscriptHostClientContext>
+      ));
+      return screen.container;
+    }
+    const offered = (container: HTMLElement) =>
+      [...container.querySelectorAll("button")]
+        .map(({ textContent }) => textContent)
+        .filter((label) => label !== "Run details");
+    const tap = (container: HTMLElement, label: string) => act(async () => press(container, label));
+
+    it.each([false, true])("says it in the turn it stopped (conversation: %s)", async (chat) => {
+      setThreadLimitRecovery.mockClear();
+      const container = draw({}, chat);
+      expect(container.querySelector('[data-engine="codex"]')).not.toBeNull();
+      expect(container.textContent).toContain("ChatGPT usage limit reachedResets Dec 21, 5:28 PM");
+      expect(container.textContent).not.toContain("Sending again may work");
+      // Switching the model is the composer's pill, and is not offered again here.
+      expect(offered(container)).toEqual(["Resume at reset", "Manage usage", "Switch to Codex 2"]);
+      await tap(container, "Resume at reset");
+      expect(setThreadLimitRecovery).toHaveBeenCalledWith({
+        threadId: "thread-1",
+        runId: "a",
+        resetAt: model.resetAt,
+        autoResume: true,
+      });
+      await tap(container, "Manage usage");
+      expect(Linking.openURL).toHaveBeenLastCalledWith(CHATGPT_USAGE_URL);
+      await tap(container, "Switch to Codex 2");
+      expect(switchAccount.run).toHaveBeenCalled();
+    });
+
+    it("offers nothing once a scheduled task goes on, and says under it what failed", async () => {
+      const resuming = { scheduled: true, resuming: true, resumeActionLabel: null };
+      const going = draw({ model: { ...model, ...resuming, timing: "Resuming…" } });
+      expect(going.textContent).toContain("Resuming…");
+      expect(offered(going)).toEqual([]);
+
+      setThreadLimitRecovery.mockRejectedValueOnce(new Error("offline"));
+      const container = draw({ switchAccount: null });
+      await tap(container, "Resume at reset");
+      expect(container.textContent).toMatch(/Couldn.t confirm this change/u);
+    });
+
+    it("copies a workspace's request, and leaves only that to a reader who can't answer", async () => {
+      const container = draw({
+        canRespond: false,
+        model: { ...model, chatGptKind: "workspace", detail: "Ask your workspace admin." },
+      });
+      expect(offered(container)).toEqual(["Copy request for admin"]);
+      await tap(container, "Copy request for admin");
+      expect(copied).toHaveBeenCalledWith(CHATGPT_WORKSPACE_ADMIN_REQUEST);
+      expect(container.textContent).toContain("Request copied. Send it to your workspace admin.");
+      expect(offered(container)).toEqual(["Copy again"]);
+    });
+
+    it("keeps one the Thread has gone on from as a line with nothing to press", () => {
+      for (const limit of [null, { model: { ...model, runId: "later" } }]) {
+        const container = draw(limit);
+        expect(container.textContent).toContain("Usage limit reached");
+        expect(container.textContent).not.toContain("ChatGPT");
+        expect(offered(container)).toEqual([]);
+      }
+    });
   });
 
   it("says stopping could not be confirmed instead of failed when termination is unproven", () => {
@@ -2290,6 +2409,47 @@ describe("a turn's trace", () => {
     );
     expect(expanders(container, "true")).toHaveLength(1);
     expect(container.textContent).toContain("Called gmail.messages_list");
+  });
+
+  it("keeps an earlier explicit final_answer visible alongside the trailing reply when folded", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const fullAnswer: MessageEntry = {
+      ...note,
+      id: "msg-final-1",
+      body: "Across recent threads, builders split writing and reviewing across different model families to break self-preference bias and isolate worktrees cleanly.",
+      phase: "final_answer",
+    };
+    const trailing: MessageEntry = {
+      ...note,
+      id: "msg-tail-2",
+      body: "Double checked the links above.",
+    };
+    const [group] = groupTranscriptEntries([
+      { ...settled, replyMessageId: trailing.id },
+      read,
+      fullAnswer,
+      read,
+      trailing,
+    ]);
+    act(() =>
+      root.render(
+        <TranscriptGroupRow
+          group={group!}
+          highlightRequestId={null}
+          onOpenStep={vi.fn()}
+          onOpenThread={vi.fn()}
+          onToggleOpen={vi.fn()}
+          open={false}
+          spacingTop={0}
+          viewerUserId={null}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Across recent threads");
+    expect(container.textContent).toContain("Double checked the links above.");
   });
 });
 

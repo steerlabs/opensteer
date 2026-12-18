@@ -30,6 +30,7 @@ export function registerPluginWebhookRoutes(
     hooks.all(
       pluginWebhookPath,
       {
+        config: { browser: "protocol" },
         bodyLimit: pluginWebhookBodyLimit,
         logLevel: "silent",
         onRequest: async (request, reply) => {

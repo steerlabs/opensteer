@@ -21,7 +21,6 @@ import { Markdown } from "../markdown/markdown.js";
 import { useNodeWatch } from "../thread/node-watch.js";
 import { color, radius, space, touchTarget, type } from "../theme.js";
 import { useCopy } from "../ui/copy-mark.js";
-import { useMobileState } from "../ui/mobile-client-context.js";
 import { ActionLine } from "../ui/action-line.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, Notice, monoFontFamily } from "../ui/primitives.js";
@@ -29,6 +28,9 @@ import { Symbol } from "../ui/symbol.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useGutter } from "../ui/screen.js";
 import { SheetBar } from "../ui/sheet-bar.js";
+import { useConnectionReady } from "../ui/connection-live.js";
+import { useAttachedHost } from "./deployment-gate.js";
+import { ConnectionSheetGate, DeploymentSheetGate } from "./sheet-gate.js";
 
 export type ThreadStepScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -46,20 +48,14 @@ export type ThreadStepScreenProps = StaticScreenProps<{
  */
 export function ThreadStepScreen(props: ThreadStepScreenProps): ReactNode {
   const { deploymentId, entryId, nodeId, threadId } = props.route.params;
-  const { selection } = useMobileState();
-  if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
-    return <Missing detail="This Opensteer is no longer open." />;
-  }
+  const hostClient = useAttachedHost(deploymentId);
+  if (hostClient === null)
+    return <DeploymentSheetGate deploymentId={deploymentId} title={stepSheetTitle} />;
   if (nodeId !== undefined)
     return (
-      <SubagentStep
-        entryId={entryId}
-        hostClient={selection.hostClient}
-        nodeId={nodeId}
-        threadId={threadId}
-      />
+      <SubagentStep entryId={entryId} hostClient={hostClient} nodeId={nodeId} threadId={threadId} />
     );
-  return <SubscribedStep entryId={entryId} hostClient={selection.hostClient} threadId={threadId} />;
+  return <SubscribedStep entryId={entryId} hostClient={hostClient} threadId={threadId} />;
 }
 
 /**
@@ -74,6 +70,7 @@ function SubagentStep(props: {
 }): ReactNode {
   const { entryId, hostClient, nodeId, threadId } = props;
   const { snapshot, unreachable } = useNodeWatch(hostClient, threadId, nodeId, true);
+  const ready = useConnectionReady(hostClient.connection);
   const entry = snapshot?.entries.find(({ id }) => id === entryId);
   if (entry?.kind === "tool")
     return <ToolDetail tool={entry} hostClient={hostClient} threadId={threadId} />;
@@ -85,6 +82,7 @@ function SubagentStep(props: {
         reasoning={entry}
       />
     );
+  if (!ready) return <StepAway hostClient={hostClient} />;
   if (!unreachable && (snapshot === null || snapshot.status === "loading"))
     return (
       <Bare>
@@ -101,7 +99,8 @@ function SubscribedStep(props: {
   readonly hostClient: HostClient;
   readonly threadId: string;
 }): ReactNode {
-  const { entries } = useThreadTranscript(props.hostClient, props.threadId);
+  const { entries, synchronized } = useThreadTranscript(props.hostClient, props.threadId);
+  const ready = useConnectionReady(props.hostClient.connection);
   const entry = entries.find(({ id }) => id === props.entryId);
   if (entry?.kind === "tool")
     return <ToolDetail tool={entry} hostClient={props.hostClient} threadId={props.threadId} />;
@@ -113,6 +112,7 @@ function SubscribedStep(props: {
     const active = run?.kind !== "run" || !isTerminalRunEntryStatus(run.status);
     return <ThoughtDetail active={active} reasoning={entry} />;
   }
+  if (!synchronized && !ready) return <StepAway hostClient={props.hostClient} />;
   return <Missing detail="This step is no longer loaded. Open the thread again to see it." />;
 }
 
@@ -293,6 +293,17 @@ function Verbatim(props: {
         </View>
       ) : null}
     </View>
+  );
+}
+
+/** A step this phone holds nothing of, while there is no connection to read it over. */
+function StepAway(props: { readonly hostClient: HostClient }): ReactNode {
+  return (
+    <ConnectionSheetGate
+      connection={props.hostClient.connection}
+      missing="This step isn't saved on this phone, so it needs a connection to open."
+      title={stepSheetTitle}
+    />
   );
 }
 

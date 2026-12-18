@@ -13,6 +13,9 @@ const contextFields = [
   "runQueued",
   "runStartHoldReason",
   "failureCode",
+  "failureProviderCode",
+  "usageLimitResetAt",
+  "limitRecovery",
 ] as const satisfies readonly (keyof ThreadSummary)[];
 
 type ThreadContext = Pick<ThreadSummary, (typeof contextFields)[number]>;

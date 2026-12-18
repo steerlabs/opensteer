@@ -25,6 +25,8 @@ import {
   taskMessageModelMigrationName,
   taskStartsFreshMigrationName,
   unifiedPhonesMigrationName,
+  usageLimitRecoveryMigrationName,
+  messagePhaseMigrationName,
 } from "./migrations.js";
 import type {
   AppKvTable,
@@ -203,6 +205,8 @@ const fixtureSchemaMigrations = new Set<string>([
   scriptReviewMigrationName,
   taskStartsFreshMigrationName,
   unifiedPhonesMigrationName,
+  usageLimitRecoveryMigrationName,
+  messagePhaseMigrationName,
 ]);
 
 export async function initializePluginHistory(
@@ -214,7 +218,7 @@ export async function initializePluginHistory(
     async getMigrations() {
       return Object.fromEntries(
         Object.entries(await migrationProvider().getMigrations()).filter(
-          ([name]) => name < before || fixtureSchemaMigrations.has(name),
+          ([name]) => name < before || (name !== before && fixtureSchemaMigrations.has(name)),
         ),
       );
     },

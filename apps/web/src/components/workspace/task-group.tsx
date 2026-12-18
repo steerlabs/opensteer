@@ -1,4 +1,4 @@
-import { memo, useCallback, useId, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
   taskGroupNameKey,
   taskGroupNameMaxLength,
@@ -18,7 +18,9 @@ import { Popover } from "../popover.js";
 import { SurfaceSubmenuRow } from "../surface-submenu-row.js";
 import { useToast } from "../toast.js";
 import { runAction, toastOutcome } from "../use-action.js";
+import { revealInList } from "./scroll-edges.js";
 import { TaskState } from "./task-mark.js";
+import { useRowHold } from "./use-row-hold.js";
 import type { RowSortHandle } from "./use-row-sort.js";
 
 const collapsedKey = (scope: string) => `opensteer.task-groups-collapsed:${scope}`;
@@ -69,19 +71,53 @@ function readCollapsed(scope: string | null): ReadonlySet<string> {
   }
 }
 
+export interface TaskMenuPoint {
+  readonly x: number;
+  readonly y: number;
+  readonly trigger?: HTMLButtonElement;
+}
+
+/** A tap offers the same moves without dragging. Only this button owns a touch drag. */
+export function TaskMoveHandle({
+  name,
+  open,
+}: {
+  readonly name: string;
+  readonly open: (point: TaskMenuPoint) => void;
+}) {
+  return (
+    <button
+      aria-label={`Move ${name}`}
+      aria-haspopup="menu"
+      type="button"
+      className="side-move-handle"
+      onClick={(event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        open({ x: box.left, y: box.bottom, trigger: event.currentTarget });
+      }}
+    >
+      <Icon name="grip" />
+    </button>
+  );
+}
+
 /**
  * A group's heading in the task list: its name and count, what it hides while collapsed, and its
  * menu. It takes plain values, so it draws again when one changes, not whenever a task works.
  */
 export const TaskGroupHeader = memo(function TaskGroupHeader({
+  announce,
+  arranging,
   asking,
   collapsed,
   count: held,
+  current,
   down,
   groupId,
   hasMore,
   hostClient,
   name,
+  onArrange,
   onCollapse,
   onNewTask,
   sort,
@@ -89,9 +125,13 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   up,
   working,
 }: TaskGroupState & {
+  readonly announce: (words: string) => void;
+  readonly arranging: boolean;
+  readonly onArrange: (() => void) | null;
   readonly collapsed: boolean;
   /** How many tasks it holds, drawn or not. */
   readonly count: number;
+  readonly current: boolean;
   /**
    * Where Move up and Move down put it in the list: directly below this task or group, or first
    * for null; undefined at that end of the list.
@@ -109,7 +149,11 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   readonly sort: RowSortHandle;
 }) {
   const main = useRef<HTMLButtonElement | null>(null);
-  const [menuAt, setMenuAt] = useState<{ readonly x: number; readonly y: number } | null>(null);
+  useEffect(() => {
+    if (current && main.current) revealInList(main.current.closest("li") ?? main.current);
+  }, [current]);
+  const [menuAt, setMenuAt] = useState<TaskMenuPoint | null>(null);
+  const hold = useRowHold(setMenuAt);
   const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
   const groups = useHostSelector(hostClient, (snapshot) => snapshot.taskGroups) ?? noGroups;
   const toast = useToast();
@@ -121,12 +165,12 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
       execute,
     }).then(toastOutcome(toast));
   const { count, label } = taskGroupWords(name, held, hasMore, { asking, unread, working });
-  const step = (after: string | null | undefined) => ({
-    disabled: after === undefined,
-    move: () =>
-      after !== undefined &&
-      change("move", "moved", () => hostClient.moveTaskGroup(groupId, after)),
-  });
+  const step = (direction: "up" | "down") => {
+    const after = direction === "up" ? up : down;
+    if (after === undefined) return;
+    announce(`${name} moved ${direction}`);
+    change("move", "moved", () => hostClient.moveTaskGroup(groupId, after));
+  };
   const item = (label: string, choose: () => void, disabled = false, danger = false) => (
     <button
       className={danger ? "picker__row picker__row--danger" : "picker__row"}
@@ -143,11 +187,12 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   );
   return (
     <li
-      className="side-group"
+      className={`side-group${collapsed ? "" : " is-expanded"}${current ? " is-current" : ""}`}
       data-motion-key={groupId}
       data-task-group-id={groupId}
       onContextMenu={(event) => {
         event.preventDefault();
+        if (sort.held()) return;
         setMenuAt({ x: event.clientX, y: event.clientY });
       }}
       onKeyDown={(event) => sort.keyMove(event, groupId)}
@@ -155,8 +200,10 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
     >
       <h3 className="side-group__title">
         <button
+          {...(arranging ? {} : hold)}
           aria-expanded={!collapsed}
-          aria-label={label}
+          aria-current={current ? "true" : undefined}
+          aria-label={current ? `${label}, contains current task` : label}
           className="side-group__main"
           onClick={() => onCollapse(groupId, !collapsed)}
           onKeyDown={(event) => {
@@ -172,45 +219,55 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
           <span aria-hidden className={collapsed ? "side-chevron" : "side-chevron is-expanded"}>
             <Icon name="chevron-right" />
           </span>
-          <span className="side-group__name">{name}</span>
-          {count ? <span className="side-group__count">{count}</span> : null}
-          <HiddenState asking={asking} unread={unread} working={working} />
+          <span className="side-group__label">
+            <span className="side-group__name">{name}</span>
+            {collapsed && <HiddenState asking={asking} unread={unread} working={working} />}
+          </span>
+          {collapsed && count ? <span className="side-group__count">{count}</span> : null}
         </button>
       </h3>
-      <button
-        aria-label={`New task in ${name}`}
-        className="side-row-action"
-        onClick={() => onNewTask(groupId)}
-        title="New task"
-        type="button"
-      >
-        <Icon name="plus" />
-      </button>
-      <button
-        aria-haspopup="menu"
-        aria-label={`${name} actions`}
-        className="side-row-action"
-        onClick={(event) => {
-          const box = event.currentTarget.getBoundingClientRect();
-          setMenuAt({ x: box.left, y: box.bottom });
-        }}
-        title="Group actions"
-        type="button"
-      >
-        <Icon name="more" />
-      </button>
+      {arranging ? (
+        <TaskMoveHandle name={name} open={setMenuAt} />
+      ) : (
+        <>
+          <button
+            aria-haspopup="menu"
+            aria-label={`${name} actions`}
+            className="side-row-action"
+            onClick={(event) => {
+              const box = event.currentTarget.getBoundingClientRect();
+              setMenuAt({ x: box.left, y: box.bottom });
+            }}
+            title="Group actions"
+            type="button"
+          >
+            <Icon name="more" />
+          </button>
+          <button
+            aria-label={`New task in ${name}`}
+            className="side-row-action side-group__add"
+            onClick={() => onNewTask(groupId)}
+            title="New task"
+            type="button"
+          >
+            <Icon name="plus" />
+          </button>
+        </>
+      )}
       {menuAt && main.current ? (
         <Popover
           anchor={main.current}
           at={menuAt}
+          returnFocusTo={menuAt.trigger ?? null}
           label={`${name} actions`}
           onClose={() => setMenuAt(null)}
         >
           <div className="picker__section">
             {item("New task", () => onNewTask(groupId))}
             {item("Rename…", () => setDialog("rename"))}
-            {item("Move up", step(up).move, step(up).disabled)}
-            {item("Move down", step(down).move, step(down).disabled)}
+            {onArrange ? item("Arrange tasks…", onArrange) : null}
+            {item("Move up", () => step("up"), up === undefined)}
+            {item("Move down", () => step("down"), down === undefined)}
           </div>
           <div className="picker__section">
             {item("Delete group…", () => setDialog("delete"), false, true)}
@@ -264,13 +321,7 @@ const noGroups: readonly TaskGroupView[] = [];
 
 /** What a collapsed group hides that the person would want to know, the most pressing thing first. */
 function HiddenState({ asking, unread, working }: TaskGroupState) {
-  if (asking > 0)
-    return (
-      <span aria-hidden className="side-needs side-needs--inline">
-        <span className="side-needs__bang">!</span>
-        {asking}
-      </span>
-    );
+  if (asking > 0) return <TaskState state="needs-you" />;
   return working || unread ? (
     <TaskState state={working ? "working" : "finished"} unread={unread} />
   ) : null;
@@ -352,25 +403,21 @@ export function TaskGroupNamer({
   );
 }
 
-/** “Move to group” in a task's menu: the person's groups, out of any, or a new one. */
-export function MoveToGroupRow({
+/** The person's groups in their order, none of them, or a new one: the rows of a menu. */
+export function TaskGroupChoices({
   groupId,
-  hostClient,
-  onMove,
+  groups,
+  onChoose,
   onNewGroup,
 }: {
-  /** The group it is in. */
+  /** The group chosen now. */
   readonly groupId: string | null;
-  readonly hostClient: HostClient;
-  /** Puts it in a group, or in none. */
-  readonly onMove: (groupId: string | null) => void;
+  readonly groups: readonly TaskGroupView[];
+  readonly onChoose: (groupId: string | null) => void;
   readonly onNewGroup: () => void;
 }) {
-  const available = useHostSelector(hostClient, (snapshot) => snapshot.taskGroupsAvailable);
-  const groups = useHostSelector(hostClient, (snapshot) => snapshot.taskGroups);
-  if (!available || !groups) return null;
   return (
-    <SurfaceSubmenuRow label="Move to group">
+    <>
       {groups.length ? (
         <div className="picker__section">
           {[...groups, { id: null, name: "No group" }].map(({ id, name }) => (
@@ -379,7 +426,7 @@ export function MoveToGroupRow({
               className="picker__row"
               data-group={id ?? "none"}
               key={id}
-              onClick={() => onMove(id)}
+              onClick={() => onChoose(id)}
               role="menuitemradio"
               type="button"
             >
@@ -403,6 +450,35 @@ export function MoveToGroupRow({
           <span className="picker__label">New group…</span>
         </button>
       </div>
+    </>
+  );
+}
+
+/** “Move to group” in a task's menu. */
+export function MoveToGroupRow({
+  groupId,
+  hostClient,
+  onMove,
+  onNewGroup,
+}: {
+  /** The group it is in. */
+  readonly groupId: string | null;
+  readonly hostClient: HostClient;
+  /** Puts it in a group, or in none. */
+  readonly onMove: (groupId: string | null) => void;
+  readonly onNewGroup: () => void;
+}) {
+  const available = useHostSelector(hostClient, (snapshot) => snapshot.taskGroupsAvailable);
+  const groups = useHostSelector(hostClient, (snapshot) => snapshot.taskGroups);
+  if (!available || !groups) return null;
+  return (
+    <SurfaceSubmenuRow label="Move to group">
+      <TaskGroupChoices
+        groupId={groupId}
+        groups={groups}
+        onChoose={onMove}
+        onNewGroup={onNewGroup}
+      />
     </SurfaceSubmenuRow>
   );
 }

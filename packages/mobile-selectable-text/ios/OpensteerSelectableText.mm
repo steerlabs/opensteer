@@ -215,15 +215,12 @@ OpensteerLineBreakMode(int numberOfLines,
   [coordinator removeTarget:self];
   _outsideTapWindow = nil;
   _state.reset();
+  // Only what state and layout put here. `_props` outlives recycling and
+  // `updateProps:` compares against it, so anything a prop set must stay set:
+  // reset here, the next mount's equal prop would never be applied again.
   _textView.selectedTextRange = nil;
   _textView.frame = CGRectZero;
-  _textView.textContainerInset = UIEdgeInsetsZero;
   _textView.attributedText = nil;
-  _textView.backgroundColor = [UIColor clearColor];
-  _textView.tintColor = nil;
-  _textView.selectable = YES;
-  _textView.textContainer.maximumNumberOfLines = 0;
-  _textView.textContainer.lineBreakMode = NSLineBreakByWordWrapping;
   _textLayoutNeedsUpdate = YES;
 }
 
@@ -232,22 +229,19 @@ OpensteerLineBreakMode(int numberOfLines,
   [super updateLayoutMetrics:layoutMetrics oldLayoutMetrics:oldLayoutMetrics];
   if (layoutMetrics.frame != oldLayoutMetrics.frame ||
       layoutMetrics.contentInsets != oldLayoutMetrics.contentInsets) {
-    _textLayoutNeedsUpdate = YES;
+    // Padding can change inside an unchanged frame, and a recycled view can come
+    // back at the size it left with; UIKit lays out for neither by itself.
     [self setNeedsLayout];
-    [self setNeedsDisplay];
   }
 }
 
 - (void)layoutSubviews {
   [super layoutSubviews];
-  const UIEdgeInsets contentInsets = UIEdgeInsetsMake(
-      _layoutMetrics.contentInsets.top, _layoutMetrics.contentInsets.left,
-      _layoutMetrics.contentInsets.bottom, _layoutMetrics.contentInsets.right);
-  if (!CGRectEqualToRect(_textView.frame, _view.frame) ||
-      !UIEdgeInsetsEqualToEdgeInsets(_textView.textContainerInset,
-                                     contentInsets)) {
+  // `_view` is the content view, which RCTViewComponentView already stands inside
+  // the padding and border: the box Yoga measured the text for. The text view
+  // fills it with no inset of its own, or the padding would be taken twice.
+  if (!CGRectEqualToRect(_textView.frame, _view.frame)) {
     _textView.frame = _view.frame;
-    _textView.textContainerInset = contentInsets;
     _textLayoutNeedsUpdate = YES;
     [self setNeedsDisplay];
   }
@@ -277,12 +271,8 @@ OpensteerLineBreakMode(int numberOfLines,
     _suppressSelectionChange = NO;
   }
   if (frameChanged) {
-    const CGRect contentFrame =
-        RCTCGRectFromRect(_layoutMetrics.getContentFrame());
-    const CGFloat containerWidth =
-        CGRectGetWidth(contentFrame) > 0 ? CGRectGetWidth(contentFrame)
-                                         : CGRectGetWidth(_view.frame);
-    _textView.textContainer.size = CGSizeMake(containerWidth, CGFLOAT_MAX);
+    _textView.textContainer.size =
+        CGSizeMake(CGRectGetWidth(_view.frame), CGFLOAT_MAX);
   }
   _textLayoutNeedsUpdate = NO;
 }

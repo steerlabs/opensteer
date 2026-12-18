@@ -94,6 +94,8 @@ let plugin: string;
 let checks: PluginAuthorization[];
 /** Runs once, before the first step of a run is admitted (its second check: the start is first). */
 let beforeFirstStep: (() => Promise<unknown>) | undefined;
+/** Runs once, when the given check of a run has been admitted. */
+let afterCheck: { number: number; change: () => Promise<unknown> } | undefined;
 
 beforeEach(async (testContext) => {
   const clone = await cloneTestDatabase("host");
@@ -116,6 +118,7 @@ beforeEach(async (testContext) => {
   });
   checks = [];
   beforeFirstStep = undefined;
+  afterCheck = undefined;
   service = new PluginService({
     releaseVersion: "1.0.0",
     databaseUrl: clone.url,
@@ -136,6 +139,13 @@ beforeEach(async (testContext) => {
           const change = beforeFirstStep;
           beforeFirstStep = undefined;
           await change();
+        }
+        if (run.length === afterCheck?.number) {
+          const { change } = afterCheck;
+          afterCheck = undefined;
+          const admitted = await authority.authorize(input, signal);
+          await change();
+          return admitted;
         }
       }
       return authority.authorize(input, signal);
@@ -465,6 +475,31 @@ test.each(["ask", "refuse"] as const)(
   async (decision) => {
     const caller = await run("full-access");
     beforeFirstStep = () => changeAccess(decision);
+    const answer = await send(caller, startCommand());
+    if (answer.status !== "done") throw new Error("The start asked");
+    const { runId } = z.object({ runId: z.string() }).parse(answer.result);
+    expect(await deadline(settled(runId), "Workflow still running")).toMatchObject({
+      status: "errored",
+      error: "approval",
+      failure: {
+        message:
+          decision === "ask" ? expect.stringMatching(/asked first/) : workflowStarterRefusedMessage,
+      },
+    });
+    expect(await openRequests()).toEqual([]);
+  },
+);
+
+test.each(
+  // The start is the first check; reading the step's accounts and supplying them are the next two.
+  (["ask", "refuse"] as const).flatMap((decision) =>
+    [1, 2, 3].map((number) => ({ decision, number })),
+  ),
+)(
+  "$decision set after check $number of a run names why the run stopped",
+  async ({ decision, number }) => {
+    const caller = await run("full-access");
+    afterCheck = { number, change: () => changeAccess(decision) };
     const answer = await send(caller, startCommand());
     if (answer.status !== "done") throw new Error("The start asked");
     const { runId } = z.object({ runId: z.string() }).parse(answer.result);

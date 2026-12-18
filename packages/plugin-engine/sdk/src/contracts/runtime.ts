@@ -214,6 +214,16 @@ export const InvocationStep = Context.Reference<string | undefined>("pluginEngin
   defaultValue: () => undefined,
 });
 
+/**
+ * The workflow run whose accounts are being resolved. Set only while they resolve, so a host can
+ * admit the read under whoever started the run and refuse it in the same words as the run's own
+ * check.
+ */
+export const ResolvingWorkflowRun = Context.Reference<string | undefined>(
+  "pluginEngine/ResolvingWorkflowRun",
+  { defaultValue: () => undefined },
+);
+
 /** Retained compiled output and declarations obtained without running the app factory. */
 export const UiAsset = Schema.Struct({
   path: Schema.NonEmptyString,

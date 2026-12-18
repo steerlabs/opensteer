@@ -62,7 +62,12 @@ export function taskView(
     pendingRequestCount: task.pendingRequestCount,
     lastReplyPreview: task.lastReplyPreview,
     ...(task.failureCode ? { failureCode: task.failureCode } : { failureCode: null }),
+    ...(task.failureProviderCode
+      ? { failureProviderCode: task.failureProviderCode }
+      : { failureProviderCode: null }),
     failurePreview: task.failurePreview,
+    usageLimitResetAt: task.usageLimitResetAt?.toISOString() ?? null,
+    limitRecovery: task.limitRecovery ?? null,
     latestRunCompletedAt: task.latestRunCompletedAt?.toISOString() ?? null,
     latestDirectMessageAt: task.latestDirectMessageAt?.toISOString() ?? null,
     environmentId: task.environmentId,

@@ -6,6 +6,7 @@ import {
 } from "@opensteer/protocol";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import { fetchWithExplicitHost } from "../access/session-exchange.test-support.js";
 
 type RpcName = keyof typeof hostApi;
 
@@ -24,7 +25,9 @@ export async function testRpcRequest<Name extends RpcName>(
   const payload = declaration.payload.parse(input);
   const url = new URL(`/v1/rpc/${name}`, origin);
   if (declaration.method === "GET") url.searchParams.set("input", JSON.stringify(payload));
-  return fetch(url, {
+  // Fetch replaces Host with the transport authority. Routed Homes use the public Host on loopback.
+  const send = new Headers(init.headers).has("host") ? fetchWithExplicitHost : fetch;
+  return send(url.href, {
     ...init,
     ...(declaration.method === "POST" ? { body: JSON.stringify(payload) } : {}),
     headers: {

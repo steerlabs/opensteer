@@ -71,13 +71,13 @@ export async function openMobileTab(input: {
     );
     return state && route ? { source: route.key, target: state.key } : null;
   };
-  preconnectRemotePageMedia(
-    input.hostClient,
-    target,
-    input.localMachineId === undefined ? undefined : { localMachineId: input.localMachineId },
-  );
   let tab: Awaited<ReturnType<HostClient["openTab"]>>;
   try {
+    preconnectRemotePageMedia(
+      input.hostClient,
+      target,
+      input.localMachineId === undefined ? undefined : { localMachineId: input.localMachineId },
+    );
     tab = await input.hostClient.openTab(target);
   } catch (error) {
     const pending = opening();

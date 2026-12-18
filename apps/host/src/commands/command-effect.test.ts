@@ -14,6 +14,7 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "thread.group.set": "The task's group was saved. The returned status is the task's lifecycle.",
   "thread.place": "The task was placed. The returned status is the task's lifecycle.",
   "thread.inputQueue.resume": "The queue was resumed. The status is the task's lifecycle.",
+  "thread.limitRecovery.set": "The schedule was saved. The status is the task's lifecycle.",
   "thread.sendMessage": "The message was accepted. The returned Run can still fail.",
   "assignment.cancel":
     "The assignment cancellation was recorded. Its worker has its own lifecycle.",

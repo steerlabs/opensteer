@@ -72,6 +72,11 @@ export type NativeMenuIcon =
 
 export interface NativeMenuOption {
   readonly destructive?: boolean;
+  /**
+   * A second line under the label, such as all of what the label names in short. iOS draws a
+   * choice that has one without its icon.
+   */
+  readonly detail?: string;
   /** Drawn dimmed and unselectable: the choice exists but cannot be made. */
   readonly disabled?: boolean;
   readonly icon?: NativeMenuIcon;

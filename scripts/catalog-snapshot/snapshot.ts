@@ -18,11 +18,15 @@
  *
  * Everything downloaded is data: it is parsed as JSON or stored as bytes, never executed.
  */
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+
+const defaultFirstParty = resolve(import.meta.dirname, "first-party.json");
 
 const usage = `Usage:
   pnpm catalog:snapshot --out <dir> (--feed <index.json URL> | --offline)
-                        [--cache <dir>] [--rules <rules.json>] [--concurrency <n>]
+                        [--cache <dir>] [--rules <rules.json>]
+                        [--first-party <file> | --no-first-party] [--concurrency <n>]
 
 Options:
   --out <dir>          Output snapshot directory (must lie outside this repo)
@@ -30,6 +34,8 @@ Options:
   --offline            Rebuild from the download cache alone (e.g. with new rules)
   --cache <dir>        Download cache directory (default: <out>.download; outside repo)
   --rules <file>       JSON rewrite rules file (format in scripts/catalog-snapshot/rewrite.ts)
+  --first-party <file> First-party overlay file (default: scripts/catalog-snapshot/first-party.json)
+  --no-first-party     Build without applying any first-party overlay
   --concurrency <n>    Concurrent fetches (default: 8)
   -h, --help           Show this help
 
@@ -42,6 +48,8 @@ const { values } = parseArgs({
     cache: { type: "string" },
     feed: { type: "string" },
     rules: { type: "string" },
+    "first-party": { type: "string" },
+    "no-first-party": { type: "boolean", default: false },
     concurrency: { type: "string" },
     offline: { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
@@ -52,6 +60,19 @@ if (values.help) {
   process.exit(0);
 }
 if (!values.out) throw new Error("--out <directory> is required (pass --help for usage)");
+if (values["first-party"] !== undefined && values["no-first-party"])
+  throw new Error("Pass either --first-party <file> or --no-first-party, not both");
+const firstParty = values["no-first-party"]
+  ? undefined
+  : (values["first-party"] ?? defaultFirstParty);
 // Imported after the help check, which then needs none of the engine.
 const { takeSnapshot } = await import("./take.ts");
-await takeSnapshot({ ...values, out: values.out });
+await takeSnapshot({
+  out: values.out,
+  cache: values.cache,
+  feed: values.feed,
+  rules: values.rules,
+  firstParty,
+  concurrency: values.concurrency,
+  offline: values.offline,
+});

@@ -1,12 +1,9 @@
 import { useDraftVersion } from "../thread/use-draft-version.js";
-import {
-  classifyClientFailure,
-  clientScopeKey,
-  type ClientConnection,
-} from "@opensteer/client/connections";
+import { classifyClientFailure, clientScopeKey } from "@opensteer/client/connections";
 import { clientIssue, clientIssueActions, presentClientIssue } from "@opensteer/client/feedback";
 import {
   useClientConnection,
+  useHostSelector,
   useHostSelectorWhen,
   useMainComputerAway,
   useWorkspaceWake,
@@ -14,11 +11,9 @@ import {
 } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
-import { notSent, notSentIssue } from "../ui/connection-live.js";
+import { notSentIssue } from "../ui/connection-live.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import {
-  emptyExecutionPreferences,
-  isAbsoluteThreadFolder,
   normalizeThreadFolder,
   provisionalThreadTitle,
   type ExecutionPreferences,
@@ -27,6 +22,7 @@ import {
 import {
   accessModeConflict,
   hostMessageOutbox,
+  newTaskPlace,
   placementForSelection,
   isHostRefusal,
   mutationIdempotencyKey,
@@ -70,7 +66,8 @@ import {
   type TaskStartRecord,
 } from "../client/thread-drafts.js";
 import type { FirstMessageAttachmentDraftScope } from "../platform/attachment-draft-files.js";
-import { color, radius, space, touchTarget } from "../theme.js";
+import { color, space } from "../theme.js";
+import { NewGroupSheet } from "../threads/group-name.js";
 import {
   attachmentKey,
   draftAttachmentPart,
@@ -88,7 +85,6 @@ import {
 } from "../thread/first-message.js";
 import { FirstMessageStarted, type FirstMessageSent } from "../thread/first-message-started.js";
 import { useDraftPlaces } from "../thread/shelf/use-composer-shelf.js";
-import { Symbol } from "../ui/symbol.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import { bubbleSettleMs } from "../ui/motion.js";
@@ -98,6 +94,9 @@ import { HomeContextLine, homeComputerStatus } from "../home/home-context-line.j
 import { delay } from "@opensteer/shared/delay";
 
 const homeQuestion = "What do you want to get done?";
+
+const selectTaskGroups = (snapshot: HostSnapshot) =>
+  snapshot.taskGroupsAvailable ? snapshot.taskGroups : null;
 
 const selectUserId = (snapshot: { readonly user: { readonly id: UserId } | null }) =>
   snapshot.user?.id ?? null;
@@ -122,11 +121,10 @@ interface NewTaskProps {
   readonly deploymentId: string;
   /** Optional drafted task folder (relative to Agent home or absolute path). */
   readonly folder?: string | null | undefined;
-  readonly groupId?: string | undefined;
-  readonly onClearGroup?: () => void;
+  /** The group the task starts in; null for none. */
+  readonly groupId: string | null;
+  readonly onGroup: (groupId: string | null) => void;
   readonly hostClient: HostClient | null;
-  /** The selected computer's connection while only its saved view is available. */
-  readonly savedConnection?: ClientConnection | null | undefined;
   /** The native editor can take focus without a touch, including from a keyboard. */
   readonly onEditorFocus?: (() => void) | undefined;
   /** Clears the drafted task folder so the task starts in Agent home instead. */
@@ -142,24 +140,28 @@ interface NewTaskProps {
   readonly topInset?: number | undefined;
   /** Home's composer: with nothing written, its circle starts Voice. */
   readonly voice?: boolean;
-  /** Whose saved view is on screen, until the Host has said who is signed in. */
-  readonly savedUserId?: UserId | null;
   /** Drawn as Home rather than beside a page. */
   readonly root?: HomeRoot | undefined;
 }
 
 /** The draft owns the native editor. Attaching its Host must not replace a focused field. */
 export function NewTaskPane(props: NewTaskProps): ReactNode {
-  const userId =
-    useHostSelectorWhen(props.hostClient, true, selectUserId, null) ?? props.savedUserId ?? null;
-  if (userId === null) {
+  const userId = useHostSelectorWhen(props.hostClient, true, selectUserId, null);
+  if (props.hostClient === null || userId === null) {
     return (
       <View style={styles.waiting}>
         <ActivityIndicator color={color.muted} />
       </View>
     );
   }
-  return <NewTask {...props} key={`${props.deploymentId}:${userId}`} userId={userId} />;
+  return (
+    <NewTask
+      {...props}
+      hostClient={props.hostClient}
+      key={`${props.deploymentId}:${userId}`}
+      userId={userId}
+    />
+  );
 }
 
 interface ComputerPick {
@@ -182,40 +184,38 @@ function draftExecution(
   );
 }
 
-function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
+function NewTask(
+  props: NewTaskProps & { readonly hostClient: HostClient; readonly userId: UserId },
+): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
   const drafts = client.drafts;
-  const { deploymentId, hostClient, onClearFolder, onClearGroup, onStarted, userId } = props;
-  const snapshot = useHostSelectorWhen(
-    hostClient,
-    true,
-    selectNewTaskHost,
-    savedHost,
-    sameNewTaskHost,
-  );
+  const { deploymentId, hostClient, onClearFolder, onGroup, onStarted, userId } = props;
+  const snapshot = useHostSelector(hostClient, selectNewTaskHost, sameNewTaskHost);
   const root = props.root ?? null;
   const draftId = homeDraftId;
   const draftKey = newTaskDraftKey(draftId);
   useDraftVersion(drafts, deploymentId, userId, draftKey);
   const draft = drafts.readDraft(deploymentId, userId, draftKey);
-  const { agentHome } = snapshot;
-  const group = useHostSelectorWhen(
-    hostClient,
-    !!props.groupId,
-    (state) =>
-      state.taskGroupsAvailable
-        ? (state.taskGroups?.find(({ id }) => id === props.groupId) ?? null)
-        : null,
-    null,
+  const groups = useHostSelector(hostClient, selectTaskGroups);
+  const group = groups?.find(({ id }) => id === props.groupId) ?? null;
+  const groupId = group?.id ?? null;
+  // A new group the person is naming for this task, while they name it.
+  const [naming, setNaming] = useState<object | null>(null);
+  // The naming whose group, once made, takes the task: none once its sheet is dismissed, the
+  // task is put in another group (even back in the one it left), or the screen goes.
+  const placing = useRef<object | null>(null);
+  useLayoutEffect(
+    () => () => {
+      placing.current = null;
+    },
+    [groupId],
   );
   const activeFolder = props.folder ? normalizeThreadFolder(props.folder) : null;
-  const normalizedAgentHome = agentHome ? normalizeThreadFolder(agentHome) : null;
-  const [confirmedOutsideFolder, setConfirmedOutsideFolder] = useState<string | null>(null);
   const text = draft?.text ?? "";
-  const connection = hostClient?.connection ?? props.savedConnection ?? null;
+  const connection = hostClient.connection;
   const state = useClientConnection(connection);
-  const scope = hostClient ? (state?.scope ?? null) : null;
+  const scope = state?.scope ?? null;
   const phase = state?.phase;
   const readyRevision = state?.readyRevision;
   const selectComputerName = useCallback(
@@ -289,19 +289,6 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   );
   const { computers } = execution;
   const selectedComputer = computers.selected;
-  const folderOutsideHome = Boolean(
-    activeFolder &&
-    isAbsoluteThreadFolder(activeFolder) &&
-    (selectedComputer?.home === false ||
-      !normalizedAgentHome ||
-      (activeFolder !== normalizedAgentHome &&
-        !activeFolder.startsWith(`${normalizedAgentHome}/`) &&
-        !activeFolder.startsWith(`${normalizedAgentHome}\\`))),
-  );
-  const folderConfirmKey = activeFolder
-    ? `${execution.environmentId ?? ""}\0${activeFolder}`
-    : null;
-  const needsOutsideConfirm = folderOutsideHome && confirmedOutsideFolder !== folderConfirmKey;
   const selectComputer = useCallback(
     (environmentId: string) => {
       const next = selectionForExecutionComputer({
@@ -317,7 +304,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       latestPick.current = nextPick;
       choose(nextPick);
       if (next !== null) {
-        void hostClient?.rememberExecution({ selection: next }).catch(noop);
+        void hostClient.rememberExecution({ selection: next }).catch(noop);
       }
     },
     [choose, hostClient, snapshot.environments, snapshot.executionPreferences, snapshot.harnesses],
@@ -327,8 +314,9 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   const away = useMainComputerAway(connection);
   // While Opensteer moves or is paused a new task waits and says so above the field.
   const hold = mainComputerHold(snapshot.mainComputer);
+  // Until the socket confirms a scope, we cannot judge the saved workspace owner.
   const wake = useWorkspaceWake(
-    hostClient,
+    scopeKey === null ? null : hostClient,
     selectedComputer,
     chosenEnvironmentId,
     scopeKey,
@@ -338,9 +326,9 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
           home: computers.options.find((item) => item.home),
           select: selectComputer,
           task:
-            !hold && !away && !needsOutsideConfirm && snapshot.canCreate
+            !hold && !away && snapshot.canCreate
               ? {
-                  key: group ? JSON.stringify([draftKey, group.id]) : draftKey,
+                  key: JSON.stringify([draftKey, groupId]),
                   folder: activeFolder ?? null,
                   mode: snapshot.executionPreferences.accessMode,
                   execution,
@@ -353,7 +341,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
     !places.reading && staged.items.every((item) => draftAttachmentPart(item) !== null);
   const blocker = away
     ? { choose: false, reason: away.title }
-    : hostClient === null
+    : scopeKey === null && phase !== "ready"
       ? null
       : wake
         ? wake.send && attachmentsReady
@@ -387,21 +375,6 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       committedText?: string,
     ): Promise<void> => {
       if (inFlight.current || (existing === null && wake && !wake.send)) return;
-      if (hostClient === null) {
-        const current = connection?.getSnapshot();
-        const issue = notSent("started", {
-          name: current?.name ?? computerName,
-          network: current?.network ?? "unknown",
-          target: "computer",
-        });
-        setLine(issueLine(issue, `not-started:${Date.now()}`));
-        return;
-      }
-      const ownedScope = hostClient.connection.getSnapshot().scope;
-      const ownerScope = clientScopeKey(ownedScope);
-      if (!ownedScope || !ownerScope || (existing && existing.ownerScope !== ownerScope)) return;
-      const isCurrent = () =>
-        clientScopeKey(hostClient.connection.getSnapshot().scope) === ownerScope;
       // Offline a new task isn't started: nothing is written down or sent,
       // and the draft stays where it is.
       const unsent = existing === null ? notSentIssue(hostClient, "started") : null;
@@ -409,6 +382,11 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
         setLine(issueLine(unsent, `not-started:${Date.now()}`));
         return;
       }
+      const ownedScope = hostClient.connection.getSnapshot().scope;
+      const ownerScope = clientScopeKey(ownedScope);
+      if (!ownedScope || !ownerScope || (existing && existing.ownerScope !== ownerScope)) return;
+      const isCurrent = () =>
+        clientScopeKey(hostClient.connection.getSnapshot().scope) === ownerScope;
       // The field's last keystroke can still be on its way to React: read what it holds now.
       const field = input.current;
       let words = (committedText ?? text).trim();
@@ -473,25 +451,6 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
               ? null
               : accessModeConflict(live.executionPreferences.accessMode, placement);
           if (accessReason !== null) throw new NotStarted(accessReason);
-          const liveFolderConfirmKey = activeFolder
-            ? `${liveExecution.environmentId ?? ""}\0${activeFolder}`
-            : null;
-          const liveSelectedEnvironment = liveExecution.environmentId
-            ? (live.environments.find(
-                (candidate) => candidate.id === liveExecution.environmentId,
-              ) ?? null)
-            : null;
-          const liveFolderOutsideHome = Boolean(
-            activeFolder &&
-            isAbsoluteThreadFolder(activeFolder) &&
-            ((liveSelectedEnvironment !== null && liveSelectedEnvironment.kind !== "main") ||
-              !normalizedAgentHome ||
-              (activeFolder !== normalizedAgentHome &&
-                !activeFolder.startsWith(`${normalizedAgentHome}/`) &&
-                !activeFolder.startsWith(`${normalizedAgentHome}\\`))),
-          );
-          if (liveFolderOutsideHome && confirmedOutsideFolder !== liveFolderConfirmKey)
-            throw new NotStarted("Confirm running this task in the folder outside Agent home.");
           const idempotencyKey = mutationIdempotencyKey("message");
           const attachments = staged.items.flatMap((item) => {
             const part = draftAttachmentPart(item);
@@ -531,7 +490,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
             start: {
               accessMode: live.executionPreferences.accessMode,
               environmentId: chosen.environmentId,
-              ...(group ? { groupId: group.id } : {}),
+              ...(groupId ? { groupId } : {}),
               ...(activeFolder ? { folder: activeFolder } : {}),
               harnessInstanceId: chosen.harnessInstanceId,
               modelSelection: chosen.modelSelection,
@@ -587,7 +546,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
             .recordTaskStarted(deploymentId, userId, draftKey, claimed.idempotencyKey, threadId)
             .catch(() => undefined);
           onClearFolder?.();
-          if (groupId) onClearGroup?.();
+          if (groupId) onGroup(null);
         }
         created = true;
         const startedId = threadId;
@@ -692,18 +651,14 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       aiSharing,
       chosenEnvironmentId,
       client,
-      computerName,
-      connection,
-      confirmedOutsideFolder,
       target,
       deploymentId,
       draftKey,
       drafts,
       files,
       hostClient,
-      normalizedAgentHome,
-      group,
-      onClearGroup,
+      groupId,
+      onGroup,
       onClearFolder,
       onStarted,
       places,
@@ -745,7 +700,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
         if (cleared) {
           releaseWorkspace();
           forgetDraftFiles(files, record.localUris ?? []);
-          if (hostClient && scope && record.ownerScope === scopeKey)
+          if (scope && record.ownerScope === scopeKey)
             void hostMessageOutbox(hostClient)
               ?.forgetHandoff(scope, record.idempotencyKey)
               .catch(noop);
@@ -755,7 +710,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       () => setLine(issueLine({ code: "storage-unavailable" }, record.idempotencyKey)),
     );
   };
-  const otherStart = hostClient && held === null ? savedStart : null;
+  const otherStart = held === null ? savedStart : null;
   const otherStartLine: ActionLineValue | null =
     otherStart && scopeKey
       ? {
@@ -794,17 +749,25 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
         }
       : null;
   const sent = held ?? starting ?? handedOff;
-  const status = homeComputerStatus(
-    selectedComputer,
-    hostClient === null ? "saved" : phase === "ready" ? "ready" : "offline",
-  );
+  const status = homeComputerStatus(selectedComputer, phase === "ready" ? "ready" : "offline");
+  const place = newTaskPlace({ computers, folder: activeFolder, group, groups });
   const contextLine =
-    status || (selectedComputer && computers.options.length > 1) ? (
+    place.length > 0 || status ? (
       <HomeContextLine
         computers={computers}
         disabledReason={otherStart || sending ? "Wait for the current change to finish." : null}
         fallbackName={computerName}
+        group={group}
+        groups={groups ?? []}
+        onClearFolder={onClearFolder}
+        onGroup={onGroup}
+        onNewGroup={() => {
+          const request = {};
+          placing.current = request;
+          setNaming(request);
+        }}
         onSelect={selectComputer}
+        place={place}
         status={status}
       />
     ) : null;
@@ -812,16 +775,16 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
   const notices = (
     <>
       {wake && !held && !otherStart ? (
-        <View style={styles.folderCard}>
-          <View style={styles.folderConfirmRow} accessibilityLiveRegion="polite">
-            <AppText role="caption" style={styles.folderWarning} tone="muted">
+        <View style={styles.wake}>
+          <View style={styles.wakeRow} accessibilityLiveRegion="polite">
+            <AppText role="caption" style={styles.wakeWords} tone="muted">
               {wake.message}
             </AppText>
             {wake.action ? (
               <Pressable
                 accessibilityRole="button"
                 onPress={wake.action.run}
-                style={styles.folderConfirmButton}
+                style={styles.wakeAction}
               >
                 <AppText role="caption" tone="default">
                   {wake.action.label}
@@ -831,78 +794,15 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
           </View>
         </View>
       ) : null}
-      {group || activeFolder ? (
-        <View style={styles.context}>
-          {group ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Remove group ${group.name}`}
-              onPress={onClearGroup}
-              style={styles.group}
-            >
-              <AppText role="caption" numberOfLines={1} style={{ flexShrink: 1 }}>
-                {`Group: ${group.name}`}
-              </AppText>
-              <Symbol name="xmark" size={14} tint={color.muted} />
-            </Pressable>
-          ) : null}
-          {activeFolder ? (
-            <View style={[styles.folderCard, styles.folderInContext]}>
-              <View style={styles.folderRow}>
-                <AppText
-                  ellipsizeMode="middle"
-                  numberOfLines={1}
-                  role="caption"
-                  style={styles.folderPath}
-                  tone={folderOutsideHome ? "default" : "muted"}
-                >
-                  {`Folder: ${activeFolder}`}
-                </AppText>
-                {onClearFolder ? (
-                  <Pressable
-                    accessibilityLabel="Clear folder"
-                    accessibilityRole="button"
-                    onPress={onClearFolder}
-                    style={styles.folderAction}
-                  >
-                    <AppText role="caption" tone="muted">
-                      Clear
-                    </AppText>
-                  </Pressable>
-                ) : null}
-              </View>
-              {needsOutsideConfirm ? (
-                <View style={styles.folderConfirmRow}>
-                  <AppText role="caption" style={styles.folderWarning} tone="muted">
-                    Outside Agent home. Review this path before starting.
-                  </AppText>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      setConfirmedOutsideFolder(folderConfirmKey);
-                      setLine(null);
-                    }}
-                    style={styles.folderConfirmButton}
-                  >
-                    <AppText role="caption" tone="default">
-                      Confirm folder
-                    </AppText>
-                  </Pressable>
-                </View>
-              ) : null}
-            </View>
-          ) : null}
-        </View>
-      ) : null}
       {line === null ? null : <ActionLine line={line} onDismiss={() => setLine(null)} />}
       {otherStartLine ? <ActionLine line={otherStartLine} /> : null}
       {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? <DraftUnsaved /> : null}
     </>
   );
 
-  return (
+  const composer = (
     <FirstMessageComposer
-      attach={hostClient !== null}
+      attach
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
@@ -968,7 +868,7 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       text={starting === null ? text : ""}
       topInset={props.topInset}
     >
-      {sent !== null && hostClient !== null ? (
+      {sent !== null ? (
         <View style={styles.invitation}>
           <FirstMessageStarted
             hostClient={hostClient}
@@ -996,25 +896,31 @@ function NewTask(props: NewTaskProps & { readonly userId: UserId }): ReactNode {
       )}
     </FirstMessageComposer>
   );
+  return (
+    <>
+      {composer}
+      {naming ? (
+        <NewGroupSheet
+          host={hostClient}
+          // Each sheet answers for its own naming: one dismissed while its group was still being
+          // made neither closes a later sheet nor moves the task once that group is made.
+          onClose={() => {
+            if (placing.current === naming) placing.current = null;
+            setNaming((current) => (current === naming ? null : current));
+          }}
+          onCreated={(id) => {
+            if (placing.current === naming) onGroup(id);
+          }}
+        />
+      ) : null}
+    </>
+  );
 }
 
 function DraftUnsaved(): ReactNode {
   const { title, detail } = presentClientIssue({ code: "draft-unsaved" });
   return <Notice detail={detail ?? ""} title={title} tone="neutral" />;
 }
-
-const savedHost: ReturnType<typeof selectNewTaskHost> = {
-  accountsKnown: false,
-  canCreate: false,
-  agentHome: null,
-  environments: [],
-  executionPreferences: emptyExecutionPreferences,
-  executionResourcesLoaded: false,
-  executionResourcesUnreadable: false,
-  harnesses: [],
-  machines: [],
-  mainComputer: undefined,
-};
 
 function noop(): void {}
 
@@ -1031,7 +937,6 @@ function selectNewTaskHost(snapshot: HostSnapshot) {
   return {
     accountsKnown: snapshot.loadedResources.includes("harness"),
     canCreate: snapshot.can?.createTasks === true,
-    agentHome: snapshot.personalSettings?.agentHome.path ?? null,
     environments: snapshot.environments,
     executionPreferences: snapshot.executionPreferences,
     executionResourcesLoaded:
@@ -1055,7 +960,6 @@ function sameNewTaskHost(
   return (
     left.accountsKnown === right.accountsKnown &&
     left.canCreate === right.canCreate &&
-    left.agentHome === right.agentHome &&
     left.environments === right.environments &&
     left.executionPreferences === right.executionPreferences &&
     left.executionResourcesLoaded === right.executionResourcesLoaded &&
@@ -1067,20 +971,10 @@ function sameNewTaskHost(
 }
 
 const styles = StyleSheet.create({
-  context: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space[8] },
-  folderInContext: { flexGrow: 1, flexShrink: 1, flexBasis: 240 },
-  group: {
-    maxWidth: "100%",
-    flexDirection: "row",
-    alignItems: "center",
-    minHeight: touchTarget,
-    gap: space[8],
-    paddingHorizontal: space[12],
-    backgroundColor: color.surfaceElevated,
-    borderRadius: radius.full,
-  },
-  folderAction: { paddingHorizontal: space[8], paddingVertical: space[4] },
-  folderCard: {
+  // The composer's content keeps its own gap between the invitation's parts.
+  invitation: { gap: space[16] },
+  waiting: { alignItems: "center", flex: 1, justifyContent: "center" },
+  wake: {
     backgroundColor: color.surfaceElevated,
     borderColor: color.lineStrong,
     borderRadius: 12,
@@ -1089,7 +983,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[12],
     paddingVertical: space[10],
   },
-  folderConfirmButton: {
+  wakeAction: {
     alignSelf: "flex-start",
     backgroundColor: color.emberWash,
     borderColor: color.emberLine,
@@ -1098,11 +992,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[10],
     paddingVertical: space[6],
   },
-  folderConfirmRow: { gap: space[8] },
-  folderPath: { flex: 1 },
-  folderRow: { alignItems: "center", flexDirection: "row", gap: space[8] },
-  folderWarning: { color: color.textSoft },
-  // The composer's content keeps its own gap between the invitation's parts.
-  invitation: { gap: space[16] },
-  waiting: { alignItems: "center", flex: 1, justifyContent: "center" },
+  wakeRow: { gap: space[8] },
+  wakeWords: { color: color.textSoft },
 });

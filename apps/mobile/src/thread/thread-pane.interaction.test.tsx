@@ -147,6 +147,8 @@ const harness = vi.hoisted(() => ({
   /** Where the screen's bar options go, as the native stack would take them. */
   /** The snapshots the fake transcript view says were installed: a test bumps it for a new cut. */
   cuts: 0,
+  /** Whether the phone has looked for a saved copy of the transcript. */
+  savedStateRead: false,
   /** Whether the fake transcript view's window stops short of the latest. */
   newer: false,
   setOptions: null as ((options: Record<string, unknown>) => void) | null,
@@ -512,7 +514,7 @@ vi.mock("@expo/ui/community/menu", () => ({
   ),
 }));
 vi.mock("../computers/phone-display-native.js", () => ({
-  nativeMediaSurfaceView: () => null,
+  nativeMediaSurfaceView: () => () => <div data-native-media />,
 }));
 // A phone's Run picture is on the display socket: its screen is the Run page's display stream.
 vi.mock("../computers/phone-display.js", async (importOriginal) => {
@@ -561,7 +563,8 @@ vi.mock("expo-haptics", () => ({
   notificationAsync: vi.fn(async () => undefined),
   selectionAsync: vi.fn(async () => undefined),
 }));
-vi.mock("../client/mobile-client.js", () => ({
+vi.mock("../client/mobile-client.js", async (original) => ({
+  ...(await original<typeof import("../client/mobile-client.js")>()),
   operationDetail: (error: unknown, fallback: string) =>
     error instanceof Error && error.message ? error.message : fallback,
 }));
@@ -573,7 +576,6 @@ vi.mock("../platform/attachment-draft-files.js", () => ({
   removeChatDraftFile: vi.fn(),
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
-  useSavedSurface: () => ({ source: "live" }),
   useHostUserId: (client: HostClient | null) => client?.getSnapshot().user?.id ?? null,
   useHostValue: <T,>(client: HostClient | null, select: (snapshot: never) => T, fallback: T) =>
     client === null ? fallback : select(client.getSnapshot() as never),
@@ -929,6 +931,7 @@ afterEach(() => {
   harness.layouts.clear();
   harness.list = null;
   harness.cuts = 0;
+  harness.savedStateRead = false;
   harness.newer = false;
   harness.setOptions = null;
 });
@@ -1468,6 +1471,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
       hasMore: value.transcriptWindows[id]?.hasMore ?? false,
       moreRequests: false,
       cuts: harness.cuts,
+      savedStateRead: harness.savedStateRead,
     };
   }
   function transcriptView(value: TranscriptFixtureSnapshot, id: string) {
@@ -1487,6 +1491,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
       existing.synchronized === next.synchronized &&
       existing.hasMore === next.hasMore &&
       existing.cuts === next.cuts &&
+      existing.savedStateRead === next.savedStateRead &&
       existing.runQueue === next.runQueue
     )
       return existing;
@@ -1693,6 +1698,7 @@ async function mount(
   threadId: string,
   options: {
     readonly files?: MemoryPrivateFilesystem;
+    readonly drafts?: ThreadDraftStore;
     readonly tabDock?: boolean;
     readonly messageId?: string;
     readonly requestId?: string;
@@ -1706,16 +1712,18 @@ async function mount(
     readonly onOpenThread?: (id: string) => void;
   } = {},
 ) {
-  const drafts = createThreadDraftStore({
-    filePath: "/private/drafts-v3.json",
-    now: () => new Date(at),
-    privateFiles: options.files ?? new MemoryPrivateFilesystem(),
-  });
+  const drafts =
+    options.drafts ??
+    createThreadDraftStore({
+      filePath: "/private/drafts-v3.json",
+      now: () => new Date(at),
+      privateFiles: options.files ?? new MemoryPrivateFilesystem(),
+    });
   await drafts.load();
   if (options.draftPage !== undefined)
     await drafts.writeDraftPlaces(deploymentId, userId, threadId, [options.draftPage]);
   harness.drafts = drafts;
-  connectFixtureOutbox(host.client, drafts);
+  if (!hostMessageOutbox(host.client)) connectFixtureOutbox(host.client, drafts);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -1723,7 +1731,7 @@ async function mount(
   const headers: ThreadHeaderState[] = [];
   const pane = (onHeader: (header: ThreadHeaderState) => void) => (
     <ThreadPane
-      deploymentId={deploymentId}
+      deploymentId={options.drafts ? host.client.getSnapshot().deploymentId! : deploymentId}
       hostClient={host.client}
       messageId={options.messageId ?? null}
       onAnchorReleased={() => undefined}
@@ -2608,6 +2616,130 @@ describe("a voice conversation while Opensteer is replying", () => {
       content: [{ text: "Try Friday instead", type: "text" }],
       delivery: "queue",
     });
+  });
+});
+
+describe("a task this phone holds nothing of", () => {
+  const prompt = "What would you like to do?";
+  const unsaved = "This task isn't saved on this phone, so it needs a connection to open.";
+  /** The connection as a person meets it once the quiet hold is over, with its retry. */
+  function interrupted(host: ReturnType<typeof fakeHost>) {
+    const { connection } = host.client;
+    const retry = vi.fn();
+    const told = new WeakMap<object, object>();
+    Object.assign(host.client, {
+      connection: {
+        ...connection,
+        getSnapshot: () => {
+          const state = connection.getSnapshot();
+          if (state.phase === "ready") return state;
+          if (!told.has(state))
+            told.set(state, {
+              ...state,
+              issue: { code: "connection", reason: "offline" },
+              showInterruption: true,
+            });
+          return told.get(state);
+        },
+        retry,
+      },
+    });
+    return retry;
+  }
+  const away = { connection: "offline", network: "offline" } as const;
+  const nothing = (run: { id: string; status: "running" } | null = null) =>
+    snapshotFor({ entries: [], run, threadId: workId });
+
+  it("says it isn't saved here once that is known, tries again, then loads and shows it in place", async () => {
+    const initial = nothing();
+    const host = fakeHost({ ...initial, ...away });
+    const retry = interrupted(host);
+    const { container } = await mount(host, workId);
+    // Until the phone has looked for a saved copy, nothing is claimed about one.
+    expect(text(container)).not.toContain("isn't saved");
+    expect(text(container)).not.toContain(prompt);
+    expect(text(container)).not.toContain("You're offline");
+
+    harness.savedStateRead = true;
+    act(host.publishTranscript);
+    expect(text(container)).toContain("You're offline");
+    expect(text(container)).toContain(unsaved);
+    expect(text(container)).not.toContain(prompt);
+    await press(container, "Try again");
+    expect(retry).toHaveBeenCalledOnce();
+
+    const composer = container.querySelector('textarea[aria-label="Message"]');
+    expect(composer).not.toBeNull();
+    // The connection is back before the messages are.
+    const { connection } = host.client;
+    const { getSnapshot } = connection;
+    const ready = { ...getSnapshot(), issue: null, phase: "ready" as const };
+    Object.assign(connection, { getSnapshot: () => ready });
+    host.move({ ...initial, ...away });
+    expect(text(container)).toContain("Loading messages…");
+    expect(text(container)).not.toContain("isn't saved");
+    expect(text(container)).not.toContain(prompt);
+
+    harness.cuts = 1;
+    host.move(
+      snapshotFor({
+        entries: [wrote("The ferry leaves at nine", createId("run"), workId)],
+        run: null,
+        threadId: workId,
+      }),
+    );
+    expect(text(container)).toContain("The ferry leaves at nine");
+    expect(text(container)).not.toContain("Loading messages");
+    expect(container.querySelector('textarea[aria-label="Message"]')).toBe(composer);
+  });
+
+  it("leaves out the row's own Working, which says nothing of why the task is empty", async () => {
+    harness.savedStateRead = true;
+    const host = fakeHost({ ...nothing({ id: createId("run"), status: "running" }), ...away });
+    interrupted(host);
+    const { container } = await mount(host, workId);
+    expect(text(container)).toContain(unsaved);
+    expect(text(container)).not.toContain("Working");
+  });
+
+  it("shows a saved transcript as it is, and a saved empty task as a new one, with no word of it", async () => {
+    harness.savedStateRead = true;
+    harness.cuts = 1;
+    const saved = snapshotFor({
+      entries: [wrote("The ferry leaves at nine", createId("run"), workId)],
+      run: null,
+      threadId: workId,
+    });
+    const host = fakeHost({ ...saved, ...away });
+    interrupted(host);
+    const { container } = await mount(host, workId);
+    expect(text(container)).toContain("The ferry leaves at nine");
+    expect(text(container)).not.toContain("isn't saved");
+    expect(text(container)).not.toContain("Try again");
+
+    const empty = fakeHost({
+      ...snapshotFor({ entries: [], run: null, threadId: workId }),
+      ...away,
+    });
+    interrupted(empty);
+    const fresh = await mount(empty, workId);
+    expect(text(fresh.container)).toContain(prompt);
+    expect(text(fresh.container)).not.toContain("isn't saved");
+  });
+
+  it("says the same of a link to a task not in its list, with a way back", async () => {
+    harness.savedStateRead = true;
+    const unknown = createId("thread");
+    const host = fakeHost({ ...nothing(), ...away });
+    const retry = interrupted(host);
+    const onGone = vi.fn();
+    const { container } = await mount(host, unknown, { onGone });
+    expect(text(container)).toContain(unsaved);
+    expect(text(container)).not.toContain("deleted");
+    await press(container, "Try again");
+    expect(retry).toHaveBeenCalledOnce();
+    await press(container, "Back");
+    expect(onGone).toHaveBeenCalledOnce();
   });
 });
 
@@ -4960,6 +5092,62 @@ describe("a task", () => {
     await press(container, "Resume");
     expect(host.resumeThreadInputQueue).toHaveBeenCalledWith(workId);
   });
+
+  it("waits out a usage limit in the turn it stopped, and offers Resume once it has reset", async () => {
+    const runId = createId("run");
+    const waiting = said("Include the card fees", null);
+    const limited = (resetAt: string) => {
+      const snapshot = snapshotFor({
+        entries: [
+          said("Reconcile August", runId),
+          ran(runId, {
+            status: "failed",
+            endedAt: at,
+            error: {
+              code: "harness_usage_limit",
+              message: "You've hit your usage limit. Visit https://chatgpt.com/settings/usage.",
+              retryable: false,
+            },
+          }),
+          waiting,
+        ],
+        paused: true,
+        queue: [waitingInput(waiting, workId)],
+        run: null,
+        threadId: workId,
+      });
+      return {
+        ...snapshot,
+        threads: snapshot.threads.map((thread) =>
+          thread.id === workId
+            ? {
+                ...thread,
+                status: "failed" as const,
+                failureCode: "harness_usage_limit",
+                latestRunCompletedAt: at,
+                usageLimitResetAt: resetAt,
+              }
+            : thread,
+        ),
+      };
+    };
+    const host = fakeHost(limited(new Date(Date.now() + 3 * 24 * 60 * 60_000).toISOString()));
+    const { container } = await mount(host, workId);
+    const queued = () =>
+      container.querySelector('[aria-label="Queued messages"]')?.textContent ?? "";
+
+    expect(text(container)).toMatch(/ChatGPT usage limit reachedResets /u);
+    expect(hasButton(container, "Resume at reset")).toBe(true);
+    expect(hasButton(container, "Switch model")).toBe(false);
+    expect(queued()).toContain("Held");
+    expect(queued()).not.toContain("tap Resume");
+    expect(container.querySelector('[aria-label="Resume"]')).toBeNull();
+
+    await act(async () => host.move(limited(new Date(Date.now() - 1_000).toISOString())));
+    expect(hasButton(container, "Resume now")).toBe(true);
+    expect(queued()).toContain("Held. Send a message or tap Resume to go on.");
+    expect(container.querySelector('[aria-label="Resume"]')).not.toBeNull();
+  });
 });
 
 // Ways a finished task's title can fail: the bar drops "Finished" while the
@@ -6593,6 +6781,8 @@ it("hands a new task to its transcript, with the page Ask started it from, witho
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -6653,6 +6843,8 @@ it("becomes the task as Send is pressed, before the Host has made it", async () 
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -6700,6 +6892,8 @@ it("never saves a moment holding neither the words sent nor the message they bec
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -6732,6 +6926,8 @@ it("resumes New task creation under the same keys when Ask is opened again after
   await drafts.writeDraftPlaces(deploymentId, userId, newTaskDraftKey(newDraftId), [included]);
   const draw = () => (
     <NewTaskPane
+      groupId={null}
+      onGroup={() => undefined}
       autoFocus={false}
       deploymentId={deploymentId}
       hostClient={host.client}
@@ -6780,6 +6976,8 @@ it("says beside the held message when this phone couldn't queue it, and Retry ha
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -6823,6 +7021,8 @@ it.each(["replacement login", "interrupted cleanup"] as const)(
     const onStarted = vi.fn(() => true);
     const draw = () => (
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -6872,6 +7072,8 @@ it("doesn't start a new task offline, says so above the composer and keeps the d
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -6909,6 +7111,9 @@ it("says a refused Home draft isn't saved, before and after the computer answers
   });
   await drafts.load();
   harness.drafts = drafts;
+  const online = snapshotFor({ entries: [], run: null, threadId: workId });
+  const host = fakeHost({ ...online, connection: "offline", network: "offline" });
+  harness.activeHost = host.client;
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -6916,12 +7121,13 @@ it("says a refused Home draft isn't saved, before and after the computer answers
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
-        hostClient={null}
+        hostClient={host.client}
         onStarted={() => false}
         deploymentId={deploymentId}
         avoidKeyboard={false}
-        savedUserId={userId}
       />,
     ),
   );
@@ -6938,19 +7144,7 @@ it("says a refused Home draft isn't saved, before and after the computer answers
   ).toBe("Book the flights for Friday");
   expect(text(container)).toContain("Couldn't save this draft on this device.");
 
-  const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
-  harness.activeHost = host.client;
-  await act(async () =>
-    root.render(
-      <NewTaskPane
-        autoFocus={false}
-        deploymentId={deploymentId}
-        hostClient={host.client}
-        onStarted={() => false}
-        avoidKeyboard={false}
-      />,
-    ),
-  );
+  host.move(online);
   await settle();
   expect(text(container)).toContain("Couldn't save this draft on this device.");
   files.full = false;
@@ -6989,6 +7183,8 @@ describe("a new task Ask started", () => {
     await act(async () =>
       root.render(
         <NewTaskPane
+          groupId={null}
+          onGroup={() => undefined}
           autoFocus={false}
           deploymentId={deploymentId}
           hostClient={host.client}
@@ -7096,6 +7292,8 @@ describe("a new task Ask started", () => {
       root.render(
         <VoiceContext value={voice.controller}>
           <NewTaskPane
+            groupId={null}
+            onGroup={() => undefined}
             autoFocus={false}
             deploymentId={deploymentId}
             hostClient={host.client}
@@ -7739,4 +7937,85 @@ it("reserves pillRowClearance above the transcript only while the connection is 
   await mount(interrupted, workId);
   const interruptedTop = flatten(harness.list?.contentContainerStyle)["paddingTop"] as number;
   expect(interruptedTop).toBeGreaterThan(connectedTop + 30);
+});
+
+describe("offline consumers after a cold launch", () => {
+  async function offline() {
+    const { offlineAttachment } = await import("../../test-support/offline-attachment.js");
+    const f = await offlineAttachment();
+    await f.client.waitForInitialShell();
+    return { ...f, host: f.selection().hostClient! };
+  }
+  it("opens a remote link and settles Opening without preconnecting", async () => {
+    const { openMobileTab } = await import("../browser/open-tab.js");
+    const native = await import("../../modules/phone-display/src/preconnect.js");
+    const preconnect = vi.spyOn(native, "preconnectNativeMediaLink");
+    const { host, deploymentId, fetch, openWebSocket, authorization } = await offline();
+    const failed = vi.fn();
+    const dispatch = vi.fn();
+    const address = "https://example.com/";
+    await openMobileTab({
+      hostClient: host,
+      deploymentId,
+      address,
+      failed,
+      target: { kind: "page", url: address, profileId: createId("browserProfile") },
+      navigation: {
+        dispatch,
+        getState: () => ({
+          key: "stack",
+          routes: [{ key: "opening", ...dispatch.mock.calls[0]![0] }],
+        }),
+      } as never,
+    });
+    expect(dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: "POP", source: "opening" }),
+    );
+    expect(failed).toHaveBeenCalledOnce();
+    expect(preconnect).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(openWebSocket).not.toHaveBeenCalled();
+    expect(authorization).not.toHaveBeenCalled();
+  });
+  it("mounts a media surface without opening a native link", async () => {
+    const { MobileMediaSurface } = await import("../browser/mobile-media-surface.js");
+    const { host, fetch, openWebSocket, authorization } = await offline();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <MobileMediaSurface
+          hostClient={host}
+          target={null}
+          active
+          mode="watch"
+          upscale
+          cornerRadius={0}
+          onState={() => {}}
+        />,
+      ),
+    );
+    expect(container.childElementCount).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(openWebSocket).not.toHaveBeenCalled();
+    expect(authorization).not.toHaveBeenCalled();
+  });
+  it("queues Send in the published client's outbox", async () => {
+    const { client, host, threadId, fetch, openWebSocket, authorization } = await offline();
+    harness.activeHost = host;
+    const { container } = await mount({ client: host }, threadId, { drafts: client.drafts });
+    await focus(container);
+    await type(container, "Message", "Offline reply");
+    await press(container, "Send message");
+    expect(hostMessageOutbox(host)!.getSnapshot().messages).toMatchObject([
+      {
+        command: { threadId, content: [{ type: "text", text: "Offline reply" }] },
+        attempted: false,
+      },
+    ]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(openWebSocket).not.toHaveBeenCalled();
+    expect(authorization).not.toHaveBeenCalled();
+  });
 });

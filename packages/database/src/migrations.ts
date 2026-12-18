@@ -151,6 +151,8 @@ export { unifiedPhonesMigrationName } from "./unified-phones-migration.js";
 import { applyTaskGroupOrder, taskGroupOrderMigrationName } from "./task-group-order-migration.js";
 import { applyTaskGroups, taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskGroupOrderMigrationName } from "./task-group-order-migration.js";
+export const usageLimitRecoveryMigrationName = "0221_usage_limit_recovery";
+export const messagePhaseMigrationName = "0222_message_phase";
 export { taskGroupsMigrationName } from "./task-groups-migration.js";
 export { taskArrangementMigrationName } from "./task-arrangement-migration.js";
 export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
@@ -1726,6 +1728,68 @@ export function migrationProvider(options?: {
               },
               [taskGroupsMigrationName]: { up: applyTaskGroups },
               [taskGroupOrderMigrationName]: { up: applyTaskGroupOrder },
+              [usageLimitRecoveryMigrationName]: {
+                async up(database) {
+                  await sql`
+                    alter table threads add column usage_limit_reset_at timestamptz;
+                    alter table threads add column failure_provider_code text;
+                    alter table threads add column limit_recovery jsonb;
+                    create index if not exists threads_usage_limit_recovery_idx
+                      on threads (environment_id, harness_instance_id, usage_limit_reset_at)
+                      where removed_at is null and done_at is null and status = 'failed'
+                        and failure_code = 'harness_usage_limit';
+                    alter table personal_settings
+                      add column usage_limit_recovery jsonb not null default '{"autoResume":false}'::jsonb;
+                    with retired as (
+                      update requests
+                      set status = 'declined',
+                          resolved_at = now(),
+                          response = '{"kind":"external","value":{"decision":"declined"}}'::jsonb
+                      where status = 'pending'
+                        and settlement->>'subjectKind' = 'home-auth'
+                        and settlement->>'authReason' = 'usage-limit'
+                      returning id, originating_thread_id
+                    ),
+                    dropped_attention as (
+                      delete from personal_attention
+                      where kind = 'request'
+                        and request_id in (select id from retired)
+                      returning id
+                    ),
+                    updated_threads as (
+                      update threads
+                      set pending_request_count = (
+                        select count(*)::int
+                        from requests
+                        where originating_thread_id = threads.id and status = 'pending'
+                          -- This statement still reads the retired ones as pending.
+                          and requests.id not in (select id from retired)
+                      )
+                      where id in (select originating_thread_id from retired)
+                      returning id
+                    )
+                    update client_sync_state
+                    set pending_request_count = listed.count,
+                        needs_you_count = listed.count,
+                        epoch = gen_random_uuid()
+                    from (
+                      select count(*)::int as count
+                      from personal_attention
+                      where kind = 'request'
+                        and id not in (select id from dropped_attention)
+                    ) listed
+                    where exists (select 1 from retired);
+                  `.execute(database);
+                },
+              },
+              [messagePhaseMigrationName]: {
+                async up(database) {
+                  await sql`
+                    alter table messages add column if not exists phase text
+                      check (phase in ('commentary', 'partial_answer', 'final_answer'));
+                  `.execute(database);
+                },
+              },
             }
           : {}),
       };

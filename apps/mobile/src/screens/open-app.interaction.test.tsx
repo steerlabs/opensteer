@@ -67,6 +67,13 @@ vi.mock("@react-navigation/native", () => ({
     replace: (name: string, params: object) => ({ type: "REPLACE", payload: { name, params } }),
   },
 }));
+vi.mock("./deployment-gate.js", async () =>
+  (await import("../../test-support/gate-mocks.js")).deploymentGate(() => state.host),
+);
+vi.mock(
+  "../ui/route-gate.js",
+  async () => (await import("../../test-support/gate-mocks.js")).routeGate,
+);
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({
     selection: {

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "apps": [
+    {
+      "id": "google-calendar-mcp",
+      "directory": "experiments/google-calendar-review",
+      "auth": [
+        {
+          "kind": "oauth2",
+          "method": "oauth"
+        }
+      ],
+      "replaces": "google-calendar"
+    }
+  ],
+  "remove": [
+    {
+      "id": "youcom",
+      "keep": "yousearch",
+      "reason": "youcom's OpenAPI contents.json spec currently returns HTTP 404; keep working yousearch as the single You.com entry until upstream is repaired"
+    }
+  ]
+}
