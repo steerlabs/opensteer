@@ -106,8 +106,9 @@ function PlaceName({
 function GroupName({ group, groups, hostClient, name, onGroup }: NameProps) {
   const toast = useToast();
   const groupId = group?.id ?? null;
-  // Moves on with every group the task is put in, here or elsewhere, even the one it left, with
-  // every group asked for, and when the line goes: only the last of them stands.
+  // Moves on with every group chosen here, even the one the task is in, every group it is put in
+  // elsewhere, even the one it left, every group asked for, and when the line goes: only the last
+  // of them stands.
   const turn = useRef(0);
   useLayoutEffect(
     () => () => {
@@ -133,6 +134,10 @@ function GroupName({ group, groups, hostClient, name, onGroup }: NameProps) {
       if (outcome.kind === "confirmed" && turn.current === asked) choose.current(outcome.value);
     });
   };
+  const put = (id: string | null) => {
+    turn.current += 1;
+    if (id !== groupId) onGroup(id);
+  };
   return (
     <PlaceName className={group ? "" : "is-none"} label={`Group: ${name}`} name={name}>
       {(anchor, close) => (
@@ -141,7 +146,7 @@ function GroupName({ group, groups, hostClient, name, onGroup }: NameProps) {
           groupId={groupId}
           groups={groups ?? []}
           onClose={close}
-          onGroup={onGroup}
+          onGroup={put}
           onMake={make}
         />
       )}
@@ -175,7 +180,7 @@ function GroupMenu({
         groups={groups}
         onChoose={(id) => {
           onClose();
-          if (id !== groupId) onGroup(id);
+          onGroup(id);
         }}
         onNewGroup={() => setNaming(true)}
       />

@@ -312,6 +312,15 @@ describe("where a new task goes", () => {
     await act(async () => made[3]!(groups.sales));
     await settle();
     expect(line()).toMatch(/^In Sales on /u);
+
+    // The group it is in chosen again meanwhile: it stays there.
+    await choose("New group…");
+    await typeName("Ops");
+    await click(element(".group-name button"));
+    await choose("Sales");
+    await act(async () => made[4]!(groups.hiring));
+    await settle();
+    expect(line()).toMatch(/^In Sales on /u);
   });
 
   it("brings back the conversation it stands for, hidden beside a page", async () => {
