@@ -372,8 +372,8 @@ async function versioned(f: Awaited<ReturnType<typeof fixture>>, servers: readon
     for (const [index, server] of servers.entries())
       await sql`insert into plugin_versions (plugin_id, version, server, created_at)
         values (${pluginId}, ${index + 1}, ${JSON.stringify(server)}::jsonb, now())`.execute(tx);
-    await sql`insert into plugin_servers (plugin_id, computer_id, version, generation, desired_state)
-      values (${pluginId}, ${f.home.runnerId}, ${servers.length}, ${servers.length}, 'stopped')`.execute(
+    await sql`insert into plugin_servers (installation_id, plugin_id, computer_id, version, generation, desired_state)
+      values (${pluginId}, ${pluginId}, ${f.home.runnerId}, ${servers.length}, ${servers.length}, 'stopped')`.execute(
       tx,
     );
   });

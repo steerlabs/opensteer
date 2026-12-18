@@ -1,20 +1,11 @@
 import { sql, type Kysely } from "kysely";
 export const pluginInstallationsMigrationName = "0222_plugin_installations_contract";
 
+// Contract: rollback past 0222 is unsupported. Earlier Homes upsert by plugin_id,
+// which no longer identifies a server once a plugin can run on several computers.
 export async function applyPluginInstallations(database: Kysely<unknown>) {
   // The first installation keeps the plugin ID. Existing attempts (resource_id), provider
   // aliases, sealed records and saved operations therefore need no translation.
-  await sql
-    .raw(
-      `
-create function opensteer_default_installation() returns trigger language plpgsql as $$
-begin
-  new.installation_id := coalesce(new.installation_id, new.plugin_id);
-  return new;
-end $$;
-`,
-    )
-    .execute(database);
   for (const table of [
     "plugin_servers",
     "plugin_server_tools",
@@ -27,8 +18,6 @@ end $$;
       alter table ${table} add column installation_id text;
       update ${table} set installation_id = plugin_id;
       alter table ${table} alter column installation_id set not null;
-      create trigger default_installation before insert on ${table}
-        for each row execute function opensteer_default_installation();
     `,
       )
       .execute(database);

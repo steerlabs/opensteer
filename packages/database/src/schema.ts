@@ -2458,7 +2458,7 @@ export interface DatabaseSchema {
   plugins: PluginTable;
   pluginVersions: PluginVersionTable;
   pluginServers: Omit<AppServerTable, "appId" | "port"> & {
-    installationId: Generated<string>;
+    installationId: string;
     accessRule: Generated<import("@opensteer/core").AccessDecision | null>;
     accessLevel: Generated<import("@opensteer/core").ResourceAccessLevel | null>;
     accessTools: Generated<string[] | null>;
@@ -2528,14 +2528,14 @@ export interface DatabaseSchema {
     createdAt: Timestamp;
   };
   pluginServerSecrets: Omit<IntegrationServerSecretTable, "serverId" | "runnerId"> & {
-    installationId: Generated<string>;
+    installationId: string;
     pluginId: string;
     computerId: RunnerId;
     sealedRecordId: string;
   };
   pluginServerTools: Omit<IntegrationToolTable, "serverId" | "connectionId" | "id"> & {
     id: string;
-    installationId: Generated<string>;
+    installationId: string;
     pluginId: string;
     version: number;
     generation: number;
@@ -2544,7 +2544,7 @@ export interface DatabaseSchema {
     IntegrationToolDefinitionsTable,
     "serverId" | "connectionId"
   > & {
-    installationId: Generated<string>;
+    installationId: string;
     pluginId: string;
     version: number;
     generation: number;
