@@ -1780,6 +1780,7 @@ export interface IntegrationConnectionTable {
   computerAppKey: Generated<string | null>;
   computerRule: Generated<import("@opensteer/core").AccessDecision | null>;
   computerTools: Generated<string[] | null>;
+  builtinOperations: Generated<import("@opensteer/integration-core").ComputerAppOperation[] | null>;
   computerPolicyRevision: Generated<number | null>;
   provider: string;
   integrationServerId: IntegrationServerId | null;

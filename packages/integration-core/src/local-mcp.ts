@@ -122,7 +122,6 @@ export const LocalMcpLaunchViewSchema = z.discriminatedUnion("type", [
     secrets: localMcpSecretList(LocalMcpSecretViewSchema),
   }),
   z.object(localMcpLaunchShapes.http),
-  z.object(localMcpLaunchShapes.builtin),
 ]);
 
 /** The secrets a launch asks its computer's owner for. */

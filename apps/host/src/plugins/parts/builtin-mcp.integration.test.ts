@@ -1,0 +1,192 @@
+import { randomUUID } from "node:crypto";
+import { JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  createDatabase,
+  IntegrationPlatformStore,
+  requireSelfDeviceId,
+  setAccessRule,
+} from "@opensteer/database";
+import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
+import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
+import { RunnerAuxiliaryStreamIdSchema } from "@opensteer/protocol";
+import { expect, it, vi } from "vitest";
+import { accessView } from "../../access/access-view.js";
+import { ComputerAppHub } from "../../computer-apps/computer-app-hub.js";
+import { DeviceService } from "../../devices/device-service.js";
+import { BuiltinMcp } from "./builtin-mcp.js";
+
+it("uses the device's tools across access edits, calls, reconnect and downgrade", async (test) => {
+  const clone = await cloneTestDatabase("host");
+  const db = createDatabase({ connectionString: clone.url });
+  test.onTestFinished(async () => {
+    await db.destroy();
+    await clone.drop();
+  });
+  const { runnerId, userId } = await seedPersonalFixture(db, "/tmp/builtin-mcp");
+  const deviceId = await requireSelfDeviceId(db, runnerId);
+  await db.updateTable("devices").set({ platform: "macos" }).where("id", "=", deviceId).execute();
+  const pluginId = "apple-calendar";
+  const edit = async (rule: "allow" | "ask") => {
+    const idempotencyKey = randomUUID();
+    const change = {
+      kind: "plugin" as const,
+      pluginId,
+      source: { kind: "device" as const, deviceId },
+      rule,
+    };
+    await setAccessRule(
+      db,
+      { type: "access.set", idempotencyKey, change },
+      {
+        ownerUserId: userId,
+        identity: {
+          type: "access.set",
+          idempotencyKey,
+          requestedBy: userId,
+          authoritySource: { kind: "person" },
+          request: { change },
+        },
+      },
+    );
+  };
+  await edit("allow");
+  const hub = new ComputerAppHub({
+    knownDefinitionIds: () => new Set([pluginId]),
+    onChanged: () => {},
+  });
+  const peer = {
+    connection: RunnerAuxiliaryStreamIdSchema.parse("rax_" + randomUUID()),
+    build: "1",
+    capable: true,
+  };
+  vi.spyOn(hub, "builtinPeer").mockImplementation(() => peer);
+  const sent: string[] = [];
+  let code: string | undefined;
+  const opens = vi.spyOn(hub, "openMcpSession").mockImplementation(async (input) => {
+    expect(input.launch.type).toBe("builtin");
+    expect(input.secrets).toEqual({});
+    return {
+      close: async () => {},
+      send: async (payload) => {
+        const message = JSONRPCMessageSchema.parse(payload);
+        if (!("method" in message) || !("id" in message)) return;
+        sent.push(message.method);
+        const result =
+          message.method === "initialize"
+            ? {
+                protocolVersion: "2025-06-18",
+                capabilities: { tools: {} },
+                serverInfo: { name: pluginId, version: peer.build },
+              }
+            : message.method === "tools/list"
+              ? {
+                  tools: [
+                    {
+                      name: "from_device_" + peer.build,
+                      title: "From device",
+                      description: "Read",
+                      inputSchema: { type: "object" },
+                      outputSchema: {
+                        type: "object",
+                        properties: { success: { type: "boolean" } },
+                        required: ["success"],
+                      },
+                      annotations: { readOnlyHint: true },
+                    },
+                  ],
+                }
+              : {
+                  content: [{ type: "text", text: "answer" }],
+                  isError: !!code,
+                  structuredContent: code
+                    ? { error: { code, message: "Allow Calendar.", remedy: "calendars" } }
+                    : { success: true },
+                };
+        input.onmessage({ id: message.id, jsonrpc: "2.0", result });
+      },
+    };
+  });
+  const invoke = vi
+    .spyOn(hub, "send")
+    .mockResolvedValue({ outcome: Promise.resolve({ kind: "ok", value: { legacy: true } }) });
+  const store = new IntegrationPlatformStore(db);
+  const builtins = new BuiltinMcp(db, hub);
+  const service = new DeviceService({
+    builtins,
+    computerApps: hub,
+    store,
+    definitions: deviceDefinitions,
+    servers: { endRun: () => {} },
+    onConnectionsChanged: () => {},
+    listConnections: async () => [],
+    isRunnerConnected: () => true,
+  });
+  const list = store.listCallableTools.bind(store);
+  vi.spyOn(store, "listCallableTools").mockImplementation(() =>
+    list({ kind: "person", ownerUserId: userId }),
+  );
+  const calendar = async () =>
+    (await list({ kind: "person", ownerUserId: userId })).filter(
+      (t) => t.installation.name === pluginId,
+    );
+  const previous = (await calendar())[0]!;
+  const caller = { run: null, agentBindingId: "test", authorize: vi.fn(async () => {}) };
+  await builtins.refresh(runnerId);
+  expect((await calendar()).map((t) => t.tool.name)).toEqual(["from_device_1"]);
+  await edit("ask");
+  expect(await calendar()).toEqual([]);
+  expect(
+    (await accessView(db, userId)).plugins.find((p) => p.pluginId === pluginId)?.tools,
+  ).toEqual([{ name: "from_device_1", title: "From device", readOnly: true }]);
+  await edit("allow");
+  const tool = (await calendar())[0]!;
+  expect(tool.grant.connectionId).toBe(previous.grant.connectionId);
+  const count = opens.mock.calls.length;
+  expect(await service.callTool(tool, {}, caller)).toMatchObject({
+    structuredContent: { success: true },
+  });
+  code = "permission-required";
+  expect(await service.callTool(tool, {}, caller)).toMatchObject({
+    isError: true,
+    content: [{ text: "Allow Calendar on Hosting computer." }],
+  });
+  code = "invalid-arguments";
+  expect(await service.callTool(tool, {}, caller)).toMatchObject({
+    isError: true,
+    content: [{ text: "Allow Calendar." }],
+  });
+  expect(caller.authorize).toHaveBeenCalledTimes(3);
+  await expect(
+    service.callTool(
+      tool,
+      {},
+      {
+        ...caller,
+        authorize: async () => {
+          throw new Error("revoked");
+        },
+      },
+    ),
+  ).rejects.toThrow("revoked");
+  expect(sent.filter((m) => m === "tools/call")).toHaveLength(3);
+  expect(opens).toHaveBeenCalledTimes(count);
+  expect(invoke).not.toHaveBeenCalled();
+  peer.build = "2";
+  peer.connection = RunnerAuxiliaryStreamIdSchema.parse("rax_" + randomUUID());
+  await builtins.refresh(runnerId);
+  expect((await calendar()).map((t) => t.tool.name)).toEqual(["from_device_2"]);
+  expect(sent.filter((m) => m === "tools/list")).toHaveLength(count * 2);
+  peer.capable = false;
+  await builtins.refresh(runnerId);
+  expect(opens).toHaveBeenCalledTimes(count * 2);
+  expect((await calendar()).map((t) => t.tool.name)).toContain(previous.tool.name);
+  const legacy = (await calendar()).find((t) => t.tool.name === "list_calendars")!;
+  expect(await service.callTool(legacy, {}, caller)).toMatchObject({
+    structuredContent: { legacy: true },
+  });
+  expect(invoke).toHaveBeenCalledWith(
+    expect.objectContaining({ operation: "list_calendars", contract: expect.any(String) }),
+  );
+  hub.close();
+});

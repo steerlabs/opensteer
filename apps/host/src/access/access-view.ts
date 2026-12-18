@@ -111,19 +111,28 @@ export async function accessView(
           ids.push(def.id);
           const row = local.find((r) => r.integrationDefinitionId === def.id);
           const own = row?.computerRule ?? null;
-          const plugin = plugins.get(def.id) ?? {
+          const plugin: AccessPluginView = plugins.get(def.id) ?? {
             pluginId: def.id,
             name: def.name,
             icon: null,
             fromDevice: true,
             revision,
             sources: [],
-            tools: def.config.operations.map((op) => ({
+            tools: [],
+          };
+          plugin.tools ??= [];
+          for (const op of row?.builtinOperations ?? def.config.operations) {
+            const existing = plugin.tools.find((tool) => tool.name === op.name);
+            if (existing) {
+              if (op.effect === "write") existing.readOnly = false;
+              continue;
+            }
+            plugin.tools.push({
               name: op.name,
               title: op.title,
               readOnly: op.effect === "read",
-            })),
-          };
+            });
+          }
           const permission =
             def.id === "apple-calendar"
               ? permissions.calendars
