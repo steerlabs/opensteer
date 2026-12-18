@@ -84,6 +84,7 @@
         "scripts/mac-app-tree.py",
         "scripts/install.sh",
         "apps/desktop/native/computer-use/Tests/Fixtures/helper-wire.json",
+        "apps/desktop/native/apple-data-helper/Sources/AppleDataHelperKit/Resources/apple-messages-tools.json",
         "apps/desktop/native/apple-data-helper/Tests/Fixtures/apple-data-wire.json",
         "apps/desktop/native/passwords/Tests/Fixtures/passwords-wire.json",
         "packages/core/src/fixtures/notification-preview-v1.json",
