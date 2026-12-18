@@ -25,7 +25,6 @@ public final class HelperService: IPCServerDelegate {
 
   private let plane: DataPlane
   private let imessage: IMessageChannel
-  private let tools: [String: [PluginTool]]
   private let version: String
   private let now: () -> Date
   private let terminate: @MainActor () -> Void
@@ -45,14 +44,12 @@ public final class HelperService: IPCServerDelegate {
   private var ended = false
 
   init(
-    plane: DataPlane, imessage: IMessageChannel,
-    tools: [String: [PluginTool]] = BuiltinPlugins.standardTools, version: String,
+    plane: DataPlane, imessage: IMessageChannel, version: String,
     now: @escaping () -> Date = { Date() },
     terminate: @escaping @MainActor () -> Void
   ) {
     self.plane = plane
     self.imessage = imessage
-    self.tools = tools
     self.version = version
     self.now = now
     self.terminate = terminate
@@ -204,15 +201,10 @@ public final class HelperService: IPCServerDelegate {
         restartForGrant("Checking Full Disk Access again in a fresh process.")
       }
       return .success(id: request.id, result: DataStatusResult(grants: grants))
-    case "data.invoke":
-      let params = try request.decodeParams(DataInvokeParams.self)
-      return .success(
-        id: request.id,
-        result: DataInvokeResult(value: try await plane.invoke(params, budget: budget)))
     case "plugins.mcp":
       let params = try request.decodeParams(PluginsMcpParams.self)
       let responder = PluginMCPResponder(
-        host: BuiltinPlugins(plane: plane, tools: tools, budget: budget), serverVersion: version)
+        host: BuiltinPlugins(plane: plane, budget: budget), serverVersion: version)
       return .success(
         id: request.id,
         result: PluginsMcpResult(

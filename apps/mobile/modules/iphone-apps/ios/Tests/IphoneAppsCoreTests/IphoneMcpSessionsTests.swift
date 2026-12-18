@@ -209,7 +209,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     overrides: [String: any DataProvider] = [:]
   ) -> [String: any DataProvider] {
     var map: [String: any DataProvider] = Dictionary(
-      uniqueKeysWithValues: InvokeRules.apps.map { ($0, StubProvider()) }
+      uniqueKeysWithValues: PluginRules.apps.map { ($0, StubProvider()) }
     )
     for (key, provider) in overrides {
       map[key] = provider
@@ -282,29 +282,30 @@ final class IphoneMcpSessionsTests: XCTestCase {
     XCTAssertEqual(integrations["protocolVersion"] as? Int, 2)
   }
 
-  func testBuiltinToolTablesAlignWithInvokeRulesForAllFiveKeys() throws {
+  func testBuiltinToolTablesAlignWithPluginRulesForAllFiveKeys() throws {
     XCTAssertEqual(
-      InvokeRules.apps,
+      PluginRules.apps,
       ["apple-calendar", "apple-contacts", "apple-reminders", "iphone-location", "iphone-photos"]
     )
-    for app in InvokeRules.apps {
-      let tools = try XCTUnwrap(InvokeRules.tools(for: app), "Missing tools for \(app)")
-      let operations = InvokeRules.operations(app)
-      XCTAssertEqual(Set(tools.map(\.name)), Set(operations.keys), app)
+    for app in PluginRules.apps {
+      let tools = try XCTUnwrap(PluginRules.tools(for: app), "Missing tools for \(app)")
+      let operations = PluginRules.operations(app)
+      XCTAssertFalse(tools.isEmpty, app)
+      XCTAssertEqual(tools.map(\.name), operations.map(\.name), app)
       for tool in tools {
-        let effect = try XCTUnwrap(InvokeRules.effect(app, tool.name), "\(app).\(tool.name)")
+        let effect = try XCTUnwrap(PluginRules.effect(app, tool.name), "\(app).\(tool.name)")
         XCTAssertEqual(tool.readOnly, effect == .read, "\(app).\(tool.name)")
       }
     }
-    XCTAssertNil(InvokeRules.tools(for: "apple-messages"))
-    XCTAssertNil(InvokeRules.tools(for: "unknown-plugin"))
+    XCTAssertNil(PluginRules.tools(for: "apple-messages"))
+    XCTAssertNil(PluginRules.tools(for: "unknown-plugin"))
   }
 
   func testOpenAcceptedForAllFiveBuiltinKeysAndRefusedForNonBuiltinOrUnknown() throws {
     let harness = try makeHarness()
 
     // Every one of the five built-in keys opens cleanly.
-    for key in InvokeRules.apps {
+    for key in PluginRules.apps {
       let sessionId = UUID().uuidString.lowercased()
       let reply = try harness.sessions.open(
         openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": key]),
@@ -528,7 +529,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let calendarError = try XCTUnwrap(
       (calendarResult["structuredContent"] as? [String: Any])?["error"] as? [String: Any]
     )
-    let expectedCalendarStatus = InvokeRules.permissionStatus(.writeOnly, app: "apple-calendar")
+    let expectedCalendarStatus = PluginRules.permissionStatus(.writeOnly, app: "apple-calendar")
     XCTAssertEqual(calendarError["code"] as? String, "permission-required")
     XCTAssertEqual(calendarError["message"] as? String, expectedCalendarStatus.detail)
     XCTAssertEqual(calendarError["remedy"] as? String, expectedCalendarStatus.remedy)
@@ -558,7 +559,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let locationError = try XCTUnwrap(
       (((locationReply["message"] as? [String: Any])?["result"] as? [String: Any])?["structuredContent"] as? [String: Any])?["error"] as? [String: Any]
     )
-    let expectedLocationStatus = InvokeRules.permissionStatus(.notDetermined, app: "iphone-location")
+    let expectedLocationStatus = PluginRules.permissionStatus(.notDetermined, app: "iphone-location")
     XCTAssertEqual(locationError["code"] as? String, "permission-required")
     XCTAssertEqual(locationError["message"] as? String, expectedLocationStatus.detail)
     XCTAssertNil(locationError["remedy"])
@@ -634,7 +635,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
     )
     XCTAssertEqual(writeErr["code"] as? String, "outcome-unknown")
 
-    // Concurrency cap of 4 is shared between invoke and MCP
+    // Concurrency cap of 4 calls at once
     let started = expectation(description: "4 calls admitted")
     started.expectedFulfillmentCount = 4
     let blocker = BlockingProvider(started: started)
@@ -646,23 +647,7 @@ final class IphoneMcpSessionsTests: XCTestCase {
       gateGeneration: capHarness.gate.generation
     )
     var tasks: [Task<[String: Any]?, Never>] = []
-    // 2 via legacy invoke + 2 via MCP = 4 in flight
-    for i in 0..<2 {
-      let invokeFrame = capHarness.fence.fields.merging([
-        "type": "host.integrations.invoke",
-        "requestId": "req-\(i)",
-        "definitionId": "apple-calendar",
-        "operation": "list_calendars",
-        "contract": InvokeRules.contract("apple-calendar", "list_calendars")!,
-        "access": "read",
-        "arguments": [String: Any](),
-        "timeoutMs": 30_000,
-      ]) { _, new in new }
-      tasks.append(Task {
-        await capHarness.dispatch.run(invokeFrame, fence: capHarness.fence, receivedAt: 0, permission: .granted, deviceName: "Test iPhone")
-      })
-    }
-    for i in 0..<2 {
+    for i in 0..<4 {
       let msg = messageFrame(capHarness.fence, sessionId: capSession, message: [
         "jsonrpc": "2.0", "id": i, "method": "tools/call", "params": ["name": "list_calendars"],
       ])
@@ -934,68 +919,17 @@ final class IphoneMcpSessionsTests: XCTestCase {
     XCTAssertNil(staleMsg)
   }
 
-  func testLegacyInvokePathStillBehavesAsBefore() async throws {
-    let calendarProvider = StubProvider { operation, arguments, _ in
-      if operation == "list_events" && arguments["bad"] != nil {
-        throw IphoneArgumentsError("Bad event argument.")
-      }
-      return .object(["ok": .bool(true), "op": .string(operation)])
-    }
-    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": calendarProvider]))
-
-    func invoke(
-      requestId: String,
-      operation: String,
-      contract: String? = nil,
-      access: String = "read-write",
-      arguments: [String: Any] = [:],
-      permission: IphonePermission = .granted
-    ) async -> [String: Any]? {
-      let frame = harness.fence.fields.merging([
-        "type": "host.integrations.invoke",
-        "requestId": requestId,
-        "definitionId": "apple-calendar",
-        "operation": operation,
-        "contract": contract ?? InvokeRules.contract("apple-calendar", operation)!,
-        "access": access,
-        "arguments": arguments,
-        "timeoutMs": 30_000,
-      ]) { _, new in new }
-      return await harness.dispatch.run(
-        frame,
-        fence: harness.fence,
-        receivedAt: harness.clock.now(),
-        permission: permission,
-        deviceName: "Test iPhone"
-      )
-    }
-
-    // Success
-    let okRaw = await invoke(requestId: "r-ok", operation: "list_calendars")
-    let ok = try XCTUnwrap(okRaw)
-    XCTAssertEqual((ok["result"] as? [String: Any])?["kind"] as? String, "ok")
-
-    // Contract mismatch -> unsupported
-    let badContractRaw = await invoke(requestId: "r-contract", operation: "list_calendars", contract: "wrong-digest")
-    let badContract = try XCTUnwrap(badContractRaw)
-    XCTAssertEqual((badContract["result"] as? [String: Any])?["code"] as? String, "unsupported")
-
-    // Read access on write -> failed ("This app is read only.")
-    let readOnlyRaw = await invoke(requestId: "r-ro", operation: "create_event", access: "read")
-    let readOnly = try XCTUnwrap(readOnlyRaw)
-    XCTAssertEqual((readOnly["result"] as? [String: Any])?["code"] as? String, "failed")
-    XCTAssertEqual((readOnly["result"] as? [String: Any])?["message"] as? String, "This app is read only.")
-
-    // Permission missing -> permission-required
-    let deniedRaw = await invoke(requestId: "r-perm", operation: "list_calendars", permission: .denied)
-    let denied = try XCTUnwrap(deniedRaw)
-    XCTAssertEqual((denied["result"] as? [String: Any])?["code"] as? String, "permission-required")
-
-    // IphoneArgumentsError -> invalid-arguments
-    let badArgsRaw = await invoke(requestId: "r-args", operation: "list_events", arguments: ["bad": true])
-    let badArgs = try XCTUnwrap(badArgsRaw)
-    XCTAssertEqual((badArgs["result"] as? [String: Any])?["code"] as? String, "invalid-arguments")
-    XCTAssertEqual((badArgs["result"] as? [String: Any])?["message"] as? String, "Bad event argument.")
+  func testInvokeFromAnOlderHomeIsToldToUpdate() throws {
+    let harness = try makeHarness()
+    let refused = IphoneWire.invokeRefused(harness.fence, requestId: "r-old")
+    XCTAssertEqual(refused["type"] as? String, "runner.integrations.result")
+    XCTAssertEqual(refused["requestId"] as? String, "r-old")
+    XCTAssertEqual(refused["auxiliaryStreamId"] as? String, harness.fence.fields["auxiliaryStreamId"] as? String)
+    let result = try XCTUnwrap(refused["result"] as? [String: Any])
+    XCTAssertEqual(result["kind"] as? String, "error")
+    XCTAssertEqual(result["code"] as? String, "unsupported")
+    XCTAssertEqual(result["message"] as? String, "Update Opensteer on your main computer.")
+    XCTAssertNoThrow(try FrameDecoder.encode(refused))
   }
 
   func testCloseDuringPermissionResolutionPreventsWriteAndConfirmsClose() async throws {

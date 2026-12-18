@@ -4,12 +4,14 @@ import OpensteerAppleData
 
 @testable import AppleDataHelperKit
 
-/// Every way one `data.invoke` can be refused before or after it reaches an
-/// app, written before the data plane: the helper checks what the Host
-/// resolved on the call itself rather than trusting every hop before it.
+/// Every way one operation can be refused before or after it reaches an app:
+/// the helper holds the grants, so it checks them on the call itself.
 final class DataPlaneTests: XCTestCase {
-  private let readContract = String(repeating: "r", count: 43)
-  private let writeContract = String(repeating: "w", count: 43)
+  private func tool(_ name: String, readOnly: Bool) -> PluginTool {
+    PluginTool(
+      name: name, title: name, description: name,
+      inputSchema: .object(["type": .string("object")]), readOnly: readOnly)
+  }
 
   /// Reads need Full Disk Access and changes need Automation, as Messages'
   /// do, so each operation is held to its own grant.
@@ -22,12 +24,7 @@ final class DataPlaneTests: XCTestCase {
     provider: FakeDataProvider = FakeDataProvider()
   ) -> DataPlane {
     DataPlane(
-      contracts: [
-        "fake-app": [
-          "read_thing": DataOperationContract(contract: readContract, effect: .read),
-          "write_thing": DataOperationContract(contract: writeContract, effect: .write),
-        ]
-      ],
+      tools: ["fake-app": [tool("read_thing", readOnly: true), tool("write_thing", readOnly: false)]],
       grants: ["fake-app": DataAppGrants(read: [.fullDiskAccess], write: [.automation])],
       providers: ["fake-app": provider],
       grantReader: reader
@@ -40,28 +37,12 @@ final class DataPlaneTests: XCTestCase {
     )
   }
 
-  private func invocation(
-    definitionId: String = "fake-app",
-    operation: String = "read_thing",
-    contract: String? = nil,
-    effect: DataEffect = .read,
-    access: DataAccess = .read
-  ) -> DataInvokeParams {
-    DataInvokeParams(
-      access: access,
-      arguments: [:],
-      contract: contract ?? (effect == .read ? readContract : writeContract),
-      definitionId: definitionId,
-      effect: effect,
-      operation: operation
-    )
-  }
-
   private func refusal(
-    _ plane: DataPlane, _ params: DataInvokeParams
+    _ plane: DataPlane, _ operation: String = "read_thing", of app: String = "fake-app"
   ) async -> HelperError? {
     do {
-      _ = try await plane.invoke(params, budget: .unlimited)
+      _ = try await plane.run(
+        operation, of: app, arguments: [:], scratchDirectory: nil, budget: .unlimited)
       return nil
     } catch let error as HelperError {
       return error
@@ -74,22 +55,17 @@ final class DataPlaneTests: XCTestCase {
   func testMessagesReadsRequireContactsButWritesOnlyRequireAutomation() async {
     let provider = FakeDataProvider()
     func messages(_ contacts: DataGrantState) -> DataPlane {
-      DataPlane(contracts: DataContracts.operations, grants: DataContracts.grants,
+      DataPlane(tools: BuiltinPlugins.standardTools, grants: DataPlane.standardGrants,
         providers: ["apple-messages": provider],
         grantReader: FakeGrants([.fullDiskAccess: .granted, .contacts: contacts, .automation: .granted]))
     }
-    func request(_ operation: String, _ effect: DataEffect) -> DataInvokeParams {
-      invocation(definitionId: "apple-messages", operation: operation,
-        contract: DataContracts.operations["apple-messages"]![operation]!.contract,
-        effect: effect, access: .readWrite)
-    }
-    let denied = await refusal(messages(.requestable), request("query_messages", .read))
+    let denied = await refusal(messages(.requestable), "query_messages", of: "apple-messages")
     XCTAssertEqual(denied?.code, .permissionRequired)
     XCTAssertEqual(denied?.message, DataPlane.permissionSentence(.contacts))
     XCTAssertEqual(provider.calls, 0)
-    let allowed = await refusal(messages(.granted), request("query_messages", .read))
+    let allowed = await refusal(messages(.granted), "query_messages", of: "apple-messages")
     XCTAssertNil(allowed)
-    let written = await refusal(messages(.denied), request("send_message", .write))
+    let written = await refusal(messages(.denied), "send_message", of: "apple-messages")
     XCTAssertNil(written)
     XCTAssertEqual(provider.calls, 2)
   }
@@ -97,62 +73,34 @@ final class DataPlaneTests: XCTestCase {
   func testReadGrantOrderAndRestartTakePrecedence() async {
     let provider = FakeDataProvider()
     func subject(_ reader: FakeGrants) -> DataPlane {
-      DataPlane(contracts: ["fake-app": ["read_thing": DataOperationContract(contract: readContract, effect: .read)]],
+      DataPlane(tools: ["fake-app": [tool("read_thing", readOnly: true)]],
         grants: ["fake-app": DataAppGrants(read: [.fullDiskAccess, .contacts], write: [.automation])],
         providers: ["fake-app": provider], grantReader: reader)
     }
     let reader = FakeGrants([.fullDiskAccess: .denied, .contacts: .requestable])
-    let denied = await refusal(subject(reader), invocation())
+    let denied = await refusal(subject(reader))
     XCTAssertEqual(denied?.message, DataPlane.permissionSentence(.fullDiskAccess))
     XCTAssertEqual(reader.askedAbout, [.fullDiskAccess, .contacts])
     let restart = await refusal(subject(FakeGrants(
-      [.fullDiskAccess: .denied, .contacts: .denied], restarting: [.contacts])), invocation())
+      [.fullDiskAccess: .denied, .contacts: .denied], restarting: [.contacts])))
     XCTAssertEqual(restart?.message, DataPlane.restartingSentence)
     XCTAssertEqual(provider.calls, 0)
   }
 
   func testAnAppThisHelperDoesNotServeIsUnsupported() async {
-    let error = await refusal(plane(), invocation(definitionId: "other-app"))
+    let error = await refusal(plane(), of: "other-app")
     XCTAssertEqual(error?.code, .unsupported)
   }
 
   func testAnOperationTheAppDoesNotHaveIsUnsupported() async {
-    let error = await refusal(plane(), invocation(operation: "delete_everything"))
+    let error = await refusal(plane(), "delete_everything")
     XCTAssertEqual(error?.code, .unsupported)
-  }
-
-  func testAContractFromAnotherVersionIsRefusedBeforeTheApp() async {
-    let provider = FakeDataProvider()
-    let error = await refusal(
-      plane(provider: provider), invocation(contract: String(repeating: "x", count: 43)))
-    XCTAssertEqual(error?.code, .unsupported)
-    XCTAssertEqual(error?.message, "This operation comes from a different Opensteer version.")
-    XCTAssertEqual(provider.calls, 0)
-  }
-
-  func testAnEffectThatDisagreesWithTheContractIsRefused() async {
-    let provider = FakeDataProvider()
-    let error = await refusal(
-      plane(provider: provider),
-      invocation(operation: "read_thing", contract: readContract, effect: .write,
-        access: .readWrite))
-    XCTAssertEqual(error?.code, .unsupported)
-    XCTAssertEqual(provider.calls, 0)
-  }
-
-  func testAWriteUnderReadAccessNeverReachesTheApp() async {
-    let provider = FakeDataProvider()
-    let error = await refusal(
-      plane(provider: provider), invocation(operation: "write_thing", effect: .write))
-    XCTAssertEqual(error?.code, .failed)
-    XCTAssertEqual(error?.message, "This app is read only.")
-    XCTAssertEqual(provider.calls, 0)
   }
 
   func testAMissingGrantIsPermissionRequiredAndNeverPrompts() async {
     for state in [DataGrantState.requestable, .denied] {
       let provider = FakeDataProvider()
-      let error = await refusal(plane(grant: state, provider: provider), invocation())
+      let error = await refusal(plane(grant: state, provider: provider))
       XCTAssertEqual(error?.code, .permissionRequired)
       XCTAssertEqual(provider.calls, 0)
     }
@@ -160,18 +108,17 @@ final class DataPlaneTests: XCTestCase {
 
   func testEachOperationIsHeldToTheGrantItsEffectNeeds() async {
     let readsOnly = plane(reads: .granted, writes: .requestable)
-    let read = await refusal(readsOnly, invocation())
+    let read = await refusal(readsOnly)
     XCTAssertNil(read)
-    let write = invocation(operation: "write_thing", effect: .write, access: .readWrite)
-    let refused = await refusal(readsOnly, write)
+    let refused = await refusal(readsOnly, "write_thing")
     XCTAssertEqual(refused?.code, .permissionRequired)
     XCTAssertEqual(
       refused?.message,
       "Sending in Messages needs macOS Automation permission for Opensteer Apple Data.")
     let writesOnly = plane(reads: .denied, writes: .granted)
-    let written = await refusal(writesOnly, write)
+    let written = await refusal(writesOnly, "write_thing")
     XCTAssertNil(written)
-    let unread = await refusal(writesOnly, invocation())
+    let unread = await refusal(writesOnly)
     XCTAssertEqual(
       unread?.message, "Reading Messages needs macOS Full Disk Access for Opensteer Apple Data.")
   }
@@ -181,7 +128,7 @@ final class DataPlaneTests: XCTestCase {
   /// wait behind it.
   func testAReadAsksMacOSOnlyAboutItsOwnGrant() async {
     let reader = FakeGrants([.fullDiskAccess: .granted, .automation: .requestable])
-    let read = await refusal(plane(reader: reader), invocation())
+    let read = await refusal(plane(reader: reader))
     XCTAssertNil(read)
     XCTAssertEqual(reader.askedAbout, [.fullDiskAccess])
   }
@@ -192,7 +139,7 @@ final class DataPlaneTests: XCTestCase {
   func testAGrantGivenAfterLaunchIsARetryNotAPermissionError() async {
     let provider = FakeDataProvider()
     let error = await refusal(
-      plane(reads: .denied, restarting: [.fullDiskAccess], provider: provider), invocation())
+      plane(reads: .denied, restarting: [.fullDiskAccess], provider: provider))
     XCTAssertEqual(error?.code, .failed)
     XCTAssertEqual(
       error?.message, "Opensteer Apple Data is restarting to finish setup. Try again in a moment.")
@@ -209,7 +156,7 @@ final class DataPlaneTests: XCTestCase {
         .fullDiskAccess: .denied, .reminders: .denied,
       ],
       discovering: [.fullDiskAccess])
-    let error = await refusal(plane(reader: reader, provider: provider), invocation())
+    let error = await refusal(plane(reader: reader, provider: provider))
     XCTAssertEqual(error?.code, .failed)
     XCTAssertEqual(
       error?.message, "Opensteer Apple Data is restarting to finish setup. Try again in a moment.")
@@ -219,36 +166,34 @@ final class DataPlaneTests: XCTestCase {
   /// A grant macOS will not report yet is the app's to settle before it acts.
   func testAGrantMacOSCannotReportYetReachesTheAppToSettle() async {
     let provider = FakeDataProvider()
-    let write = invocation(operation: "write_thing", effect: .write, access: .readWrite)
-    let refused = await refusal(plane(writes: .unknown, provider: provider), write)
+    let refused = await refusal(plane(writes: .unknown, provider: provider), "write_thing")
     XCTAssertNil(refused)
     XCTAssertEqual(provider.calls, 1)
   }
 
   func testAnUnexpectedReadFailureIsAPlainFailure() async {
     let provider = FakeDataProvider(failure: FakeFailure())
-    let error = await refusal(plane(provider: provider), invocation())
+    let error = await refusal(plane(provider: provider))
     XCTAssertEqual(error?.code, .failed)
   }
 
   func testAnUnexpectedWriteFailureMayHaveHappened() async {
     let provider = FakeDataProvider(failure: FakeFailure())
-    let error = await refusal(
-      plane(provider: provider),
-      invocation(operation: "write_thing", effect: .write, access: .readWrite))
+    let error = await refusal(plane(provider: provider), "write_thing")
     XCTAssertEqual(error?.code, .outcomeUnknown)
   }
 
   func testTheAppsOwnRefusalPassesThroughUnchanged() async {
     let said = HelperError(.failed, "No reminder list has that id.")
     let provider = FakeDataProvider(failure: said)
-    let error = await refusal(plane(provider: provider), invocation())
+    let error = await refusal(plane(provider: provider))
     XCTAssertEqual(error, said)
   }
 
   func testAnAnswerComesBackAsTheAppWroteIt() async throws {
     let provider = FakeDataProvider(value: .object(["things": .array([.string("one")])]))
-    let value = try await plane(provider: provider).invoke(invocation(), budget: .unlimited)
+    let value = try await plane(provider: provider).run(
+      "read_thing", of: "fake-app", arguments: [:], scratchDirectory: nil, budget: .unlimited)
     XCTAssertEqual(value, .object(["things": .array([.string("one")])]))
     XCTAssertEqual(provider.calls, 1)
     XCTAssertEqual(provider.lastOperation, "read_thing")

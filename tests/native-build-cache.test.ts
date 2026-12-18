@@ -252,7 +252,7 @@ it("keys each helper by its transitive compiler inputs, independently of unrelat
       ["apps/desktop/native/passwords/Package.swift", [1]],
       ["packages/macos-signing/Package.resolved", [0, 1, 2, 3]],
       ["packages/apple-dictation/Sources/main.swift", [2]],
-      ["packages/apple-data/Sources/OpensteerAppleData/Resources/contracts.json", [0, 3]],
+      ["packages/apple-data/Sources/OpensteerAppleData/Resources/tools.json", [0, 3]],
       ["apps/desktop/native/passwords/Sources/PasswordsCore/Resources/public_suffix_list.dat", [1]],
       ["apps/desktop/native/passwords/Sources/PasswordsImportWorker/Info.plist", [1]],
       ["apps/desktop/native/apple-data-helper/Sources/main.swift", [3]],

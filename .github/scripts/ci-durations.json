@@ -1907,7 +1907,6 @@
     "tests/foreign-key-transparent-locks.test.ts": 3073,
     "tests/generated-build-ignores.test.ts": 1907,
     "tests/harness-vendor-pins.test.ts": 1503,
-    "tests/helper-data-contracts.test.ts": 1518,
     "tests/home-browser-pool-shape.test.ts": 2241,
     "tests/home-machine-status.test.ts": 1582,
     "tests/home-managed-adopt.test.ts": 10848,

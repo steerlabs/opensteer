@@ -908,8 +908,8 @@ export type ComputerUseDataGrants = z.infer<typeof ComputerUseDataGrantsSchema>;
 /**
  * The apps the helper serves, each with the grants its reads and
  * changes need. The Runner offers exactly these as helper-backed computer
- * apps, and the helper's contract table is generated from exactly these
- * catalog definitions, so the two cannot disagree about which apps exist.
+ * apps, and the helper's tool lists are generated from exactly these catalog
+ * definitions, so the two cannot disagree about which apps exist.
  */
 export const computerUseDataApps = {
   "apple-calendar": { read: ["calendars"], write: ["calendars"] },
@@ -955,12 +955,9 @@ export const ComputerUseDataRequestParamsSchema = z.strictObject({
 });
 
 /**
- * One operation of an app the helper serves. `contract` is the Host's
- * `computerAppOperationContract` for it, which the helper checks against the
- * table compiled into it, and `access` is what the Host resolved: the helper
- * refuses a write under `read` itself rather than trusting every hop before
- * it. `effect` travels so each hop can tell, without the catalog, whether a
- * lost answer may hide a change.
+ * One operation of an app, as a Home from before `builtin-plugins-v1` invoked it. No helper or
+ * Runner serves it any more: a device answers it with "Update Opensteer on your main computer."
+ * Kept for apps/host's tests, which still read it until the Home stops invoking.
  */
 export const ComputerUseDataInvokeParamsSchema = z.strictObject({
   access: IntegrationAccessSchema,
@@ -1368,14 +1365,15 @@ export const computerUseHelperResults = {
  * Calendars, Reminders, Automation and Full Disk Access grants, over its own
  * Unix socket with Computer Use's framing. It has no hello: the bundle declares
  * this number and the app and its helper are one release.
+ *
+ * Protocol 2 is 1 without `data.invoke`: its plugins are reached only through `plugins.mcp`.
  */
-export const appleDataHelperProtocolVersion = 1;
+export const appleDataHelperProtocolVersion = 2;
 export const appleDataHelperMaxFrameBytes = 4 * 1_024 * 1_024;
 
 export const AppleDataHelperMethodSchema = z.enum([
   "data.status",
   "data.request",
-  "data.invoke",
   "imessage.account",
   "imessage.poll",
   "imessage.send",
@@ -1417,12 +1415,6 @@ export const AppleDataHelperRequestSchema = z.discriminatedUnion("method", [
   z.strictObject({
     id: helperRequestIdSchema,
     timeoutMs: ComputerUseTimeoutMsSchema.optional(),
-    method: z.literal("data.invoke"),
-    params: ComputerUseDataInvokeParamsSchema,
-  }),
-  z.strictObject({
-    id: helperRequestIdSchema,
-    timeoutMs: ComputerUseTimeoutMsSchema.optional(),
     method: z.literal("imessage.account"),
     params: EmptyParamsSchema,
   }),
@@ -1455,7 +1447,6 @@ export type AppleDataHelperRequest = z.infer<typeof AppleDataHelperRequestSchema
 
 /** As `computerUseHelperResults`, for the methods of `Opensteer Apple Data`. */
 export const appleDataHelperResults = {
-  "data.invoke": ComputerUseDataInvokeResultSchema,
   "data.request": ComputerUseDataStatusResultSchema,
   "data.status": ComputerUseDataStatusResultSchema,
   "helper.exit": ComputerUseHelperExitResultSchema,
@@ -1613,7 +1604,6 @@ export const ComputerUseBridgeMethodSchema = z.enum([
 ]);
 export type ComputerUseBridgeMethod = z.infer<typeof ComputerUseBridgeMethodSchema>;
 
-const WritingDataInvokeSchema = z.object({ effect: z.literal("write") });
 /** Only the helper knows which of its tools change nothing, so every call may. */
 const PluginToolCallSchema = z.object({ message: z.object({ method: z.literal("tools/call") }) });
 
@@ -1663,8 +1653,7 @@ export function computerUseRequestMayHaveEffect(
     return true;
   if (method === "window.resolve")
     return typeof params === "object" && params !== null && "app" in params;
-  if (method === "plugins.mcp") return PluginToolCallSchema.safeParse(params).success;
-  return method === "data.invoke" && WritingDataInvokeSchema.safeParse(params).success;
+  return method === "plugins.mcp" && PluginToolCallSchema.safeParse(params).success;
 }
 
 /** Each approval method's params and its acknowledgement. */

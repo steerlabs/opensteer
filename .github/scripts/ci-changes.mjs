@@ -672,7 +672,7 @@ export function decide(
           file === "scripts/mobile-ios-release.ts" ||
           file === "scripts/mobile-ios-ota.ts" ||
           file === "scripts/release-version.cjs" ||
-          file === "scripts/generate-apple-data-contracts.ts" ||
+          file === "scripts/generate-apple-data-tools.ts" ||
           file === ".github/workflows/mobile-android-release.yml" ||
           file.startsWith("packages/integration-catalog/") ||
           file.startsWith("packages/integration-core/"),

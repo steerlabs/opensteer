@@ -48,9 +48,9 @@ public struct PreparedMcpMessage: Sendable {
   fileprivate let callId: String
 }
 
-/// Bridges `PluginMCPResponder` onto `IphoneDispatch` so MCP `tools/call` and
-/// legacy `host.integrations.invoke` share one admission, permission, effect,
-/// concurrency, and work-budget implementation.
+/// Bridges `PluginMCPResponder` onto `IphoneDispatch`, so every MCP `tools/call`
+/// passes the one admission, permission, effect, concurrency and work-budget
+/// implementation.
 private struct IphonePluginHost: PluginHost, Sendable {
   let dispatch: IphoneDispatch
   let fence: AuxiliaryFence
@@ -65,7 +65,7 @@ private struct IphonePluginHost: PluginHost, Sendable {
 
   func tools(for pluginId: String) -> [PluginTool]? {
     guard dispatch.serves(pluginId) else { return nil }
-    return InvokeRules.tools(for: pluginId)
+    return PluginRules.tools(for: pluginId)
   }
 
   func call(
@@ -87,9 +87,7 @@ private struct IphonePluginHost: PluginHost, Sendable {
       timeoutMs: timeoutMs,
       definitionId: pluginId,
       operation: tool,
-      contract: nil,
       effect: effect,
-      access: nil,
       arguments: arguments,
       permission: permission(pluginId),
       deviceName: deviceName
@@ -186,7 +184,7 @@ public final class IphoneMcpSessions: @unchecked Sendable {
     }
     guard let pluginId = open.builtinPluginId,
       dispatch.serves(pluginId),
-      InvokeRules.tools(for: pluginId) != nil
+      PluginRules.tools(for: pluginId) != nil
     else {
       lock.unlock()
       return IphoneWire.mcpClosed(

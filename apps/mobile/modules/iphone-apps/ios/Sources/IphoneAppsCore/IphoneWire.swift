@@ -59,22 +59,6 @@ public struct AuxiliaryWelcome {
   public let leaseExpiresAt: Date
   public let heartbeatIntervalMs: Int
 }
-/// Kept for 0.1.998: older Homes invoke built-in iPhone providers with `host.integrations.invoke`
-/// instead of MCP. Removal order: Homes stop sending `host.integrations.invoke` to iPhones
-/// advertising `builtin-plugins-v1` first; the iPhone removes this invoke frame path once no
-/// supported Home is 0.1.998 or older.
-public struct IphoneInvoke {
-  public let fence: AuxiliaryFence
-  public let requestId: String
-  public let definitionId: String
-  public let operation: String
-  public let contract: String
-  public let effect: DataEffect
-  public let access: DataAccess
-  public let arguments: [String: JSONValue]
-  public let timeoutMs: Int
-}
-
 public enum IphoneMcpCloseCode: String, Equatable, Sendable {
   case unapproved
   case failed
@@ -227,12 +211,12 @@ public enum IphoneWire {
   }
 
   public static func status(_ fence: AuxiliaryFence, permissions: [String: IphonePermission], locationAccuracy: String? = nil) -> [String: Any] {
-    let apps: [[String: Any]] = InvokeRules.apps.map { app in
-      let state = InvokeRules.permissionStatus(permissions[app] ?? .notDetermined, app: app)
+    let apps: [[String: Any]] = PluginRules.apps.map { app in
+      let state = PluginRules.permissionStatus(permissions[app] ?? .notDetermined, app: app)
       let detail = app == "iphone-location" && state.ready && locationAccuracy == "approximate"
         ? "Approximate location only (Precise Location is off in iPhone Settings)." : state.detail
-      let partial = InvokeRules.partialAccess(permissions[app] ?? .notDetermined, app: app)
-      let operations: [[String: Any]] = InvokeRules.operations(app).keys.sorted().map { operation in
+      let partial = PluginRules.partialAccess(permissions[app] ?? .notDetermined, app: app)
+      let operations: [[String: Any]] = PluginRules.operations(app).map(\.name).sorted().map { operation in
         var entry: [String: Any] = ["operation": operation, "state": state.ready ? "ready" : "permission-required",
          "detail": detail ?? NSNull(), "remedy": state.remedy ?? NSNull()]
         // Sent only when iOS shares less than all of the app, so the Home can say so truthfully.
@@ -244,38 +228,12 @@ public enum IphoneWire {
     return fence.fields.merging(["type": "runner.integrations.status", "apps": apps]) { _, new in new }
   }
 
-  /// Kept for 0.1.998: older Homes invoke built-in iPhone providers with `host.integrations.invoke`.
-  /// Removal order: Homes stop sending invoke to iPhones with `builtin-plugins-v1` first; the
-  /// iPhone drops `invoke`, `result`, and `error` once no supported Home is 0.1.998 or older.
-  public static func invoke(_ frame: [String: Any], expected: AuxiliaryFence) throws -> IphoneInvoke {
-    try WireField.type(frame, "host.integrations.invoke")
-    let fence = try AuxiliaryFence(frame)
-    guard fence == expected else { throw IphoneWireError.staleFence }
-    let definitionId = try WireField.string(frame, "definitionId")
-    let operation = try WireField.string(frame, "operation")
-    let arguments = try WireField.object(frame, "arguments")
-    let args = try JSONDecoder().decode([String: JSONValue].self,
-      from: JSONSerialization.data(withJSONObject: arguments))
-    let access = try WireField.string(frame, "access")
-    guard let parsedAccess = DataAccess(rawValue: access) else { throw IphoneWireError.invalid("access") }
-    let effect = InvokeRules.effect(definitionId, operation) ?? .read
-    return IphoneInvoke(fence: fence, requestId: try WireField.string(frame, "requestId"),
-      definitionId: definitionId, operation: operation, contract: try WireField.string(frame, "contract"),
-      effect: effect, access: parsedAccess, arguments: args,
-      timeoutMs: try WireField.int(frame, "timeoutMs", range: 1...60_000))
-  }
-
-  /// Kept for 0.1.998: see `invoke(_:expected:)`.
-  public static func result(_ fence: AuxiliaryFence, requestId: String, value: JSONValue) -> [String: Any] {
-    let valueAny = (try? JSONSerialization.jsonObject(with: JSONCoding.encoder.encode(value), options: .fragmentsAllowed)) ?? NSNull()
-    return fence.fields.merging(["type": "runner.integrations.result", "requestId": requestId,
-      "result": ["kind": "ok", "value": valueAny]]) { _, new in new }
-  }
-
-  /// Kept for 0.1.998: see `invoke(_:expected:)`.
-  public static func error(_ fence: AuxiliaryFence, requestId: String, code: String, message: String) -> [String: Any] {
+  /// What a Home from before `builtin-plugins-v1` gets for `host.integrations.invoke`: these
+  /// plugins are reached only through MCP, which that Home does not speak.
+  public static func invokeRefused(_ fence: AuxiliaryFence, requestId: String) -> [String: Any] {
     fence.fields.merging(["type": "runner.integrations.result", "requestId": requestId,
-      "result": ["kind": "error", "code": code, "message": message]]) { _, new in new }
+      "result": ["kind": "error", "code": "unsupported",
+        "message": "Update Opensteer on your main computer."]]) { _, new in new }
   }
 
   public static func mcpOpen(_ frame: [String: Any], expected: AuxiliaryFence) throws -> IphoneMcpOpen {

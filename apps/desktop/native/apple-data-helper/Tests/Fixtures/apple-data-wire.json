@@ -2,7 +2,6 @@
   "apps" : {
     "apple-calendar" : {
       "create_event" : {
-        "contract" : "7N6QV50YMWFrVCqzPV-aZd15ITATvG7s1r21bN6DDN0",
         "effect" : "write",
         "output" : {
           "event" : {
@@ -26,14 +25,12 @@
         }
       },
       "delete_event" : {
-        "contract" : "MIlREQok4OFy5xJDdVCnMlv7VAOKCb0jJNaGKesaLTg",
         "effect" : "write",
         "output" : {
           "deleted" : true
         }
       },
       "list_calendars" : {
-        "contract" : "1niiGcOSzXCLp71yTh2NYcB0VypqQTTBA0zS5iYnfKo",
         "effect" : "read",
         "output" : {
           "calendars" : [
@@ -55,7 +52,6 @@
         }
       },
       "list_events" : {
-        "contract" : "sQvqitxL7NumcJMI3zI2G6j3iXUmuIhPeg6Fsd30ydM",
         "effect" : "read",
         "output" : {
           "events" : [
@@ -93,7 +89,6 @@
         }
       },
       "update_event" : {
-        "contract" : "5JGtgT0j2tZe8v8lYeje-zs52sg-QAReT2HthdYf3g4",
         "effect" : "write",
         "output" : {
           "event" : {
@@ -130,7 +125,6 @@
     },
     "apple-contacts" : {
       "search_contacts" : {
-        "contract" : "3jIkyOGdGD_IZnx58GNe_TRdSPv6jU_fcUxq1OYpl7k",
         "effect" : "read",
         "output" : {
           "contacts" : [
@@ -171,7 +165,6 @@
     },
     "apple-messages" : {
       "export_attachment" : {
-        "contract" : "hz6GMk2GYuNh_85q_0335wVz-23oLvpsZrGT3tkAX78",
         "effect" : "read",
         "output" : {
           "mediaType" : "image/heic",
@@ -181,7 +174,6 @@
         }
       },
       "query_messages" : {
-        "contract" : "xbrO_lyJIS8Td9aZ7P9XH9u84UgHdgXTw9FVCdpz7jo",
         "effect" : "read",
         "output" : {
           "columns" : [
@@ -196,7 +188,6 @@
         }
       },
       "send_message" : {
-        "contract" : "sy93-Lr-HtSmslvBNP8vaQagIAGXJ_a0iUxGhZovA24",
         "effect" : "write",
         "output" : {
           "accepted" : true
@@ -205,7 +196,6 @@
     },
     "apple-reminders" : {
       "create_reminder" : {
-        "contract" : "z_aLtqQm3vJVlVwKo8rim_cSSNZCEdcXdcjxcslucYk",
         "effect" : "write",
         "output" : {
           "reminder" : {
@@ -224,14 +214,12 @@
         }
       },
       "delete_reminder" : {
-        "contract" : "F_2BsIVUqWyGlaRsb9bV1RkXxH-Qt6u-SKn_3hrtEu8",
         "effect" : "write",
         "output" : {
           "deleted" : true
         }
       },
       "list_reminder_lists" : {
-        "contract" : "wJi434_7bRzQ_FxeiOiKgrSZc7DuSXpRaTgWA5NpNkQ",
         "effect" : "read",
         "output" : {
           "lists" : [
@@ -246,7 +234,6 @@
         }
       },
       "list_reminders" : {
-        "contract" : "oIqniBVX81fcevDO75J35dLiA5-RpVYGayNMq1jL0nw",
         "effect" : "read",
         "output" : {
           "nextCursor" : null,
@@ -268,7 +255,6 @@
         }
       },
       "update_reminder" : {
-        "contract" : "mYwXncOOp5cDdj7etbhp4IHn5JRoH1g9rl12GEDO0eQ",
         "effect" : "write",
         "output" : {
           "reminder" : {
@@ -295,23 +281,42 @@
     },
     "id" : 7
   },
-  "requests" : {
-    "data.invoke" : {
-      "id" : 10,
-      "method" : "data.invoke",
-      "params" : {
-        "access" : "read",
-        "arguments" : {
-          "limit" : 5,
-          "query" : "Ada"
-        },
-        "contract" : "3jIkyOGdGD_IZnx58GNe_TRdSPv6jU_fcUxq1OYpl7k",
-        "definitionId" : "apple-contacts",
-        "effect" : "read",
-        "operation" : "search_contacts"
-      },
-      "timeoutMs" : 20000
+  "grants" : {
+    "apple-calendar" : {
+      "read" : [
+        "calendars"
+      ],
+      "write" : [
+        "calendars"
+      ]
     },
+    "apple-contacts" : {
+      "read" : [
+        "contacts"
+      ],
+      "write" : [
+        "contacts"
+      ]
+    },
+    "apple-messages" : {
+      "read" : [
+        "full-disk-access",
+        "contacts"
+      ],
+      "write" : [
+        "automation"
+      ]
+    },
+    "apple-reminders" : {
+      "read" : [
+        "reminders"
+      ],
+      "write" : [
+        "reminders"
+      ]
+    }
+  },
+  "requests" : {
     "data.request" : {
       "id" : 9,
       "method" : "data.request",
@@ -367,43 +372,6 @@
     }
   },
   "results" : {
-    "data.invoke" : {
-      "value" : {
-        "contacts" : [
-          {
-            "birthday" : "1815-12-10",
-            "emails" : [
-              {
-                "label" : "work",
-                "value" : "ada@engines.example"
-              }
-            ],
-            "id" : "410FE041-5C4E-48DA-B4DE-04C15EA3DBAC:ABPerson",
-            "name" : "Ada Lovelace",
-            "organization" : "Analytical Engines",
-            "phones" : [
-              {
-                "label" : "mobile",
-                "value" : "+1 (555) 123-4567"
-              }
-            ]
-          },
-          {
-            "birthday" : null,
-            "emails" : [
-
-            ],
-            "id" : "8E6B1F2A-0B9C-4B8D-9E2F-3A4B5C6D7E8F:ABPerson",
-            "name" : null,
-            "organization" : "Acme Plumbing",
-            "phones" : [
-
-            ]
-          }
-        ],
-        "nextCursor" : null
-      }
-    },
     "data.request" : {
       "grants" : {
         "automation" : "granted",

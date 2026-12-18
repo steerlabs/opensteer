@@ -90,7 +90,6 @@ function preparatory(options: RequestOptions): RequestOptions {
 const appleOnly = new Set<ComputerUseHelperMethod | AppleDataBridgeMethod>([
   "data.status",
   "data.request",
-  "data.invoke",
   "imessage.account",
   "imessage.poll",
   "imessage.send",

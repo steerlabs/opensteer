@@ -1,23 +1,25 @@
 import Foundation
 import OpensteerAppleData
 
-/// One operation of an app the helper serves, checked here against what this
-/// build implements and what macOS allows before any app is touched, because
-/// this process is the one holding the grants.
+/// One operation of an app the helper serves, checked here against what
+/// macOS allows before any app is touched, because this process is the one
+/// holding the grants. Each app's operations are its tools, as this build
+/// lists them; a tool that is not read only is a change.
 public struct DataPlane: Sendable {
-  private let contracts: [String: [String: DataOperationContract]]
+  /// What each app serves, which `plugins.mcp` lists too.
+  let tools: [String: [PluginTool]]
   private let grants: [String: DataAppGrants]
   private let providers: [String: any DataProvider]
   /// Where the grants are read from; macOS itself outside tests.
   let grantReader: any DataGrantReading
 
   public init(
-    contracts: [String: [String: DataOperationContract]],
+    tools: [String: [PluginTool]],
     grants: [String: DataAppGrants],
     providers: [String: any DataProvider],
     grantReader: any DataGrantReading = DataGrantReader.standard
   ) {
-    self.contracts = contracts
+    self.tools = tools
     self.grants = grants
     self.providers = providers
     self.grantReader = grantReader
@@ -26,8 +28,8 @@ public struct DataPlane: Sendable {
   /// The apps this build serves, each through its own provider.
   public static func standard() -> DataPlane {
     DataPlane(
-      contracts: DataContracts.operations,
-      grants: DataContracts.grants,
+      tools: BuiltinPlugins.standardTools,
+      grants: standardGrants,
       providers: [
         "apple-calendar": CalendarProvider(),
         "apple-contacts": ContactsProvider(),
@@ -37,34 +39,28 @@ public struct DataPlane: Sendable {
     )
   }
 
-  /// `data.invoke`, where the Host resolved the access and the Runner checked
-  /// the contract already; both are checked again here.
-  func invoke(_ params: DataInvokeParams, budget: WorkBudget) async throws -> JSONValue {
-    let implemented = try operation(params.operation, of: params.definitionId)
-    guard implemented.contract == params.contract, implemented.effect == params.effect else {
-      throw HelperError(.unsupported, "This operation comes from a different Opensteer version.")
-    }
-    if implemented.effect == .write && params.access != .readWrite {
-      throw HelperError(.failed, "This app is read only.")
-    }
-    return try await run(
-      params.operation, of: params.definitionId, arguments: params.arguments,
-      scratchDirectory: params.scratchDirectory, budget: budget)
-  }
+  /// The grants each app's reads and changes need: `computerUseDataApps` in
+  /// `packages/protocol`, from which the Runner reports each app's readiness.
+  static let standardGrants: [String: DataAppGrants] = [
+    "apple-calendar": DataAppGrants(read: [.calendars], write: [.calendars]),
+    "apple-contacts": DataAppGrants(read: [.contacts], write: [.contacts]),
+    "apple-messages": DataAppGrants(read: [.fullDiskAccess, .contacts], write: [.automation]),
+    "apple-reminders": DataAppGrants(read: [.reminders], write: [.reminders]),
+  ]
 
   /// One operation, once its grants are held.
   func run(
     _ name: String, of app: String, arguments: [String: JSONValue], scratchDirectory: String?,
     budget: WorkBudget
   ) async throws -> JSONValue {
-    let implemented = try operation(name, of: app)
+    let effect = try self.effect(of: name, in: app)
     guard let appGrants = grants[app], let provider = providers[app] else {
       throw Self.notServed
     }
     // Only this operation's grants: any other may be a question macOS is
     // holding for the person, and this call must not wait behind it.
     // `unknown` is for the app to settle before it acts, as Messages does.
-    let required = implemented.effect == .write ? appGrants.write : appGrants.read
+    let required = effect == .write ? appGrants.write : appGrants.read
     var missing: DataGrant?
     for grant in required {
       let state = await grantReader.state(of: grant)
@@ -83,18 +79,18 @@ public struct DataPlane: Sendable {
     } catch let error as HelperError {
       throw error
     } catch {
-      throw implemented.effect == .write
+      throw effect == .write
         ? HelperError(.outcomeUnknown, "The request may already have taken effect.")
         : HelperError(.failed, "This Mac could not complete that request.")
     }
   }
 
-  private func operation(_ name: String, of app: String) throws -> DataOperationContract {
-    guard let operations = contracts[app], providers[app] != nil else { throw Self.notServed }
-    guard let implemented = operations[name] else {
+  private func effect(of name: String, in app: String) throws -> DataEffect {
+    guard let operations = tools[app], providers[app] != nil else { throw Self.notServed }
+    guard let tool = operations.first(where: { $0.name == name }) else {
       throw HelperError(.unsupported, "This operation is not supported.")
     }
-    return implemented
+    return tool.readOnly ? .read : .write
   }
 
   private static let notServed = HelperError(

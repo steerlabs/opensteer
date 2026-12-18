@@ -20,7 +20,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { computerUseHelperProtocolVersion } from "@opensteer/protocol";
 import { signedHelperProtocolVersionKey } from "../src/signed-helpers/metadata.js";
-import { generateAppleDataContracts } from "../../../scripts/generate-apple-data-contracts.js";
+import { generateAppleDataTools } from "../../../scripts/generate-apple-data-tools.js";
 import { writeHelperAppIcon } from "./helper-app-icon.js";
 import {
   nativeBuildProducts,
@@ -101,7 +101,7 @@ async function main(): Promise<void> {
     path.join(packageDirectory, "Sources/ComputerUseCore/Support/PeerRequirement.generated.swift"),
     { force: true },
   );
-  await generateAppleDataContracts();
+  await generateAppleDataTools();
   process.stdout.write(
     release
       ? "Peer requirement: own signature team, Developer ID and exact desktop identifiers.\n"

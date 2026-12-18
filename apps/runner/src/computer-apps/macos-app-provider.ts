@@ -2,12 +2,7 @@ import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
 import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
 import type { ComputerUsePermissions } from "@opensteer/protocol";
 import { ComputerUseBridgeError } from "./computer-use-bridge-client.js";
-import {
-  ComputerAppError,
-  type ComputerAppOperationInspection,
-  type ComputerAppProvider,
-  type ComputerAppValue,
-} from "./provider.js";
+import { type ComputerAppOperationInspection, type ComputerAppProvider } from "./provider.js";
 
 export const macosAppDefinitionId = "macos-app";
 
@@ -57,12 +52,6 @@ export function createMacosAppProvider(options: MacosAppProviderOptions = {}): C
     async inspect(): Promise<readonly ComputerAppOperationInspection[]> {
       const state = await readState();
       return operationNames().map((operation) => ({ ...state(operation), operation }));
-    },
-
-    invoke(): Promise<ComputerAppValue> {
-      return Promise.reject(
-        new ComputerAppError("unsupported", "Computer use operations do not go through invoke."),
-      );
     },
   };
 

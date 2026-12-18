@@ -4,19 +4,13 @@ import {
   computerUseDataApps,
   type ComputerUseDataAppId,
   type ComputerUseDataGrant,
-  type ComputerUseDataInvokeParams,
 } from "@opensteer/protocol";
 import { ComputerUseBridgeError } from "./computer-use-bridge-client.js";
 import type { ComputerUseHandler } from "./computer-use-handler.js";
-import {
-  ComputerAppError,
-  type ComputerAppOperationInspection,
-  type ComputerAppProvider,
-  type ComputerAppProviderErrorCode,
-} from "./provider.js";
+import { type ComputerAppOperationInspection, type ComputerAppProvider } from "./provider.js";
 
 /** What an app the helper serves needs of this Mac's desktop bridge. */
-export type HelperDataPort = Pick<ComputerUseHandler, "dataGrants" | "dataInvoke">;
+export type HelperDataPort = Pick<ComputerUseHandler, "dataGrants">;
 
 /**
  * The sentence for each grant a person has to allow. Like every provider
@@ -37,13 +31,12 @@ const grantSentences: Readonly<Record<ComputerUseDataGrant, string>> = {
  *
  * The helper holds the macOS grants — Contacts, Calendars, Reminders, its own
  * Full Disk Access and Automation for Messages — so that no process an agent
- * can start holds them, and this Runner only carries calls to it: each
- * operation's readiness from the grant its effect needs, each call with the
- * access and contract the Host resolved, which the helper checks again itself.
- * A grant macOS cannot report yet reads as ready, because the helper settles
- * it, without asking, before it acts. On a Mac without the desktop app there
- * is no helper to carry calls to, and the app says so rather than reading
- * anything another way.
+ * can start holds them. This Runner reports each operation's readiness from the
+ * grant its effect needs; the calls themselves reach the helper through MCP
+ * (`plugins.mcp`), never through `invoke`. A grant macOS cannot report yet
+ * reads as ready, because the helper settles it, without asking, before it
+ * acts. On a Mac without the desktop app there is no helper, and the app says
+ * so rather than reading anything another way.
  */
 export function createHelperAppProvider(
   definitionId: ComputerUseDataAppId,
@@ -97,58 +90,5 @@ export function createHelperAppProvider(
             };
       });
     },
-
-    async invoke(operation, args, signal, invocation) {
-      if (!helper) throw new ComputerAppError("failed", desktopMissing);
-      try {
-        return await helper.dataInvoke(
-          {
-            ...(invocation.scratchDirectory
-              ? { scratchDirectory: invocation.scratchDirectory }
-              : {}),
-            access: invocation.access,
-            // The Host validated these against the operation's schema, and the
-            // frame they arrived in carries JSON only.
-            arguments: args as ComputerUseDataInvokeParams["arguments"],
-            contract: invocation.contract,
-            definitionId,
-            effect: invocation.effect,
-            operation,
-          },
-          { deadline: invocation.deadline, signal },
-        );
-      } catch (error) {
-        if (!(error instanceof ComputerUseBridgeError)) throw error;
-        if (error.code === "permission-required") {
-          // Asked again because the refusal does not say which grant it was;
-          // when that cannot be learned, the helper's own sentence stands.
-          const required = grants[invocation.effect];
-          const states = await helper.dataGrants().catch(() => null);
-          const missing =
-            required.length === 1
-              ? required[0]
-              : required.find(
-                  (grant) => states && states[grant] !== "granted" && states[grant] !== "unknown",
-                );
-          throw new ComputerAppError(
-            "permission-required",
-            missing ? grantSentences[missing] : error.message,
-          );
-        }
-        throw new ComputerAppError(computerAppCode(error.code), error.message);
-      }
-    },
   };
-}
-
-/** The helper's vocabulary is computer use's; an app speaks a narrower one. */
-function computerAppCode(code: ComputerUseBridgeError["code"]): ComputerAppProviderErrorCode {
-  switch (code) {
-    case "outcome-unknown":
-    case "unsupported":
-    case "permission-required":
-      return code;
-    default:
-      return "failed";
-  }
 }

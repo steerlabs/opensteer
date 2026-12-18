@@ -40,7 +40,7 @@ enum McpConversation {
         let dispatch = IphoneDispatch(
           gate: gate, clock: clock,
           providers: Dictionary(
-            uniqueKeysWithValues: InvokeRules.apps.map { ($0, EchoProvider()) }))
+            uniqueKeysWithValues: PluginRules.apps.map { ($0, EchoProvider()) }))
         serving = (IphoneMcpSessions(dispatch: dispatch, serverVersion: "0.1.999"), gate, fence)
       }
       guard let (sessions, gate, fence) = serving else { continue }

@@ -3,7 +3,7 @@ import OpensteerAppleData
 
 /// The plugins that come with Opensteer for Mac, as their shared responder
 /// reads them. Every tool is an operation of the data plane under the same
-/// name, so it passes the same grant checks as `data.invoke`.
+/// name, held to the grants its app needs.
 struct BuiltinPlugins: PluginHost {
   /// Messages is the Mac's alone; the rest are shared with the iPhone app.
   static let standardTools: [String: [PluginTool]] = {
@@ -17,12 +17,11 @@ struct BuiltinPlugins: PluginHost {
   }()
 
   let plane: DataPlane
-  let tools: [String: [PluginTool]]
   /// Of the one request whose message this answers.
   let budget: WorkBudget
 
   func tools(for pluginId: String) -> [PluginTool]? {
-    tools[pluginId]
+    plane.tools[pluginId]
   }
 
   func call(

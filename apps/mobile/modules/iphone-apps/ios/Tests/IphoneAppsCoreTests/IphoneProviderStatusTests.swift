@@ -4,15 +4,14 @@ import OpensteerAppleData
 @testable import IphoneAppsCore
 
 final class IphoneProviderStatusTests: XCTestCase {
-  func testIphoneProvidersHaveSeparateReadContractsAndExplicitPermissionStates() throws {
+  func testIphoneProvidersAreReadToolsWithExplicitPermissionStates() throws {
     for (app, operation) in [("iphone-location", "current_location"), ("iphone-photos", "list_assets"), ("iphone-photos", "list_albums")] {
-      XCTAssertTrue(InvokeRules.apps.contains(app))
-      let contract = try XCTUnwrap(InvokeRules.contract(app, operation))
-      XCTAssertEqual(InvokeRules.effect(app, operation), .read)
-      XCTAssertNil(InvokeRules.validate(definitionId: app, operation: operation,
-        contract: contract, effect: .read, access: .read, permission: .granted))
+      XCTAssertTrue(PluginRules.apps.contains(app))
+      XCTAssertEqual(PluginRules.effect(app, operation), .read)
+      XCTAssertNil(PluginRules.validate(definitionId: app, operation: operation,
+        effect: .read, permission: .granted))
       for permission in [IphonePermission.notDetermined, .denied, .restricted, .writeOnly] {
-        let status = InvokeRules.permissionStatus(permission, app: app)
+        let status = PluginRules.permissionStatus(permission, app: app)
         XCTAssertFalse(status.ready)
         XCTAssertNotNil(status.detail)
         XCTAssertNil(status.remedy)
@@ -22,9 +21,9 @@ final class IphoneProviderStatusTests: XCTestCase {
         }
       }
     }
-    XCTAssertTrue(InvokeRules.permissionStatus(.limited, app: "iphone-photos").ready)
-    XCTAssertFalse(InvokeRules.permissionStatus(.limited, app: "iphone-location").ready)
-    XCTAssertFalse(InvokeRules.permissionStatus(.granted, app: "unknown").ready)
+    XCTAssertTrue(PluginRules.permissionStatus(.limited, app: "iphone-photos").ready)
+    XCTAssertFalse(PluginRules.permissionStatus(.limited, app: "iphone-location").ready)
+    XCTAssertFalse(PluginRules.permissionStatus(.granted, app: "unknown").ready)
   }
   func testNativeStatusReportsDeniedProvidersWithoutAddingRemedies() throws {
     let fence = try AuxiliaryFence(["runnerId": "rnr_test", "bootId": "rbt_test",
@@ -44,10 +43,10 @@ final class IphoneProviderStatusTests: XCTestCase {
     XCTAssertNil(operations[0]["access"])
   }
   func testNativeStatusSaysWhenIosSharesLessThanAllOfAnApp() {
-    XCTAssertEqual(InvokeRules.partialAccess(.limited, app: "iphone-photos"), "limited")
-    XCTAssertEqual(InvokeRules.partialAccess(.limited, app: "apple-contacts"), "limited")
-    XCTAssertEqual(InvokeRules.partialAccess(.writeOnly, app: "apple-calendar"), "write-only")
-    XCTAssertNil(InvokeRules.partialAccess(.granted, app: "iphone-photos"))
-    XCTAssertNil(InvokeRules.partialAccess(.limited, app: "iphone-location"))
+    XCTAssertEqual(PluginRules.partialAccess(.limited, app: "iphone-photos"), "limited")
+    XCTAssertEqual(PluginRules.partialAccess(.limited, app: "apple-contacts"), "limited")
+    XCTAssertEqual(PluginRules.partialAccess(.writeOnly, app: "apple-calendar"), "write-only")
+    XCTAssertNil(PluginRules.partialAccess(.granted, app: "iphone-photos"))
+    XCTAssertNil(PluginRules.partialAccess(.limited, app: "iphone-location"))
   }
 }

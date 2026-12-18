@@ -81,8 +81,20 @@ interface Step {
   state: "waiting" | "current" | "done";
 }
 
+/**
+ * The one-time notice after this Mac's data grants moved to Opensteer Apple
+ * Data: the grants the earlier helper held that the new one does not yet.
+ */
+export interface MovedGrantsNotice {
+  readonly grants: readonly ComputerUseDataGrant[];
+  /** The person closed it, or nothing was left to allow: it is not shown again. */
+  readonly onSettled: () => void;
+}
+
 interface Setup {
   readonly definitionId: ComputerUseDataAppId;
+  readonly moved: MovedGrantsNotice | null;
+  readonly targetName: string;
   access: IntegrationAccess;
   phase: "offer" | "steps" | "done";
   readonly steps: Step[];
@@ -98,6 +110,7 @@ interface Waiting {
   readonly definitionId: ComputerUseDataAppId;
   access: IntegrationAccess;
   offer: boolean;
+  readonly moved?: MovedGrantsNotice;
 }
 
 /**
@@ -144,7 +157,7 @@ export class ComputerAppSetupGuide {
   }): Promise<{ readonly opened: boolean }> {
     if (this.#closed) return { opened: false };
     const current = this.#current;
-    if (current?.definitionId === input.definitionId) {
+    if (current?.definitionId === input.definitionId && !current.moved) {
       if (wider(input.access, current.access)) {
         try {
           await this.#widen(current, input.access);
@@ -179,7 +192,7 @@ export class ComputerAppSetupGuide {
     if (this.#closed) return;
     if ((this.#quietUntil.get(input.definitionId) ?? 0) > this.#now()) return;
     const current = this.#current;
-    if (current?.definitionId === input.definitionId) {
+    if (current?.definitionId === input.definitionId && !current.moved) {
       if (wider(input.access, current.access)) {
         void this.#widen(current, input.access).catch((error: unknown) =>
           this.#fail("widen", input.definitionId, error),
@@ -195,6 +208,23 @@ export class ComputerAppSetupGuide {
     void this.#start({ ...input, offer: true }).catch((error: unknown) =>
       this.#fail("offer", input.definitionId, error),
     );
+  }
+
+  /**
+   * Opensteer updated on a Mac whose earlier helper held these grants: the
+   * panel offers, once, to allow on Opensteer Apple Data those it does not
+   * hold yet, and says why. It waits behind an app being set up.
+   */
+  offerMoved(notice: MovedGrantsNotice): void {
+    if (this.#closed || notice.grants.length === 0) return;
+    const first = movedGrantOrder.find((grant) => notice.grants.includes(grant));
+    if (!first) return;
+    void this.#start({
+      access: "read-write",
+      definitionId: movedGrantApps[first],
+      moved: notice,
+      offer: true,
+    }).catch((error: unknown) => this.#fail("moved", movedGrantApps[first], error));
   }
 
   /**
@@ -254,7 +284,8 @@ export class ComputerAppSetupGuide {
   async dismiss(input?: { readonly definitionId: ComputerUseDataAppId }): Promise<void> {
     const setup = this.#current;
     if (!setup || (input && input.definitionId !== setup.definitionId)) return;
-    if (setup.phase !== "done") {
+    if (setup.moved) setup.moved.onSettled();
+    else if (setup.phase !== "done") {
       this.#quietUntil.set(setup.definitionId, this.#now() + computerAppSetupAgentQuietMs);
     }
     this.#current = null;
@@ -271,7 +302,7 @@ export class ComputerAppSetupGuide {
 
   #waitingFor(definitionId: ComputerUseDataAppId): Waiting | undefined {
     return (
-      this.#queue.find((waiting) => waiting.definitionId === definitionId) ??
+      this.#queue.find((waiting) => waiting.definitionId === definitionId && !waiting.moved) ??
       this.#pending.get(definitionId)
     );
   }
@@ -282,20 +313,34 @@ export class ComputerAppSetupGuide {
    * way is what is shown.
    */
   async #start(waiting: Waiting): Promise<boolean> {
-    this.#pending.set(waiting.definitionId, waiting);
+    this.#reserve(waiting);
     let grants: ComputerUseDataGrants;
     try {
       grants = await this.#options.dataGrants();
     } finally {
-      this.#pending.delete(waiting.definitionId);
+      this.#release(waiting);
     }
     if (this.#closed) return false;
-    if (missingSteps(waiting.definitionId, waiting.access, grants).length === 0) return false;
+    if (stepsFor(waiting, grants).length === 0) {
+      waiting.moved?.onSettled();
+      return false;
+    }
     if (this.#current) {
       this.#queue.push(waiting);
       return true;
     }
     return this.#activate(waiting, grants);
+  }
+
+  /** The notice is nobody's app setup, so a request for its app never merges into it. */
+  #reserve(waiting: Waiting): void {
+    if (!waiting.moved) this.#pending.set(waiting.definitionId, waiting);
+  }
+
+  #release(waiting: Waiting): void {
+    if (this.#pending.get(waiting.definitionId) === waiting) {
+      this.#pending.delete(waiting.definitionId);
+    }
   }
 
   async #next(): Promise<void> {
@@ -305,7 +350,7 @@ export class ComputerAppSetupGuide {
         this.#options.panel.close();
         return;
       }
-      this.#pending.set(waiting.definitionId, waiting);
+      this.#reserve(waiting);
       let grants: ComputerUseDataGrants;
       try {
         grants = await this.#options.dataGrants();
@@ -313,7 +358,7 @@ export class ComputerAppSetupGuide {
         this.#fail("next", waiting.definitionId, error);
         continue;
       } finally {
-        this.#pending.delete(waiting.definitionId);
+        this.#release(waiting);
       }
       if (this.#closed) return;
       // Somebody opened an app while this read was on its way; this one waits
@@ -322,23 +367,31 @@ export class ComputerAppSetupGuide {
         this.#queue.unshift(waiting);
         return;
       }
-      if (missingSteps(waiting.definitionId, waiting.access, grants).length === 0) continue;
+      if (stepsFor(waiting, grants).length === 0) {
+        waiting.moved?.onSettled();
+        continue;
+      }
       await this.#activate(waiting, grants);
     }
   }
 
   async #activate(waiting: Waiting, grants: ComputerUseDataGrants): Promise<boolean> {
+    const steps = stepsFor(waiting, grants).map((step) => ({
+      ...step,
+      state: "waiting" as const,
+    }));
     const setup: Setup = {
       access: waiting.access,
       definitionId: waiting.definitionId,
       entered: new Set(),
       freshLookAt: this.#now(),
       icon: null,
+      moved: waiting.moved ?? null,
       phase: waiting.offer ? "offer" : "steps",
-      steps: missingSteps(waiting.definitionId, waiting.access, grants).map((step) => ({
-        ...step,
-        state: "waiting" as const,
-      })),
+      steps,
+      targetName: waiting.moved
+        ? movedTargetName(steps.map(({ grant }) => grant))
+        : targetApps[waiting.definitionId].name,
       unreachableSince: null,
     };
     this.#current = setup;
@@ -487,8 +540,9 @@ export class ComputerAppSetupGuide {
         kind,
         state,
       })),
-      targetName: targetApps[setup.definitionId].name,
+      targetName: setup.targetName,
       thisAppHasFullDiskAccess,
+      ...(setup.moved ? { moved: true as const } : {}),
     };
   }
 
@@ -499,6 +553,47 @@ export class ComputerAppSetupGuide {
       stage,
     });
   }
+}
+
+/** Messages first, then the apps by name; each grant's reads before its sends. */
+const movedGrantOrder: readonly ComputerUseDataGrant[] = [
+  "full-disk-access",
+  "automation",
+  "calendars",
+  "contacts",
+  "reminders",
+];
+
+/** The app each grant is mostly for, which the notice's picture and title name. */
+const movedGrantApps: Readonly<Record<ComputerUseDataGrant, ComputerUseDataAppId>> = {
+  automation: "apple-messages",
+  calendars: "apple-calendar",
+  contacts: "apple-contacts",
+  "full-disk-access": "apple-messages",
+  reminders: "apple-reminders",
+};
+
+/** "Messages, Calendar and Contacts": the apps the notice's grants serve. */
+function movedTargetName(grants: readonly ComputerUseDataGrant[]): string {
+  const names = [...new Set(grants.map((grant) => targetApps[movedGrantApps[grant]].name))];
+  return names.length < 2
+    ? (names[0] ?? "")
+    : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+function stepsFor(
+  waiting: Waiting,
+  grants: ComputerUseDataGrants,
+): readonly { readonly grant: ComputerUseDataGrant; readonly kind: Step["kind"] }[] {
+  if (!waiting.moved) return missingSteps(waiting.definitionId, waiting.access, grants);
+  const wanted = waiting.moved.grants;
+  return movedGrantOrder
+    .filter((grant) => wanted.includes(grant) && grants[grant] !== "granted")
+    .map((grant) => ({ grant, kind: stepKind(grant, grants) }));
+}
+
+function stepKind(grant: ComputerUseDataGrant, grants: ComputerUseDataGrants): Step["kind"] {
+  return grant === "full-disk-access" || grants[grant] === "denied" ? "settings" : "ask";
 }
 
 function wider(access: IntegrationAccess, than: IntegrationAccess): boolean {
@@ -518,8 +613,5 @@ export function missingSteps(
   const app = computerUseDataApps[definitionId];
   return [...new Set(access === "read-write" ? [...app.read, ...app.write] : app.read)]
     .filter((grant) => grants[grant] !== "granted")
-    .map((grant) => ({
-      grant,
-      kind: grant === "full-disk-access" || grants[grant] === "denied" ? "settings" : "ask",
-    }));
+    .map((grant) => ({ grant, kind: stepKind(grant, grants) }));
 }

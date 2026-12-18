@@ -2391,15 +2391,6 @@ export class ComputerUseBridgeServer {
     }
     const code = outcome.kind === "late" ? "late" : asFailure(outcome.error).code;
     this.#log("desktop.computer-use.bridge-request-failed", { code, method });
-    if (request.data.method === "data.invoke" && code === "permission-required") {
-      const app = ComputerUseDataAppIdSchema.safeParse(request.data.params.definitionId);
-      if (app.success) {
-        this.#onDataPermissionRequired?.({
-          access: request.data.params.access,
-          definitionId: app.data,
-        });
-      }
-    }
     this.#refuseWith(refuse, method, params, outcome);
   }
 

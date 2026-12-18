@@ -995,44 +995,6 @@ describe("ComputerUseBridgeServer", () => {
     });
   });
 
-  /**
-   * The Host forwards an agent's call whatever the Mac's readiness says, so a
-   * refused grant comes back through here: the one place on this Mac that
-   * learns an agent needs it right now. The Runner still gets the refusal.
-   */
-  it("offers setup on this Mac when a Runner's app call finds a grant missing", async () => {
-    const harness = await bridgeHarness();
-    harness.fail(
-      "data.invoke",
-      new ComputerUseHelperFailure("permission-required", "Reading Messages needs it."),
-    );
-    const socket = await harness.connect(harness.token);
-
-    await expect(
-      socket.call(4, "data.invoke", dataInvoke("apple-messages", "read-write")),
-    ).resolves.toMatchObject({ error: { code: "permission-required" } });
-    expect(harness.permissionRequired.mock.calls).toEqual([
-      [{ access: "read-write", definitionId: "apple-messages" }],
-    ]);
-  });
-
-  it("offers nothing for other refusals, other methods, or apps the helper does not serve", async () => {
-    const harness = await bridgeHarness();
-    const socket = await harness.connect(harness.token);
-    harness.fail("data.invoke", new ComputerUseHelperFailure("failed", "No."));
-    await socket.call(4, "data.invoke", dataInvoke("apple-messages", "read"));
-    harness.fail("data.invoke", new ComputerUseHelperFailure("permission-required", "No."));
-    await socket.call(5, "data.invoke", dataInvoke("some-other-app", "read"));
-    harness.fail("imessage.poll", new ComputerUseHelperFailure("permission-required", "No."));
-    await socket.call(6, "imessage.poll", {
-      accountId: "a",
-      after: null,
-      limit: 10,
-      owner: "o",
-    });
-    expect(harness.permissionRequired).not.toHaveBeenCalled();
-  });
-
   it("sends the Mac's app data to Opensteer Apple Data, and nothing to computer use", async () => {
     const harness = await bridgeHarness();
     const socket = await harness.connect(harness.token);
@@ -1044,20 +1006,14 @@ describe("ComputerUseBridgeServer", () => {
     };
     const ping = { message: { id: 7, jsonrpc: "2.0", method: "ping" }, pluginId: "apple-contacts" };
     const pong = { message: { id: 7, jsonrpc: "2.0", result: {} } };
-    harness.reply("data.invoke", () => ({ value: { messages: [] } }));
     harness.reply("imessage.poll", () => ({ messages: [] }));
     harness.reply("plugins.mcp", () => pong);
 
-    const invoke = dataInvoke("apple-messages", "read");
-    expect(await socket.call(1, "data.invoke", invoke)).toMatchObject({
-      result: { value: { messages: [] } },
-    });
     expect(await socket.call(2, "imessage.poll", poll)).toMatchObject({
       result: { messages: [] },
     });
     expect(await socket.call(3, "plugins.mcp", ping)).toMatchObject({ result: pong });
     expect(harness.appleDataCalls.map(([method, params]) => [method, params])).toEqual([
-      ["data.invoke", invoke],
       ["imessage.poll", poll],
       ["plugins.mcp", ping],
     ]);
@@ -2137,17 +2093,6 @@ describe("ComputerUseBridgeServer shutdown", () => {
     expect(listenerRefused).toBe(true);
   }, 30_000);
 });
-
-function dataInvoke(definitionId: string, access: "read" | "read-write"): unknown {
-  return {
-    access,
-    arguments: {},
-    contract: "c".repeat(43),
-    definitionId,
-    effect: "read",
-    operation: "query_messages",
-  };
-}
 
 function openAnswer(params: unknown): unknown {
   const opened = params as { readonly allowLockedUse?: true; readonly sessionId: unknown };

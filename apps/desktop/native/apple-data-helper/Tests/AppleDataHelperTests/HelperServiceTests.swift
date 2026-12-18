@@ -162,15 +162,18 @@ final class HelperServiceTests: XCTestCase {
     try? FileManager.default.removeItem(at: folder)
   }
 
-  private let contract = String(repeating: "c", count: 43)
-
   private func start(
     providers: [String: any DataProvider] = [:], grants: FakeGrants = FakeGrants([:])
   ) throws -> HelperService {
-    let read = DataOperationContract(contract: contract, effect: .read)
     let service = HelperService(
       plane: DataPlane(
-        contracts: providers.mapValues { _ in ["look": read] },
+        tools: providers.mapValues { _ in
+          [
+            PluginTool(
+              name: "look", title: "Look", description: "Look at it.",
+              inputSchema: .object(["type": .string("object")]), readOnly: true)
+          ]
+        },
         grants: providers.mapValues { _ in DataAppGrants(read: [.contacts], write: [.contacts]) },
         providers: providers, grantReader: grants),
       imessage: IMessageChannel(
@@ -178,13 +181,6 @@ final class HelperServiceTests: XCTestCase {
         clock: DataClock(timeZone: TimeZone(identifier: "UTC")!), account: { nil },
         outbox: MessagesOutbox(run: { _ in OsascriptOutcome(exitCode: 1) }),
         sendRecords: folder.appendingPathComponent("sends.json")),
-      tools: providers.mapValues { _ in
-        [
-          PluginTool(
-            name: "look", title: "Look", description: "Look at it.",
-            inputSchema: .object(["type": .string("object")]), readOnly: true)
-        ]
-      },
       version: "1.2.3", now: { [weak self] in self?.clock ?? Date() },
       terminate: { [weak self] in
         self?.exits += 1
@@ -202,11 +198,21 @@ final class HelperServiceTests: XCTestCase {
     return client
   }
 
+  /// One call of an app's `look` tool, as the Home sends it through `plugins.mcp`.
   private func look(_ app: String) -> [String: Any] {
     [
-      "access": "read", "arguments": [:] as [String: Any], "contract": contract,
-      "definitionId": app, "effect": "read", "operation": "look",
+      "pluginId": app,
+      "message": [
+        "jsonrpc": "2.0", "id": "look", "method": "tools/call",
+        "params": ["name": "look", "arguments": [:] as [String: Any]] as [String: Any],
+      ] as [String: Any],
     ]
+  }
+
+  /// What a `look` call answered with, when it answered with a result.
+  private func looked(_ reply: [String: Any]?) -> Any? {
+    let message = (reply?["result"] as? [String: Any])?["message"] as? [String: Any]
+    return (message?["result"] as? [String: Any])?["structuredContent"]
   }
 
   private func untilExited(_ count: Int = 1) async throws {
@@ -230,7 +236,7 @@ final class HelperServiceTests: XCTestCase {
       ],
       grants: FakeGrants([.contacts: .granted]))
     let client = try connect()
-    try client.send(1, "data.invoke", look("slow"))
+    try client.send(1, "plugins.mcp", look("slow"))
     await slow.waitUntilHeld()
     try client.send(2, "data.status")
     let status = try await client.next()
@@ -238,28 +244,32 @@ final class HelperServiceTests: XCTestCase {
     XCTAssertEqual(
       ((status?["result"] as? [String: Any])?["grants"] as? [String: String])?["contacts"],
       "granted")
-    try client.send(3, "data.invoke", look("quick"))
+    try client.send(3, "plugins.mcp", look("quick"))
     let answered = try await client.next()
     XCTAssertEqual(answered?["id"] as? Int, 3)
     await slow.open()
     let finished = try await client.next()
     XCTAssertEqual(finished?["id"] as? Int, 1)
-    XCTAssertEqual((finished?["result"] as? [String: Any])?["value"] as? String, "slow")
+    XCTAssertEqual(looked(finished) as? String, "slow")
   }
 
-  func testARefusalCarriesItsCodeAndUnknownMethodsAreUnsupported() async throws {
+  /// `data.invoke` went with the Homes that used it: a plugin is reached only through MCP.
+  func testUnknownMethodsAreUnsupportedAndInvokeIsGone() async throws {
     _ = try start(
       providers: ["app": GatedProvider(gate: Gate(), value: .null)],
-      grants: FakeGrants([.contacts: .requestable]))
+      grants: FakeGrants([.contacts: .granted]))
     let client = try connect()
-    try client.send(1, "data.invoke", look("app"))
+    try client.send(
+      1, "data.invoke",
+      [
+        "access": "read", "arguments": [:] as [String: Any],
+        "contract": String(repeating: "c", count: 43), "definitionId": "app", "effect": "read",
+        "operation": "look",
+      ])
     let refused = try await client.next()
     XCTAssertEqual(
       refused?["error"] as? [String: String],
-      [
-        "code": "permission-required",
-        "message": "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
-      ])
+      ["code": "unsupported", "message": "This helper has no data.invoke."])
     try client.send(2, "session.open")
     let unknown = try await client.next()
     XCTAssertEqual((unknown?["error"] as? [String: String])?["code"], "unsupported")
@@ -287,7 +297,7 @@ final class HelperServiceTests: XCTestCase {
       ],
       grants: FakeGrants([.contacts: .granted]))
     let client = try connect()
-    try client.send(1, "data.invoke", look("app"))
+    try client.send(1, "plugins.mcp", look("app"))
     let reply = try await client.next()
     XCTAssertEqual((reply?["error"] as? [String: String])?["code"], "failed")
   }
@@ -365,15 +375,13 @@ final class HelperServiceTests: XCTestCase {
     XCTAssertEqual((unknown["error"] as? [String: Any])?["code"] as? Int, -32602)
   }
 
-  /// What the helper lists is what its data plane runs, with the same effect.
-  func testEveryBuiltinToolIsAnOperationOfTheDataPlane() {
+  /// Every app the helper lists tools for is one its data plane holds to its grants.
+  func testEveryBuiltinPluginHasItsGrants() {
     XCTAssertEqual(
-      BuiltinPlugins.standardTools.mapValues { tools in
-        Dictionary(uniqueKeysWithValues: tools.map { ($0.name, $0.readOnly) })
-      },
-      DataContracts.operations.mapValues { operations in
-        operations.mapValues { $0.effect == .read }
-      })
+      Set(BuiltinPlugins.standardTools.keys),
+      ["apple-calendar", "apple-contacts", "apple-messages", "apple-reminders"])
+    XCTAssertEqual(Set(DataPlane.standardGrants.keys), Set(BuiltinPlugins.standardTools.keys))
+    XCTAssertEqual(DataPlane.standard().tools, BuiltinPlugins.standardTools)
   }
 
   /// The person has switched Full Disk Access on; the helper goes so that the
@@ -384,7 +392,7 @@ final class HelperServiceTests: XCTestCase {
       providers: ["app": GatedProvider(gate: gate, value: .null)],
       grants: FakeGrants([.contacts: .granted, .fullDiskAccess: .denied]))
     let client = try connect()
-    try client.send(1, "data.invoke", look("app"))
+    try client.send(1, "plugins.mcp", look("app"))
     await gate.waitUntilHeld()
     try client.send(2, "data.request", ["grant": "full-disk-access"])
     let answer = try await client.next()
@@ -424,7 +432,7 @@ final class HelperServiceTests: XCTestCase {
     XCTAssertEqual((staying?["result"] as? [String: Bool]), ["exiting": false])
     beta.close()
 
-    try stable.send(2, "data.invoke", look("app"))
+    try stable.send(2, "plugins.mcp", look("app"))
     await gate.waitUntilHeld()
     try stable.send(3, "helper.exit")
     let going = try await stable.next()
@@ -444,7 +452,7 @@ final class HelperServiceTests: XCTestCase {
       providers: ["app": GatedProvider(gate: gate, value: .string(String(repeating: "x", count: size)))],
       grants: FakeGrants([.contacts: .granted]))
     let client = try connect()
-    try client.send(1, "data.invoke", look("app"))
+    try client.send(1, "plugins.mcp", look("app"))
     await gate.waitUntilHeld()
     try client.send(2, "helper.exit")
     _ = try await client.next()

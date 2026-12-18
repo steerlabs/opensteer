@@ -1,12 +1,8 @@
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { validateJsonSchema } from "../packages/shared/src/jsonSchemaValidation.js";
 import { getDeviceDefinition as getIntegrationDefinition } from "../packages/integration-catalog/src/devices.js";
 import { parseComputerAppConfig } from "../packages/integration-core/src/computer-app.js";
-import { computerAppOperationContract } from "../packages/integration-core/src/computer-app-tools.js";
 import { integrationDefinitionDigest } from "../packages/integration-core/src/digest.js";
-import { generateAppleDataContracts } from "../scripts/generate-apple-data-contracts.js";
 
 // Existing providers stay stable when adding iPhone providers. Messages includes Contacts names.
 const baseDigests = {
@@ -23,43 +19,15 @@ function config(id: string) {
   return parseComputerAppConfig(definition!);
 }
 
-describe("iPhone-only provider contracts", () => {
-  it("preserves older Apple installations and compiles new contracts only into the iPhone", async () => {
+describe("iPhone-only providers", () => {
+  it("leaves the Apple apps' definitions as they were and offers the new ones only on the iPhone, read only", () => {
     for (const [id, digest] of Object.entries(baseDigests)) {
       expect(integrationDefinitionDigest(getIntegrationDefinition(id)!)).toBe(digest);
     }
-    const checkedIn = await readFile(
-      new URL(
-        "../packages/apple-data/Sources/OpensteerAppleData/Resources/contracts.json",
-        import.meta.url,
-      ),
-    );
-    await generateAppleDataContracts();
-    const shared = await readFile(
-      new URL(
-        "../packages/apple-data/Sources/OpensteerAppleData/Resources/contracts.json",
-        import.meta.url,
-      ),
-    );
-    expect(shared).toEqual(checkedIn);
-    expect(createHash("sha256").update(shared).digest("hex")).toBe(
-      "0a9fa73670c77cc79beaea3825df6e80653dd3e2d506e885f638a20958509ff4",
-    );
-    const iphone = await readFile(
-      new URL(
-        "../apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphoneContracts.generated.swift",
-        import.meta.url,
-      ),
-      "utf8",
-    );
     for (const id of newIds) {
-      expect(shared.toString()).not.toContain(id);
       const provider = config(id);
       expect(provider.platforms).toEqual(["ios"]);
-      for (const operation of provider.operations) {
-        expect(operation.effect).toBe("read");
-        expect(iphone).toContain(computerAppOperationContract(operation));
-      }
+      for (const operation of provider.operations) expect(operation.effect).toBe("read");
     }
   });
 
