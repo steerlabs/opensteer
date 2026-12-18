@@ -955,25 +955,6 @@ export const ComputerUseDataRequestParamsSchema = z.strictObject({
 });
 
 /**
- * One operation of an app, as a Home from before `builtin-plugins-v1` invoked it. No helper or
- * Runner serves it any more: a device answers it with "Update Opensteer on your main computer."
- * Kept for apps/host's tests, which still read it until the Home stops invoking.
- */
-export const ComputerUseDataInvokeParamsSchema = z.strictObject({
-  access: IntegrationAccessSchema,
-  arguments: z.record(z.string(), z.json()),
-  contract: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
-  definitionId: z.string().min(1).max(64),
-  effect: z.enum(["read", "write"]),
-  operation: z.string().min(1).max(64),
-  /** A private directory the Runner made for this call. Never from model arguments. */
-  scratchDirectory: z.string().min(1).max(4_096).optional(),
-});
-export type ComputerUseDataInvokeParams = z.infer<typeof ComputerUseDataInvokeParamsSchema>;
-
-export const ComputerUseDataInvokeResultSchema = z.strictObject({ value: z.json() });
-
-/**
  * A place in `chat.db`: a message row and the guid it held when read, so a
  * history rebuilt under the same row ids is told apart. A null guid is the
  * start of a history that had no message yet.
