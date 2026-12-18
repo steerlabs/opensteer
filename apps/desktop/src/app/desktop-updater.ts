@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { access, copyFile, link, mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { app, autoUpdater as nativeUpdater, net, powerMonitor } from "electron";
+import { app, autoUpdater as nativeUpdater, powerMonitor } from "electron";
 import { AppImageUpdater, DebUpdater, autoUpdater } from "electron-updater";
 import {
   DesktopUpdateChannelSchema,
@@ -21,11 +21,8 @@ import {
   recordUpdateInstall,
   recordUpdateInstallFailed,
 } from "./update-install-record.js";
-import {
-  resolvePlatformInsiderVersion,
-  type InsiderFetch,
-  type ResolvedInsiderRelease,
-} from "./insider-release.js";
+import { updateFeedFetch } from "./electron-update-network.js";
+import { resolvePlatformInsiderVersion, type ResolvedInsiderRelease } from "./insider-release.js";
 import { z } from "zod";
 
 /**
@@ -459,6 +456,12 @@ const NativeUpdateErrorSchema = z.object({
   message: z.string().optional(),
 });
 
+const UpdateFailureDetailSchema = z.object({
+  code: z.string().optional().catch(undefined),
+  statusCode: z.number().int().optional().catch(undefined),
+  message: z.string().optional().catch(undefined),
+});
+
 const DownloadedUpdateInfoSchema = z.object({
   version: z.string().min(1).optional(),
   downloadedFile: z.string().min(1).optional(),
@@ -539,6 +542,34 @@ function meetsMinimumVersion(candidate: string, minimum: string): boolean {
 function sameVersion(left: string, right: string): boolean {
   const compared = compareSemver(left, right);
   return compared === null ? left.trim() === right.trim() : compared === 0;
+}
+
+/**
+ * The failure's code for the log, when it carries one that names no URL or path: electron-updater's
+ * or Node's own (`ERR_UPDATER_CHANNEL_FILE_NOT_FOUND`), Chromium's network error
+ * (`net::ERR_BLOCKED_BY_CLIENT`), an HTTP status (`http-404`), or the Beta resolver's timeout.
+ */
+export function updateFailureCode(error: unknown): string | null {
+  const parsed = UpdateFailureDetailSchema.safeParse(error);
+  if (!parsed.success) return null;
+  const { code, statusCode, message = "" } = parsed.data;
+  if (code && /^ERR_[A-Z0-9_]+$/u.test(code)) return code;
+  const network = /\bnet::ERR_[A-Z0-9_]+/u.exec(message)?.[0];
+  if (network) return network;
+  if (statusCode !== undefined) return `http-${statusCode}`;
+  const status = /\(HTTP (\d{3})\)/u.exec(message)?.[1];
+  if (status) return `http-${status}`;
+  if (message.startsWith("Timed out resolving Insider release")) return "timeout";
+  return null;
+}
+
+/** What `desktop.update.failed` records: a fixed cause, and the failure's code when it has one. */
+function updateFailureFields(error: unknown): {
+  readonly reason: "downgrade" | "other" | "signature";
+  readonly code?: string;
+} {
+  const code = updateFailureCode(error);
+  return { reason: updateFailureReason(error), ...(code === null ? {} : { code }) };
 }
 
 /** A fixed cause for the log; native messages carry URLs and local paths. */
@@ -660,7 +691,8 @@ export class DesktopUpdater {
           updates,
           currentVersion,
           compareSemver,
-          fetchImpl: ((url, init) => net.fetch(url, init)) as InsiderFetch,
+          // electron-updater's own transport: the default session is the window's, and refuses it.
+          fetchImpl: updateFeedFetch,
         }));
     this.#installRecordPath = options.installRecordPath;
     this.#preference = options.preference ?? { channel: "stable", save: async () => undefined };
@@ -706,13 +738,14 @@ export class DesktopUpdater {
     autoUpdater.autoInstallOnAppQuit = false;
     // Every check, download and native failure passes through here exactly once.
     autoUpdater.on("error", (error: unknown) => {
-      const reason = updateFailureReason(error);
+      const failure = updateFailureFields(error);
+      const { reason } = failure;
       const phase =
         !this.#checking &&
         (this.#state.status === "downloading" || this.#state.status === "downloaded")
           ? "download"
           : "check";
-      this.#log("desktop.update.failed", { reason });
+      this.#log("desktop.update.failed", failure);
       options.onFailure?.({ reason, phase });
     });
     autoUpdater.on("download-progress", (progress: { readonly percent: number }) => {
@@ -905,9 +938,9 @@ export class DesktopUpdater {
           currentVersion: this.#state.currentVersion,
         });
       } catch (error) {
-        const reason = updateFailureReason(error);
-        this.#log("desktop.update.failed", { reason });
-        this.#onFailure?.({ reason, phase: "check" });
+        const failure = updateFailureFields(error);
+        this.#log("desktop.update.failed", failure);
+        this.#onFailure?.({ reason: failure.reason, phase: "check" });
         throw error;
       }
       if (resolved.version === null) {
@@ -929,9 +962,9 @@ export class DesktopUpdater {
       resolvedInsiderUrl = desktopReleaseFeedUrl(this.#updates, resolved.version);
       if (!resolvedInsiderUrl) {
         const error = new Error(`Invalid Insider release version: ${resolved.version}`);
-        const reason = updateFailureReason(error);
-        this.#log("desktop.update.failed", { reason });
-        this.#onFailure?.({ reason, phase: "check" });
+        const failure = updateFailureFields(error);
+        this.#log("desktop.update.failed", failure);
+        this.#onFailure?.({ reason: failure.reason, phase: "check" });
         throw error;
       }
     }

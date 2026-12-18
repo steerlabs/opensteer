@@ -154,17 +154,21 @@ const androidSource = (p) =>
   p.startsWith("packages/browser-core/test-vectors/") ||
   p === "apps/mobile/modules/phone-browser/index.ts" ||
   p === "apps/mobile/modules/phone-browser/types.ts";
-// Real Electron capture lifecycle smoke: runs on full runs and whenever Electron or the
-// desktop capture / stream / media contract changes; unrelated PRs skip it completely.
-const electronContractEntry = "apps/desktop/scripts/electron-capture-lifecycle-smoke.ts";
+// Real Electron contract smokes (capture lifecycle, update network): run on full runs and whenever
+// Electron or what a smoke imports changes; unrelated PRs skip them completely.
+const electronContractEntries = [
+  "apps/desktop/scripts/electron-capture-lifecycle-smoke.ts",
+  "apps/desktop/scripts/electron-update-network-smoke.ts",
+];
 const electronContractInputs = [
   "apps/desktop/package.json",
   "apps/desktop/src/browser/capture",
   "apps/desktop/src/browser/electron-browser-launcher.ts",
   "apps/desktop/src/supervisor/local-browser-runtime.ts",
   "apps/desktop/src/app/app-protocol.ts",
-  electronContractEntry,
+  ...electronContractEntries,
   "apps/desktop/scripts/tsup.electron-capture-lifecycle.config.ts",
+  "apps/desktop/scripts/tsup.electron-update-network.config.ts",
   "apps/desktop/scripts/test-support/smoke-guard.ts",
   "packages/browser-runtime-core/src/stream",
   "packages/media",
@@ -613,10 +617,12 @@ export function decide(
     );
   }
   const universe = repo.tracked.length ? index().universe : { tests: [], integration: [] };
-  const electronContractClosure =
-    !everything && repo.tracked.includes(electronContractEntry)
-      ? importClosure([electronContractEntry], index().edges.files)
-      : undefined;
+  const trackedContractEntries = everything
+    ? []
+    : electronContractEntries.filter((entry) => repo.tracked.includes(entry));
+  const electronContractClosure = trackedContractEntries.length
+    ? importClosure(trackedContractEntries, index().edges.files)
+    : undefined;
   const electronContractPackages = new Set();
   if (electronContractClosure) {
     const names = new Set(packages.map((p) => p.name));
