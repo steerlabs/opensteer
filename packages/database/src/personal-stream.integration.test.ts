@@ -347,6 +347,9 @@ test("commits provisional and final tool statements once while retaining one car
     await expect(
       write({ ...final, data: { ...final.data, arguments: { command: "ls" } } }),
     ).rejects.toThrow("already used");
+    // An earlier statement sent again after a later one committed is answered from its own
+    // receipt, read under client_sync_state, and changes nothing.
+    expect(await write(first)).toEqual({ throughOrdinal: 2, replayed: true });
     expect(
       await database
         .selectFrom("transcriptItems")
