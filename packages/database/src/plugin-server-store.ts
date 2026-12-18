@@ -879,6 +879,7 @@ export class PluginServerStore {
       .where("installationId", "=", id)
       .orderBy("computerId")
       .orderBy("sealedRecordId")
+      // FOR UPDATE: Deletes this installation's sealed secrets.
       .forUpdate()
       .execute();
     await tx.deleteFrom("pluginServerSecrets").where("installationId", "=", id).execute();
@@ -887,6 +888,7 @@ export class PluginServerStore {
       .select("id")
       .where("installationId", "=", id)
       .orderBy("id")
+      // FOR UPDATE: Deletes this installation's tools.
       .forUpdate()
       .execute();
     await tx.deleteFrom("pluginServerTools").where("installationId", "=", id).execute();
@@ -896,6 +898,7 @@ export class PluginServerStore {
       .where("installationId", "=", id)
       .orderBy("version")
       .orderBy("generation")
+      // FOR UPDATE: Deletes this installation's tool definitions.
       .forUpdate()
       .execute();
     await tx.deleteFrom("pluginServerToolDefinitions").where("installationId", "=", id).execute();
