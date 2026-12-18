@@ -277,7 +277,7 @@ export class PluginCatalogue {
       },
       namespace: item.namespace,
       sandbox: item.sandbox,
-      providers: (item.installations ?? []).map((installation) => ({
+      providers: item.installations.map((installation) => ({
         alias: serverProvider(item, installation.installationId),
         installation,
       })),
