@@ -1,4 +1,4 @@
-import { chmod, cp, mkdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import path from "node:path";
 import {
@@ -11,6 +11,7 @@ import {
   encodeLengthPrefixedJson,
 } from "@opensteer/shared/lengthPrefixedJson";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
+import { setFileMode, setPrivateDirectoryMode } from "@opensteer/shared/privateFiles";
 import { opensteerAppleTeamId } from "../signed-helpers/developer-id.js";
 import { signedHelperProtocolVersionKey } from "../signed-helpers/metadata.js";
 import type { SignedHelperProcess } from "../signed-helpers/signed-helper.js";
@@ -49,9 +50,9 @@ export async function fakeAppleDataHelper(
     await writeFile(path.join(app, "Contents", "Info.plist"), "{}");
     // The bundled copy's `--verify-peer` is the one desktop main runs.
     await writeFile(executable, "#!/bin/sh\nexit 0\n");
-    await chmod(executable, 0o755);
+    await setFileMode(executable, 0o755);
   }
-  if (options.installed !== false) await chmod(appleDataHelperRoot(true, home), 0o700);
+  if (options.installed !== false) await setPrivateDirectoryMode(appleDataHelperRoot(true, home));
 
   const state = {
     /** The data grants this Mac's person has allowed. */

@@ -139,13 +139,15 @@ describe.skipIf(process.platform !== "darwin")("Opensteer Apple Data", () => {
   it("keeps a connection with work under way, however long it is idle", async () => {
     const f = await setup({ idleDisconnectMs: 20 });
     f.helper.state.answer = () => "never answers";
-    const slow = f.appleData
-      .request("data.invoke", {}, { deadline: Date.now() + 300 })
-      .catch(() => undefined);
-    await vi.waitFor(() => expect(f.helper.frames).toHaveLength(1));
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(f.helper.connections()).toBe(1);
-    await slow;
+    // Read when the call gives up, which is long after the idle time has passed.
+    const connections = await f.appleData
+      .request("data.invoke", {}, { deadline: Date.now() + 200 })
+      .then(
+        () => null,
+        () => f.helper.connections(),
+      );
+    expect(f.helper.frames).toHaveLength(1);
+    expect(connections).toBe(1);
   });
 
   it("carries the helper's own refusal", async () => {
