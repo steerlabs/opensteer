@@ -99,6 +99,82 @@ it.each([true, false])(
   30000,
 );
 
+it("gives foreign images, frames and fetches neither a Home session nor callback state", async () => {
+  const browser = await chromium.launch();
+  const start = Fastify();
+  let policy: ReturnType<typeof homeCookiePolicy>;
+  const home = withBrowserCookies(Fastify(), (request) => policy(request));
+  const paths = ["/v1/auth/session", "/v1/auth/oidc/callback"] as const;
+  const seen: string[] = [];
+  for (const path of paths) {
+    const config =
+      path === paths[0] ? apiRead() : { config: { browser: "identity-return" as const } };
+    home.get(path, config, async (request) => {
+      const headers = request.headers;
+      seen.push(
+        [path, headers["sec-fetch-site"], headers["sec-fetch-dest"], headers.cookie ?? "-"].join(
+          " ",
+        ),
+      );
+      return "fixture";
+    });
+  }
+  const listen = { host: "127.0.0.1", port: 0 };
+  try {
+    const origin = await home.listen(listen);
+    policy = homeCookiePolicy({
+      discovery: { document: { canonicalOrigin: origin } },
+      appRealOrigins: false,
+    });
+    start.get("/", async (_, reply) =>
+      reply
+        .type("text/html")
+        .send(
+          paths
+            .map(
+              (path) =>
+                `<iframe src="${origin}${path}?frame"></iframe><img src="${origin}${path}?image">`,
+            )
+            .join(""),
+        ),
+    );
+    const sender = await start.listen(listen);
+    const page = await browser.newPage();
+    await page.context().addCookies(
+      ["session", "better-auth.state"].map((name) => ({
+        name,
+        value: "fixture",
+        url: origin,
+        httpOnly: true,
+        sameSite: "Lax" as const,
+      })),
+    );
+    for (const [site, from] of [
+      ["same-site", sender],
+      ["cross-site", sender.replace("127.0.0.1", "localhost")],
+    ] as const) {
+      seen.length = 0;
+      await page.goto(from);
+      await page.evaluate(
+        async (urls) => {
+          await Promise.allSettled(urls.map((url) => fetch(url, { credentials: "include" })));
+        },
+        paths.map((path) => origin + path + "?fetch"),
+      );
+      expect(seen.sort()).toEqual(
+        paths
+          .flatMap((path) =>
+            ["image", "iframe", "empty"].map((dest) => `${path} ${site} ${dest} -`),
+          )
+          .sort(),
+      );
+    }
+  } finally {
+    await browser.close();
+    await Promise.all([home.close(), start.close()]);
+  }
+});
+
 function form(path: string) {
   return `<form method="post" action="${path}"><button>Submit</button></form>`;
 }

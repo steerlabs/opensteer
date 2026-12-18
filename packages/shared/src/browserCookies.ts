@@ -129,6 +129,13 @@ export interface BrowserSurface {
   readonly shell?: (reply: FastifyReply, document: boolean) => void;
 }
 
+// Browsers that send Fetch Metadata here include Site. Without Site, Mode and
+// Dest tell us nothing about who initiated the request. Non-browser clients
+// control their own headers and cookie jars, and may supply just one field.
+function hasFetchMetadata(headers: FastifyRequest["headers"]): boolean {
+  return headers["sec-fetch-site"] !== undefined;
+}
+
 export function ownBrowserRequest(
   request: Pick<FastifyRequest, "method" | "headers">,
   surface: BrowserSurface,
@@ -149,7 +156,7 @@ export function ownBrowserRequest(
     (surface.directReads === true && site === "none") ||
     (surface.loopback === true &&
       surface.origin.protocol === "http:" &&
-      (site === undefined || site === "none"))
+      (!hasFetchMetadata(headers) || site === "none"))
   );
 }
 
@@ -193,21 +200,17 @@ export function withBrowserCookies(
     const route = request.routeOptions.config?.browser;
     const own = ownBrowserRequest(request, surface, route);
     const read = request.method === "GET" && request.headers.origin === undefined;
-    const navigation =
+    const metadata = hasFetchMetadata(request.headers);
+    // Accept selects an HTML document for legacy clients. It never establishes
+    // same-origin authority for an API read or action.
+    const document =
       read &&
-      request.headers["sec-fetch-mode"] === "navigate" &&
-      request.headers["sec-fetch-dest"] === "document";
-    const site = request.headers["sec-fetch-site"];
-    // Older document clients omit Fetch Metadata, and a top-level GET usually
-    // has no Origin either. The route opts in to public document arrivals.
-    // Accept selects HTML here. It never establishes same-origin authority.
-    const legacyDocument =
-      read &&
-      site === undefined &&
-      request.headers["sec-fetch-mode"] === undefined &&
-      request.headers["sec-fetch-dest"] === undefined &&
-      request.headers.accept?.split(",").some((type) => type.trim().toLowerCase() === "text/html");
-    const document = navigation || !!legacyDocument;
+      (metadata
+        ? request.headers["sec-fetch-mode"] === "navigate" &&
+          request.headers["sec-fetch-dest"] === "document"
+        : !!request.headers.accept
+            ?.split(",")
+            .some((type) => type.trim().toLowerCase() === "text/html"));
     if (route === "shell" && surface.shell) {
       surface.shell(reply, document);
       if (reply.sent) return reply;
@@ -217,12 +220,7 @@ export function withBrowserCookies(
     const cookies = cookiePairs(header);
     // A callback proves its own flow, even when the last hop is same-origin.
     const callback = route?.endsWith("-return");
-    const returning =
-      own ||
-      (read &&
-        (navigation ||
-          (request.headers["sec-fetch-mode"] === undefined &&
-            request.headers["sec-fetch-dest"] === undefined)));
+    const returning = own || document || (read && !metadata);
     const allowed = (name: string) =>
       callback ? returning && surface.flow?.(name) === true : own || arrival;
     const https = surface.origin.protocol === "https:";

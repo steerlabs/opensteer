@@ -226,6 +226,7 @@ describe("recovery on a secure Home", () => {
     const { app, web } = await home();
     try {
       for (const headers of [
+        { accept: "text/html,application/xhtml+xml", "sec-fetch-mode": "cors" },
         { accept: "text/html" },
         ...["same-site", "cross-site"].map((site) => ({ ...document, "sec-fetch-site": site })),
       ]) {

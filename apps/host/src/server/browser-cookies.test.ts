@@ -74,9 +74,60 @@ it("follows the configured Home and active route, including on a newly registere
         cookie: `${binding}; ${cookie}`,
         host: new URL(canonicalOrigin).host,
         "sec-fetch-site": "cross-site",
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-dest": "document",
       },
     });
     expect(callback.body).toBe(binding);
+  } finally {
+    await server.close();
+  }
+});
+
+it.each([
+  { client: "older browser", metadata: {} },
+  { client: "Node fetch", metadata: { "sec-fetch-mode": "cors" } },
+  { client: "client supplying only a destination", metadata: { "sec-fetch-dest": "iframe" } },
+])("allows a $client document return only its own flow cookies", async ({ metadata }) => {
+  const canonicalOrigin = "https://home.example.test";
+  const server = withBrowserCookies(
+    Fastify(),
+    homeCookiePolicy({ discovery: { document: { canonicalOrigin } }, appRealOrigins: true }),
+  );
+  for (const [url, browser] of [
+    ["/v1/auth/oidc/callback", "identity-return"],
+    ["/v1/auth/native/oauth2/authorize", "authorization"],
+    ["/v1/auth/session", "api"],
+    ["/", "shell"],
+  ] as const)
+    server.get(url, { config: { browser } }, async (request) => request.headers.cookie ?? "");
+  const state = "__Host-opensteer.state=flow";
+  const cookie = state + "; __Host-opensteer.session=person";
+  const headers = {
+    host: new URL(canonicalOrigin).host,
+    accept: "text/html,application/xhtml+xml",
+    cookie,
+    ...metadata,
+  };
+  try {
+    const callback = await server.inject({ url: "/v1/auth/oidc/callback", headers });
+    expect(callback.body).toBe(state);
+    expect((await server.inject({ url: "/v1/auth/session", headers })).body).toBe("");
+    const shell = await server.inject({ url: "/?safe-mode=1", headers });
+    expect(shell.statusCode).toBe(200);
+    expect(shell.body).toBe(cookie);
+    const authorize = await server.inject({ url: "/v1/auth/native/oauth2/authorize", headers });
+    expect(authorize.body).toBe(cookie);
+    for (const override of [
+      { accept: "application/json" },
+      { origin: "https://other.example.test" },
+    ]) {
+      const read = await server.inject({
+        url: "/v1/auth/native/oauth2/authorize",
+        headers: { ...headers, ...override },
+      });
+      expect(read.body).toBe("");
+    }
   } finally {
     await server.close();
   }
