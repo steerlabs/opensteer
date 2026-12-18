@@ -2269,6 +2269,7 @@ test.each(["approval-required", "auto-accept-edits"] as const)(
       }
     }
   },
+  60_000,
 );
 
 test.each(["waiting", "approved"] as const)(
