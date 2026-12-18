@@ -22,7 +22,7 @@ import {
   computerUseHelperAnswerGraceMs,
   untilComputerUseDeadline,
 } from "../computer-use/helper-client.js";
-import { connectSignedHelper } from "../signed-helpers/connect.js";
+import { SignedHelperReplaced, connectSignedHelper } from "../signed-helpers/connect.js";
 import {
   defaultSignedHelperRun,
   readBundleVersion,
@@ -241,14 +241,8 @@ export class AppleDataHelper {
         log,
         run,
       });
-      if (installed.protocolVersion !== appleDataHelperProtocolVersion) {
-        throw new ComputerUseHelperFailure(
-          "incompatible-version",
-          (installed.protocolVersion ?? 0) < appleDataHelperProtocolVersion
-            ? "Opensteer is updating Opensteer Apple Data on this Mac. Try again in a moment."
-            : "Update Opensteer to use this Mac's apps.",
-        );
-      }
+      if (installed.protocolVersion !== appleDataHelperProtocolVersion)
+        throw incompatible(installed.protocolVersion);
       if (this.#stopped) throw shuttingDown();
       const socket = await this.#open(installed);
       if (!socket) throw new Error("Opensteer Apple Data did not start");
@@ -256,6 +250,7 @@ export class AppleDataHelper {
     })()
       .catch((error: unknown) => {
         if (error instanceof ComputerUseHelperFailure) throw error;
+        if (error instanceof SignedHelperReplaced) throw incompatible(error.protocolVersion);
         this.#options.log?.("desktop.apple-data.helper-unreachable", {
           message: error instanceof Error ? error.message : "unknown",
         });
@@ -391,6 +386,15 @@ export class AppleDataHelper {
     }, this.#options.idleDisconnectMs ?? defaultIdleDisconnectMs);
     this.#idleTimer.unref();
   }
+}
+
+function incompatible(protocolVersion: number | null): ComputerUseHelperFailure {
+  return new ComputerUseHelperFailure(
+    "incompatible-version",
+    (protocolVersion ?? 0) < appleDataHelperProtocolVersion
+      ? "Opensteer is updating Opensteer Apple Data on this Mac. Try again in a moment."
+      : "Update Opensteer to use this Mac's apps.",
+  );
 }
 
 /** A change whose answer never came may have happened, so it is never a clean failure. */

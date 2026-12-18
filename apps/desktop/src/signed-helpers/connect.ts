@@ -5,6 +5,7 @@ import {
   defaultSignedHelperRun,
   isSignedHelperSocketAbsent,
   openSignedHelperSocket,
+  readBundleInfo,
   runSignedHelperPeerVerifier,
   signedHelperExecutablePath,
   signedHelperSignaturePolicy,
@@ -22,6 +23,19 @@ import {
  */
 const relaunchAfterMs = 3_000;
 
+/**
+ * Another Opensteer put a helper of another protocol in place after the caller
+ * read which one is installed, so nothing was launched or connected.
+ */
+export class SignedHelperReplaced extends Error {
+  readonly protocolVersion: number | null;
+  constructor(identity: Pick<SignedHelperIdentity, "label">, protocolVersion: number | null) {
+    super(`${identity.label} was replaced by another version`);
+    this.name = "SignedHelperReplaced";
+    this.protocolVersion = protocolVersion;
+  }
+}
+
 export interface ConnectSignedHelperOptions {
   /** The helper sealed inside this app, whose `--verify-peer` checks the other end. */
   readonly bundledAppPath: string;
@@ -30,7 +44,10 @@ export interface ConnectSignedHelperOptions {
   readonly deadline: SignedHelperDeadline;
   readonly identity: SignedHelperIdentity;
   /** What to launch when nothing is listening, or null to only find a running helper. */
-  readonly installed: Pick<InstalledSignedHelper, "launchFreshInstance" | "path"> | null;
+  readonly installed: Pick<
+    InstalledSignedHelper,
+    "launchFreshInstance" | "path" | "protocolVersion"
+  > | null;
   readonly lockPath: string;
   readonly run?: SignedHelperProcess;
   readonly socketPath: string;
@@ -61,6 +78,12 @@ export async function connectSignedHelper(
           identity,
           signedHelperSignaturePolicy(options.teamId),
         );
+        // `installed` was read before this lock was held. A helper is only replaced under it, so
+        // what is there now is what the socket will be.
+        const current = await readBundleInfo(run, installed.path);
+        const protocolVersion = current?.protocolVersion ?? null;
+        if (protocolVersion !== installed.protocolVersion)
+          throw new SignedHelperReplaced(identity, protocolVersion);
       }
       let launchedAt: number | null = null;
       let replaced = false;
