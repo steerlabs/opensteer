@@ -1,8 +1,9 @@
+import assert from "node:assert/strict";
 import { chmod, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { assert, expect, it, vi, type TestContext } from "vitest";
+import { expect, it, vi, type TestContext } from "vitest";
 import { PluginService } from "./plugin-service.js";
 
 vi.mock("./engine-storage.js", () => ({ engineActiveVersions: async () => new Map() }));
@@ -62,20 +63,20 @@ async function fixture(context: TestContext) {
 it("reuses a private cache for the same release and isolates the next release", async (context) => {
   const { directory, start } = await fixture(context);
   const first = await start();
-  assert.isString(first);
+  assert(typeof first === "string");
   expect(first.startsWith(directory)).toBe(true);
   expect((await readdir(first)).length).toBeGreaterThan(0);
   if (process.platform !== "win32") expect((await stat(dirname(first))).mode & 0o777).toBe(0o700);
   expect(await start()).toBe(first);
   const next = await start("1.0.1");
-  assert.isString(next);
+  assert(typeof next === "string");
   expect(next).not.toBe(first);
 });
 
 it("allows two engines to populate the same empty release cache", async (context) => {
   const { start } = await fixture(context);
   const [a, b] = await Promise.all([start(), start()]);
-  assert.isString(a);
+  assert(typeof a === "string");
   expect(b).toBe(a);
   expect((await readdir(a)).length).toBeGreaterThan(0);
 });
@@ -83,7 +84,7 @@ it("allows two engines to populate the same empty release cache", async (context
 it("starts when the cache path is a file", async (context) => {
   const { start } = await fixture(context);
   const cache = await start();
-  assert.isString(cache);
+  assert(typeof cache === "string");
   const path = dirname(cache);
   await rm(path, { recursive: true });
   await writeFile(path, "unavailable");
@@ -93,7 +94,7 @@ it("starts when the cache path is a file", async (context) => {
 it("starts with corrupt compile cache entries", async (context) => {
   const { start } = await fixture(context);
   const cache = await start();
-  assert.isString(cache);
+  assert(typeof cache === "string");
   const entries = await readdir(cache);
   expect(entries.length).toBeGreaterThan(0);
   for (const file of entries) await writeFile(join(cache, file), "broken");
@@ -106,7 +107,7 @@ it.skipIf(process.platform === "win32").for([
 ] as const)("starts when the compile cache is %s", async ([, mode], context) => {
   const { start } = await fixture(context);
   const cache = await start();
-  assert.isString(cache);
+  assert(typeof cache === "string");
   if (mode === 0o500) {
     for (const file of await readdir(cache)) await rm(join(cache, file));
   }
