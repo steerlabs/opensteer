@@ -106,6 +106,7 @@ type OptimisticCommandPatch =
         | "thread.execution.update"
         | "thread.access.update"
         | "thread.inputQueue.resume"
+        | "thread.limitRecovery.set"
         | "thread.rename"
         | "thread.icon.set";
     }
@@ -214,6 +215,7 @@ export const optimisticCommandPatches = {
   }),
   "thread.input.steer": dropQueuedInput,
   "thread.inputQueue.resume": replaceThread,
+  "thread.limitRecovery.set": replaceThread,
   "thread.sendMessage": patchSentMessage,
 } satisfies PatchMap;
 
@@ -268,6 +270,8 @@ export function applyOptimisticCommandPatch(
     case "thread.input.steer":
       return optimisticCommandPatches[patch.type](snapshot, patch);
     case "thread.inputQueue.resume":
+      return optimisticCommandPatches[patch.type](snapshot, patch);
+    case "thread.limitRecovery.set":
       return optimisticCommandPatches[patch.type](snapshot, patch);
     case "thread.sendMessage":
       return optimisticCommandPatches[patch.type](snapshot, patch);

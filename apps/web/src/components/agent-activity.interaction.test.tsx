@@ -6,7 +6,13 @@ import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HttpHostClient } from "@opensteer/client/host";
+import {
+  CHATGPT_USAGE_URL,
+  CHATGPT_WORKSPACE_ADMIN_REQUEST,
+  HttpHostClient,
+  type UsageLimitRecoveryModel,
+} from "@opensteer/client/host";
+import { ActiveUsageLimitContext, type ActiveUsageLimit } from "@opensteer/client/react";
 import { PersonalDetailSnapshotSchema } from "@opensteer/protocol/personal-sync";
 import { TranscriptItemSchema } from "@opensteer/protocol/transcript";
 import type {
@@ -1264,6 +1270,140 @@ describe("page rail", () => {
     } finally {
       f.client.dispose();
     }
+  });
+});
+
+describe("the usage limit a Thread waits on", () => {
+  const model: UsageLimitRecoveryModel = {
+    runId: "run-a",
+    driverKind: "codex",
+    chatGptKind: "personal",
+    title: "ChatGPT usage limit reached",
+    timing: "Resets Dec 21, 5:28 PM",
+    detail: null,
+    resetAt: "2026-12-21T22:28:00.000Z",
+    resetPassed: false,
+    canSchedule: true,
+    scheduled: false,
+    resuming: false,
+    resumeActionLabel: "Resume at reset",
+    holdsMessages: true,
+  };
+  const limited: RunEntry = {
+    ...run,
+    status: "failed",
+    error: { code: "harness_usage_limit", message: "Limit reached.", retryable: true },
+  };
+  const setThreadLimitRecovery = vi.fn(async () => ({}));
+  const switchAccount = { title: "Codex 2", disabled: false, run: vi.fn(async () => true) };
+  function draw(limit: Partial<ActiveUsageLimit> = {}, conversation = false) {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    act(() =>
+      root.render(
+        <MemoryRouter>
+          <ActiveUsageLimitContext value={{ canRespond: true, model, switchAccount, ...limit }}>
+            <AgentTranscript
+              attachmentReader={{ setThreadLimitRecovery } as unknown as HostClient}
+              conversation={conversation}
+              entries={[limited]}
+              threadId="thread-1"
+            />
+          </ActiveUsageLimitContext>
+        </MemoryRouter>,
+      ),
+    );
+    return container;
+  }
+  const offered = (container: HTMLElement) =>
+    [...container.querySelectorAll(".turn-notice__actions > *")].map((item) => [
+      item.textContent,
+      item.classList.contains("btn--ghost") ? "quiet" : "plate",
+    ]);
+  const press = (container: HTMLElement, label: string) =>
+    act(async () => button(container, label)!.click());
+
+  it.each([false, true])(
+    "says it in the turn it stopped (conversation: %s)",
+    async (conversation) => {
+      setThreadLimitRecovery.mockClear();
+      const container = draw({}, conversation);
+      const notice = container.querySelector(".turn-notice")!;
+      expect(notice.classList.contains("turn-notice--failed")).toBe(false);
+      expect(notice.querySelector(".turn-notice__title")?.textContent).toBe(
+        "ChatGPT usage limit reached · Resets Dec 21, 5:28 PM",
+      );
+      expect(notice.querySelector(".turn-notice__icon .provider-logo")).not.toBeNull();
+      expect(offered(container)).toEqual([
+        ["Resume at reset", "plate"],
+        ["Manage usage", "quiet"],
+        ["Switch to Codex 2", "quiet"],
+      ]);
+      expect(notice.querySelector("a")?.getAttribute("href")).toBe(CHATGPT_USAGE_URL);
+      expect(container.textContent).not.toContain("sending again may work");
+
+      await press(container, "Resume at reset");
+      expect(setThreadLimitRecovery).toHaveBeenCalledWith({
+        threadId: "thread-1",
+        runId: "run-a",
+        resetAt: model.resetAt,
+        autoResume: true,
+      });
+      await press(container, "Switch to Codex 2");
+      expect(switchAccount.run).toHaveBeenCalled();
+    },
+  );
+
+  it("can be called off while it waits, and offers nothing once it goes on", () => {
+    const scheduled = { ...model, scheduled: true, resumeActionLabel: "Cancel auto-resume" };
+    expect(offered(draw({ model: scheduled, switchAccount: null }))).toEqual([
+      ["Cancel auto-resume", "quiet"],
+      ["Manage usage", "quiet"],
+    ]);
+    const resuming = { ...scheduled, timing: "Resuming…", resuming: true, resumeActionLabel: null };
+    const container = draw({ model: resuming });
+    expect(container.querySelector(".turn-notice__title")?.textContent).toBe(
+      "ChatGPT usage limit reached · Resuming…",
+    );
+    expect(container.querySelector(".turn-notice__actions")).toBeNull();
+  });
+
+  it("copies a workspace's request, says so, and says under the actions what failed", async () => {
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    const container = draw({
+      model: {
+        ...model,
+        chatGptKind: "workspace",
+        detail: "Ask your workspace admin.",
+        timing: null,
+        resetAt: null,
+        canSchedule: false,
+        resumeActionLabel: null,
+      },
+      switchAccount: null,
+    });
+    expect(offered(container)).toEqual([["Copy request for admin", "plate"]]);
+    expect(container.querySelector(".turn-notice__message")?.textContent).toBe(
+      "Ask your workspace admin.",
+    );
+    await press(container, "Copy request for admin");
+    expect(writeText).toHaveBeenCalledWith(CHATGPT_WORKSPACE_ADMIN_REQUEST);
+    expect(container.querySelector(".turn-notice__message")?.textContent).toBe(
+      "Request copied. Send it to your workspace admin.",
+    );
+    expect(offered(container)).toEqual([["Copy again", "quiet"]]);
+    writeText.mockRestore();
+
+    setThreadLimitRecovery.mockRejectedValueOnce(new Error("offline"));
+    const failing = draw();
+    await press(failing, "Resume at reset");
+    expect(failing.querySelector(".turn-notice__error")?.textContent).toMatch(/Couldn.t/u);
+  });
+
+  it("leaves only what needs no Host to a reader who can't answer", () => {
+    expect(offered(draw({ canRespond: false }))).toEqual([["Manage usage", "quiet"]]);
   });
 });
 

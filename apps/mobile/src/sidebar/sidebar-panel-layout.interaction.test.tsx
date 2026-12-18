@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createId } from "@opensteer/core";
+import { taskList } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { layoutTextSizes } from "../../test-support/layout-phones.js";
 import { touchTarget } from "../theme.js";
@@ -29,6 +30,7 @@ import {
  */
 
 const geometry = vi.hoisted(() => ({
+  collapsed: new Set<string>(),
   band: null as {
     readonly inBand: boolean;
     readonly left: number;
@@ -124,7 +126,6 @@ vi.mock("../ui/mobile-client-context.js", () => {
       status: "connected",
     },
   ];
-  const empty = new Set();
   const quiet = { getSnapshot: () => null, subscribe: () => () => undefined };
   const client = {
     drafts: {
@@ -132,7 +133,7 @@ vi.mock("../ui/mobile-client-context.js", () => {
       subscribeSummary: () => () => undefined,
       getSummaryVersion: () => 0,
     },
-    collapsedTaskGroups: { ...quiet, getSnapshot: () => empty },
+    collapsedTaskGroups: { ...quiet, getSnapshot: () => geometry.collapsed },
     quietSeen: quiet,
   };
   return {
@@ -264,14 +265,25 @@ const stages: readonly Stage[] = [
   },
 ];
 
-function host(groupName?: string): MockHostClient {
+function host(groupName?: string, collapsed = false, populated = false): MockHostClient {
   const client = new MockHostClient({ latencyMs: 0 });
   const base = client.getSnapshot();
+  const id = createId("taskGroup");
+  const members = new Set(
+    populated
+      ? taskList(base)
+          .open.slice(0, 2)
+          .map((row) => row.threadId)
+      : [],
+  );
+  const place = (entry: (typeof base.activeTasks)[number]) =>
+    members.has(entry.thread.id) ? { ...entry, thread: { ...entry.thread, groupId: id } } : entry;
+  geometry.collapsed = new Set(collapsed ? [id] : []);
   vi.spyOn(client, "getSnapshot").mockReturnValue({
     ...base,
-    taskGroups: groupName
-      ? [{ id: createId("taskGroup"), name: groupName, orderKey: "8".repeat(32) }]
-      : [],
+    activeTasks: base.activeTasks.map(place),
+    tasks: base.tasks ? { ...base.tasks, entries: base.tasks.entries.map(place) } : null,
+    taskGroups: groupName ? [{ id, name: groupName, orderKey: "8".repeat(32) }] : [],
     ownerProfile: { accountBacked: true, name: "Alexandra Montgomery-Whitfield", version: "1" },
     session: "authenticated",
   });
@@ -282,10 +294,18 @@ function host(groupName?: string): MockHostClient {
 async function draw(
   stage: Stage,
   fontScale: number,
-  options: { readonly deploymentId?: string | null; readonly groupName?: string } = {},
+  options: {
+    readonly deploymentId?: string | null;
+    readonly groupName?: string;
+    readonly collapsed?: boolean;
+    readonly populated?: boolean;
+  } = {},
 ) {
   geometry.insets = stage.insets;
-  geometry.host = options.deploymentId === null ? null : host(options.groupName);
+  geometry.host =
+    options.deploymentId === null
+      ? null
+      : host(options.groupName, options.collapsed, options.populated);
   I18nManager.isRTL = stage.rtl === true;
   Object.assign(layoutWindow, stage.window, { fontScale });
   const container = document.createElement("div");
@@ -359,23 +379,90 @@ function capsuleOf(container: Element): Element {
 }
 
 describe("the drawer's layout", () => {
+  for (const stage of stages.filter((stage) => stage.rtl || stage.width <= 320 || stage.docked))
+    for (const scale of layoutTextSizes)
+      it(`lands each branch on the first line and ends at the last task on ${stage.name} at text size ${scale}`, async () => {
+        const { container, frames } = await draw(stage, scale, {
+          groupName: "Engineering",
+          populated: true,
+        });
+        const heading = labelled(container, /^Engineering, 2 tasks/);
+        const arrow = frames.frame(
+          heading.querySelector(
+            '[data-testid="symbol:chevron.right"], [data-testid="symbol:chevron.left"]',
+          )!,
+        );
+        const elbows = [...container.querySelectorAll('[data-testid="task-branch-elbow"]')];
+        expect(elbows).toHaveLength(2);
+        for (const [at, elbow] of elbows.entries()) {
+          const row = elbow.closest('[role="button"]')!;
+          const title = frames.frame(row.querySelector('[data-rn="Text"]')!);
+          const mark = frames.frame(row.querySelector('[data-testid="task-row-mark"]')!);
+          const box = frames.frame(elbow);
+          const lead = stage.rtl ? box.x + box.width : box.x;
+          const tip = stage.rtl ? box.x : box.x + box.width;
+          expect(Math.abs(lead - (arrow.x + arrow.width / 2))).toBeLessThanOrEqual(1);
+          expect(Math.abs(tip - (mark.x + mark.width / 2))).toBeLessThanOrEqual(1);
+          expect(Math.abs(box.y + box.height - (title.y + title.height / 2))).toBeLessThanOrEqual(
+            1,
+          );
+          expect(frames.frame(row).height).toBeGreaterThanOrEqual(48);
+          expect(row.querySelector('[data-testid="task-branch-rail"]') !== null).toBe(at === 0);
+        }
+      });
+
+  for (const stage of stages.filter((stage) => stage.rail || stage.rtl || stage.width <= 320))
+    for (const scale of layoutTextSizes)
+      it(`fits a collapsed group into one task row on ${stage.name} at text size ${scale}`, async () => {
+        const { container, frames } = await draw(stage, scale, {
+          groupName: "sales",
+          collapsed: true,
+        });
+        const heading = labelled(container, /^sales, 0 tasks$/u);
+        const group = frames.frame(heading);
+        expect(container.querySelector('[aria-label="More actions for sales"]')).toBeNull();
+        const name = frames.frame(textElement(heading, "sales"));
+        const tasks = [...container.querySelectorAll('[data-testid="task-row-mark"]')].map((mark) =>
+          mark.closest('[role="button"]')!,
+        );
+        const task = frames.frame(tasks[0]!);
+        const title = frames.frame(tasks[0]!.querySelector('[data-rn="Text"]')!);
+        const singleLine = Math.min(...tasks.map((row) => frames.frame(row).height));
+        const lead = (box: Rect) => (stage.rtl ? box.x + box.width : box.x);
+        expect(lead(name)).toBeCloseTo(lead(title), 0);
+        expect(name.height).toBeCloseTo(title.height, 0);
+        expect(group.width).toBeCloseTo(task.width, 0);
+        // Yoga rounds fractional line heights at each edge when text is scaled.
+        expect(Math.abs(group.y + group.height - task.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(group.height - singleLine)).toBeLessThanOrEqual(1);
+        const count = frames.frame(textElement(heading, "0"));
+        expect(
+          Math.abs(group.y + group.height / 2 - (count.y + count.height / 2)),
+        ).toBeLessThanOrEqual(1);
+      });
+
   for (const stage of [stages[0]!, stages.find((stage) => stage.docked)!])
-    it(`keeps the count and both controls beside a long group name on ${stage.name}`, async () => {
-      const groupName = "Sales ".repeat(13).trim();
-      const { container, frames } = await draw(stage, 2, { groupName });
-      const heading = labelled(container, /^Sales .*0 tasks$/u);
-      const name = textElement(heading, groupName);
-      const total = textElement(heading, "0");
-      const more = labelled(container, /^More actions for Sales/u);
-      expect(frames.cut(name)).toBe(true);
-      expect(frames.cut(total)).toBe(false);
-      expect(inside(frames.frame(total), frames.frame(heading))).toBe(true);
-      expect(overlaps(frames.frame(heading), frames.frame(more))).toBe(false);
-      for (const control of [heading, more]) {
-        const box = frames.frame(control);
-        expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
-      }
-    });
+    it.each([true, false])(
+      `keeps a long group name clear of its menu on ${stage.name}, collapsed %s`,
+      async (collapsed) => {
+        const groupName = "Sales ".repeat(13).trim();
+        const { container, frames } = await draw(stage, 2, { groupName, collapsed });
+        const heading = labelled(container, /^Sales .*0 tasks$/u);
+        const name = textElement(heading, groupName);
+        const more = collapsed ? null : labelled(container, /^More actions for Sales/u);
+        expect(frames.cut(name)).toBe(true);
+        if (collapsed) {
+          const total = textElement(heading, "0");
+          expect(frames.cut(total)).toBe(false);
+          expect(inside(frames.frame(total), frames.frame(heading))).toBe(true);
+        } else expect(heading.textContent).not.toContain("0");
+        if (more) expect(overlaps(frames.frame(heading), frames.frame(more))).toBe(false);
+        for (const control of more ? [heading, more] : [heading]) {
+          const box = frames.frame(control);
+          expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+        }
+      },
+    );
 
   for (const stage of stages)
     for (const fontScale of layoutTextSizes)

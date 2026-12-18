@@ -1,3 +1,4 @@
+import { apiRead, cookieHeaders } from "@opensteer/shared/browserCookies";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createWebSocketStream, type WebSocket } from "ws";
 import { appServerPreparedStartTimeoutMs, pluginServersPhoneReason } from "@opensteer/protocol";
@@ -400,7 +401,7 @@ export function appOriginResponseHeaders(
     const rewritten = appOriginSetCookie(value);
     return rewritten ? [rewritten] : [];
   });
-  if (cookies.length) outgoing["set-cookie"] = cookies;
+  if (cookies.length) Object.assign(outgoing, cookieHeaders(cookies, "isolated-app"));
   outgoing["cache-control"] = /^text\/html(?:;|$)/iu.test(headers["content-type"] ?? "")
     ? "private, no-store"
     : appOriginCacheControl(headers["cache-control"]);
@@ -637,7 +638,7 @@ export function registerAppCertificateRoute(
       });
     return reading;
   };
-  app.get(appCertificatePath, async (request, reply) => {
+  app.get(appCertificatePath, apiRead(), async (request, reply) => {
     void reply.header("cache-control", "no-store");
     const domain = (request.query as { readonly domain?: unknown }).domain;
     const suffix = options.suffix;

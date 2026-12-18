@@ -74,6 +74,7 @@ const artworkOf: Readonly<Record<string, BundledIntegrationIconId>> = {
   "google-drive": "google-drive",
   "google-gmail": "google-gmail",
   "google-calendar": "google-calendar",
+  "google-calendar-mcp": "google-calendar",
   "google-sheets": "google-sheets",
   "google-slides": "google-slides",
   "google-forms": "google-forms",

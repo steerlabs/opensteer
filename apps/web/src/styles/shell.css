@@ -312,7 +312,8 @@ html.sidebar-drawer-open body {
   border-right: 1px solid var(--line);
   background: var(--surface);
   transition: width var(--duration-med) var(--ease-out);
-  overflow: hidden;
+  /* Only the lists scroll. Restoring focus from a menu must never scroll the toolbar away. */
+  overflow: clip;
 }
 
 /* Put away, the sidebar is gone; the restore control carries its count. */

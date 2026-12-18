@@ -1226,3 +1226,31 @@ it("offers wake only for an offline, eligible, linked device and grants no execu
   expect(check({ agentsStoppedSince: "2026-02-04T01:00:00Z" }).canWakeWorkspace).toBeUndefined();
   expect(check({ can: { executeTasks: false } }).canWakeWorkspace).toBeUndefined();
 });
+
+it("matches devices whose own id differs from their selfRunnerId", () => {
+  const main = makeEnvironment("env-main", "main", "Home", { runnerId: "rnr_main" });
+  const off = makeEnvironment("env-off", "local", "Companion", {
+    can: { executeTasks: false },
+    runnerId: "rnr_off",
+  });
+  const machines: MachineSummary[] = [
+    {
+      ...makeMachine("dev_main", "Studio", { kind: "home" }),
+      selfRunnerId: "rnr_main" as never,
+    },
+    {
+      ...makeMachine("dev_off", "MacBook Pro 2", {
+        access: {
+          activeSessions: [],
+          ownerReachAvailable: true,
+          policy: { ...machineAccessPolicyDefault, use: true, agents: false },
+          revision: 1,
+        },
+      }),
+      selfRunnerId: "rnr_off" as never,
+    },
+  ];
+  expect(executionComputers({ environments: [off, main], machines }).map((c) => c.name)).toEqual([
+    "Studio",
+  ]);
+});

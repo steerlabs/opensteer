@@ -329,9 +329,9 @@
               The planned Google apps rollout on <code>opensteer-apps-prod</code> uses a separate
               AI-agent OAuth client for its Workspace MCP connector permissions. These cover files
               you select in Drive Picker or create through the connector, Gmail sending, Docs,
-              Sheets, Slides, Tasks, read-only Contacts, and Chat space lookup and message sending.
-              A separate standard Web OAuth client covers media you select in Google Photos Picker
-              and read-only access through the Search Console, Analytics, BigQuery, Ads and YouTube
+              Sheets, Slides, Tasks, read-only Contacts, and read-only Chat space lookup. A separate
+              standard Web OAuth client covers media you select in Google Photos Picker and
+              read-only access through the Search Console, Analytics, BigQuery and YouTube
               connectors. You grant permissions per connector. These clients request zero restricted
               scopes and require no CASA security assessment.
             </p>
@@ -353,9 +353,9 @@
               project's
               <code>GOOGLE_MCP_SERVER</code> floor in <code>INSPECT_AND_BLOCK</code> mode, with
               prompt-injection, jailbreak and malicious URL screening enabled. Full-payload Cloud
-              Logging for Model Armor is disabled. The Workspace MCP rollout on
-              <code>opensteer-apps-prod</code> requires the same blocking mode, with Model Armor
-              Cloud Logging disabled.
+              Logging for Model Armor is disabled. The Workspace MCP rollouts on
+              <code>opensteer-apps-prod</code> and <code>opensteer-workspace-prod</code> require the
+              same blocking mode, with Model Armor Cloud Logging disabled.
             </p>
             <p>
               The hosted OAuth broker at <code>accounts.opensteer.com</code> handles authorization,

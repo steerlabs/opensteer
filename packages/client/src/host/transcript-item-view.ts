@@ -116,6 +116,7 @@ export function transcriptCard(
         ...(interruptedCause ? { interruptedCause } : {}),
         ...(item.stopConfirmedAt ? { stopConfirmedAt: item.stopConfirmedAt } : {}),
         ...(item.usage ? { usage: item.usage } : {}),
+        ...(item.harnessInstanceId ? { harnessInstanceId: item.harnessInstanceId } : {}),
         ...(item.retry ? { retry: item.retry } : {}),
         ...(item.attempt !== undefined ? { attempt: item.attempt } : {}),
         ...(view.status === "background" ? { background: true } : {}),

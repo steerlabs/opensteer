@@ -1,3 +1,4 @@
+import { writeCookies } from "@opensteer/shared/browserCookies";
 import { renderBrowserPage, statusPageBody } from "@opensteer/shared/browserPage";
 import {
   integrationAuthorizationBrowserReturn,
@@ -35,7 +36,7 @@ export function registerIntegrationAuthorizationRoutes(
   app.get<{ Params: { attemptId: string } }>(
     "/v1/integration-authorizations/:attemptId/launch",
     // A browser tab opens it; the one-use ticket is its authority.
-    { config: unversionedRoute },
+    { config: { ...unversionedRoute, browser: "protocol" } },
     async (request, reply) => {
       const { attemptId } = AttemptParamsSchema.parse(request.params);
       const { ticket } = LaunchQuerySchema.parse(request.query);
@@ -56,8 +57,8 @@ export function registerIntegrationAuthorizationRoutes(
         options.authenticator.publicOrigin,
       );
       if (returnsHere)
-        reply.header(
-          "set-cookie",
+        writeCookies(
+          reply,
           authorizationBindingCookie(
             attemptId,
             launched.browserBinding,
@@ -105,66 +106,72 @@ export function registerOAuthCallbackRoute<Id, Prepared>(
   },
 ): void {
   // The provider redirects the person's browser here.
-  app.get(options.path, { config: unversionedRoute }, async (request, reply) => {
-    options.authenticator.requireCanonicalSurface(request.headers);
-    const prepared = options.prepare(request);
-    const parameters = new URL(request.url, "https://opensteer.invalid").searchParams;
-    let state: string;
-    try {
-      state = callbackState(parameters);
-    } catch {
-      return failIntegrationAuthorizationBrowser(reply);
-    }
-    const parsedId = options.attemptIdSchema.safeParse(await options.identify(state));
-    if (!parsedId.success) return failIntegrationAuthorizationBrowser(reply);
-    const attemptId = parsedId.data;
-    const browserBinding = readIntegrationAuthorizationBinding(
-      request.headers.cookie,
-      String(attemptId),
-    );
-    if (!browserBinding) return failIntegrationAuthorizationBrowser(reply);
-    try {
-      const result = await options.handle({
-        attemptId,
-        browserBinding,
-        parameters,
-        prepared,
-        state,
-      });
-      if (result.status === "failed") {
-        request.log.warn(
-          { attemptId, failureReason: result.failureReason ?? "exchange-failed" },
-          "Sign-in callback failed",
-        );
+  app.get(
+    options.path,
+    { config: { ...unversionedRoute, browser: "integration-return" } },
+    async (request, reply) => {
+      options.authenticator.requireCanonicalSurface(request.headers);
+      const prepared = options.prepare(request);
+      const parameters = new URL(request.url, "https://opensteer.invalid").searchParams;
+      let state: string;
+      try {
+        state = callbackState(parameters);
+      } catch {
+        return failIntegrationAuthorizationBrowser(reply);
       }
-      return finishIntegrationAuthorizationBrowser(reply, {
-        attemptId: String(attemptId),
-        ...(options.deploymentId ? { deploymentId: options.deploymentId } : {}),
-        publicOrigin: options.authenticator.publicOrigin,
-        ...(result.failureReason ? { failureReason: result.failureReason } : {}),
-        returnPath: result.returnPath,
-        status: result.status,
-        surface: result.surface,
-      });
-    } catch {
-      request.log.warn({ attemptId }, "Sign-in callback failed");
-      clearIntegrationAuthorizationBinding(
-        reply,
+      const parsedId = options.attemptIdSchema.safeParse(await options.identify(state));
+      if (!parsedId.success) return failIntegrationAuthorizationBrowser(reply);
+      const attemptId = parsedId.data;
+      const browserBinding = readIntegrationAuthorizationBinding(
+        request.headers.cookie,
         String(attemptId),
-        options.authenticator.publicOrigin,
+        new URL(options.authenticator.publicOrigin).protocol === "https:",
       );
-      return failIntegrationAuthorizationBrowser(reply);
-    }
-  });
+      if (!browserBinding) return failIntegrationAuthorizationBrowser(reply);
+      try {
+        const result = await options.handle({
+          attemptId,
+          browserBinding,
+          parameters,
+          prepared,
+          state,
+        });
+        if (result.status === "failed") {
+          request.log.warn(
+            { attemptId, failureReason: result.failureReason ?? "exchange-failed" },
+            "Sign-in callback failed",
+          );
+        }
+        return finishIntegrationAuthorizationBrowser(reply, {
+          attemptId: String(attemptId),
+          ...(options.deploymentId ? { deploymentId: options.deploymentId } : {}),
+          publicOrigin: options.authenticator.publicOrigin,
+          ...(result.failureReason ? { failureReason: result.failureReason } : {}),
+          returnPath: result.returnPath,
+          status: result.status,
+          surface: result.surface,
+        });
+      } catch {
+        request.log.warn({ attemptId }, "Sign-in callback failed");
+        clearIntegrationAuthorizationBinding(
+          reply,
+          String(attemptId),
+          options.authenticator.publicOrigin,
+        );
+        return failIntegrationAuthorizationBrowser(reply);
+      }
+    },
+  );
 }
 
 export function readIntegrationAuthorizationBinding(
   cookieHeader: string | readonly string[] | undefined,
   attemptId: string,
+  secure: boolean,
 ): string | null {
   const header = typeof cookieHeader === "string" ? cookieHeader : cookieHeader?.[0];
   if (!header) return null;
-  const name = authorizationBindingCookieName(attemptId);
+  const name = authorizationBindingCookieName(attemptId, secure);
   for (const pair of header.split(";")) {
     const separator = pair.indexOf("=");
     if (separator < 0 || pair.slice(0, separator).trim() !== name) continue;
@@ -179,10 +186,12 @@ export function clearIntegrationAuthorizationBinding(
   attemptId: string,
   publicOrigin: string,
 ): FastifyReply {
-  return reply.header(
-    "set-cookie",
-    `${authorizationBindingCookieName(attemptId)}=; Path=/v1; Max-Age=0; HttpOnly; SameSite=Lax${new URL(publicOrigin).protocol === "https:" ? "; Secure" : ""}`,
+  const secure = new URL(publicOrigin).protocol === "https:";
+  writeCookies(
+    reply,
+    `${authorizationBindingCookieName(attemptId, secure)}=; Path=${secure ? "/" : "/v1"}; Max-Age=0; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
   );
+  return reply;
 }
 
 export function finishIntegrationAuthorizationBrowser(
@@ -271,11 +280,11 @@ function authorizationBindingCookie(
   secure: boolean,
 ): string {
   const maxAge = Math.ceil(integrationAuthAttemptLifetimeMilliseconds / 1_000);
-  return `${authorizationBindingCookieName(attemptId)}=${browserBinding}; Path=/v1; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
+  return `${authorizationBindingCookieName(attemptId, secure)}=${browserBinding}; Path=${secure ? "/" : "/v1"}; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
 }
 
-function authorizationBindingCookieName(attemptId: string): string {
-  return `opensteer_integration_authorization_${attemptId.replaceAll("-", "_")}`;
+function authorizationBindingCookieName(attemptId: string, secure: boolean): string {
+  return `${secure ? "__Host-" : ""}opensteer_integration_authorization_${attemptId.replaceAll("-", "_")}`;
 }
 
 /**

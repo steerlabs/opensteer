@@ -26,16 +26,35 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { Alert, Pressable, StyleSheet, View } from "react-native";
-import { color, controlFontScaleLimit, groupIndent, radius, space, touchTarget } from "../theme.js";
+import { Alert, I18nManager, Platform, Pressable, StyleSheet, View } from "react-native";
+import Animated, { useAnimatedStyle, withTiming } from "react-native-reanimated";
+import { duration } from "../ui/motion.js";
+import { HoldMenu } from "../ui/hold-menu.js";
+import { useHeldMenu } from "../ui/use-held-menu.js";
+import {
+  color,
+  controlFontScaleLimit,
+  groupIndent,
+  material,
+  radius,
+  space,
+  touchTarget,
+} from "../theme.js";
 import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { actOnce, outcomeLine } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { AppText, Field, PrimaryButton } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
 import { Symbol } from "../ui/symbol.js";
-import { placeTask } from "./task-place.js";
-import { AskingDot, PlainMark } from "./task-row.js";
+import { placeGroup, placeTask, reportMenuAction } from "./task-place.js";
+import {
+  AskingDot,
+  PlainMark,
+  plainRowSize,
+  plainTaskTextInset,
+  taskTextInset,
+  TaskGroupStem,
+} from "./task-row.js";
 
 type GroupAction = "new" | "rename" | "up" | "down" | "delete";
 
@@ -56,6 +75,7 @@ function choices(
   up: boolean,
   down: boolean,
   choose: (action: GroupAction) => void,
+  arrange?: (() => void) | undefined,
 ): readonly (readonly NativeMenuOption[])[] {
   const option = (
     id: GroupAction,
@@ -65,6 +85,7 @@ function choices(
   return [
     [option("new", "New task", "square.and.pencil"), option("rename", "Rename", "pencil")],
     [
+      ...(arrange ? [arrangeOption(arrange)] : []),
       ...(up ? [option("up", "Move up", "arrow.up")] : []),
       ...(down ? [option("down", "Move down", "arrow.down")] : []),
     ],
@@ -133,29 +154,32 @@ export function useTaskGroups(
       const current = taskList(snapshot);
       const group = current.groups.find((item) => item.id === id);
       if (!group) return;
-      const change = (work: () => Promise<void>) =>
-        void actOnce(
-          host,
-          { label: "change this group", done: "changed", happened: "this group changed" },
-          work,
-        ).then((outcome) => {
-          const line = outcomeLine(outcome);
-          if (line) Alert.alert(line.text);
-          else void Haptics.selectionAsync();
-        });
       if (action === "delete") {
         Alert.alert(`Delete “${group.name}”?`, taskGroupDeletion, [
           { text: "Cancel", style: "cancel" },
           {
             text: "Delete group",
             style: "destructive",
-            onPress: () => change(() => host.deleteTaskGroup(id)),
+            onPress: () =>
+              reportMenuAction(
+                actOnce(
+                  host,
+                  {
+                    label: "delete this group",
+                    done: "deleted",
+                    happened: "this group was deleted",
+                  },
+                  () => host.deleteTaskGroup(id),
+                ),
+                "Group deleted",
+              ),
           },
         ]);
         return;
       }
       const after = taskGroupStep(current, id, action === "up" ? -1 : 1);
-      if (after !== undefined) change(() => host.moveTaskGroup(id, after));
+      if (after !== undefined)
+        reportMenuAction(placeGroup(host, id, after), action === "up" ? "Moved up" : "Moved down");
     },
     [host, newTask],
   );
@@ -186,11 +210,11 @@ function groupSection(
   const rows = matches ? group.rows.filter(matches) : group.rows;
   if (matches && !rows.length) return null;
   const closed = !matches && collapsed.has(group.id);
-  const hidden = closed && selected ? rows.filter((row) => row.threadId !== selected) : rows;
+  const current = rows.some((row) => row.threadId === selected);
   return {
     key: `group:${group.id}`,
     kind: "group" as const,
-    rows: closed ? rows.filter((row) => row.threadId === selected) : rows,
+    rows: closed ? [] : rows,
     header: {
       id: group.id,
       name: group.name,
@@ -201,9 +225,14 @@ function groupSection(
       down: taskGroupStep(list, group.id, 1) !== undefined,
       closed,
       filtered: !!matches,
-      ...taskGroupState(closed ? hidden : []),
+      current,
+      ...taskGroupState(closed ? rows : []),
     },
   };
+}
+
+function arrangeOption(onPress: () => void): NativeMenuOption {
+  return { icon: "arrow.up.arrow.down", id: "arrange", label: "Arrange Tasks…", onPress };
 }
 
 /** The menu beside the list's own heading: a new group, and arranging every task by hand. */
@@ -222,16 +251,7 @@ export function ListOptions(props: {
           label: "New group…",
           onPress: onNewGroup,
         },
-        ...(onArrange
-          ? [
-              {
-                icon: "arrow.up.arrow.down" as const,
-                id: "arrange",
-                label: "Arrange Tasks…",
-                onPress: onArrange,
-              },
-            ]
-          : []),
+        ...(onArrange ? [arrangeOption(onArrange)] : []),
       ]}
     />
   );
@@ -259,87 +279,150 @@ function MoreMenu(props: {
   );
 }
 
+function GroupChevron({ closed }: { closed: boolean }) {
+  const rtl = I18nManager.isRTL;
+  const style = useAnimatedStyle(() => ({
+    transform: [
+      {
+        rotate: withTiming(closed ? "0deg" : rtl ? "-90deg" : "90deg", { duration: duration.exit }),
+      },
+    ],
+  }));
+  return (
+    <Animated.View style={style}>
+      <Symbol
+        name={rtl ? "chevron.left" : "chevron.right"}
+        tint={color.muted}
+        size={Platform.OS === "android" ? 18 : 14}
+      />
+    </Animated.View>
+  );
+}
+
 export const TaskGroupHeader = memo(function TaskGroupHeader(
   props: GroupSection["header"] &
     GroupControls & {
       live: boolean;
-      /** Where the list's task titles start: the group's name starts there too. */
-      inset: number;
+      /** Match the plain task rows in the sidebar. */
+      plain?: boolean;
+      rowWidth?: number | undefined;
+      onArrange?: (() => void) | undefined;
     },
 ) {
-  const { id, name, count, more, asking, working, unread, closed, inset, select } = props;
+  const { id, name, count, more, asking, working, unread, closed, plain, select } = props;
+  const inset = plain ? plainTaskTextInset : taskTextInset;
   const words = taskGroupWords(name, count, more, { asking, unread, working });
-  const menu = choices(props.up, props.down, (action) => select(id, action));
+  const menu = choices(props.up, props.down, (action) => select(id, action), props.onArrange);
   const actions = menu.flat();
+  const held = useHeldMenu(actions, false);
+  const current = props.current && closed;
+  const showMenu = !plain || !closed;
+  // The iOS context menu needs its label's actual width, as on a task row.
+  // Custom phone layouts can nest the list inside a narrower column.
+  const [measured, setMeasured] = useState<number | null>(null);
+  const width =
+    props.rowWidth === undefined ? measured : props.rowWidth - (showMenu ? menuSize : 0);
+  const status = asking ? (
+    <AskingDot />
+  ) : working || unread ? (
+    <PlainMark live={props.live} row={{ tone: working ? "working" : "finished", unread }} />
+  ) : null;
+  const title = (
+    <Pressable
+      accessibilityRole={props.filtered ? "header" : "button"}
+      accessibilityLabel={current ? `${words.label}, contains current task` : words.label}
+      accessibilityState={{ expanded: !closed }}
+      accessibilityActions={held.actions}
+      onAccessibilityAction={held.onAction}
+      onLongPress={plain ? held.hold : undefined}
+      onPress={props.filtered ? undefined : () => props.toggle(id)}
+      style={({ pressed }) => [
+        styles.heading,
+        plain ? plainRowSize : styles.fill,
+        plain && width !== null && { width },
+        plain && closed && styles.closed,
+        pressed && (plain ? styles.plainPressed : styles.pressed),
+      ]}
+    >
+      <View style={[styles.chevron, { width: inset }]}>
+        {props.filtered ? null : plain ? (
+          <GroupChevron closed={closed} />
+        ) : (
+          <Symbol name={closed ? "chevron.right" : "chevron.down"} tint={color.muted} size={14} />
+        )}
+      </View>
+      <View style={styles.words}>
+        <AppText
+          role={plain ? (current ? "action" : "bodyMedium") : "secondaryMedium"}
+          maxFontSizeMultiplier={controlFontScaleLimit}
+          numberOfLines={1}
+          style={styles.name}
+          tone={plain ? (!closed || current || asking || unread ? "default" : "soft") : "muted"}
+        >
+          {name}
+        </AppText>
+        {plain ? status : null}
+        {words.count && (!plain || closed) ? (
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            role="caption"
+            tone="muted"
+            style={plain && styles.total}
+          >
+            {words.count}
+          </AppText>
+        ) : null}
+        {plain ? null : status}
+        {!plain && asking ? (
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            role="caption"
+            style={styles.asking}
+          >
+            {asking}
+          </AppText>
+        ) : null}
+      </View>
+    </Pressable>
+  );
   return (
     <>
-      <View style={styles.row}>
-        <Pressable
-          accessibilityRole={props.filtered ? "header" : "button"}
-          accessibilityLabel={words.label}
-          accessibilityState={{ expanded: !closed }}
-          accessibilityActions={actions.map(({ id, label }) => ({ name: id, label }))}
-          onAccessibilityAction={({ nativeEvent }) =>
-            actions.find((action) => action.id === nativeEvent.actionName)?.onPress()
-          }
-          onPress={props.filtered ? undefined : () => props.toggle(id)}
-          style={({ pressed }) => [styles.heading, pressed && styles.pressed]}
-        >
-          <View style={[styles.chevron, { width: inset }]}>
-            {props.filtered ? null : (
-              <Symbol
-                name={closed ? "chevron.right" : "chevron.down"}
-                tint={color.muted}
-                size={14}
-              />
+      <View style={[styles.row, !plain && styles.section, !plain && current && styles.current]}>
+        {plain ? (
+          <View
+            style={styles.fill}
+            onLayout={
+              props.rowWidth === undefined
+                ? (event) => setMeasured(event.nativeEvent.layout.width)
+                : undefined
+            }
+          >
+            {width === null ? (
+              title
+            ) : (
+              <HoldMenu items={actions} menuRef={held.menuRef} title={name}>
+                {title}
+              </HoldMenu>
             )}
           </View>
-          <View style={styles.words}>
-            <AppText
-              role="secondaryMedium"
-              maxFontSizeMultiplier={controlFontScaleLimit}
-              numberOfLines={1}
-              style={styles.name}
-              tone="muted"
-            >
-              {name}
-            </AppText>
-            {words.count ? (
-              <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="muted">
-                {words.count}
-              </AppText>
-            ) : null}
-            {asking ? (
-              <>
-                <AskingDot />
-                <AppText
-                  maxFontSizeMultiplier={controlFontScaleLimit}
-                  role="caption"
-                  style={styles.asking}
-                >
-                  {asking}
-                </AppText>
-              </>
-            ) : working || unread ? (
-              <PlainMark
-                live={props.live}
-                row={{ tone: working ? "working" : "finished", unread }}
-              />
-            ) : null}
-          </View>
-        </Pressable>
-        <Pressable
-          accessibilityLabel={`New task in ${name}`}
-          accessibilityRole="button"
-          onPress={() => select(id, "new")}
-          style={({ pressed }) => [styles.more, styles.round, pressed && styles.pressed]}
-        >
-          <Symbol name="plus" tint={color.muted} size={18} />
-        </Pressable>
-        <MoreMenu label={`More actions for ${name}`} options={menu} />
+        ) : (
+          title
+        )}
+        {plain && !closed && count > 0 && <TaskGroupStem active={props.current} />}
+        {showMenu && <MoreMenu label={`More actions for ${name}`} options={menu} />}
+        {plain ? null : (
+          <Pressable
+            accessibilityLabel={`New task in ${name}`}
+            accessibilityRole="button"
+            onPress={() => select(id, "new")}
+            style={({ pressed }) => [styles.more, styles.round, pressed && styles.pressed]}
+          >
+            <Symbol name="plus" tint={color.muted} size={18} />
+          </Pressable>
+        )}
       </View>
       {!closed && count === 0 ? (
-        <InGroup>
+        <View style={!plain && styles.inGroup}>
           <AppText
             maxFontSizeMultiplier={controlFontScaleLimit}
             role="secondary"
@@ -348,7 +431,7 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
           >
             {taskGroupEmpty(more)}
           </AppText>
-        </InGroup>
+        </View>
       ) : null}
     </>
   );
@@ -495,10 +578,16 @@ function GroupSheet({
   );
 }
 
+const menuSize = Platform.OS === "android" ? 48 : touchTarget;
+
 const styles = StyleSheet.create({
-  row: { flexDirection: "row", alignItems: "center", marginTop: space[12] },
+  current: { backgroundColor: material.selected.backgroundColor, borderRadius: radius.md },
+  fill: { flex: 1 },
+  closed: { paddingEnd: space[16] },
+  total: { marginStart: "auto", fontVariant: ["tabular-nums"] },
+  row: { flexDirection: "row", alignItems: "center" },
+  section: { marginTop: space[12] },
   heading: {
-    flex: 1,
     minHeight: touchTarget,
     flexDirection: "row",
     alignItems: "center",
@@ -506,7 +595,7 @@ const styles = StyleSheet.create({
   },
   chevron: { alignItems: "center" },
   words: { flex: 1, flexDirection: "row", alignItems: "center", gap: space[6] },
-  more: { width: touchTarget, height: touchTarget, justifyContent: "center", alignItems: "center" },
+  more: { width: menuSize, height: menuSize, justifyContent: "center", alignItems: "center" },
   round: { borderRadius: radius.md },
   name: { flexShrink: 1 },
   asking: { color: color.amber },
@@ -518,6 +607,7 @@ const styles = StyleSheet.create({
     marginStart: groupIndent / 2,
     paddingStart: groupIndent / 2 - StyleSheet.hairlineWidth,
   },
+  plainPressed: { ...material.quiet },
   pressed: { backgroundColor: color.surfacePressed },
   item: {
     minHeight: touchTarget,

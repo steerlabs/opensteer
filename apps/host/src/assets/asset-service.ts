@@ -305,7 +305,7 @@ export class AssetService {
   register(app: FastifyInstance) {
     app.get<{ Params: { token: string; name: string } }>(
       "/media/:token/:name",
-      { logLevel: "silent" },
+      { config: { browser: "api" }, logLevel: "silent" },
       async (request, reply) => {
         const abort = new AbortController();
         const disconnected = () => abort.abort();

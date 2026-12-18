@@ -798,7 +798,10 @@ export interface ThreadTable {
   lastReplyMessageId: Generated<MessageId | null>;
   lastReplyPreview: Generated<string | null>;
   failureCode: Generated<string | null>;
+  failureProviderCode: Generated<string | null>;
   failurePreview: Generated<string | null>;
+  usageLimitResetAt: Generated<Date | null>;
+  limitRecovery: Generated<import("@opensteer/core").ThreadLimitRecovery | null>;
   runStartHoldReason: Generated<RunStartHoldReason | null>;
   /** Unresolved unproven-stop Run whose boot containment has not yet been confirmed. */
   unconfirmedStopRunId: Generated<RunId | null>;
@@ -2843,6 +2846,7 @@ export interface DefaultPluginRecord {
 export interface PersonalSettingsTable {
   defaultPlugins: Generated<Record<string, DefaultPluginRecord>>;
   idleCompactionPolicy: Generated<import("@opensteer/core").IdleCompactionPolicy>;
+  usageLimitRecovery: Generated<import("@opensteer/core").UsageLimitRecoveryPolicy>;
   singletonKey: "personal";
   ownerId: UserId;
   agentHomeComputerId: RunnerId;

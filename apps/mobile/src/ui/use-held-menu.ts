@@ -4,10 +4,9 @@ import { Platform, type AccessibilityActionEvent } from "react-native";
 import { holdMenuChoices, runHoldMenuChoice, type HoldMenuItem } from "./hold-menu-choices.js";
 
 /**
- * What a card or a pin needs for the menu holding it opens: the same choices as a screen reader's
- * actions on it, and `hold`, which each of its presses hands to its long press on Android, whose
- * menu opens from that handle. iOS lifts it into its context menu from the hold itself. While the
- * menu is `off` (a move is being placed, or its last change is still under way) it offers nothing.
+ * Share the same choices between a long press and screen reader actions.
+ * Android opens the menu from the trigger's onLongPress. On iOS the native
+ * context menu owns the gesture. Disable both paths while a move is pending.
  */
 export function useHeldMenu(
   items: readonly HoldMenuItem[],

@@ -8,9 +8,10 @@ import type { TranscriptState } from "./thread-transcript-store.js";
  * Raised whenever what a saved scope holds may be wrong for the current Host. 71: a shell saved
  * before the Host sent only sidebar tasks may hold the task that was selected as it loaded, a
  * nested helper among them, and a resume replays only what changed after it. 72 puts the fence
- * in the mobile file header for bounded startup reads.
+ * in the mobile file header for bounded startup reads. 73 reloads shells that could have dropped
+ * group IDs or whole task rows while keeping the cursor past their last change.
  */
-export const personalCacheFormat = 72;
+export const personalCacheFormat = 73;
 
 export interface PersonalCacheScope {
   readonly deploymentId: string;

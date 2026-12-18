@@ -138,7 +138,9 @@ vi.mock("react-native-reanimated", async () => {
   };
   return {
     default: {
-      ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+      ScrollView: (props: { children?: ReactNode; scrollEnabled: boolean }) => (
+        <div data-scroll={props.scrollEnabled}>{props.children}</div>
+      ),
       View,
     },
     Easing: { bezier: () => (value: number) => value },
@@ -318,6 +320,121 @@ describe("the arrange sheet", () => {
     land();
     expect(drawnOrder().slice(-open.length)).toEqual([second, third, first, ...open.slice(3)]);
     expect(harness.announced.at(-1)).toBe(`In Recent, 3 of ${open.length}`);
+  });
+
+  it("moves a whole group past a task and another group, keeping its members in order", async () => {
+    const [first, second, third, fourth] = order().open;
+    const sales = await act(async () => host.createTaskGroup("Sales", first!));
+    await act(async () =>
+      host.placeTask(second!, { pinned: false, groupId: sales, after: first! }),
+    );
+    const hiring = await act(async () => host.createTaskGroup("Hiring", fourth!));
+    land();
+    const move = vi.spyOn(host, "moveTaskGroup");
+    const place = vi.spyOn(host, "placeTask");
+    const key = `arrange:group:${sales}`;
+    const handle = container.querySelector('[aria-label="Sales, group"]')!;
+    expect(handle.getAttribute("data-value")).toBe(
+      `In Recent, 1 of ${taskList(host.getSnapshot()).items.length}`,
+    );
+    expect(handle.getAttribute("data-actions")).toBe("Move down");
+    const pan = harness.pans.get("Sales, group")!;
+    const start = standing(key);
+    act(() => pan.onActivate());
+    land();
+    expect(standing(third!)).toBe(start + 52);
+    act(() => pan.onUpdate({ translationY: 156 }));
+    expect(inset(key)).toBe(0);
+    expect(move).not.toHaveBeenCalled();
+    await act(async () => {
+      pan.onDeactivate({ canceled: false });
+      pan.onFinalize();
+      await vi.waitFor(() => expect(move).toHaveBeenCalledWith(sales, hiring));
+    });
+    await settle();
+    land();
+    expect(move).toHaveBeenCalledTimes(1);
+    expect(place).not.toHaveBeenCalled();
+    const at = drawnOrder().indexOf("arrange:recent");
+    expect(drawnOrder().slice(at + 1, at + 7)).toEqual([
+      third,
+      `arrange:group:${hiring}`,
+      fourth,
+      key,
+      first,
+      second,
+    ]);
+    expect(harness.announced.at(-1)).toMatch(/^In Recent, 3 of /);
+    await act(async () => harness.actions.get("Sales, group")!("decrement"));
+    await settle();
+    land();
+    expect(move).toHaveBeenLastCalledWith(sales, third);
+    expect(drawnOrder().slice(at + 1, at + 7)).toEqual([
+      third,
+      key,
+      first,
+      second,
+      `arrange:group:${hiring}`,
+      fourth,
+    ]);
+  });
+
+  it("keeps a group out of Pinned and restores its members after cancellation or refusal", async () => {
+    const task = order().open[0]!;
+    await act(async () => host.createTaskGroup("Ops", task));
+    land();
+    const before = drawnOrder();
+    const move = vi.spyOn(host, "moveTaskGroup");
+    const pan = harness.pans.get("Ops, group")!;
+    for (const [distance, canceled] of [
+      [-500, false],
+      [108, true],
+    ] as const) {
+      act(() => pan.onActivate());
+      act(() => pan.onUpdate({ translationY: distance }));
+      act(() => pan.onDeactivate({ canceled }));
+      land();
+      expect(drawnOrder()).toEqual(before);
+    }
+    act(() => host.goOffline());
+    act(() => pan.onActivate());
+    act(() => pan.onUpdate({ translationY: 108 }));
+    await act(async () => {
+      pan.onDeactivate({ canceled: false });
+      await vi.waitFor(() => expect(container.querySelector("output")).not.toBeNull());
+    });
+    land();
+    expect(move).not.toHaveBeenCalled();
+    expect(drawnOrder()).toEqual(before);
+  });
+
+  it("releases scrolling and the next drag when another device removes the held group", async () => {
+    const [first, second] = order().open;
+    const id = await act(async () => host.createTaskGroup("Ops", first!));
+    land();
+    const move = vi.spyOn(host, "moveTaskGroup");
+    const pan = harness.pans.get("Ops, group")!;
+    act(() => pan.onActivate());
+    act(() => pan.onUpdate({ translationY: 105 }));
+    expect(container.querySelector('[data-scroll="false"]')).not.toBeNull();
+    await act(async () => host.deleteTaskGroup(id));
+    land();
+    expect(container.querySelector('[data-scroll="true"]')).not.toBeNull();
+    act(() => pan.onDeactivate({ canceled: false }));
+    expect(move).not.toHaveBeenCalled();
+
+    const next = harness.pans.get(titleOf(first!))!;
+    const place = vi.spyOn(host, "placeTask");
+    act(() => next.onActivate());
+    act(() => next.onUpdate({ translationY: 52 }));
+    await act(async () => {
+      next.onDeactivate({ canceled: false });
+      await vi.waitFor(() =>
+        expect(place).toHaveBeenCalledWith(first, { pinned: false, groupId: null, after: second }),
+      );
+    });
+    await settle();
+    land();
   });
 
   it("drops into an empty group, then into another group, then just after it in Recent", async () => {

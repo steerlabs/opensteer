@@ -39,7 +39,7 @@ export function registerTabPreviewRoutes(
 
     scoped.get<{ Params: { tabId: string; ref: string } }>(
       "/v1/tabs/:tabId/preview/:ref",
-      { config: unversionedRoute },
+      { config: { ...unversionedRoute, browser: "api" } },
       async (request, reply) => {
         const session = await options.authenticator.authenticateSession(request.headers);
         const parsedTab = TabIdSchema.safeParse(request.params.tabId);
@@ -60,7 +60,10 @@ export function registerTabPreviewRoutes(
 
     scoped.put<{ Params: { tabId: string } }>(
       "/v1/tabs/:tabId/preview",
-      { config: unversionedRoute, bodyLimit: TAB_PREVIEW_MAX_INPUT_BYTES },
+      {
+        config: { ...unversionedRoute, browser: "action" },
+        bodyLimit: TAB_PREVIEW_MAX_INPUT_BYTES,
+      },
       async (request, reply) => {
         const session = await options.authenticator.authenticateSession(request.headers, {
           mutation: true,

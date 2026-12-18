@@ -2437,6 +2437,9 @@ export class HttpHostClient {
               runQueued: row.runQueued,
               runStartHoldReason: row.runStartHoldReason ?? null,
               failureCode: row.failureCode ?? null,
+              failureProviderCode: row.failureProviderCode ?? null,
+              usageLimitResetAt: row.usageLimitResetAt ?? null,
+              limitRecovery: row.limitRecovery ?? null,
               ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
               ...(row.retry === undefined ? {} : { retry: row.retry }),
             },
@@ -4339,6 +4342,43 @@ export class HttpHostClient {
     });
   }
 
+  async setThreadLimitRecovery(input: {
+    readonly threadId: string;
+    readonly runId: string;
+    readonly resetAt: string;
+    readonly autoResume: boolean;
+  }): Promise<ThreadSummary> {
+    const generation = this.#viewerGeneration;
+    const result = await this.dispatch({
+      idempotencyKey: mutationIdempotencyKey(`limit-recovery:${input.threadId}`),
+      threadId: input.threadId,
+      runId: input.runId,
+      resetAt: input.resetAt,
+      autoResume: input.autoResume,
+      type: "thread.limitRecovery.set",
+    });
+    if (result.type !== "thread.limitRecovery.set") {
+      throw new Error(`Unexpected thread.limitRecovery.set response: ${result.type}`);
+    }
+    const summary = toThreadSummary(
+      result.thread,
+      this.#snapshot.environments,
+      this.#snapshot.harnesses,
+      this.#snapshot.removedDevices,
+    );
+    if (generation === this.#viewerGeneration) {
+      const reconciled = this.#threadState.reconcile(summary, result.asOfSequence);
+      this.#update({
+        ...this.#snapshot,
+        threads: this.#snapshot.threads.map((current) =>
+          current.id === reconciled.id ? reconciled : current,
+        ),
+      });
+      return reconciled;
+    }
+    return summary;
+  }
+
   async recheckThreadStop(threadId: string): Promise<{ readonly proven: boolean }> {
     const result = await this.dispatch({
       idempotencyKey: mutationIdempotencyKey("thread-stop-recheck"),
@@ -4705,6 +4745,23 @@ export class HttpHostClient {
         personalSettings: {
           ...this.#snapshot.personalSettings,
           idleCompactionPolicy: result.policy,
+        },
+      });
+  }
+  async setUsageLimitRecoveryPolicy(
+    policy: import("@opensteer/core").UsageLimitRecoveryPolicy,
+  ): Promise<void> {
+    const result = await this.#dispatch({
+      type: "settings.usageLimitRecovery.set",
+      policy,
+      idempotencyKey: mutationIdempotencyKey("usage-limit-recovery"),
+    });
+    if (result.type === "settings.usageLimitRecovery.set" && this.#snapshot.personalSettings)
+      this.#update({
+        ...this.#snapshot,
+        personalSettings: {
+          ...this.#snapshot.personalSettings,
+          usageLimitRecovery: result.policy,
         },
       });
   }
@@ -6695,6 +6752,9 @@ function compactThread(
     runQueued: row.runQueued,
     runStartHoldReason: row.runStartHoldReason ?? null,
     failureCode: row.failureCode ?? null,
+    failureProviderCode: row.failureProviderCode ?? null,
+    usageLimitResetAt: row.usageLimitResetAt ?? null,
+    limitRecovery: row.limitRecovery ?? null,
     ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
     ...(row.retry === undefined ? {} : { retry: row.retry }),
     modelSelection: unknownModelSelection,
@@ -6734,6 +6794,13 @@ function toThreadSummary(
     ...(thread.latestDirectMessageAt === undefined
       ? {}
       : { latestDirectMessageAt: thread.latestDirectMessageAt }),
+    ...(thread.usageLimitResetAt === undefined
+      ? {}
+      : { usageLimitResetAt: thread.usageLimitResetAt }),
+    ...(thread.failureProviderCode === undefined
+      ? {}
+      : { failureProviderCode: thread.failureProviderCode }),
+    ...(thread.limitRecovery === undefined ? {} : { limitRecovery: thread.limitRecovery }),
     askedAt: thread.askedAt ?? thread.createdAt,
     createdAt: thread.createdAt,
     environmentId: thread.environmentId,

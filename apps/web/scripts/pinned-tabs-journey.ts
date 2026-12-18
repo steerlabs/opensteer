@@ -384,10 +384,8 @@ try {
     async () => {
       await page.getByRole("button", { name: "Show sidebar" }).click();
       await page.setViewportSize({ width: 390, height: 844 });
-      await page
-        .getByRole("button", { name: /navigation|sidebar/iu })
-        .first()
-        .click();
+      await page.getByRole("button", { name: /^(Open sidebar|Open navigation)/ }).click();
+      await page.locator(".sidebar--open").waitFor();
       await pins.first().waitFor();
       await shot("11-drawer.png");
       const heights = await pins.evaluateAll((nodes) =>

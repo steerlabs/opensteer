@@ -77,7 +77,7 @@ export function registerStandardCdpRoute(
   app.get(
     `${standardCdpConnectPrefix}:ticket`,
     {
-      config: unversionedRoute,
+      config: { ...unversionedRoute, browser: "api" },
       websocket: true,
       preValidation: (request, reply, done) => {
         if (!request.ws) {

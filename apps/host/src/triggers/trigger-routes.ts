@@ -248,6 +248,7 @@ export function registerTriggerRoutes(
       });
     });
     webhooks.route<{ Params: { readonly routeKey: string } }>({
+      config: { browser: "protocol" },
       bodyLimit: MAX_WEBHOOK_BODY_BYTES,
       logLevel: "silent",
       method: ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"],

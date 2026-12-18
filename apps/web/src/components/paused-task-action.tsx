@@ -4,13 +4,12 @@ import type { Request, RequestSettlement } from "@opensteer/core";
 import { useState } from "react";
 import { ActionNote } from "./action-rows.js";
 import { useShell } from "./app-shell.js";
-import { applyThreadExecution, reviewExecutionSwitch } from "./execution-review.js";
 import { outcomeWords, runAction } from "./use-action.js";
 
-type Busy = "check" | "decline" | "switch";
+type Busy = "check" | "decline";
 
 /**
- * A task its AI account could not run: signed out, or out of usage. The panel's title says which;
+ * A task whose AI account is signed out. The panel's title says which account;
  * `pausedTaskView` says the one line under it and the ways forward, each one button.
  */
 export function PausedTaskAction({
@@ -20,7 +19,7 @@ export function PausedTaskAction({
 }: {
   readonly disabled?: boolean;
   readonly request: Request;
-  /** A `home-auth` settlement: the account the task could not run on, and why. */
+  /** A `home-auth` settlement: the signed-out account the task could not run on. */
   readonly settlement: RequestSettlement;
 }) {
   const { hostClient, openHarnessAuthentication, placements, refreshHarnessCatalog } = useShell();
@@ -35,7 +34,7 @@ export function PausedTaskAction({
     settlement,
     thread,
   });
-  const { checkAgain, signIn, switchTo } = view;
+  const { checkAgain, signIn } = view;
   const blocked = disabled || busy !== null;
 
   async function decline() {
@@ -52,33 +51,6 @@ export function PausedTaskAction({
           ...requestDecision(request),
           response: { kind: "external", value: { decision: "declined" } },
           type: "request.respond",
-        }),
-    });
-    if (outcome.kind !== "confirmed") setError(outcomeWords(outcome));
-    setBusy(null);
-  }
-
-  async function switchAccount() {
-    if (blocked || !switchTo || !thread) return;
-    setBusy("switch");
-    setError(null);
-    // The Home continues the task on the new account once the switch lands.
-    const outcome = await runAction(hostClient, {
-      label: `switch to ${switchTo.accountName}`,
-      done: "switched",
-      happened: `this task moved to ${switchTo.accountName}`,
-      execute: () =>
-        applyThreadExecution({
-          hostClient,
-          recheck: () =>
-            reviewExecutionSwitch({
-              placements,
-              runQueue: [],
-              selection: switchTo.selection,
-              thread,
-            }),
-          selection: switchTo.selection,
-          threadId: thread.id,
         }),
     });
     if (outcome.kind !== "confirmed") setError(outcomeWords(outcome));
@@ -111,18 +83,6 @@ export function PausedTaskAction({
             {signIn.buttonLabel}
           </button>
         ) : null}
-        {switchTo ? (
-          <button
-            className="btn btn--primary"
-            disabled={blocked}
-            onClick={() => void switchAccount()}
-            type="button"
-          >
-            {busy === "switch"
-              ? `Switching to ${switchTo.accountName}…`
-              : `Switch to ${switchTo.accountName}`}
-          </button>
-        ) : null}
         {checkAgain ? (
           <button className="btn" disabled={blocked} onClick={() => void check()} type="button">
             {busy === "check" ? "Checking…" : "Check again"}
@@ -134,9 +94,7 @@ export function PausedTaskAction({
           onClick={() => void decline()}
           type="button"
         >
-          {busy === "decline" && view.declineLabel === "Dismiss"
-            ? "Dismissing…"
-            : view.declineLabel}
+          {busy === "decline" ? "Dismissing…" : view.declineLabel}
         </button>
       </div>
       {error ? <ActionNote alert>{error}</ActionNote> : null}

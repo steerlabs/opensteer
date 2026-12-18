@@ -1,0 +1,574 @@
+import {
+  OpensteerError,
+  createId,
+  defaultUsageLimitRecoveryPolicy,
+  harnessUsageLimitFailureCode,
+  usageLimitContinuationCause,
+  type EnvironmentId,
+  type HarnessInstanceId,
+  type RunId,
+  type Sequence,
+  type Thread,
+  type ThreadId,
+  type ThreadLimitRecovery,
+  type UsageLimitRecoveryPolicy,
+  type UserId,
+} from "@opensteer/core";
+import { usageLimitResumesAt, type HarnessObservedUsage } from "@opensteer/protocol";
+import type { Kysely, Transaction } from "kysely";
+import { isDeepStrictEqual } from "node:util";
+import type { DatabaseSchema, RunRow, ThreadRow } from "./schema.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
+import { publishTranscriptRun } from "./execution-changes.js";
+import {
+  findCommandByIdempotency,
+  idempotencyConflict,
+  jsonValue,
+  lockCommandIdempotency,
+  principalIdForUser,
+} from "./store-primitives.js";
+import { requirePersonalOwner } from "./personal-settings-store.js";
+import {
+  assertThreadCaller,
+  lockThreadCaller,
+  type ThreadCallerAuthority,
+} from "./thread-caller.js";
+import { ensureQueuedRun, enqueueThreadInputInTransaction } from "./thread-inbox.js";
+import {
+  threadContinuationIdentitySelection,
+  threadFromRow,
+  threadPendingRequestsSelection,
+  threadProviderSessionSelection,
+  threadVisitSelection,
+} from "./thread-row-mappers.js";
+import { projectThreadState, publishRunQueue, threadMutationHead } from "./thread-status.js";
+import { refreshInputQueue } from "./waiting-inputs.js";
+
+/** A task stopped on a usage limit with a known reset. */
+export interface LimitRecoveryCandidate {
+  readonly threadId: ThreadId;
+  readonly requestedBy: UserId;
+  readonly latestRunId: RunId;
+  readonly latestRunDispatchedAt: Date;
+  readonly usageLimitResetAt: Date;
+  readonly limitRecovery: ThreadLimitRecovery | null;
+  readonly parentThreadId: ThreadId | null;
+}
+
+export interface LimitRecoveryCandidatesSnapshot {
+  readonly policy: UsageLimitRecoveryPolicy;
+  readonly candidates: readonly LimitRecoveryCandidate[];
+}
+
+type Tx = Transaction<DatabaseSchema>;
+
+/** One failed Run goes on once, whoever asks: the person, the schedule, or an account switch. */
+export const usageLimitResumeKey = (runId: RunId) => `usage-limit-resume:${runId}`;
+
+/** Marks schedules armed by the standing preference so turning it off disarms only those. */
+export const autoUsageLimitRecoveryRequestId = "auto";
+
+async function readUsageLimitRecoveryPolicy(
+  database: Kysely<DatabaseSchema> | Tx,
+  options?: { readonly lock?: "share" },
+): Promise<UsageLimitRecoveryPolicy> {
+  const query = database
+    .selectFrom("personalSettings")
+    .select("usageLimitRecovery")
+    .where("singletonKey", "=", "personal");
+  const settings = await (options?.lock === "share" ? query.forShare() : query).executeTakeFirst();
+  return settings?.usageLimitRecovery ?? defaultUsageLimitRecoveryPolicy;
+}
+
+/**
+ * Locks the failed Run, then its task (a Run ranks before its task in `lock-order.ts`), and reads
+ * both. Null once the task no longer waits on that Run's limit: a newer Run, another AI account,
+ * an open request, or a finished task.
+ */
+async function lockLimitedThread(
+  tx: Tx,
+  input: { readonly threadId: ThreadId; readonly runId: RunId },
+): Promise<{
+  readonly thread: ThreadRow;
+  readonly run: Pick<RunRow, "id" | "failure" | "createdAt"> & {
+    readonly dispatchedAt: Date | null;
+  };
+} | null> {
+  await tx
+    .selectFrom("runs")
+    .select("id")
+    .where("id", "=", input.runId)
+    .where("threadId", "=", input.threadId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  const thread = await tx
+    .selectFrom("threads")
+    .selectAll()
+    .where("id", "=", input.threadId)
+    .where("removedAt", "is", null)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (
+    !thread ||
+    thread.doneAt !== null ||
+    thread.status !== "failed" ||
+    thread.failureCode !== harnessUsageLimitFailureCode ||
+    thread.pendingRequestCount > 0
+  )
+    return null;
+  const run = await tx
+    .selectFrom("runs")
+    .select((eb) => [
+      "id",
+      "failure",
+      "harnessInstanceId",
+      "createdAt",
+      eb
+        .selectFrom("runAttempts")
+        .select((attemptEb) => attemptEb.fn.max("dispatchedAt").as("dispatchedAt"))
+        .whereRef("runAttempts.runId", "=", "runs.id")
+        .as("dispatchedAt"),
+    ])
+    .where("threadId", "=", thread.id)
+    .orderBy("runOrdinal", "desc")
+    .limit(1)
+    .executeTakeFirstOrThrow();
+  return run.id === input.runId && run.harnessInstanceId === thread.harnessInstanceId
+    ? { thread, run }
+    : null;
+}
+
+const runDispatchedMs = (run: { readonly dispatchedAt: Date | null; readonly createdAt: Date }) =>
+  (run.dispatchedAt ?? run.createdAt).getTime();
+
+/**
+ * Lets a task go on after its limit reset or an account switch: its held messages are the
+ * continuation, and only a task with none gets the platform's own. The caller holds
+ * `usageLimitResumeKey(runId)`, then the Run, then the task.
+ */
+export async function resumeLimitedThread(
+  tx: Tx,
+  thread: ThreadRow,
+  input: {
+    readonly requestedBy: UserId;
+    readonly runId: RunId;
+    readonly switchedTo?: string;
+  },
+): Promise<void> {
+  const now = new Date();
+  await tx
+    .updateTable("threads")
+    .set({
+      inputQueuePaused: false,
+      inputQueuePausedBy: null,
+      // Spent: if the continuation fails on a limit too, that one is the person's to schedule.
+      limitRecovery: null,
+      updatedAt: now,
+    })
+    .where("id", "=", thread.id)
+    .execute();
+  if (thread.inputQueuePaused) {
+    await refreshInputQueue(tx, thread.id);
+    await publishRunQueue(tx, thread.id);
+  }
+  const waiting = await tx
+    .selectFrom("threadWorkInputs")
+    .select("messageId")
+    .where("threadId", "=", thread.id)
+    .where("state", "=", "pending")
+    .limit(1)
+    .executeTakeFirst();
+  if (waiting)
+    await ensureQueuedRun(tx, {
+      ...thread,
+      inputQueuePaused: false,
+      inputQueuePausedBy: null,
+      limitRecovery: null,
+    });
+  else
+    await enqueueThreadInputInTransaction(tx, {
+      content: [
+        {
+          type: "text",
+          text: input.switchedTo
+            ? `Switched to ${input.switchedTo}. Continue where you left off.`
+            : "Continue where you left off.",
+        },
+      ],
+      idempotencyKey: usageLimitResumeKey(input.runId),
+      policy: "queue",
+      requestedBy: input.requestedBy,
+      source: {
+        kind: "platform",
+        cause: usageLimitContinuationCause,
+        sourceRunId: input.runId,
+      },
+      threadId: thread.id,
+    });
+  await projectThreadState(tx, thread.id, now, true);
+}
+
+/**
+ * Schedules a task to go on when its usage limit resets, or cancels that. A reset that has already
+ * passed resumes the task in the same commit.
+ */
+export async function setThreadLimitRecovery(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly authority?: ThreadCallerAuthority;
+    readonly idempotencyKey: string;
+    readonly requestedBy: UserId;
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly resetAt: string;
+    readonly autoResume: boolean;
+  },
+): Promise<{
+  readonly asOfSequence: Sequence;
+  readonly resumedImmediately: boolean;
+  readonly thread: Thread;
+}> {
+  const resetMs = Date.parse(input.resetAt);
+  const resetAt = new Date(resetMs).toISOString();
+  const resumeNow = input.autoResume && resetMs <= Date.now();
+  const payload = {
+    type: "thread.limitRecovery.set",
+    threadId: input.threadId,
+    runId: input.runId,
+    resetAt,
+    autoResume: input.autoResume,
+  };
+  return commitPersonalMutation(database, async (transaction, mutation) => {
+    await requirePersonalOwner(transaction, input.requestedBy);
+    // Every key this commit needs, in key order, before any row: the caller's check locks rows.
+    const keys = resumeNow
+      ? [input.idempotencyKey, usageLimitResumeKey(input.runId)].sort()
+      : [input.idempotencyKey];
+    for (const key of keys) await lockCommandIdempotency(transaction, input.requestedBy, key);
+    await lockThreadCaller(transaction, input.authority, [input.runId]);
+    const replayed = await findCommandByIdempotency(
+      transaction,
+      input.requestedBy,
+      input.idempotencyKey,
+    );
+    if (replayed && !isDeepStrictEqual(replayed.payload, payload))
+      throw idempotencyConflict(input.idempotencyKey);
+    if (!replayed) {
+      const limited = await lockLimitedThread(transaction, input);
+      if (!limited)
+        throw new OpensteerError({
+          code: "conflict",
+          message: "This task is no longer waiting on that usage limit.",
+        });
+      const { thread, run } = limited;
+      await assertThreadCaller(transaction, input.authority, {
+        threadId: thread.id,
+        activate: input.autoResume,
+      });
+      if (resetMs <= runDispatchedMs(run))
+        throw new OpensteerError({
+          code: "bad_request",
+          message: "The usage-limit reset time must be after the failed Run started.",
+        });
+      await transaction
+        .insertInto("commands")
+        .values({
+          actorPrincipalId: await principalIdForUser(transaction, input.requestedBy),
+          authoritySource: jsonValue({ kind: "user-session", userId: input.requestedBy }),
+          dispatcherId: null,
+          environmentId: thread.environmentId,
+          id: createId("command"),
+          idempotencyKey: input.idempotencyKey,
+          lastError: null,
+          payload: jsonValue(payload),
+          requestedBy: input.requestedBy,
+          runId: null,
+          status: "succeeded",
+          threadId: thread.id,
+          type: payload.type,
+        })
+        .execute();
+      if (resumeNow) await resumeLimitedThread(transaction, thread, input);
+      else {
+        if (run.failure!.usageLimitResetAt !== resetAt) {
+          await transaction
+            .updateTable("runs")
+            .set({ failure: jsonValue({ ...run.failure!, usageLimitResetAt: resetAt }) })
+            .where("id", "=", run.id)
+            .execute();
+          await publishTranscriptRun(transaction, mutation, run.id);
+        }
+        const requestId =
+          input.idempotencyKey === autoUsageLimitRecoveryRequestId
+            ? "manual:auto"
+            : input.idempotencyKey.slice(0, 160);
+        await transaction
+          .updateTable("threads")
+          .set({
+            limitRecovery: jsonValue<ThreadLimitRecovery>({
+              runId: run.id,
+              resetAt,
+              autoResume: input.autoResume,
+              requestId,
+            }),
+          })
+          .where("id", "=", thread.id)
+          .execute();
+        await projectThreadState(transaction, thread.id, new Date(), true);
+        mutation.react({ type: "usageLimitRecoveryChanged" });
+      }
+    }
+    const current = await transaction
+      .selectFrom("threads")
+      .selectAll()
+      .select([
+        threadPendingRequestsSelection,
+        threadVisitSelection,
+        threadProviderSessionSelection,
+        threadContinuationIdentitySelection,
+      ])
+      .where("id", "=", input.threadId)
+      .where("removedAt", "is", null)
+      .executeTakeFirstOrThrow(
+        () => new OpensteerError({ code: "not_found", message: "Task not found" }),
+      );
+    await assertThreadCaller(transaction, input.authority, { threadId: current.id });
+    return {
+      asOfSequence: await threadMutationHead(transaction, current.id),
+      resumedImmediately: !replayed && resumeNow,
+      thread: threadFromRow(current),
+    };
+  });
+}
+
+/** Schedules a task under the person's standing choice, unless they already chose for this Run. */
+export async function autoArmUsageLimitRecovery(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly threadId: ThreadId; readonly runId: RunId; readonly resetAt: string },
+): Promise<boolean> {
+  return commitPersonalMutation(database, async (tx) => {
+    // Re-read the standing preference under a shared lock (`personal_settings` ranks before `runs`)
+    // so turning automatic recovery off serializes cleanly against an in-flight pass.
+    const policy = await readUsageLimitRecoveryPolicy(tx, { lock: "share" });
+    if (!policy.autoResume) return false;
+    const limited = await lockLimitedThread(tx, input);
+    if (
+      !limited ||
+      limited.thread.limitRecovery !== null ||
+      limited.thread.usageLimitResetAt?.toISOString() !== input.resetAt
+    )
+      return false;
+    await tx
+      .updateTable("threads")
+      .set({
+        limitRecovery: jsonValue<ThreadLimitRecovery>({
+          runId: input.runId,
+          resetAt: input.resetAt,
+          autoResume: true,
+          requestId: autoUsageLimitRecoveryRequestId,
+        }),
+      })
+      .where("id", "=", input.threadId)
+      .execute();
+    await projectThreadState(tx, input.threadId, new Date(), true);
+    return true;
+  });
+}
+
+/** Clears a standing-policy schedule once that preference is turned off; keeps manual choices. */
+export async function autoDisarmUsageLimitRecovery(
+  database: Kysely<DatabaseSchema>,
+  input: { readonly threadId: ThreadId; readonly runId: RunId },
+): Promise<boolean> {
+  return commitPersonalMutation(database, async (tx) => {
+    const limited = await lockLimitedThread(tx, input);
+    const recovery = limited?.thread.limitRecovery;
+    if (
+      !limited ||
+      !recovery?.autoResume ||
+      recovery.runId !== input.runId ||
+      recovery.requestId !== autoUsageLimitRecoveryRequestId
+    )
+      return false;
+    await tx
+      .updateTable("threads")
+      .set({ limitRecovery: null })
+      .where("id", "=", input.threadId)
+      .execute();
+    await projectThreadState(tx, input.threadId, new Date(), true);
+    return true;
+  });
+}
+
+/** Every task stopped on a usage limit whose reset is known, and the person's standing choice. */
+export async function listLimitRecoveryCandidates(
+  database: Kysely<DatabaseSchema>,
+): Promise<LimitRecoveryCandidatesSnapshot> {
+  const policy = await readUsageLimitRecoveryPolicy(database);
+  const candidates = await database
+    .selectFrom("threads")
+    .innerJoinLateral(
+      (eb) =>
+        eb
+          .selectFrom("runs")
+          .select(["runs.id", "runs.createdAt"])
+          .whereRef("runs.threadId", "=", "threads.id")
+          .orderBy("runs.runOrdinal", "desc")
+          .limit(1)
+          .as("latest"),
+      (join) => join.onTrue(),
+    )
+    .select((eb) => [
+      "threads.id as threadId",
+      "threads.createdBy as requestedBy",
+      "threads.usageLimitResetAt",
+      "threads.limitRecovery",
+      "threads.parentThreadId",
+      "latest.id as latestRunId",
+      eb.fn
+        .coalesce(
+          eb
+            .selectFrom("runAttempts")
+            .select((attemptEb) => attemptEb.fn.max("dispatchedAt").as("dispatchedAt"))
+            .whereRef("runAttempts.runId", "=", "latest.id"),
+          "latest.createdAt",
+        )
+        .as("latestRunDispatchedAt"),
+    ])
+    .where("threads.removedAt", "is", null)
+    .where("threads.doneAt", "is", null)
+    .where("threads.status", "=", "failed")
+    .where("threads.failureCode", "=", harnessUsageLimitFailureCode)
+    .where("threads.pendingRequestCount", "=", 0)
+    .where("threads.usageLimitResetAt", "is not", null)
+    .$narrowType<{ usageLimitResetAt: Date }>()
+    .orderBy("threads.usageLimitResetAt")
+    .execute();
+  return {
+    policy,
+    candidates,
+  };
+}
+
+/** Resumes a scheduled task whose limit has reset. False when the schedule no longer stands. */
+export async function admitUsageLimitResume(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly threadId: ThreadId;
+    readonly requestedBy: UserId;
+    readonly runId: RunId;
+    readonly resetAt: string;
+  },
+): Promise<boolean> {
+  return commitPersonalMutation(database, async (tx) => {
+    await lockCommandIdempotency(tx, input.requestedBy, usageLimitResumeKey(input.runId));
+    const policy = await readUsageLimitRecoveryPolicy(tx, { lock: "share" });
+    const limited = await lockLimitedThread(tx, input);
+    const recovery = limited?.thread.limitRecovery;
+    if (
+      !limited ||
+      !recovery?.autoResume ||
+      recovery.runId !== input.runId ||
+      recovery.resetAt !== input.resetAt ||
+      Date.parse(recovery.resetAt) > Date.now()
+    )
+      return false;
+    // Turning automatic recovery off after the pass listed candidates must stop an auto-armed
+    // resume before it starts work; manual schedules remain independent of the standing preference.
+    if (recovery.requestId === autoUsageLimitRecoveryRequestId && !policy.autoResume) {
+      await tx
+        .updateTable("threads")
+        .set({ limitRecovery: null })
+        .where("id", "=", input.threadId)
+        .execute();
+      await projectThreadState(tx, input.threadId, new Date(), true);
+      return false;
+    }
+    await resumeLimitedThread(tx, limited.thread, input);
+    return true;
+  });
+}
+
+/**
+ * Gives tasks that failed without a reset time the one their account's own reading reports: the
+ * last of the exhausted windows that stop the model each task uses, dated against when the Home
+ * dispatched the refused Run plus the provider rollover grace (`usageLimitResumesAt`).
+ */
+export async function backfillUsageLimitResetAt(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly harnessInstanceId: HarnessInstanceId;
+    readonly usage: HarnessObservedUsage;
+  },
+): Promise<readonly ThreadId[]> {
+  const limited = await database
+    .selectFrom("threads")
+    .innerJoinLateral(
+      (eb) =>
+        eb
+          .selectFrom("runs")
+          .select(["runs.id", "runs.createdAt"])
+          .whereRef("runs.threadId", "=", "threads.id")
+          .orderBy("runs.runOrdinal", "desc")
+          .limit(1)
+          .as("latest"),
+      (join) => join.onTrue(),
+    )
+    .select((eb) => [
+      "threads.id as threadId",
+      "threads.modelSelection",
+      "latest.id as runId",
+      "latest.createdAt as runCreatedAt",
+      eb
+        .selectFrom("runAttempts")
+        .select((attemptEb) => attemptEb.fn.max("dispatchedAt").as("dispatchedAt"))
+        .whereRef("runAttempts.runId", "=", "latest.id")
+        .as("dispatchedAt"),
+    ])
+    .where("threads.removedAt", "is", null)
+    .where("threads.doneAt", "is", null)
+    .where("threads.environmentId", "=", input.environmentId)
+    .where("threads.harnessInstanceId", "=", input.harnessInstanceId)
+    .where("threads.status", "=", "failed")
+    .where("threads.failureCode", "=", harnessUsageLimitFailureCode)
+    .where("threads.usageLimitResetAt", "is", null)
+    .orderBy("threads.id")
+    .execute();
+  const updated: ThreadId[] = [];
+  for (const row of limited) {
+    const { threadId, modelSelection, runId } = row;
+    const pausedAt = runDispatchedMs({
+      dispatchedAt: row.dispatchedAt,
+      createdAt: row.runCreatedAt,
+    });
+    const resetMs = usageLimitResumesAt(input.usage, modelSelection, pausedAt);
+    if (resetMs === null) continue;
+    const changed = await commitPersonalMutation(database, async (tx, mutation) => {
+      const current = await lockLimitedThread(tx, { threadId, runId });
+      if (
+        !current ||
+        current.run.failure!.usageLimitResetAt ||
+        !isDeepStrictEqual(current.thread.modelSelection, modelSelection) ||
+        resetMs <= runDispatchedMs(current.run)
+      )
+        return false;
+      await tx
+        .updateTable("runs")
+        .set({
+          failure: jsonValue({
+            ...current.run.failure!,
+            usageLimitResetAt: new Date(resetMs).toISOString(),
+          }),
+        })
+        .where("id", "=", runId)
+        .execute();
+      await publishTranscriptRun(tx, mutation, runId);
+      await projectThreadState(tx, threadId, new Date(), true);
+      mutation.react({ type: "usageLimitRecoveryChanged" });
+      return true;
+    });
+    if (changed) updated.push(threadId);
+  }
+  return updated;
+}

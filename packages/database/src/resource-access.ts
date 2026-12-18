@@ -2726,6 +2726,9 @@ function startsWork(command: Command, reach: CommandReach): boolean {
     // Reopening a task; marking it done only narrows.
     case "thread.done.set":
       return (command as { readonly done?: boolean }).done === false;
+    // Letting a task go on once its usage limit resets; calling that off only narrows.
+    case "thread.limitRecovery.set":
+      return (command as { readonly autoResume?: boolean }).autoResume === true;
     // Turning an automation on; pausing or archiving it only narrows.
     case "trigger.status.set":
       return (command as { readonly status?: string }).status === "active";

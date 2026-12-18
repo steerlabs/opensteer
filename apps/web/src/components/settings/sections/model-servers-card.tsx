@@ -41,7 +41,7 @@ type Discovery =
   | { readonly kind: "failed"; readonly message: string };
 
 /**
- * Model servers on one work location: the accounts already connected to
+ * Model servers on one computer: the accounts already connected to
  * them, then every server the computer has that no account uses yet. The
  * computer is asked each time the card opens, so a server started a moment
  * ago is here without anyone typing where it listens.
@@ -49,22 +49,27 @@ type Discovery =
 export function ModelServersCard({
   accounts,
   client,
+  computerName,
   connecting,
   disabled,
   environment,
   onConnect,
+  where,
 }: {
   readonly accounts: readonly ModelServerAccountRow[];
   readonly client: HostClient;
+  readonly computerName: string;
   /** The server whose Connect is in flight, by `modelServerKey`. */
   readonly connecting: string | null;
   /** Another change on this page is in flight. */
   readonly disabled: boolean;
   readonly environment: EnvironmentSummary;
   readonly onConnect: (connection: ModelServerConnection, onConnected: () => void) => void;
+  /** Whose servers these are, where a reader could lose track of it. */
+  readonly where: string | null;
 }) {
   const [discovery, setDiscovery] = useState<Discovery>({ kind: "looking" });
-  const [adding, setAdding] = useState(false);
+  const [addingFor, setAddingFor] = useState<string | null>(null);
   const generation = useRef(0);
   // Only a computer that runs engines uses these servers.
   const manageable =
@@ -72,6 +77,8 @@ export function ModelServersCard({
     environment.connected &&
     environment.harnessAuthenticationAllowed;
   const environmentId = environment.id;
+  if (addingFor !== null && addingFor !== environmentId) setAddingFor(null);
+  const adding = addingFor === environmentId;
 
   const lookAgain = useCallback(() => {
     const current = ++generation.current;
@@ -118,11 +125,12 @@ export function ModelServersCard({
         <AddModelServerDialog
           busy={connecting !== null}
           client={client}
+          computerName={computerName}
           environment={environment}
-          onClose={() => setAdding(false)}
+          onClose={() => setAddingFor(null)}
           onConnect={(connection) =>
             onConnect(connection, () => {
-              setAdding(false);
+              setAddingFor(null);
               lookAgain();
             })
           }
@@ -132,14 +140,17 @@ export function ModelServersCard({
         <span className="settings-engine__mark">
           <Icon name="server" />
         </span>
-        <h2 className="settings-engine__title" id="settings-model-servers">
-          Model servers
-        </h2>
+        <span className="settings-engine__heading">
+          <h2 className="settings-engine__title" id="settings-model-servers">
+            Model servers
+          </h2>
+          {where ? <span className="settings-engine__status">{where}</span> : null}
+        </span>
         {manageable ? (
           <button
             className="btn btn--small settings-engine__add"
             disabled={disabled}
-            onClick={() => setAdding(true)}
+            onClick={() => setAddingFor(environmentId)}
             type="button"
           >
             Add a server
@@ -182,7 +193,7 @@ export function ModelServersCard({
               <span className="settings-account__facts">
                 <span className="settings-account__line">{modelServerStateLine(server)}</span>
                 <span className="settings-account__origin">
-                  {modelServerAddress(server.baseUrl)} on {environment.name}
+                  {modelServerAddress(server.baseUrl)} on {computerName}
                 </span>
               </span>
             }
@@ -203,7 +214,7 @@ export function ModelServersCard({
       {manageable && discovery.kind === "looking" && found.length === 0 ? (
         <p className="card__empty card__empty--loading" role="status">
           <span className="spinner" />
-          Looking for model servers on {environment.name}…
+          Looking for model servers on {computerName}…
         </p>
       ) : null}
       {manageable && discovery.kind === "failed" ? (
@@ -220,7 +231,7 @@ export function ModelServersCard({
       accounts.length === 0 ? (
         <div className="card__empty settings-model-servers__empty">
           <p>
-            No model servers on {environment.name} yet. Ollama, LM Studio and oMLX appear here once
+            No model servers on {computerName} yet. Ollama, LM Studio and oMLX appear here once
             they're installed.
           </p>
           <button className="btn btn--small" onClick={lookAgain} type="button">
@@ -240,18 +251,20 @@ type Check =
 
 /**
  * A server on another computer, or one this computer runs somewhere its app
- * does not say: the person types where it is, the work location's computer
- * asks it what it is, and only a server that answered can be connected.
+ * does not say: the person types where it is, the chosen computer asks it
+ * what it is, and only a server that answered can be connected.
  */
 function AddModelServerDialog({
   busy,
   client,
+  computerName,
   environment,
   onClose,
   onConnect,
 }: {
   readonly busy: boolean;
   readonly client: HostClient;
+  readonly computerName: string;
   readonly environment: EnvironmentSummary;
   readonly onClose: () => void;
   readonly onConnect: (connection: ModelServerConnection) => void;
@@ -365,7 +378,7 @@ function AddModelServerDialog({
           />
           <span className="field__hint">
             {problem ??
-              `${environment.name} connects to it, so localhost is that computer. Servers installed there are found without an address.`}
+              `${computerName} connects to it, so localhost is that computer. Servers installed there are found without an address.`}
           </span>
         </label>
         {current?.kind === "failed" ? (

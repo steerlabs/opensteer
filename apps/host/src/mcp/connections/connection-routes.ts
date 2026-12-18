@@ -1,3 +1,4 @@
+import { apiRead, protocolRoute, writeCookies } from "@opensteer/shared/browserCookies";
 import type { AgentCommandActivity } from "@opensteer/core";
 import type { CommandActivityOf, CommandActivitySpan } from "../../commands/activity.js";
 import {
@@ -235,7 +236,7 @@ export function registerConnectionRoutes(
     return payload;
   });
   for (const path of [mcpResourceMetadataPath, "/.well-known/oauth-protected-resource"])
-    app.get(path, async (request, reply) => {
+    app.get(path, apiRead(), async (request, reply) => {
       const origin = await getOrigin(request);
       return reply.header("cache-control", "no-store").send({
         resource: origin + mcpResourcePath,
@@ -245,7 +246,7 @@ export function registerConnectionRoutes(
         scopes_supported: [...mcpScopes],
       });
     });
-  app.get(mcpLegacyResourceMetadataPath, async (request, reply) => {
+  app.get(mcpLegacyResourceMetadataPath, apiRead(), async (request, reply) => {
     const origin = await getOrigin(request);
     return reply.header("cache-control", "no-store").send({
       resource: origin + mcpLegacyResourcePath,
@@ -256,7 +257,7 @@ export function registerConnectionRoutes(
     });
   });
   for (const path of serverMetadataPaths)
-    app.get(path, async (request, reply) => {
+    app.get(path, apiRead(), async (request, reply) => {
       const issuer = (await getOrigin(request)) + mcpIssuerPath;
       return reply.header("cache-control", "no-store").send({
         issuer,
@@ -274,7 +275,7 @@ export function registerConnectionRoutes(
   // Keep OAuth errors and responses away from generic error serializers and logs.
   app.register(async (routes) => {
     for (const path of [`${mcpIssuerPath}/register`, `${mcpIssuerPath}/token`])
-      routes.options(path, async (_request, reply) =>
+      routes.options(path, protocolRoute(), async (_request, reply) =>
         reply
           .header("access-control-allow-methods", "POST, OPTIONS")
           .header("access-control-allow-headers", "Content-Type")
@@ -307,14 +308,21 @@ export function registerConnectionRoutes(
     };
     const addressOf = (request: FastifyRequest, origin: string) =>
       signInClientAddress(request, origin, options);
-    routes.post(`${mcpIssuerPath}/register`, { bodyLimit: 16_384 }, async (request, reply) => {
-      const origin = await getOrigin(request);
-      const address = await addressOf(request, origin);
-      await admit("register", address);
-      oauth.attempts.signInStarted(address);
-      return reply.code(201).header("cache-control", "no-store").send(oauth.register(request.body));
-    });
-    routes.get(`${mcpIssuerPath}/authorize`, async (request, reply) => {
+    routes.post(
+      `${mcpIssuerPath}/register`,
+      { config: { browser: "action" }, bodyLimit: 16_384 },
+      async (request, reply) => {
+        const origin = await getOrigin(request);
+        const address = await addressOf(request, origin);
+        await admit("register", address);
+        oauth.attempts.signInStarted(address);
+        return reply
+          .code(201)
+          .header("cache-control", "no-store")
+          .send(oauth.register(request.body));
+      },
+    );
+    routes.get(`${mcpIssuerPath}/authorize`, apiRead(), async (request, reply) => {
       const parameters = new URL(request.url, options.canonicalOrigin).searchParams;
       const { origin, route } = await getTarget(request);
       const address = await addressOf(request, origin);
@@ -322,29 +330,37 @@ export function registerConnectionRoutes(
       oauth.attempts.signInStarted(address);
       // A new binding for each sign-in: a value this browser already sends is never reused.
       const started = await oauth.authorize(origin, uniqueParameters(parameters), address, route);
+      writeCookies(reply, setBrowserCookie(origin, started.browser));
       return reply
         .header("cache-control", "no-store")
         .header("referrer-policy", "no-referrer")
-        .header("set-cookie", setBrowserCookie(origin, started.browser))
         .redirect(started.location, 303);
     });
     // Only the browser that started a sign-in, by its cookie, reads it or finishes it: a request
     // id alone (from a link, a QR code or a log) learns nothing and gets no code. Redemption
     // still needs PKCE.
-    routes.get(`${mcpIssuerPath}/complete`, async (request, reply) => {
-      const input = z
-        .object({ request: z.string().regex(/^[A-Za-z0-9_-]{43}$/) })
-        .parse(uniqueParameters(new URL(request.url, options.canonicalOrigin).searchParams));
-      const origin = await getOrigin(request);
-      const redirect = oauth.complete(input.request, origin, browserCookie(request, origin) ?? "");
-      return reply
-        .header("cache-control", "no-store")
-        .header("referrer-policy", "no-referrer")
-        .redirect(redirect, 303);
-    });
+    routes.get(
+      `${mcpIssuerPath}/complete`,
+      { config: { browser: "mcp-return" } },
+      async (request, reply) => {
+        const input = z
+          .object({ request: z.string().regex(/^[A-Za-z0-9_-]{43}$/) })
+          .parse(uniqueParameters(new URL(request.url, options.canonicalOrigin).searchParams));
+        const origin = await getOrigin(request);
+        const redirect = oauth.complete(
+          input.request,
+          origin,
+          browserCookie(request, origin) ?? "",
+        );
+        return reply
+          .header("cache-control", "no-store")
+          .header("referrer-policy", "no-referrer")
+          .redirect(redirect, 303);
+      },
+    );
     // The page that started a sign-in reads its code here, and waits here for the person's
     // answer on any device; each request is held a bounded while by a bounded number of waiters.
-    routes.get(mcpStatusPath, async (request, reply) => {
+    routes.get(mcpStatusPath, apiRead(), async (request, reply) => {
       const input = z
         .object({
           request: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
@@ -373,23 +389,27 @@ export function registerConnectionRoutes(
         reply.raw.off("close", abandon);
       }
     });
-    routes.post(`${mcpIssuerPath}/token`, { bodyLimit: 24_576 }, async (request, reply) => {
-      const { origin, route } = await getTarget(request);
-      await admit("token", await addressOf(request, origin));
-      const media = request.headers["content-type"]?.split(";", 1)[0];
-      const body: unknown =
-        media === "application/x-www-form-urlencoded" && Buffer.isBuffer(request.body)
-          ? uniqueParameters(
-              new URLSearchParams(new TextDecoder("utf8", { fatal: true }).decode(request.body)),
-            )
-          : media === "application/json"
-            ? request.body
-            : undefined;
-      return reply
-        .header("cache-control", "no-store")
-        .header("pragma", "no-cache")
-        .send(await oauth.exchange(origin, body, route));
-    });
+    routes.post(
+      `${mcpIssuerPath}/token`,
+      { config: { browser: "action" }, bodyLimit: 24_576 },
+      async (request, reply) => {
+        const { origin, route } = await getTarget(request);
+        await admit("token", await addressOf(request, origin));
+        const media = request.headers["content-type"]?.split(";", 1)[0];
+        const body: unknown =
+          media === "application/x-www-form-urlencoded" && Buffer.isBuffer(request.body)
+            ? uniqueParameters(
+                new URLSearchParams(new TextDecoder("utf8", { fatal: true }).decode(request.body)),
+              )
+            : media === "application/json"
+              ? request.body
+              : undefined;
+        return reply
+          .header("cache-control", "no-store")
+          .header("pragma", "no-cache")
+          .send(await oauth.exchange(origin, body, route));
+      },
+    );
   });
 }
 /** The binding cookie's name on this origin: `__Host-` on HTTPS, the path-scoped one on HTTP. */

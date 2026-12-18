@@ -4960,6 +4960,62 @@ describe("a task", () => {
     await press(container, "Resume");
     expect(host.resumeThreadInputQueue).toHaveBeenCalledWith(workId);
   });
+
+  it("waits out a usage limit in the turn it stopped, and offers Resume once it has reset", async () => {
+    const runId = createId("run");
+    const waiting = said("Include the card fees", null);
+    const limited = (resetAt: string) => {
+      const snapshot = snapshotFor({
+        entries: [
+          said("Reconcile August", runId),
+          ran(runId, {
+            status: "failed",
+            endedAt: at,
+            error: {
+              code: "harness_usage_limit",
+              message: "You've hit your usage limit. Visit https://chatgpt.com/settings/usage.",
+              retryable: false,
+            },
+          }),
+          waiting,
+        ],
+        paused: true,
+        queue: [waitingInput(waiting, workId)],
+        run: null,
+        threadId: workId,
+      });
+      return {
+        ...snapshot,
+        threads: snapshot.threads.map((thread) =>
+          thread.id === workId
+            ? {
+                ...thread,
+                status: "failed" as const,
+                failureCode: "harness_usage_limit",
+                latestRunCompletedAt: at,
+                usageLimitResetAt: resetAt,
+              }
+            : thread,
+        ),
+      };
+    };
+    const host = fakeHost(limited(new Date(Date.now() + 3 * 24 * 60 * 60_000).toISOString()));
+    const { container } = await mount(host, workId);
+    const queued = () =>
+      container.querySelector('[aria-label="Queued messages"]')?.textContent ?? "";
+
+    expect(text(container)).toMatch(/ChatGPT usage limit reachedResets /u);
+    expect(hasButton(container, "Resume at reset")).toBe(true);
+    expect(hasButton(container, "Switch model")).toBe(false);
+    expect(queued()).toContain("Held");
+    expect(queued()).not.toContain("tap Resume");
+    expect(container.querySelector('[aria-label="Resume"]')).toBeNull();
+
+    await act(async () => host.move(limited(new Date(Date.now() - 1_000).toISOString())));
+    expect(hasButton(container, "Resume now")).toBe(true);
+    expect(queued()).toContain("Held. Send a message or tap Resume to go on.");
+    expect(container.querySelector('[aria-label="Resume"]')).not.toBeNull();
+  });
 });
 
 // Ways a finished task's title can fail: the bar drops "Finished" while the

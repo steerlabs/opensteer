@@ -25,17 +25,14 @@ function versionGit(root: string, ...args: string[]): string {
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
 }
-async function history() {
+async function history(version = "1.2.3") {
   const root = await mkdtemp(path.join(tmpdir(), "release-version-"));
   roots.push(root);
   versionGit(root, "init", "-b", "main");
   versionGit(root, "config", "user.name", "Release Test");
   versionGit(root, "config", "user.email", "release-test@opensteer.invalid");
   versionGit(root, "config", "commit.gpgsign", "false");
-  await writeFile(
-    path.join(root, "package.json"),
-    JSON.stringify({ name: "fixture", version: "1.2.3" }, null, 2) + "\n",
-  );
+  await changeVersion(root, version);
   await addCommit(root, "base");
   return root;
 }
@@ -64,6 +61,18 @@ it("counts first-parent commits, ignoring manifest edits that preserve the versi
   const second = await addCommit(root, "manifest without version change");
   expect(deriveReleaseVersion(root, second)).toBe("1.2.5");
   expect(deriveReleaseVersion(root, first)).toBe("1.2.4");
+});
+it("rolls the patch into the minor without skipping an Agent Phone version code", async () => {
+  const root = await history("0.1.998");
+  const versions = [deriveReleaseVersion(root, versionGit(root, "rev-parse", "HEAD"))];
+  for (const message of ["last patch", "rollover", "next patch"])
+    versions.push(deriveReleaseVersion(root, await addCommit(root, message)));
+  expect(versions).toEqual(["0.1.998", "0.1.999", "0.2.0", "0.2.1"]);
+  const codes = versions.map((version) => {
+    const [major = 0, minor = 0, patch = 0] = version.split(".").map(Number);
+    return major * 1_000_000 + minor * 1_000 + patch;
+  });
+  expect(codes).toEqual([1998, 1999, 2000, 2001]);
 });
 it("resets the counter when the version value advances beyond the previous derived release", async () => {
   const root = await history();

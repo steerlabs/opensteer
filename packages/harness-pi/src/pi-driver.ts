@@ -17,6 +17,8 @@ import {
   OpensteerError,
   canonicalModelReference,
   createId,
+  CHATGPT_USAGE_LIMIT_CODE,
+  CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
   harnessUsageLimitFailureCode,
   modelDisplayName,
   type HarnessInstanceId,
@@ -1794,13 +1796,20 @@ class PiHarnessSession implements HarnessSession {
     try {
       this.#publishUsage(active);
       const secrets = engineDiagnosticSecrets(this.#context.environment);
+      const message = redactNetworkCredentials(error.message, secrets);
+      const providerCode = message.includes(CHATGPT_WORKSPACE_USAGE_LIMIT_CODE)
+        ? CHATGPT_WORKSPACE_USAGE_LIMIT_CODE
+        : message.includes(CHATGPT_USAGE_LIMIT_CODE)
+          ? CHATGPT_USAGE_LIMIT_CODE
+          : undefined;
       this.#publish(
         runFailedEvent({
           code: piFailureCode(error),
-          message: redactNetworkCredentials(error.message, secrets),
+          message,
           ...(error instanceof EngineUnavailableForTaskError
             ? { ownerMessage: redactNetworkCredentials(error.ownerMessage, secrets) }
             : {}),
+          ...(providerCode ? { providerCode } : {}),
           retryable: error.retryable,
         }),
       );

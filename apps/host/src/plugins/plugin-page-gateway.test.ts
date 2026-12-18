@@ -86,6 +86,8 @@ async function fixture(
         "x-frame-options": "DENY",
         "set-cookie": [
           "login=yes; Domain=localhost; Path=/private; HttpOnly; Max-Age=30; SameSite=Strict",
+          "cart[items]=3; Domain=localhost",
+          "prefs=lang=en,theme=dark",
           "opensteer-app=evil",
           `${appGatewayCookieName}=evil`,
         ],
@@ -98,7 +100,7 @@ async function fixture(
     socket.on("error", () => undefined);
     if (req.url === "/upgrade-refused") {
       socket.end(
-        "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nSet-Cookie: login=expired; Path=/x\r\nX-Frame-Options: DENY\r\nContent-Length: 18\r\n\r\nApp login required",
+        "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nSet-Cookie: login=expired; Path=/x\r\nSet-Cookie: user:id=7,language=en\r\nX-Frame-Options: DENY\r\nContent-Length: 18\r\n\r\nApp login required",
       );
     } else wsServer.handleUpgrade(req, socket, head, (ws) => wsServer.emit("connection", ws, req));
   });
@@ -450,6 +452,8 @@ it("rewrites only exact cookie prefixes, strips planted and gateway cookies, res
     expect(f.seen.at(-1)?.headers.authorization).toBe("Basic app-login");
     expect(result.headers["set-cookie"]).toEqual([
       "__Host-login=yes; Path=/; Secure; SameSite=None; Partitioned; HttpOnly; Max-Age=30",
+      "__Host-cart[items]=3; Path=/; Secure; SameSite=None; Partitioned",
+      "__Host-prefs=lang=en,theme=dark; Path=/; Secure; SameSite=None; Partitioned",
     ]);
   } finally {
     await f.close();
@@ -1143,6 +1147,7 @@ it.each([undefined, "null", "https://sibling.test", origin])(
       if (from === origin) {
         expect(response.headers["set-cookie"]).toEqual([
           "__Host-login=expired; Path=/; Secure; SameSite=None; Partitioned",
+          "__Host-user:id=7,language=en; Path=/; Secure; SameSite=None; Partitioned",
         ]);
         expect(response.headers["x-frame-options"]).toBeUndefined();
       }

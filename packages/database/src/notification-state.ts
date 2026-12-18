@@ -10,7 +10,9 @@ import "./connection.js";
 import {
   defaultQuietTaskDays,
   IdleCompactionPolicySchema,
+  UsageLimitRecoveryPolicySchema,
   type IdleCompactionPolicy,
+  type UsageLimitRecoveryPolicy,
   OpensteerError,
   QuietTaskDaysSchema,
   type QuietTaskDays,
@@ -80,6 +82,29 @@ export class NotificationStateStore {
           .where("idleCompactionPolicy", "is distinct from", policy)
           .executeTakeFirstOrThrow();
         if (updated.numUpdatedRows) mutation.bumpResource("settings");
+        return policy;
+      }),
+    );
+  }
+  async setUsageLimitRecoveryPolicy(input: {
+    readonly administration?: AdministrationCommandIdentity | undefined;
+    readonly policy: UsageLimitRecoveryPolicy;
+    readonly userId: UserId;
+  }): Promise<UsageLimitRecoveryPolicy> {
+    return commitPersonalMutation(this.#database, (transaction, mutation) =>
+      administrationCommand(transaction, input.administration, async () => {
+        await requirePersonalOwner(transaction, input.userId);
+        const policy = UsageLimitRecoveryPolicySchema.parse(input.policy);
+        const updated = await transaction
+          .updateTable("personalSettings")
+          .set({ usageLimitRecovery: policy })
+          .where("ownerId", "=", input.userId)
+          .where("usageLimitRecovery", "is distinct from", policy)
+          .executeTakeFirstOrThrow();
+        if (updated.numUpdatedRows) {
+          mutation.bumpResource("settings");
+          mutation.react({ type: "usageLimitRecoveryChanged" });
+        }
         return policy;
       }),
     );

@@ -7,6 +7,13 @@ import {
   snapshotProblems,
 } from "../scripts/catalog-snapshot/core.ts";
 import {
+  firstPartyDocument,
+  normalizeCatalogName,
+  parseFirstParty,
+  type FirstPartyOverlay,
+  type FirstPartyPreparedApp,
+} from "../scripts/catalog-snapshot/first-party.ts";
+import {
   markdownProse,
   parseRules,
   pythonComments,
@@ -40,7 +47,7 @@ const source = (name: string, extra: { path: string; content: string }[] = []) =
   ],
   package: name,
 });
-const entry = (id: string, icons: { src: string }[] = []) => ({
+const entry = (id: string, icons: { src: string; mimeType?: string; theme?: string }[] = []) => ({
   id,
   package: `${pkg.from}${id}`,
   name: id,
@@ -57,6 +64,7 @@ async function build(options: {
   sources?: Record<string, unknown>;
   icons?: Record<string, string>;
   rules?: RewriteRules;
+  firstParty?: FirstPartyOverlay;
 }) {
   const apps = options.apps ?? [entry("mail", [{ src: "icons/mail.svg" }]), entry("chat")];
   const sources = options.sources ?? {
@@ -69,6 +77,7 @@ async function build(options: {
     readSource: async (id) => (id in sources ? JSON.stringify(sources[id]) : undefined),
     readIcon: async (path) => (path in icons ? new TextEncoder().encode(icons[path]) : undefined),
     ...(options.rules ? { rules: { rules: options.rules, sha256: "f".repeat(64) } } : {}),
+    ...(options.firstParty ? { firstParty: options.firstParty } : {}),
   });
 }
 const rules = (partial: Partial<RewriteRules>): RewriteRules => ({
@@ -670,5 +679,452 @@ describe("scoped rewrite rules", () => {
       JSON.stringify({ ...file, engine: [] }),
     ])
       expect(() => parseRules(invalid)).toThrow();
+  });
+});
+
+function preparedFirstParty(
+  id: string,
+  options: {
+    title?: string;
+    description?: string;
+    code?: string;
+    category?: string;
+    replaces?: string;
+    iconsFrom?: string;
+  } = {},
+): FirstPartyPreparedApp {
+  const doc = firstPartyDocument(id, [
+    { path: "index.ts", content: options.code ?? "export default {};\n" },
+    {
+      path: "package.json",
+      content: JSON.stringify(
+        {
+          name: `@opensteer-plugins/${id}`,
+          private: true,
+          type: "module",
+          dependencies: { apps: "*" },
+          pluginEngine: {
+            title: options.title ?? id,
+            description: options.description ?? `First-party ${id}`,
+          },
+        },
+        null,
+        2,
+      ),
+    },
+  ]);
+  return {
+    id,
+    directory: `experiments/${id}`,
+    auth: [{ method: "oauth", kind: "oauth2" }],
+    ...(options.category ? { category: options.category } : {}),
+    ...(options.replaces ? { replaces: options.replaces } : {}),
+    ...(options.iconsFrom ? { iconsFrom: options.iconsFrom } : {}),
+    package: doc.package,
+    name: doc.name,
+    description: doc.description,
+    document: doc.document,
+  };
+}
+
+describe("first-party overlay and catalog invariants", () => {
+  test("parses first-party.json strictly and rejects conflicting or unsafe entries", () => {
+    const valid = {
+      version: 1,
+      apps: [
+        {
+          id: "google-calendar-mcp",
+          directory: "experiments/google-calendar-review",
+          auth: [{ kind: "oauth2", method: "oauth" }],
+          replaces: "google-calendar",
+        },
+      ],
+      remove: [{ id: "youcom", keep: "yousearch", reason: "broken spec" }],
+    };
+    expect(parseFirstParty(JSON.stringify(valid))).toEqual(valid);
+    for (const invalid of [
+      JSON.stringify({ ...valid, extra: true }),
+      JSON.stringify({ ...valid, apps: [{ ...valid.apps[0], extra: true }] }),
+      JSON.stringify({
+        ...valid,
+        apps: [{ ...valid.apps[0], auth: [{ kind: "oauth2", method: "oauth", extra: 1 }] }],
+      }),
+      JSON.stringify({ ...valid, remove: [{ ...valid.remove[0], extra: true }] }),
+      JSON.stringify({ ...valid, apps: [valid.apps[0], valid.apps[0]] }),
+      JSON.stringify({
+        ...valid,
+        apps: [
+          valid.apps[0],
+          { ...valid.apps[0], id: "other-calendar", replaces: "google-calendar" },
+        ],
+      }),
+      JSON.stringify({
+        ...valid,
+        apps: [
+          { ...valid.apps[0], id: "first", replaces: undefined },
+          { ...valid.apps[0], id: "second", replaces: "first" },
+        ],
+      }),
+      JSON.stringify({
+        ...valid,
+        apps: [{ ...valid.apps[0], id: "first", replaces: undefined, iconsFrom: "first" }],
+      }),
+      JSON.stringify({
+        ...valid,
+        apps: [
+          { ...valid.apps[0], id: "alpha-new", replaces: "alpha", iconsFrom: "beta" },
+          { ...valid.apps[0], id: "beta-new", replaces: "beta", iconsFrom: "alpha" },
+        ],
+      }),
+      JSON.stringify({
+        ...valid,
+        remove: [{ id: "google-calendar", reason: "conflicts with replaces" }],
+      }),
+      JSON.stringify({
+        ...valid,
+        remove: [{ id: "google-calendar-mcp", reason: "conflicts with apps" }],
+      }),
+      JSON.stringify({
+        ...valid,
+        remove: [{ id: "youcom", keep: "youcom", reason: "self keep" }],
+      }),
+      JSON.stringify({
+        ...valid,
+        remove: [
+          { id: "youcom", keep: "yousearch", reason: "a" },
+          { id: "yousearch", reason: "b" },
+        ],
+      }),
+      JSON.stringify({ ...valid, apps: [{ ...valid.apps[0], directory: "../outside" }] }),
+      JSON.stringify({ ...valid, apps: [{ ...valid.apps[0], directory: "/etc/passwd" }] }),
+    ])
+      expect(() => parseFirstParty(invalid)).toThrow();
+  });
+
+  test("replaces an upstream entry in place, inherits icons/category, removes broken entries, and is idempotent", async () => {
+    const calendarMcp = preparedFirstParty("google-calendar-mcp", {
+      title: "Google Calendar",
+      description: "Official Calendar MCP",
+      replaces: "google-calendar",
+    });
+    const overlay: FirstPartyOverlay = {
+      apps: [calendarMcp],
+      remove: [{ id: "youcom", keep: "yousearch", reason: "404 OpenAPI spec" }],
+    };
+    const apps = [
+      { ...entry("gmail", [{ src: "icons/gmail.svg" }]), name: "Gmail" },
+      {
+        ...entry("google-calendar", [{ src: "icons/cal.svg", mimeType: "image/svg+xml" }]),
+        name: "Google Calendar",
+        category: "scheduling & booking",
+      },
+      { ...entry("yousearch", [{ src: "icons/you.svg" }]), name: "You.com" },
+      { ...entry("youcom", [{ src: "icons/you2.svg" }]), name: "You.com" },
+    ];
+    const sources = {
+      gmail: source(`${pkg.from}gmail`),
+      "google-calendar": source(`${pkg.from}google-calendar`),
+      yousearch: source(`${pkg.from}yousearch`),
+      youcom: source(`${pkg.from}youcom`),
+    };
+    const icons = {
+      "icons/gmail.svg": "<svg id='g'/>",
+      "icons/cal.svg": "<svg id='c'/>",
+      "icons/you.svg": "<svg id='y'/>",
+      "icons/you2.svg": "<svg id='y2'/>",
+    };
+
+    const first = await build({ apps, sources, icons, firstParty: overlay });
+    expect(first.failures).toEqual([]);
+    expect(snapshotProblems(first.files)).toEqual([]);
+    expect(first.firstParty).toEqual({
+      added: [],
+      replaced: [{ id: "google-calendar-mcp", replaces: "google-calendar" }],
+      refreshed: [],
+      removed: ["youcom"],
+    });
+    const index = JSON.parse(text(first.files.get("index.json")));
+    expect(index.apps.map((app: { id: string }) => app.id)).toEqual([
+      "gmail",
+      "google-calendar-mcp",
+      "yousearch",
+    ]);
+    expect(index.apps[1]).toMatchObject({
+      id: "google-calendar-mcp",
+      name: "Google Calendar",
+      description: "Official Calendar MCP",
+      category: "scheduling & booking",
+      package: "@opensteer-plugins/google-calendar-mcp",
+      icons: [{ src: `icons/${sha256("<svg id='c'/>")}.svg`, mimeType: "image/svg+xml" }],
+    });
+    // Removed and replaced sources are omitted, and the second build from the output is byte-identical.
+    expect(first.files.has("apps/google-calendar.json")).toBe(false);
+    expect(first.files.has("apps/youcom.json")).toBe(false);
+
+    const second = await buildSnapshot({
+      feed: text(first.files.get("index.json")),
+      readSource: async (id) =>
+        first.files.has(`apps/${id}.json`) ? text(first.files.get(`apps/${id}.json`)) : undefined,
+      readIcon: async (path) => first.files.get(path),
+      firstParty: overlay,
+    });
+    expect(second.failures).toEqual([]);
+    expect(second.firstParty).toEqual({
+      added: [],
+      replaced: [],
+      refreshed: ["google-calendar-mcp"],
+      removed: [],
+    });
+    expect([...second.files]).toEqual([...first.files]);
+  });
+
+  test("collapses a legacy entry and an already-appended first-party entry into the legacy slot in either order", async () => {
+    const calendarMcp = preparedFirstParty("google-calendar-mcp", {
+      title: "Google Calendar",
+      replaces: "google-calendar",
+    });
+    const overlay: FirstPartyOverlay = { apps: [calendarMcp], remove: [] };
+    const calEntry = {
+      ...entry("google-calendar", [{ src: "icons/cal.svg" }]),
+      name: "Google Calendar",
+      category: "scheduling & booking",
+    };
+    const oldMcpEntry = {
+      ...entry("google-calendar-mcp", [{ src: "icons/cal.svg" }]),
+      name: "Google Calendar",
+      package: "@opensteer-plugins/google-calendar-mcp",
+    };
+    const other = { ...entry("mail", [{ src: "icons/mail.svg" }]), name: "Mail" };
+    const sources = {
+      mail: source(`${pkg.from}mail`),
+      "google-calendar": source(`${pkg.from}google-calendar`),
+      "google-calendar-mcp": calendarMcp.document,
+    };
+    const icons = { "icons/cal.svg": "<svg id='c'/>", "icons/mail.svg": "<svg id='m'/>" };
+
+    for (const apps of [
+      [other, calEntry, oldMcpEntry],
+      [oldMcpEntry, other, calEntry],
+    ]) {
+      const result = await build({ apps, sources, icons, firstParty: overlay });
+      expect(result.failures).toEqual([]);
+      const built = JSON.parse(text(result.files.get("index.json")));
+      expect(built.apps.map((app: { id: string }) => app.id)).toEqual([
+        "mail",
+        "google-calendar-mcp",
+      ]);
+      expect(built.apps[1].category).toBe("scheduling & booking");
+    }
+  });
+
+  test("places non-replacing first-party entries at the top and catches overlay errors", async () => {
+    const picker = preparedFirstParty("google-drive-picker", {
+      title: "Drive Picker",
+      category: "productivity",
+      iconsFrom: "drive",
+    });
+    const result = await build({
+      apps: [{ ...entry("drive", [{ src: "icons/drive.svg" }]), name: "Google Drive" }],
+      sources: { drive: source(`${pkg.from}drive`) },
+      icons: { "icons/drive.svg": "<svg id='d'/>" },
+      firstParty: { apps: [picker], remove: [] },
+    });
+    expect(result.failures).toEqual([]);
+    const index = JSON.parse(text(result.files.get("index.json")));
+    expect(index.apps.map((app: { id: string }) => app.id)).toEqual([
+      "google-drive-picker",
+      "drive",
+    ]);
+    expect(index.apps[0].icons[0].src).toBe(`icons/${sha256("<svg id='d'/>")}.svg`);
+
+    // Missing replaces target, missing remove target, missing keep target, bad iconsFrom, and upstream id collision.
+    const bad = await build({
+      apps: [{ ...entry("mail", [{ src: "icons/mail.svg" }]), name: "Mail" }],
+      sources: { mail: source(`${pkg.from}mail`) },
+      icons: { "icons/mail.svg": "<svg/>" },
+      firstParty: {
+        apps: [
+          preparedFirstParty("missing-target", { replaces: "does-not-exist" }),
+          preparedFirstParty("mail", { title: "Mail Copy" }),
+          preparedFirstParty("bad-icon", { title: "Bad Icon", iconsFrom: "no-such-app" }),
+        ],
+        remove: [
+          { id: "never-existed", reason: "typo" },
+          { id: "also-gone", keep: "missing-keep", reason: "missing keep" },
+        ],
+      },
+    });
+    expect(bad.failures.map((f) => [f.document, f.reason])).toEqual(
+      expect.arrayContaining([
+        [
+          "first-party.json#/apps/missing-target",
+          "replaces does-not-exist, which is not in the feed",
+        ],
+        [
+          "first-party.json#/apps/mail",
+          'id mail is already in the feed; set "replaces": "mail" to replace it',
+        ],
+        ["first-party.json#/apps/bad-icon", "iconsFrom no-such-app is not in the feed"],
+        [
+          "first-party.json#/apps/bad-icon",
+          "bad-icon must have at least one valid light or unthemed icon",
+        ],
+        ["first-party.json#/remove/never-existed", "never-existed is not in the feed"],
+        [
+          "first-party.json#/remove/also-gone",
+          "kept entry missing-keep is not in the composed feed",
+        ],
+      ]),
+    );
+  });
+
+  test("rejects duplicate display names, duplicate packages, dark-only first-party icons, and rewritten first-party source", async () => {
+    expect(normalizeCatalogName("  Google\u00A0 Calendar ")).toBe("google calendar");
+    const dupNames = await build({
+      apps: [
+        { ...entry("cal-a"), name: "Google Calendar" },
+        { ...entry("cal-b"), name: "  google\u00A0 calendar " },
+      ],
+      sources: {
+        "cal-a": source(`${pkg.from}cal-a`),
+        "cal-b": source(`${pkg.from}cal-b`),
+      },
+    });
+    expect(dupNames.failures).toEqual([
+      {
+        document: "index.json#/apps/1",
+        reason:
+          'cal-b has duplicate display name "  google\u00A0 calendar " (already used by cal-a); replace or remove one in scripts/catalog-snapshot/first-party.json',
+      },
+    ]);
+    // Historical snapshots with duplicate display names remain valid for `--previous` retention.
+    expect(snapshotProblems(dupNames.files)).toEqual([]);
+
+    const dupPackages = await build({
+      apps: [
+        { ...entry("one"), name: "One", package: `${pkg.from}shared` },
+        { ...entry("two"), name: "Two", package: `${pkg.from}shared` },
+      ],
+      sources: {
+        one: source(`${pkg.from}shared`),
+        two: source(`${pkg.from}shared`),
+      },
+    });
+    expect(dupPackages.failures).toEqual([
+      {
+        document: "index.json#/apps/1",
+        reason: `two has duplicate package ${pkg.to}shared (already used by one)`,
+      },
+    ]);
+
+    const darkOnly = await build({
+      apps: [
+        {
+          ...entry("legacy", [{ src: "icons/dark.svg", theme: "dark" }]),
+          name: "Legacy",
+        },
+      ],
+      sources: { legacy: source(`${pkg.from}legacy`) },
+      icons: { "icons/dark.svg": "<svg/>" },
+      firstParty: {
+        apps: [
+          preparedFirstParty("fresh", {
+            title: "Fresh",
+            replaces: "legacy",
+            code: "// acme comment\nexport default {};\n",
+          }),
+        ],
+        remove: [],
+      },
+      rules: rules({
+        names: ["acme"],
+        rules: [{ id: "c", scope: "comments", from: "acme", to: "opensteer" }],
+      }),
+    });
+    expect(darkOnly.failures).toEqual([
+      {
+        document: "first-party.json#/apps/fresh",
+        reason: "fresh must have at least one valid light or unthemed icon",
+      },
+      {
+        document: "apps/fresh.json",
+        reason:
+          "first-party source was modified by upstream rewrite rules; fix the source in the repository instead",
+      },
+    ]);
+  });
+
+  test("counts deduplicated icon files in manifest.icons", async () => {
+    const sameSvg = "<svg id='same'/>";
+    const result = await build({
+      apps: [
+        { ...entry("a", [{ src: "icons/a.svg" }]), name: "Alpha" },
+        { ...entry("b", [{ src: "icons/b.svg" }]), name: "Beta" },
+      ],
+      sources: { a: source(`${pkg.from}a`), b: source(`${pkg.from}b`) },
+      icons: { "icons/a.svg": sameSvg, "icons/b.svg": sameSvg },
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.manifest.icons).toBe(1);
+  });
+
+  test("refuses to overwrite an unrelated upstream package occupying a first-party id and validates data URI icons", async () => {
+    const calendarMcp = preparedFirstParty("google-calendar-mcp", {
+      title: "Google Calendar",
+      replaces: "google-calendar",
+    });
+    const unrelated = {
+      ...entry("google-calendar-mcp", [{ src: "icons/other.svg" }]),
+      name: "Third Party Calendar",
+      package: `${pkg.from}third-party-cal`,
+    };
+    const legacy = {
+      ...entry("google-calendar", [{ src: "icons/cal.svg" }]),
+      name: "Google Calendar",
+    };
+    const sources = {
+      "google-calendar": source(`${pkg.from}google-calendar`),
+      "google-calendar-mcp": source(`${pkg.from}third-party-cal`),
+    };
+    const icons = { "icons/cal.svg": "<svg id='c'/>", "icons/other.svg": "<svg id='o'/>" };
+
+    // Both when the replaced target is present and when it is absent, an unrelated package at app.id fails.
+    for (const apps of [[legacy, unrelated], [unrelated]]) {
+      const result = await build({
+        apps,
+        sources,
+        icons,
+        firstParty: { apps: [calendarMcp], remove: [] },
+      });
+      expect(result.failures).toContainEqual({
+        document: "first-party.json#/apps/google-calendar-mcp",
+        reason: `id google-calendar-mcp is already in the feed with package ${pkg.from}third-party-cal; refusing to overwrite an unrelated entry`,
+      });
+    }
+
+    // Invalid data: icon URIs fail while valid base64 inline images pass.
+    const badData = await build({
+      apps: [{ ...entry("bad", [{ src: "data:text/plain,hello" }]), name: "Bad" }],
+      sources: { bad: source(`${pkg.from}bad`) },
+      icons: {},
+    });
+    expect(badData.failures).toEqual([
+      {
+        document: "index.json#/apps/0",
+        reason: "icon data:text/plain,hello is not a supported inline image",
+      },
+    ]);
+
+    const goodData = await build({
+      apps: [
+        {
+          ...entry("good", [{ src: "data:image/svg+xml;base64,PHN2Zy8+" }]),
+          name: "Good",
+        },
+      ],
+      sources: { good: source(`${pkg.from}good`) },
+      icons: {},
+    });
+    expect(goodData.failures).toEqual([]);
   });
 });

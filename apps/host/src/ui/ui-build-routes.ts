@@ -1,3 +1,4 @@
+import { apiRead } from "@opensteer/shared/browserCookies";
 import type { FastifyInstance } from "fastify";
 import type { HostAuthenticator } from "../identity/auth.js";
 import {
@@ -15,6 +16,7 @@ export function registerUiBuildRoutes(
 ): void {
   app.get<{ Params: { buildId: string } }>(
     "/v1/ui/builds/:buildId/manifest",
+    apiRead(),
     async (request, reply) => {
       const session = await auth.authenticateSession(request.headers);
       void reply.header("cache-control", "no-store");
@@ -24,6 +26,7 @@ export function registerUiBuildRoutes(
 
   app.get<{ Params: { buildId: string; "*": string } }>(
     "/v1/ui/builds/:buildId/files/*",
+    apiRead(),
     async (request, reply) => {
       const session = await auth.authenticateSession(request.headers);
       applyStaticSecurityHeaders(reply);

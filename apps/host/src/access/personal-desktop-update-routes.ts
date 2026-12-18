@@ -1,3 +1,4 @@
+import { apiRead } from "@opensteer/shared/browserCookies";
 import type { FastifyInstance } from "fastify";
 import { OpensteerError } from "@opensteer/core";
 import {
@@ -16,7 +17,7 @@ export function registerDesktopUpdateMaintenance(
   updates: PersonalDesktopUpdate | null,
   database: Kysely<DatabaseSchema>,
 ): void {
-  app.get("/maintenance/v1/desktop-update", async (request, reply) => {
+  app.get("/maintenance/v1/desktop-update", apiRead(), async (request, reply) => {
     const session = await auth.authenticateSession(request.headers);
     await requirePersonalOwner(database, session.user.id);
     const { after } = DesktopUpdateStatusQuerySchema.parse(request.query);
@@ -38,7 +39,7 @@ export function registerDesktopUpdateMaintenance(
   });
   app.post(
     "/maintenance/v1/desktop-update",
-    { bodyLimit: desktopUpdateMaximumBytes },
+    { config: { browser: "action" }, bodyLimit: desktopUpdateMaximumBytes },
     async (request, reply) => {
       const session = await auth.authenticateSession(request.headers, { mutation: true });
       await requirePersonalOwner(database, session.user.id);

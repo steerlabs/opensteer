@@ -1,4 +1,5 @@
 import { runTerminationUnprovenCode } from "@opensteer/core";
+import { useTaskUsageLimitLabel } from "@opensteer/client/react";
 import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
 import {
   heldThread,
@@ -28,7 +29,15 @@ import {
   View,
   type AccessibilityActionEvent,
 } from "react-native";
-import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
+import {
+  color,
+  controlFontScaleLimit,
+  material,
+  mix,
+  radius,
+  space,
+  touchTarget,
+} from "../theme.js";
 import { AppText } from "../ui/primitives.js";
 import { TaskMark } from "../ui/task-mark.js";
 import { useReducedMotion } from "react-native-reanimated";
@@ -74,6 +83,24 @@ export const plainTaskTextInset = 24;
 
 /** A plain row's least height: one line at reading size with calm air above and below. */
 export const plainRowHeight = 52;
+export const plainRowSize = { minHeight: plainRowHeight, paddingVertical: space[8] } as const;
+
+// The branch starts below the chevron. Its tip shares the task's status column,
+// so a missing mark never changes the title's position.
+const branchInset = space[14];
+const railStart = plainTaskTextInset / 2;
+const branchPadding = space[6];
+export type TaskBranch = { readonly active: boolean; readonly last: boolean };
+
+/** The short line under the chevron belongs to the heading, above the first row's native menu. */
+export function TaskGroupStem({ active }: { active: boolean }): ReactNode {
+  return (
+    <View
+      pointerEvents="none"
+      style={[styles.rail, styles.stem, active ? styles.activeBranch : styles.idleBranch]}
+    />
+  );
+}
 
 /** What an asking row says when neither its caller nor the task names the question. */
 export const askFallback = "Waiting for your answer";
@@ -117,6 +144,7 @@ export interface TaskRowProps {
    * asks. No subject mark, no time, no words of state.
    */
   readonly plain?: boolean | undefined;
+  readonly branch?: TaskBranch | undefined;
   readonly selected: boolean;
   readonly shelf: TaskShelf;
   /** When it stopped, from `taskTime`, read by the list as it draws; a plain row leaves it out. */
@@ -124,7 +152,8 @@ export interface TaskRowProps {
 }
 
 export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): ReactNode {
-  const { row, time } = props;
+  const { row, time, branch } = props;
+  const branchColor = branch?.active ? styles.activeBranch : styles.idleBranch;
   const menu = useRef<MenuComponentRef>(null);
   const move = shelfMove(row);
   const more = props.menu ?? noMore;
@@ -143,6 +172,8 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const subtitle = line === null ? said : line;
   const startedBy = plain || !props.origin ? null : phoneSentence(props.origin);
   const drafted = props.drafted === true;
+  // What a screen reader hears of a limit changes with the words beside it, when the limit resets.
+  useTaskUsageLimitLabel(row);
   // One answer for the menu and a screen reader's actions alike.
   const pick = (id: string): void => {
     if (id === "move" && move !== null) props.onSetDone(row, move.done);
@@ -179,18 +210,28 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
       style={({ pressed }) => [
         styles.plain,
         inMenu && { width },
-        props.selected && styles.plainSelected,
+        branch && styles.grouped,
         pressed && styles.pressed,
       ]}
     >
-      <View style={styles.plainLine}>
-        <View style={styles.plainMark} testID="task-row-mark">
+      {branch && !branch.last ? (
+        <View pointerEvents="none" testID="task-branch-rail" style={[styles.rail, branchColor]} />
+      ) : null}
+      <View style={[styles.plainLine, branch && styles.branchLine]}>
+        {branch ? (
+          <View
+            pointerEvents="none"
+            testID="task-branch-elbow"
+            style={[styles.elbow, branchColor]}
+          />
+        ) : null}
+        <View style={[styles.plainMark, branch && styles.groupMark]} testID="task-row-mark">
           <PlainMark live={props.live} row={row} />
         </View>
         <AppText
           maxFontSizeMultiplier={controlFontScaleLimit}
           numberOfLines={1}
-          role="body"
+          role={props.selected ? "action" : "body"}
           style={[
             styles.grow,
             asking || row.unread || props.selected ? styles.bright : styles.title,
@@ -201,11 +242,11 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
         {drafted ? <DraftPen /> : null}
       </View>
       {line !== null ? (
-        <View style={styles.plainSecond}>
+        <View style={[styles.plainSecond, branch && styles.groupSecond]}>
           <RowSubtitle line={line} subtitle={null} />
         </View>
       ) : ask === null ? null : (
-        <View style={styles.plainSecond}>
+        <View style={[styles.plainSecond, branch && styles.groupSecond]}>
           <AppText
             maxFontSizeMultiplier={controlFontScaleLimit}
             numberOfLines={1}
@@ -321,6 +362,7 @@ export function TaskRowState(
   const drafted = props.drafted === true;
   const reducedMotion = useReducedMotion();
   const foreground = useAppForeground();
+  const limit = useTaskUsageLimitLabel(row);
   // Once the pill says the connection is interrupted, "working" holds still.
   const tone =
     row.tone === "needs-you" ? (
@@ -332,10 +374,11 @@ export function TaskRowState(
         <ActivityIndicator color={color.ember} size="small" style={styles.spinner} />
       )
     ) : row.tone === "failed" ? (
-      <AppText role="caption" tone="danger">
-        {row.failureCode === runTerminationUnprovenCode
-          ? "Couldn’t confirm it stopped"
-          : "Couldn't finish"}
+      <AppText role="caption" tone={limit === null ? "danger" : "muted"}>
+        {limit ??
+          (row.failureCode === runTerminationUnprovenCode
+            ? "Couldn’t confirm it stopped"
+            : "Couldn't finish")}
       </AppText>
     ) : row.tone === "waiting" ? (
       <AppText role="caption" tone="muted">
@@ -445,6 +488,8 @@ function sameTaskRowProps(left: TaskRowProps, right: TaskRowProps): boolean {
     left.ask === right.ask &&
     left.origin === right.origin &&
     left.plain === right.plain &&
+    left.branch?.active === right.branch?.active &&
+    left.branch?.last === right.branch?.last &&
     left.hostClient === right.hostClient &&
     (left.row.tone !== "working" || left.live === right.live) &&
     left.onOpen === right.onOpen &&
@@ -574,13 +619,12 @@ const styles = StyleSheet.create({
   asking: { backgroundColor: color.amber, borderRadius: radius.full, height: 8, width: 8 },
   // On the list's ground, with air around one line at reading size and no rim, chosen or not.
   plain: {
+    ...plainRowSize,
     borderRadius: radius.md,
     cursor: "pointer",
     gap: space[2],
     justifyContent: "center",
-    minHeight: plainRowHeight,
     paddingEnd: space[12],
-    paddingVertical: space[8],
   },
   plainDot: { borderRadius: radius.full, height: 8, width: 8 },
   plainLine: { alignItems: "center", flexDirection: "row", gap: space[8] },
@@ -593,7 +637,32 @@ const styles = StyleSheet.create({
   plainSecond: { paddingStart: plainTaskTextInset },
   // The platform spinner, at a dot's quiet weight beside the title.
   plainSpinner: { transform: [{ scale: 0.7 }] },
-  plainSelected: { backgroundColor: material.selected.backgroundColor },
+  grouped: { minHeight: space[48], paddingVertical: branchPadding },
+  groupMark: { marginStart: branchInset },
+  groupSecond: { paddingStart: plainTaskTextInset + branchInset },
+  branchLine: { flexGrow: 1 },
+  // Position the elbow against the first line itself. It follows type scaling,
+  // extra subtitle lines and the platform's minimum hit height without measuring.
+  elbow: {
+    position: "absolute",
+    start: railStart,
+    top: -branchPadding,
+    bottom: "50%",
+    width: branchInset,
+    borderStartWidth: 1,
+    borderBottomWidth: 1,
+    borderBottomStartRadius: space[4],
+  },
+  rail: {
+    position: "absolute",
+    start: railStart,
+    top: 0,
+    bottom: 0,
+    borderStartWidth: 1,
+  },
+  stem: { top: "auto", height: space[12] },
+  idleBranch: { borderColor: mix(color.surface, color.text, 0.18) },
+  activeBranch: { borderColor: mix(color.surface, color.text, 0.28) },
   selectedPressed: { ...material.platePressed },
   pressed: { ...material.quiet },
   quiet: { color: color.muted },

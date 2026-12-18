@@ -2,13 +2,14 @@ import {
   idleCompactionTitle,
   idleCompactionChoices,
   idleCompactionHelp,
+  usageLimitRecoverySettingHelp,
+  usageLimitRecoverySettingTitle,
 } from "@opensteer/client/host";
 import { Text, TextButton } from "@expo/ui/jetpack-compose";
 import { semantics } from "@expo/ui/jetpack-compose/modifiers";
 import {
   backgroundModelRows,
   backgroundModelsFileError,
-  backgroundModelsNote,
   backgroundModelsTitle,
   notUsedForBackgroundWork,
 } from "@opensteer/client/host";
@@ -40,6 +41,7 @@ export function AiSettingsForm(
     SettingsFormProps,
     | "idleCompaction"
     | "modelAccess"
+    | "usageLimitRecovery"
     | "aiAccounts"
     | "page"
     | "onChooseModel"
@@ -78,6 +80,17 @@ export function AiSettingsForm(
             />
           ))}
           <ErrorText detail={props.idleCompaction.error} />
+        </Section>
+      ) : null}
+      {props.usageLimitRecovery ? (
+        <Section title="Usage limits" footer={usageLimitRecoverySettingHelp}>
+          <ToggleRow
+            disabled={props.usageLimitRecovery.pending}
+            onChange={(autoResume) => props.usageLimitRecovery?.save({ autoResume })}
+            title={usageLimitRecoverySettingTitle}
+            value={props.usageLimitRecovery.policy.autoResume}
+          />
+          <ErrorText detail={props.usageLimitRecovery.error} />
         </Section>
       ) : null}
     </>
@@ -281,7 +294,7 @@ function BackgroundModels({ form }: { readonly form: BackgroundModelsForm }): Re
   const view = form.view;
   const fileError = view ? backgroundModelsFileError(view) : null;
   return (
-    <Section footer={backgroundModelsNote} title={backgroundModelsTitle}>
+    <Section footer={form.note} title={backgroundModelsTitle}>
       {view ? (
         backgroundModelRows(view).map((row) => (
           <LinkRow detail={row.detail} key={row.role} title={row.title} />

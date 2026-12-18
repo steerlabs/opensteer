@@ -75,6 +75,7 @@ export function defaultCatalogEntry(plugin: DefaultPlugin): PluginCatalogEntryVi
     icon: null,
     iconRef: null,
     auth: [],
+    installed: false,
   };
 }
 

@@ -273,6 +273,11 @@ export const HostCapabilitySchema = z.enum([
    * place of the task it takes. A Home with only `task-groups-v1` keeps its groups last.
    */
   "task-group-order-v1",
+  /**
+   * Tasks stopped on a usage limit carry `usageLimitResetAt` and `limitRecovery`, and
+   * `thread.limitRecovery.set` / `settings.usageLimitRecovery.set` control automatic resume.
+   */
+  "usage-limit-recovery-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

@@ -68,6 +68,9 @@ type ThreadReadRow = {
   readonly lastVisitedAt?: Date | null;
   readonly latestRunCompletedAt?: Date | null;
   readonly latestDirectMessageAt?: Date | null;
+  readonly usageLimitResetAt?: Date | null;
+  readonly failureProviderCode?: string | null;
+  readonly limitRecovery?: Thread["limitRecovery"];
   readonly originConnectionId?: string | null;
   readonly startedByOther?: boolean;
   readonly askedAt: Date;
@@ -111,6 +114,13 @@ function threadValueFromRow(row: ThreadReadRow) {
     lastVisitedAt: row.lastVisitedAt?.toISOString() ?? null,
     latestRunCompletedAt: row.latestRunCompletedAt?.toISOString() ?? null,
     latestDirectMessageAt: row.latestDirectMessageAt?.toISOString() ?? null,
+    ...(row.usageLimitResetAt === undefined
+      ? {}
+      : { usageLimitResetAt: row.usageLimitResetAt?.toISOString() ?? null }),
+    ...(row.failureProviderCode === undefined
+      ? {}
+      : { failureProviderCode: row.failureProviderCode }),
+    ...(row.limitRecovery === undefined ? {} : { limitRecovery: row.limitRecovery }),
     askedAt: row.askedAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
     doneAt: row.doneAt?.toISOString() ?? null,

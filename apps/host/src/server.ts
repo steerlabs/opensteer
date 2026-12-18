@@ -258,6 +258,13 @@ import {
   agentHomeTreeContentType,
 } from "@opensteer/protocol";
 import { type HostToBrowserRelayMessage } from "@opensteer/protocol/browser-relay";
+import {
+  apiRead,
+  browserAction,
+  protocolRoute,
+  withBrowserCookies,
+} from "@opensteer/shared/browserCookies";
+import { homeCookiePolicy } from "./server/browser-cookies.js";
 import { BoundedAsyncInbox, BoundedInboxOverflowError } from "@opensteer/shared/boundedAsyncInbox";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import { processStopTimeoutMs } from "@opensteer/shared/processControl";
@@ -775,28 +782,31 @@ export async function createHostServer(
     throw new Error("createHostServer requires a non-empty secretDigestKey.");
   }
   const threadService = new ThreadService(dependencies);
-  const app = Fastify({
-    routerOptions: { maxParamLength: 8192 },
-    bodyLimit: maxWebSocketFrameBytes,
-    logger: options.logger ?? false,
-    requestIdHeader: false,
-    logController: new LogController({
-      disableRequestLogging: (request) => {
-        const path = (request.url ?? "").split("?", 1)[0] ?? "";
-        return (
-          hasAppAuthority(request.headers, {
-            realOrigins: dependencies.appRealOrigins,
-            appHostSuffix: dependencies.appHostSuffix,
-          }) ||
-          path.startsWith("/media/") ||
-          path.startsWith(standardCdpConnectPrefix) ||
-          path.startsWith("/hooks/v1/") ||
-          path.startsWith("/v1/integration-authorizations/") ||
-          path === "/v1/plugin-oauth/callback"
-        );
-      },
+  const app = withBrowserCookies(
+    Fastify({
+      routerOptions: { maxParamLength: 8192 },
+      bodyLimit: maxWebSocketFrameBytes,
+      logger: options.logger ?? false,
+      requestIdHeader: false,
+      logController: new LogController({
+        disableRequestLogging: (request) => {
+          const path = (request.url ?? "").split("?", 1)[0] ?? "";
+          return (
+            hasAppAuthority(request.headers, {
+              realOrigins: dependencies.appRealOrigins,
+              appHostSuffix: dependencies.appHostSuffix,
+            }) ||
+            path.startsWith("/media/") ||
+            path.startsWith(standardCdpConnectPrefix) ||
+            path.startsWith("/hooks/v1/") ||
+            path.startsWith("/v1/integration-authorizations/") ||
+            path === "/v1/plugin-oauth/callback"
+          );
+        },
+      }),
     }),
-  });
+    homeCookiePolicy(dependencies),
+  );
   installTrustedProxy(app, dependencies.trustedProxy ?? "loopback-cloudflared");
   installClientAddress(app);
   installSupersededGate(app, dependencies.superseded);
@@ -1123,7 +1133,7 @@ export async function createHostServer(
 
   // `superseded`: Opensteer moved to another computer and this Host starts no more work; the
   // desktop app's supervisor reads it here, where it already polls.
-  app.get("/healthz", async () => ({
+  app.get("/healthz", apiRead(), async () => ({
     ok: true,
     ...(dependencies.superseded?.() ? { superseded: true } : {}),
   }));
@@ -1131,7 +1141,7 @@ export async function createHostServer(
     ...(dependencies.appHostSuffix ? { suffix: dependencies.appHostSuffix } : {}),
     eligible: dependencies.appCertificateNames ?? (async () => new Set<string>()),
   });
-  app.get("/ready", async (request, reply) => {
+  app.get("/ready", apiRead(), async (request, reply) => {
     const remote = request.socket.remoteAddress ?? "";
     const isDirectLoopback =
       (remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1") &&
@@ -1144,7 +1154,7 @@ export async function createHostServer(
       ? { ok: true, browserPool: dependencies.browserPoolStatus() }
       : { ok: true };
   });
-  app.get("/.well-known/opensteer", async (request, reply) => {
+  app.get("/.well-known/opensteer", apiRead(), async (request, reply) => {
     setBrowserSourceExtensionCors(reply, request.headers.origin);
     void reply.header("cache-control", "no-store");
     const proof = HostIdentityProofSchema.shape.nonce.safeParse(
@@ -1228,42 +1238,58 @@ export async function createHostServer(
   if (dependencies.personalAccountLink) {
     // The Mac app's account-link steps are the person's commands: through the one door (AD10),
     // as the same table types the person's other apps send, each answered as this route always was.
-    app.post("/v1/personal-remote-access/account-link/proof", async (request, reply) => {
-      const output = (await personCommand(request, reply, {
-        type: "personal.accountLink.approve",
-        idempotencyKey: randomUUID(),
-        challenge: ApprovePersonalHostAccountLinkRequestSchema.parse(request.body),
-      })) as Extract<HostApiCommandOutput, { type: "personal.accountLink.approve" }>;
-      return reply.header("cache-control", "no-store").send(output.proof);
-    });
-    app.post("/v1/personal-remote-access/account-link/consume", async (request, reply) => {
-      const output = (await personCommand(request, reply, {
-        type: "personal.accountLink.complete",
-        idempotencyKey: randomUUID(),
-        completion: ConsumePersonalHostAccountLinkRequestSchema.parse(request.body),
-      })) as Extract<HostApiCommandOutput, { type: "personal.accountLink.complete" }>;
-      return reply.header("cache-control", "no-store").send(output.access);
-    });
-    app.post("/v1/personal-remote-access/account-link/resume", async (request, reply) => {
-      ResumePersonalHostAccountLinkRequestSchema.parse(request.body);
-      const output = (await personCommand(request, reply, {
-        type: "personal.accountLink.resume",
-        idempotencyKey: randomUUID(),
-      })) as Extract<HostApiCommandOutput, { type: "personal.accountLink.resume" }>;
-      return reply.header("cache-control", "no-store").send(output.access);
-    });
+    app.post(
+      "/v1/personal-remote-access/account-link/proof",
+      browserAction(),
+      async (request, reply) => {
+        const output = (await personCommand(request, reply, {
+          type: "personal.accountLink.approve",
+          idempotencyKey: randomUUID(),
+          challenge: ApprovePersonalHostAccountLinkRequestSchema.parse(request.body),
+        })) as Extract<HostApiCommandOutput, { type: "personal.accountLink.approve" }>;
+        return reply.header("cache-control", "no-store").send(output.proof);
+      },
+    );
+    app.post(
+      "/v1/personal-remote-access/account-link/consume",
+      browserAction(),
+      async (request, reply) => {
+        const output = (await personCommand(request, reply, {
+          type: "personal.accountLink.complete",
+          idempotencyKey: randomUUID(),
+          completion: ConsumePersonalHostAccountLinkRequestSchema.parse(request.body),
+        })) as Extract<HostApiCommandOutput, { type: "personal.accountLink.complete" }>;
+        return reply.header("cache-control", "no-store").send(output.access);
+      },
+    );
+    app.post(
+      "/v1/personal-remote-access/account-link/resume",
+      browserAction(),
+      async (request, reply) => {
+        ResumePersonalHostAccountLinkRequestSchema.parse(request.body);
+        const output = (await personCommand(request, reply, {
+          type: "personal.accountLink.resume",
+          idempotencyKey: randomUUID(),
+        })) as Extract<HostApiCommandOutput, { type: "personal.accountLink.resume" }>;
+        return reply.header("cache-control", "no-store").send(output.access);
+      },
+    );
     // The Mac app's two unlink steps: the table's `personal.accountLink.unlink`, one step each,
     // through the door (AD10).
     for (const step of ["revoke-sessions", "remove-link"] as const)
-      app.post(`/v1/personal-remote-access/account-unlink/${step}`, async (request, reply) => {
-        PersonalHostAccountUnlinkStepRequestSchema.parse(request.body);
-        await personCommand(request, reply, {
-          type: "personal.accountLink.unlink",
-          idempotencyKey: randomUUID(),
-          step,
-        });
-        return reply.code(204).send();
-      });
+      app.post(
+        `/v1/personal-remote-access/account-unlink/${step}`,
+        browserAction(),
+        async (request, reply) => {
+          PersonalHostAccountUnlinkStepRequestSchema.parse(request.body);
+          await personCommand(request, reply, {
+            type: "personal.accountLink.unlink",
+            idempotencyKey: randomUUID(),
+            step,
+          });
+          return reply.code(204).send();
+        },
+      );
   }
   // One optional subsystem, one registration decision. A Deployment without
   // Personal reachability does not answer on these paths at all, so no handler
@@ -1286,31 +1312,35 @@ export async function createHostServer(
     // the person's other devices: the person signed in here, so it is their command, the same
     // `personal.remoteAccess.request` Settings sends, through the one door (AD10). Its desktop
     // supervisor then carries it out like any other.
-    app.post("/v1/personal-remote-access/reach-request", async (request, reply) => {
-      const { idempotencyKey } = RequestPersonalHostReachRequestSchema.parse(request.body);
-      const output = (await personCommand(request, reply, {
-        type: "personal.remoteAccess.request",
-        idempotencyKey,
-        intent: { action: "configure", mode: "connect", privateOrigin: null },
-      })) as Extract<HostApiCommandOutput, { type: "personal.remoteAccess.request" }>;
-      return reply.header("cache-control", "no-store").send(output.operation);
-    });
+    app.post(
+      "/v1/personal-remote-access/reach-request",
+      browserAction(),
+      async (request, reply) => {
+        const { idempotencyKey } = RequestPersonalHostReachRequestSchema.parse(request.body);
+        const output = (await personCommand(request, reply, {
+          type: "personal.remoteAccess.request",
+          idempotencyKey,
+          intent: { action: "configure", mode: "connect", privateOrigin: null },
+        })) as Extract<HostApiCommandOutput, { type: "personal.remoteAccess.request" }>;
+        return reply.header("cache-control", "no-store").send(output.operation);
+      },
+    );
     app.addHook("onClose", async () => detachAdministration());
-    app.get("/.well-known/opensteer/personal-access-route", async (_request, reply) => {
+    app.get("/.well-known/opensteer/personal-access-route", apiRead(), async (_request, reply) => {
       const route = await personalRemoteAccess.accessRoute();
       if (!route) {
         throw new OpensteerError({ code: "not_found", message: "Personal access is disabled" });
       }
       return reply.header("cache-control", "no-store").send(route);
     });
-    app.get("/v1/personal-remote-access", async (request, reply) => {
+    app.get("/v1/personal-remote-access", apiRead(), async (request, reply) => {
       const authenticated = await dependencies.authenticator.authenticateSessionContext(
         request.headers,
       );
       await requirePersonalOwner(dependencies.store.database, authenticated.session.user.id);
       return reply.header("cache-control", "no-store").send(await personalRemoteAccess.status());
     });
-    app.put("/v1/personal-remote-access", async (request, reply) => {
+    app.put("/v1/personal-remote-access", browserAction(), async (request, reply) => {
       const caller = await dependencies.authenticator.authenticateSessionContext(request.headers, {
         mutation: true,
       });
@@ -1324,20 +1354,28 @@ export async function createHostServer(
           ),
         );
     });
-    app.put("/v1/personal-remote-access/connect-projection", async (request, reply) => {
-      const caller = await dependencies.authenticator.authenticateSessionContext(request.headers, {
-        mutation: true,
-      });
-      await personalRemoteAccess.publishConnectProjection(
-        caller,
-        PublishPersonalConnectProjectionRequestSchema.parse(request.body),
-      );
-      return reply.status(204).send();
-    });
+    app.put(
+      "/v1/personal-remote-access/connect-projection",
+      browserAction(),
+      async (request, reply) => {
+        const caller = await dependencies.authenticator.authenticateSessionContext(
+          request.headers,
+          {
+            mutation: true,
+          },
+        );
+        await personalRemoteAccess.publishConnectProjection(
+          caller,
+          PublishPersonalConnectProjectionRequestSchema.parse(request.body),
+        );
+        return reply.status(204).send();
+      },
+    );
     if (supervisor) {
       for (const rotate of [false, true]) {
         app.post(
           `/v1/personal-remote-access/executor/connect-${rotate ? "rotate" : "provision"}`,
+          browserAction(),
           async (request, reply) => {
             supervisor.requireSupervisor(request.headers.authorization);
             const input = rotate
@@ -1351,6 +1389,7 @@ export async function createHostServer(
       }
       app.delete(
         "/v1/personal-remote-access/executor/main-computer-lease",
+        browserAction(),
         async (request, reply) => {
           supervisor.requireSupervisor(request.headers.authorization);
           await dependencies.mainComputer?.releaseLease?.();
@@ -1359,6 +1398,7 @@ export async function createHostServer(
       );
       app.post(
         "/v1/personal-remote-access/executor/main-computer-lease/renew",
+        browserAction(),
         async (request, reply) => {
           supervisor.requireSupervisor(request.headers.authorization);
           await dependencies.mainComputer?.renewLease?.();
@@ -1366,18 +1406,25 @@ export async function createHostServer(
         },
       );
     }
-    app.delete("/v1/personal-remote-access/connect-resource", async (request, reply) => {
-      const caller = await dependencies.authenticator.authenticateSessionContext(request.headers, {
-        mutation: true,
-      });
-      const response = await personalRemoteAccess.revokeConnectResource(
-        caller,
-        RevokeConnectRequestSchema.parse(request.body),
-      );
-      return reply
-        .header("cache-control", "no-store")
-        .send(RevokeConnectResponseSchema.parse(response));
-    });
+    app.delete(
+      "/v1/personal-remote-access/connect-resource",
+      browserAction(),
+      async (request, reply) => {
+        const caller = await dependencies.authenticator.authenticateSessionContext(
+          request.headers,
+          {
+            mutation: true,
+          },
+        );
+        const response = await personalRemoteAccess.revokeConnectResource(
+          caller,
+          RevokeConnectRequestSchema.parse(request.body),
+        );
+        return reply
+          .header("cache-control", "no-store")
+          .send(RevokeConnectResponseSchema.parse(response));
+      },
+    );
   }
 
   /**
@@ -1452,18 +1499,22 @@ export async function createHostServer(
   if (dependencies.localBootstrap) {
     const localBootstrap = dependencies.localBootstrap.service;
     // Same-machine supervisors, the development web server among them, read it before attaching.
-    app.get("/v1/local-bootstrap", { config: unversionedRoute }, async (request, reply) => {
-      // A browser can be made to issue a cross-origin GET, so refuse any request
-      // that announces an origin other than this Host's own. Same-machine
-      // supervisors send this Host's exact Origin.
-      const origin = request.headers.origin;
-      if (origin !== undefined && origin !== dependencies.authenticator.publicOrigin) {
-        throw new OpensteerError({ code: "forbidden", message: "Request origin is not allowed" });
-      }
-      return reply
-        .header("cache-control", "no-store")
-        .send(await localBootstrap.describe(request.headers.authorization));
-    });
+    app.get(
+      "/v1/local-bootstrap",
+      { config: { ...unversionedRoute, browser: "api" } },
+      async (request, reply) => {
+        // A browser can be made to issue a cross-origin GET, so refuse any request
+        // that announces an origin other than this Host's own. Same-machine
+        // supervisors send this Host's exact Origin.
+        const origin = request.headers.origin;
+        if (origin !== undefined && origin !== dependencies.authenticator.publicOrigin) {
+          throw new OpensteerError({ code: "forbidden", message: "Request origin is not allowed" });
+        }
+        return reply
+          .header("cache-control", "no-store")
+          .send(await localBootstrap.describe(request.headers.authorization));
+      },
+    );
   }
 
   const requireRpcSession = (context: HostApiServerContext) => {
@@ -2841,6 +2892,12 @@ export async function createHostServer(
           type: command.type,
         };
 
+      case "thread.limitRecovery.set":
+        return {
+          ...(await threadService.setLimitRecovery({ kind: "person", userId }, command)),
+          type: command.type,
+        };
+
       case "thread.stop.recheck":
         return {
           ...(await threadService.recheckThreadStop(
@@ -3678,7 +3735,7 @@ export async function createHostServer(
 
   app.post(
     "/v1/runner/leave",
-    { config: unversionedRoute, bodyLimit: 8 * 1024 },
+    { config: { ...unversionedRoute, browser: "action" }, bodyLimit: 8 * 1024 },
     async (request, reply) => {
       if (
         !(await consumeAnonymousRateLimit(
@@ -3704,16 +3761,20 @@ export async function createHostServer(
   );
   // A Runner's own file routes: its run token authenticates them and its admission by
   // capabilities decides compatibility, so a Runner of another API epoch is served too.
-  app.get("/v1/runner/attachments", { config: unversionedRoute }, async (request, reply) => {
-    const token = requireBearerToken(request);
-    const query = z.strictObject({ after: AttachmentIdSchema.optional() }).parse(request.query);
-    const page = await dependencies.attachments.listForRun(token, query.after ?? null);
-    return reply.header("cache-control", "no-store").send(page);
-  });
+  app.get(
+    "/v1/runner/attachments",
+    { config: { ...unversionedRoute, browser: "api" } },
+    async (request, reply) => {
+      const token = requireBearerToken(request);
+      const query = z.strictObject({ after: AttachmentIdSchema.optional() }).parse(request.query);
+      const page = await dependencies.attachments.listForRun(token, query.after ?? null);
+      return reply.header("cache-control", "no-store").send(page);
+    },
+  );
 
   app.get(
     "/v1/runner/attachments/:attachmentId/content",
-    { config: unversionedRoute },
+    { config: { ...unversionedRoute, browser: "api" } },
     async (request, reply) => {
       const token = requireBearerToken(request);
       const { attachmentId } = z
@@ -3733,7 +3794,7 @@ export async function createHostServer(
 
   app.put(
     "/v1/runner/file-transfers/:id",
-    { config: unversionedRoute, bodyLimit: runFileMaxBytes },
+    { config: { ...unversionedRoute, browser: "action" }, bodyLimit: runFileMaxBytes },
     async (request, reply) => {
       const token = requireBearerToken(request);
       const { id } = z.strictObject({ id: z.uuid() }).parse(request.params);
@@ -3765,45 +3826,53 @@ export async function createHostServer(
   // Every Home answers here; only a Home whose Agent home lives on its personal Linux computer
   // ever offers a handover, and any other refuses it as it refuses a wrong token.
   const handover = dependencies.agentHomeHandover;
-  app.get(agentHomeHandoverRoute, { config: unversionedRoute }, async (request, reply) => {
-    const token = requireBearerToken(request);
-    const { seedId } = z.strictObject({ seedId: AgentHomeSeedIdSchema }).parse(request.params);
-    if (!handover)
-      throw new OpensteerError({ code: "forbidden", message: "This handover is not available." });
-    const tree = Readable.from(await handover.open(seedId, token), { objectMode: false });
-    return reply.header("cache-control", "no-store").type(agentHomeTreeContentType).send(tree);
-  });
+  app.get(
+    agentHomeHandoverRoute,
+    { config: { ...unversionedRoute, browser: "api" } },
+    async (request, reply) => {
+      const token = requireBearerToken(request);
+      const { seedId } = z.strictObject({ seedId: AgentHomeSeedIdSchema }).parse(request.params);
+      if (!handover)
+        throw new OpensteerError({ code: "forbidden", message: "This handover is not available." });
+      const tree = Readable.from(await handover.open(seedId, token), { objectMode: false });
+      return reply.header("cache-control", "no-store").type(agentHomeTreeContentType).send(tree);
+    },
+  );
 
-  app.get("/v1/runner/file-transfers/:id", { config: unversionedRoute }, async (request, reply) => {
-    const token = requireBearerToken(request);
-    const { id } = z.strictObject({ id: z.uuid() }).parse(request.params);
-    const peer = new AbortController();
-    const stopped = new Error("The download stopped.");
-    const onClose = () => {
-      if (!reply.raw.writableFinished) peer.abort(stopped);
-    };
-    reply.raw.once("close", onClose);
-    if (reply.raw.destroyed) onClose();
-    const file = await dependencies.runFiles.downloadHttp(
-      id,
-      token,
-      peer.signal,
-      request.headers[runFileProofHeader],
-    );
-    if (peer.signal.aborted) {
-      file.settled(stopped);
-      peer.signal.throwIfAborted();
-    }
-    reply.raw.once("close", () => file.settled(peer.signal.aborted ? stopped : undefined));
-    return reply
-      .header("cache-control", "no-store")
-      .header("content-length", file.sizeBytes)
-      .header(runFileNameHeader, encodeURIComponent(file.name))
-      .type(runFileTransferContentType)
-      .send(file.stream);
-  });
+  app.get(
+    "/v1/runner/file-transfers/:id",
+    { config: { ...unversionedRoute, browser: "api" } },
+    async (request, reply) => {
+      const token = requireBearerToken(request);
+      const { id } = z.strictObject({ id: z.uuid() }).parse(request.params);
+      const peer = new AbortController();
+      const stopped = new Error("The download stopped.");
+      const onClose = () => {
+        if (!reply.raw.writableFinished) peer.abort(stopped);
+      };
+      reply.raw.once("close", onClose);
+      if (reply.raw.destroyed) onClose();
+      const file = await dependencies.runFiles.downloadHttp(
+        id,
+        token,
+        peer.signal,
+        request.headers[runFileProofHeader],
+      );
+      if (peer.signal.aborted) {
+        file.settled(stopped);
+        peer.signal.throwIfAborted();
+      }
+      reply.raw.once("close", () => file.settled(peer.signal.aborted ? stopped : undefined));
+      return reply
+        .header("cache-control", "no-store")
+        .header("content-length", file.sizeBytes)
+        .header(runFileNameHeader, encodeURIComponent(file.name))
+        .type(runFileTransferContentType)
+        .send(file.stream);
+    },
+  );
 
-  app.get(hostInternalRoutePaths.triggerRevisionScript, async (request, reply) => {
+  app.get(hostInternalRoutePaths.triggerRevisionScript, protocolRoute(), async (request, reply) => {
     const token = requireBearerToken(request);
     const params = z.strictObject({ revisionId: TriggerRevisionIdSchema }).parse(request.params);
     return reply
@@ -3821,6 +3890,7 @@ export async function createHostServer(
     };
 
   app.route({
+    config: { browser: "protocol" },
     bodyLimit: agentToolPayloadMaxSerializedBytes + 32 * 1_024,
     handler: handleMcpRoute(true),
     method: ["GET", "POST", "DELETE"],
@@ -3828,13 +3898,14 @@ export async function createHostServer(
   });
 
   app.route({
+    config: { browser: "protocol" },
     bodyLimit: agentToolPayloadMaxSerializedBytes + 32 * 1_024,
     handler: handleMcpRoute(false),
     method: ["GET", "POST", "DELETE"],
     url: hostInternalRoutePaths.mcp,
   });
 
-  app.get(hostInternalRoutePaths.computerPluginPackages, async (request, reply) =>
+  app.get(hostInternalRoutePaths.computerPluginPackages, protocolRoute(), async (request, reply) =>
     reply
       .header("cache-control", "no-store")
       .type("application/json")
@@ -3847,7 +3918,7 @@ export async function createHostServer(
       ),
   );
 
-  app.get(hostInternalRoutePaths.plugins, async (request, reply) => {
+  app.get(hostInternalRoutePaths.plugins, protocolRoute(), async (request, reply) => {
     const token = requireBearerToken(request, 16_000);
     return reply
       .header("cache-control", "no-store")
@@ -3860,30 +3931,38 @@ export async function createHostServer(
       );
   });
 
-  app.get(hostInternalRoutePaths.phoneUpdate, { websocket: true }, (socket) => {
-    const releaseChallenge = runnerChallenges.acquire();
-    if (!releaseChallenge) return socket.close(1013, "Phone update capacity reached");
-    phoneUpdates.attach(socket, releaseChallenge);
-  });
+  app.get(
+    hostInternalRoutePaths.phoneUpdate,
+    { config: { browser: "protocol" }, websocket: true },
+    (socket) => {
+      const releaseChallenge = runnerChallenges.acquire();
+      if (!releaseChallenge) return socket.close(1013, "Phone update capacity reached");
+      phoneUpdates.attach(socket, releaseChallenge);
+    },
+  );
 
-  app.get(hostInternalRoutePaths.runners, { websocket: true }, (socket) => {
-    const releaseChallenge = runnerChallenges.acquire();
-    if (!releaseChallenge) {
-      socket.close(1013, "Runner authentication capacity reached");
-      return;
-    }
-    attachRunnerSocket(
-      socket,
-      dependencies.runnerAuthenticator,
-      dependencies.runners,
-      releaseChallenge,
-      app.log,
-      async (identity) => {
-        if (dependencies.runners.isRunnerConnected(identity.runnerId)) return;
-        await dependencies.store.recordRunnerUpdateRequired(identity);
-      },
-    );
-  });
+  app.get(
+    hostInternalRoutePaths.runners,
+    { config: { browser: "protocol" }, websocket: true },
+    (socket) => {
+      const releaseChallenge = runnerChallenges.acquire();
+      if (!releaseChallenge) {
+        socket.close(1013, "Runner authentication capacity reached");
+        return;
+      }
+      attachRunnerSocket(
+        socket,
+        dependencies.runnerAuthenticator,
+        dependencies.runners,
+        releaseChallenge,
+        app.log,
+        async (identity) => {
+          if (dependencies.runners.isRunnerConnected(identity.runnerId)) return;
+          await dependencies.store.recordRunnerUpdateRequired(identity);
+        },
+      );
+    },
+  );
 
   /**
    * One route for every module that needs a stream beside the primary Runner
@@ -3893,7 +3972,7 @@ export async function createHostServer(
    */
   app.get<{ readonly Params: { readonly module: string } }>(
     hostInternalRoutePaths.runnerAuxiliary,
-    { websocket: true },
+    { config: { browser: "protocol" }, websocket: true },
     (socket, request) => {
       const module = RunnerAuxiliaryModuleSchema.safeParse(request.params.module);
       if (!module.success) {
@@ -3947,6 +4026,7 @@ export async function createHostServer(
   app.get(
     "/v1/realtime",
     {
+      config: { browser: "api" },
       preValidation: async (request) => {
         const authenticated = await dependencies.authenticator.authenticateSessionContext(
           request.headers,
@@ -4035,6 +4115,7 @@ export async function createHostServer(
   }>(
     "/v1/browser-sessions/:sessionId/connect",
     {
+      config: { browser: "api" },
       preValidation: async (request) => {
         const session = await dependencies.authenticator.authenticateSession(request.headers, {
           mutation: true,
@@ -4185,6 +4266,7 @@ export function advertisedCapabilities(
     "task-arrangement-v1",
     "task-groups-v1",
     "task-group-order-v1",
+    "usage-limit-recovery-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
     "iphone-apps-v1",

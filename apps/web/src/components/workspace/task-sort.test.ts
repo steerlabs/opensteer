@@ -195,10 +195,13 @@ describe("with groups", () => {
     ]);
   });
 
-  it("draws a collapsed group as its heading, and under it only the task open on screen", () => {
+  it("marks the collapsed heading containing the open task without exposing any members", () => {
     const rest = [{ "-sales": ["s", "t"] }, "a", { "-hiring": [] }];
     expect(keys(listOf([], rest))).toEqual(["sales", "a", "hiring"]);
-    expect(keys(listOf([], rest, "t"))).toEqual(["sales", "t", "a", "hiring"]);
+    const selected = listOf([], rest, "t");
+    expect(keys(selected)).toEqual(["sales", "a", "hiring"]);
+    expect(selected[0]).toMatchObject({ current: true, count: 2 });
+    expect(selected[2]).toMatchObject({ current: false });
   });
 
   it("lands a task in any group, or at a group's foot either last in it or just after it", () => {
@@ -262,10 +265,10 @@ describe("with groups", () => {
     });
   });
 
-  it("keeps the last task of a group in its place as it lifts, and the open one of a collapsed group", () => {
+  it("keeps the last task of a group in its place as it lifts, including the selected one", () => {
     for (const [list, key] of [
       [listOf([], ["a", { sales: ["s"] }, { hiring: ["h"] }]), "s"],
-      [listOf([], [{ "-sales": ["s", "t"] }, { hiring: ["h"] }], "t"), "t"],
+      [listOf([], [{ sales: ["t"] }, { hiring: ["h"] }], "t"), "t"],
     ] as const) {
       const lifted = pick(list, key);
       const slots = taskSlots(lifted, null);
@@ -287,7 +290,6 @@ describe("with groups", () => {
       "In sales, 3 of 3",
       "In Recent, 2 of 3",
       "In hiring, 1 of 4",
-      "In hiring, 3 of 4",
       "In Recent, 3 of 3",
     ]);
     expect(words(list, "s")).toEqual([
@@ -297,7 +299,6 @@ describe("with groups", () => {
       "In sales, 2 of 2",
       "In Recent, 3 of 4",
       "In hiring, 1 of 4",
-      "In hiring, 3 of 4",
       "In Recent, 4 of 4",
     ]);
   });
@@ -389,6 +390,20 @@ describe("with groups", () => {
       ["sales:top", 135],
       ["recent:sales", 151],
     ]);
+  });
+
+  it("keeps the last in-group target against the last member when the next row has extra clearance", () => {
+    const list = listOf([], [{ sales: ["a"] }, "b", "c"]);
+    const positions = (margin: number) =>
+      taskSlots(pick(list, "c"), {
+        boxes: [0, 35, 86 + margin, 137 + margin].map((top, i) => ({
+          top,
+          height: i === 0 ? 34 : 50,
+        })),
+        rowGap: 1,
+      }).map((slot) => [place(slot), slot.y]);
+    expect(positions(12).slice(1, 3)).toEqual(positions(0).slice(1, 3));
+    expect(positions(12)[3]).toEqual(["recent:sales", 135.75]);
   });
 
   it("dresses a lifted task in the indent of where it would land", () => {
