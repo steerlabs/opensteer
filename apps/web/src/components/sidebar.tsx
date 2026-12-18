@@ -115,6 +115,8 @@ import {
 } from "./workspace/workspace-context.js";
 import {
   destinationPlaceKey,
+  newTaskAt,
+  newTaskPath,
   ownerPath,
   taskAt,
   taskPath,
@@ -151,6 +153,8 @@ import {
   useCollapsedTaskGroups,
 } from "./workspace/task-group.js";
 import {
+  draftRowKey,
+  groupOver,
   taskSortPlan,
   taskSortRows,
   type TaskMove,
@@ -201,7 +205,7 @@ export function Sidebar({
 }: SidebarProps) {
   const workspace = useWorkspace();
   const { nav } = workspace;
-  const { pathname } = useLocation();
+  const { pathname, search: query } = useLocation();
   const snapshot = useTaskSnapshot(hostClient);
   const deploymentId = useHostSelector(hostClient, (current) => current.deploymentId);
   const userId = useHostSelector(hostClient, (current) => current.user?.id ?? null);
@@ -434,14 +438,19 @@ export function Sidebar({
   if (arranging && !canArrangeHere) setArranging(false);
   const beginArrange = useCallback(() => setArranging(true), []);
   const onArrange = canArrangeHere && !arranging ? beginArrange : null;
+  // The task being written stands where it will land, so where it goes shows before it is sent.
+  const writing = newTaskAt({ pathname, search: query });
+  const writingIn = list.groups.find(({ id }) => id === writing?.groupId)?.id ?? null;
+  const draftShown = writing !== null && !arranging;
   const taskRows = useMemo(
     () =>
       taskSortRows(list, {
         collapsed: collapsedGroups,
+        draft: draftShown ? { groupId: writingIn } : null,
         openThreadId: openRowThreadId,
         showPinned: arranging,
       }),
-    [arranging, collapsedGroups, list, openRowThreadId],
+    [arranging, collapsedGroups, draftShown, list, openRowThreadId, writingIn],
   );
   const [madeGroup, setMadeGroup] = useState<string | null>(null);
   /** Makes a group, with a task in it when one is named, and shows it. */
@@ -615,7 +624,7 @@ export function Sidebar({
   const newTaskIn = useCallback(
     (groupId: string) => {
       onCloseMobile();
-      navRef.current.openConversation(`/?group=${groupId}`);
+      navRef.current.openConversation(newTaskPath(groupId));
     },
     [onCloseMobile],
   );
@@ -817,11 +826,10 @@ export function Sidebar({
     ...rowKeys,
     ...(view === "scheduled" || doneView
       ? []
-      : shownTasks.flatMap((row) =>
-          row.kind === "task" && row.section.groupId !== null
-            ? [`${row.key}@${row.section.groupId}`]
-            : [],
-        )),
+      : shownTasks.flatMap((row) => {
+          const group = groupOver(row);
+          return row.kind !== "empty" && group !== null ? [`${row.key}@${group}`] : [];
+        })),
   ].join(",");
   const showMore = (
     <li data-motion-key="show-more" key="show-more">
@@ -835,6 +843,9 @@ export function Sidebar({
       </button>
     </li>
   );
+  // The group whose branches stand out: the open task's, or the one a task is being written in.
+  const groupInHand = openRow ? (openRow.pinned ? null : openRow.groupId) : writingIn;
+  const openTone = workspace.work ? "open" : "filled";
   const taskRow = (listed: TaskRow, section: TaskSection | null = null) => {
     // A lift holds the order, never what a row says: each row draws as it is now.
     const row = directory.rows.get(listed.threadId) ?? listed;
@@ -855,7 +866,7 @@ export function Sidebar({
         branch={
           !section || section.pinned || section.groupId === null
             ? null
-            : !openRow?.pinned && section.groupId === openRow?.groupId
+            : section.groupId === groupInHand
               ? "active"
               : "idle"
         }
@@ -868,7 +879,7 @@ export function Sidebar({
         onOpenConversation={nav.openConversation}
         onPlace={canArrangeTasks ? placeTask : null}
         onSetDone={onSetTaskDone}
-        openTone={isOpen ? (workspace.work ? "open" : "filled") : null}
+        openTone={isOpen ? openTone : null}
         origin={origins.get(row.originConnectionId ?? "")}
         pinned={section?.pinned === true}
         row={row}
@@ -925,6 +936,23 @@ export function Sidebar({
           <li className="side-group__empty" data-motion-key={row.key} key={row.key}>
             {taskGroupEmpty(list.hasMore)}
           </li>
+        );
+      case "draft":
+        return (
+          <DraftRow
+            groupId={row.groupId}
+            key={row.key}
+            onOpen={() => {
+              // The task's address is already open, so nothing else brings the conversation back.
+              workspace.dock.show();
+              if (mobileOpen) onCloseMobile();
+              else
+                requestAnimationFrame(() =>
+                  document.querySelector<HTMLElement>("[data-composer-input]")?.focus(),
+                );
+            }}
+            openTone={openTone}
+          />
         );
     }
   };
@@ -1415,6 +1443,44 @@ function openConversationRow(
 }
 
 /* ---- Tasks ---- */
+
+/**
+ * The task being written, standing where it will land. It wears an open task's row: it is what
+ * the conversation beside the list shows.
+ */
+function DraftRow({
+  groupId,
+  onOpen,
+  openTone,
+}: {
+  readonly groupId: string | null;
+  readonly onOpen: () => void;
+  readonly openTone: "open" | "filled";
+}) {
+  const row = useRef<HTMLLIElement | null>(null);
+  // Like an open task, never out of sight: picking another group brings it along. Before the list
+  // around it starts the slide there, so it is found where it lands, not where it slides from.
+  useLayoutEffect(() => {
+    if (row.current) revealInList(row.current);
+  }, [groupId]);
+  return (
+    <li
+      className={[
+        `side-task is-${openTone}`,
+        ...(groupId === null ? [] : ["side-task--grouped is-active-group"]),
+      ].join(" ")}
+      data-motion-key={draftRowKey}
+      ref={row}
+    >
+      <button aria-current="page" className="side-task__main" onClick={onOpen} type="button">
+        <TaskMark size={20} mark={taskMark({ icon: null })} />
+        <span className="side-task__text">
+          <span className="side-task__title">New task</span>
+        </span>
+      </button>
+    </li>
+  );
+}
 
 interface TaskRowItemProps {
   readonly announce: (words: string) => void;

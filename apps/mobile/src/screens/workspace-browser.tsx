@@ -61,6 +61,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -1125,11 +1126,9 @@ function Focused(
       : companion.kind === "task"
         ? {
             content: () => (
-              <NewTaskPane
-                autoFocus
+              <NewTaskCompanion
                 deploymentId={deploymentId}
                 hostClient={hostClient}
-                avoidKeyboard={false}
                 onStarted={onStarted}
               />
             ),
@@ -2160,6 +2159,22 @@ function pairClearances(
 
 const appRowGap = { above: space[4], below: space[8] } as const;
 const companionPillGap = { above: space[8], below: space[4] } as const;
+
+/** A new task beside the page. It has no route of its own, so it holds the group it starts in. */
+function NewTaskCompanion(
+  props: Pick<ComponentProps<typeof NewTaskPane>, "deploymentId" | "hostClient" | "onStarted">,
+): ReactNode {
+  const [groupId, setGroupId] = useState<string | null>(null);
+  return (
+    <NewTaskPane
+      {...props}
+      autoFocus
+      avoidKeyboard={false}
+      groupId={groupId}
+      onGroup={setGroupId}
+    />
+  );
+}
 
 /**
  * The pane beside a page under its pill: the pill in the pane's own top band

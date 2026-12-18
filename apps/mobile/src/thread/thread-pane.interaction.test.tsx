@@ -6781,6 +6781,8 @@ it("hands a new task to its transcript, with the page Ask started it from, witho
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -6841,6 +6843,8 @@ it("becomes the task as Send is pressed, before the Host has made it", async () 
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -6888,6 +6892,8 @@ it("never saves a moment holding neither the words sent nor the message they bec
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -6920,6 +6926,8 @@ it("resumes New task creation under the same keys when Ask is opened again after
   await drafts.writeDraftPlaces(deploymentId, userId, newTaskDraftKey(newDraftId), [included]);
   const draw = () => (
     <NewTaskPane
+      groupId={null}
+      onGroup={() => undefined}
       autoFocus={false}
       deploymentId={deploymentId}
       hostClient={host.client}
@@ -6968,6 +6976,8 @@ it("says beside the held message when this phone couldn't queue it, and Retry ha
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -7011,6 +7021,8 @@ it.each(["replacement login", "interrupted cleanup"] as const)(
     const onStarted = vi.fn(() => true);
     const draw = () => (
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -7060,6 +7072,8 @@ it("doesn't start a new task offline, says so above the composer and keeps the d
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         deploymentId={deploymentId}
         hostClient={host.client}
@@ -7107,6 +7121,8 @@ it("says a refused Home draft isn't saved, before and after the computer answers
   await act(async () =>
     root.render(
       <NewTaskPane
+        groupId={null}
+        onGroup={() => undefined}
         autoFocus={false}
         hostClient={host.client}
         onStarted={() => false}
@@ -7167,6 +7183,8 @@ describe("a new task Ask started", () => {
     await act(async () =>
       root.render(
         <NewTaskPane
+          groupId={null}
+          onGroup={() => undefined}
           autoFocus={false}
           deploymentId={deploymentId}
           hostClient={host.client}
@@ -7274,6 +7292,8 @@ describe("a new task Ask started", () => {
       root.render(
         <VoiceContext value={voice.controller}>
           <NewTaskPane
+            groupId={null}
+            onGroup={() => undefined}
             autoFocus={false}
             deploymentId={deploymentId}
             hostClient={host.client}

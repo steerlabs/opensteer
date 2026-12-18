@@ -12,7 +12,13 @@ import { sql } from "kysely";
 import { usageResetGraceMs, type HarnessObservedUsage } from "@opensteer/protocol";
 import { expect } from "vitest";
 import { initializePluginHistory } from "./migration-replay.test-support.js";
-import { migrateToLatest, usageLimitRecoveryMigrationName } from "./migrations.js";
+import {
+  builtinPluginToolsMigrationName,
+  builtinToolsContractMigrationName,
+  migrateToLatest,
+  pluginInstallationsMigrationName,
+  usageLimitRecoveryMigrationName,
+} from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
@@ -840,6 +846,9 @@ describeStore(
 
       expect((await migrateToLatest(database)).results).toEqual([
         { migrationName: usageLimitRecoveryMigrationName, direction: "Up", status: "Success" },
+        { migrationName: builtinPluginToolsMigrationName, direction: "Up", status: "Success" },
+        { migrationName: pluginInstallationsMigrationName, direction: "Up", status: "Success" },
+        { migrationName: builtinToolsContractMigrationName, direction: "Up", status: "Success" },
       ]);
 
       expect(

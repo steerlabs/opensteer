@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TaskListItem, TaskRow } from "@opensteer/client/host";
 import {
+  draftRowKey,
   pinnedEndKey,
   pinnedHeadingKey,
   taskHomeSlot,
@@ -22,6 +23,7 @@ const listOf = (
   pinned: string[],
   rest: (Entry | Group)[],
   openThreadId: string | null = null,
+  draft: { readonly groupId: string | null } | null = null,
 ): readonly TaskSortRow[] => {
   const rows = (entries: readonly Entry[], groupId: string | null = null) =>
     entries.map(
@@ -43,7 +45,7 @@ const listOf = (
     if (name.startsWith("-")) collapsed.add(id);
     return { kind: "group", id, group: { id, name: id, rows: rows(entries, id) } };
   });
-  return taskSortRows({ pinned: rows(pinned), items }, { collapsed, openThreadId });
+  return taskSortRows({ pinned: rows(pinned), items }, { collapsed, draft, openThreadId });
 };
 const keys = (rows: readonly TaskSortRow[]) => rows.map(({ key }) => key);
 const pick = (list: readonly TaskSortRow[], key: string) => {
@@ -176,6 +178,75 @@ describe("the task list as drag-and-drop sees it", () => {
       [2, 54 + 15],
       [3, 66 + 15],
       [4, 66 + 30 + 2 + 15],
+    ]);
+  });
+});
+
+describe("with a task being written", () => {
+  const rest = ["a", { sales: ["s", "t"] }, { hiring: [] }, { "-ops": ["o"] }];
+  const writing = (groupId: string | null, pinned: string[] = []) =>
+    listOf(pinned, rest, null, { groupId });
+
+  it("stands where the task will land: atop its group, or atop the rest below Pinned", () => {
+    expect(keys(writing(null, ["p"])).slice(0, 5)).toEqual([
+      pinnedHeadingKey,
+      "p",
+      pinnedEndKey,
+      draftRowKey,
+      "a",
+    ]);
+    expect(keys(writing("sales"))).toEqual([
+      "a",
+      "sales",
+      draftRowKey,
+      "s",
+      "t",
+      "hiring",
+      "hiring:empty",
+      "ops",
+    ]);
+    // In a group with no task it is the group's one row, not one beside "No open tasks".
+    expect(keys(writing("hiring")).slice(4)).toEqual(["hiring", draftRowKey, "ops"]);
+  });
+
+  it("is told by a collapsed group's heading, as the open task in one is", () => {
+    const rows = writing("ops");
+    expect(keys(rows)).not.toContain(draftRowKey);
+    expect(rows.at(-1)).toMatchObject({ key: "ops", current: true, count: 1 });
+  });
+
+  it("is not a task: it never lifts, and counts nowhere", () => {
+    expect(taskSortPlan.pick(writing("sales"), draftRowKey)).toBeNull();
+    expect(words(writing("sales"), "a")).toEqual(words(listOf([], rest), "a"));
+    expect(words(writing(null, ["p"]), "a")).toEqual(words(listOf(["p"], rest), "a"));
+  });
+
+  it("leaves every task and group the places it had, all of them below it", () => {
+    for (const groupId of [null, "sales", "hiring", "ops"]) {
+      const list = writing(groupId, ["p"]);
+      for (const key of ["p", "a", "s", "t", "sales", "hiring", "ops"]) {
+        const lifted = pick(list, key);
+        const slots = taskSlots(lifted, null);
+        expect(slots.map(place), `${key} over a draft in ${groupId}`).toEqual(
+          places(listOf(["p"], rest), key),
+        );
+        const home = taskHomeSlot(lifted, slots);
+        expect(home, `${key} over a draft in ${groupId}`).toBeGreaterThanOrEqual(0);
+        expect(taskSlotMove(lifted, slots, home)).toBeNull();
+        const gaps = slots.flatMap(({ gap }) => (gap === null ? [] : [gap]));
+        const draft = keys(lifted.rows.filter((_, at) => at !== lifted.from)).indexOf(draftRowKey);
+        if (draft >= 0) expect(gaps).not.toContain(draft);
+      }
+    }
+  });
+
+  it("folds with its group while the group moves", () => {
+    expect(keys(pick(writing("sales"), "sales").rows)).toEqual([
+      "a",
+      "sales",
+      "hiring",
+      "hiring:empty",
+      "ops",
     ]);
   });
 });
