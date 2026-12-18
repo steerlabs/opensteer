@@ -2,8 +2,8 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createId } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core";
-import { type ComputerAppFiles } from "@opensteer/protocol";
 import { createHostTransport } from "@opensteer/runner-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RunFiles } from "../attachments/run-files.js";
@@ -13,7 +13,7 @@ import { LocalMcpServers, type LocalMcpFrame } from "./local-mcp-servers.js";
 import { prepareIntegrationsModule } from "./prepare.js";
 
 const sessionId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
-const run = { run: { bindingGeneration: 1, runId: "run" } } as unknown as ComputerAppFiles;
+const run = { run: { bindingGeneration: 1, runId: createId("run") } };
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -50,12 +50,10 @@ function setup(
     asked,
     open: (pluginId = "apple-calendar", id = sessionId) => servers.open(openFrame(pluginId, id)),
     permissionRequired,
-    send: (message: unknown, files?: ComputerAppFiles) =>
-      servers.message({
-        message,
-        sessionId,
-        ...(files ? { files } : {}),
-      } as unknown as Parameters<LocalMcpServers["message"]>[0]),
+    send: (message: unknown) =>
+      servers.message({ message, sessionId } as unknown as Parameters<
+        LocalMcpServers["message"]
+      >[0]),
     sent,
     servers,
     reply: async (id: number) =>
@@ -79,11 +77,12 @@ function openFrame(pluginId: string, id = sessionId): Parameters<LocalMcpServers
   } as unknown as Parameters<LocalMcpServers["open"]>[0];
 }
 
-const call = (id: number, name: string, args: object = {}) => ({
+/** `files` sit where the Home puts them. */
+const call = (id: number, name: string, args: object = {}, files?: object) => ({
   id,
   jsonrpc: "2.0",
   method: "tools/call",
-  params: { arguments: args, name },
+  params: { arguments: args, name, ...(files ? { _meta: { "opensteer/files": files } } : {}) },
 });
 const result = (
   id: unknown,
@@ -197,6 +196,31 @@ describe("a plugin that comes with the Mac", () => {
     expect(await f.reply(3)).toEqual(result(3, { events: [] }));
   });
 
+  it("keeps every refusal in the codes the Host reads", async () => {
+    const f = setup(async ({ message }) => {
+      if (message.id === 1)
+        throw new ComputerUseBridgeError("incompatible-version", "Update Opensteer.");
+      return {
+        id: message.id!,
+        jsonrpc: "2.0",
+        result: {
+          content: [],
+          isError: true,
+          structuredContent: { error: { code: "app-not-found", message: "No Calendar." } },
+        },
+      };
+    });
+    await f.open();
+    f.send(call(1, "list_events"));
+    f.send(call(2, "list_events"));
+    expect(await f.reply(1)).toMatchObject({
+      result: { structuredContent: { error: { code: "failed", message: "Update Opensteer." } } },
+    });
+    expect(await f.reply(2)).toMatchObject({
+      result: { structuredContent: { error: { code: "failed", message: "No Calendar." } } },
+    });
+  });
+
   it("answers for a result too large to carry", async () => {
     const f = setup(async ({ message }) =>
       result(message.id, { text: "x".repeat(9 * 1_024 * 1_024) }),
@@ -278,12 +302,19 @@ describe("a built-in tool that moves files", () => {
       { files: runFiles },
     );
     await f.open("apple-messages");
-    f.send(call(1, "export_attachment", { attachmentId: "a" }), run);
+    f.send(call(1, "export_attachment", { attachmentId: "a" }, run));
     const { structuredContent } = (await f.reply(1)).result as {
       structuredContent: { path: string };
     };
     expect(structuredContent.path).toContain(path.join(attachments, "exports"));
     expect(await readFile(structuredContent.path, "utf8")).toBe("photo");
+    // The Mac is told where to put the file, never whose task it is for.
+    const [asked] = f.asked.mock.calls[0]!;
+    expect(asked.scratchDirectory).toBeDefined();
+    expect(asked.message.params).toEqual({
+      arguments: { attachmentId: "a" },
+      name: "export_attachment",
+    });
 
     // Without a task there is nowhere to put the file, and the Mac is not asked.
     f.send(call(2, "export_attachment", { attachmentId: "a" }));
@@ -307,13 +338,24 @@ describe("a built-in tool that moves files", () => {
       { files: runFiles },
     );
     await f.open("apple-messages");
-    f.send(call(1, "send_message", { files: ["chart.png"] }), run);
+    f.send(call(1, "send_message", { files: ["chart.png"] }, run));
     expect(await f.reply(1)).toMatchObject({ result: { structuredContent: { accepted: true } } });
     lost = true;
-    f.send(call(2, "send_message", { files: ["chart.png"] }), run);
+    f.send(call(2, "send_message", { files: ["chart.png"] }, run));
     expect(await f.reply(2)).toMatchObject({
       result: { isError: true, structuredContent: { error: { code: "outcome-unknown" } } },
     });
+  });
+
+  it("refuses files it cannot read, without asking the Mac", async () => {
+    const { files: runFiles } = await files();
+    const f = setup(async ({ message }) => result(message.id, {}), { files: runFiles });
+    await f.open("apple-messages");
+    f.send(call(1, "export_attachment", { attachmentId: "a" }, { run: "run" }));
+    expect(await f.reply(1)).toMatchObject({
+      result: { isError: true, structuredContent: { error: { code: "invalid-arguments" } } },
+    });
+    expect(f.asked).not.toHaveBeenCalled();
   });
 
   it("passes on the tool's own refusal", async () => {
@@ -324,12 +366,12 @@ describe("a built-in tool that moves files", () => {
       result: {
         content: [],
         isError: true,
-        structuredContent: { error: { code: "not-found", message: "No such attachment." } },
+        structuredContent: { error: { code: "failed", message: "No such attachment." } },
       },
     };
     const f = setup(async () => refused, { files: runFiles });
     await f.open("apple-messages");
-    f.send(call(1, "export_attachment", { attachmentId: "a" }), run);
+    f.send(call(1, "export_attachment", { attachmentId: "a" }, run));
     expect(await f.reply(1)).toEqual(refused);
   });
 });

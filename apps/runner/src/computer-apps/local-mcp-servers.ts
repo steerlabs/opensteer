@@ -284,12 +284,7 @@ export class LocalMcpServers {
       return;
     }
     session.unsent += bytes;
-    const { transport } = session;
-    const sent =
-      transport instanceof BuiltinPluginTransport
-        ? transport.deliver(frame.message, frame.files)
-        : transport.send(frame.message as JSONRPCMessage);
-    sent.then(
+    session.transport.send(frame.message as JSONRPCMessage).then(
       () => {
         session.unsent -= bytes;
       },

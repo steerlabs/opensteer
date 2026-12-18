@@ -3,6 +3,8 @@ import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
 import { parseComputerAppConfig } from "@opensteer/integration-core/computer-app";
 import {
+  ComputerAppErrorCodeSchema,
+  ComputerAppFilesSchema,
   ComputerUseDataAppIdSchema,
   computerAppFrameFits,
   computerUseMaxTimeoutMs,
@@ -52,18 +54,36 @@ const CancelledSchema = z.object({
 const ToolCallSchema = z.object({
   id: idSchema,
   method: z.literal("tools/call"),
-  params: z.looseObject({
-    arguments: z.record(z.string(), z.json()).optional(),
-    name: z.string(),
-  }),
+  params: z
+    .object({
+      _meta: z.record(z.string(), z.json()).optional(),
+      arguments: z.record(z.string(), z.json()).default({}),
+      name: z.string(),
+    })
+    .catchall(z.json()),
 });
-const ToolRefusalSchema = z.object({
-  result: z.object({
+/** A call as the Mac gets it: its `_meta` is between the Host and this Runner. */
+interface ToolCall {
+  readonly id: string | number;
+  readonly params: { readonly arguments: JsonObject; readonly name: string } & JsonObject;
+}
+const ToolRefusalSchema = z.looseObject({
+  result: z.looseObject({
     isError: z.literal(true),
-    structuredContent: z.object({ error: z.object({ code: z.string() }) }),
+    structuredContent: z.looseObject({ error: z.looseObject({ code: z.string() }) }),
   }),
 });
+/** Where the Host puts, on a `tools/call`, what an invoke's `files` says. */
+const filesKey = "opensteer/files";
+/** The Mac's vocabulary is computer use's; the Host reads an app's narrower one. */
+const AppErrorCodeSchema = ComputerAppErrorCodeSchema.catch("failed");
 const ToolValueSchema = z.object({ result: z.object({ structuredContent: z.json() }) });
+
+type Carry = (
+  message: JsonObject,
+  signal: AbortSignal,
+  scratchDirectory?: string,
+) => Promise<JsonObject | null>;
 
 /**
  * The MCP session of one built-in plugin: no process, only messages carried to
@@ -92,12 +112,8 @@ export class BuiltinPluginTransport implements Transport {
     this.#closed.abort();
   }
 
-  async send(message: JSONRPCMessage): Promise<void> {
-    await this.deliver(message);
-  }
-
-  /** Settles once the message is answered; `files` are how a tool's files reach its task. */
-  async deliver(input: unknown, files?: ComputerAppFiles): Promise<void> {
+  /** Settles once the message is answered. */
+  async send(input: JSONRPCMessage): Promise<void> {
     const message = MessageSchema.parse(input);
     const cancelled = CancelledSchema.safeParse(message);
     if (cancelled.success) {
@@ -109,28 +125,23 @@ export class BuiltinPluginTransport implements Transport {
     if (id.success) this.#inFlight.set(id.data, abort);
     const signal = AbortSignal.any([abort.signal, this.#closed.signal]);
     try {
-      const reply = await this.#answer(message, files, signal);
+      const reply = await this.#answer(message, signal);
       // Nobody reads the answer to a request its caller withdrew.
       if (!reply || signal.aborted) return;
       const refusal = ToolRefusalSchema.safeParse(reply);
-      if (refusal.data?.result.structuredContent.error.code === "permission-required")
-        this.#options.permissionRequired();
-      this.onmessage?.(reply as JSONRPCMessage);
+      if (refusal.success) {
+        const { error } = refusal.data.result.structuredContent;
+        error.code = AppErrorCodeSchema.parse(error.code);
+        if (error.code === "permission-required") this.#options.permissionRequired();
+      }
+      this.onmessage?.((refusal.data ?? reply) as JSONRPCMessage);
     } finally {
       if (id.success && this.#inFlight.get(id.data) === abort) this.#inFlight.delete(id.data);
     }
   }
 
-  async #answer(
-    message: JsonObject,
-    files: ComputerAppFiles | undefined,
-    signal: AbortSignal,
-  ): Promise<JsonObject | null> {
-    const carry = async (
-      message: JsonObject,
-      signal: AbortSignal,
-      scratchDirectory?: string,
-    ): Promise<JsonObject | null> =>
+  async #answer(message: JsonObject, signal: AbortSignal): Promise<JsonObject | null> {
+    const carry: Carry = async (message, signal, scratchDirectory) =>
       await this.#plugins.request(
         {
           message,
@@ -141,11 +152,9 @@ export class BuiltinPluginTransport implements Transport {
       );
     const call = ToolCallSchema.safeParse(message);
     try {
-      const moves = call.success ? this.#moves(call.data, files) : undefined;
-      const reply =
-        call.success && moves
-          ? await this.#callWithFiles(message, call.data, moves, files, signal, carry)
-          : await carry(message, signal);
+      const reply = call.success
+        ? await this.#call(message, call.data, signal, carry)
+        : await carry(message, signal);
       if (reply && !computerAppFrameFits({ message: reply, fence: "x".repeat(1_024) }))
         throw new ComputerUseBridgeError("failed", "That answer is too large. Ask for less.");
       return reply;
@@ -162,39 +171,49 @@ export class BuiltinPluginTransport implements Transport {
     }
   }
 
+  /** One `tools/call`, with the files its `_meta` names. */
+  async #call(
+    message: JsonObject,
+    { id, params: { _meta: meta, ...params } }: z.infer<typeof ToolCallSchema>,
+    signal: AbortSignal,
+    carry: Carry,
+  ): Promise<JsonObject | null> {
+    const files = ComputerAppFilesSchema.optional().safeParse(meta?.[filesKey]);
+    if (!files.success)
+      throw new ComputerAppError("invalid-arguments", "The files of this call are not valid.");
+    const call: ToolCall = { id, params };
+    const moves = this.#moves(call, files.data);
+    return moves
+      ? await this.#callWithFiles(message, call, moves, files.data, signal, carry)
+      : await carry({ ...message, params }, signal);
+  }
+
   /** Which way this call's files go, or undefined when it moves none. */
-  #moves(
-    call: z.infer<typeof ToolCallSchema>,
-    files: ComputerAppFiles | undefined,
-  ): "export" | "send" | undefined {
+  #moves(call: ToolCall, files: ComputerAppFiles | undefined): "export" | "send" | undefined {
     const definition = getDeviceDefinition(this.#pluginId);
     const operation =
       definition &&
       parseComputerAppConfig(definition).operations.find(({ name }) => name === call.params.name);
     if (operation?.files !== "send") return operation?.files;
-    const named = call.params.arguments?.files;
+    const named = call.params.arguments.files;
     return files || (Array.isArray(named) && named.length > 0) ? "send" : undefined;
   }
 
   /** The same file handling an invoke has, around one `tools/call`. */
   async #callWithFiles(
     message: JsonObject,
-    call: z.infer<typeof ToolCallSchema>,
+    call: ToolCall,
     moves: "export" | "send",
     files: ComputerAppFiles | undefined,
     signal: AbortSignal,
-    carry: (
-      message: JsonObject,
-      signal: AbortSignal,
-      scratchDirectory: string,
-    ) => Promise<JsonObject | null>,
+    carry: Carry,
   ): Promise<JsonObject | null> {
     if (!this.#options.files)
       throw new ComputerAppError("unsupported", "File movement needs an updated Runner.");
     let refused: JsonObject | null | undefined;
     try {
       const value = await this.#options.files.invoke(
-        { arguments: call.params.arguments ?? {}, ...(files ? { files } : {}) },
+        { arguments: call.params.arguments, ...(files ? { files } : {}) },
         moves,
         {},
         signal,
