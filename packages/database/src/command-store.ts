@@ -30,8 +30,7 @@ import {
 import type { z } from "zod";
 import { readRequestSettlementActor, requestSettlementActor } from "./request-settlement.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
-import { withDatabaseTransaction } from "./connection.js";
-import { inheritExecutionClock } from "./personal-transaction.js";
+import "./connection.js";
 import {
   revokeRunGrants,
   runHasActiveGrant,
@@ -2265,33 +2264,10 @@ export async function markSteerUnknown(
     settleSteer(transaction, commandId, "unknown", reason),
   );
 }
-const commandTypesMutatingPersonalProjection = new Set<CommandRow["type"]>([
-  "request.respond",
-  "run.interrupt",
-  "run.steer",
-]);
-
 export async function succeedCommand(
   database: Kysely<DatabaseSchema>,
   commandId: CommandRow["id"],
 ): Promise<SucceededCommand> {
-  if (!database.isTransaction) {
-    // Command type is immutable after insert. Types outside this set only
-    // transition commands.status -> 'succeeded' under runs/threads/commands
-    // row locks without writing client_changes or client_sync_state.
-    const row = await database
-      .selectFrom("commands")
-      .select("type")
-      .where("id", "=", commandId)
-      .executeTakeFirst();
-    if (!row) return { revokedGrants: [] };
-    if (!commandTypesMutatingPersonalProjection.has(row.type)) {
-      return withDatabaseTransaction(database, (transaction) => {
-        inheritExecutionClock(database, transaction);
-        return succeedCommandInTransaction(transaction, commandId);
-      });
-    }
-  }
   return commitPersonalMutation(database, (transaction) =>
     succeedCommandInTransaction(transaction, commandId),
   );
