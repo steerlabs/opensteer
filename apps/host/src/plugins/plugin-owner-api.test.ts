@@ -320,6 +320,7 @@ function setup(
         sandbox: true,
         pages: false,
         server: false,
+        serverKind: null,
         transportId: null,
         pageSource: null,
         placement: null,

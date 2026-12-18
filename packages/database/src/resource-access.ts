@@ -3318,7 +3318,7 @@ async function commandReach(
       const admission = await admitServerPlacement(database, execution, target);
       if (admission.answer === "not_found") return outOfReach;
       const source =
-        installing && !placement && plugin.activeVersion !== null
+        installing && !placement && plugin && plugin.activeVersion !== null
           ? (
               await database
                 .selectFrom("pluginVersions")
