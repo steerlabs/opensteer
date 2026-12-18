@@ -634,6 +634,54 @@ it("offers iOS permission and limited pickers only on this phone’s own source"
   }
 });
 
+it("shows a built-in update need as plain text without OS permission buttons on mobile", async () => {
+  const home = await host(true);
+  const phone = (await home.getAccess()).devices[2]!;
+  const get = home.getAccess.bind(home);
+  vi.spyOn(home, "getAccess").mockImplementation(async (signal) => {
+    const view = await get(signal);
+    return {
+      ...view,
+      plugins: view.plugins.map((plugin) =>
+        plugin.pluginId !== "apple-contacts"
+          ? plugin
+          : {
+              ...plugin,
+              tools: [],
+              sources: plugin.sources.map((source) =>
+                source.source.kind === "device" && source.source.deviceId === phone.deviceId
+                  ? { ...source, needs: { title: "Update Opensteer on this iPhone", detail: null } }
+                  : source,
+              ),
+            },
+      ),
+    };
+  });
+  const { bridge, device } = createFakeIphoneApps({ runnerId: phone.deviceId });
+  device.enrolledTo({ deploymentId: "dep_fixture", name: phone.name });
+  const controller = new IphoneAppsController({
+    bridge,
+    shownApprovals: { read: async () => [], write: async () => undefined },
+  });
+  await controller.load();
+  try {
+    await render(
+      <IphoneAppsProvider controller={controller}>{detail("apple-contacts")}</IphoneAppsProvider>,
+    );
+    await until(() => has(undefined, phone.name), "phone source");
+    await press(undefined, phone.name);
+    await until(() => has(undefined, "Update Opensteer on this iPhone"), "update need shown");
+    expect(row(page(), (r) => r.label === "Update Opensteer on this iPhone")).toMatchObject({
+      kind: "status",
+      tone: "attention",
+    });
+    expect(has(undefined, "Set up")).toBe(false);
+    expect(has(undefined, "Allow on this iPhone")).toBe(false);
+  } finally {
+    controller.dispose();
+  }
+});
+
 const studioMac = DeviceIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
 const macBookPro = DeviceIdSchema.parse("rnr_33333333-3333-4333-8333-333333333333");
 
@@ -780,31 +828,4 @@ it("omits Add and Remove for a launch server with multiple: false on mobile", as
   await until(() => has(undefined, "Stop"), "single-computer server loaded");
   expect(has(undefined, "Add to another computer")).toBe(false);
   expect(has(undefined, "Remove from Mac mini")).toBe(false);
-});
-
-it("keeps older-Home single-computer server behavior without deviceId on mobile", async () => {
-  client = new MockHostClient({ latencyMs: 0, pluginInstallationsAvailable: false });
-  await client.load();
-  await client.rpc["plugins.accounts.list"]({});
-  state.host = client;
-  const dispatch = vi.spyOn(client, "dispatch");
-  const secretsList = vi.fn(client.rpc["plugins.server.secrets.list"]);
-  Object.defineProperty(client.rpc, "plugins.server.secrets.list", {
-    configurable: true,
-    value: secretsList,
-  });
-  await render(detail("plg_notes_search"));
-  await until(() => has(undefined, "Stop"), "legacy server section loaded");
-  expect(has(undefined, "Add to another computer")).toBe(false);
-  expect(has(undefined, "Remove from Mac mini")).toBe(false);
-  await press(undefined, "Stop");
-  const stopCall = dispatch.mock.calls.at(-1)?.[0];
-  expect(stopCall).toMatchObject({ type: "plugins.server.stop", pluginId: "plg_notes_search" });
-  expect(stopCall).not.toHaveProperty("deviceId");
-
-  await press(undefined, "Change secrets");
-  const secretSheet = "Notes search’s secrets";
-  await until(() => has(secretSheet, "Notes API token · not set"), "legacy secrets sheet loaded");
-  expect(secretsList).toHaveBeenCalledWith({ pluginId: "plg_notes_search" });
-  expect(secretsList.mock.calls.at(-1)?.[0]).not.toHaveProperty("deviceId");
 });

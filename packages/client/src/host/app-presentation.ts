@@ -1,9 +1,5 @@
 import { markColors, type AppAccessView, type IconName, type MarkColor } from "@opensteer/core";
-import type {
-  PluginServerSummaryView,
-  PluginServerView,
-  PluginSummaryView,
-} from "@opensteer/protocol";
+import type { PluginServerSummaryView, PluginSummaryView } from "@opensteer/protocol";
 import type { AppAction } from "./apps.js";
 import type { HostSnapshot } from "./client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
@@ -30,30 +26,39 @@ export function appIsServer(plugin: { readonly server: PluginServerSummaryView |
   return plugin.server !== null;
 }
 
-const serverStatus: Record<PluginServerSummaryView["state"], AppStatus> = {
+export type PluginServerInstallationState = NonNullable<
+  PluginServerSummaryView["installations"]
+>[number]["state"];
+export type PluginServerInstallationDesiredState = NonNullable<
+  PluginServerSummaryView["installations"]
+>[number]["desiredState"];
+
+const serverStatus: Record<PluginServerInstallationState, AppStatus> = {
   running: { label: "Running", tone: "ok" },
   stopped: { label: "Stopped", tone: "muted" },
   failed: { label: "Failed", tone: "bad" },
   offline: { label: "Computer offline", tone: "warn" },
 };
 
+/** Presentation of one server installation's runtime state. */
+export function appServerStatus(state: PluginServerInstallationState): AppStatus {
+  return serverStatus[state];
+}
+
 /**
  * Shows an open in progress or the server's state, if the plugin has a server.
  */
 export function appStatus(
-  plugin: { readonly server: PluginServerSummaryView | null },
+  plugin: { readonly server: Pick<PluginServerSummaryView, "installations"> | null },
   pending: AppAction | null,
 ): AppStatus | null {
   if (pending === "open") return { label: "Opening…", tone: "busy" };
   if (!plugin.server) return null;
-  const installations = plugin.server.installations;
-  if (installations && installations.length > 1) {
-    if (installations.some((row) => row.state === "running")) return serverStatus.running;
-    if (installations.some((row) => row.state === "failed")) return serverStatus.failed;
-    if (installations.some((row) => row.state === "offline")) return serverStatus.offline;
-    return serverStatus.stopped;
-  }
-  return serverStatus[plugin.server.state];
+  const installations = plugin.server.installations ?? [];
+  if (installations.some((row) => row.state === "running")) return serverStatus.running;
+  if (installations.some((row) => row.state === "failed")) return serverStatus.failed;
+  if (installations.some((row) => row.state === "offline")) return serverStatus.offline;
+  return serverStatus.stopped;
 }
 
 /**
@@ -62,11 +67,10 @@ export function appStatus(
  * can be told to stay stopped. A plugin without a server has neither.
  */
 export function appServerControls(plugin: {
-  readonly server:
-    | (Pick<PluginServerSummaryView, "state"> & {
-        readonly desiredState?: PluginServerView["desiredState"];
-      })
-    | null;
+  readonly server: {
+    readonly state: PluginServerInstallationState;
+    readonly desiredState?: PluginServerInstallationDesiredState;
+  } | null;
 }): {
   readonly start: boolean;
   readonly stop: boolean;
@@ -116,10 +120,7 @@ export const appsFilters: readonly { readonly label: string; readonly value: App
 /** A server whose process answers now. A page without a server has nothing to run. */
 function isRunning(plugin: Pick<PluginSummaryView, "server">): boolean {
   if (plugin.server === null) return false;
-  return (
-    plugin.server.installations?.some((row) => row.state === "running") ??
-    plugin.server.state === "running"
-  );
+  return (plugin.server.installations ?? []).some((row) => row.state === "running");
 }
 
 /** The plugins a filter keeps, in the list's own order. Search goes through `usePluginsList({ query })`. */

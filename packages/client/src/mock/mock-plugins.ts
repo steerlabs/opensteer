@@ -329,7 +329,7 @@ interface MockPluginServer {
   installations?: NonNullable<PluginServerSummaryView["installations"]>;
   computerId: RunnerId | null;
   kind: "start" | "launch" | "attach";
-  state: PluginServerSummaryView["state"];
+  state: NonNullable<PluginServerSummaryView["installations"]>[number]["state"];
   desiredState: "running" | "stopped";
   lastError: string | null;
   secrets: PluginServerSecretView[];
@@ -945,7 +945,6 @@ export class MockPlugins {
   readonly #changed: (change?: PluginChange) => void;
   readonly #accountLinked: (target: PluginRequirementTarget) => void;
   readonly #onPluginRemoved: ((pluginId: string) => void) | undefined;
-  readonly #installationsAvailable: boolean;
   readonly #suggestions: ReturnType<typeof mockSuggestions> | undefined;
   /** "Threads from elsewhere": its tools, page and screen, listed only with `elsewhere`. */
   readonly elsewhere = new MockElsewhere(() =>
@@ -1029,7 +1028,6 @@ export class MockPlugins {
     readonly accountLinked: (target: PluginRequirementTarget) => void;
     readonly onPluginRemoved?: (pluginId: string) => void;
     readonly scenario?: MockPluginScenario;
-    readonly installationsAvailable?: boolean;
     readonly suggestions?: MockHostClientOptions["suggestions"];
     /** Adds the plugin whose tool is a mock phone layout's sidebar ("Threads from elsewhere"). */
     readonly elsewhere?: boolean;
@@ -1037,7 +1035,6 @@ export class MockPlugins {
     this.#changed = options.changed;
     this.#accountLinked = options.accountLinked;
     this.#onPluginRemoved = options.onPluginRemoved;
-    this.#installationsAvailable = options.installationsAvailable !== false;
     const fromAddress =
       typeof globalThis.location?.search === "string"
         ? new URLSearchParams(globalThis.location.search).get("mock-plugins")
@@ -1217,7 +1214,9 @@ export class MockPlugins {
         updatedAt: at,
       };
     };
-    const httpServer = (state: PluginServerSummaryView["state"]): MockPluginServer => ({
+    const httpServer = (
+      state: NonNullable<PluginServerSummaryView["installations"]>[number]["state"],
+    ): MockPluginServer => ({
       computerId: input.computerId,
       kind: "start",
       state,
@@ -1376,12 +1375,8 @@ export class MockPlugins {
       taskId: plugin.taskId ?? null,
       server: plugin.server
         ? {
-            ...(this.#installationsAvailable
-              ? {
-                  multiple: plugin.sandbox === false && plugin.server.kind !== "start",
-                  installations: this.#installations(plugin),
-                }
-              : {}),
+            multiple: plugin.sandbox === false && plugin.server.kind !== "start",
+            installations: this.#installations(plugin),
             computerId: plugin.server.computerId,
             state: plugin.server.state,
           }
@@ -1453,12 +1448,8 @@ export class MockPlugins {
         : null,
       server: plugin.server
         ? {
-            ...(this.#installationsAvailable
-              ? {
-                  multiple: plugin.sandbox === false && plugin.server.kind !== "start",
-                  installations: this.#installations(plugin),
-                }
-              : {}),
+            multiple: plugin.sandbox === false && plugin.server.kind !== "start",
+            installations: this.#installations(plugin),
             computerId: plugin.server.computerId,
             state: plugin.server.state,
             kind: plugin.server.kind,
@@ -2214,16 +2205,6 @@ export class MockPlugins {
         throw refusal("not_found", "That item is unavailable.");
       case "plugins.server.install":
       case "plugins.server.uninstall": {
-        if (
-          (command.type === "plugins.server.install" ||
-            command.type === "plugins.server.uninstall") &&
-          !this.#installationsAvailable
-        )
-          throw refusal(
-            "not_found",
-            "This feature isn’t available on the computer your agents run on.",
-            "unsupported",
-          );
         const plugin = this.#plugin(command.pluginId);
         const server = plugin.server;
         if (!server) throw refusal("not_found", "This plugin has no server.");
@@ -2235,13 +2216,13 @@ export class MockPlugins {
           !rows.some((row) => row.deviceId === deviceId)
         )
           throw refusal("not_found", "That item is unavailable.");
+        const allowsMultiple = plugin.sandbox === false && server.kind !== "start";
         const installations = rows.filter(
           (row) =>
             row.deviceId !== deviceId &&
-            (command.type === "plugins.server.uninstall" ||
-              (plugin.sandbox === false && server.kind !== "start")),
+            (command.type === "plugins.server.uninstall" || allowsMultiple),
         );
-        if (command.type !== "plugins.server.uninstall")
+        if (command.type === "plugins.server.install")
           installations.push(
             rows.find((row) => row.deviceId === deviceId) ?? {
               deviceId,
@@ -2707,6 +2688,8 @@ export class MockPlugins {
         this.#changed({ pluginIds: [command.pluginId], categories: ["webhooks"] });
         return { type: command.type };
       }
+      default:
+        throw refusal("not_found", "That item is unavailable.");
     }
   }
 

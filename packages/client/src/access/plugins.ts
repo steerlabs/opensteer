@@ -70,6 +70,10 @@ export function pluginAccessView(
       ...target,
       rule: plugin.fromDevice && device && rule === device.access ? null : rule,
     });
+    const needs = decision === "refuse" ? null : item.needs;
+    // Built-in permission needs ("Allow Calendar on Studio Mac") lead to OS permission setup;
+    // update notices ("Update Opensteer on this Mac" / "Update Opensteer on this iPhone") stay plain text.
+    const needsPermission = plugin.fromDevice && needs !== null && needs.title.startsWith("Allow ");
     return [
       {
         key: accessTargetKey(target),
@@ -85,7 +89,8 @@ export function pluginAccessView(
               destination: { page: "device", deviceId: device.deviceId } as const,
             }
           : null,
-        needs: decision === "refuse" ? null : item.needs,
+        needs,
+        needsPermission,
         choices: disabled
           ? []
           : words.decisions.map((choice) => ({
