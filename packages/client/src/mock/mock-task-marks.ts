@@ -88,6 +88,7 @@ export function seedMockTaskMarks<Snapshot extends TranscriptFixtureSnapshot>(
       icon: "receipt",
       color: "green",
       status: "failed",
+      unread: true,
     },
     {
       id: "1d6c4f8a-e29b-47d1-b5a3-9f02c8e6d17a",
