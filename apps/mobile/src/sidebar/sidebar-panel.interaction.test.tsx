@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, useState, type ReactNode } from "react";
+import { act, useState, type ReactNode, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
@@ -31,7 +31,9 @@ import { taskGroupDeletion, taskList } from "@opensteer/client/host";
 
 const harness = vi.hoisted(() => ({
   alert: vi.fn(),
-  scrollToEnd: vi.fn(),
+  scrollTo: vi.fn(),
+  /** Where the sidebar's scroll view stands on screen; its rows stand at 0 here. */
+  viewport: { top: -100, bottom: 5000 },
   /** The tabs open, in the Host's order. */
   order: [] as string[],
   /** The tabs an agent is acting in right now. */
@@ -129,7 +131,12 @@ vi.mock("../ui/glass.js", () => ({
 }));
 vi.mock("../ui/edge-fade.js", () => ({ EdgeFade: () => null }));
 vi.mock("react-native-reanimated", () => ({
-  default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
+  // A group's view is measured to bring it into view, so its ref reaches the drawn element.
+  default: {
+    View: ({ children, ref }: { children?: ReactNode; ref?: Ref<HTMLDivElement> }) => (
+      <div ref={ref}>{children}</div>
+    ),
+  },
   Extrapolation: { CLAMP: "clamp" },
   interpolate: () => 1,
   useAnimatedStyle: () => ({}),
@@ -211,7 +218,14 @@ vi.mock("../ui/pane.js", () => ({
   useTopBand: () => ({ inBand: false, left: 0, right: 0, rowTop: 0, under: 0 }),
 }));
 vi.mock("../ui/retained-scroll.js", () => ({
-  useRetainedScroll: () => ({ ref: { current: { scrollToEnd: harness.scrollToEnd } } }),
+  useRetainedScroll: () => ({
+    ref: {
+      current: {
+        scrollTo: harness.scrollTo,
+        getBoundingClientRect: () => ({ ...harness.viewport, left: 0, right: 320 }),
+      },
+    },
+  }),
 }));
 vi.mock("./saved-tasks.js", () => ({ SavedTasks: () => null }));
 vi.mock("../threads/use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
@@ -313,6 +327,7 @@ afterEach(() => {
   harness.acting = new Set();
   harness.agents = [];
   harness.signIns = [];
+  harness.viewport = { top: -100, bottom: 5000 };
 });
 
 function hostWaiting(
@@ -1018,15 +1033,25 @@ describe("task groups", () => {
     await act(async () =>
       vi.waitFor(() => expect(host.getSnapshot().taskGroups?.[0]?.name).toBe("Hiring")),
     );
-    await act(async () => {
-      await host.createTaskGroup("Sales");
-    });
+    // Atop the list it goes no higher; a step down passes the task below it.
     await press(container, /^More actions for Hiring$/);
     expect(container.querySelector('[data-choice="up"]')).toBeNull();
     await press(container, /^Move down$/);
     await act(async () =>
-      vi.waitFor(() => expect(host.getSnapshot().taskGroups?.[1]?.id).toBe(id)),
+      vi.waitFor(() =>
+        expect(
+          taskList(host.getSnapshot())
+            .items.map((item) => item.kind)
+            .slice(0, 2),
+        ).toEqual(["task", "group"]),
+      ),
     );
+    // A new group goes atop the list, above it.
+    await act(async () => {
+      await host.createTaskGroup("Sales");
+    });
+    expect(taskList(host.getSnapshot()).items[0]).toMatchObject({ kind: "group" });
+    expect(host.getSnapshot().taskGroups?.[1]?.id).toBe(id);
     const tasks = taskList(host.getSnapshot())
       .open.filter((row) => !row.done)
       .slice(0, 2);
@@ -1093,17 +1118,28 @@ describe("task groups", () => {
     await placed(null);
   });
 
-  it("brings a new group into view once the list has drawn it", async () => {
+  it("brings a new group into view once the list has drawn it, and only when out of it", async () => {
     const host = await start();
     const { container } = await panel({ host });
-    const drawn: boolean[] = [];
-    harness.scrollToEnd.mockReset().mockImplementation(() => {
-      drawn.push(container.textContent!.includes("Sales"));
+    const drawn: { shown: boolean; y: number }[] = [];
+    harness.scrollTo.mockReset().mockImplementation(({ y }: { y: number }) => {
+      drawn.push({ shown: container.textContent!.includes("Sales"), y });
     });
+    // Scrolled far down the list, the new group stands above what is shown.
+    harness.viewport = { top: 1000, bottom: 1600 };
     await choose(container, /^Task list options$/, "create");
     typeName(container, "Sales");
     await press(container, /^Create$/);
-    await act(async () => vi.waitFor(() => expect(drawn).toEqual([true])));
+    await act(async () => vi.waitFor(() => expect(drawn).toHaveLength(1)));
+    expect(drawn[0]!.shown).toBe(true);
+    expect(drawn[0]!.y).toBeLessThan(0);
+    // In view, the list stays where it is.
+    harness.viewport = { top: -100, bottom: 5000 };
+    await choose(container, /^Task list options$/, "create");
+    typeName(container, "Hiring");
+    await press(container, /^Create$/);
+    await act(async () => vi.waitFor(() => expect(container.textContent).toContain("Hiring")));
+    expect(drawn).toHaveLength(1);
   });
 
   it("leaves the selected row visible and reports only what a collapsed heading hides", async () => {

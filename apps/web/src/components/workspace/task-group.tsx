@@ -7,7 +7,6 @@ import {
 } from "@opensteer/core";
 import {
   taskGroupDeletion,
-  taskGroupStep,
   taskGroupWords,
   type HostClient,
   type TaskGroupState,
@@ -78,6 +77,7 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   asking,
   collapsed,
   count: held,
+  down,
   groupId,
   hasMore,
   hostClient,
@@ -86,11 +86,18 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
   onNewTask,
   sort,
   unread,
+  up,
   working,
 }: TaskGroupState & {
   readonly collapsed: boolean;
   /** How many tasks it holds, drawn or not. */
   readonly count: number;
+  /**
+   * Where Move up and Move down put it in the list: directly below this task or group, or first
+   * for null; undefined at that end of the list.
+   */
+  readonly up: string | null | undefined;
+  readonly down: string | null | undefined;
   readonly groupId: string;
   /** The Home holds more open tasks than were read, so the group may too. */
   readonly hasMore: boolean;
@@ -114,15 +121,12 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
       execute,
     }).then(toastOutcome(toast));
   const { count, label } = taskGroupWords(name, held, hasMore, { asking, unread, working });
-  const step = (by: -1 | 1) => {
-    const after = taskGroupStep(groups, groupId, by);
-    return {
-      disabled: after === undefined,
-      move: () =>
-        after !== undefined &&
-        change("move", "moved", () => hostClient.moveTaskGroup(groupId, after)),
-    };
-  };
+  const step = (after: string | null | undefined) => ({
+    disabled: after === undefined,
+    move: () =>
+      after !== undefined &&
+      change("move", "moved", () => hostClient.moveTaskGroup(groupId, after)),
+  });
   const item = (label: string, choose: () => void, disabled = false, danger = false) => (
     <button
       className={danger ? "picker__row picker__row--danger" : "picker__row"}
@@ -205,8 +209,8 @@ export const TaskGroupHeader = memo(function TaskGroupHeader({
           <div className="picker__section">
             {item("New task", () => onNewTask(groupId))}
             {item("Rename…", () => setDialog("rename"))}
-            {item("Move up", step(-1).move, step(-1).disabled)}
-            {item("Move down", step(1).move, step(1).disabled)}
+            {item("Move up", step(up).move, step(up).disabled)}
+            {item("Move down", step(down).move, step(down).disabled)}
           </div>
           <div className="picker__section">
             {item("Delete group…", () => setDialog("delete"), false, true)}

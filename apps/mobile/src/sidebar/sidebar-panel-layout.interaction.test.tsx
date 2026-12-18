@@ -269,7 +269,9 @@ function host(groupName?: string): MockHostClient {
   const base = client.getSnapshot();
   vi.spyOn(client, "getSnapshot").mockReturnValue({
     ...base,
-    taskGroups: groupName ? [{ id: createId("taskGroup"), name: groupName }] : [],
+    taskGroups: groupName
+      ? [{ id: createId("taskGroup"), name: groupName, orderKey: "8".repeat(32) }]
+      : [],
     ownerProfile: { accountBacked: true, name: "Alexandra Montgomery-Whitfield", version: "1" },
     session: "authenticated",
   });

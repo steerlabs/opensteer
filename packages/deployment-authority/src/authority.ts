@@ -267,6 +267,12 @@ export const HostCapabilitySchema = z.enum([
    * and `thread.place` and `thread.create` take `groupId`.
    */
   "task-groups-v1",
+  /**
+   * A group stands in its person's list among their tasks: it carries `orderKey`, `task.group.move`
+   * and `thread.place` go directly below a task or a group, and `task.group.create` makes one in
+   * place of the task it takes. A Home with only `task-groups-v1` keeps its groups last.
+   */
+  "task-group-order-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

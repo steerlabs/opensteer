@@ -42,6 +42,7 @@ import {
   isolatedPlainSentence,
   taskGroupEmpty,
   taskGroupState,
+  taskGroupStep,
   tasksArrangeable,
   taskOriginLabels,
   type HostClient,
@@ -50,6 +51,7 @@ import {
   type SentencePart,
   type TaskPlacement,
   type TaskRow,
+  type TaskSection,
 } from "@opensteer/client/host";
 import {
   useConnectedAgents,
@@ -430,12 +432,7 @@ export function Sidebar({
         label: "make this group",
         done: "made",
         happened: "this group was made",
-        execute: async () => {
-          const groupId = await hostClient.createTaskGroup(name);
-          if (threadId !== undefined)
-            await hostClient.placeTask(threadId, { pinned: false, groupId, after: null });
-          return groupId;
-        },
+        execute: () => hostClient.createTaskGroup(name, threadId),
       }).then((outcome) => {
         toastOutcome(toast)(outcome);
         if (outcome.kind !== "confirmed") return;
@@ -444,16 +441,18 @@ export function Sidebar({
       }),
     [hostClient, setView, toast],
   );
-  // A new group goes last, which may be out of sight: shown, with the line under its heading,
-  // once the list has drawn it.
+  // A new group stands atop the list, or where the task it was made from stood, which may be
+  // out of sight: shown, with the line under its heading, once the list has drawn it.
   useEffect(() => {
     if (madeGroup === null) return;
     const heading = tasksList.current?.querySelector<HTMLElement>(
       `:scope > [data-motion-key="${CSS.escape(madeGroup)}"]`,
     );
     if (!heading) return;
+    // The line first, then the heading: come at from below or above, both end up in view.
     const under = heading.nextElementSibling;
-    revealInList(under instanceof HTMLElement ? under : heading);
+    if (under instanceof HTMLElement) revealInList(under);
+    revealInList(heading);
     setMadeGroup(null);
   }, [madeGroup, taskRows, view]);
   // The client shows a placement at once, so the drop's render already draws the new order.
@@ -780,6 +779,19 @@ export function Sidebar({
             ...(list.hasMore ? ["show-more"] : []),
             ...(doneLine ? ["done-shelf"] : []),
           ];
+  // What the list slides on: its order, and which group each task stands in. A task joining or
+  // leaving a group at its foot keeps its place in the order and moves by the group's indent and
+  // the space below a group alone, so it slides there in the render that moves it.
+  const taskSignature = [
+    ...rowKeys,
+    ...(view === "scheduled" || doneView
+      ? []
+      : shownTasks.flatMap((row) =>
+          row.kind === "task" && row.section.groupId !== null
+            ? [`${row.key}@${row.section.groupId}`]
+            : [],
+        )),
+  ].join(",");
   const showMore = (
     <li data-motion-key="show-more" key="show-more">
       <button
@@ -792,7 +804,7 @@ export function Sidebar({
       </button>
     </li>
   );
-  const taskRow = (listed: TaskRow, pinned = false) => {
+  const taskRow = (listed: TaskRow, section: TaskSection | null = null) => {
     // A lift holds the order, never what a row says: each row draws as it is now.
     const row = directory.rows.get(listed.threadId) ?? listed;
     const isOpen = row.threadId === openRowThreadId;
@@ -806,6 +818,7 @@ export function Sidebar({
         canChangeIcon={canChangeTaskIcon}
         canRename={canRenameTasks}
         conversationHref={nav.conversationHref}
+        grouped={section !== null && !section.pinned && section.groupId !== null}
         highlight={workspace.highlight}
         hostClient={hostClient}
         key={row.threadId}
@@ -817,7 +830,7 @@ export function Sidebar({
         onSetDone={onSetTaskDone}
         openTone={isOpen ? (workspace.work ? "open" : "filled") : null}
         origin={origins.get(row.originConnectionId ?? "")}
-        pinned={pinned}
+        pinned={section?.pinned === true}
         row={row}
         sort={tasksMovable ? taskSort.handle : null}
         unsent={drafts.replies.has(row.threadId)}
@@ -827,7 +840,7 @@ export function Sidebar({
   const listedRow = (row: TaskSortRow) => {
     switch (row.kind) {
       case "task":
-        return taskRow(row.task, row.section.pinned);
+        return taskRow(row.task, row.section);
       case "heading":
         return (
           <li className="side-day side-pinned" data-motion-key={row.key} key={row.key}>
@@ -847,6 +860,7 @@ export function Sidebar({
             {...taskGroupState(row.hidden)}
             collapsed={row.collapsed}
             count={row.count}
+            down={taskGroupStep(list, row.groupId, 1)}
             groupId={row.groupId}
             hasMore={list.hasMore}
             hostClient={hostClient}
@@ -855,6 +869,7 @@ export function Sidebar({
             onCollapse={collapseGroup}
             onNewTask={newTaskIn}
             sort={taskSort.handle}
+            up={taskGroupStep(list, row.groupId, -1)}
           />
         );
       case "empty":
@@ -1003,7 +1018,7 @@ export function Sidebar({
               lifted={taskSort.lift !== null}
               list={tasksList}
               ref={taskMotion}
-              signature={rowKeys.join(",")}
+              signature={taskSignature}
               snap={false}
             >
               {/* One keyed run, so a row that moves keeps its element and focus,
@@ -1364,6 +1379,8 @@ interface TaskRowItemProps {
   readonly origin: readonly SentencePart[] | undefined;
   /** Listed under Pinned. */
   readonly pinned: boolean;
+  /** Listed under a group's heading, indented as one of its tasks. */
+  readonly grouped: boolean;
   readonly row: TaskRow;
   /** Drag-and-drop and ⌘↑/⌘↓ in the list; null where the list does not move. */
   readonly sort: RowSortHandle | null;
@@ -1378,6 +1395,7 @@ const TaskRowItem = memo(function TaskRowItem({
   canChangeIcon,
   canRename,
   conversationHref,
+  grouped,
   highlight,
   onDiscardDraft,
   onNavigate,
@@ -1407,6 +1425,7 @@ const TaskRowItem = memo(function TaskRowItem({
   const classes = [
     "side-task",
     `side-task--${row.tone}`,
+    grouped ? "side-task--grouped" : "",
     openTone === "open" ? "is-open" : openTone === "filled" ? "is-filled" : quiet ? "is-quiet" : "",
     lit ? "is-match" : "",
     needsYou || origin || row.workLine ? "has-ask" : "",
@@ -1579,9 +1598,14 @@ const TaskRowItem = memo(function TaskRowItem({
               hostClient={hostClient}
               onMove={(groupId) => {
                 setMenuAt(null);
-                // A Pinned task leaves Pinned for the group the person sends it to.
+                // A Pinned task leaves Pinned for the group the person sends it to. Into a group,
+                // it goes atop it; out of one, directly below the group it leaves.
                 if (pinned || groupId !== row.groupId)
-                  onPlace?.(threadId, { pinned: false, groupId, after: null });
+                  onPlace?.(threadId, {
+                    pinned: false,
+                    groupId,
+                    after: groupId === null ? row.groupId : null,
+                  });
               }}
               onNewGroup={() => {
                 setMenuAt(null);

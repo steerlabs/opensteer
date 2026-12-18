@@ -5,7 +5,6 @@ import {
   taskGroupStep,
   taskGroupWords,
   taskList,
-  taskSection,
   type HostClient,
   type TaskGroupRows,
   type TaskList,
@@ -28,7 +27,7 @@ import {
   type ReactNode,
 } from "react";
 import { Alert, Pressable, StyleSheet, View } from "react-native";
-import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
+import { color, controlFontScaleLimit, groupIndent, radius, space, touchTarget } from "../theme.js";
 import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { actOnce, outcomeLine } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
@@ -39,6 +38,14 @@ import { placeTask } from "./task-place.js";
 import { AskingDot, PlainMark } from "./task-row.js";
 
 type GroupAction = "new" | "rename" | "up" | "down" | "delete";
+
+/**
+ * One row of a group, indented under its heading on a hairline that runs from the heading to the
+ * group's last row, so where a group ends reads at a glance.
+ */
+export function InGroup(props: { readonly children: ReactNode }): ReactNode {
+  return <View style={styles.inGroup}>{props.children}</View>;
+}
 type Panel =
   | { kind: "rename"; id: string }
   | { kind: "move"; threadId: string }
@@ -65,33 +72,43 @@ function choices(
   ].filter((section) => section.length > 0);
 }
 
-/** Keep each task in exactly one section, including when a list is filtered. */
+/** One entry of the list below Pinned: a task in no group, or a group with its tasks. */
+export type TaskEntry =
+  { readonly key: string; readonly kind: "task"; readonly row: TaskRow } | GroupSection;
+
+/**
+ * Keep each task in exactly one section, including when a list is filtered: Pinned, then the
+ * rest in the person's order, tasks and groups among each other. Without groups, every task is
+ * in none.
+ */
 export function taskSections(
   list: TaskList,
   available: boolean,
   collapsed: ReadonlySet<string>,
   selected: string | null,
   matches?: (row: TaskRow) => boolean,
-) {
+): { readonly pinned: readonly TaskRow[]; readonly rest: readonly TaskEntry[] } {
   const kept = (rows: readonly TaskRow[]) => (matches ? rows.filter(matches) : rows);
-  const recent = available ? taskSection(list, { pinned: false, groupId: null }) : list.open;
-  const groups = available
-    ? list.groups
-        .map((group, index) => groupSection(group, index, list, collapsed, selected, matches))
-        .filter((section) => section !== null)
-    : [];
-  return { pinned: kept(list.pinned), recent: kept(recent), groups };
+  const task = (row: TaskRow): TaskEntry => ({ key: row.threadId, kind: "task", row });
+  const rest = available
+    ? list.items.flatMap((item): TaskEntry[] => {
+        if (item.kind === "task") return kept([item.row]).map(task);
+        const section = groupSection(item.group, list, collapsed, selected, matches);
+        return section ? [section] : [];
+      })
+    : kept(list.open).map(task);
+  return { pinned: kept(list.pinned), rest };
 }
 
-export type GroupSection = ReturnType<typeof taskSections>["groups"][number];
+export type GroupSection = NonNullable<ReturnType<typeof groupSection>>;
 
 export function useTaskGroups(
   host: HostClient | null,
   list: TaskList | null,
   available: boolean,
   newTask: ((id: string) => void) | undefined,
-  /** A group just made is in the list: it is last, which may be out of sight. */
-  onCreated?: () => void,
+  /** A group just made is in the list, where it stands: brought into view if out of it. */
+  onCreated?: (groupId: string) => void,
 ) {
   const store = useMobileClient().collapsedTaskGroups;
   const collapsed = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -103,7 +120,7 @@ export function useTaskGroups(
   useEffect(() => {
     if (made === null || !list?.groups.some(({ id }) => id === made)) return;
     setMade(null);
-    onCreated?.();
+    onCreated?.(made);
   }, [list, made, onCreated]);
   const move = useCallback((threadId: string) => show({ kind: "move", threadId }), []);
   const create = useCallback(() => show({ kind: "create" }), []);
@@ -137,7 +154,7 @@ export function useTaskGroups(
         ]);
         return;
       }
-      const after = taskGroupStep(current.groups, id, action === "up" ? -1 : 1);
+      const after = taskGroupStep(current, id, action === "up" ? -1 : 1);
       if (after !== undefined) change(() => host.moveTaskGroup(id, after));
     },
     [host, newTask],
@@ -161,7 +178,6 @@ type GroupControls = Pick<ReturnType<typeof useTaskGroups>, "select" | "toggle">
 /** Search opens matching groups without changing how the reader left them. */
 function groupSection(
   group: TaskGroupRows,
-  index: number,
   list: TaskList,
   collapsed: ReadonlySet<string>,
   selected: string | null,
@@ -180,8 +196,9 @@ function groupSection(
       name: group.name,
       count: rows.length,
       more: list.hasMore,
-      up: index > 0,
-      down: index < list.groups.length - 1,
+      // A step past one task or group of the list below Pinned.
+      up: taskGroupStep(list, group.id, -1) !== undefined,
+      down: taskGroupStep(list, group.id, 1) !== undefined,
       closed,
       filtered: !!matches,
       ...taskGroupState(closed ? hidden : []),
@@ -322,14 +339,16 @@ export const TaskGroupHeader = memo(function TaskGroupHeader(
         <MoreMenu label={`More actions for ${name}`} options={menu} />
       </View>
       {!closed && count === 0 ? (
-        <AppText
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          role="secondary"
-          style={[styles.empty, { paddingStart: inset }]}
-          tone="muted"
-        >
-          {taskGroupEmpty(more)}
-        </AppText>
+        <InGroup>
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            role="secondary"
+            style={[styles.empty, { paddingStart: inset }]}
+            tone="muted"
+          >
+            {taskGroupEmpty(more)}
+          </AppText>
+        </InGroup>
       ) : null}
     </>
   );
@@ -370,7 +389,9 @@ function GroupSheet({
   const put = async (groupId: string | null) => {
     if (!task) return finish();
     setBusy(true);
-    const result = await placeTask(host, task.threadId, { pinned: false, groupId, after: null });
+    // Into a group, it goes atop it; out of one, directly below the group it leaves.
+    const after = groupId === null ? task.groupId : null;
+    const result = await placeTask(host, task.threadId, { pinned: false, groupId, after });
     finish(
       result.kind === "confirmed"
         ? undefined
@@ -384,22 +405,23 @@ function GroupSheet({
     const existing = list.groups.find(
       (item) => taskGroupNameKey(item.name) === taskGroupNameKey(name),
     );
-    if (existing && !group) return put(existing.id);
     if (group && existing && existing.id !== group.id)
       return setError(`You already have a group called ${existing.name}.`);
     setBusy(true);
+    // Made from a task, the group stands where the task stood and holds it, in one step; a name
+    // the person already has is that group, and the task goes atop it.
     const result = await actOnce(
       host,
       { label: "save this group", done: "saved", happened: "this group was saved" },
       async () => {
-        if (!group) return host.createTaskGroup(name);
+        if (!group) return host.createTaskGroup(name, task?.threadId);
         if (name !== group.name) await host.renameTaskGroup(group.id, name);
         return group.id;
       },
     );
     if (result.kind !== "confirmed")
       return finish(outcomeLine(result)?.text ?? "Couldn’t save this group.");
-    await put(result.value);
+    finish();
     if (!group) onCreated(result.value);
   };
   const item = (key: string, title: string, press: () => void, checked?: boolean) => (
@@ -489,6 +511,13 @@ const styles = StyleSheet.create({
   name: { flexShrink: 1 },
   asking: { color: color.amber },
   empty: { paddingBottom: space[8] },
+  // The line stands in the middle of the indent.
+  inGroup: {
+    borderStartColor: color.lineStrong,
+    borderStartWidth: StyleSheet.hairlineWidth,
+    marginStart: groupIndent / 2,
+    paddingStart: groupIndent / 2 - StyleSheet.hairlineWidth,
+  },
   pressed: { backgroundColor: color.surfacePressed },
   item: {
     minHeight: touchTarget,

@@ -186,6 +186,9 @@ export const type = {
 /** The smallest a control may be, in points, whatever it contains. */
 export const touchTarget = 44;
 
+/** How far a task group's tasks stand in from the rest of the list, wherever tasks are listed. */
+export const groupIndent = space[16];
+
 /**
  * The height of a docked bar at rest — the composer's capsule, a floating
  * toolbar. It equals `touchTarget` because the bar *is* the control at that

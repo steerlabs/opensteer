@@ -24,7 +24,7 @@ import {
   MessageIdSchema,
   AllowedModelsSchema,
   QuietTaskDaysSchema,
-  TaskGroupListSchema,
+  TaskGroupViewSchema,
   IdleCompactionPolicyViewSchema,
   ModelIdSchema,
   ModelProviderIdSchema,
@@ -147,7 +147,8 @@ export const DefaultsOutputSchema = z.object({
 });
 export const DefaultsReadOutputSchema = DefaultsOutputSchema.extend({
   quietTaskDays: QuietTaskDaysSchema,
-  taskGroups: TaskGroupListSchema,
+  /** In the order they stand in the person's list, top first. */
+  taskGroups: z.array(TaskGroupViewSchema.omit({ orderKey: true })),
   idleCompactionPolicy: IdleCompactionPolicyViewSchema,
   /** Null until the person sets one in Settings → Account. */
   ownerName: PersonNameSchema.nullable(),

@@ -249,6 +249,17 @@ function standing(key: string): number {
   }
   throw new Error(`No line ${key}`);
 }
+/** How far a line stands in from the list's edge, past the sheet's own margin. */
+function inset(key: string): number {
+  const parts = [harness.styles.get(`arrange-line:${key}`)].flat(Infinity);
+  for (const part of parts) {
+    const animated = (part as { animated?: () => { left: number } })?.animated;
+    if (animated) return animated().left - 8;
+  }
+  throw new Error(`No line ${key}`);
+}
+/** A group's tasks stand this far in. */
+const groupIndent = 16;
 /** The lines from the top, by where they stand. */
 function drawnOrder(): string[] {
   return [...harness.styles.keys()]
@@ -309,34 +320,88 @@ describe("the arrange sheet", () => {
     expect(harness.announced.at(-1)).toBe(`In Recent, 3 of ${open.length}`);
   });
 
-  it("drops into an empty group, then into another group and back to Recent", async () => {
-    const task = order().open.at(-1)!;
+  it("drops into an empty group, then into another group, then just after it in Recent", async () => {
+    // Groups made from no task stand atop Recent, so the first task stands right under Sales.
     const [sales, hiring] = await act(
       async () =>
         [await host.createTaskGroup("Sales"), await host.createTaskGroup("Hiring")] as const,
     );
+    land();
+    const task = order().open[0]!;
+    const tasks = order().open.length;
+    expect(drawnOrder().slice(drawnOrder().indexOf("arrange:recent"), -tasks + 1)).toEqual([
+      "arrange:recent",
+      `arrange:group:${hiring}`,
+      `arrange:group:${sales}`,
+      task,
+    ]);
+    expect(inset(task)).toBe(0);
     const place = vi.spyOn(host, "placeTask");
-    const drag = async (distance: number, groupId: string | null, after: string | null) => {
+    const drag = async (
+      distance: number,
+      placement: { groupId: string | null; after: string | null },
+      words: string,
+    ) => {
       land();
       const pan = harness.pans.get(titleOf(task))!;
       act(() => pan.onActivate());
       act(() => pan.onUpdate({ translationY: distance }));
+      // Held, it eases as far in as it will land.
+      land();
+      expect(inset(task)).toBe(placement.groupId === null ? 0 : groupIndent);
       await act(async () => {
         pan.onDeactivate({ canceled: false });
         await vi.waitFor(() =>
-          expect(place).toHaveBeenLastCalledWith(task, { pinned: false, after, groupId }),
+          expect(place).toHaveBeenLastCalledWith(task, { pinned: false, ...placement }),
         );
       });
       await settle();
       land();
+      expect(harness.announced.at(-1)).toBe(words);
       expect(taskList(host.getSnapshot()).open.find((row) => row.threadId === task)?.groupId).toBe(
-        groupId,
+        placement.groupId,
       );
+      expect(inset(task)).toBe(placement.groupId === null ? 0 : groupIndent);
     };
-    await drag(50, sales, null);
-    expect(harness.announced.at(-1)).toBe("In Sales, 1 of 1");
-    await drag(50, hiring, null);
-    await drag(-96, null, order().open.at(-2)!);
+    // Up into Sales, which is empty: the upper half of its foot.
+    await drag(-10, { groupId: sales, after: null }, "In Sales, 1 of 1");
+    // Up past Sales' heading into Hiring.
+    await drag(-57, { groupId: hiring, after: null }, "In Hiring, 1 of 1");
+    // Down a quarter line: the lower half of Hiring's foot, just after the group.
+    await drag(13, { groupId: null, after: hiring }, `In Recent, 2 of ${tasks + 2}`);
+    expect(
+      taskList(host.getSnapshot())
+        .items.slice(0, 3)
+        .map((item) => item.id),
+    ).toEqual([hiring, task, sales]);
+  });
+
+  it("drops a task just after a group that ends the list, dragged past its end", async () => {
+    const task = order().open.at(-1)!;
+    const ops = await act(async () => host.createTaskGroup("Ops", task));
+    land();
+    const items = taskList(host.getSnapshot()).items.filter(
+      (item) => item.kind === "group" || !item.row.done,
+    );
+    expect(items.at(-1)?.id).toBe(ops);
+    expect(inset(task)).toBe(groupIndent);
+    const place = vi.spyOn(host, "placeTask");
+    const pan = harness.pans.get(titleOf(task))!;
+    act(() => pan.onActivate());
+    // The line stops at the list's end; the finger goes on, to just after Ops.
+    act(() => pan.onUpdate({ translationY: 40 }));
+    land();
+    expect(inset(task)).toBe(0);
+    await act(async () => {
+      pan.onDeactivate({ canceled: false });
+      await vi.waitFor(() =>
+        expect(place).toHaveBeenCalledWith(task, { pinned: false, groupId: null, after: ops }),
+      );
+    });
+    await settle();
+    land();
+    expect(harness.announced.at(-1)).toBe(`In Recent, ${items.length + 1} of ${items.length + 1}`);
+    expect(taskList(host.getSnapshot()).items.at(-1)?.id).toBe(task);
   });
 
   it("pins a task dragged above Recent's heading", async () => {

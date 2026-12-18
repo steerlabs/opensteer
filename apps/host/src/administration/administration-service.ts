@@ -377,6 +377,7 @@ export class AdministrationService {
             administration,
             name: command.name,
             ownerId: userId,
+            threadId: command.threadId,
           })),
           type: command.type,
         };

@@ -48,6 +48,7 @@ import {
   uiUpdatesMigrationName,
   phoneLayoutsMigrationName,
   taskArrangementMigrationName,
+  taskGroupOrderMigrationName,
   harnessAuthRefusalMigrationName,
   waitingInputEditsMigrationName,
 } from "./migrations.js";
@@ -91,6 +92,7 @@ import { RequestStore } from "./request-store.js";
 import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
+import { readTaskGroups } from "./task-groups.js";
 
 // Shared empty, milestone, and fresh-latest snapshots built once per file so each case clones the
 // nearest starting point instead of dropping the schema and replaying all migrations from scratch.
@@ -3567,6 +3569,49 @@ it("preserves only the last outstanding provider refusal per account on upgrade 
       .executeTakeFirstOrThrow();
   expect(await read(account)).toEqual({ authRefusedAt: new Date(refused), authRefusedRunId: run });
   expect(await read(other)).toEqual({ authRefusedAt: null, authRefusedRunId: null });
+});
+
+it("stands each group where it showed, last and in its order, as a task stands (0220)", async () => {
+  await startBefore(taskGroupOrderMigrationName);
+  const person = await seedPersonalFixture(database, "/tmp/opensteer-task-group-order");
+  const groups = [
+    [createId("taskGroup"), "Sales", 2],
+    [createId("taskGroup"), "Hiring", 0],
+    [createId("taskGroup"), "Product", 1],
+  ] as const;
+  for (const [id, name, position] of groups)
+    await sql`insert into task_groups(id,owner_id,name,position)
+      values(${id},${person.userId},${name},${position})`.execute(database);
+  const epoch = async () =>
+    (await sql<{ epoch: string }>`select epoch::text from client_sync_state`.execute(database))
+      .rows[0]?.epoch;
+  const before = await epoch();
+
+  await migrateToLatest(database);
+
+  const rows = await database
+    .selectFrom("taskGroups")
+    .select(["name", "orderKey"])
+    .orderBy("orderKey")
+    .execute();
+  expect(rows.map(({ name }) => name)).toEqual(["Hiring", "Product", "Sales"]);
+  // Below any task there can be, the oldest included.
+  for (const { orderKey } of rows)
+    expect(orderKey > taskOrderKeyAt(Date.parse("2020-01-01T00:00:00Z"))).toBe(true);
+  await expect(
+    sql`update task_groups set order_key = '80' where name = 'Sales'`.execute(database),
+  ).rejects.toThrow(/task_groups_order_key_check/u);
+  // A group an older release makes still running takes the top, as its task would.
+  await sql`insert into task_groups(id,owner_id,name,position)
+    values(${createId("taskGroup")},${person.userId},'Older release',3)`.execute(database);
+  expect((await readTaskGroups(database, person.userId)).map(({ name }) => name)).toEqual([
+    "Older release",
+    "Hiring",
+    "Product",
+    "Sales",
+  ]);
+  // Clients that cached groups without a place read again.
+  expect(await epoch()).not.toBe(before);
 });
 
 it("lists every task where it showed, newest asked first, and orders the open list by place (0209)", async () => {

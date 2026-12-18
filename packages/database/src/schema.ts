@@ -2867,12 +2867,13 @@ export interface PersonalSettingsTable {
     { readonly issuer: string; readonly subject: string; readonly email?: string } | null
   >;
 }
-/** A person's named groups of tasks, in `position` order; see `task-groups.ts`. */
+/** A person's named groups of tasks, each standing in their list at its key; see `task-groups.ts`. */
 export interface TaskGroupTable {
   id: TaskGroupId;
   ownerId: UserId;
   name: string;
-  position: number;
+  /** Where it stands among the person's open tasks in no group (`TaskOrderKey`). */
+  orderKey: string;
   createdAt: Generated<Date>;
   updatedAt: Generated<Date>;
 }

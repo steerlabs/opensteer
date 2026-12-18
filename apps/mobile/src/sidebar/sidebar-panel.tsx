@@ -65,6 +65,7 @@ import {
   type NativeSyntheticEvent,
   type StyleProp,
   type TextInstance,
+  type ViewInstance,
   type ViewStyle,
   View,
 } from "react-native";
@@ -86,6 +87,7 @@ import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-la
 import {
   color,
   controlFontScaleLimit,
+  groupIndent,
   heroFontScaleLimit,
   material,
   radius,
@@ -107,6 +109,7 @@ import {
 } from "../threads/task-row.js";
 import { tabsGlanceLabel, useTabsGlance } from "../tabs/use-tabs-at-work.js";
 import {
+  InGroup,
   taskSections,
   ListOptions,
   TaskGroupHeader,
@@ -443,9 +446,12 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   // The list fades under the drawer's head only once something has gone up there.
   const [scrolled, setScrolled] = useState(false);
   const { onScrollEndDrag: rememberDrag, onMomentumScrollEnd: rememberFling } = retained;
+  // Where the list is scrolled to, for bringing a new group into view.
+  const offset = useRef(0);
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       scrolling.onScroll();
+      offset.current = event.nativeEvent.contentOffset.y;
       setScrolled(event.nativeEvent.contentOffset.y > 2);
     },
     [scrolling],
@@ -556,9 +562,26 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const arrange = useCallback(() => {
     if (deploymentId !== null) actions.onArrangeTasks(deploymentId);
   }, [actions, deploymentId]);
-  const showListEnd = useCallback(
-    () => retained.ref.current?.scrollToEnd({ animated: true }),
-    [retained.ref],
+  // A group just made stands atop the list, or where the task it was made from stood: brought
+  // into view if it is out of it, the list scrolling no further than it takes.
+  const groupViews = useRef(new Map<string, ViewInstance>()).current;
+  const edges = useRef({ top: 0, bottom: 0 });
+  const showGroup = useCallback(
+    (groupId: string) => {
+      const scroll = retained.ref.current;
+      const view = groupViews.get(groupId);
+      if (!scroll || !view) return;
+      const port = scroll.getBoundingClientRect();
+      const box = view.getBoundingClientRect();
+      const upper = port.top + edges.current.top;
+      const lower = port.bottom - edges.current.bottom;
+      const by =
+        box.top < upper
+          ? box.top - upper
+          : Math.max(0, Math.min(box.bottom - lower, box.top - upper));
+      if (by !== 0) scroll.scrollTo({ animated: true, y: offset.current + by });
+    },
+    [groupViews, retained.ref],
   );
   const groupsAvailable = model?.groupsAvailable === true;
   const arranges = model?.arranges === true;
@@ -569,7 +592,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     move: moveGroup,
     create: createGroup,
     sheet,
-  } = useTaskGroups(hostClient, list, groupsAvailable, actions.onNewTaskInGroup, showListEnd);
+  } = useTaskGroups(hostClient, list, groupsAvailable, actions.onNewTaskInGroup, showGroup);
   const menuFor = useTaskPlaceMenus(hostClient, arranges, arrange, moveGroup);
   const origins = useTaskOrigins(
     hostClient,
@@ -586,6 +609,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     ? Math.max(deriveComposerBottomInset(insets.bottom, duoBarInset), clearance.bottom)
     : sidebarBottom(insets.bottom, clearance.bottom, Platform.OS === "ios");
   const footRoom = rail ? space[16] : capsuleHeight + space[24];
+  edges.current = { top, bottom: bottom + footRoom };
   const taskRows = useWorkspaceSidebar({
     hostClient: visible ? hostClient : null,
     docked,
@@ -676,6 +700,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       shelf: TaskShelf,
       nested: boolean,
       menu?: readonly TaskMenuItem[],
+      grouped = false,
     ): ReactNode => {
       // Times are read as the list draws, so a row that has not changed still ages.
       const now = Date.now();
@@ -692,7 +717,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           onSetDone={moveTask}
           plain
           row={task}
-          rowWidth={nested ? undefined : rowWidth}
+          rowWidth={nested ? undefined : rowWidth - (grouped ? groupIndent : 0)}
           selected={task.threadId === selectedRowId}
           shelf={shelf}
           time={shelf === "done" ? doneTime(task, now) : taskTime(task, now)}
@@ -756,11 +781,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         const saved = savedTasks.source === "saved";
         if (loaded === null && !saved && !waitingModel) return null;
         const omitted = exclude?.length ? new Set(exclude) : null;
-        const {
-          pinned,
-          recent: rows,
-          groups,
-        } = loaded
+        const { pinned, rest } = loaded
           ? taskSections(
               loaded.list,
               groupsAvailable,
@@ -768,7 +789,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               selectedRowId ?? props.viewedThreadId,
               omitted ? (row) => !omitted.has(row.threadId) : undefined,
             )
-          : { pinned: [], recent: [], groups: [] };
+          : { pinned: [], rest: [] };
         const heading = (title: string) => (
           <Arrive order={3} progress={progress}>
             <View style={styles.headRow}>
@@ -789,16 +810,22 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             </View>
           </Arrive>
         );
-        const listed = (tasks: readonly TaskRow[], from: number) =>
-          tasks.map((task, index) => (
-            <Animated.View
-              key={task.threadId}
-              layout={move}
-              style={rowArrives[Math.min(from + index, rowArrives.length - 1)]}
-            >
-              {taskRow(task, "open", nested, menuFor(task))}
-            </Animated.View>
-          ));
+        // Keyed by its task, so a row keeps its place and state however the list moves around it.
+        const listedRow = (task: TaskRow, at: number, grouped = false) => (
+          <Animated.View
+            key={task.threadId}
+            layout={move}
+            style={rowArrives[Math.min(at, rowArrives.length - 1)]}
+          >
+            {grouped ? (
+              <InGroup>{taskRow(task, "open", nested, menuFor(task), true)}</InGroup>
+            ) : (
+              taskRow(task, "open", nested, menuFor(task))
+            )}
+          </Animated.View>
+        );
+        const listed = (tasks: readonly TaskRow[], from: number, grouped = false) =>
+          tasks.map((task, index) => listedRow(task, from + index, grouped));
         return (
           <View>
             {saved ? (
@@ -820,9 +847,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                   </>
                 )}
                 {heading("Recent")}
-                {rows.length > 0 ? (
-                  listed(rows, pinned.length)
-                ) : pinned.length > 0 || groups.length > 0 ? null : (
+                {rest.length === 0 && pinned.length === 0 ? (
                   <Arrive order={4} progress={progress}>
                     <AppText role="secondary" style={styles.empty} tone="muted">
                       {doneCount === 0 && !loaded.list.hasMore
@@ -830,19 +855,33 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                         : "You’re all caught up."}
                     </AppText>
                   </Arrive>
+                ) : null}
+                {/* Tasks and groups in the person's order; the list goes on below a group as
+                    far off as the group stands from what is above it. */}
+                {rest.map((entry, index) =>
+                  entry.kind === "task" ? (
+                    listedRow(entry.row, pinned.length + index)
+                  ) : (
+                    <Animated.View
+                      key={entry.key}
+                      layout={move}
+                      ref={(view: ViewInstance | null) => {
+                        if (view) groupViews.set(entry.header.id, view);
+                        else groupViews.delete(entry.header.id);
+                      }}
+                      style={rest[index + 1]?.kind === "task" && styles.groupEnd}
+                    >
+                      <TaskGroupHeader
+                        {...entry.header}
+                        inset={plainTaskTextInset}
+                        live={rowLive}
+                        toggle={toggle}
+                        select={select}
+                      />
+                      {listed(entry.rows, rowArrives.length, true)}
+                    </Animated.View>
+                  ),
                 )}
-                {groups.map((group) => (
-                  <Animated.View layout={move} key={group.key}>
-                    <TaskGroupHeader
-                      {...group.header}
-                      inset={plainTaskTextInset}
-                      live={rowLive}
-                      toggle={toggle}
-                      select={select}
-                    />
-                    {listed(group.rows, rowArrives.length)}
-                  </Animated.View>
-                ))}
                 {!loaded.list.hasMore ? null : (
                   <Pressable
                     accessibilityRole="button"
@@ -882,7 +921,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             order={arrival.deepest}
             progress={progress}
             // Not one more row of the last group.
-            style={loaded.list.groups.length > 0 && styles.afterGroups}
+            style={
+              groupsAvailable &&
+              loaded.list.items[loaded.list.items.length - 1]?.kind === "group" &&
+              styles.afterGroups
+            }
           >
             {doneCount === 0 && movedCount === 0 ? null : (
               <DoneLine
@@ -1505,6 +1548,7 @@ const styles = StyleSheet.create({
   // Docked, it is a column of the screen, on the page's own ground.
   docked: { backgroundColor: color.background },
   afterGroups: { marginTop: space[12] },
+  groupEnd: { marginBottom: space[12] },
   done: {
     alignItems: "center",
     borderRadius: radius.md,

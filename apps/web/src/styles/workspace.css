@@ -1830,10 +1830,55 @@
 }
 
 .side-group__empty {
+  position: relative;
   flex: none;
+  margin-left: var(--space-14);
   padding: var(--space-4) var(--space-10) var(--space-8) 39px;
   color: var(--muted-dim);
   font-size: var(--text-sm);
+}
+
+/* A group's tasks stand indented under its heading, along a hairline that runs
+   from the heading to its last row, so where a group ends reads at a glance;
+   the rest of the list goes on below it as far off as the group stands from
+   what is above it. The line runs on through each row's rim and the 1px gap
+   between rows, so it never breaks. A lifted task wears the indent of where
+   it would land (`data-sort-place`). */
+.side-task--grouped,
+.side-task[data-sort-place="group"] {
+  margin-left: var(--space-14);
+}
+
+.side-task--grouped::before,
+.side-task[data-sort-place="group"]::before,
+.side-group__empty::before {
+  position: absolute;
+  top: -2px;
+  bottom: -1px;
+  left: calc(-1 * var(--space-8));
+  width: 1px;
+  background: var(--line-strong);
+  content: "";
+  pointer-events: none;
+}
+
+/* No rim of its own: its line starts a pixel lower and further out. */
+.side-group__empty::before {
+  top: -1px;
+  bottom: 0;
+  left: calc(1px - var(--space-8));
+}
+
+.side-task[data-sort-place="root"] {
+  margin-left: 0;
+}
+
+.side-task[data-sort-place="root"]::before {
+  content: none;
+}
+
+:is(.side-task--grouped, .side-group__empty, .side-group) + .side-task:not(.side-task--grouped) {
+  margin-top: var(--space-6);
 }
 
 /* A collapsed group a task would drop into. */
@@ -4805,8 +4850,9 @@
 
 /* Drag-and-drop in the tab and task lists. While a row is lifted the rows
    move by `translate` alone and nothing lays out; the slides between orders
-   use `transform`, so the two compose. A tab joining or leaving a group eases
-   in and out of the group's indent. Rows are measured from their list. */
+   use `transform`, so the two compose. A tab or task joining or leaving a
+   group eases in and out of the group's indent. Rows are measured from their
+   list. */
 .side-section--tabs .side-list,
 .side-section--tasks .side-list {
   position: relative;
@@ -4817,6 +4863,12 @@
 }
 .side-tab {
   transition: margin-left var(--duration-fast) var(--ease-out);
+}
+.side-task {
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    margin-left var(--duration-fast) var(--ease-out);
 }
 /* A snapped list follows the row it is snapped to, through a new order and
    through a slide's transforms alike: while rows are lifted or sliding it

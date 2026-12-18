@@ -17,21 +17,22 @@ export function SavedTasks(props: {
   readonly capturedAt: string;
 }): ReactNode {
   const label = presentSavedView(props.capturedAt);
-  // Saved in the order the list drew them, so each heading's tasks stand together.
-  const sections = new Map<string, SavedTask[]>();
+  // Saved in the order the list drew them: each run under one heading stands together, and the
+  // list's own tasks after a group come after it, as they stood.
+  const sections: { heading: string; tasks: SavedTask[] }[] = [];
   for (const task of props.tasks) {
-    const key = `${task.group}:${task.groupName ?? ""}`;
-    const tasks = sections.get(key);
-    if (tasks) tasks.push(task);
-    else sections.set(key, [task]);
+    const heading = `${task.group}:${task.groupName ?? ""}`;
+    const last = sections[sections.length - 1];
+    if (last?.heading === heading) last.tasks.push(task);
+    else sections.push({ heading, tasks: [task] });
   }
   return (
     <View accessibilityLabel={`${label}.`} style={{ gap: space[8] }}>
       <AppText role="caption" tone="muted">
         {label}
       </AppText>
-      {[...sections].map(([key, tasks]) => (
-        <View key={key} style={{ gap: space[8] }}>
+      {sections.map(({ heading, tasks }, index) => (
+        <View key={`${heading}:${index}`} style={{ gap: space[8] }}>
           <AppText role="caption" tone="muted">
             {`Last seen in ${savedName(tasks[0]!)}`}
           </AppText>

@@ -46,7 +46,15 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
-import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
+import {
+  color,
+  controlFontScaleLimit,
+  groupIndent,
+  material,
+  radius,
+  space,
+  touchTarget,
+} from "../theme.js";
 import { outcomeLine } from "../ui/client-feedback.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
@@ -57,6 +65,7 @@ import { TaskMark } from "../ui/task-mark.js";
 import { FloatingToast, type ToastNotice } from "../ui/toast.js";
 import {
   arrangeable,
+  arrangeLayout,
   arrangeLines,
   dropPlacement,
   heightOf,
@@ -78,9 +87,11 @@ const title = "Arrange Tasks";
 
 /**
  * Every open task in the person's order, Pinned first, to put in the order they
- * want by its handle: up, down, into Pinned or out of it. A drop is the move;
- * nothing else moves a task here. Done tasks are not listed: they are not
- * arranged.
+ * want by its handle: up, down, into Pinned or out of it, into a group or out of
+ * one. A group's tasks stand indented under its heading; at its foot, the upper
+ * half of the gap is last in the group and the lower half just after it. A drop
+ * is the move; nothing else moves a task here. Done tasks are not listed: they
+ * are not arranged.
  */
 export function ArrangeTasksScreen(props: ArrangeTasksScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
@@ -100,11 +111,15 @@ const slide = {
 /** Most an edge scrolls the list under a held line, in points a millisecond. */
 const edgeSpeed = 0.8;
 
+type ArrangeTask = Extract<ArrangeLine, { kind: "task" }>;
+
 /** What a drag shares between the UI thread's lines and the sheet. */
 interface Drag {
   readonly lifted: SharedValue<string | null>;
   readonly landing: SharedValue<boolean>;
   readonly liftTop: SharedValue<number>;
+  /** How far the held line stands in: a group's indent while it would land in one. */
+  readonly indent: SharedValue<number>;
   readonly tops: SharedValue<Record<string, number>>;
   /** Counts the list changing under a held line: the held line goes back on each. */
   readonly ended: SharedValue<number>;
@@ -120,7 +135,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const { snapshot } = useHostSnapshot(hostClient, sameMobileTaskList);
   const tasks = useMemo(() => taskList(snapshot), [snapshot]);
   const list = useMemo(
-    () => arrangeable(snapshot.taskGroupsAvailable ? tasks : { ...tasks, groups: [] }),
+    () => arrangeable(tasks, snapshot.taskGroupsAvailable === true),
     [tasks, snapshot.taskGroupsAvailable],
   );
   const lines = useMemo(() => arrangeLines(list), [list]);
@@ -129,10 +144,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const lineHeight = Math.max(plainRowHeight, Math.round(24 * scale + space[12] * 2));
   const headingHeight = Math.round(20 * scale + space[16] + space[8]);
   const layout = useMemo<ArrangeLayout>(
-    () => ({
-      keys: lines.map((line) => line.key),
-      heights: lines.map((line) => (line.kind === "task" ? lineHeight : headingHeight)),
-    }),
+    () => arrangeLayout(lines, { task: lineHeight, heading: headingHeight }),
     [headingHeight, lineHeight, lines],
   );
   const signature = `${layout.keys.join("|")}@${lineHeight},${headingHeight}`;
@@ -159,7 +171,15 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   const landing = useSharedValue(false);
   const stale = useSharedValue(false);
   const ended = useSharedValue(0);
-  const rest = useSharedValue<ArrangeRest>({ keys: [], tops: [], heights: [] });
+  const rest = useSharedValue<ArrangeRest>({
+    keys: [],
+    tops: [],
+    heights: [],
+    grouped: [],
+    ends: [],
+  });
+  const indent = useSharedValue(0);
+  const inside = useSharedValue(false);
   const liftHeight = useSharedValue(0);
   const liftTop = useSharedValue(0);
   const startTop = useSharedValue(0);
@@ -241,21 +261,29 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
       const key = lifted.value;
       if (key === null || landing.value) return;
       const height = liftHeight.value;
-      const top = Math.min(
-        Math.max(0, startTop.value + translation.value + scrollY.value - startScroll.value),
-        Math.max(0, heightOf(shape.value) - height),
-      );
-      liftTop.value = top;
+      // The line stays within the list; its gap follows the finger, past the list's end too,
+      // where just after a last group is nearer than last in it.
+      const top = startTop.value + translation.value + scrollY.value - startScroll.value;
+      liftTop.value = Math.min(Math.max(0, top), Math.max(0, heightOf(shape.value) - height));
       const next = nearestGap(rest.value, height, top + height / 2, gap.value);
       if (next === gap.value) return;
       gap.value = next;
       tops.value = topsWith(rest.value, next, key, height);
+      dress(rest.value.grouped[next]!);
       scheduleOnRN(tick);
+    }
+    /** Eases the held line into a group's indent, or out of it. */
+    function dress(into: boolean): void {
+      "worklet";
+      if (into === inside.value) return;
+      inside.value = into;
+      indent.value = withTiming(into ? groupIndent : 0, slide);
     }
     const drag: Drag = {
       lifted,
       landing,
       liftTop,
+      indent,
       tops,
       ended,
       lift: (key, top) => {
@@ -271,6 +299,8 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
         liftTop.value = top;
         gap.value = from - 1;
         home.value = from - 1;
+        inside.value = rest.value.grouped[from - 1]!;
+        indent.value = inside.value ? groupIndent : 0;
         lifted.value = key;
         scheduleOnRN(trampolines.lifted);
       },
@@ -285,7 +315,10 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
         if (lifted.value !== key || landing.value) return;
         landing.value = true;
         const moved = commit && gap.value !== home.value;
-        if (!moved) tops.value = topsOf(shape.value);
+        if (!moved) {
+          tops.value = topsOf(shape.value);
+          dress(rest.value.grouped[home.value]!);
+        }
         const above = moved ? rest.value.keys[gap.value]! : null;
         // It lands where the gap it opened stands; the line takes that top as its own.
         liftTop.value = withTiming(tops.value[key] ?? liftTop.value, slide, () => {
@@ -332,6 +365,8 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
     ended,
     gap,
     home,
+    indent,
+    inside,
     landing,
     liftHeight,
     liftTop,
@@ -369,7 +404,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
   };
 
   const onAction = useCallback(
-    (line: ArrangeLine, action: string) => {
+    (line: ArrangeTask, action: string) => {
       const { list } = latest.current;
       const placement =
         action === "pin"
@@ -428,10 +463,12 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
               ]}
             >
               {lines.map((line) =>
-                line.kind === "heading" ? (
+                // A group's end takes no room and shows nothing: it is where "just after" is.
+                line.kind === "end" ? null : line.kind === "heading" ? (
                   <Line
                     drag={drag}
                     height={headingHeight}
+                    indent={0}
                     key={line.key}
                     lineKey={line.key}
                     top={tops0[line.key]!}
@@ -453,6 +490,7 @@ function ArrangeTasks(props: { readonly hostClient: HostClient }): ReactNode {
                     canUp={line.index > 0}
                     drag={drag}
                     height={lineHeight}
+                    indent={line.groupId !== null && !line.pinned ? groupIndent : 0}
                     key={line.key}
                     line={line}
                     onAction={onAction}
@@ -524,6 +562,8 @@ const Line = memo(function Line(props: {
   readonly children: ReactNode;
   readonly drag: Drag;
   readonly height: number;
+  /** How far it stands in: a group's indent for one of its tasks. */
+  readonly indent: number;
   readonly lineKey: string;
   readonly top: number;
   readonly y?: SharedValue<number>;
@@ -532,6 +572,19 @@ const Line = memo(function Line(props: {
   const own = useSharedValue(props.top);
   const y = props.y ?? own;
   const raise = useSharedValue(0);
+  // Where it stands in, easing there as it joins or leaves a group; while held, the drag's.
+  const x = useSharedValue(props.indent);
+  const indent = useSharedValue(props.indent);
+  useEffect(() => {
+    indent.value = props.indent;
+  }, [indent, props.indent]);
+  useAnimatedReaction(
+    () => indent.value,
+    (next, previous) => {
+      if (previous === null || next === previous || drag.lifted.value === key) return;
+      x.value = withTiming(next, slide);
+    },
+  );
   useAnimatedReaction(
     () => drag.tops.value[key],
     (next, previous) => {
@@ -545,11 +598,17 @@ const Line = memo(function Line(props: {
     (held, previous) => {
       if (previous === null || held === previous) return;
       raise.value = withTiming(held ? 1 : 0, slide);
+      // Let go, it eases on from where the drag had it to where its group puts it.
+      if (!held) {
+        x.value = drag.indent.value;
+        x.value = withTiming(indent.value, slide);
+      }
     },
   );
   const style = useAnimatedStyle(() => {
     const held = drag.lifted.value === key;
     return {
+      left: space[8] + (held ? drag.indent.value : x.value),
       elevation: 8 * raise.value,
       shadowOpacity: 0.32 * raise.value,
       transform: [
@@ -574,8 +633,9 @@ const TaskLine = memo(function TaskLine(props: {
   readonly canUp: boolean;
   readonly drag: Drag;
   readonly height: number;
-  readonly line: Extract<ArrangeLine, { kind: "task" }>;
-  readonly onAction: (line: ArrangeLine, action: string) => void;
+  readonly indent: number;
+  readonly line: ArrangeTask;
+  readonly onAction: (line: ArrangeTask, action: string) => void;
   readonly top: number;
   readonly words: string;
 }): ReactNode {
@@ -610,7 +670,14 @@ const TaskLine = memo(function TaskLine(props: {
     },
   );
   return (
-    <Line drag={drag} height={props.height} lineKey={key} top={props.top} y={y}>
+    <Line
+      drag={drag}
+      height={props.height}
+      indent={props.indent}
+      lineKey={key}
+      top={props.top}
+      y={y}
+    >
       <View style={styles.task}>
         {/* The handle says the task, its place and what it can do; the words beside it are
             what the eye reads. */}
@@ -690,7 +757,6 @@ const styles = StyleSheet.create({
   line: {
     backgroundColor: color.surfaceElevated,
     borderRadius: radius.md,
-    left: space[8],
     position: "absolute",
     right: space[8],
     shadowColor: "#000",

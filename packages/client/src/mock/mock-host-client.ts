@@ -8,7 +8,7 @@ import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { chatParityProvider } from "./chat-parity.js";
 import { ItemTextStore } from "../host/item-text-store.js";
-import { movedTaskGroup } from "../host/task-groups.js";
+import { listRowId, type TaskGroup } from "../host/task-groups.js";
 import { taskOriginEndedMessage } from "../host/connected-agents-copy.js";
 import { scopedPersonalApiVersion } from "@opensteer/protocol/personal-sync";
 import {
@@ -120,16 +120,16 @@ import {
   heldThread,
   listedRowThreadId,
   taskList as arrangedTasks,
+  taskSection,
   type TaskRow,
 } from "../host/task-list.js";
 import {
   taskOrderKeyAt,
-  taskOrderKeyBetween,
-  compareTaskPlace,
+  taskOrderKeysBetween,
+  compareOrderKeys,
   normalizeTaskGroupName,
   taskGroupNameKey,
   TaskGroupIdSchema,
-  type TaskGroupView,
   taskOrderKeyFirst,
   taskOrderKeyMaxLength,
   taskOrderKeysRespaced,
@@ -1598,7 +1598,7 @@ export interface MockComputerUseSessionPatch {
 /** A person's groups after a change to them, as the Home answers it. */
 interface MockTaskGroups {
   readonly asOfSequence: Sequence;
-  readonly taskGroups: TaskGroupView[];
+  readonly taskGroups: TaskGroup[];
 }
 
 interface MockTaskScript {
@@ -3457,7 +3457,10 @@ async function executeMockCommand(
       });
     }
     case "task.group.create":
-      return rpcSuccess({ type: command.type, ...client.createTaskGroup(command.name) });
+      return rpcSuccess({
+        type: command.type,
+        ...client.createTaskGroup(command.name, command.threadId),
+      });
     case "task.group.rename":
       return rpcSuccess({
         type: command.type,
@@ -6091,7 +6094,7 @@ export class MockHostClient implements HostClient {
         type: "thread.place",
         threadId: ThreadIdSchema.parse(threadId),
         pinned: place.pinned,
-        after: place.after === null ? null : ThreadIdSchema.parse(place.after),
+        after: place.after === null ? null : listRowId(place.after),
         ...(place.groupId === undefined
           ? {}
           : { groupId: place.groupId === null ? null : TaskGroupIdSchema.parse(place.groupId) }),
@@ -6102,10 +6105,11 @@ export class MockHostClient implements HostClient {
     }
   }
 
-  async createTaskGroup(name: string): Promise<string> {
+  async createTaskGroup(name: string, threadId?: string): Promise<string> {
     const result = await this.dispatch({
       type: "task.group.create",
       name,
+      ...(threadId === undefined ? {} : { threadId: ThreadIdSchema.parse(threadId) }),
       idempotencyKey: crypto.randomUUID(),
     });
     if (result.type !== "task.group.create") throw new Error("Group command mismatch.");
@@ -6122,12 +6126,17 @@ export class MockHostClient implements HostClient {
   }
 
   async moveTaskGroup(groupId: string, after: string | null): Promise<void> {
-    await this.dispatch({
-      type: "task.group.move",
-      groupId: TaskGroupIdSchema.parse(groupId),
-      after: after === null ? null : TaskGroupIdSchema.parse(after),
-      idempotencyKey: crypto.randomUUID(),
-    });
+    const token = this.#state.showTaskPlacement(groupId, { pinned: false, groupId: null, after });
+    try {
+      await this.dispatch({
+        type: "task.group.move",
+        groupId: TaskGroupIdSchema.parse(groupId),
+        after: after === null ? null : listRowId(after),
+        idempotencyKey: crypto.randomUUID(),
+      });
+    } finally {
+      this.#state.settleTaskPlacement(groupId, token);
+    }
   }
 
   async deleteTaskGroup(groupId: string): Promise<void> {
@@ -7540,7 +7549,7 @@ class MockHostState {
   readonly #threadState = new ThreadStateProjection();
   readonly #provisionalTitles = new Set<string>();
   readonly #provisionalIcons = new Set<string>();
-  /** Where the person just put tasks, shown until the preview Home answers (`placeTask`). */
+  /** Where the person just put tasks and groups, shown until the preview Home answers. */
   readonly #taskPlacements = new Map<
     string,
     { readonly placement: TaskPlacement; readonly token: symbol }
@@ -14202,17 +14211,17 @@ class MockHostState {
     });
     return this.snapshot.threads.find((thread) => thread.id === threadId)!;
   }
-  showTaskPlacement(threadId: string, placement: TaskPlacement): symbol {
-    const token = Symbol(threadId);
-    this.#taskPlacements.delete(threadId);
-    this.#taskPlacements.set(threadId, { placement, token });
+  showTaskPlacement(id: string, placement: TaskPlacement): symbol {
+    const token = Symbol(id);
+    this.#taskPlacements.delete(id);
+    this.#taskPlacements.set(id, { placement, token });
     this.#publishTaskPlacements();
     return token;
   }
 
-  settleTaskPlacement(threadId: string, token: symbol): void {
-    if (this.#taskPlacements.get(threadId)?.token !== token) return;
-    this.#taskPlacements.delete(threadId);
+  settleTaskPlacement(id: string, token: symbol): void {
+    if (this.#taskPlacements.get(id)?.token !== token) return;
+    this.#taskPlacements.delete(id);
     this.#publishTaskPlacements();
   }
 
@@ -14226,77 +14235,120 @@ class MockHostState {
     });
   }
 
-  /** As the Home places a task: the key between its new neighbours, or the section respaced. */
-  placeTask(threadId: string, place: TaskPlacement): ThreadSummary {
+  /**
+   * The keys that stand `count` rows together directly below `after` in a section, as the Home
+   * finds them (`task-list-order.ts`), and any others the section takes to make room.
+   */
+  #keysBelow(
+    place: TaskPlacement,
+    without: string,
+    count = 1,
+  ): { readonly keys: readonly string[]; readonly others: ReadonlyMap<string, string> } {
+    // The Home's own order, by key: the person's unanswered placements are not its.
+    const list = arrangedTasks({ ...this.snapshot, taskPlacements: undefined });
+    const threads = new Map(this.snapshot.threads.map((item) => [item.id, item]));
+    const task = (row: TaskRow) => ({
+      id: row.threadId,
+      orderKey: taskPlaceOf(threads.get(row.threadId) ?? { ...row, id: row.threadId }).orderKey,
+    });
+    const groups = this.snapshot.taskGroups ?? [];
+    const section = (
+      place.pinned
+        ? list.pinned.map(task)
+        : [
+            ...list.open
+              .filter((row) => !row.done && (place.groupId ?? row.groupId) === row.groupId)
+              .filter((row) => place.groupId !== null || row.groupId === null)
+              .map(task),
+            ...(place.groupId ? [] : groups),
+          ]
+    ).sort(compareOrderKeys);
+    const rows = section.filter(({ id }) => id !== without);
+    // A group being deleted is the place its tasks go.
+    const at =
+      place.after === without
+        ? section.findIndex(({ id }) => id === without)
+        : place.after === null
+          ? 0
+          : rows.findIndex(({ id }) => id === place.after) + 1;
+    if (place.after !== null && place.after !== without && at === 0)
+      throw mockConflict("Your list changed.");
+    const upper =
+      place.after === null ? null : section.find(({ id }) => id === place.after)!.orderKey;
+    const lower = rows[at]?.orderKey ?? null;
+    const now = this.now().getTime();
+    const keys =
+      upper === null
+        ? [taskOrderKeyFirst(lower, now)]
+        : upper === lower
+          ? []
+          : taskOrderKeysBetween(upper, lower, count);
+    if (keys.length > 0 && keys.every((key) => key.length <= taskOrderKeyMaxLength))
+      return { keys, others: new Map() };
+    const fresh = taskOrderKeysRespaced(rows.length + count, now);
+    return {
+      keys: fresh.slice(at, at + count),
+      others: new Map(
+        rows.map(({ id }, index) => [id, fresh[index < at ? index : index + count]!]),
+      ),
+    };
+  }
+
+  /** One change to the person's list: new keys, the tasks it moves, and the groups after it. */
+  #arrangeList(
+    keys: ReadonlyMap<string, string>,
+    moved: ReadonlyMap<string, { readonly pinned: boolean; readonly groupId?: string | null }>,
+    groups: readonly TaskGroup[] = this.snapshot.taskGroups ?? [],
+  ): MockTaskGroups {
+    this.sequence = Math.max(this.sequence, this.snapshot.revision) + 1;
+    const updatedAt = this.now().toISOString();
+    const taskGroups = groups
+      .map((group) => ({ ...group, orderKey: keys.get(group.id) ?? group.orderKey }))
+      .sort(compareOrderKeys);
+    this.update({
+      ...this.snapshot,
+      taskGroups,
+      threads: this.snapshot.threads.map((item) => {
+        const orderKey = keys.get(item.id);
+        const to = moved.get(item.id);
+        return orderKey === undefined && to === undefined
+          ? item
+          : this.#threadState.reconcile(
+              {
+                ...item,
+                ...(orderKey === undefined ? {} : { orderKey }),
+                ...(to ? { ...to, updatedAt } : {}),
+              },
+              SequenceSchema.parse(String(this.sequence)),
+              item,
+            );
+      }),
+    });
+    return { asOfSequence: SequenceSchema.parse(String(this.snapshot.revision)), taskGroups };
+  }
+
+  #openTask(threadId: string): ThreadSummary {
     const thread = this.snapshot.threads.find((item) => item.id === threadId);
     if (!thread?.listed || thread.purpose !== "task") throw mockNotFound("Task not found");
     if (thread.doneAt !== null)
       throw mockConflict("This task is Done. Reopen it to put it in your list.");
-    const threads = new Map(this.snapshot.threads.map((item) => [item.id, item]));
-    const placeOf = (row: TaskRow) =>
-      taskPlaceOf(threads.get(row.threadId) ?? { ...row, id: row.threadId });
-    // The Home's own order, by key: the person's unanswered placements are not its.
-    const list = arrangedTasks({ ...this.snapshot, taskPlacements: undefined });
+    return thread;
+  }
+
+  /** As the Home places a task. */
+  placeTask(threadId: string, place: TaskPlacement): ThreadSummary {
+    this.#openTask(threadId);
     if (place.groupId) this.requireTaskGroup(place.groupId);
-    // One order under every group: a group shows its own tasks of it.
-    const section = (place.pinned ? list.pinned : [...list.open])
-      .filter((row) => !row.done && row.threadId !== threadId)
-      .sort((left, right) => compareTaskPlace(placeOf(left), placeOf(right)));
-    const at =
-      place.after === null ? 0 : section.findIndex((row) => row.threadId === place.after) + 1;
-    if (
-      place.after !== null &&
-      (at === 0 ||
-        (!place.pinned &&
-          place.groupId !== undefined &&
-          section[at - 1]!.groupId !== place.groupId))
-    )
-      throw mockConflict("Your list changed.");
-    const keyOf = (row: TaskRow | undefined) => (row ? placeOf(row).orderKey : null);
-    const upper = at === 0 ? null : keyOf(section[at - 1]);
-    const lower = keyOf(section[at]);
-    const now = this.now().getTime();
-    const key =
-      upper !== null && upper === lower
-        ? null
-        : upper === null
-          ? taskOrderKeyFirst(lower, now)
-          : taskOrderKeyBetween(upper, lower);
-    const keys = new Map<string, string>();
-    if (key === null || key.length > taskOrderKeyMaxLength) {
-      const order = section.map((row) => row.threadId);
-      order.splice(at, 0, threadId);
-      const fresh = taskOrderKeysRespaced(order.length, now);
-      order.forEach((id, index) => keys.set(id, fresh[index]!));
-    } else keys.set(threadId, key);
-    this.sequence = Math.max(this.sequence, this.snapshot.revision) + 1;
-    const updatedAt = new Date(now).toISOString();
-    this.update({
-      ...this.snapshot,
-      threads: this.snapshot.threads.map((item) =>
-        keys.has(item.id)
-          ? this.#threadState.reconcile(
-              {
-                ...item,
-                orderKey: keys.get(item.id)!,
-                ...(item.id === threadId
-                  ? {
-                      pinned: place.pinned,
-                      updatedAt,
-                      ...(place.groupId === undefined ? {} : { groupId: place.groupId }),
-                    }
-                  : {}),
-              },
-              SequenceSchema.parse(String(this.sequence)),
-              item,
-            )
-          : item,
-      ),
-    });
+    const { keys, others } = this.#keysBelow(place, threadId);
+    const { pinned, groupId } = place;
+    this.#arrangeList(
+      new Map([...others, [threadId, keys[0]!]]),
+      new Map([[threadId, groupId === undefined ? { pinned } : { pinned, groupId }]]),
+    );
     return this.snapshot.threads.find((item) => item.id === threadId)!;
   }
 
-  requireTaskGroup(groupId: string): TaskGroupView {
+  requireTaskGroup(groupId: string): TaskGroup {
     const group = this.snapshot.taskGroups?.find(({ id }) => id === groupId);
     if (!group) throw mockNotFound("Group not found. It may have been deleted.");
     return group;
@@ -14322,16 +14374,32 @@ class MockHostState {
     return this.snapshot.threads.find((item) => item.id === threadId)!;
   }
 
-  createTaskGroup(input: string): MockTaskGroups & { group: TaskGroupView } {
+  createTaskGroup(input: string, threadId?: string): MockTaskGroups & { group: TaskGroup } {
     const name = normalizeTaskGroupName(input);
     const groups = this.snapshot.taskGroups ?? [];
-    const group = groups.find((item) => taskGroupNameKey(item.name) === taskGroupNameKey(name)) ?? {
-      id: createId("taskGroup"),
-      name,
-    };
+    const task = threadId === undefined ? null : this.#openTask(threadId);
+    const named = groups.find((item) => taskGroupNameKey(item.name) === taskGroupNameKey(name));
+    if (named) {
+      if (task && (task.pinned || task.groupId !== named.id))
+        this.placeTask(task.id, { pinned: false, groupId: named.id, after: null });
+      return { group: named, ...this.#arrangeList(new Map(), new Map()) };
+    }
+    const id = createId("taskGroup");
+    const from = task && !task.pinned ? task : null;
+    // The task leaves the list for the group, so the group takes the very place it had.
+    const { keys, others } =
+      from && (from.groupId ?? null) === null
+        ? { keys: [taskPlaceOf(from).orderKey], others: new Map<string, string>() }
+        : this.#keysBelow({ pinned: false, groupId: null, after: from?.groupId ?? null }, id);
+    const orderKey = keys[0]!;
+    const group = { id, name, orderKey };
     return {
       group,
-      ...this.#showTaskGroups(groups.includes(group) ? groups : [...groups, group]),
+      ...this.#arrangeList(
+        task ? new Map([...others, [task.id, orderKey]]) : others,
+        new Map(task ? [[task.id, { pinned: false, groupId: id }]] : []),
+        [...groups, group],
+      ),
     };
   }
 
@@ -14342,27 +14410,32 @@ class MockHostState {
     const taken = groups.find((item) => taskGroupNameKey(item.name) === taskGroupNameKey(name));
     if (taken && taken.id !== groupId)
       throw mockConflict(`You already have a group called ${taken.name}.`);
-    return this.#showTaskGroups(
+    return this.#arrangeList(
+      new Map(),
+      new Map(),
       groups.map((group) => (group.id === groupId ? { ...group, name } : group)),
     );
   }
 
   moveTaskGroup(groupId: string, after: string | null): MockTaskGroups {
     this.requireTaskGroup(groupId);
-    if (after !== null) this.requireTaskGroup(after);
-    return this.#showTaskGroups(movedTaskGroup(this.snapshot.taskGroups ?? [], groupId, after));
+    const { keys, others } = this.#keysBelow({ pinned: false, groupId: null, after }, groupId);
+    return this.#arrangeList(new Map([...others, [groupId, keys[0]!]]), new Map());
   }
 
+  /** Deletes a group and leaves its open tasks in the list where it stood. */
   deleteTaskGroup(groupId: string): MockTaskGroups {
-    return this.#showTaskGroups(
-      (this.snapshot.taskGroups ?? []).filter((group) => group.id !== groupId),
+    const groups = (this.snapshot.taskGroups ?? []).filter((group) => group.id !== groupId);
+    const list = arrangedTasks({ ...this.snapshot, taskPlacements: undefined });
+    const left = taskSection(list, { pinned: false, groupId }).filter((row) => !row.done);
+    if (left.length === 0) return this.#arrangeList(new Map(), new Map(), groups);
+    const place = { pinned: false, groupId: null, after: groupId };
+    const { keys, others } = this.#keysBelow(place, groupId, left.length);
+    return this.#arrangeList(
+      new Map([...others, ...left.map((row, index) => [row.threadId, keys[index]!] as const)]),
+      new Map(left.map((row) => [row.threadId, { pinned: false, groupId: null }])),
+      groups,
     );
-  }
-
-  #showTaskGroups(groups: readonly TaskGroupView[]): MockTaskGroups {
-    const taskGroups = [...groups];
-    this.update({ ...this.snapshot, taskGroups });
-    return { asOfSequence: SequenceSchema.parse(String(this.snapshot.revision)), taskGroups };
   }
 
   setThreadIcon(threadId: string, icon: IconName | null): ThreadSummary {

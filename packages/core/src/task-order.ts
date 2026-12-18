@@ -1,11 +1,12 @@
 import { z } from "zod";
 
 /**
- * Where a task stands in its person's list. Pinned tasks come first, then every other open task;
- * within each, tasks list in ascending key order, compared as plain strings (code units here,
+ * Where a task, or a group of them, stands in its person's list. Pinned tasks come first, then the
+ * list itself, which its groups stand in among the tasks in none; a group's own tasks list inside
+ * it. Within each, rows list in ascending key order, compared as plain strings (code units here,
  * `collate "C"` in the Home's database), ties by id the same way. Nothing reorders a list but its
- * person: a new task takes the key of the top at the moment it is made, and a task moves only when
- * they place it, which writes that task's key alone.
+ * person: a new task or group takes the key of the top at the moment it is made, and either moves
+ * only when they place it, which writes its key alone.
  *
  * A key is lowercase hex digits that never ends in "0", so a key always fits between any two, and
  * before any one.
@@ -73,6 +74,25 @@ export function taskOrderKeyBetween(above: string | null, below: string | null):
 }
 
 /**
+ * `count` keys in order strictly between `above` and `below`, spread evenly, so a group that leaves
+ * its tasks where it stood leaves them short keys with room between them.
+ */
+export function taskOrderKeysBetween(
+  above: string | null,
+  below: string | null,
+  count: number,
+): string[] {
+  if (count <= 0) return [];
+  const middle = taskOrderKeyBetween(above, below);
+  const before = Math.floor((count - 1) / 2);
+  return [
+    ...taskOrderKeysBetween(above, middle, before),
+    middle,
+    ...taskOrderKeysBetween(middle, below, count - 1 - before),
+  ];
+}
+
+/**
  * The key that places a task first in a section whose first task has `first`. The top is a time
  * (`taskOrderKeyAt(now)`), so a task made or placed at the top afterwards still lands above it,
  * and placing at the top again and again never lengthens a key. When `first` is dated after `now`
@@ -102,6 +122,15 @@ export function taskOrderKeysRespaced(count: number, now: number): TaskOrderKey[
   return Array.from({ length: count }, (_, index) => taskOrderKeyAt(now - (index + 1) * 1_000));
 }
 
+/** List order within one section: by key, then by id. */
+export function compareOrderKeys(
+  left: { readonly id: string; readonly orderKey: string },
+  right: { readonly id: string; readonly orderKey: string },
+): number {
+  if (left.orderKey !== right.orderKey) return left.orderKey < right.orderKey ? -1 : 1;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
 /** What a task's place is read from. */
 export interface TaskPlace {
   readonly pinned: boolean;
@@ -126,6 +155,5 @@ export function taskPlaceOf(task: {
 /** List order: pinned tasks first, then by key, then by id; the Home pages in exactly this order. */
 export function compareTaskPlace(left: TaskPlace, right: TaskPlace): number {
   if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
-  if (left.orderKey !== right.orderKey) return left.orderKey < right.orderKey ? -1 : 1;
-  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+  return compareOrderKeys(left, right);
 }
