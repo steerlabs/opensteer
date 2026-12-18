@@ -79,6 +79,9 @@ const filesKey = "opensteer/files";
 const AppErrorCodeSchema = ComputerAppErrorCodeSchema.catch("failed");
 const ToolValueSchema = z.object({ result: z.object({ structuredContent: z.json() }) });
 
+/** What `content` says of a result, as the Mac's own does: the Host reads `structuredContent`. */
+const resultText = "The result is in structuredContent.";
+
 type Carry = (
   message: JsonObject,
   signal: AbortSignal,
@@ -241,7 +244,7 @@ export class BuiltinPluginTransport implements Transport {
           return answered.data.result.structuredContent;
         },
       );
-      return toolReply(call.id, value, JSON.stringify(value), false);
+      return toolReply(call.id, value, resultText, false);
     } catch (error) {
       if (refused !== undefined) return refused;
       throw error;

@@ -34,11 +34,9 @@ public struct PluginMCPResponder: Sendable {
   ]
   public static let defaultProtocolVersion = "2025-06-18"
 
-  private static let textEncoder: JSONEncoder = {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
-    return encoder
-  }()
+  /// What `content` says of a result. The Home reads `structuredContent` alone, and a second copy
+  /// as escaped text would take a full page (`Paging.byteBudget`) past the integrations frame.
+  static let resultText = "The result is in structuredContent."
 
   private let host: any PluginHost
   private let serverVersion: String
@@ -220,25 +218,13 @@ public struct PluginMCPResponder: Sendable {
         arguments: arguments,
         scratchDirectory: scratchDirectory
       )
-      guard let encoded = try? Self.textEncoder.encode(value),
-        let text = String(data: encoded, encoding: .utf8)
-      else {
-        return resultResponse(
-          id: id,
-          result: toolErrorResult(
-            code: HelperErrorCode.failed.rawValue,
-            message: "The tool result could not be encoded as JSON.",
-            remedy: nil
-          )
-        )
-      }
       return resultResponse(
         id: id,
         result: .object([
           "content": .array([
             .object([
               "type": .string("text"),
-              "text": .string(text),
+              "text": .string(Self.resultText),
             ])
           ]),
           "structuredContent": value,
