@@ -89,6 +89,8 @@ integration("plugins that come with a computer, over MCP", () => {
       readonly without?: readonly string[];
       readonly tools?: SwiftPluginTools;
       readonly running?: boolean;
+      /** The Mac's app is from before it served plugins, though its Runner is not. */
+      readonly olderDesktop?: true;
     } = {},
   ) {
     const platform = options.platform ?? "darwin";
@@ -129,43 +131,46 @@ integration("plugins that come with a computer, over MCP", () => {
     };
     const calls = vi.fn<SwiftPluginCall>((call) => mac.call(call));
     const invoked: unknown[] = [];
-    const desktop = await startFakeDesktop((request) => {
-      if (request.method === "plugins.mcp" && !mac.running)
-        return { error: { code: "failed", message: "Opensteer Apple Data did not start." } };
-      if (request.method === "plugins.mcp")
-        return {
-          result: {
-            message: swiftPluginResponse(
-              AppleDataPluginsMcpParamsSchema.parse(request.params),
-              mac.tools,
-              mac.version,
-              calls,
-            ),
-          },
-        };
-      if (request.method !== "data.invoke") return undefined;
-      invoked.push(request.params);
-      const {
-        arguments: input,
-        definitionId,
-        operation,
-      } = ComputerUseDataInvokeParamsSchema.parse(request.params);
-      try {
-        return {
-          result: {
-            value: calls({
-              pluginId: definitionId,
-              tool: operation,
-              arguments: input,
-              scratchDirectory: undefined,
-            }),
-          },
-        };
-      } catch (error) {
-        if (!(error instanceof SwiftHelperError)) throw error;
-        return { error: { code: error.code, message: error.message } };
-      }
-    });
+    const desktop = await startFakeDesktop(
+      (request) => {
+        if (request.method === "plugins.mcp" && !mac.running)
+          return { error: { code: "failed", message: "Opensteer Apple Data did not start." } };
+        if (request.method === "plugins.mcp")
+          return {
+            result: {
+              message: swiftPluginResponse(
+                AppleDataPluginsMcpParamsSchema.parse(request.params),
+                mac.tools,
+                mac.version,
+                calls,
+              ),
+            },
+          };
+        if (request.method !== "data.invoke") return undefined;
+        invoked.push(request.params);
+        const {
+          arguments: input,
+          definitionId,
+          operation,
+        } = ComputerUseDataInvokeParamsSchema.parse(request.params);
+        try {
+          return {
+            result: {
+              value: calls({
+                pluginId: definitionId,
+                tool: operation,
+                arguments: input,
+                scratchDirectory: undefined,
+              }),
+            },
+          };
+        } catch (error) {
+          if (!(error instanceof SwiftHelperError)) throw error;
+          return { error: { code: error.code, message: error.message } };
+        }
+      },
+      options.olderDesktop ? {} : { pluginsMcp: true },
+    );
     closers.unshift(() => desktop.close());
     const hostTransport = createHostTransport({
       hostOrigin: new URL(host.origin),
@@ -204,7 +209,7 @@ integration("plugins that come with a computer, over MCP", () => {
       // As `host-connection.ts` states them.
       capabilities: options.capabilities ?? [
         pluginServersCapability,
-        ...(builtinPlugins ? ["builtin-plugins-v1" as const] : []),
+        ...(prepared.servesBuiltinPlugins?.() ? ["builtin-plugins-v1" as const] : []),
       ],
       desktop: {
         ...(prepared.computerUse ? { computerUse: prepared.computerUse } : {}),
@@ -336,6 +341,25 @@ integration("plugins that come with a computer, over MCP", () => {
     expect(w.invoked).toEqual([]);
     expect(w.faults).toEqual([]);
   }, 120_000);
+
+  it("carries the largest page the Mac cuts", async () => {
+    const w = await world();
+    await w.setRule("apple-calendar", "allow");
+    const calendar = await w.namespace("apple-calendar", "calendar-studio-mac");
+    await waitForCondition(async () => (await w.listed(calendar)).includes("find_free_time"));
+    // `Paging.byteBudget`, in text that JSON writes with an escape for every character.
+    const page = { notes: '"\n'.repeat((512 * 1_024) / 4 - 16) };
+    w.mac.call = () => page;
+    // What an agent's program returns has a smaller limit of its own, so it says what it read.
+    const read = await w.gateway.call("plugin_execute", {
+      code: `const { notes } = await ${path(calendar, "find_free_time")}({ day: "2026-10-01" });
+return { length: notes.length, end: notes.slice(-2) };`,
+    });
+    expect(read, JSON.stringify(read)).toMatchObject({
+      status: "completed",
+      result: { execution: { ok: true, value: { length: page.notes.length, end: '"\n' } } },
+    });
+  }, 60_000);
 
   it("says what the person has to allow on the Mac, as an invoked app does", async () => {
     const sentence = "Calendar needs macOS full access to calendars for Opensteer Apple Data.";
@@ -529,27 +553,31 @@ integration("plugins that come with a computer, over MCP", () => {
   }, 120_000);
 
   // Kept for 0.1.998: goes with `host.integrations.invoke`.
-  it("invokes the apps of a Mac that does not serve them over MCP", async () => {
-    const w = await world({
-      capabilities: [pluginServersCapability],
-      tools: macPluginTools,
-    });
-    await w.setRule("apple-calendar", "allow");
-    const calendar = await w.namespace("apple-calendar", "calendar-studio-mac");
-    await waitForCondition(async () => (await w.listed(calendar)).includes("list_calendars"));
-    expect(await w.listed(calendar)).toEqual(names(calendarTools));
-    w.mac.call = () => ({ calendars: [], truncated: false });
-    const read = await pluginCall(w.gateway, path(calendar, "list_calendars"), {});
-    expect(read.value, JSON.stringify(read.raw)).toEqual({ calendars: [], truncated: false });
-    expect(w.invoked).toEqual([
-      expect.objectContaining({
-        contract: contractOf("apple-calendar", "list_calendars"),
-        definitionId: "apple-calendar",
-        operation: "list_calendars",
-      }),
-    ]);
-    expect(w.mcp()).toEqual([]);
-  }, 120_000);
+  it.each([
+    ["Runner", { capabilities: [pluginServersCapability] }],
+    ["desktop app", { olderDesktop: true }],
+  ] as const)(
+    "invokes the apps of a Mac whose %s is too old for MCP",
+    async (_old, older) => {
+      const w = await world({ ...older, tools: macPluginTools });
+      await w.setRule("apple-calendar", "allow");
+      const calendar = await w.namespace("apple-calendar", "calendar-studio-mac");
+      await waitForCondition(async () => (await w.listed(calendar)).includes("list_calendars"));
+      expect(await w.listed(calendar)).toEqual(names(calendarTools));
+      w.mac.call = () => ({ calendars: [], truncated: false });
+      const read = await pluginCall(w.gateway, path(calendar, "list_calendars"), {});
+      expect(read.value, JSON.stringify(read.raw)).toEqual({ calendars: [], truncated: false });
+      expect(w.invoked).toEqual([
+        expect.objectContaining({
+          contract: contractOf("apple-calendar", "list_calendars"),
+          definitionId: "apple-calendar",
+          operation: "list_calendars",
+        }),
+      ]);
+      expect(w.mcp()).toEqual([]);
+    },
+    120_000,
+  );
 
   it("takes a plugin this Mac's build does not serve as having no tools, not as a failure", async () => {
     const w = await world({ without: ["apple-reminders"] });

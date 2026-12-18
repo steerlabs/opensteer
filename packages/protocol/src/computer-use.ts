@@ -940,6 +940,15 @@ export const ComputerUseDataStatusResultSchema = z.strictObject({
   grants: ComputerUseDataGrantsSchema,
 });
 
+/**
+ * `data.status` on the bridge, for a Runner that opted in: whether this desktop has an Opensteer
+ * Apple Data that can serve `plugins.mcp`. A missing grant does not withdraw it; the tool says so.
+ */
+export const ComputerUseBridgeDataStatusResultSchema = z.strictObject({
+  ...ComputerUseDataStatusResultSchema.shape,
+  pluginsMcp: z.literal(1).optional(),
+});
+
 /** One explicit local consent action for one grant. */
 export const ComputerUseDataRequestParamsSchema = z.strictObject({
   grant: ComputerUseDataGrantSchema,
@@ -1581,6 +1590,8 @@ export const computerUseBridgeMaxFrameBytes = 4 * 1_024 * 1_024;
 export const computerUseBridgeVideoProfileHeader = "x-opensteer-mac-video-profile";
 export const computerUseBridgeMacSessionHeader = "x-opensteer-mac-session";
 export const computerUseBridgeOwnerInputHeader = "x-opensteer-mac-owner-input";
+/** Asks `data.status` to say whether this desktop can serve `plugins.mcp`. */
+export const computerUseBridgePluginsHeader = "x-opensteer-mac-plugins";
 export const ComputerUseBridgeTokenSchema = z.string().min(32).max(4_096);
 
 /**

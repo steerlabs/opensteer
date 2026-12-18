@@ -12,6 +12,7 @@ import {
   macWindowVideoParams,
   displayMaxEnvelopeBytes,
   computerUseBridgePasswordsResults,
+  ComputerUseBridgeDataStatusResultSchema,
   ComputerUseBridgePermissionsResultSchema,
   type ComputerUseBridgeDriver,
   type PasswordSignInAuthorityCommand,
@@ -88,6 +89,7 @@ const bridgeResults = {
   ...appleDataHelperResults,
   // The bridge's own answer: a desktop with a v12 driver names it to a Runner that opted in.
   "permissions.get": ComputerUseBridgePermissionsResultSchema,
+  "data.status": ComputerUseBridgeDataStatusResultSchema,
   ...computerUseBridgePasswordsResults,
 } satisfies Readonly<Record<ComputerUseBridgeMethod, z.ZodType>>;
 
@@ -152,6 +154,12 @@ export class ComputerUseHandler {
   readonly #driverListeners = new Set<() => void>();
   /** The driver capabilities last announced, so each description is announced once. */
   #describedDriver: string | undefined;
+  readonly #pluginListeners = new Set<() => void>();
+  /** What the desktop last said of `plugins.mcp`; an older desktop says nothing. */
+  #servesPlugins = false;
+  /** Bumped when this end lets the bridge go, which says nothing about the desktop. */
+  #releases = 0;
+  #releasing = false;
   readonly #now: () => number;
   #readinessEpoch = 0;
   /** Bumped with the epoch when the bridge's readiness is dropped outright, never on a hint. */
@@ -190,6 +198,8 @@ export class ComputerUseHandler {
       onEvent: (event) => this.#receiveEvent(event),
       onLost: () => {
         this.#bridgeLost();
+        // A desktop that only restarted is asked at once; one that is gone withdraws itself.
+        if (this.#servesPlugins && !this.#releasing) void this.dataGrants().catch(() => undefined);
         for (const listener of this.#iphoneConnections) listener("lost");
       },
       token: options.bridge.token,
@@ -513,13 +523,40 @@ export class ComputerUseHandler {
   }
 
   /** The helper's data grants, read as `permissions` reads its own two. */
-  async dataGrants(): Promise<ComputerUseDataGrants> {
-    const result = await this.#request(
-      "data.status",
-      {},
-      { deadline: this.#now() + computerUsePermissionsTimeoutMs },
-    );
-    return result.grants;
+  async dataGrants(
+    deadline = this.#now() + computerUsePermissionsTimeoutMs,
+  ): Promise<ComputerUseDataGrants> {
+    const releases = this.#releases;
+    try {
+      const result = await this.#request("data.status", {}, { deadline });
+      this.#setServesPlugins(result.pluginsMcp === 1);
+      return result.grants;
+    } catch (error) {
+      // Only a desktop that says it cannot, or is not there, withdraws the plugins: a slow or
+      // failed read of the grants is no reason to.
+      const refused =
+        error instanceof ComputerUseBridgeError &&
+        (error.code === "incompatible-version" || error.code === "unsupported");
+      if (refused || (releases === this.#releases && !this.#client.connected))
+        this.#setServesPlugins(false);
+      throw error;
+    }
+  }
+
+  /** Whether the desktop can serve the plugins that come with this Mac, as it last said. */
+  servesPlugins(): boolean {
+    return this.#servesPlugins;
+  }
+
+  onServesPluginsChanged(listener: () => void): () => void {
+    this.#pluginListeners.add(listener);
+    return () => this.#pluginListeners.delete(listener);
+  }
+
+  #setServesPlugins(serves: boolean): void {
+    if (this.#servesPlugins === serves) return;
+    this.#servesPlugins = serves;
+    for (const listener of this.#pluginListeners) listener();
   }
 
   /**
@@ -742,7 +779,10 @@ export class ComputerUseHandler {
     this.#readiness = undefined;
     this.#forgetEverySession();
     this.#passwordCapabilities = { authority: null, receiver: null };
+    this.#releases += 1;
+    this.#releasing = true;
     this.#client.disconnect();
+    this.#releasing = false;
   }
 
   onEvent(listener: (event: ComputerUseSessionEvent) => void): () => void {

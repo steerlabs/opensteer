@@ -1946,6 +1946,54 @@ describe("computer use over the desktop bridge", () => {
     expect(paramsOf(bridge, "plugins.mcp")).toEqual(params);
   });
 
+  it("offers the Mac's own plugins only while its desktop says it can serve them", async () => {
+    const bridge = await startFakeBridge();
+    teardown.push(() => bridge.close());
+    const grants = {
+      automation: "denied",
+      calendars: "denied",
+      contacts: "denied",
+      "full-disk-access": "denied",
+      reminders: "denied",
+    };
+    const answers = (result: object) => {
+      bridge.answer("data.status", () => ({ result: { grants, ...result } }));
+    };
+    // No grant is needed to offer them: the tool says which one is missing.
+    answers({ pluginsMcp: 1 });
+    const prepared = await prepareIntegrationsModule({
+      computerUseBridge: { token: bridgeToken, url: bridge.url },
+      dataDirectory: "/tmp/opensteer-builtin-capability",
+      platform: "darwin",
+    });
+    teardown.push(() => prepared?.close?.());
+    const { computerUse } = prepared!;
+    const changed = vi.fn();
+    prepared!.onDescriptorChanged!(changed);
+    expect(prepared!.servesBuiltinPlugins!()).toBe(true);
+
+    // A failed read of the grants says nothing about the plugins.
+    bridge.answer("data.status", () => ({ error: { code: "failed", message: "Not now." } }));
+    await expect(computerUse!.dataGrants()).rejects.toThrow();
+    expect(prepared!.servesBuiltinPlugins!()).toBe(true);
+    expect(changed).not.toHaveBeenCalled();
+
+    bridge.answer("data.status", () => ({
+      error: { code: "incompatible-version", message: "Update Opensteer." },
+    }));
+    await expect(computerUse!.dataGrants()).rejects.toThrow();
+    expect(prepared!.servesBuiltinPlugins!()).toBe(false);
+    expect(changed).toHaveBeenCalledTimes(1);
+    answers({ pluginsMcp: 1 });
+    await computerUse!.dataGrants();
+    expect(prepared!.servesBuiltinPlugins!()).toBe(true);
+    // A desktop from before it served plugins does not mention them.
+    answers({});
+    await computerUse!.dataGrants();
+    expect(prepared!.servesBuiltinPlugins!()).toBe(false);
+    expect(changed).toHaveBeenCalledTimes(3);
+  });
+
   it("publishes rapid session changes on the negotiated stream without inspecting providers again", async () => {
     const f = await setup({ withProvider: true, macSessionVersion: 1 });
     await eventually(() => expect(statuses(f.events)).toHaveLength(1));

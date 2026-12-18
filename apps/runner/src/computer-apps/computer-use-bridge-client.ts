@@ -14,6 +14,7 @@ import {
   computerUseBridgeMaxFrameBytes,
   computerUseBridgeMacSessionHeader,
   computerUseBridgeOwnerInputHeader,
+  computerUseBridgePluginsHeader,
   computerUseBridgeVideoProfileHeader,
   macWindowVideoParams,
   computerUseMaxTimeoutMs,
@@ -449,6 +450,7 @@ export class ComputerUseBridgeClient {
         ...(this.#options.iphoneScreen ? { [iphoneRunnerBridgeHeader]: "1" } : {}),
         [computerUseBridgeMacSessionHeader]: "1",
         [computerUseBridgeOwnerInputHeader]: "2",
+        [computerUseBridgePluginsHeader]: "1",
         [computerUseBridgeVideoProfileHeader]: "1",
         // Desktop then names its Driver Protocol v12 driver on `permissions.get`.
         ...((this.#options.driverProtocol ?? process.platform !== "darwin")

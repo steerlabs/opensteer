@@ -51,6 +51,7 @@ import {
   computerUseBridgeDriverHeader,
   computerUseBridgeMacSessionHeader,
   computerUseBridgeOwnerInputHeader,
+  computerUseBridgePluginsHeader,
   macSessionProblem,
   computerUseBridgeVideoProfileHeader,
   computerUseRequestMayHaveEffect,
@@ -141,6 +142,8 @@ export interface ComputerUseBridgeHelperPort {
 export interface AppleDataBridgePort {
   /** The grants, read the same way as `readinessPermissions`. */
   readinessDataGrants(options: { readonly deadline: number }): Promise<ComputerUseDataGrants>;
+  /** Whether `plugins.mcp` has a helper here to answer it; absent where there is none. */
+  servesPlugins?(): Promise<boolean>;
   request(
     method: AppleDataBridgeMethod,
     params: unknown,
@@ -727,6 +730,8 @@ interface BridgeOwner {
   readonly videoProfile: 1 | undefined;
   /** The Runner opted in to the v12 driver description on `permissions.get`. */
   readonly reportDriver: boolean;
+  /** The Runner opted in to `pluginsMcp` on `data.status`. */
+  readonly reportPlugins: boolean;
   /** The newest in-flight open epoch for each public session ID. */
   readonly opening: Map<ComputerUseSessionId, number>;
   /** A non-user stop received before its repeat-open response. */
@@ -1231,6 +1236,7 @@ export class ComputerUseBridgeServer {
           request.headers[iphoneRunnerBridgeHeader] === "1",
           request.headers[computerUseBridgeMacSessionHeader] === "1",
           request.headers[computerUseBridgeDriverHeader] === "12",
+          request.headers[computerUseBridgePluginsHeader] === "1",
         );
       });
     });
@@ -1304,6 +1310,7 @@ export class ComputerUseBridgeServer {
     iphoneScreen: boolean,
     reportMacSession: boolean,
     reportDriver = false,
+    reportPlugins = false,
   ): void {
     // The owner is the connection's identity for ownership and its liveness
     // fence in one object: `alive` is what tells an answer that arrived after
@@ -1318,6 +1325,7 @@ export class ComputerUseBridgeServer {
       ownerInputVersion,
       videoProfile,
       reportDriver,
+      reportPlugins,
       opening: new Map(),
       openingStops: new Map(),
       sessionEpoch: 0,
@@ -2363,9 +2371,13 @@ export class ComputerUseBridgeServer {
     }
     const work = async (): Promise<unknown> => {
       this.#assertAdmitted(owner, method);
-      return method === "data.status"
-        ? { grants: await this.#appleData.readinessDataGrants({ deadline }) }
-        : await this.#appleData.request(method, request.data.params, { deadline });
+      if (method !== "data.status")
+        return await this.#appleData.request(method, request.data.params, { deadline });
+      const [grants, plugins] = await Promise.all([
+        this.#appleData.readinessDataGrants({ deadline }),
+        owner.reportPlugins ? this.#appleData.servesPlugins?.() : false,
+      ]);
+      return { grants, ...(plugins ? { pluginsMcp: 1 } : {}) };
     };
     const outcome = await this.#within(work(), deadline);
     if (outcome.kind === "answer") {

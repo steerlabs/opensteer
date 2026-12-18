@@ -25,6 +25,7 @@ import {
 import { SignedHelperReplaced, connectSignedHelper } from "../signed-helpers/connect.js";
 import {
   defaultSignedHelperRun,
+  readBundleInfo,
   readBundleVersion,
   type InstalledSignedHelper,
   type SignedHelperProcess,
@@ -147,6 +148,27 @@ export class AppleDataHelper {
     );
     if (installed === null) return notSetUpDataGrants;
     return await this.#readGrants("data.status", {}, options.deadline);
+  }
+
+  /**
+   * Whether a plugin's message would reach a helper that speaks this app's protocol, as far as
+   * can be known without installing or launching one. Grants do not count: a tool says which is
+   * missing.
+   */
+  async servesPlugins(): Promise<boolean> {
+    const { bundledAppPath, development, enabled, homeDirectory } = this.#options;
+    if (!enabled || this.#stopped) return false;
+    if (this.#socket) return true;
+    const run = this.#options.run ?? defaultSignedHelperRun;
+    const [bundled, installed] = await Promise.all([
+      readBundleInfo(run, bundledAppPath()),
+      readBundleInfo(run, appleDataHelperAppPath(development, homeDirectory)),
+    ]);
+    // A missing or older one is put in place by the first request; a newer Opensteer's stays.
+    return (
+      bundled?.protocolVersion === appleDataHelperProtocolVersion &&
+      (installed?.protocolVersion ?? 0) <= appleDataHelperProtocolVersion
+    );
   }
 
   /** The person may have changed a grant: the next probe asks the helper again. */
