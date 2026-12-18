@@ -36,6 +36,7 @@ export function sameNativeLayoutMetrics(
     left.hasHinge !== right.hasHinge ||
     left.horizontalSizeClass !== right.horizontalSizeClass ||
     left.verticalBarEdge !== right.verticalBarEdge ||
+    left.verticalBarInset !== right.verticalBarInset ||
     left.bottomBarInset !== right.bottomBarInset ||
     !sameEdgeInsets(left.topBarInsets, right.topBarInsets) ||
     !sameEdgeInsets(left.safeArea, right.safeArea) ||

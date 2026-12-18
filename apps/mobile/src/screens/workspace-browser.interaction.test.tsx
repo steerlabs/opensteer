@@ -3429,6 +3429,16 @@ describe("a page beside its agent's thread", () => {
         readonly unstable_headerRightItems: () => readonly { readonly label: string }[];
       };
     state.safeArea = { bottom: 34, left: 0, right: 84, top: 0 };
+    state.metrics = {
+      hasHinge: true,
+      height: 678,
+      horizontalSizeClass: "compact",
+      reservedRegions: [],
+      safeArea: state.safeArea,
+      verticalBarEdge: "right",
+      verticalBarInset: 24,
+      width: 466,
+    };
     const { container, render } = await openPage();
     expect(headerShown()).toBe(true);
     expect(lastOptions().headerTransparent).toBe(true);
@@ -3441,6 +3451,7 @@ describe("a page beside its agent's thread", () => {
 
     // A notch insets both sides, and the page's own bar carries Back again.
     state.safeArea = { bottom: 21, left: 59, right: 59, top: 0 };
+    state.metrics = null;
     await render();
     expect(headerShown()).toBe(false);
     expect(lastOptions().headerTransparent).toBe(false);
@@ -5633,6 +5644,16 @@ describe("a page this phone draws itself", () => {
   describe("runs edge to edge, with its bar clear of what the screen reserves", () => {
     it("keeps native Back on the Duo without painting a strip across the web page", async () => {
       state.safeArea = { bottom: 20, left: 0, right: 84, top: 0 };
+      state.metrics = {
+        hasHinge: true,
+        height: 678,
+        horizontalSizeClass: "compact",
+        reservedRegions: [],
+        safeArea: state.safeArea,
+        verticalBarEdge: "right",
+        verticalBarInset: 24,
+        width: 466,
+      };
       const { container, render } = await openLocal();
       // Native stack merges the screen's options over the stack defaults, including its paint.
       const options = () =>
@@ -5650,6 +5671,7 @@ describe("a page this phone draws itself", () => {
       expect(options()).not.toHaveProperty("headerLargeStyle");
 
       state.safeArea = { bottom: 20, left: 0, right: 0, top: 24 };
+      state.metrics = null;
       await render();
       expect(headerShown()).toBe(false);
       expect(options()).toMatchObject({
@@ -5800,6 +5822,7 @@ describe("a page this phone draws itself", () => {
         reservedRegions: [],
         safeArea: { bottom: 20, left: 0, right: 84, top: 0 },
         verticalBarEdge: "right",
+        verticalBarInset: 24,
         width: 466,
       };
       const local = await openLocal();
@@ -5897,6 +5920,7 @@ describe("a page this phone draws itself", () => {
             reservedRegions: [],
             safeArea: { bottom: 20, left: 0, right: 84, top: 0 },
             verticalBarEdge: "right" as const,
+            verticalBarInset: 24,
             width: 466,
           },
           safe: { bottom: 20, left: 0, right: 84, top: 0 },

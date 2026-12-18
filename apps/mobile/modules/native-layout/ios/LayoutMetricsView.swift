@@ -2,7 +2,7 @@ import ExpoModulesCore
 import UIKit
 
 /// Reports UIKit geometry in the observing view's coordinate space, including
-/// iOS 27.1+ vertical bar placement, bottom bar inset (for iPhone Duo alignment),
+/// iOS 27.1+ vertical bar placement, vertical and bottom bar insets (for iPhone Duo alignment),
 /// hinge presence, horizontal size class, safe-area insets, and active reserved regions.
 final class LayoutMetricsView: ExpoView {
   let onMetricsChange = EventDispatcher()
@@ -64,19 +64,19 @@ final class LayoutMetricsView: ExpoView {
   }
 
   private func publishMetrics() {
-    guard window != nil, bounds.width > 0, bounds.height > 0, let hasHinge else { return }
-    var verticalBarEdge = "none"
+    guard window != nil, bounds.width > 0, bounds.height > 0 else { return }
+    let side = BarRegions.verticalBarSide(of: self)
+    if side != nil, hasHinge != true {
+      hasHinge = true
+    }
+    guard let hasHinge else { return }
+    let verticalBarEdge = side?.rawValue ?? "none"
     var regions: [[String: Any]] = []
     let bottomBarInset = BarRegions.bottom(of: self)
     let topBarInsets = BarRegions.top(of: self)
+    let verticalBarInset = BarRegions.verticalBar(of: self)
     #if canImport(UIKit, _version: 9127.0.85)
     if #available(iOS 27.1, *) {
-      let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-      switch traitCollection.verticalBarEdge {
-      case .leading: verticalBarEdge = rtl ? "right" : "left"
-      case .trailing: verticalBarEdge = rtl ? "left" : "right"
-      default: break
-      }
       for kind in [UIView.ReservedRegion.Kind.division, .occlusion] {
         for region in reservedRegions(kind: kind) where region.isActive {
           let frame = region.frame.intersection(bounds)
@@ -108,6 +108,9 @@ final class LayoutMetricsView: ExpoView {
     ]
     if let bottomBarInset {
       metrics["bottomBarInset"] = bottomBarInset
+    }
+    if let verticalBarInset {
+      metrics["verticalBarInset"] = verticalBarInset
     }
     if let topBarInsets {
       metrics["topBarInsets"] = [

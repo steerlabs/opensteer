@@ -17,12 +17,10 @@ import { GlassSurface } from "../ui/glass.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { duration } from "../ui/motion.js";
-import { useContentInsets } from "../ui/pane.js";
-import { physicalSide } from "../ui/physical-edges.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { bottomBarRim, useBottomBar, type BottomBar } from "./bottom-bar.js";
 import { bottomBarGlyph } from "./bottom-bar-glyph.js";
-import { railDockFrame } from "./rail-dock.js";
+import { useRailDock } from "./rail-dock.js";
 import {
   tabDockInset as inset,
   tabDockItem as item,
@@ -158,26 +156,12 @@ function TabDock(props: {
 }): ReactNode {
   const { bar, room } = props;
   const rail = room.placement === "rail";
-  const insets = useContentInsets();
   const rtl = I18nManager.isRTL;
-  // The vertical bar is a physical edge, on whichever side the larger inset is.
-  const side: "left" | "right" = insets.right >= insets.left ? "right" : "left";
-  const barOnRight = side === "right";
-  const column = barOnRight ? insets.right : insets.left;
-  const railFrame = rail ? railDockFrame({ bottom: bar.bottom, column, rtl, side }) : null;
-  const place =
-    railFrame !== null
-      ? {
-          bottom: railFrame.bottom,
-          ...(railFrame.start !== undefined ? { start: railFrame.start } : {}),
-          ...(railFrame.end !== undefined ? { end: railFrame.end } : {}),
-        }
-      : rail
-        ? {
-            bottom: bar.bottom,
-            ...physicalSide(side, (column - room.width) / 2, rtl),
-          }
-        : { bottom: bar.bottom, end: bar.margin + (rtl ? bar.left : bar.right) };
+  const railDock = useRailDock();
+  const barOnRight = railDock?.side === "right";
+  const place = rail
+    ? railDock?.frame
+    : { bottom: bar.bottom, end: bar.margin + (rtl ? bar.left : bar.right) };
   // The last place shown keeps its mark while the dock is away, so it returns where it left.
   // Taken up as the place changes, in the same render, so the new mark is never a frame late.
   const [marked, setMarked] = useState<DockPlace>(props.current ?? "NewTask");
@@ -212,6 +196,7 @@ function TabDock(props: {
     onPress: () => props.onSelect(thread ? "ThreadTabs" : "Tabs"),
     testID: "tab-dock-tabs",
   } as const;
+  if (place === undefined) return null;
   return (
     <Animated.View
       accessibilityElementsHidden={!props.visible}

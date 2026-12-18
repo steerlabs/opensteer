@@ -57,6 +57,9 @@ const streamingConfig = {
 /** Never allow native Markdown media loaders to fetch remote image URLs. */
 const blockRemoteImageSource = () => ({ uri: "" });
 
+/** The native block has already written the clipboard: this is `useCopy`'s tap of the hand. */
+const codeCopied = (): void => void Haptics.selectionAsync();
+
 function buildBaseMarkdownStyle(look: MarkdownLook, fontScale: number): MarkdownStyle {
   const reading = look === "reading";
   const trace = look === "trace";
@@ -241,14 +244,16 @@ export const Markdown = memo(function Markdown(props: {
 
   const renderers = useMemo(
     () => ({
-      code: (block: MarkdownCodeBlock) => (
-        <CodeBlock
-          excerpt={excerpt}
-          language={block.language || null}
-          selectable={selectable}
-          text={block.code}
-        />
-      ),
+      // Code is the native block's: its header, wrap toggle, copy and drawing near the screen only.
+      // A draft is prose rather than code, and the native header's copy cannot be taken off an
+      // excerpt, so those two are drawn here.
+      code: (block: MarkdownCodeBlock) => {
+        const draft = block.language === "draft";
+        if (!draft && !excerpt) return undefined;
+        return (
+          <OwnBlock draft={draft} excerpt={excerpt} selectable={selectable} text={block.code} />
+        );
+      },
       image: (block: MarkdownImageBlock) => {
         const source = classifyMarkdownImageSource(block.url);
         if (hasTranscriptImages && source.kind === "local") {
@@ -307,8 +312,9 @@ export const Markdown = memo(function Markdown(props: {
       <EnrichedMarkdownText
         containerStyle={styles.markdownContainer}
         copyLinksAs="label"
-        enableBlockContextMenu={selectable}
-        enableCodeBlockWrapToggle={false}
+        // A held block offers to copy it whole, which a bubble's own hold does and an excerpt cannot.
+        enableBlockContextMenu={selectable && !excerpt}
+        enableCodeBlockWrapToggle={selectable}
         enableLinkPreview={false}
         enableTaskListItemToggle={false}
         flavor="github"
@@ -322,6 +328,7 @@ export const Markdown = memo(function Markdown(props: {
         markdownStyle={markdownStyle}
         md4cFlags={md4cFlags}
         {...(handleLinkLongPress === undefined ? {} : { onLinkLongPress: handleLinkLongPress })}
+        onCopyPress={codeCopied}
         onLinkPress={handleLinkPress}
         onLinksChange={handleLinksChange}
         renderers={renderers}
@@ -375,20 +382,20 @@ export function CodeLines(props: {
 }
 
 /**
- * Code or a draft in a reading column, whose copy mark stands in the corner
- * because the column leaves no gutter. A draft is words a person will send as
- * their own, so it reads as words and wraps.
+ * A fence the native code block cannot stand for. A draft is words a person
+ * will send as their own, so it reads as words and wraps, its copy mark in the
+ * corner because the column leaves no gutter. An excerpt, draft or code, has no
+ * copy at all.
  */
-function CodeBlock(props: {
+function OwnBlock(props: {
+  readonly draft: boolean;
   readonly excerpt: boolean;
-  readonly language: string | null;
   readonly selectable: boolean;
   readonly text: string;
 }): ReactNode {
-  const draft = props.language === "draft";
   return (
     <View style={styles.block}>
-      {draft ? (
+      {props.draft ? (
         <SelectableText
           selectable={props.selectable}
           selectionColor={color.selectionHighlight}
@@ -401,7 +408,7 @@ function CodeBlock(props: {
       )}
       {props.excerpt ? null : (
         <View style={styles.blockCopy}>
-          <CopyMark accessibilityLabel={draft ? "Copy draft" : "Copy code"} text={props.text} />
+          <CopyMark accessibilityLabel="Copy draft" text={props.text} />
         </View>
       )}
     </View>
@@ -457,8 +464,7 @@ const styles = StyleSheet.create({
     fontFamily: monoFontFamily,
     fontSize: 13,
     lineHeight: 18,
-    paddingLeft: space[12],
-    paddingRight: 42,
+    paddingHorizontal: space[12],
     paddingVertical: space[10],
   },
   draftText: {
