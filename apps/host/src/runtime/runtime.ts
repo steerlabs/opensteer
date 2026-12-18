@@ -2082,6 +2082,7 @@ export async function createHostRuntime(
     let pluginHomeCalls: PluginHomeCalls | undefined;
     pluginService = new PluginService({
       databaseUrl: config.databaseUrl,
+      releaseVersion: config.webDistribution?.expectedHostVersion,
       ...(config.pluginEngineOldSpaceMb ? { engineOldSpaceMb: config.pluginEngineOldSpaceMb } : {}),
       dataDirectory,
       owner: "personal",

@@ -120,6 +120,7 @@ beforeEach(async (testContext) => {
   beforeFirstStep = undefined;
   afterCheck = undefined;
   service = new PluginService({
+    releaseVersion: "1.0.0",
     databaseUrl: clone.url,
     dataDirectory: directory,
     owner: "personal",
