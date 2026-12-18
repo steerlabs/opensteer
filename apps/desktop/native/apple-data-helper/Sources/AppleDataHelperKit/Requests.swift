@@ -67,25 +67,6 @@ struct DataRequestParams: Decodable {
   let grant: DataGrant
 }
 
-/// `data.invoke`: one operation of an app the helper serves, with the access
-/// the Host resolved and the contract it expects this build to have.
-///
-/// Kept for 0.1.998: a Home that predates `builtin-plugins-v1` invokes these
-/// apps this way. Removed after `host.integrations.invoke`.
-struct DataInvokeParams: Codable, Sendable, Equatable {
-  var scratchDirectory: String? = nil
-  let access: DataAccess
-  let arguments: [String: JSONValue]
-  let contract: String
-  let definitionId: String
-  let effect: DataEffect
-  let operation: String
-}
-
-struct DataInvokeResult: Encodable {
-  let value: JSONValue
-}
-
 struct IMessagePollParams: Decodable, Sendable {
   let accountId: String
   let after: IMessagePosition

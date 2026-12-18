@@ -6,7 +6,7 @@ import XCTest
 
 /// `Tests/Fixtures/apple-data-wire.json`: one realistic body per method and
 /// the error envelope, **encoded by the helper's own wire values**, and an
-/// answer for every operation of every app it serves.
+/// answer for every tool of every plugin it serves.
 ///
 /// The protocol package parses every entry with the matching zod schema, so
 /// neither end can change shape alone. Regenerate with:
@@ -16,9 +16,9 @@ final class HelperWireFixtureTests: XCTestCase {
   /// Encoded by `JSONEncoder`, so every number in the file is printed exactly
   /// as the helper prints it on the wire.
   private struct Fixture: Encodable {
-    /// Every operation of every app the helper serves: the contract and
-    /// effect this build compiled in, and an answer the helper's own rules
-    /// wrote, for the protocol package to hold to the catalog.
+    /// Every tool of every plugin the helper serves: its effect as this build
+    /// lists it, and an answer the helper's own rules wrote, which the repo's
+    /// tool-list test holds to the tool's output schema.
     let apps: [String: [String: AppOperation]]
     let error: AnyEncodable
     let requests: [String: JSONValue]
@@ -26,7 +26,6 @@ final class HelperWireFixtureTests: XCTestCase {
   }
 
   private struct AppOperation: Encodable {
-    let contract: String
     let effect: DataEffect
     let output: AnyEncodable
   }
@@ -134,17 +133,17 @@ final class HelperWireFixtureTests: XCTestCase {
       arguments: ContactsSearchArguments(cursor: nil, limit: 2, query: nil))
   }
 
-  /// Every compiled operation has its answer here, so an operation added to
-  /// the catalog cannot reach the helper without one.
+  /// Every tool the helper lists has its answer here, so a tool added to the
+  /// catalog cannot reach the helper without one.
   private static func apps() throws -> [String: [String: AppOperation]] {
     let outputs = try appOutputs()
     var apps: [String: [String: AppOperation]] = [:]
-    for (definitionId, operations) in DataContracts.operations {
-      for (name, compiled) in operations {
+    for (pluginId, tools) in BuiltinPlugins.standardTools {
+      for tool in tools {
         let output = try XCTUnwrap(
-          outputs[definitionId]?[name], "\(definitionId).\(name) needs an answer in the fixture")
-        apps[definitionId, default: [:]][name] = AppOperation(
-          contract: compiled.contract, effect: compiled.effect, output: AnyEncodable(output))
+          outputs[pluginId]?[tool.name], "\(pluginId).\(tool.name) needs an answer in the fixture")
+        apps[pluginId, default: [:]][tool.name] = AppOperation(
+          effect: tool.readOnly ? .read : .write, output: AnyEncodable(output))
       }
     }
     return apps
@@ -160,9 +159,6 @@ final class HelperWireFixtureTests: XCTestCase {
         grants: DataGrants(
           automation: .granted, calendars: .granted, contacts: .granted,
           fullDiskAccess: .granted, reminders: .denied)),
-      // A real page, written by the search the helper runs, so the protocol
-      // package can hold it to the catalog's output schema too.
-      "data.invoke": DataInvokeResult(value: try JSONValue(encoding: try contactsPage())),
     ]
 
     let channelResults: [String: any Encodable] = [
@@ -209,20 +205,6 @@ final class HelperWireFixtureTests: XCTestCase {
         "id": .number(9),
         "method": .string("data.request"),
         "params": .object(["grant": .string("contacts")]),
-      ]),
-      "data.invoke": .object([
-        "id": .number(10),
-        "method": .string("data.invoke"),
-        "timeoutMs": .number(20_000),
-        "params": .object([
-          "access": .string("read"),
-          "arguments": .object(["limit": .number(5), "query": .string("Ada")]),
-          "contract": .string(
-            DataContracts.operations["apple-contacts"]?["search_contacts"]?.contract ?? ""),
-          "definitionId": .string("apple-contacts"),
-          "effect": .string("read"),
-          "operation": .string("search_contacts"),
-        ]),
       ]),
       "imessage.poll": .object([
         "id": .number(11),
@@ -276,14 +258,6 @@ final class HelperWireFixtureTests: XCTestCase {
       case "data.request":
         XCTAssertEqual(try request.decodeParams(DataRequestParams.self).grant, .contacts)
         XCTAssertNil(request.timeoutMs)
-      case "data.invoke":
-        let params = try request.decodeParams(DataInvokeParams.self)
-        XCTAssertEqual(params.definitionId, "apple-contacts")
-        XCTAssertEqual(params.access, .read)
-        XCTAssertEqual(params.effect, .read)
-        XCTAssertEqual(
-          try JSONValue.object(params.arguments).decoded(as: ContactsSearchArguments.self),
-          ContactsSearchArguments(cursor: nil, limit: 5, query: "Ada"))
       case "imessage.poll":
         let params = try request.decodeParams(IMessagePollParams.self)
         XCTAssertEqual(
