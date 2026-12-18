@@ -253,6 +253,17 @@ export async function setPluginRule(
     await requirePersonalOwner(tx, owner);
     await lockAccessAskTasks(tx, owner, { pluginId });
     if ("kind" in edit) await lockPlugin(tx, owner, pluginId);
+    // An installation's rule is written beside the plugin's, and turning one back on turns the
+    // others off: its installations are locked in the global order, before its asks and settings.
+    if ("kind" in edit && edit.source.kind === "device")
+      await tx
+        .selectFrom("pluginServers")
+        .select("installationId")
+        .where("pluginId", "=", pluginId)
+        .where("retired", "=", false)
+        .orderBy("installationId")
+        .forNoKeyUpdate()
+        .execute();
     await lockAccessAsks(tx, owner, { pluginId });
     const stored = await tx
       .selectFrom("pluginAgentSettings")

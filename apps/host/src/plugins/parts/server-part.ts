@@ -1141,6 +1141,8 @@ export class ServerPart {
     let starterUnavailable = false;
     try {
       if (input) execution = await this.#admit(store.database, input, before.runnerId);
+      // Read before the mutation: its transaction holds this call's connection.
+      const deviceId = input ? undefined : await this.#options.deviceId(before.runnerId);
       const fence =
         !input || connected || (execution && execution.actor !== "person")
           ? await this.#fence(before.runnerId, before.descriptor.kind, input?.signal)
@@ -1189,7 +1191,7 @@ export class ServerPart {
                 type: "plugins.server.start",
                 pluginId: before.pluginId,
                 idempotencyKey: "reconcile",
-                deviceId: await this.#options.deviceId(before.runnerId),
+                deviceId: deviceId!,
               },
             });
             if (
