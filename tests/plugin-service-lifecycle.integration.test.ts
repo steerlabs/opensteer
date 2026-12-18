@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "kysely";
@@ -58,7 +58,7 @@ async function fixture(context: { onTestFinished(fn: () => unknown): void }) {
   };
   const home = await EngineHome.open(clone.url);
   context.onTestFinished(() => home.close());
-  return { url: clone.url, open, home };
+  return { url: clone.url, open, home, directory };
 }
 
 test("starts on first use for concurrent callers and stops when idle without losing a waiting execution", async (context) => {
@@ -144,3 +144,72 @@ test("starts at boot for a claimed scheduled run and stops once the engine has r
   });
   expect(stopped(pid!)).toBe(true);
 });
+
+const caches = async (directory: string) =>
+  (await readdir(directory)).filter((name) => name.startsWith("plugin-engine-cache-")).sort();
+
+test("a new release prunes ten old release caches", async (context) => {
+  const { open, directory } = await fixture(context);
+  for (let n = 0; n < 10; n++) {
+    await mkdir(join(directory, "plugin-engine-cache-" + String(n).padStart(64, "0")));
+  }
+  const current = await open({ releaseVersion: "2.0.0" });
+  await current.health({}, caller);
+  await vi.waitFor(async () => expect(await caches(directory)).toHaveLength(1));
+});
+
+test(
+  "only the engine holding the Home lock prunes old release caches, including on downgrade",
+  { timeout: 90_000 },
+  async (context) => {
+    const { open, directory } = await fixture(context);
+    const older = await open({ releaseVersion: "1.0.0" });
+    await older.health({}, caller);
+    await vi.waitFor(async () => expect(await caches(directory)).toHaveLength(1));
+    const [original] = await caches(directory);
+    const waiting = Promise.withResolvers<void>();
+    const newer = await open({
+      releaseVersion: "2.0.0",
+      onDiagnostic: (phase) => {
+        if (phase === "directory-wait") waiting.resolve();
+      },
+    });
+    const pending = newer.health({}, caller);
+    await deadline(waiting.promise, "Second engine did not wait for the Home lock");
+    const both = await caches(directory);
+    expect(both).toHaveLength(2);
+    expect(both).toContain(original);
+    expect((await older.health({}, caller)).pid).toBe(older.state().pid);
+    await older.close();
+    await pending;
+    await vi.waitFor(async () =>
+      expect(await caches(directory)).toEqual(both.filter((name) => name !== original)),
+    );
+    await newer.close();
+    const downgrade = await open({ releaseVersion: "1.0.0" });
+    await downgrade.health({}, caller);
+    await vi.waitFor(async () => expect(await caches(directory)).toEqual([original]));
+  },
+);
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "an old release cache that cannot be removed is reported without failing startup",
+  async (context) => {
+    const { open, directory } = await fixture(context);
+    const stale = join(directory, "plugin-engine-cache-" + "0".repeat(64));
+    await mkdir(stale);
+    await writeFile(join(stale, "entry"), "old");
+    await chmod(stale, 0o500);
+    context.onTestFinished(() => chmod(stale, 0o700));
+    const failures: string[] = [];
+    const service = await open({
+      releaseVersion: "2.0.0",
+      onDiagnostic: (phase, detail) => {
+        if (phase === "compile-cache-cleanup" && detail) failures.push(detail);
+      },
+    });
+    await service.health({}, caller);
+    await vi.waitFor(() => expect(failures).toHaveLength(1));
+    expect(await readdir(stale)).toEqual(["entry"]);
+  },
+);

@@ -46,7 +46,8 @@ import { isLocalProviderId, pluginNamespace, slugify } from "./provider-names.js
 import { holdEngineDirectory } from "./engine-ownership.js";
 import { folderSkills } from "apps/skills";
 import { oauthReviewDigest } from "./oauth-review.js";
-import { join } from "node:path";
+import { readdir, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as PgClient from "@effect/sql-pg/PgClient";
@@ -247,6 +248,18 @@ type Callback = <K extends PluginCallback>(
   input: z.infer<(typeof callbackOperations)[K]["input"]>,
   elicitation?: ElicitationHandler,
 ) => Effect.Effect<z.infer<(typeof callbackOperations)[K]["output"]>, Error>;
+
+async function pruneCompileCaches(directory: string, failed: () => void) {
+  const current = process.env.NODE_COMPILE_CACHE;
+  const root = dirname(directory);
+  const releaseCache = /^plugin-engine-cache-[a-f0-9]{64}$/u;
+  if (!current || dirname(current) !== root || !releaseCache.test(basename(current))) return;
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (entry.isDirectory() && releaseCache.test(entry.name) && entry.name !== basename(current))
+      await rm(join(root, entry.name), { recursive: true, force: true }).catch(failed);
+  }
+}
+
 export async function startEngine(
   config: EngineInit,
   callback: Callback,
@@ -259,6 +272,10 @@ export async function startEngine(
   // Before workerd opens anything in it: the directory is this process's until it exits.
   phase("directory");
   await holdEngineDirectory(config.directory, () => phase("directory-wait"));
+  // A replacement may already be loading its code. Only the owner can prune.
+  const cleanupFailed = () =>
+    phase("compile-cache-cleanup", "Could not clean up old plugin engine compile caches.");
+  void pruneCompileCaches(config.directory, cleanupFailed).catch(cleanupFailed);
   const scope = Scope.makeUnsafe();
   const services = Layer.mergeAll(
     NodeServices.layer,
