@@ -161,7 +161,7 @@ export function deviceCapabilities(input: DeviceCapabilitiesInput): DeviceCapabi
     entries.push(policyEntry("commands", shell.ready, { fixed, protected: fixed }));
   }
   if (agents) entries.push(policyEntry("agents", agents.ready, { fixed: input.main }));
-  const appsUsable = input.main ? allowed.apps : usable.apps;
+  // Built-in plugins follow the device and their own approval, independently of screen control.
   for (const app of input.apps) {
     if (app.definitionId === "macos-app" || isPhoneDisplayDefinitionId(app.definitionId)) continue;
     if (entries.some(({ id }) => id === app.definitionId)) continue;
@@ -177,7 +177,7 @@ export function deviceCapabilities(input: DeviceCapabilitiesInput): DeviceCapabi
       revocable: approval !== undefined,
       ...(approval ? { level: approval.access, approvalId: approval.approvalId } : {}),
       ...(detail ? { detail } : partial === "write-only" ? { detail: "Write-only" } : {}),
-      ...(!appsUsable
+      ...(!useOn
         ? off
         : input.unavailable
           ? availability(false)
