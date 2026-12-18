@@ -25,7 +25,7 @@ public final class HelperAppDelegate: NSObject, NSApplicationDelegate {
       // it still cannot be read.
       Task { try? await imessage.adoptEarlierRecords() }
       let service = HelperService(
-        plane: .standard(), imessage: imessage,
+        plane: .standard(), imessage: imessage, version: HelperIdentity.version,
         terminate: { NSApplication.shared.terminate(nil) })
       Task {
         await FullDiskAccessGrant.shared.whenGrantedAfterLaunch {

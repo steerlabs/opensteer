@@ -20,6 +20,11 @@ public enum HelperIdentity {
     development ? "com.opensteer.data.dev" : "com.opensteer.data"
   }
 
+  /// The app's release, which a plugin session reports as its server version.
+  static var version: String {
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+  }
+
   private static var support: URL {
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
       "Library/Application Support/Opensteer", isDirectory: true)

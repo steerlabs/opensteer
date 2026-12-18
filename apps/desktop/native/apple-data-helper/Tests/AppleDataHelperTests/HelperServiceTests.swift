@@ -40,6 +40,22 @@ private struct GatedProvider: DataProvider {
   }
 }
 
+/// Answers with what it was asked, and the folder it was lent.
+private struct EchoProvider: DataProvider {
+  func invoke(
+    operation: String, arguments: [String: JSONValue], budget: WorkBudget
+  ) async throws -> JSONValue {
+    .object(arguments)
+  }
+  func invoke(
+    operation: String, arguments: [String: JSONValue], scratchDirectory: String?, budget: WorkBudget
+  ) async throws -> JSONValue {
+    var answer = arguments
+    answer["scratch"] = scratchDirectory.map(JSONValue.string)
+    return .object(answer)
+  }
+}
+
 @MainActor
 private final class Client {
   private var descriptor: Int32
@@ -108,7 +124,8 @@ final class HelperServiceTests: XCTestCase {
 
   override func setUp() async throws {
     // Short, because a Unix socket path is.
-    folder = URL(fileURLWithPath: "/tmp/ad-\(UUID().uuidString.prefix(8))")
+    // Spelled without its symlink, which the helper refuses in a lent folder.
+    folder = URL(fileURLWithPath: "/private/tmp/ad-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     exits = 0
   }
@@ -124,8 +141,7 @@ final class HelperServiceTests: XCTestCase {
   private let contract = String(repeating: "c", count: 43)
 
   private func start(
-    providers: [String: any DataProvider] = [:], grants: FakeGrants = FakeGrants([:]),
-    respond: @escaping PluginMessageHandler = { _, _ in nil }
+    providers: [String: any DataProvider] = [:], grants: FakeGrants = FakeGrants([:])
   ) throws -> HelperService {
     let read = DataOperationContract(contract: contract, effect: .read)
     let service = HelperService(
@@ -138,7 +154,14 @@ final class HelperServiceTests: XCTestCase {
         clock: DataClock(timeZone: TimeZone(identifier: "UTC")!), account: { nil },
         outbox: MessagesOutbox(run: { _ in OsascriptOutcome(exitCode: 1) }),
         sendRecords: folder.appendingPathComponent("sends.json")),
-      respond: respond, now: { [weak self] in self?.clock ?? Date() },
+      tools: providers.mapValues { _ in
+        [
+          PluginTool(
+            name: "look", title: "Look", description: "Look at it.",
+            inputSchema: .object(["type": .string("object")]), readOnly: true)
+        ]
+      },
+      version: "1.2.3", now: { [weak self] in self?.clock ?? Date() },
       terminate: { [weak self] in self?.exits += 1 })
     try service.start(
       socketURL: folder.appendingPathComponent("ipc.sock"), verifier: PeerVerifier(rule: .sameUser))
@@ -242,30 +265,36 @@ final class HelperServiceTests: XCTestCase {
     XCTAssertEqual((reply?["error"] as? [String: String])?["code"], "failed")
   }
 
-  func testAPluginMessageReachesTheResponderAndANotificationAnswersNull() async throws {
-    _ = try start(respond: { params, _ in
-      guard case .object(let message) = params.message, let id = message["id"] else { return nil }
-      return .object([
-        "id": id, "jsonrpc": .string("2.0"),
-        "result": .object([
-          "plugin": .string(params.pluginId),
-          "scratch": params.scratchDirectory.map(JSONValue.string) ?? .null,
-        ]),
-      ])
-    })
-    let client = try connect()
-    try client.send(
-      1, "plugins.mcp",
-      [
-        "pluginId": "apple-messages", "scratchDirectory": "/private/run",
-        "message": ["jsonrpc": "2.0", "id": "a", "method": "ping"],
-      ])
+  private func mcp(
+    _ client: Client, _ id: Int, _ plugin: String, _ method: String, _ params: [String: Any]? = nil,
+    scratch: String? = nil
+  ) async throws -> [String: Any] {
+    var message: [String: Any] = ["jsonrpc": "2.0", "id": "m\(id)", "method": method]
+    message["params"] = params
+    var request: [String: Any] = ["pluginId": plugin, "message": message]
+    request["scratchDirectory"] = scratch
+    try client.send(id, "plugins.mcp", request)
     let reply = try await client.next()
-    let message = (reply?["result"] as? [String: Any])?["message"] as? [String: Any]
-    XCTAssertEqual(message?["id"] as? String, "a")
+    XCTAssertEqual(reply?["id"] as? Int, id)
+    let answer = try XCTUnwrap((reply?["result"] as? [String: Any])?["message"] as? [String: Any])
+    XCTAssertEqual(answer["id"] as? String, "m\(id)")
+    return answer
+  }
+
+  /// A plugin's whole session as a Home holds one: greeting, tools, a call and
+  /// the files it names.
+  func testAPluginSessionListsItsToolsAndCallsThem() async throws {
+    _ = try start(
+      providers: ["apple-messages": EchoProvider()],
+      grants: FakeGrants([.contacts: .granted]))
+    let client = try connect()
+    let hello = try await mcp(
+      client, 1, "apple-messages", "initialize",
+      ["protocolVersion": "2025-06-18", "capabilities": [:] as [String: Any]])
+    let greeting = try XCTUnwrap(hello["result"] as? [String: Any])
     XCTAssertEqual(
-      message?["result"] as? [String: String],
-      ["plugin": "apple-messages", "scratch": "/private/run"])
+      greeting["serverInfo"] as? [String: String], ["name": "apple-messages", "version": "1.2.3"])
+
     try client.send(
       2, "plugins.mcp",
       [
@@ -274,6 +303,50 @@ final class HelperServiceTests: XCTestCase {
       ])
     let silent = try await client.next()
     XCTAssertTrue((silent?["result"] as? [String: Any])?["message"] is NSNull)
+
+    let listed = try await mcp(client, 3, "apple-messages", "tools/list")
+    let tools = try XCTUnwrap((listed["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+    XCTAssertEqual(tools.map { $0["name"] as? String }, ["look"])
+
+    let scratch = folder.appendingPathComponent("run")
+    try FileManager.default.createDirectory(
+      at: scratch, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let called = try await mcp(
+      client, 4, "apple-messages", "tools/call",
+      ["name": "look", "arguments": ["q": "tea"]], scratch: scratch.path)
+    let result = try XCTUnwrap(called["result"] as? [String: Any])
+    XCTAssertNil(result["isError"])
+    XCTAssertEqual(
+      result["structuredContent"] as? [String: String], ["q": "tea", "scratch": scratch.path])
+  }
+
+  func testAMissingGrantIsAToolResultAndAnUnknownPluginAProtocolError() async throws {
+    _ = try start(
+      providers: ["apple-contacts": EchoProvider()],
+      grants: FakeGrants([.contacts: .requestable]))
+    let client = try connect()
+    let refused = try await mcp(client, 1, "apple-contacts", "tools/call", ["name": "look"])
+    let result = try XCTUnwrap(refused["result"] as? [String: Any])
+    XCTAssertEqual(result["isError"] as? Bool, true)
+    XCTAssertEqual(
+      (result["structuredContent"] as? [String: Any])?["error"] as? [String: String],
+      [
+        "code": "permission-required",
+        "message": "Reading Contacts needs macOS access to Contacts for Opensteer Apple Data.",
+      ])
+    let unknown = try await mcp(client, 2, "spotify", "tools/list")
+    XCTAssertEqual((unknown["error"] as? [String: Any])?["code"] as? Int, -32602)
+  }
+
+  /// What the helper lists is what its data plane runs, with the same effect.
+  func testEveryBuiltinToolIsAnOperationOfTheDataPlane() {
+    XCTAssertEqual(
+      BuiltinPlugins.standardTools.mapValues { tools in
+        Dictionary(uniqueKeysWithValues: tools.map { ($0.name, $0.readOnly) })
+      },
+      DataContracts.operations.mapValues { operations in
+        operations.mapValues { $0.effect == .read }
+      })
   }
 
   /// The person has switched Full Disk Access on; the helper goes so that the

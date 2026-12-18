@@ -22,7 +22,7 @@ const sharedToolsOutput = path.resolve(
 const macMessagesToolsOutput = path.resolve(
   fileURLToPath(
     new URL(
-      "../apps/desktop/native/computer-use/Resources/apple-messages-tools.json",
+      "../apps/desktop/native/apple-data-helper/Sources/AppleDataHelperKit/Resources/apple-messages-tools.json",
       import.meta.url,
     ),
   ),
@@ -212,7 +212,7 @@ Regenerates the catalog-derived Apple data contract and MCP tool tables compiled
 the Mac helper and iPhone pod:
   - packages/apple-data/Sources/OpensteerAppleData/Resources/contracts.json
   - packages/apple-data/Sources/OpensteerAppleData/Resources/tools.json
-  - apps/desktop/native/computer-use/Resources/apple-messages-tools.json
+  - apps/desktop/native/apple-data-helper/Sources/AppleDataHelperKit/Resources/apple-messages-tools.json
   - apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphoneContracts.generated.swift
   - apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphonePluginTools.generated.swift
 

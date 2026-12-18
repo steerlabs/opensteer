@@ -26,6 +26,7 @@ let package = Package(
         .product(name: "OpensteerAppleData", package: "apple-data"),
         .product(name: "MacOSSigning", package: "macos-signing"),
       ],
+      resources: [.embedInCode("Resources/apple-messages-tools.json")],
       swiftSettings: strictConcurrency
     ),
     .executableTarget(

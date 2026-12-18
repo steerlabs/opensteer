@@ -20,7 +20,7 @@ const sharedToolsUrl = new URL(
   import.meta.url,
 );
 const macMessagesToolsUrl = new URL(
-  "../apps/desktop/native/computer-use/Resources/apple-messages-tools.json",
+  "../apps/desktop/native/apple-data-helper/Sources/AppleDataHelperKit/Resources/apple-messages-tools.json",
   import.meta.url,
 );
 const iphoneToolsUrl = new URL(

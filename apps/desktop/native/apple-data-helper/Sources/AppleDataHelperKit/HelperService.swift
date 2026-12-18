@@ -3,10 +3,6 @@ import Foundation
 import MacOSSigning
 import OpensteerAppleData
 
-/// Answers one JSON-RPC message of a plugin, or null when it asks for none.
-typealias PluginMessageHandler =
-  @Sendable (PluginsMcpParams, WorkBudget) async throws -> JSONValue?
-
 /// The helper as one object: the connections, the calls under way, and when
 /// the process goes away again.
 ///
@@ -27,7 +23,8 @@ public final class HelperService: IPCServerDelegate {
 
   private let plane: DataPlane
   private let imessage: IMessageChannel
-  private let respond: PluginMessageHandler
+  private let tools: [String: [PluginTool]]
+  private let version: String
   private let now: () -> Date
   private let terminate: @MainActor () -> Void
 
@@ -47,15 +44,14 @@ public final class HelperService: IPCServerDelegate {
 
   init(
     plane: DataPlane, imessage: IMessageChannel,
-    respond: @escaping PluginMessageHandler = { _, _ in
-      throw HelperError(.unsupported, "This Mac's Opensteer does not serve that plugin.")
-    },
+    tools: [String: [PluginTool]] = BuiltinPlugins.standardTools, version: String,
     now: @escaping () -> Date = { Date() },
     terminate: @escaping @MainActor () -> Void
   ) {
     self.plane = plane
     self.imessage = imessage
-    self.respond = respond
+    self.tools = tools
+    self.version = version
     self.now = now
     self.terminate = terminate
   }
@@ -212,8 +208,14 @@ public final class HelperService: IPCServerDelegate {
         result: DataInvokeResult(value: try await plane.invoke(params, budget: budget)))
     case "plugins.mcp":
       let params = try request.decodeParams(PluginsMcpParams.self)
+      let responder = PluginMCPResponder(
+        host: BuiltinPlugins(plane: plane, tools: tools, budget: budget), serverVersion: version)
       return .success(
-        id: request.id, result: PluginsMcpResult(message: try await respond(params, budget)))
+        id: request.id,
+        result: PluginsMcpResult(
+          message: await responder.respond(
+            pluginId: params.pluginId, message: params.message,
+            scratchDirectory: params.scratchDirectory.map { URL(fileURLWithPath: $0) })))
     case "imessage.account":
       return .success(id: request.id, result: try await imessage.account())
     case "imessage.poll":
