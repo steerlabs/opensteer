@@ -60,7 +60,7 @@ import type { PluginElicit } from "./plugin-service.js";
 
 /**
  * Device data apps and local MCP servers as providers in the plugin tool namespace. Every listing
- * and call is read live from the device stack for the caller behind the engine's caller string;
+ * and call is read live from the device stack for the current caller;
  * nothing is cached, and a call goes only to the computer its provider names. A provider's tools
  * are always listed, from Opensteer's definitions or the list its last approved launch saved:
  * what keeps an agent from them now is one blocked marker, and an unreachable device is said by
