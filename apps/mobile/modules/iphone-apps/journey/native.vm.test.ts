@@ -101,7 +101,7 @@ class HostBridge {
   outcome: string | null = null;
   failure: Error | null = null;
   readonly observed: unknown[] = [];
-  lastInvoke: Record<string, unknown> | null = null;
+  lastCall: Record<string, unknown> | null = null;
   constructor(
     private readonly native: NativeLines,
     private readonly hostPort: number,
@@ -122,7 +122,11 @@ class HostBridge {
   }
   private async frame(channel: "primary" | "auxiliary", raw: string) {
     const frame = frameSchema.parse(JSON.parse(raw) as unknown);
-    if (frame.type === "host.integrations.invoke") this.lastInvoke = frame;
+    if (
+      frame.type === "host.integrations.mcp.message" &&
+      z.object({ method: z.literal("tools/call") }).safeParse(frame.message).success
+    )
+      this.lastCall = frame;
     this.observed.push({ channel, type: frame.type });
     if (frame.type === "host.error" || frame.type === "host.auxiliary.rejected") {
       throw new Error(`Host refused native Swift: ${raw}`);
@@ -232,7 +236,7 @@ suite.sequential("production Swift core against real Host and PostgreSQL", () =>
         throw new Error("Wrong enrollment answer");
       const descriptor = {
         bootId: `rbt_${randomUUID()}`,
-        capabilities: [],
+        capabilities: ["builtin-plugins-v1"],
         device: { form: "phone", platform: "ios" },
         modules: {
           integrations: { platform: "ios", protocolVersion: 2 },
@@ -457,14 +461,14 @@ suite.sequential("production Swift core against real Host and PostgreSQL", () =>
       });
       expect(lost.failure).toContain("did not confirm this");
       expect((await native.command({ command: "snapshot" })).fakeCalendarSaveCount).toBe(2);
-      const previousInvoke = bridge.lastInvoke;
-      expect(previousInvoke).not.toBeNull();
+      const previousCall = bridge.lastCall;
+      expect(previousCall).not.toBeNull();
       expect((await native.command({ command: "transport-lost" })).kind).toBe("detached");
       const stale = await native.command({
         command: "auxiliary",
-        frame: { ...previousInvoke, requestId: `stale-${randomUUID()}` },
+        frame: previousCall,
       });
-      expect(stale.kind).not.toBe("answer-dropped");
+      expect(stale.kind).toBe("no-answer");
       expect((await native.command({ command: "snapshot" })).fakeCalendarSaveCount).toBe(2);
       const approvalOutcome = bridge.outcome;
       const enrollmentFrames = bridge.observed;

@@ -230,36 +230,31 @@ final class FailureCasesTests: XCTestCase {
     XCTAssertNil(gate.currentFence)
   }
 
-  // F23-F34: admission, contract, permission and outcome rules are checked
-  // before a provider or OS prompt is reachable.
+  // F23-F34: admission, tool, permission and outcome rules are checked
+  // before a provider or OS prompt is reachable. Whether the caller may change
+  // things is the Home's decision, so the phone has no read-only refusal.
   func testF23UnknownAppOrOperationUnsupported() {
-    XCTAssertEqual(InvokeRules.validate(definitionId: "other", operation: "list", contract: "x", effect: .read, access: .read, permission: .granted), .unsupported)
-    XCTAssertEqual(InvokeRules.validate(definitionId: "apple-calendar", operation: "other", contract: "x", effect: .read, access: .read, permission: .granted), .unsupported)
-  }
-
-  func testF24ContractMismatchUnsupported() {
-    XCTAssertEqual(InvokeRules.validate(definitionId: "apple-calendar", operation: "list_calendars", contract: "wrong", effect: .read, access: .read, permission: .granted), .unsupported)
+    XCTAssertEqual(PluginRules.validate(definitionId: "other", operation: "list", effect: .read, permission: .granted), .unsupported)
+    XCTAssertEqual(PluginRules.validate(definitionId: "apple-calendar", operation: "other", effect: .read, permission: .granted), .unsupported)
   }
 
   func testF25EffectMismatchUnsupported() {
-    XCTAssertEqual(InvokeRules.validate(definitionId: "apple-calendar", operation: "list_calendars", contract: InvokeRules.contract("apple-calendar", "list_calendars")!, effect: .write, access: .readWrite, permission: .granted), .unsupported)
-  }
-
-  func testF26ReadAccessRefusesWrite() {
-    XCTAssertEqual(InvokeRules.validate(definitionId: "apple-calendar", operation: "create_event", contract: InvokeRules.contract("apple-calendar", "create_event")!, effect: .write, access: .read, permission: .granted), .readOnly)
+    XCTAssertEqual(PluginRules.validate(definitionId: "apple-calendar", operation: "list_calendars", effect: .write, permission: .granted), .unsupported)
+    XCTAssertEqual(PluginRules.validate(definitionId: "apple-calendar", operation: "create_event", effect: .read, permission: .granted), .unsupported)
+    XCTAssertNil(PluginRules.validate(definitionId: "apple-calendar", operation: "create_event", effect: .write, permission: .granted))
   }
 
   func testF27MissingPermissionNeverPrompts() {
-    XCTAssertEqual(InvokeRules.validate(definitionId: "apple-calendar", operation: "list_events", contract: InvokeRules.contract("apple-calendar", "list_events")!, effect: .read, access: .read, permission: .denied), .permissionRequired)
+    XCTAssertEqual(PluginRules.validate(definitionId: "apple-calendar", operation: "list_events", effect: .read, permission: .denied), .permissionRequired)
   }
 
   func testF28LimitedContactsIsReadyWithDetail() {
-    XCTAssertTrue(InvokeRules.permissionStatus(.limited, app: "apple-contacts").ready)
-    XCTAssertTrue(InvokeRules.permissionStatus(.limited, app: "apple-contacts").detail!.contains("Only the contacts chosen"))
+    XCTAssertTrue(PluginRules.permissionStatus(.limited, app: "apple-contacts").ready)
+    XCTAssertTrue(PluginRules.permissionStatus(.limited, app: "apple-contacts").detail!.contains("Only the contacts chosen"))
   }
 
   func testF29CalendarWriteOnlyIsNotReady() {
-    XCTAssertFalse(InvokeRules.permissionStatus(.writeOnly, app: "apple-calendar").ready)
+    XCTAssertFalse(PluginRules.permissionStatus(.writeOnly, app: "apple-calendar").ready)
   }
 
   func testF30ShortDeadlineDoesNotStartWrite() {
@@ -269,8 +264,8 @@ final class FailureCasesTests: XCTestCase {
   }
 
   func testF31ProviderErrorMapsWriteToUnknownReadToFailed() {
-    XCTAssertEqual(InvokeRules.providerError(effect: .write).code, .outcomeUnknown)
-    XCTAssertEqual(InvokeRules.providerError(effect: .read).code, .failed)
+    XCTAssertEqual(PluginRules.providerError(effect: .write).code, .outcomeUnknown)
+    XCTAssertEqual(PluginRules.providerError(effect: .read).code, .failed)
   }
 
   func testF32FifthInFlightRefused() {

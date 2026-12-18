@@ -7,7 +7,7 @@ public enum IphoneDispatchFailure: Error, Equatable, Sendable {
   case helper(HelperError)
 }
 
-/// The production invocation path shared by the MCP and legacy invoke fronts.
+/// The production path of every built-in plugin's tool call, which the MCP sessions drive.
 /// iOS supplies the real EventKit/Contacts actors; the non-simulator journey
 /// supplies explicitly fake OS actors.
 public final class IphoneDispatch: @unchecked Sendable {
@@ -51,7 +51,7 @@ public final class IphoneDispatch: @unchecked Sendable {
   }
 
   public func serves(_ definitionId: String) -> Bool {
-    InvokeRules.apps.contains(definitionId) && providers[definitionId] != nil
+    PluginRules.apps.contains(definitionId) && providers[definitionId] != nil
   }
 
   /// Registers a live MCP session token so admission and write-start can atomically
@@ -231,8 +231,8 @@ public final class IphoneDispatch: @unchecked Sendable {
     if requests[callId]?.ticket == ticket { requests.removeValue(forKey: callId) }
   }
 
-  /// Runs one built-in plugin tool call through the shared admission, permission,
-  /// effect, concurrency, and work-budget gates used by both MCP and invoke.
+  /// Runs one built-in plugin tool call through the admission, permission, effect,
+  /// concurrency, work-budget and write-fence gates.
   public func execute(
     callId: String,
     sessionId: String? = nil,
@@ -242,9 +242,7 @@ public final class IphoneDispatch: @unchecked Sendable {
     timeoutMs: Int,
     definitionId: String,
     operation: String,
-    contract: String? = nil,
     effect: DataEffect,
-    access: DataAccess? = nil,
     arguments: [String: JSONValue],
     permission: IphonePermission,
     deviceName: String
@@ -265,16 +263,14 @@ public final class IphoneDispatch: @unchecked Sendable {
     onWorkChange?()
     defer { forget(callId, ticket: ticket); onWorkChange?() }
 
-    if let refusal = InvokeRules.validate(definitionId: definitionId, operation: operation,
-      contract: contract, effect: effect, access: access, permission: permission) {
+    if let refusal = PluginRules.validate(definitionId: definitionId, operation: operation,
+      effect: effect, permission: permission) {
       guard gate.complete(ticket) else { return .failure(.dropped) }
       switch refusal {
       case .unsupported:
-        return .failure(.helper(HelperError(.unsupported, "This operation comes from a different Opensteer version.")))
-      case .readOnly:
-        return .failure(.helper(HelperError(.failed, "This app is read only.")))
+        return .failure(.helper(HelperError(.unsupported, "This operation is not supported.")))
       case .permissionRequired:
-        let status = InvokeRules.permissionStatus(permission, app: definitionId)
+        let status = PluginRules.permissionStatus(permission, app: definitionId)
         return .failure(.helper(HelperError(
           .permissionRequired,
           status.detail ?? "Allow this app in iPhone Settings.",
@@ -311,52 +307,9 @@ public final class IphoneDispatch: @unchecked Sendable {
       return .failure(.helper(error))
     } catch {
       guard gate.complete(ticket) else { return .failure(.dropped) }
-      let mapped = InvokeRules.providerError(effect: effect)
+      let mapped = PluginRules.providerError(effect: effect)
       let code: HelperErrorCode = mapped.code == .outcomeUnknown ? .outcomeUnknown : .failed
       return .failure(.helper(HelperError(code, mapped.message)))
-    }
-  }
-
-  /// Kept for 0.1.998: older Homes call built-in iPhone providers through `host.integrations.invoke`.
-  /// Removal order: Homes stop sending invoke to iPhones with `builtin-plugins-v1` first; drop
-  /// `run(_:fence:receivedAt:permission:deviceName:)` once no supported Home is 0.1.998 or older.
-  public func run(_ frame: [String: Any], fence: AuxiliaryFence, receivedAt: UInt64,
-    permission: IphonePermission, deviceName: String) async -> [String: Any]? {
-    guard let requestId = frame["requestId"] as? String, !requestId.isEmpty else { return nil }
-    let invoke: IphoneInvoke
-    do { invoke = try IphoneWire.invoke(frame, expected: fence) }
-    catch { return IphoneWire.error(fence, requestId: requestId, code: "invalid-arguments",
-      message: "These arguments could not be read.") }
-    let outcome = await execute(
-      callId: requestId,
-      fence: fence,
-      receivedAt: receivedAt,
-      timeoutMs: invoke.timeoutMs,
-      definitionId: invoke.definitionId,
-      operation: invoke.operation,
-      contract: invoke.contract,
-      effect: invoke.effect,
-      access: invoke.access,
-      arguments: invoke.arguments,
-      permission: permission,
-      deviceName: deviceName
-    )
-    switch outcome {
-    case .success(let value):
-      return IphoneWire.result(fence, requestId: requestId, value: value)
-    case .failure(.dropped):
-      return nil
-    case .failure(.invalidArguments(let message)):
-      return IphoneWire.error(fence, requestId: requestId, code: "invalid-arguments", message: message)
-    case .failure(.helper(let error)):
-      let code: String
-      switch error.code {
-      case .permissionRequired: code = "permission-required"
-      case .unsupported: code = "unsupported"
-      case .outcomeUnknown: code = "outcome-unknown"
-      default: code = "failed"
-      }
-      return IphoneWire.error(fence, requestId: requestId, code: code, message: error.message)
     }
   }
 }

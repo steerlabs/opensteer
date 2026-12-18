@@ -108,7 +108,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
       "deviceName": UIDevice.current.name, "enrollment": enrollment,
       "connection": connection, "retryAt": retryAt, "issue": issue.map(Self.issueCode),
       "issueMessage": issueMessage,
-      "permissions": Dictionary(uniqueKeysWithValues: InvokeRules.apps.map { ($0, (permissionStates[$0] ?? .notDetermined).rawValue) }),
+      "permissions": Dictionary(uniqueKeysWithValues: PluginRules.apps.map { ($0, (permissionStates[$0] ?? .notDetermined).rawValue) }),
       "locationAccuracy": locationAccuracy,
       "removedFrom": (try? storage?.removedFrom()).flatMap { $0 }.map {
         ["deploymentId": $0.deploymentId, "deploymentName": $0.deploymentName]
@@ -497,7 +497,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
   }
 
   func requestPermission(_ app: String) async throws -> String {
-    guard InvokeRules.apps.contains(app) else { throw IphoneRuntimeError.unsupported }
+    guard PluginRules.apps.contains(app) else { throw IphoneRuntimeError.unsupported }
     lock.lock(); let active = foreground; let authority = gate; let generation = gate?.generation; lock.unlock()
     guard active else { throw IphoneRuntimeError.notForeground }
     let state = await permissions.request(app)
@@ -986,14 +986,14 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
         let renewed = gate?.renew(fence: fence.tag, leaseSeconds: UInt64(max(0, Int(expiry.timeIntervalSince(now))))) ?? false
         lock.unlock()
         if !renewed { throw IphoneConnectionFailure(.hostUnreachable) }
-      // Kept for 0.1.998: older Homes invoke built-in iPhone providers with `host.integrations.invoke`
-      // and `host.integrations.cancel`. Removal order: Homes stop sending invoke frames to iPhones
-      // advertising `builtin-plugins-v1` first; drop these cases once no supported Home is 0.1.998.
+      // A Home from before `builtin-plugins-v1` still invokes these plugins and cancels what it
+      // invoked; it is told to update, and a cancel has nothing to stop.
       case "host.integrations.invoke":
-        Task { [weak self] in await self?.execute(frame, fence: fence, receivedAt: received.receivedAt,
-          generation: generation, session: session) }
+        if let requestId = frame["requestId"] as? String, !requestId.isEmpty {
+          try await send(IphoneWire.invokeRefused(fence, requestId: requestId), over: socket)
+        }
       case "host.integrations.cancel":
-        if let requestId = frame["requestId"] as? String { cancel(requestId) }
+        break
       case "host.integrations.mcp.open":
         let open = try IphoneWire.mcpOpen(frame, expected: fence)
         if let reply = handleMcpOpen(open, generation: generation, session: session) {
@@ -1083,28 +1083,6 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
       deviceName: name
     )
     if let reply, transportAlive(generation, session: expected) { try? await send(reply, over: socket) }
-  }
-
-  private func cancel(_ requestId: String) {
-    lock.lock(); let dispatcher = self.dispatcher; lock.unlock()
-    dispatcher?.cancel(requestId)
-  }
-
-  private func execute(_ frame: [String: Any], fence: AuxiliaryFence, receivedAt: UInt64,
-    generation: UInt64, session expected: URLSession) async {
-    lock.lock()
-    let socket = stream
-    let dispatcher = self.dispatcher
-    let live = gate?.generation == generation && gate?.currentFence == fence.tag &&
-      streamFence == fence && session === expected
-    let app = frame["definitionId"] as? String ?? ""
-    let permission = permissionStates[app] ?? .notDetermined
-    let name = identity?.name ?? "iPhone"
-    lock.unlock()
-    guard live, let socket, let dispatcher else { return }
-    let result = await dispatcher.run(frame, fence: fence, receivedAt: receivedAt,
-      permission: permission, deviceName: name)
-    if let result, transportAlive(generation, session: expected) { try? await send(result, over: socket) }
   }
 
   private func heartbeats(primary: URLSessionWebSocketTask, stream: URLSessionWebSocketTask,

@@ -9,46 +9,34 @@ public struct IphonePermissionStatus: Equatable {
   public let detail: String?
   public let remedy: String?
 }
-public enum InvokeRefusal: Equatable { case unsupported, readOnly, permissionRequired }
-public struct InvokeProviderError: Equatable {
+public enum PluginRefusal: Equatable { case unsupported, permissionRequired }
+public struct PluginProviderError: Equatable {
   public enum Code: String { case outcomeUnknown = "outcome-unknown", failed }
   public let code: Code
   public let message: String
 }
 
-/// Shared Apple stores preserve their Mac contracts; iPhone-only providers use
-/// a separate generated table so adding one never changes a Mac helper digest.
-public enum InvokeRules {
+/// What the plugins that come with the iPhone are, and when each may run. Each
+/// plugin's operations are its tools, as this build lists them; a tool that is
+/// not read only is a change.
+public enum PluginRules {
   public static let apps = ["apple-calendar", "apple-contacts", "apple-reminders", "iphone-location", "iphone-photos"]
-  public static func operations(_ definitionId: String) -> [String: DataOperationContract] {
-    guard apps.contains(definitionId) else { return [:] }
-    return DataContracts.operations[definitionId] ?? IphoneContracts.operations[definitionId] ?? [:]
-  }
-  /// Kept for 0.1.998: contract digests are checked only on the invoke path; MCP serves generated
-  /// tool lists directly. Removal order: Homes stop sending invoke to iPhones with
-  /// `builtin-plugins-v1` first; remove contract digests once no supported Home is 0.1.998 or older.
-  public static func contract(_ definitionId: String, _ operation: String) -> String? {
-    guard apps.contains(definitionId) else { return nil }
-    return operations(definitionId)[operation]?.contract
-  }
-  public static func effect(_ definitionId: String, _ operation: String) -> DataEffect? {
-    guard apps.contains(definitionId) else { return nil }
-    return operations(definitionId)[operation]?.effect
-  }
   public static func tools(for pluginId: String) -> [PluginTool]? {
     guard apps.contains(pluginId) else { return nil }
     return PluginTools.tools(for: pluginId) ?? IphonePluginTools.tools[pluginId]
   }
-  /// Validates one operation call against the phone's rules.
-  /// Kept for 0.1.998: `contract` and `access` are invoke-only (MCP passes `nil` for both because
-  /// the device reports its own tools and the Home enforces write authorization). Removal order:
-  /// drop `contract` and `access` once no supported Home sends `host.integrations.invoke`.
-  public static func validate(definitionId: String, operation: String, contract: String? = nil,
-    effect: DataEffect, access: DataAccess? = nil, permission: IphonePermission) -> InvokeRefusal? {
-    guard apps.contains(definitionId), let implemented = operations(definitionId)[operation],
-      implemented.effect == effect else { return .unsupported }
-    if let contract, implemented.contract != contract { return .unsupported }
-    if let access, effect == .write && access != .readWrite { return .readOnly }
+  /// Each operation of the app and whether it changes something, in the order its tools list them.
+  public static func operations(_ definitionId: String) -> [(name: String, effect: DataEffect)] {
+    (tools(for: definitionId) ?? []).map { ($0.name, $0.readOnly ? .read : .write) }
+  }
+  public static func effect(_ definitionId: String, _ operation: String) -> DataEffect? {
+    operations(definitionId).first { $0.name == operation }?.effect
+  }
+  /// Validates one tool call against the phone's rules. The Home decided whether the caller may
+  /// change things; this checks the tool is one this build has, and that iOS allows the app.
+  public static func validate(definitionId: String, operation: String, effect: DataEffect,
+    permission: IphonePermission) -> PluginRefusal? {
+    guard self.effect(definitionId, operation) == effect else { return .unsupported }
     if !permissionStatus(permission, app: definitionId).ready { return .permissionRequired }
     return nil
   }
@@ -93,9 +81,9 @@ public enum InvokeRules {
       return IphonePermissionStatus(ready: false, detail: detail, remedy: remedy)
     }
   }
-  public static func providerError(effect: DataEffect) -> InvokeProviderError {
+  public static func providerError(effect: DataEffect) -> PluginProviderError {
     effect == .write
-      ? InvokeProviderError(code: .outcomeUnknown, message: "The request may already have taken effect.")
-      : InvokeProviderError(code: .failed, message: "This iPhone could not complete that request.")
+      ? PluginProviderError(code: .outcomeUnknown, message: "The request may already have taken effect.")
+      : PluginProviderError(code: .failed, message: "This iPhone could not complete that request.")
   }
 }
