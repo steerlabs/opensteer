@@ -5,7 +5,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 (an Auto answer that differs is shown beside it), (c) a connected agent with `everything`,
 (d) a connected agent with a selected grant. `nf`: not found.
 
-## Tasks, inputs, Requests (31)
+## Tasks, inputs, Requests (32)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -14,6 +14,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `thread.icon.set` | task ← `threadId` | preference | now | now | now | now | `commands.setThreadIcon` takes no authority (`server.ts:1893`) |
 | `thread.sendMessage` | task ← `threadId` | widen-self | now | now | now | now | `connection` with selected grant: own lineage only |
 | `thread.inputQueue.resume` | task queue ← `threadId` (+ who paused it, stored) | widen-self | now | now | now | now | X11: the inputs it releases run in the task's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
+| `thread.limitRecovery.set` | task usage-limit recovery ← `threadId` | widen-self | now | now | now | now | X11: lets a stopped task go on, now or at its reset, in that task's lineage |
 | `thread.input.steer` | waiting input ← `threadId`,`messageId` | widen-self | now | now | now | now | ; X11: the input steers the running Run, in that Run's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.input.cancel` | waiting input ← `messageId` | narrow | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.input.move` | waiting input ← `messageId` | preference | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
@@ -41,7 +42,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `attachment.upload.create` | an upload slot for the person's client ← name, size | person-view | nf | nf | nf | nf | bytes arrive on the session-bound binary route; agents pass files by path |
 | `attachment.upload.discard` | same ← `attachmentId` | person-view | nf | nf | nf | nf |  |
 
-## Settings and defaults (6)
+## Settings and defaults (7)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -50,6 +51,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `viewer.quietTasks.update` | quiet-task days | preference | now | ask | now | nf | `admin-svc:342` |
 | `viewer.name.update` | the owner's display name | identity | ask | ask | ask | nf | refused today (`admin-svc:135-137`) |
 | `settings.idleCompaction.set` | Claude idle compaction policy | preference | now | ask | now | nf | the shared settings read returns the policy after the write |
+| `settings.usageLimitRecovery.set` | usage-limit auto-resume policy | preference | now | ask | now | nf | persists the global usage-limit auto-resume preference and reconciles waiting tasks |
 | `notification.preview.register` | this client's notification key ← `installationId`,`keyId` + session | person-view | nf | nf | nf | nf | device key of the person's own client |
 
 ## Engines (14)

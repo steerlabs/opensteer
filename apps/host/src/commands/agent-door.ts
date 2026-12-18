@@ -70,6 +70,7 @@ export type AgentThreads = Pick<
   | "write"
   | "sendMessage"
   | "resume"
+  | "setLimitRecovery"
   | "steer"
   | "cancel"
   | "move"
@@ -93,6 +94,7 @@ const agentThreadTypes: ReadonlySet<CommandType> = new Set([
   "thread.done.set",
   "thread.sendMessage",
   "thread.inputQueue.resume",
+  "thread.limitRecovery.set",
   "thread.input.steer",
   "thread.input.cancel",
   "thread.input.move",
@@ -238,6 +240,8 @@ async function threadCommand(
       return threads.sendMessage(agent, command, undefined, door);
     case "thread.inputQueue.resume":
       return { ...(await threads.resume(agent, command, door)), type: command.type };
+    case "thread.limitRecovery.set":
+      return { ...(await threads.setLimitRecovery(agent, command, door)), type: command.type };
     case "thread.input.steer":
       return { ...(await threads.steer(agent, command, undefined, door)), type: command.type };
     case "thread.input.cancel":

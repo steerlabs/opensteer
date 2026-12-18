@@ -1804,8 +1804,7 @@ describe("RequestSheetScreen opened from a link", () => {
   async function open(
     requestId: string,
     refreshing = false,
-    signIn: boolean | "signed-out" | "usage-limit" = false,
-    resumesAt?: string,
+    signIn: boolean | "signed-out" = false,
   ) {
     const host = new MockHostClient({ latencyMs: 0 });
     await host.load();
@@ -1823,7 +1822,7 @@ describe("RequestSheetScreen opened from a link", () => {
       const type = "harness.authentication.begin";
       const { reviewedRevision, ...request } = (await host.readRequest(threadId, requestId))!;
       const pending =
-        signIn === "signed-out" || signIn === "usage-limit"
+        signIn === "signed-out"
           ? {
               ...request,
               kind: "person.question",
@@ -1838,7 +1837,6 @@ describe("RequestSheetScreen opened from a link", () => {
                 mode: "account-link",
                 subjectKind: "home-auth",
                 authReason: signIn,
-                ...(resumesAt ? { resumesAt } : {}),
                 harnessInstanceId: account.id,
                 externalAction: {
                   kind: "sign-in-engine",
@@ -2008,17 +2006,6 @@ describe("RequestSheetScreen opened from a link", () => {
     await click("Check again");
     await vi.waitFor(() => expect(container.textContent).toContain("Still signed out."));
     expect(refresh).toHaveBeenCalledTimes(2);
-  });
-
-  it("says when the Home continues a task paused by a usage limit, and offers to stop it", async () => {
-    const at = new Date(Date.now() + 3 * 60 * 60 * 1_000);
-    const { container } = await open(settled, false, "usage-limit", at.toISOString());
-    const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-    await vi.waitFor(() => expect(container.textContent).toContain("Continues automatically"));
-    expect(container.textContent).toContain(time.format(at));
-    expect(container.textContent).toContain("Don’t continue");
-    expect(container.textContent).not.toContain("Check again");
-    expect(container.textContent).not.toContain("Sign in");
   });
 
   it("opens an account request as a step of the link sheet and returns to it without presenting another modal", async () => {

@@ -14,7 +14,6 @@ import {
   removedDeviceForId,
   removedDeviceLabel,
   threadPlacementOptions,
-  type ExecutionSelection,
   type HostClient,
   type ThreadPlacementOption,
 } from "@opensteer/client/host";
@@ -67,7 +66,7 @@ export interface UnifiedRequestBodyProps {
 }
 
 /**
- * A task its AI account could not run: signed out, or out of usage. The sheet's title says which;
+ * A task whose AI account is signed out. The sheet's title says which account;
  * `pausedTaskView` says the one line under it and the ways forward, each one pill.
  */
 export function PausedTaskBody(props: {
@@ -75,13 +74,11 @@ export function PausedTaskBody(props: {
   readonly hostClient: HostClient;
   readonly pendingId: string | null;
   readonly request: Request;
-  /** A `home-auth` settlement: the account the task could not run on, and why. */
+  /** A `home-auth` settlement: the signed-out account the task could not run on. */
   readonly settlement: RequestSettlement;
   readonly onDecline: () => void;
   /** This client's own sign-in for the account; absent where none can run. */
   readonly onSignIn?: () => void;
-  /** Moves the task to an account with capacity; the Home continues it once moved. */
-  readonly onSwitchAccount: (selection: ExecutionSelection) => Promise<void>;
   /**
    * Reads the account again, for a sign-in made outside Opensteer; answers whether it was read,
    * a failure having been shown already.
@@ -104,7 +101,7 @@ export function PausedTaskBody(props: {
     settlement: props.settlement,
     thread,
   });
-  const { checkAgain, switchTo } = view;
+  const { checkAgain } = view;
   const blocked = !canRespond || pendingId !== null;
   return (
     <View style={styles.container}>
@@ -119,15 +116,6 @@ export function PausedTaskBody(props: {
             disabled={blocked}
             label={view.signIn.buttonLabel}
             onPress={props.onSignIn}
-            tone="primary"
-          />
-        ) : null}
-        {switchTo ? (
-          <AnswerPill
-            busy={pendingId === "paused-switch"}
-            disabled={blocked}
-            label={`Switch to ${switchTo.accountName}`}
-            onPress={() => void props.onSwitchAccount(switchTo.selection)}
             tone="primary"
           />
         ) : null}

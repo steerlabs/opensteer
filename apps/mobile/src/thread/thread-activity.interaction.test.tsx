@@ -25,6 +25,7 @@ import { Message, TranscriptGroupRow, WorkingIndicator } from "./transcript.js";
 
 // The indicator is drawn by the real component with DOM hosts; the platform
 // primitives and animation drivers are outside this check.
+vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
 vi.mock("react-native", () => ({

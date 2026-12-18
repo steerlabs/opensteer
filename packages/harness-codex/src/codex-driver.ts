@@ -71,6 +71,8 @@ import {
   canonicalModelReference,
   createId,
   harnessSessionBrokenFailureCode,
+  CHATGPT_USAGE_LIMIT_CODE,
+  CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
   harnessUsageLimitFailureCode,
   heldToolCallTimeoutMs,
   normalizeToolOutput,
@@ -3933,15 +3935,19 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     try {
       this.#endNodes(active);
       this.#publishUsage(active);
+      const code = codexErrorCode(error);
+      const message =
+        this.#server?.client.redactDiagnostic(error.message) ??
+        redactNetworkCredentials(
+          error.message,
+          networkCredentialSecrets(this.#context.environment),
+        );
+      const providerCode = codexProviderFailureCode(error, message);
       this.#publish(
         runFailedEvent({
-          code: codexErrorCode(error),
-          message:
-            this.#server?.client.redactDiagnostic(error.message) ??
-            redactNetworkCredentials(
-              error.message,
-              networkCredentialSecrets(this.#context.environment),
-            ),
+          code,
+          message,
+          ...(providerCode ? { providerCode } : {}),
           retryable: error.retryable,
         }),
       );
@@ -6727,6 +6733,27 @@ const codexModelProgressStartItems = new Set([
   "subAgentActivity",
 ]);
 
+function codexProviderFailureCode(error: OpensteerError, message: string): string | undefined {
+  if (
+    message.includes(CHATGPT_WORKSPACE_USAGE_LIMIT_CODE) ||
+    /workspace(?:'s|’s)? limit for using (?:your )?chatgpt/iu.test(message)
+  ) {
+    return CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
+  }
+  if (
+    message.includes(CHATGPT_USAGE_LIMIT_CODE) ||
+    /subscription sharing usage limit/iu.test(message)
+  ) {
+    return CHATGPT_USAGE_LIMIT_CODE;
+  }
+  const codexError = error.details?.codexError;
+  const variant =
+    typeof codexError === "object" && codexError !== null
+      ? codexErrorVariant((codexError as JsonObject).codexErrorInfo)
+      : undefined;
+  return variant === codexUsageLimitError ? CHATGPT_USAGE_LIMIT_CODE : undefined;
+}
+
 function codexErrorCode(error: OpensteerError): string {
   const codexError = error.details?.codexError;
   const variant =
@@ -6734,6 +6761,13 @@ function codexErrorCode(error: OpensteerError): string {
       ? codexErrorVariant((codexError as JsonObject).codexErrorInfo)
       : undefined;
   if (variant) return variant === codexUsageLimitError ? harnessUsageLimitFailureCode : variant;
+  if (
+    error.message.includes(CHATGPT_USAGE_LIMIT_CODE) ||
+    error.message.includes(CHATGPT_WORKSPACE_USAGE_LIMIT_CODE) ||
+    /subscription sharing usage limit/iu.test(error.message)
+  ) {
+    return harnessUsageLimitFailureCode;
+  }
   return error.code === "harness_error" ? "codex_harness_error" : error.code;
 }
 

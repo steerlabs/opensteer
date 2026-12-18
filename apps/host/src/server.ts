@@ -2892,6 +2892,12 @@ export async function createHostServer(
           type: command.type,
         };
 
+      case "thread.limitRecovery.set":
+        return {
+          ...(await threadService.setLimitRecovery({ kind: "person", userId }, command)),
+          type: command.type,
+        };
+
       case "thread.stop.recheck":
         return {
           ...(await threadService.recheckThreadStop(
@@ -4260,6 +4266,7 @@ export function advertisedCapabilities(
     "task-arrangement-v1",
     "task-groups-v1",
     "task-group-order-v1",
+    "usage-limit-recovery-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
     "iphone-apps-v1",

@@ -4066,16 +4066,17 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#cancelPendingRequests("Claude Run ended before the user responded", "run-ended");
     active.nodes.endAll();
     this.#publishUsage(active);
+    const usageLimit = "category" in error && error.category === "usage_limit";
     this.#publish(
       runFailedEvent({
-        code:
-          "category" in error && error.category === "usage_limit"
-            ? harnessUsageLimitFailureCode
-            : error.code === "harness_error"
-              ? "claude_harness_error"
-              : error.code,
+        code: usageLimit
+          ? harnessUsageLimitFailureCode
+          : error.code === "harness_error"
+            ? "claude_harness_error"
+            : error.code,
         message: sanitizeErrorMessage(error.message, active.environment, maxErrorMessageBytes),
         retryable: error.retryable,
+        ...("resetAt" in error && error.resetAt ? { usageLimitResetAt: error.resetAt } : {}),
       }),
     );
   }

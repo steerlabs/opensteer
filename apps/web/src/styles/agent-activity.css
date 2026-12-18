@@ -1184,9 +1184,13 @@ button.computer-now__where:focus-visible .computer-now__action {
   color: var(--muted-dim);
 }
 
-.turn-notice__icon .icon {
+.turn-notice__icon :is(.icon, .provider-logo) {
   width: 15px;
   height: 15px;
+}
+
+.turn-notice__icon .provider-logo {
+  color: var(--text-soft);
 }
 
 .turn-notice__body {
@@ -1196,6 +1200,18 @@ button.computer-now__where:focus-visible .computer-now__action {
   gap: var(--space-2);
   min-width: 0;
   padding-block: 2px;
+}
+
+/* What a title names, ahead of what it says of it. */
+.turn-notice__subject {
+  color: var(--text-soft);
+  font-weight: var(--weight-medium);
+}
+
+.turn-notice__error {
+  margin: 0;
+  color: var(--red-text);
+  font-size: var(--text-md);
 }
 
 .turn-notice__message {

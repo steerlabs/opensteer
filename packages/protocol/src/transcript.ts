@@ -27,6 +27,7 @@ import {
   RequestIdSchema,
   RunAttemptIdSchema,
   RunIdSchema,
+  HarnessInstanceIdSchema,
   TabIdSchema,
   ThreadIdSchema,
   UserIdSchema,
@@ -187,6 +188,8 @@ export const TranscriptItemSchema = z.discriminatedUnion("kind", [
     stopConfirmedAt: z.iso.datetime().optional(),
     usage: RunUsageViewSchema.optional(),
     failure: RunFailureViewSchema.optional(),
+    /** The AI account a Run stopped by a usage limit ran on; the task may have moved since. */
+    harnessInstanceId: HarnessInstanceIdSchema.optional(),
     retry: RunRetryViewSchema.optional(),
   }),
   z.object({

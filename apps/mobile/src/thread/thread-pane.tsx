@@ -32,6 +32,7 @@ import {
   passwordsSetupOffer,
   incomingTranscriptMessages,
   observedPosition,
+  placementAccountTitle,
   removedDeviceForEnvironment,
   removedDeviceLabel,
   showTaskComputerLabel,
@@ -49,7 +50,9 @@ import {
   transcriptVoice,
   turnFolds,
   turnWords,
+  usageLimitAlternative,
   usageLimitNotice,
+  usageLimitRecoverySelection,
   visibleTranscript,
   withoutOwnAssignment,
   type HostClient,
@@ -68,7 +71,13 @@ import {
 import { computerUseNowSummary, threadComputerUseNow } from "@opensteer/client/integrations";
 import type { BrowserPageContentPart, TabId } from "@opensteer/core";
 import { taskComputerRemovedSentence } from "@opensteer/core";
-import { useClientConnection, useHostSelector, useWaitingInputs } from "@opensteer/client/react";
+import {
+  ActiveUsageLimitContext,
+  useClientConnection,
+  useHostSelector,
+  useUsageLimitRecovery,
+  useWaitingInputs,
+} from "@opensteer/client/react";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { conversationActions } from "./conversation-actions.js";
 import {
@@ -1241,6 +1250,81 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     },
     [onOpenThread, threadId],
   );
+  // Access capabilities follow the engine that will enforce them.
+  const placements = useMemo(
+    () => threadPlacementOptions(snapshot.environments, snapshot.harnesses),
+    [snapshot.environments, snapshot.harnesses],
+  );
+  const placement =
+    placements.find((option) => option.harnessInstanceId === thread?.harnessInstanceId) ?? null;
+  const limitRecovery = useUsageLimitRecovery({
+    entries,
+    hasPendingRequest: dockableRequests.some(({ status }) => status === "pending"),
+    heldCount: held ? inputQueue!.items.length : 0,
+    placements,
+    thread,
+  });
+  const usageAlternative = useMemo(
+    () => (thread === null ? null : usageLimitAlternative(placements, thread)),
+    [placements, thread],
+  );
+  const threadRuns = useMemo(
+    () => threadDetail.runQueue.filter((run) => run.threadId === threadId),
+    [threadDetail.runQueue, threadId],
+  );
+  const usageAlternativeBlocked = !canRespond || mutationOwner !== null || threadRuns.length > 0;
+  const usageLimit = useMemo(
+    () =>
+      limitRecovery !== null && !voiceThread && endedMessage === null
+        ? {
+            canRespond,
+            model: limitRecovery,
+            switchAccount:
+              usageAlternative && thread
+                ? {
+                    disabled: usageAlternativeBlocked,
+                    run: async () => {
+                      const claim = mutationGate.acquire("settings");
+                      if (claim === null) return;
+                      const { harnessInstanceId, modelSelection } = usageLimitRecoverySelection(
+                        usageAlternative,
+                        thread.modelSelection,
+                      );
+                      await hostClient
+                        .updateThreadExecution(threadId, { harnessInstanceId, modelSelection })
+                        .finally(() => mutationGate.release(claim));
+                    },
+                    title: placementAccountTitle(usageAlternative),
+                  }
+                : null,
+          }
+        : null,
+    [
+      canRespond,
+      endedMessage,
+      hostClient,
+      limitRecovery,
+      mutationGate,
+      thread,
+      threadId,
+      usageAlternative,
+      usageAlternativeBlocked,
+      voiceThread,
+    ],
+  );
+  const heldByLimit = usageLimit?.model.holdsMessages === true;
+  const usageNotice = useMemo(
+    () =>
+      thread === null || viewerUserId === null || usageLimit !== null
+        ? null
+        : usageLimitNotice({
+            entries,
+            placements,
+            scope: { deploymentId, userId: viewerUserId },
+            selection: thread,
+          }),
+    [deploymentId, entries, placements, thread, usageLimit, viewerUserId],
+  );
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<TranscriptItem>) =>
       item.kind === "working" ? (
@@ -1415,7 +1499,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           local={local.afterQueue}
           onOpenThread={props.onOpenThread}
           paused={inputQueue?.paused ?? false}
-          resumable={held && canRespond && endedMessage === null}
+          resumable={held && !heldByLimit && canRespond && endedMessage === null}
           threadId={threadId}
           transcript={withOutbox}
           viewerUserId={viewerUserId}
@@ -1431,6 +1515,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       canRespond,
       endedMessage,
       held,
+      heldByLimit,
       hostClient,
       local.afterQueue,
       withOutbox,
@@ -1664,33 +1749,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     [dragging, earlierState, loadEarlier, scrolling],
   );
 
-  // Access capabilities follow the engine that will enforce them.
-  const placements = useMemo(
-    () => threadPlacementOptions(snapshot.environments, snapshot.harnesses),
-    [snapshot.environments, snapshot.harnesses],
-  );
-  const placement =
-    placements.find((option) => option.harnessInstanceId === thread?.harnessInstanceId) ?? null;
-  // A task paused by its usage limit says so, and when it continues, in its own request; the
-  // line under the composer would only say it twice.
-  const pausedByUsage = threadDetail.requests.some(
-    ({ settlement, status }) =>
-      status === "pending" &&
-      settlement?.subjectKind === "home-auth" &&
-      settlement.authReason === "usage-limit",
-  );
-  const usageNotice = useMemo(
-    () =>
-      thread === null || viewerUserId === null || pausedByUsage
-        ? null
-        : usageLimitNotice({
-            entries,
-            placements,
-            scope: { deploymentId, userId: viewerUserId },
-            selection: thread,
-          }),
-    [deploymentId, entries, pausedByUsage, placements, thread, viewerUserId],
-  );
   const openSettings = useCallback(
     (conversation?: boolean) =>
       navigation.navigate("ThreadSettings", {
@@ -1776,50 +1834,52 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     <View onTouchStart={composerMenu.held ? composerMenu.settle : undefined} style={styles.body}>
       {/* Rows and footer open the files messages carry through this Thread's own client. */}
       <TranscriptHostClientContext value={hostClient}>
-        <MessageDeliveryContext value={deliveryControls}>
-          <ScrollEdgeSurface enabled={companion === null}>
-            <TranscriptList
-              automaticallyAdjustsScrollIndicatorInsets={false}
-              contentInsetAdjustmentBehavior="never"
-              clearance={clearance}
-              contentTop={
-                headerClearance +
-                pageInset +
-                space[12] +
-                (companion === null && snapshot.connectionInterrupted ? pillRowClearance : 0)
-              }
-              indicatorTop={headerClearance + pageInset}
-              paddingLeft={sides.paddingLeft}
-              paddingRight={sides.paddingRight}
-              data={items}
-              keyboardDismissMode="interactive"
-              keyboardShouldPersistTaps="handled"
-              keyExtractor={transcriptItemKey}
-              ListFooterComponent={listFooter}
-              ListEmptyComponent={listEmpty}
-              ListHeaderComponent={listHeader}
-              // Paging upward inserts entries above what is being read; this is
-              // what keeps the reader's place instead of jumping them to the top.
-              maintainVisibleContentPosition={transcriptPosition}
-              onContentSizeChange={onContentSizeChange}
-              onLayout={onListLayout}
-              onMomentumScrollBegin={onMomentumScrollBegin}
-              onMomentumScrollEnd={onMomentumScrollEnd}
-              onScroll={handleScroll}
-              onViewableItemsChanged={onVisibleItems}
-              onScrollBeginDrag={onScrollBeginDrag}
-              onScrollEndDrag={onEndDrag}
-              onScrollToIndexFailed={onScrollToIndexFailed}
-              onTouchCancel={onEndDrag}
-              listRef={listRef}
-              renderItem={renderItem}
-              renderScrollComponent={renderScroll}
-              // The pill and the load-earlier trigger both read scroll position, so
-              // the list reports it every frame rather than every fourth one.
-              scrollEventThrottle={16}
-            />
-          </ScrollEdgeSurface>
-        </MessageDeliveryContext>
+        <ActiveUsageLimitContext value={usageLimit}>
+          <MessageDeliveryContext value={deliveryControls}>
+            <ScrollEdgeSurface enabled={companion === null}>
+              <TranscriptList
+                automaticallyAdjustsScrollIndicatorInsets={false}
+                contentInsetAdjustmentBehavior="never"
+                clearance={clearance}
+                contentTop={
+                  headerClearance +
+                  pageInset +
+                  space[12] +
+                  (companion === null && snapshot.connectionInterrupted ? pillRowClearance : 0)
+                }
+                indicatorTop={headerClearance + pageInset}
+                paddingLeft={sides.paddingLeft}
+                paddingRight={sides.paddingRight}
+                data={items}
+                keyboardDismissMode="interactive"
+                keyboardShouldPersistTaps="handled"
+                keyExtractor={transcriptItemKey}
+                ListFooterComponent={listFooter}
+                ListEmptyComponent={listEmpty}
+                ListHeaderComponent={listHeader}
+                // Paging upward inserts entries above what is being read; this is
+                // what keeps the reader's place instead of jumping them to the top.
+                maintainVisibleContentPosition={transcriptPosition}
+                onContentSizeChange={onContentSizeChange}
+                onLayout={onListLayout}
+                onMomentumScrollBegin={onMomentumScrollBegin}
+                onMomentumScrollEnd={onMomentumScrollEnd}
+                onScroll={handleScroll}
+                onViewableItemsChanged={onVisibleItems}
+                onScrollBeginDrag={onScrollBeginDrag}
+                onScrollEndDrag={onEndDrag}
+                onScrollToIndexFailed={onScrollToIndexFailed}
+                onTouchCancel={onEndDrag}
+                listRef={listRef}
+                renderItem={renderItem}
+                renderScrollComponent={renderScroll}
+                // The pill and the load-earlier trigger both read scroll position, so
+                // the list reports it every frame rather than every fourth one.
+                scrollEventThrottle={16}
+              />
+            </ScrollEdgeSurface>
+          </MessageDeliveryContext>
+        </ActiveUsageLimitContext>
       </TranscriptHostClientContext>
       {snapshot.user === null ? null : (
         <RunPageSlot
@@ -2034,7 +2094,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   {...(threadDetail.moreRequests ? { onMoreRequests: loadMoreRequests } : {})}
                   focusDraft={focusDraft}
                   running={stoppable}
-                  resumable={held}
+                  resumable={held && !heldByLimit}
                   replyStopRunId={conversational ? (stopTarget?.id ?? null) : null}
                   stopLabel={conversational ? "Stop the reply" : "Stop the task"}
                   runStopping={activity === "stopping"}

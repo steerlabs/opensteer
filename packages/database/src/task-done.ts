@@ -11,6 +11,7 @@ import {
 import { isDeepStrictEqual } from "node:util";
 import {
   createId,
+  harnessUsageLimitFailureCode,
   nonTerminalRunStatuses,
   OpensteerError,
   taskOrderKeyAt,
@@ -201,7 +202,7 @@ export async function setThreadDone(
 ) {
   return commitPersonalMutation(
     database,
-    async (transaction) => {
+    async (transaction, mutation) => {
       await lockCommandIdempotency(transaction, input.requestedBy, input.idempotencyKey);
       const payload = {
         threadId: input.threadId,
@@ -391,14 +392,17 @@ export async function setThreadDone(
                   doneAt: row.doneAt ?? now,
                   doneReason: row.doneAt ? row.doneReason : input.quiet ? "quiet" : null,
                   doneBy: row.doneAt ? row.doneBy : doneBy,
-                  // Done takes a task out of the list, Pinned too.
+                  // Done takes a task out of the list, Pinned and any pending limit schedule too.
                   pinned: false,
                   inputQueuePaused: false,
                   inputQueuePausedBy: null,
+                  limitRecovery: null,
                 })
                 .where("id", "=", row.id)
                 .execute();
-            } else
+              if (row.usageLimitResetAt !== null || row.limitRecovery !== null)
+                mutation.react({ type: "usageLimitRecoveryChanged" });
+            } else {
               await transaction
                 .updateTable("threads")
                 .set({
@@ -411,6 +415,15 @@ export async function setThreadDone(
                 })
                 .where("id", "=", row.id)
                 .execute();
+              if (
+                row.doneAt !== null &&
+                row.status === "failed" &&
+                row.failureCode === harnessUsageLimitFailureCode &&
+                row.usageLimitResetAt !== null &&
+                row.pendingRequestCount === 0
+              )
+                mutation.react({ type: "usageLimitRecoveryChanged" });
+            }
           }
           if (input.done) {
             for (const trigger of triggers) {

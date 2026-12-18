@@ -1,4 +1,8 @@
-import { useModelAccess, useIdleCompactionSettings } from "@opensteer/client/react";
+import {
+  useIdleCompactionSettings,
+  useModelAccess,
+  useUsageLimitRecoverySettings,
+} from "@opensteer/client/react";
 import type { HostClient } from "@opensteer/client/host";
 import { useNavigation } from "@react-navigation/native";
 import type { ReactNode } from "react";
@@ -16,6 +20,7 @@ export function AiSettingsController(): ReactNode {
   const hostClient = selection.hostClient;
   // Each engine's version and updates are with its accounts (`useAiAccounts`).
   const idleCompaction = useIdleCompactionSettings(hostClient);
+  const usageLimitRecovery = useUsageLimitRecoverySettings(hostClient);
   const modelAccess = useModelAccess(hostClient);
   const form = (
     backgroundModels: BackgroundModelsForm | null,
@@ -24,7 +29,7 @@ export function AiSettingsController(): ReactNode {
     <AiSettingsForm
       aiAccounts={aiAccounts}
       modelAccess={modelAccess}
-      {...(hostClient ? { idleCompaction } : {})}
+      {...(hostClient ? { idleCompaction, usageLimitRecovery } : {})}
       onChooseModel={() => {
         if (selection.deploymentId)
           navigation.navigate("NewThread", { deploymentId: selection.deploymentId });

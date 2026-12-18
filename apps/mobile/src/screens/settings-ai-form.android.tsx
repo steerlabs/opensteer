@@ -2,6 +2,8 @@ import {
   idleCompactionTitle,
   idleCompactionChoices,
   idleCompactionHelp,
+  usageLimitRecoverySettingHelp,
+  usageLimitRecoverySettingTitle,
 } from "@opensteer/client/host";
 import { Text, TextButton } from "@expo/ui/jetpack-compose";
 import { semantics } from "@expo/ui/jetpack-compose/modifiers";
@@ -39,6 +41,7 @@ export function AiSettingsForm(
     SettingsFormProps,
     | "idleCompaction"
     | "modelAccess"
+    | "usageLimitRecovery"
     | "aiAccounts"
     | "page"
     | "onChooseModel"
@@ -77,6 +80,17 @@ export function AiSettingsForm(
             />
           ))}
           <ErrorText detail={props.idleCompaction.error} />
+        </Section>
+      ) : null}
+      {props.usageLimitRecovery ? (
+        <Section title="Usage limits" footer={usageLimitRecoverySettingHelp}>
+          <ToggleRow
+            disabled={props.usageLimitRecovery.pending}
+            onChange={(autoResume) => props.usageLimitRecovery?.save({ autoResume })}
+            title={usageLimitRecoverySettingTitle}
+            value={props.usageLimitRecovery.policy.autoResume}
+          />
+          <ErrorText detail={props.usageLimitRecovery.error} />
         </Section>
       ) : null}
     </>

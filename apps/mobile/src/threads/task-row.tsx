@@ -1,4 +1,5 @@
 import { runTerminationUnprovenCode } from "@opensteer/core";
+import { useTaskUsageLimitLabel } from "@opensteer/client/react";
 import { MenuView, type MenuComponentRef } from "../ui/platform-menu.js";
 import {
   heldThread,
@@ -171,6 +172,8 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const subtitle = line === null ? said : line;
   const startedBy = plain || !props.origin ? null : phoneSentence(props.origin);
   const drafted = props.drafted === true;
+  // What a screen reader hears of a limit changes with the words beside it, when the limit resets.
+  useTaskUsageLimitLabel(row);
   // One answer for the menu and a screen reader's actions alike.
   const pick = (id: string): void => {
     if (id === "move" && move !== null) props.onSetDone(row, move.done);
@@ -359,6 +362,7 @@ export function TaskRowState(
   const drafted = props.drafted === true;
   const reducedMotion = useReducedMotion();
   const foreground = useAppForeground();
+  const limit = useTaskUsageLimitLabel(row);
   // Once the pill says the connection is interrupted, "working" holds still.
   const tone =
     row.tone === "needs-you" ? (
@@ -370,10 +374,11 @@ export function TaskRowState(
         <ActivityIndicator color={color.ember} size="small" style={styles.spinner} />
       )
     ) : row.tone === "failed" ? (
-      <AppText role="caption" tone="danger">
-        {row.failureCode === runTerminationUnprovenCode
-          ? "Couldn’t confirm it stopped"
-          : "Couldn't finish"}
+      <AppText role="caption" tone={limit === null ? "danger" : "muted"}>
+        {limit ??
+          (row.failureCode === runTerminationUnprovenCode
+            ? "Couldn’t confirm it stopped"
+            : "Couldn't finish")}
       </AppText>
     ) : row.tone === "waiting" ? (
       <AppText role="caption" tone="muted">

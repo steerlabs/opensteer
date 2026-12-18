@@ -313,116 +313,6 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     expect(await continuationsFor(f, usageLimit.request.id)).toEqual([]);
   });
 
-  it("dates usage-limit asks by their Run and continues only those at the reset, telling the task why", async ({
-    storeFixture: f,
-  }) => {
-    const run = await f.startRunFixture("home-auth-usage-reset");
-    const harnessInstanceId = createId("harnessInstance");
-    const base = {
-      originatingThreadId: run.thread.id,
-      requestedBy: run.userId,
-      harnessId: "codex",
-      harnessInstanceId,
-      harnessLabel: "Codex",
-      sourceRunId: run.run.id,
-    };
-    const signedOut = (await f.store.requests.createHomeAuthRequest({
-      ...base,
-      callId: `home-auth:${run.run.id}:signed-out`,
-      authReason: "signed-out",
-    }))!;
-    const limit = (await f.store.requests.createHomeAuthRequest({
-      ...base,
-      callId: `home-auth:${run.run.id}:usage-limit`,
-      authReason: "usage-limit",
-    }))!;
-
-    // A reset counts from when the Home dispatched the refused Run (its own clock, never the
-    // Runner's), however soon after the refusal it fell.
-    const { dispatchedAt } = await f.database
-      .selectFrom("runAttempts")
-      .select((eb) => eb.fn.max("dispatchedAt").as("dispatchedAt"))
-      .where("runId", "=", run.run.id)
-      .executeTakeFirstOrThrow();
-    expect(dispatchedAt).not.toBeNull();
-    // A Runner two minutes behind stamps the Run's start early; that never moves the cutoff.
-    await f.database
-      .updateTable("runs")
-      .set({ startedAt: new Date(new Date(dispatchedAt!).getTime() - 120_000) })
-      .where("id", "=", run.run.id)
-      .execute();
-    const asks = await f.store.requests.pendingUsageLimitAsks();
-    expect(asks).toEqual([
-      {
-        requestId: limit.request.id,
-        threadId: run.thread.id,
-        harnessInstanceId,
-        environmentId: run.run.environmentId,
-        modelSelection: run.run.modelSelection,
-        pausedAt: new Date(dispatchedAt!),
-        createdAt: new Date(limit.request.createdAt),
-        resumesAt: null,
-      },
-    ]);
-    expect(asks[0]!.pausedAt.getTime()).toBeLessThanOrEqual(Date.parse(limit.request.createdAt));
-
-    // The Home keeps the reset it dated, moving it only later, and every client reads it.
-    const resetAt = new Date("2100-01-01T15:00:30.000Z");
-    expect(await f.store.requests.dateUsageLimitAsk(limit.request.id, resetAt)).toBe(true);
-    expect(
-      await f.store.requests.dateUsageLimitAsk(limit.request.id, new Date("2100-01-01T09:00:00Z")),
-    ).toBe(false);
-    expect(await f.store.requests.dateUsageLimitAsk(signedOut.request.id, resetAt)).toBe(false);
-    // A provider that now says blocked with no reset withdraws the time; a later date restores it.
-    expect(await f.store.requests.dateUsageLimitAsk(limit.request.id, null)).toBe(true);
-    expect(await f.store.requests.dateUsageLimitAsk(limit.request.id, null)).toBe(false);
-    expect((await f.store.requests.get(limit.request.id))?.settlement).not.toHaveProperty(
-      "resumesAt",
-    );
-    expect(await f.store.requests.dateUsageLimitAsk(limit.request.id, resetAt)).toBe(true);
-    const dated = await f.store.requests.get(limit.request.id);
-    expect(dated?.settlement?.resumesAt).toBe(resetAt.toISOString());
-    expect((await f.store.requests.pendingUsageLimitAsks())[0]?.resumesAt).toEqual(resetAt);
-
-    // An empty list settles nothing rather than everything.
-    expect(
-      (
-        await f.store.requests.settleHomeAuthForHarness(harnessInstanceId, {
-          threadId: run.thread.id,
-          requestIds: [],
-          includeUsageLimit: true,
-        })
-      ).requests,
-    ).toEqual([]);
-    // Before its stored time, a reset settles nothing, whatever the caller read.
-    const early = await f.store.requests.settleHomeAuthForHarness(harnessInstanceId, {
-      threadId: run.thread.id,
-      requestIds: [limit.request.id, signedOut.request.id],
-      includeUsageLimit: true,
-      usageResetBy: new Date(resetAt.getTime() - 1),
-    });
-    expect(early.requests).toEqual([]);
-    const reset = await f.store.requests.settleHomeAuthForHarness(harnessInstanceId, {
-      threadId: run.thread.id,
-      requestIds: [limit.request.id, signedOut.request.id],
-      includeUsageLimit: true,
-      usageResetBy: resetAt,
-    });
-    expect(reset.requests.map((entry) => entry.id)).toEqual([limit.request.id]);
-    expect(reset.requests[0]?.response).toEqual({
-      kind: "external",
-      value: { decision: "fulfilled", harnessInstanceId, cause: "usage-reset" },
-    });
-    expect(await continuationsFor(f, limit.request.id)).toEqual([{ requestId: limit.request.id }]);
-    // A reset lifts the limit it dated and nothing else: signing in is still needed.
-    expect((await f.store.requests.get(signedOut.request.id))?.status).toBe("pending");
-    expect(await f.store.requests.pendingUsageLimitAsks()).toEqual([]);
-    // A settled ask keeps the time it continued at.
-    expect(await f.store.requests.dateUsageLimitAsk(limit.request.id, new Date("2100-02-01"))).toBe(
-      false,
-    );
-  });
-
   it("asks nothing for a task that moved off the account its refused Run ran on", async ({
     storeFixture: f,
   }) => {
@@ -465,7 +355,6 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
         .executeTakeFirstOrThrow(),
     ).toEqual({ authRefusedRunId: run.run.id });
     expect(requests.mayNeedHomeAuth(run.harnessInstance.id)).toBe(true);
-    expect(await requests.pendingUsageLimitAsks()).toEqual([]);
     // Back on that account, the task waits for it again.
     await f.database
       .updateTable("threads")

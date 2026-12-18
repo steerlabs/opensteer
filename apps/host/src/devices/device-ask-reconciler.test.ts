@@ -658,10 +658,8 @@ describe("DeviceAskReconciler", () => {
 });
 
 describe("classifyHomeAuthFailure", () => {
-  it("matches real auth and usage-limit failures across all AI engine drivers", () => {
-    expect(classifyHomeAuthFailure(harnessUsageLimitFailureCode, "Rate limit reached")).toBe(
-      "usage-limit",
-    );
+  it("matches real sign-out failures across AI engine drivers and excludes usage limits", () => {
+    expect(classifyHomeAuthFailure(harnessUsageLimitFailureCode, "Rate limit reached")).toBeNull();
     // Claude driver
     expect(
       classifyHomeAuthFailure("harness_error", "OAuth token revoked. Sign in to Claude again."),

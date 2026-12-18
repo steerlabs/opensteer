@@ -516,6 +516,26 @@ export class ThreadService {
       asOfSequence: result.asOfSequence,
     };
   }
+  async setLimitRecovery(
+    actor: ThreadActor,
+    command: Command<"thread.limitRecovery.set">,
+    door?: CommandAuthority,
+  ) {
+    if (actor.kind !== "person") await this.assertTarget(actor, command.threadId);
+    const result = await this.options.commands.setThreadLimitRecovery({
+      ...command,
+      requestedBy: actor.userId,
+      ...(actor.kind === "person"
+        ? {}
+        : {
+            authority: doorAuthority(actor, door),
+          }),
+    });
+    return {
+      thread: result.thread,
+      asOfSequence: result.asOfSequence,
+    };
+  }
   async recheckThreadStop(
     actor: ThreadActor,
     command: Command<"thread.stop.recheck">,
