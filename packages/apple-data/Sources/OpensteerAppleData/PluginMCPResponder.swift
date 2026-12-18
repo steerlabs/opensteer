@@ -5,13 +5,21 @@ public protocol PluginHost: Sendable {
   /// The tools served for `pluginId`, or `nil` when this device does not serve that plugin.
   func tools(for pluginId: String) -> [PluginTool]?
 
-  /// Runs one tool and returns its structured JSON result, throwing `HelperError` on failure.
+  /// Runs one tool and returns its structured JSON result, throwing `HelperError` on failure and
+  /// `PluginArgumentsError` for arguments it cannot take.
   func call(
     pluginId: String,
     tool: String,
     arguments: [String: JSONValue],
     scratchDirectory: URL?
   ) async throws -> JSONValue
+}
+
+/// The arguments are wrong, so nothing ran: the wire's `invalid-arguments`, which is not one of
+/// the Mac helpers' own codes.
+public struct PluginArgumentsError: Error, Sendable, Equatable {
+  public let message: String
+  public init(_ message: String) { self.message = message }
 }
 
 /// One built-in plugin backed by its declared MCP tool list and a `DataProvider`.
@@ -305,6 +313,11 @@ public struct PluginMCPResponder: Sendable {
           ]),
           "structuredContent": value,
         ])
+      )
+    } catch let error as PluginArgumentsError {
+      return resultResponse(
+        id: id,
+        result: toolErrorResult(code: "invalid-arguments", message: error.message, remedy: nil)
       )
     } catch let error as HelperError {
       return resultResponse(

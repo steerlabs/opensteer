@@ -321,6 +321,32 @@ final class PluginMCPResponderTests: XCTestCase {
     )
   }
 
+  func testToolsCallMapsWrongArgumentsToTheWiresOwnCode() async throws {
+    let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _, _ in
+      throw PluginArgumentsError("Use a valid calendar date.")
+    }
+    let reply = await PluginMCPResponder(host: host, serverVersion: "1.0.0").respond(
+      pluginId: "apple-calendar",
+      message: .object([
+        "jsonrpc": .string("2.0"),
+        "id": .number(7),
+        "method": .string("tools/call"),
+        "params": .object(["name": .string("list_items")]),
+      ])
+    )
+    let result = try object(object(reply)["result"])
+    XCTAssertEqual(result["isError"], .bool(true))
+    XCTAssertEqual(
+      result["structuredContent"],
+      .object([
+        "error": .object([
+          "code": .string("invalid-arguments"),
+          "message": .string("Use a valid calendar date."),
+        ])
+      ])
+    )
+  }
+
   func testToolsCallMapsHelperErrorWithoutRemedyAndOmitsRemedyKey() async throws {
     let host = RecordingHost(tables: ["apple-calendar": [Self.readTool]]) { _, _, _, _ in
       throw HelperError(.failed, "No calendar matches that id.")
