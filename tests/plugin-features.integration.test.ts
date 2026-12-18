@@ -314,6 +314,7 @@ beforeEach(async (testContext) => {
     owner: async () => personal.userId,
   });
   service = new PluginService({
+    releaseVersion: "1.0.0",
     databaseUrl: clone.url,
     dataDirectory: directory,
     owner: "personal",
