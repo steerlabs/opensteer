@@ -114,7 +114,6 @@ export async function offlineAttachment(
   const authorization = vi.fn(async () => "Bearer local-login");
   const verifyEpoch = vi.fn<MobileHostPort["verifyEpoch"]>().mockResolvedValue("unreachable");
   const attached: HostClient[] = [];
-  let capabilities: Parameters<MobileHostPort["attach"]>[0]["capabilities"];
   const records = createSecureRecordStore({
     keyPrefix: "test",
     secureStore: new MemorySecureStore(),
@@ -152,7 +151,6 @@ export async function offlineAttachment(
           viewLoginId,
         },
         attach: (input) => {
-          capabilities = input.capabilities;
           const host = network.attach(input);
           attached.push(host);
           return host;
@@ -186,10 +184,6 @@ export async function offlineAttachment(
     client,
     records,
     files,
-    recheck: () => {
-      if (typeof capabilities !== "function") throw new Error("No capability reader");
-      return capabilities({ revalidate: true });
-    },
     attached,
     viewLoginId,
     authorization,

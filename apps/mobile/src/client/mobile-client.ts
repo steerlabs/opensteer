@@ -2224,6 +2224,7 @@ export class MobileClient {
       return value;
     });
     let verifying: Promise<readonly HostCapability[]> | null = null;
+    let recheckOwed = false;
     const hostClient: HostClient = this.#host.attach({
       ...(this.#connection ? { connectionController: this.#connection } : {}),
       clientScope: () => {
@@ -2268,9 +2269,11 @@ export class MobileClient {
       },
       currentApiVersion: () => route.evidence?.currentApiVersion,
       capabilities: async (options) => {
-        // A recheck is how lost evidence comes back, so it asks only that the attachment stands.
         if (!current()) throw new HostTransportError("deployment-changed");
-        if (selected && options?.revalidate && !verifying) {
+        if (options?.revalidate) recheckOwed = true;
+        // A recheck that could not reach the Host says nothing about it: the route stays as
+        // verified as it was and its socket is left to its own probe. The next read asks again.
+        if (selected && recheckOwed && !verifying) {
           verifying = (async () => {
             const agreement = await this.#checkProtocolEpoch(
               selected,
@@ -2279,18 +2282,10 @@ export class MobileClient {
               attempt,
               current,
             );
-            if (typeof agreement === "string") {
-              // A background recheck can fail while the old socket still looks ready.
-              if (
-                agreement === "unreachable" &&
-                current() &&
-                hostClient.connection.getSnapshot().phase === "ready"
-              )
-                hostClient.connection.retry();
-              throw new CapabilityVerificationError(agreement);
-            }
-            assertCurrentAttachment();
+            if (typeof agreement === "string") throw new CapabilityVerificationError(agreement);
+            if (!current()) throw new HostTransportError("deployment-changed");
             route.evidence = agreement;
+            recheckOwed = false;
             return agreement.capabilities;
           })().finally(() => {
             verifying = null;
@@ -3084,7 +3079,6 @@ export class MobileClient {
       return "superseded";
     }
     if (agreement === "unreachable") {
-      if (this.#route) this.#route.evidence = null;
       this.#attachmentState = "offline";
       await this.#republish();
       return "unreachable";

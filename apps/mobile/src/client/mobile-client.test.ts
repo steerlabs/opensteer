@@ -6887,7 +6887,7 @@ describe("mobile verification boundary", () => {
     },
   );
 
-  it("hides cached authorization and blocks credential refresh on an unreachable recheck", async () => {
+  it("keeps a verified route's authorization and socket through an unreachable recheck", async () => {
     let gate: Parameters<MobileHostPort["attach"]>[0]["authorization"] | undefined;
     const options = {
       held: true,
@@ -6909,23 +6909,21 @@ describe("mobile verification boundary", () => {
       if (typeof read !== "function") throw new Error("Expected a capability reader");
       expect(await gate!.current()).toBe("Bearer test");
       expect(gate!.cached()).toBe("Bearer test");
-      const count = port.credentialRequests.length;
+      const host = client.getSnapshot().selection.hostClient!;
+      await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"));
+      const readyRevision = host.connection.getSnapshot().readyRevision;
       options.verification = "unreachable";
+      // A Host that did not answer has said nothing: its identity is as proven as it was.
       await expect(read({ revalidate: true })).rejects.toMatchObject({ reason: "unreachable" });
-      await expect(gate!.current()).rejects.toMatchObject({ code: "unreachable", retryable: true });
-      expect(gate!.cached()).toBeNull();
-      const fetch = vi.fn();
-      const openWebSocket = vi.fn();
-      const origin = "https://route.example.com";
-      const network = createHostNetwork({ origin, authorization: gate!, fetch, openWebSocket });
-      await expect(network.fetch(origin)).rejects.toMatchObject({ code: "unreachable" });
-      expect(() => network.webSocketFactory("wss://route.example.com")).toThrowError(
-        expect.objectContaining({ code: "unreachable" }),
-      );
-      expect(fetch).not.toHaveBeenCalled();
-      expect(openWebSocket).not.toHaveBeenCalled();
-      expect(port.credentialRequests).toHaveLength(count);
+      expect(await gate!.current()).toBe("Bearer test");
+      expect(gate!.cached()).toBe("Bearer test");
+      expect(host.connection.getSnapshot()).toMatchObject({ phase: "ready", readyRevision });
+      expect(client.getSnapshot().selection.hostClient).toBe(host);
       expect(port.disposed).toEqual([]);
+      // The recheck is still owed: the next read asks again, and a Host that answers settles it.
+      await expect(read()).rejects.toMatchObject({ reason: "unreachable" });
+      options.verification = { status: "compatible", capabilities: [] };
+      expect(await read()).toEqual([]);
     } finally {
       client.dispose();
     }

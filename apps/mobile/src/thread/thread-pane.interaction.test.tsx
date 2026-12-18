@@ -7919,28 +7919,12 @@ it("reserves pillRowClearance above the transcript only while the connection is 
   expect(interruptedTop).toBeGreaterThan(connectedTop + 30);
 });
 
-describe.each(["cold launch", "unreachable recheck"])("offline consumers after %s", (scenario) => {
+describe("offline consumers after a cold launch", () => {
   async function offline() {
     const { offlineAttachment } = await import("../../test-support/offline-attachment.js");
     const f = await offlineAttachment();
     await f.client.waitForInitialShell();
-    const host = f.selection().hostClient!;
-    if (scenario === "unreachable recheck") {
-      f.verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
-      host.connection.retry();
-      await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"));
-      host.activateThread(f.threadId);
-      await vi.waitFor(() =>
-        expect(host.getThreadTranscript(f.threadId)?.getSnapshot().synchronized).toBe(true),
-      );
-      f.verifyEpoch.mockResolvedValue("unreachable");
-      await expect(f.recheck()).rejects.toMatchObject({ reason: "unreachable" });
-      expect(f.selection().hostClient).toBe(host);
-      f.fetch.mockClear();
-      f.openWebSocket.mockClear();
-      f.authorization.mockClear();
-    }
-    return { ...f, host };
+    return { ...f, host: f.selection().hostClient! };
   }
   it("opens a remote link and settles Opening without preconnecting", async () => {
     const { openMobileTab } = await import("../browser/open-tab.js");
