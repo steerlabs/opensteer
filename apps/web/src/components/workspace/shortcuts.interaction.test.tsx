@@ -209,7 +209,7 @@ it("routes forwarded workspace chords once with two page listeners", async () =>
   expect(selected()).toBe(page.key);
 
   const tasks = taskList(client.getSnapshot());
-  const order = [...tasks.pinned, ...tasks.open];
+  const order = tasks.open;
   await forwarded("ArrowDown", { alt: true });
   expect(history.at(-1)?.path).toBe(`/tasks/${order[0]!.threadId}`);
   await forwarded("ArrowDown", { alt: true });

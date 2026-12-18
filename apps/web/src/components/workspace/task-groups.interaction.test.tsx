@@ -2,7 +2,12 @@
 import { countRenders } from "../render-count.test-support.js";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { taskList, type HostClient, type HostSnapshot } from "@opensteer/client/host";
+import {
+  taskGroupDeletion,
+  taskList,
+  type HostClient,
+  type HostSnapshot,
+} from "@opensteer/client/host";
 import type { MockHostClient } from "@opensteer/client/mock";
 import {
   client,
@@ -25,7 +30,8 @@ import {
  * - a collapsed group opens again on a reload, or one person's folding reaches another;
  * - a name already taken makes a second group, or moves the heading's own name aside;
  * - a task started from a group's "+" lands elsewhere, or the next one follows it there;
- * - a Home without groups offers them;
+ * - a pinned group pins the tasks in it, or loses them, its fold or its "+" on the way;
+ * - a Home without groups offers them, or one that pins no group offers to;
  * - a task moved before the groups arrive leaves the one it is in;
  * - a reply streaming into one task redraws every heading.
  */
@@ -371,7 +377,11 @@ describe("where a new task goes", () => {
 
 /** The mock Home, saying this of the person's groups. */
 const saying =
-  (groups: Pick<HostSnapshot, "taskGroups" | "taskGroupsAvailable">) =>
+  (
+    groups: Partial<
+      Pick<HostSnapshot, "taskGroups" | "taskGroupsAvailable" | "taskGroupPinsAvailable">
+    >,
+  ) =>
   (source: MockHostClient): HostClient => {
     const shown = new WeakMap<HostSnapshot, HostSnapshot>();
     return new Proxy<HostClient>(source, {
@@ -388,6 +398,116 @@ const saying =
       },
     });
   };
+
+describe("a pinned group", () => {
+  /** The list as drawn: each task by ID, each group as `# name`, and the line under Pinned. */
+  const drawn = () =>
+    [...element(".side-section--tasks .side-list").children].flatMap((entry) =>
+      entry.matches(".side-pinned")
+        ? ["Pinned"]
+        : entry.matches(".side-rule")
+          ? ["—"]
+          : entry.matches(".side-group")
+            ? [`# ${entry.querySelector(".side-group__name")!.textContent}`]
+            : entry instanceof HTMLElement && entry.dataset.threadId
+              ? [entry.dataset.threadId]
+              : [],
+    );
+  const chooseFor = async (name: string, choice: string) => {
+    await click(element(`[aria-label="${name} actions"]`, heading(name)!));
+    await click(inMenu(choice));
+  };
+  const step = (target: HTMLElement, key: "ArrowUp" | "ArrowDown") =>
+    act(async () =>
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true, cancelable: true }),
+      ),
+    );
+  const announced = () => element(".side-section--tabs p[aria-live]").textContent;
+
+  it("goes up whole from its menu, keeps its tasks, fold and +, and comes back atop the rest", async () => {
+    await mount("/");
+    let groups!: Awaited<ReturnType<typeof grouped>>;
+    await act(async () => void (groups = await grouped(client)));
+    await settle();
+    const [first, second] = groups.tasks as [string, string];
+    expect(drawn().slice(0, 4)).toEqual(["# Hiring", "# Sales", first, second]);
+
+    await chooseFor("Sales", "Pin");
+    await until("Sales went to Pinned", () =>
+      expect(drawn().slice(0, 6)).toEqual(["Pinned", "# Sales", first, second, "—", "# Hiring"]),
+    );
+    // The group is what was pinned: its tasks are in it, each with its own Pin.
+    expect(taskList(client.getSnapshot()).open.filter(({ pinned }) => pinned).length).toBe(0);
+    expect(row(first)!.classList.contains("side-task--grouped")).toBe(true);
+
+    await click(toggle("Sales"));
+    expect(drawn().slice(0, 4)).toEqual(["Pinned", "# Sales", "—", "# Hiring"]);
+    await click(toggle("Sales"));
+    await click(element('[aria-label="New task in Sales"]'));
+    expect(line()).toContain("In Sales");
+    expect(heading("Sales")!.nextElementSibling).toBe(draftRow());
+
+    // Its tasks would leave for the rest, and the dialog says so.
+    await chooseFor("Sales", "Delete group…");
+    expect(document.body.textContent).toContain(taskGroupDeletion({ pinned: true }));
+    await click(
+      [...document.querySelectorAll<HTMLElement>('[role="dialog"] button, dialog button')].find(
+        (button) => button.textContent?.trim() === "Cancel",
+      )!,
+    );
+
+    await chooseFor("Sales", "Unpin");
+    await until("Pinned went with its last group", () => expect(drawn()).not.toContain("Pinned"));
+    expect(drawn().slice(0, 4)).toEqual(["# Sales", first, second, "# Hiring"]);
+  });
+
+  it("steps across the line under Pinned with ⌘↑ and ⌘↓, as a task does", async () => {
+    await mount("/");
+    let groups!: Awaited<ReturnType<typeof grouped>>;
+    await act(async () => void (groups = await grouped(client)));
+    await settle();
+    // With nothing pinned there is no Pinned to step into: the menu pins.
+    await step(toggle("Hiring"), "ArrowUp");
+    expect(drawn()[0]).toBe("# Hiring");
+
+    const [first] = groups.tasks as [string, string];
+    await act(async () => client.placeTask(first, { pinned: true, after: null }));
+    await until("the task went to Pinned", () =>
+      expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "—", "# Hiring"]),
+    );
+    await step(toggle("Hiring"), "ArrowUp");
+    expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "# Hiring", "—"]);
+    expect(announced()).toBe("In Pinned, 2 of 2");
+    expect(taskList(client.getSnapshot()).groups[0]).toMatchObject({
+      id: groups.hiring,
+      pinned: true,
+    });
+    await step(toggle("Hiring"), "ArrowUp");
+    expect(drawn().slice(0, 4)).toEqual(["Pinned", "# Hiring", first, "—"]);
+    await step(toggle("Hiring"), "ArrowDown");
+    await step(toggle("Hiring"), "ArrowDown");
+    expect(drawn().slice(0, 4)).toEqual(["Pinned", first, "—", "# Hiring"]);
+    expect(announced()).toMatch(/^In Recent, 1 of \d+$/u);
+  });
+
+  it("is not offered by a Home that pins none", async () => {
+    await mount("/", { hostClient: saying({ taskGroupPinsAvailable: false }) });
+    let groups!: Awaited<ReturnType<typeof grouped>>;
+    await act(async () => void (groups = await grouped(client)));
+    await act(async () => client.placeTask(groups.tasks[0]!, { pinned: true, after: null }));
+    await settle();
+    const before = drawn();
+    expect(before.slice(0, 4)).toEqual(["Pinned", groups.tasks[0], "—", "# Hiring"]);
+    const move = vi.spyOn(client, "moveTaskGroup");
+    await step(toggle("Hiring"), "ArrowUp");
+    expect(move).not.toHaveBeenCalled();
+    expect(drawn()).toEqual(before);
+    await click(element('[aria-label="Hiring actions"]', heading("Hiring")!));
+    expect(inMenu("Rename…")).toBeDefined();
+    expect(inMenu("Pin")).toBeUndefined();
+  });
+});
 
 it("offers no groups on a Home without them", async () => {
   await mount("/", { hostClient: saying({ taskGroups: null, taskGroupsAvailable: false }) });

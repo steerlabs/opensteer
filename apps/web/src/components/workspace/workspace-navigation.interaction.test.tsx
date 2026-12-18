@@ -812,7 +812,7 @@ describe("sidebar Tasks until Done", () => {
   it("moves on to the next task when the open one is marked Done, and stays for any other", async () => {
     const doable = (snapshot: TranscriptFixtureSnapshot) => {
       const list = taskList(snapshot);
-      return [...list.pinned, ...list.open].filter(
+      return list.open.filter(
         (item) => item.canBeDone && !taskUnderWay(heldThread(snapshot, item.threadId)!),
       );
     };

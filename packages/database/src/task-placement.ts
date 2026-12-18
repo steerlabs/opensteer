@@ -31,11 +31,11 @@ export interface PlaceThreadInput {
   /** The section it goes in: Pinned, or the rest of the open list. */
   readonly pinned: boolean;
   /**
-   * What it goes directly below in that section: a task, or, outside every group, a group. Null
-   * for the section's top.
+   * What it goes directly below in that section: a task, or, where the groups stand, a group.
+   * Null for the section's top.
    */
   readonly after: ThreadId | TaskGroupId | null;
-  /** The group it goes in, or null for none; absent, it keeps its own. */
+  /** The group it goes in, or null for none; absent, it keeps its own, as a Pinned task does. */
   readonly groupId?: TaskGroupId | null;
 }
 

@@ -13,6 +13,7 @@ import {
   heldRequestStopCauseMigrationName,
   browserSessionAccountGrantMigrationName,
   taskGroupOrderMigrationName,
+  taskGroupPinsMigrationName,
   taskGroupsMigrationName,
   migrateToLatest,
 } from "./migrations.js";
@@ -80,6 +81,7 @@ describeStore(
         },
         { migrationName: taskGroupsMigrationName, direction: "Up", status: "Success" },
         { migrationName: taskGroupOrderMigrationName, direction: "Up", status: "Success" },
+        { migrationName: taskGroupPinsMigrationName, direction: "Up", status: "Success" },
       ]);
       await previousHomeWrites(database, { ...ids, execution: "pex_after" });
       expect((await migrateToLatest(database)).results).toEqual([]);

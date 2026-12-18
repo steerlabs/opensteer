@@ -28,9 +28,12 @@ import {
   writeTaskList,
 } from "./task-list-order.js";
 
+const taskGroupFields = ["id", "name", "pinned", "orderKey"] as const;
+
 /**
- * A person's groups in their order. Every change to them is one personal mutation, which the
- * Home makes one at a time, and publishes the settings resource that carries them.
+ * A person's groups in the order they stand, pinned ones first. Every change to them is one
+ * personal mutation, which the Home makes one at a time, and publishes the settings resource that
+ * carries them.
  */
 export function readTaskGroups(
   database: Kysely<DatabaseSchema>,
@@ -38,8 +41,9 @@ export function readTaskGroups(
 ): Promise<TaskGroupView[]> {
   return database
     .selectFrom("taskGroups")
-    .select(["id", "name", "orderKey"])
+    .select(taskGroupFields)
     .where("ownerId", "=", ownerId)
+    .orderBy("pinned", "desc")
     .orderBy("orderKey")
     .orderBy("id")
     .execute();
@@ -53,7 +57,7 @@ export async function requireTaskGroup(
 ) {
   const group = await database
     .selectFrom("taskGroups")
-    .select(["id", "name", "orderKey"])
+    .select(taskGroupFields)
     .where("id", "=", groupId)
     .where("ownerId", "=", ownerId)
     .executeTakeFirst();
@@ -110,7 +114,7 @@ function changeTaskGroups<Result>(
 function groupNamed(tx: PersonalMutationTransaction, ownerId: UserId, name: string) {
   return tx
     .selectFrom("taskGroups")
-    .select(["id", "name", "orderKey"])
+    .select(taskGroupFields)
     .where("ownerId", "=", ownerId)
     .where(sql<boolean>`lower(name) = lower(${name})`)
     .executeTakeFirst();
@@ -118,8 +122,8 @@ function groupNamed(tx: PersonalMutationTransaction, ownerId: UserId, name: stri
 
 /**
  * Adds a group at the top of the person's list, or finds theirs that already has the name. Made
- * from a task, it stands where that task stood and holds it: below the group the task was in, or
- * at the top when the task was Pinned.
+ * from a task, it stands where that task stood, Pinned included, and holds it; from a task in a
+ * group, directly below that group.
  */
 export async function createTaskGroup(
   database: Kysely<DatabaseSchema>,
@@ -155,20 +159,26 @@ export async function createTaskGroup(
         message: `You have ${taskGroupLimit} groups, the most there can be. Delete one first.`,
       });
     const id = createId("taskGroup");
-    // The task leaves the list for the group, so the group takes the very place it had.
+    // A task Pinned itself stands there, whatever its group.
+    const from =
+      task && !task.pinned && task.groupId !== null
+        ? await requireTaskGroup(tx, ownerId, task.groupId)
+        : null;
+    const pinned = (from ?? task)?.pinned ?? false;
+    // A task that stood in no group leaves its place to the group, so the group takes that very one.
     const { orderKey, others } =
-      task && !task.pinned && task.groupId === null
+      task && !from
         ? { orderKey: task.orderKey, others: [] }
         : await placeInList(
             tx,
-            { ownerId, pinned: false, groupId: null },
+            { ownerId, pinned, groupId: null },
             { id, orderKey: null },
-            task && !task.pinned ? task.groupId : null,
+            from?.id ?? null,
           );
     const group = await tx
       .insertInto("taskGroups")
-      .values({ id, ownerId, name, orderKey })
-      .returning(["id", "name", "orderKey"])
+      .values({ id, ownerId, name, pinned, orderKey })
+      .returning(taskGroupFields)
       .executeTakeFirstOrThrow();
     // The task takes the group's key too: an app that hears of the task before the group draws
     // it where the group is about to stand.
@@ -201,36 +211,40 @@ export async function renameTaskGroup(
 }
 
 /**
- * Puts a group in the person's list directly below `after`, a task in no group or another group,
- * or at the top when `after` is null. Its tasks go with it.
+ * Puts a group in Pinned or in the rest of the person's list, directly below `after` there, a task
+ * or another group, or at the top when `after` is null. Its tasks go with it.
  */
 export async function moveTaskGroup(
   database: Kysely<DatabaseSchema>,
   input: TaskGroupChange & {
     readonly groupId: TaskGroupId;
+    readonly pinned: boolean;
     readonly after: ThreadId | TaskGroupId | null;
   },
 ) {
   if (input.after === input.groupId)
     throw new OpensteerError({ code: "bad_request", message: "A group cannot go below itself." });
   return changeTaskGroups(database, input, async (tx) => {
-    const group = await requireTaskGroup(tx, input.ownerId, input.groupId);
+    const { ownerId, pinned } = input;
+    const group = await requireTaskGroup(tx, ownerId, input.groupId);
     const { orderKey, others } = await placeInList(
       tx,
-      { ownerId: input.ownerId, pinned: false, groupId: null },
-      group,
+      { ownerId, pinned, groupId: null },
+      { id: group.id, orderKey: group.pinned === pinned ? group.orderKey : null },
       input.after,
     );
-    if (orderKey !== group.orderKey)
-      await writeTaskList(tx, [{ id: group.id, orderKey }, ...others]);
+    const moved = { pinned, groupId: null };
+    if (group.pinned !== pinned || group.orderKey !== orderKey)
+      await writeTaskList(tx, [{ id: group.id, orderKey, moved }, ...others]);
     return {};
   });
 }
 
 /**
- * Deletes a group and leaves its open tasks in the person's list where it stood. Every client
- * reads a task's group through the person's groups, so a Pinned or Done task it held, which does
- * not move, is not published. A group already gone is deleted.
+ * Deletes a group and leaves its open tasks in the person's list where it stood, or at the top of
+ * the rest when it was pinned (`ungrouped`). Every client reads a task's group through the person's
+ * groups, so a Pinned or Done task it held, which does not move, is not published. A group already
+ * gone is deleted.
  */
 export async function deleteTaskGroup(
   database: Kysely<DatabaseSchema>,
@@ -239,7 +253,7 @@ export async function deleteTaskGroup(
   return changeTaskGroups(database, input, async (tx) => {
     const group = await tx
       .selectFrom("taskGroups")
-      .select(["id", "orderKey"])
+      .select(["id", "pinned", "orderKey"])
       .where("id", "=", input.groupId)
       .where("ownerId", "=", input.ownerId)
       .executeTakeFirst();
