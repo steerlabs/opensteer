@@ -69,7 +69,7 @@ export function ModelServersCard({
   readonly where: string | null;
 }) {
   const [discovery, setDiscovery] = useState<Discovery>({ kind: "looking" });
-  const [adding, setAdding] = useState(false);
+  const [addingFor, setAddingFor] = useState<string | null>(null);
   const generation = useRef(0);
   // Only a computer that runs engines uses these servers.
   const manageable =
@@ -77,6 +77,8 @@ export function ModelServersCard({
     environment.connected &&
     environment.harnessAuthenticationAllowed;
   const environmentId = environment.id;
+  if (addingFor !== null && addingFor !== environmentId) setAddingFor(null);
+  const adding = addingFor === environmentId;
 
   const lookAgain = useCallback(() => {
     const current = ++generation.current;
@@ -125,10 +127,10 @@ export function ModelServersCard({
           client={client}
           computerName={computerName}
           environment={environment}
-          onClose={() => setAdding(false)}
+          onClose={() => setAddingFor(null)}
           onConnect={(connection) =>
             onConnect(connection, () => {
-              setAdding(false);
+              setAddingFor(null);
               lookAgain();
             })
           }
@@ -148,7 +150,7 @@ export function ModelServersCard({
           <button
             className="btn btn--small settings-engine__add"
             disabled={disabled}
-            onClick={() => setAdding(true)}
+            onClick={() => setAddingFor(environmentId)}
             type="button"
           >
             Add a server

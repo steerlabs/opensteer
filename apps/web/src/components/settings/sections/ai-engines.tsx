@@ -294,9 +294,11 @@ export function AiEngineSettings({
     requestedEnvironmentId: pickedId ?? linkedId,
   });
   const environment = computers.selected?.environment ?? null;
+  const environmentId = environment?.id ?? null;
   const computerName = computers.selected?.name ?? "";
   // Accounts settings.json keeps out of background work.
   const notUsedForBackground: readonly string[] = background?.view?.excludedAccounts ?? [];
+  const [shownEnvironmentId, setShownEnvironmentId] = useState<string | null>(environmentId);
   const [rowState, setRowState] = useState<AiEngineRowState | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   // The engine whose "Add account" needs a choice or a field before it can
@@ -307,6 +309,14 @@ export function AiEngineSettings({
   } | null>(null);
   // The server account whose models' limits are open for editing.
   const [configuringModels, setConfiguringModels] = useState<string | null>(null);
+  // Computer-specific dialogs and row edits must close whenever another
+  // computer takes over (including via ?location= navigation or Back/Forward).
+  if (shownEnvironmentId !== environmentId) {
+    setShownEnvironmentId(environmentId);
+    setRowState(null);
+    setAdding(null);
+    setConfiguringModels(null);
+  }
   const [justAdded, setJustAdded] = useState<string | null>(null);
   useEffect(() => {
     if (justAdded === null) return;
@@ -727,7 +737,6 @@ export function AiEngineSettings({
 
   const chooseComputer = (id: string) => {
     setPick({ id, linkedId });
-    setRowState(null);
   };
   const { accountsDetail, shortcut } = computers;
 

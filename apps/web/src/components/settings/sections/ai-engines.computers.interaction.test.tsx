@@ -195,6 +195,26 @@ describe("the computer Settings → AI opens on", () => {
     await page.choose(mainId);
     expect(page.options()).toEqual(["Mac mini (Main)", "Alex's MacBook Pro"]);
   });
+
+  it("closes computer-specific dialogs when navigation changes computers", async () => {
+    const page = await mount({ link: macBookId });
+    const addServer = [...page.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Add a server",
+    );
+    expect(addServer).toBeDefined();
+    await act(async () => addServer?.click());
+    expect(document.querySelector('[aria-labelledby="add-model-server-title"]')).not.toBeNull();
+
+    // Browser Back/Forward changing ?location= closes the open server dialog so a
+    // check run on one computer can never be submitted against another.
+    await page.follow(mainId);
+    expect(page.select()?.value).toBe(mainId);
+    expect(document.querySelector('[aria-labelledby="add-model-server-title"]')).toBeNull();
+
+    // Navigating back to the first computer keeps the dialog closed.
+    await page.follow(macBookId);
+    expect(document.querySelector('[aria-labelledby="add-model-server-title"]')).toBeNull();
+  });
 });
 
 describe("choosing between computers", () => {
