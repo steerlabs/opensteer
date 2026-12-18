@@ -62,6 +62,8 @@ const notSetUpDataGrants: ComputerUseDataGrants = {
 };
 
 export interface AppleDataHelperOptions {
+  /** Settles before this helper is first installed or launched; see `earlier-helper.ts`. */
+  readonly beforeInstall?: () => Promise<void>;
   /** The helper this build ships, already resolved for packaged/development. */
   readonly bundledAppPath: () => string;
   /** A development desktop uses the development helper, its folder and its grants. */
@@ -255,6 +257,7 @@ export class AppleDataHelper {
     if (this.#socket) return this.#socket;
     this.#connecting ??= (async () => {
       const { development, homeDirectory, log, run } = this.#options;
+      await this.#options.beforeInstall?.();
       const installed = await ensureAppleDataHelperInstalled({
         bundledAppPath: this.#options.bundledAppPath(),
         deadline: { at: Date.now() + connectTimeoutMs },

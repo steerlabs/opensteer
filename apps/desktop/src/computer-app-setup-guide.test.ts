@@ -566,3 +566,77 @@ describe("System Settings", () => {
     });
   });
 });
+
+describe("the notice after Apple data moved to Opensteer Apple Data", () => {
+  const flush = async () => {
+    for (let index = 0; index < 5; index += 1) await Promise.resolve();
+  };
+
+  it("offers once only the recorded grants still missing, and says why", async () => {
+    const h = harness({ contacts: "granted" });
+    const onSettled = vi.fn();
+    h.guide.offerMoved({ grants: ["contacts", "calendars", "full-disk-access"], onSettled });
+    await flush();
+
+    const setup = await h.poll();
+    expect(h.options.panel.open).toHaveBeenCalledOnce();
+    expect(setup).toMatchObject({
+      definitionId: "apple-messages",
+      moved: true,
+      phase: "offer",
+      targetName: "Messages and Calendar",
+    });
+    expect(setup?.steps.map(({ grant }) => grant)).toEqual(["full-disk-access", "calendars"]);
+    // Nothing is asked or opened before the person chooses Set up.
+    expect(h.options.requestDataGrant).not.toHaveBeenCalled();
+    expect(h.options.openSettings).not.toHaveBeenCalled();
+
+    await h.guide.begin({ definitionId: "apple-messages" });
+    expect(h.options.openSettings).toHaveBeenCalledWith("full-disk-access");
+    await h.guide.dismiss({ definitionId: "apple-messages" });
+    expect(onSettled).toHaveBeenCalledOnce();
+    expect(await h.poll()).toBeNull();
+  });
+
+  it("keeps the app's own Set up working afterwards", async () => {
+    const h = harness();
+    h.guide.offerMoved({ grants: ["contacts"], onSettled: vi.fn() });
+    await flush();
+    expect((await h.poll())?.moved).toBe(true);
+    // A Set up for the same app waits its turn rather than merging into the notice.
+    expect(await h.guide.open({ access: "read", definitionId: "apple-contacts" })).toEqual({
+      opened: true,
+    });
+    await h.guide.dismiss({ definitionId: "apple-contacts" });
+    await flush();
+
+    const setup = await h.poll();
+    expect(setup).toMatchObject({ definitionId: "apple-contacts", phase: "steps" });
+    expect(setup?.moved).toBeUndefined();
+    expect(setup?.targetName).toBe("Contacts");
+  });
+
+  it("settles without opening when Opensteer Apple Data already holds them", async () => {
+    const h = harness({ calendars: "granted" });
+    const onSettled = vi.fn();
+    h.guide.offerMoved({ grants: ["calendars"], onSettled });
+    await flush();
+
+    expect(h.options.panel.open).not.toHaveBeenCalled();
+    expect(onSettled).toHaveBeenCalledOnce();
+  });
+
+  it("is not settled by Opensteer quitting while it shows", async () => {
+    const h = harness();
+    const onSettled = vi.fn();
+    h.guide.offerMoved({
+      grants: ["automation", "calendars", "contacts", "full-disk-access", "reminders"],
+      onSettled,
+    });
+    await flush();
+    expect((await h.poll())?.steps).toHaveLength(5);
+    expect((await h.poll())?.targetName).toBe("Messages, Calendar, Contacts and Reminders");
+    h.guide.close();
+    expect(onSettled).not.toHaveBeenCalled();
+  });
+});

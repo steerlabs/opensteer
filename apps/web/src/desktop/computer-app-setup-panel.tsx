@@ -5,7 +5,7 @@ import type {
   DesktopComputerAppSetupStep,
   DesktopComputerAppSetupTarget,
 } from "@opensteer/protocol/desktop";
-import { appleDataHelperName } from "@opensteer/client/integrations";
+import { appleDataHelperName, appleDataMovedSentence } from "@opensteer/client/integrations";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../components/icon.js";
 
@@ -162,7 +162,11 @@ function Offer({
               .computerAppSetupBegin({ definitionId: setup.definitionId })
               .catch(() => undefined)
           }
-          title={`Only ${appleDataHelperName}, a small Opensteer app, gets this access.`}
+          title={
+            setup.moved
+              ? appleDataMovedSentence
+              : `Only ${appleDataHelperName}, a small Opensteer app, gets this access.`
+          }
           type="button"
         >
           Set up

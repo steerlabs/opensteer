@@ -130,6 +130,8 @@ export interface ComputerUseServiceOptions {
   readonly macSession?: ComputerUseBridgeServerOptions["macSession"];
   readonly appBundleId: string;
   readonly appVersion: string;
+  /** Settles before the Mac helper is first installed or launched; see `earlier-helper.ts`. */
+  readonly beforeInstall?: () => Promise<void>;
   /** The helper this build ships, already resolved for packaged/development. */
   readonly bundledHelperPath: () => string;
   readonly homeDirectory?: string;
@@ -839,6 +841,7 @@ export class ComputerUseService {
 
   async #ensureInstalled(deadline: { readonly at: number }) {
     const { homeDirectory, log, run } = this.#options;
+    await this.#options.beforeInstall?.();
     return await ensureHelperInstalled({
       bundledAppPath: this.#options.bundledHelperPath(),
       deadline,
