@@ -16,7 +16,7 @@ export function isAuditedSigningSource(file: string): boolean {
       /(?:^|\/)(?:package\.json|Makefile|Dockerfile|Justfile)$/u.test(file) ||
       /(?:^|\/)(?:scripts|bin)\/[^/.]+$/u.test(file)) &&
     !/(?:^|\/)(?:docs|tests|Tests|fixtures|test-support|test-vm)\//u.test(file) &&
-    !/\.test\.[^/]+$/u.test(file) &&
+    !/\.test(?:-support)?\.[^/]+$/u.test(file) &&
     !/(?:^|\/)test-[^/]+$/u.test(file) &&
     !fixtureHarnesses.has(file)
   );
