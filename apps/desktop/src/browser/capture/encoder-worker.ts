@@ -1241,9 +1241,11 @@ export class StreamEncoderWorker {
 
     // Guard oversized payloads before writeFrameHeaderInto so an unexpectedly large
     // hardware chunk never throws uncaught inside the VideoEncoder callback.
+    // Do not immediately loop-retry the identical retained frame if the encoder keeps
+    // returning >4 MiB IDRs; wait for the next incoming frame, KEYREQ, or RATE change.
     if (chunk.byteLength > MEDIA_MAX_FRAME_PAYLOAD_BYTES) {
       this.#needsKey = true;
-      this.#keyFrameObligation = true;
+      this.#keyFrameObligation = false;
       this.#outputNeedsKey = true;
       this.#encodeWithheld();
       return;

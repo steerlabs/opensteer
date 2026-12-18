@@ -333,6 +333,8 @@ describe("StreamEncoderWorker", () => {
       ).not.toThrow();
       expect(env.posted.filter((r) => r.type === MediaRecordType.FRAME)).toHaveLength(0);
       expect(env.workerEvents).toEqual([{ type: "started", captureId: 105 }]);
+      // Oversized IDR must NOT spin-retry the same retained frame before a new frame or request arrives.
+      expect(env.encoders[0]?.encoded.length).toBe(1);
 
       // Next source frame is forced as a keyframe so the H.264 reference chain stays intact.
       env.enqueueFrame(1280, 800, 20_000);
