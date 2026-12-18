@@ -4,7 +4,7 @@ Publish every plugin you write with `opensteer_plugin_publish`: a `name`, its `p
 
 - **sandbox:** TypeScript tools, storage, schedules, webhooks, workflows and an optional `ui/` page, built and run on the Home. It reaches only the public internet.
 - **pages:** a static page: one UTF-8 HTML file, or a folder with `index.html` plus JS, CSS and assets (a path ending `.html` or `.htm` is one page, any other path a folder; at most 500 files and 20 MiB, without `node_modules` or a root `package.json`).
-- **server:** a program on one computer: an HTTP server (`start`), an MCP server over stdio (`launch`), or an MCP server already listening on that computer's loopback (`attach`).
+- **server:** a program on a computer, an HTTP server (`start`), an MCP server over stdio (`launch`), or an MCP server already listening on that computer's loopback (`attach`).
 
 An app is a plugin with a page. Publishing a page adds a card to the chat, so don't repeat its contents in your reply; it opens no tab until you call `tab_open` with `{kind:"plugin",pluginId}`. The person owns what you publish: it stays in Settings › Plugins (and Apps, with a page) after this task ends.
 
@@ -111,6 +111,14 @@ tool returning `{ tree }` and call `changed()` when its answer changes.
 `command` is a bare executable or a `./` path inside the source. The process starts with a minimal environment, so set `PATH` in `env` to the directory `command -v` shows. Declare passwords and tokens in `launch.secrets` by environment variable name; the person enters them in Settings › Plugins, never in chat. Test it the way the computer will start it: launch the exact `command` and `args` from a small MCP stdio client, list its tools and call a read.
 
 **attach**, an MCP server the computer already runs: `{kind:"attach",targetDeviceId,url:"http://127.0.0.1:8765/mcp"}`. Opensteer connects to it but never starts or stops that program.
+
+### Running on several computers
+
+Use `opensteer_command` with `{type:"plugins.server.install",pluginId,deviceId}` to install the active version on another computer. A `launch` or `attach` server can run on several computers. Installing a `start` server or a page server moves it. Phones can run their built-in plugins only.
+
+If the program needs a particular operating system, set `platforms` in the server part, for example `["macos","linux"]`. The package registration accepts `macos`, `windows` and `linux`. Omit the field for any computer.
+
+Read `server.installations` in `opensteer_plugin_list`. Each copy has its own provider, data, secrets and access rule. Offline computers update when they reconnect. Include `deviceId` with `plugins.server.start`, `plugins.server.stop` and `plugins.server.secrets.set` whenever there is more than one copy. Use `{type:"plugins.server.uninstall",pluginId,deviceId}` only when the person wants that copy and its data removed.
 
 ### Source: snapshot or in place
 

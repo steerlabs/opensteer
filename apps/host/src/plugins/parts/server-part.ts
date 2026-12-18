@@ -85,6 +85,7 @@ export type ServerPublishInput = NonNullable<
 export type ServerDescriptor = PluginServerDescriptor;
 
 export interface ServerGeneration {
+  readonly installationId: string;
   readonly owner: UserId;
   readonly pluginId: string;
   readonly runnerId: RunnerId;
@@ -94,9 +95,10 @@ export interface ServerGeneration {
   readonly descriptor: ServerDescriptor;
 }
 
-export interface StagedServer extends ServerGeneration, PluginStagedServer {}
+export type StagedServer = ServerGeneration & PluginStagedServer;
 
 export interface ServerCommandContext {
+  readonly installationId?: string;
   readonly owner: UserId;
   readonly command: Command;
   readonly authority?: CommandAuthority;
@@ -199,6 +201,7 @@ export class ServerPart {
         runnerId: RunnerId;
         descriptor: ServerDescriptor;
         before: PluginPlacedServer | null;
+        installationId: string;
       };
       try {
         const { store } = this.#options;
@@ -206,8 +209,31 @@ export class ServerPart {
         await this.#admit(store.database, input, runnerId, input.server);
         // Kept for 0.1.808: refuse before fencing or snapshotting Agent home.
         await this.assertServerSupported(runnerId, input.server.kind);
-        await this.#fence(runnerId, input.server.kind, input.signal);
-        const before = await store.get(input.owner, input.pluginId);
+
+        const onTarget = await store.forComputer(input.owner, input.pluginId, runnerId);
+        const primary =
+          onTarget ?? (await store.get(input.owner, input.installationId ?? input.pluginId));
+        const before =
+          onTarget ??
+          (input.server.kind === "start" || primary?.descriptor?.kind === "start" ? primary : null);
+        const installationId =
+          before?.installationId ?? (primary ? createIntegrationId("server") : input.pluginId);
+        if (
+          input.server.kind === "start" &&
+          (await store.installations(input.owner, input.pluginId)).length > 1
+        )
+          throw refused(
+            "conflict",
+            "Choose one installation before publishing a page or start server.",
+          );
+        if (
+          input.server.kind === "start" ||
+          !before ||
+          before.retired ||
+          before.computerId !== runnerId ||
+          this.online(runnerId)
+        )
+          await this.#fence(runnerId, input.server.kind, input.signal);
         const history =
           before?.descriptor ??
           (await this.#plugins.versions(input.owner, input.pluginId)).find(
@@ -218,6 +244,7 @@ export class ServerPart {
           descriptor.launch.pluginId = history?.dataKey ?? input.pluginId;
         prepared = {
           runnerId,
+          installationId,
           before,
           descriptor: {
             ...descriptor,
@@ -228,15 +255,104 @@ export class ServerPart {
       } catch (error) {
         throw raisedBeforeEffect(asFailure(error));
       }
+      const offline =
+        prepared.descriptor.kind !== "start" &&
+        !!prepared.before &&
+        !prepared.before.retired &&
+        prepared.before.computerId === prepared.runnerId &&
+        !this.online(prepared.runnerId);
       return this.#stage(
-        input,
+        { ...input, installationId: prepared.installationId },
         prepared.before,
         prepared.runnerId,
         prepared.descriptor,
         input.version,
-        true,
+        !offline,
       );
     });
+  }
+
+  async selectInstallation(owner: UserId, pluginId: string, deviceId?: DeviceId) {
+    const rows = await this.#options.store.installations(owner, pluginId);
+    if (!deviceId && rows.length > 1)
+      throw raisedBeforeEffect(refused("bad_request", "Choose a device for this plugin server."));
+    const row = deviceId ? rows.find((row) => row.deviceId === deviceId) : rows[0];
+    if (!row) throw raisedBeforeEffect(notFound());
+    return row.installationId;
+  }
+
+  async install(input: ServerCommand & { deviceId: DeviceId }): Promise<{ version: number }> {
+    const runnerId = await this.#options.runnerForDevice(input.deviceId);
+    const plugin = await this.#plugins.get(input.owner, input.pluginId);
+    if (!plugin?.version?.server) throw raisedBeforeEffect(notFound());
+    if (plugin.version.server.kind === "start" && plugin.placement)
+      return this.place({
+        ...input,
+        installationId: plugin.placement.installationId,
+        version: plugin.version.version,
+        runnerId,
+      });
+    return this.#mutations.run(input.pluginId, async () => {
+      const { store } = this.#options;
+      const descriptor = plugin.version!.server!;
+      const version = plugin.version!.version;
+      await this.#admit(store.database, input, runnerId);
+      await this.assertServerSupported(runnerId, descriptor.kind, descriptor.platforms);
+      const before = await store.forComputer(input.owner, input.pluginId, runnerId);
+      if (before && !before.retired) return { version: before.version! };
+      const installationId =
+        before?.installationId ??
+        ((await store.get(input.owner, input.pluginId))
+          ? createIntegrationId("server")
+          : input.pluginId);
+      const staged = await this.#stage(
+        { ...input, installationId },
+        before,
+        runnerId,
+        descriptor,
+        version,
+        true,
+      );
+      try {
+        await commitPersonalMutation(store.database, async (tx) => {
+          await store.commitPlacement(tx, {
+            ownerId: input.owner,
+            pluginId: input.pluginId,
+            installationId,
+            version,
+            stagedServer: staged,
+            admit: async (tx) => {
+              await this.#admit(tx, input, runnerId);
+            },
+          });
+        });
+      } catch (error) {
+        await this.#haltStaged(staged);
+        throw this.#stageFailure(error);
+      } finally {
+        this.#staging.delete(installationId);
+      }
+      this.#changed(staged);
+      return { version };
+    });
+  }
+
+  async uninstall(input: ServerCommand & { deviceId: DeviceId }) {
+    const runnerId = await this.#options.runnerForDevice(input.deviceId);
+    await this.#mutations.run(input.pluginId, async () => {
+      const { store } = this.#options;
+      const row = await store.forComputer(input.owner, input.pluginId, runnerId);
+      const server = currentGeneration(row);
+      if (!row || row.retired || !server || row.staged) throw raisedBeforeEffect(notFound());
+      await this.#admit(store.database, input, runnerId, undefined, "stop");
+      if (this.online(runnerId)) await this.#haltGeneration(server, "data");
+      await store.uninstall(row, async (tx) => {
+        await this.#admit(tx, input, runnerId, undefined, "stop");
+      });
+      this.#actual.delete(server.installationId);
+      this.#changed(server);
+    });
+    await this.deliverDataRemovals(runnerId);
   }
 
   async place(
@@ -245,9 +361,22 @@ export class ServerPart {
       readonly runnerId: RunnerId;
     },
   ): Promise<{ version: number }> {
+    // Kept for 0.1.998: older clients replace the set of installations with one.
+    if (input.command.type === "plugins.server.place" && !input.installationId) {
+      const rows = await this.#options.store.installations(input.owner, input.pluginId);
+      if (rows.length !== 1 || rows[0]!.installationId !== input.pluginId) {
+        const plugin = await this.#plugins.get(input.owner, input.pluginId);
+        if (plugin?.version?.version !== input.version) throw raisedBeforeEffect(notFound());
+        const result = await this.install({ ...input, deviceId: input.command.targetDeviceId });
+        for (const row of rows)
+          if (row.computerId !== input.runnerId && row.deviceId)
+            await this.uninstall({ ...input, deviceId: row.deviceId });
+        return result;
+      }
+    }
     return this.#mutations.run(input.pluginId, async () => {
       const { store, sources, files, agentHome } = this.#options;
-      const before = await store.get(input.owner, input.pluginId);
+      const before = await store.get(input.owner, input.installationId ?? input.pluginId);
       const plugin = await this.#plugins.get(input.owner, input.pluginId);
       if (
         !before?.descriptor ||
@@ -259,7 +388,11 @@ export class ServerPart {
       try {
         await this.#admit(store.database, input, input.runnerId);
         // Kept for 0.1.808: refuse before reserving a version or snapshotting Agent home.
-        await this.assertServerSupported(input.runnerId, before.descriptor.kind);
+        await this.assertServerSupported(
+          input.runnerId,
+          before.descriptor.kind,
+          before.descriptor.platforms,
+        );
       } catch (error) {
         throw raisedBeforeEffect(asFailure(error));
       }
@@ -322,6 +455,7 @@ export class ServerPart {
             await store.commitPlacement(tx, {
               ownerId: input.owner,
               pluginId: input.pluginId,
+              installationId: staged.installationId,
               version,
               stagedServer: staged,
               admit,
@@ -352,7 +486,7 @@ export class ServerPart {
         await this.#haltStaged(staged);
         throw this.#stageFailure(error);
       } finally {
-        this.#staging.delete(input.pluginId);
+        this.#staging.delete(input.installationId ?? input.pluginId);
       }
       this.#changed(staged);
       return { version };
@@ -361,18 +495,37 @@ export class ServerPart {
 
   async start(input: ServerCommand): Promise<void> {
     await this.#mutations.run(input.pluginId, async () => {
-      const row = await this.#options.store.get(input.owner, input.pluginId);
-      if (!row?.descriptor || row.version === null || row.retired)
+      const row = await this.#options.store.get(
+        input.owner,
+        input.installationId ?? input.pluginId,
+      );
+      if (
+        !row?.descriptor ||
+        row.pluginId !== input.pluginId ||
+        row.version === null ||
+        row.retired
+      )
         throw raisedBeforeEffect(notFound());
-      await this.#start(row, input);
+      const active =
+        row.version !== row.activeVersion
+          ? (await this.#plugins.get(row.ownerId, row.pluginId))?.version
+          : undefined;
+      await this.#start(
+        active?.server ? { ...row, descriptor: active.server, version: active.version } : row,
+        input,
+      );
     });
   }
 
   async stop(input: ServerCommand): Promise<void> {
     await this.#mutations.run(input.pluginId, async () => {
-      const before = await this.#options.store.get(input.owner, input.pluginId);
+      const before = await this.#options.store.get(
+        input.owner,
+        input.installationId ?? input.pluginId,
+      );
       const server = currentGeneration(before);
-      if (!server) throw raisedBeforeEffect(notFound());
+      if (!server || before?.retired || server.pluginId !== input.pluginId)
+        throw raisedBeforeEffect(notFound());
       if (before!.staged)
         throw raisedBeforeEffect(refused("conflict", "A server publication is in flight."));
       await this.#stop(input, server);
@@ -381,53 +534,55 @@ export class ServerPart {
 
   async halt(server: ServerGeneration): Promise<void> {
     await this.#mutations.run(server.pluginId, async () => {
-      const current = await this.#options.store.get(server.owner, server.pluginId);
+      const current = await this.#options.store.get(server.owner, server.installationId);
       if (current?.staged?.generation === server.generation) {
         await this.#haltStaged(server);
       } else if (current?.generation !== server.generation || current.retired) {
         // The active generation is no caller's to halt: the publish that staged it committed.
         await this.#haltGeneration(server);
       }
-      this.#staging.delete(server.pluginId);
+      this.#staging.delete(server.installationId);
     });
   }
 
   async remove(input: ServerCommand): Promise<void> {
     await this.#mutations.run(input.pluginId, async () => {
-      const row = await this.#options.store.get(input.owner, input.pluginId);
-      if (!row) return;
-      if (row.staged) await this.#haltStaged(stagedGeneration(row));
-      const server = currentGeneration(row);
-      const pending = await this.#attempts({ pluginId: input.pluginId });
-      if (
-        server &&
-        (server.descriptor.kind === "start" ||
-          (!row.retired && row.desiredState === "running") ||
-          pending.length)
-      ) {
-        await this.#stop(
-          { owner: input.owner, pluginId: input.pluginId, command: input.command },
-          server,
-          "data",
-        );
+      for (const row of (await this.#options.store.list()).filter(
+        (r) => r.ownerId === input.owner && r.pluginId === input.pluginId,
+      )) {
+        if (row.staged) await this.#haltStaged(stagedGeneration(row));
+        const server = currentGeneration(row);
+        const pending = await this.#attempts({ pluginId: row.installationId });
+        if (
+          server &&
+          (server.descriptor.kind === "start" ||
+            (!row.retired && row.desiredState === "running") ||
+            pending.length)
+        ) {
+          await this.#stop(
+            { owner: input.owner, pluginId: input.pluginId, command: input.command },
+            server,
+            "data",
+          );
+        }
+        const removals = new Map<RunnerId, Set<string>>();
+        const remember = (runnerId: RunnerId, dataKey: string) => {
+          const keys = removals.get(runnerId) ?? new Set<string>();
+          keys.add(dataKey);
+          removals.set(runnerId, keys);
+        };
+        if (server?.descriptor.kind === "launch")
+          remember(server.runnerId, server.descriptor.dataKey ?? server.pluginId);
+        // Every version's data, read once the plugin is hidden: a removal runs on a deleting one.
+        for (const version of await this.#plugins.versions(input.owner, input.pluginId, true))
+          if (version.server?.kind === "launch")
+            remember(row.computerId, version.server.dataKey ?? input.pluginId);
+        await withPersonalTransaction(this.#options.store.database, async (tx) => {
+          for (const [runnerId, keys] of removals)
+            for (const key of keys) await this.#options.store.queueDataRemoval(tx, runnerId, key);
+        });
+        this.#actual.delete(row.installationId);
       }
-      const removals = new Map<RunnerId, Set<string>>();
-      const remember = (runnerId: RunnerId, dataKey: string) => {
-        const keys = removals.get(runnerId) ?? new Set<string>();
-        keys.add(dataKey);
-        removals.set(runnerId, keys);
-      };
-      if (server?.descriptor.kind === "launch")
-        remember(server.runnerId, server.descriptor.dataKey ?? server.pluginId);
-      // Every version's data, read once the plugin is hidden: a removal runs on a deleting one.
-      for (const version of await this.#plugins.versions(input.owner, input.pluginId, true))
-        if (version.server?.kind === "launch")
-          remember(row.computerId, version.server.dataKey ?? input.pluginId);
-      await withPersonalTransaction(this.#options.store.database, async (tx) => {
-        for (const [runnerId, keys] of removals)
-          for (const key of keys) await this.#options.store.queueDataRemoval(tx, runnerId, key);
-      });
-      this.#actual.delete(input.pluginId);
     });
   }
 
@@ -446,8 +601,8 @@ export class ServerPart {
     for (const row of await store.list()) {
       if (
         row.staged &&
-        !this.#staging.has(row.pluginId) &&
-        !(await this.#attempts({ pluginId: row.pluginId, generation: row.staged.generation }))
+        !this.#staging.has(row.installationId) &&
+        !(await this.#attempts({ pluginId: row.installationId, generation: row.staged.generation }))
           .length
       ) {
         await this.#clearStage(stagedGeneration(row), false);
@@ -456,21 +611,21 @@ export class ServerPart {
     await this.deliverDataRemovals();
   }
 
-  async connect(owner: UserId, pluginId: string, version: number, signal: AbortSignal) {
-    const row = await this.#options.store.get(owner, pluginId);
+  async connect(owner: UserId, installationId: string, version: number, signal: AbortSignal) {
+    const row = await this.#options.store.get(owner, installationId);
     const server = currentGeneration(row);
     if (!server || server.version !== version || server.descriptor.kind !== "start")
       throw notFound();
     if (
       row!.desiredState !== "running" ||
       row!.lastError ||
-      this.observed(pluginId, server.generation) !== "running"
+      this.observed(installationId, server.generation) !== "running"
     )
       throw refused("conflict", "This plugin's server is stopped or offline.");
     const fence = await this.#fence(server.runnerId, "start", signal);
-    const attempt = (await this.#attempts({ pluginId, generation: server.generation })).find(
-      (attempt) => attempt.backend === "http" && sameFence(attempt, fence),
-    );
+    const attempt = (
+      await this.#attempts({ pluginId: installationId, generation: server.generation })
+    ).find((attempt) => attempt.backend === "http" && sameFence(attempt, fence));
     if (!attempt) throw notFound();
     await this.#validateHandoff(attempt);
     const result = await this.#options.tunnels.connect(
@@ -489,10 +644,10 @@ export class ServerPart {
 
   async generation(
     owner: UserId,
-    pluginId: string,
+    installationId: string,
     version?: number,
   ): Promise<ServerGeneration | null> {
-    const row = await this.#options.store.get(owner, pluginId);
+    const row = await this.#options.store.get(owner, installationId);
     const server = currentGeneration(row);
     return server && !row!.retired && (version === undefined || server.version === version)
       ? server
@@ -515,9 +670,18 @@ export class ServerPart {
     );
   }
 
-  observed(pluginId: string, generation: number): ServerObservation | undefined {
-    const matched = this.#actual.get(pluginId);
+  observed(installationId: string, generation: number): ServerObservation | undefined {
+    const matched = this.#actual.get(installationId);
     return matched?.generation === generation ? matched.state : undefined;
+  }
+
+  async converge(owner: UserId, pluginId: string, version: number) {
+    const rows = await this.#options.store.installations(owner, pluginId);
+    await Promise.all(
+      rows
+        .filter((row) => row.version !== version && this.online(row.computerId))
+        .map((row) => this.reconcile(row.computerId)),
+    );
   }
 
   async reconcile(runnerId: RunnerId): Promise<boolean> {
@@ -541,7 +705,7 @@ export class ServerPart {
     for (const named of await this.#options.store.list(runnerId)) {
       await this.#mutations.run(named.pluginId, async () => {
         let blocked = false;
-        for (const attempt of staleMcp?.get(named.pluginId) ?? []) {
+        for (const attempt of staleMcp?.get(named.installationId) ?? []) {
           if (this.#unconfirmedMcpStops.get(attempt.id) === mcpFence!.runnerConnectionId) {
             blocked = true;
             continue;
@@ -556,13 +720,13 @@ export class ServerPart {
               : mcpFence?.withoutPluginServers;
             if (mcpFence && unsupported) {
               this.#unconfirmedMcpStops.set(attempt.id, mcpFence.runnerConnectionId);
-              const current = await this.#options.store.get(named.ownerId, named.pluginId);
+              const current = await this.#options.store.get(named.ownerId, named.installationId);
               if (
                 current &&
                 current.computerId === runnerId &&
                 current.lastError !== unsupported &&
                 (await this.#options.store.setLastError(
-                  current.pluginId,
+                  current.installationId,
                   current.generation,
                   unsupported,
                 ))
@@ -576,13 +740,41 @@ export class ServerPart {
           await this.#confirmAttempt(attempt);
         }
         if (blocked) return;
-        const row = await this.#options.store.get(named.ownerId, named.pluginId);
+        const row = await this.#options.store.get(named.ownerId, named.installationId);
         if (!row) return;
-        if (!row.staged) this.#staging.delete(row.pluginId);
-        if (row.staged?.computerId === runnerId && !this.#staging.has(row.pluginId)) {
+        if (!row.staged) this.#staging.delete(row.installationId);
+        if (row.staged?.computerId === runnerId && !this.#staging.has(row.installationId)) {
           try {
             await this.#haltStaged(stagedGeneration(row), false);
           } catch {
+            return;
+          }
+        }
+        if (
+          !row.retired &&
+          !row.staged &&
+          row.computerId === runnerId &&
+          row.descriptor?.kind !== "start" &&
+          row.version !== row.activeVersion &&
+          mcpFence
+        ) {
+          const active = (await this.#plugins.get(row.ownerId, row.pluginId))?.version;
+          if (active?.server && active.server.kind !== "start" && active.version !== row.version) {
+            if (row.desiredState === "running")
+              await this.#start({
+                ...row,
+                version: active.version,
+                descriptor: active.server,
+              }).catch(() => undefined);
+            else
+              await this.#options.store.setDesiredState({
+                ownerId: row.ownerId,
+                pluginId: row.pluginId,
+                installationId: row.installationId,
+                expectedGeneration: row.generation,
+                desiredState: "stopped",
+                activeVersion: active.version,
+              });
             return;
           }
         }
@@ -596,7 +788,7 @@ export class ServerPart {
           lastError === pluginServersUpdateReason &&
           row.computerId === runnerId &&
           capable &&
-          (await this.#options.store.setLastError(row.pluginId, row.generation, null))
+          (await this.#options.store.setLastError(row.installationId, row.generation, null))
         ) {
           lastError = null;
           this.#notice(row.ownerId, row.pluginId);
@@ -612,7 +804,7 @@ export class ServerPart {
             : !this.#options.computer.mcpServerFence(runnerId))
         )
           return;
-        const observed = this.#actual.get(row.pluginId);
+        const observed = this.#actual.get(row.installationId);
         const connectionId =
           row.descriptor.kind === "start"
             ? computer?.connection.connectionId
@@ -625,7 +817,8 @@ export class ServerPart {
           return;
         if (
           row.launchPending ||
-          (await this.#attempts({ pluginId: row.pluginId, generation: row.generation })).length
+          (await this.#attempts({ pluginId: row.installationId, generation: row.generation }))
+            .length
         )
           return;
         await this.#start(row).catch(() => undefined);
@@ -709,11 +902,11 @@ export class ServerPart {
       await store.recordContactLost(attempt.id);
     }
     const row = (await store.list(attempt.runnerId)).find(
-      ({ pluginId }) => pluginId === attempt.resourceId,
+      ({ installationId }) => installationId === attempt.resourceId,
     );
     if (ended && row?.staged?.generation === attempt.generation) {
-      await store.finishStage(row.pluginId, attempt.generation, { confirmed: true });
-      this.#staging.delete(row.pluginId);
+      await store.finishStage(row.installationId, attempt.generation, { confirmed: true });
+      this.#staging.delete(row.installationId);
     }
     if (row) this.#notice(row.ownerId, row.pluginId);
     return ended ? "ended" : undefined;
@@ -732,7 +925,7 @@ export class ServerPart {
       } else {
         if (attempt.backend !== "mcp" || transport !== claims.serverId) continue;
         const placement = (await this.#options.store.list(claims.runnerId)).find(
-          (row) => row.pluginId === attempt.resourceId,
+          (row) => row.installationId === attempt.resourceId,
         );
         const staged = placement?.staged;
         const desc =
@@ -772,7 +965,7 @@ export class ServerPart {
     const backend = descriptor.kind === "start" ? "http" : "mcp";
     try {
       // Kept for 0.1.808.
-      await this.assertServerSupported(runnerId, descriptor.kind);
+      await this.assertServerSupported(runnerId, descriptor.kind, descriptor.platforms);
       const fence = running
         ? await this.#fence(runnerId, descriptor.kind, input.signal)
         : undefined;
@@ -780,10 +973,12 @@ export class ServerPart {
       placement = await store.stage({
         ownerId: input.owner,
         pluginId: input.pluginId,
+        installationId: input.installationId ?? input.pluginId,
         computerId: runnerId,
         descriptor,
         version,
         expectedGeneration: before?.generation ?? null,
+        ...(!running && !moving ? { deferred: true as const } : {}),
         admit: async (tx) => {
           execution = await this.#admit(
             tx,
@@ -811,11 +1006,11 @@ export class ServerPart {
     }
     const server = generation(input.owner, placement, descriptor);
     const previous = currentGeneration(before);
-    this.#staging.add(server.pluginId);
+    this.#staging.add(server.installationId);
     let opening = false;
     let restore = false;
     try {
-      if (previous && !before!.retired) {
+      if (previous && !before!.retired && (running || moving)) {
         await this.#haltGeneration(previous, moving ? "prepared" : undefined);
         restore = true;
       }
@@ -825,12 +1020,13 @@ export class ServerPart {
         desiredState: "stopped" as const,
         tools: [],
       };
+      if (!running && !moving) return stopped;
       if (!attempt && previous) {
-        const rows = await store.tools(previous.owner, previous.pluginId);
+        const rows = await store.tools(previous.owner, previous.installationId);
         const definitions =
           (await store.toolDefinitions(
             previous.owner,
-            previous.pluginId,
+            previous.installationId,
             previous.version,
             previous.generation,
           )) ?? {};
@@ -871,7 +1067,7 @@ export class ServerPart {
           await this.#clearStage(server, restore);
         }
       } finally {
-        this.#staging.delete(server.pluginId);
+        this.#staging.delete(server.installationId);
       }
       throw this.#stageFailure(error);
     }
@@ -885,11 +1081,11 @@ export class ServerPart {
 
   async #clearStage(server: ServerGeneration, restore: boolean) {
     const { store } = this.#options;
-    if (!(await store.finishStage(server.pluginId, server.generation, { confirmed: true })))
+    if (!(await store.finishStage(server.installationId, server.generation, { confirmed: true })))
       throw unknown(stoppedMessage);
-    const previous = await store.get(server.owner, server.pluginId);
+    const previous = await store.get(server.owner, server.installationId);
     if (!restore) {
-      if (previous?.version === null)
+      if (previous?.version === null && server.installationId === server.pluginId)
         await this.#plugins.remove(server.owner, server.pluginId, { draft: true });
       return;
     }
@@ -906,9 +1102,9 @@ export class ServerPart {
   async #haltStaged(server: ServerGeneration, restore = true) {
     // Closed to its commit before anything stops: a stage the commit promoted meanwhile is the
     // active generation, and stays as it runs.
-    if (!(await this.#options.store.fenceStage(server.pluginId, server.generation))) return;
+    if (!(await this.#options.store.fenceStage(server.installationId, server.generation))) return;
     const attempts = await this.#attempts({
-      pluginId: server.pluginId,
+      pluginId: server.installationId,
       generation: server.generation,
     });
     if (attempts.length) await this.#haltGeneration(server);
@@ -922,11 +1118,19 @@ export class ServerPart {
     // Kept for 0.1.808: refused before anything is written. A restart of its own (no command)
     // records why, which reconcile clears once the computer can run it.
     try {
-      await this.assertServerSupported(before.runnerId, before.descriptor.kind);
+      await this.assertServerSupported(
+        before.runnerId,
+        before.descriptor.kind,
+        before.descriptor.platforms,
+      );
     } catch (error) {
       if (
         !input &&
-        (await store.setLastError(before.pluginId, before.generation, asFailure(error).message))
+        (await store.setLastError(
+          before.installationId,
+          before.generation,
+          asFailure(error).message,
+        ))
       )
         this.#changed(before);
       throw raisedBeforeEffect(asFailure(error));
@@ -948,16 +1152,18 @@ export class ServerPart {
       next = await store.setDesiredState({
         ownerId: before.owner,
         pluginId: before.pluginId,
+        installationId: before.installationId,
         expectedGeneration: before.generation,
         desiredState: "running",
         sourceDigest: serverSnapshotDigest(before.descriptor),
+        activeVersion: before.version,
         admit: async (tx) => {
           if (input) {
             execution = await this.#admit(tx, input, before.runnerId);
             return;
           }
           const previous = await new PluginServerStore(tx).startAuthority(
-            before.pluginId,
+            before.installationId,
             before.generation,
           );
           if (!previous?.admittedAccessMode) {
@@ -987,6 +1193,7 @@ export class ServerPart {
                 type: "plugins.server.start",
                 pluginId: before.pluginId,
                 idempotencyKey: "reconcile",
+                deviceId: await this.#options.deviceId(before.runnerId),
               },
             });
             if (
@@ -1032,7 +1239,7 @@ export class ServerPart {
       if (
         starterUnavailable &&
         (await store.setLastError(
-          before.pluginId,
+          before.installationId,
           before.generation,
           "The agent that started this server no longer has access to start it. Start it again.",
         ))
@@ -1047,14 +1254,14 @@ export class ServerPart {
     const server = generation(before.owner, next, before.descriptor);
     let submitted = false;
     try {
-      const pending = await this.#attempts({ pluginId: before.pluginId });
+      const pending = await this.#attempts({ pluginId: before.installationId });
       if (pending.some((entry) => entry.generation <= before.generation))
         await this.#haltGeneration(before);
       await this.secrets.values(server);
       submitted = true;
       const { tools } = await this.#launch(server, attempt, input?.signal);
       if (
-        !(await store.finishStart(server.pluginId, server.generation, {
+        !(await store.finishStart(server.installationId, server.generation, {
           tools,
           attemptId: attempt.id,
         }))
@@ -1074,11 +1281,11 @@ export class ServerPart {
         execution.actor !== "person" &&
         error instanceof DeviceAccessRefusal
       ) {
-        await store.finishStart(server.pluginId, server.generation, {});
+        await store.finishStart(server.installationId, server.generation, {});
         return;
       }
       const failure = asFailure(error);
-      await store.finishStart(server.pluginId, server.generation, { error: failure.message });
+      await store.finishStart(server.installationId, server.generation, { error: failure.message });
       throw confirmedCommandFailure(failure);
     } finally {
       this.#changed(server);
@@ -1091,6 +1298,7 @@ export class ServerPart {
       await store.setDesiredState({
         ownerId: server.owner,
         pluginId: server.pluginId,
+        installationId: server.installationId,
         expectedGeneration: server.generation,
         desiredState: "stopped",
         admit: async (tx) => {
@@ -1110,7 +1318,7 @@ export class ServerPart {
   async #haltGeneration(server: ServerGeneration, cleanup?: ServerCleanup): Promise<void> {
     const { store } = this.#options;
     const attempts = (
-      await this.#attempts({ pluginId: server.pluginId, computerId: server.runnerId })
+      await this.#attempts({ pluginId: server.installationId, computerId: server.runnerId })
     ).filter(({ generation }) => generation <= server.generation);
     try {
       const root = server.descriptor.kind === "start" ? "http" : "mcp";
@@ -1121,7 +1329,7 @@ export class ServerPart {
         const handoff = {
           ...current,
           backend: root,
-          resourceId: server.pluginId,
+          resourceId: server.installationId,
           transportResourceId: transportId,
           generation: server.generation,
         } as const;
@@ -1149,15 +1357,15 @@ export class ServerPart {
         await store.confirmStop({
           ...current,
           backend: root,
-          resourceId: server.pluginId,
+          resourceId: server.installationId,
           transportResourceId: transportId,
           generation: server.generation,
         });
       }
       if (
-        (await this.#attempts({ pluginId: server.pluginId, computerId: server.runnerId })).some(
-          ({ generation }) => generation <= server.generation,
-        )
+        (
+          await this.#attempts({ pluginId: server.installationId, computerId: server.runnerId })
+        ).some(({ generation }) => generation <= server.generation)
       )
         throw unknown(stoppedMessage);
       this.#mark(server, current, "stopped");
@@ -1252,7 +1460,7 @@ export class ServerPart {
           throw unknown("The computer did not confirm the plugin server started.");
         if (!error.portInUse) throw error;
         await this.#validateHandoff(attempt);
-        const port = await store.movePort(server.pluginId, server.generation);
+        const port = await store.movePort(server.installationId, server.generation);
         if (port === null || tried === startPorts) throw error;
         server = { ...server, port };
       }
@@ -1312,7 +1520,10 @@ export class ServerPart {
 
   async #refreshSecrets(input: ServerCommand) {
     await this.#mutations.run(input.pluginId, async () => {
-      const row = await this.#options.store.get(input.owner, input.pluginId);
+      const row = await this.#options.store.get(
+        input.owner,
+        input.installationId ?? input.pluginId,
+      );
       if (row?.descriptor?.kind !== "launch") return;
       if (row.desiredState === "running") await this.#start(row, input);
       else this.#notice(row.ownerId, row.pluginId);
@@ -1336,10 +1547,20 @@ export class ServerPart {
         ? await admitExecution(database, { ownerUserId: input.owner, subject })
         : await admitPluginServerCommand(database, input.owner, subject, input.command)
       : undefined;
-    const deviceId = !purpose
-      ? (server?.targetDeviceId ??
-        (input.command.type === "plugins.server.place" ? input.command.targetDeviceId : undefined))
-      : undefined;
+    const command = input.command;
+    const deviceId =
+      purpose === "files"
+        ? undefined
+        : command.type === "plugins.server.stop" ||
+            command.type === "plugins.server.uninstall" ||
+            command.type === "plugins.server.start" ||
+            command.type === "plugins.server.install"
+          ? command.deviceId
+          : purpose === "stop"
+            ? undefined
+            : command.type === "plugins.server.place"
+              ? command.targetDeviceId
+              : server?.targetDeviceId;
     const placement = await admitServerPlacement(
       database,
       execution ?? person(input.owner),
@@ -1374,7 +1595,11 @@ export class ServerPart {
         url: url.href,
         headers: {},
       });
-      return { kind: "attach", launch };
+      return {
+        kind: "attach",
+        launch,
+        ...(server.platforms ? { platforms: server.platforms } : {}),
+      };
     }
     const { agentHome, files, sources, store } = this.#options;
     const root = input.sourceRoot ?? (await agentHome());
@@ -1407,11 +1632,14 @@ export class ServerPart {
       const { type: _type, ...registration } = launch;
       const digest = await sources.snapshot(await source(), {
         name: "server",
+        // Kept for 0.1.998: the released Runner strictly parses this file. Home
+        // enforces platforms from the descriptor until those Runners retire.
         launch: registration,
       });
       return {
         kind: "launch",
         launch: { ...launch, packageDigest: digest },
+        ...(server.platforms ? { platforms: server.platforms } : {}),
         snapshotDigest: digest,
       };
     }
@@ -1458,7 +1686,11 @@ export class ServerPart {
    * connection for `start`, integrations stream for `launch`/`attach`). An offline non-phone
    * computer is left to the fence.
    */
-  async assertServerSupported(runnerId: RunnerId, kind: ServerDescriptor["kind"]): Promise<void> {
+  async assertServerSupported(
+    runnerId: RunnerId,
+    kind: ServerDescriptor["kind"],
+    platforms?: ServerDescriptor["platforms"],
+  ): Promise<void> {
     const primary = this.#options.tunnels.connection(runnerId);
     const mcp = this.#options.computer.mcpServerFence(runnerId);
     if (primary?.phone || mcp?.phone) throw refused("conflict", pluginServersPhoneReason);
@@ -1466,13 +1698,14 @@ export class ServerPart {
     const device = await this.#options.store.database
       .selectFrom("deviceDrivers")
       .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
-      .select("devices.kind")
+      .select(["devices.kind", "devices.platform"])
       .where("deviceDrivers.runnerId", "=", runnerId)
       .where(directDriverSlot())
       .where("deviceDrivers.detachedAt", "is", null)
       .where("devices.removedAt", "is", null)
       .executeTakeFirst();
-    if (device?.kind === "phone") throw refused("conflict", pluginServersPhoneReason);
+    if (device?.kind === "phone" || device?.kind === "agent-phone")
+      throw refused("conflict", pluginServersPhoneReason);
     // Kept for 0.1.808.
     const reason =
       kind === "start"
@@ -1483,6 +1716,11 @@ export class ServerPart {
           ? mcp.withoutPluginServers
           : primary?.withoutPluginServers;
     if (reason) throw refused("conflict", reason);
+    if (platforms && !platforms.some((p) => p === device?.platform))
+      throw refused(
+        "conflict",
+        "This plugin runs on " + platforms.join(", ") + ". Choose a compatible computer.",
+      );
   }
 
   async #fence(
@@ -1527,9 +1765,11 @@ export class ServerPart {
     const attempt = {
       ...fence,
       backend,
-      resourceId: server.pluginId,
+      resourceId: server.installationId,
       generation: server.generation,
-      transportResourceId: server.descriptor.transportId ?? null,
+      transportResourceId:
+        server.descriptor.transportId ??
+        (server.installationId === server.pluginId ? null : server.pluginId),
       id: randomUUID(),
       connectionId: execution?.agentConnection?.agentConnectionId ?? null,
     };
@@ -1554,7 +1794,7 @@ export class ServerPart {
   }
 
   async #authorizeTool(tx: Kysely<DatabaseSchema>, server: ServerGeneration) {
-    const current = await new PluginServerStore(tx).get(server.owner, server.pluginId);
+    const current = await new PluginServerStore(tx).get(server.owner, server.installationId);
     if (
       current?.generation !== server.generation ||
       current.version !== server.version ||
@@ -1602,14 +1842,15 @@ export class ServerPart {
     const { store } = this.#options;
     if (evidence) await this.#confirmAttempt(attempt);
     if (!evidence) await store.fenceAttempt(attempt, "preserve");
-    else if (error) await store.setLastError(server.pluginId, server.generation, error.message);
-    if (this.#actual.get(server.pluginId)?.generation === server.generation)
+    else if (error)
+      await store.setLastError(server.installationId, server.generation, error.message);
+    if (this.#actual.get(server.installationId)?.generation === server.generation)
       this.#mark(server, attempt, evidence && error ? "failed" : "stopped");
     this.#changed(server);
   }
 
   #mark(server: ServerGeneration, fence: PluginServerFence, state: ServerObservation) {
-    this.#actual.set(server.pluginId, {
+    this.#actual.set(server.installationId, {
       runnerId: fence.runnerId,
       connectionId: fence.runnerConnectionId,
       generation: server.generation,
@@ -1638,6 +1879,7 @@ function generation(
     owner,
     descriptor,
     pluginId: row.pluginId,
+    installationId: row.installationId,
     runnerId: row.computerId,
     version: row.version!,
     generation: row.generation,
@@ -1657,6 +1899,7 @@ function stagedGeneration(row: PluginPlacedServer): ServerGeneration {
   return {
     owner: row.ownerId,
     pluginId: row.pluginId,
+    installationId: row.installationId,
     runnerId: staged.computerId,
     generation: staged.generation,
     version: staged.version,

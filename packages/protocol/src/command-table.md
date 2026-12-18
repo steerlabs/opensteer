@@ -139,7 +139,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.remove` | a revoked or expired entry in the list, a chat included | preference | now | ask | nf | nf |  |
 | `connection.uncertain.acknowledge` | "Check its last action" | person-view | nf | nf | nf | nf | the person's acknowledgement of evidence; an agent must not clear it |
 
-## Plugins (36)
+## Plugins (38)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -148,10 +148,12 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.rename` | a plugin ← `pluginId` | preference | now | ask | now | now | Any plugin's name, whatever backs it; its package and tool names keep their slug |
 | `plugins.share.grant` | a plugin ← `pluginId` | widen-self | now | ask | ask | ask | Anyone with the hosted link can open the page. The link survives the publisher's Stop and Disconnect, so even the publishing connection asks (X11). |
 | `plugins.share.revoke` | same | narrow | now | ask | now | now | One entry, or every entry (make private); it only takes authority away |
-| `plugins.server.secrets.set` | a plugin's server secrets ← `pluginId` | secret | ask | ask | ask | ask | Values only the person types |
-| `plugins.server.start` | a server ← `pluginId` and its placement | widen-self | now | ask | now | now | Starts an exact registered generation on the held computer. |
+| `plugins.server.secrets.set` | a plugin's server secrets ← `pluginId`, optional `deviceId` | secret | ask | ask | ask | ask | Values only the person types |
+| `plugins.server.start` | a server ← `pluginId` and its placement, optional `deviceId` | widen-self | now | ask | now | now | Starts an exact registered generation on the held computer. |
+| `plugins.server.install` | a server ← `pluginId`, `deviceId` | widen-self | now | ask | now | now | Installs the active version on the named computer. |
+| `plugins.server.uninstall` | a server ← `pluginId`, `deviceId` | narrow | now | ask | now | now | Stops the installation and removes its data on the named computer. |
 | `plugins.server.place` | a server ← `pluginId`, `version`, `targetDeviceId` | widen-self | now | ask | now | now | Fences the old generation and records the retained source on the named computer. |
-| `plugins.server.stop` | a server ← `pluginId` | narrow | now | ask | now | now | Stops the generation and waits for Runner evidence when connected. |
+| `plugins.server.stop` | a server ← `pluginId`, optional `deviceId` | narrow | now | ask | now | now | Stops the generation and waits for Runner evidence when connected. |
 | `plugins.hosted.exec` | a live server ← 'pluginId' and 'expectedReleaseId' | widen-self | now | ask | now | now | Runs one bounded server command with access to the app's live data. Requires write access to this plugin. |
 | `plugins.hosted.inspect` | a plugin’s hosted release ← `pluginId` | read | now | now | now | now | Requires plugin maintenance access. Reports a local preview or cloud status and bounded logs without visitor links. |
 | `plugins.hosted.deploy` | a plugin's cloud copy ← `pluginId` and its exact version | widen-self | now | ask | now | now | `app-service.ts` `deployHosted`: pins the exact version's source, records the attempt for Disconnect, and ships it to Opensteer's hosted-apps service under one operation ID; requires Full access and keeps running after the command returns (X11); optional `env` carries runtime secrets (`secretFields` + `agentMaySet`) |

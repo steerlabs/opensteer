@@ -106,7 +106,7 @@ export class AccessAsk {
     if (grant && target.kind === "plugin") {
       const resource = pluginGrantResource(
         grant,
-        target.source.kind === "device"
+        target.source.kind === "device" && subject.row
           ? { kind: "device-account", integrationConnectionId: subject.row?.id ?? "" }
           : { kind: "installed", pluginId: target.pluginId },
       );

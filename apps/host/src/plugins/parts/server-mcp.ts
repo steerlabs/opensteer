@@ -404,8 +404,8 @@ interface Session {
   readonly answered: () => void;
 }
 
-const keyFor = ({ pluginId, runnerId, generation }: ServerGeneration) =>
-  JSON.stringify([pluginId, runnerId, generation]);
+const keyFor = ({ installationId, runnerId, generation }: ServerGeneration) =>
+  JSON.stringify([installationId, runnerId, generation]);
 
 /** Each connection to an upstream MCP server uses the same client, catalogue and call path. */
 export class ServerMcp {

@@ -16,6 +16,7 @@ import {
   pluginPlacement,
   type PluginPlacedServer,
   type PluginPlacement,
+  type PluginInstallation,
   type PluginServerDescriptor,
   type PluginStagedServer,
 } from "./plugin-server-store.js";
@@ -87,6 +88,7 @@ export type PluginVersion = Selectable<DatabaseSchema["pluginVersions"]> & {
 export interface PluginRecord extends Selectable<DatabaseSchema["plugins"]> {
   readonly version: PluginVersion | null;
   readonly placement: PluginPlacement | null;
+  readonly installations: readonly PluginInstallation[];
   readonly hosted: PluginHostedRecord | null;
   readonly shared: boolean;
   readonly access: "all" | "off";
@@ -105,8 +107,10 @@ export interface PluginInventoryItem {
   readonly pages: boolean;
   readonly server: boolean;
   readonly transportId: string | null;
+  readonly decision?: import("@opensteer/core").AccessDecision | null;
   readonly pageSource: PluginPageSource;
   readonly placement: PluginPlacement | null;
+  readonly installations: readonly PluginInstallation[];
   /** The computer the plugin's page is on: its server's, or the Home's own. */
   readonly pageComputerId: RunnerId | null;
   readonly hosted: Pick<PluginHostedRecord, "status" | "kind"> | null;
@@ -142,6 +146,7 @@ export interface PluginCommitReceipt {
   readonly version: number;
   readonly activationGeneration: number;
   readonly retiredServer: PluginPlacedServer | null;
+  readonly otherRetiredServers?: readonly PluginPlacedServer[];
   readonly revokedAccess: readonly string[];
   /** The command it answers, where its publisher named one: no other command under its key. */
   readonly command?: string;
@@ -773,7 +778,11 @@ export class PluginStore {
       const version = plugin.latestVersion + 1;
       if (input.defaultPlugin) await recordDefaultPlugin(tx, plugin, version, input.defaultPlugin);
       const name = pluginName(input.name);
-      const priorPlacement = await new PluginServerStore(tx).get(input.ownerId, input.pluginId);
+      const priorPlacement = await new PluginServerStore(tx).get(
+        input.ownerId,
+        input.stagedServer?.installationId ?? input.pluginId,
+      );
+      if (priorPlacement && priorPlacement.pluginId !== input.pluginId) throw versionChanged();
       if (
         input.stagedServer &&
         !isDeepStrictEqual(priorPlacement?.staged?.descriptor, input.server)
@@ -839,15 +848,23 @@ export class PluginStore {
       await pruneInactivePayloads(tx, plugin.id, version);
       const servers = new PluginServerStore(tx);
       const placement = input.stagedServer
-        ? await servers.promoteStage(tx, plugin.id, version, input.stagedServer)
+        ? await servers.promoteStage(
+            tx,
+            input.stagedServer.installationId ?? plugin.id,
+            version,
+            input.stagedServer,
+          )
         : null;
-      const retiredServer = placement ? null : await this.#retire(tx, plugin.id, priorPlacement);
+      const [first, ...otherRetiredServers] = placement
+        ? []
+        : await servers.installations(input.ownerId, plugin.id);
+      const retiredServer = first ? await this.#retire(tx, plugin.id, first) : null;
       // A page nobody else can open any more ends the Home's own links. A cloud copy is a
       // version the person shipped: its links stay with it until they end them there.
       const revokedAccess = isShareablePage(input.pageSource)
         ? []
         : await revokePluginAccess(tx, plugin.id, "local");
-      if (placement && input.stagedServer)
+      if (placement && placement.version === version && input.stagedServer)
         await servers.replaceTools(tx, placement, input.server?.transportId ?? plugin.id, {
           tools: input.stagedServer.tools,
           definitions: {},
@@ -865,6 +882,7 @@ export class PluginStore {
         version,
         activationGeneration,
         retiredServer,
+        ...(otherRetiredServers.length ? { otherRetiredServers } : {}),
         revokedAccess,
         ...(input.command ? { command: input.command } : {}),
       };
@@ -903,8 +921,16 @@ export class PluginStore {
           retiredServer: null,
           revokedAccess: [],
         };
-      const prior = await new PluginServerStore(tx).get(input.ownerId, plugin.id);
-      if (prior?.staged) throw versionChanged();
+      const servers = new PluginServerStore(tx);
+      const placements: PluginPlacedServer[] = await servers.installations(
+        input.ownerId,
+        plugin.id,
+      );
+      if (!placements.length) {
+        const retired = await servers.get(input.ownerId, plugin.id);
+        if (retired) placements.push(retired);
+      }
+      if (placements.some((row) => row.staged)) throw versionChanged();
       const activationGeneration = Number(plugin.activationGeneration) + 1;
       await tx
         .updateTable("plugins")
@@ -915,37 +941,39 @@ export class PluginStore {
         })
         .where("id", "=", plugin.id)
         .execute();
-      const sameServer = Boolean(
-        version.server &&
-        prior &&
-        !prior.retired &&
-        isDeepStrictEqual(prior.descriptor, version.server),
-      );
       let retiredServer: PluginPlacedServer | null = null;
-      if (!version.server) {
-        retiredServer = await this.#retire(tx, plugin.id, prior);
-      } else if (prior && !sameServer) {
-        await new PluginServerStore(tx).activatePlacement(
-          tx,
-          prior,
-          version.version,
-          version.server,
+      for (const prior of placements) {
+        const sameServer = Boolean(
+          version.server &&
+          prior &&
+          !prior.retired &&
+          isDeepStrictEqual(prior.descriptor, version.server),
         );
-      } else if (prior) {
-        await tx
-          .updateTable("pluginServers")
-          .set({ version: version.version, updatedAt: new Date() })
-          .where("pluginId", "=", plugin.id)
-          .execute();
+        if (!version.server) {
+          retiredServer ??= await this.#retire(tx, plugin.id, prior);
+        } else if (prior && !sameServer) {
+          await new PluginServerStore(tx).activatePlacement(
+            tx,
+            prior,
+            version.version,
+            version.server,
+          );
+        } else if (prior) {
+          await tx
+            .updateTable("pluginServers")
+            .set({ version: version.version, updatedAt: new Date() })
+            .where("installationId", "=", prior.installationId)
+            .execute();
+        }
+        if (sameServer)
+          await carryPluginServerCatalogue(tx, prior, {
+            version: version.version,
+            generation: prior.generation,
+          });
       }
       const revokedAccess = isShareablePage(version.pageSource)
         ? []
         : await revokePluginAccess(tx, plugin.id, "local");
-      if (prior && sameServer)
-        await carryPluginServerCatalogue(tx, prior, {
-          version: version.version,
-          generation: prior.generation,
-        });
       await setPluginAuthor(tx, input.ownerId, plugin.id, version.version);
       await bind?.(plugin.id, version.version);
       const mutation = activePersonalMutation(tx);
@@ -1010,7 +1038,9 @@ export class PluginStore {
       .leftJoin("pluginServers as placement", (join) =>
         join
           .onRef("placement.pluginId", "=", "plugin.id")
-          .onRef("placement.version", "=", "plugin.activeVersion")
+          .on(
+            sql<boolean>`placement.installation_id = (select p.installation_id from plugin_servers p where p.plugin_id=plugin.id and not p.retired order by p.installation_id=p.plugin_id desc, p.installation_id limit 1)`,
+          )
           .on("placement.retired", "=", false),
       )
       .leftJoin("pluginAgentSettings as settings", (join) =>
@@ -1030,6 +1060,7 @@ export class PluginStore {
         "plugin.createdAt",
         "plugin.updatedAt",
         "version.pageSource",
+        "settings.decision",
       ])
       .select([
         sql<boolean>`version.sandbox is not null`.as("sandbox"),
@@ -1043,10 +1074,19 @@ export class PluginStore {
         sql<PluginInventoryItem["hosted"]>`case when hosted.plugin_id is not null then
           json_build_object('kind', hosted.kind, 'status', hosted.status) end`.as("hosted"),
         sql<PluginPlacement | null>`case when placement.plugin_id is not null then json_build_object(
-          'pluginId', placement.plugin_id, 'computerId', placement.computer_id, 'version', placement.version,
+          'installationId', placement.installation_id, 'pluginId', placement.plugin_id, 'computerId', placement.computer_id, 'version', placement.version,
           'port', placement.port, 'generation', placement.generation, 'desiredState', placement.desired_state,
           'retired', placement.retired, 'lastError', placement.last_error, 'launchPending', placement.launch_pending,
           'launchDigest', placement.launch_digest) end`.as("placement"),
+        sql<PluginInstallation[]>`(select coalesce(json_agg(json_build_object(
+          'installationId', installed.installation_id, 'pluginId', installed.plugin_id, 'computerId', installed.computer_id, 'version', installed.version,
+          'port', installed.port, 'generation', installed.generation, 'desiredState', installed.desired_state,
+          'retired', installed.retired, 'lastError', installed.last_error, 'launchPending', installed.launch_pending,
+          'deviceId', (select device_id from device_drivers where runner_id=installed.computer_id and role='self' and detached_at is null),
+          'accessRule', installed.access_rule, 'accessLevel', installed.access_level, 'accessTools', installed.access_tools,
+          'launchDigest', installed.launch_digest) order by installed.installation_id=installed.plugin_id desc, installed.installation_id),'[]'::json) from plugin_servers installed where installed.plugin_id=plugin.id and not installed.retired)`.as(
+          "installations",
+        ),
         sql<RunnerId | null>`coalesce(placement.computer_id, (
           select agent_home_computer_id from personal_settings where singleton_key = 'personal'
         ))`.as("pageComputerId"),
@@ -1072,7 +1112,8 @@ export class PluginStore {
     if (input.serverProviderId !== undefined)
       query = query.where(
         sql<boolean>`version.server is not null
-          and coalesce(version.server->>'transportId', version.plugin_id) = ${input.serverProviderId}`,
+          and (coalesce(version.server->>'transportId', version.plugin_id) = ${input.serverProviderId}
+          or exists(select 1 from plugin_servers i where i.plugin_id=plugin.id and i.installation_id <> plugin.id and i.installation_id=${input.serverProviderId} and not i.retired))`,
       );
     const rows = await query
       .orderBy(sql`lower(plugin.name)`)
@@ -1114,14 +1155,22 @@ export class PluginStore {
         .where("ownerUserId", "=", owner)
         .where("pluginId", "=", pluginId)
         .executeTakeFirst();
-      const placed = await new PluginServerStore(tx).get(owner, pluginId);
+      const installations = await new PluginServerStore(tx).installations(owner, pluginId);
+      const placed = installations[0];
       const hosted = await new PluginHostingStore(tx).get(owner, pluginId);
       return {
         ...plugin,
         activationGeneration: Number(plugin.activationGeneration),
         version: stored,
+        installations: installations.map((row) => ({
+          ...pluginPlacement(row),
+          deviceId: row.deviceId,
+          accessRule: row.accessRule,
+          accessLevel: row.accessLevel,
+          accessTools: row.accessTools,
+        })),
         placement:
-          placed && placed.version === stored.version && !placed.retired
+          placed && (version === undefined || placed.version === stored.version) && !placed.retired
             ? pluginPlacement(placed)
             : null,
         hosted,
@@ -1432,16 +1481,29 @@ export class PluginStore {
         const open = await tx
           .selectFrom("pluginServerAttempts")
           .select("id")
-          .where("resourceId", "=", pluginId)
+          .where((eb) =>
+            eb.or([
+              eb("resourceId", "=", pluginId),
+              eb(
+                "resourceId",
+                "in",
+                eb
+                  .selectFrom("pluginServers")
+                  .select("installationId")
+                  .where("pluginId", "=", pluginId),
+              ),
+            ]),
+          )
           .where("terminalEvidenceAt", "is", null)
           .$if(!options?.draft, (query) => query.where("backend", "<>", "hosted"))
           .executeTakeFirst();
         const placement = await tx
           .selectFrom("pluginServers")
-          .select(["staged", "launchPending"])
+          .select("installationId")
           .where("pluginId", "=", pluginId)
+          .where((eb) => eb.or([eb("staged", "is not", null), eb("launchPending", "=", true)]))
           .executeTakeFirst();
-        if (open || placement?.staged || placement?.launchPending) return false;
+        if (open || placement) return false;
         await tx.deleteFrom("plugins").where("id", "=", pluginId).execute();
         return true;
       }),

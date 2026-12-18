@@ -1,3 +1,4 @@
+import { pluginDecision } from "./plugin-permission.js";
 import {
   devicePlugins,
   reachesAccessTarget,
@@ -208,6 +209,8 @@ export class HostProviders {
       );
       if (
         !permission.allowed ||
+        pluginDecision(permission, input.plugin, { name: input.tool, readOnly: !!tool.readOnly })
+          .answer !== "allow" ||
         permission.grants?.[input.plugin] === "off" ||
         (permission.grants?.[input.plugin] === "read-only" && !tool.readOnly)
       ) {
@@ -277,25 +280,37 @@ export class HostProviders {
       limit: pluginListLimit,
       ...(serverProviderId !== undefined ? { serverProviderId } : {}),
     });
-    const entries = items.filter(
-      (item) =>
-        item.server &&
-        item.placement &&
-        item.access !== "off" &&
-        (!id || id === `app_server_${item.transportId ?? item.id}`),
+    const entries = items.flatMap((item) =>
+      item.server && (item.access !== "off" || item.decision === "ask")
+        ? item.installations.flatMap((placement) => {
+            if (
+              placement.accessRule === "refuse" ||
+              (item.access === "off" && placement.accessRule !== "allow")
+            )
+              return [];
+            const providerId = `app_server_${placement.installationId === item.id ? (item.transportId ?? item.id) : placement.installationId}`;
+            return (!id || id === providerId) && placement.version === item.version
+              ? [{ ...item, placement, providerId }]
+              : [];
+          })
+        : [],
     );
     if (!entries.length) return [];
-    const rows = await serverStore.tools(caller.userId, id ? entries[0]!.id : undefined);
-    const byPlugin = Map.groupBy(rows, (tool) => tool.pluginId);
+    const rows = await serverStore.tools(
+      caller.userId,
+      id ? entries[0]!.placement.installationId : undefined,
+    );
+    const byPlugin = Map.groupBy(rows, (tool) => tool.installationId);
     const lineage = callerLineage(caller);
     const availability = new Map<string, Promise<Blocked | null | undefined>>();
     return (
       await Promise.all(
         entries.map(async (plugin) => {
           const pluginId = plugin.id;
-          const providerId = `app_server_${plugin.transportId ?? pluginId}`;
+          const { providerId } = plugin;
+          const { installationId } = plugin.placement;
           const { generation, computerId, desiredState, lastError } = plugin.placement!;
-          const visible = (byPlugin.get(pluginId) ?? []).filter(
+          const visible = (byPlugin.get(installationId) ?? []).filter(
             (row) =>
               row.version === plugin.version &&
               row.generation === generation &&
@@ -323,7 +338,12 @@ export class HostProviders {
           const device = await ready;
           if (device === null) return [];
           const definitions = visible.some(({ definitionNames }) => definitionNames.length)
-            ? await serverStore.toolDefinitions(caller.userId, pluginId, plugin.version, generation)
+            ? await serverStore.toolDefinitions(
+                caller.userId,
+                installationId,
+                plugin.version,
+                generation,
+              )
             : null;
           const tools = visible.map((tool) =>
             HostToolSchema.parse({
@@ -369,7 +389,7 @@ export class HostProviders {
             ...(blocked ? { blocked } : {}),
             tools,
           };
-          return [{ provider, pluginId, version: plugin.version }];
+          return [{ provider, pluginId, installationId, version: plugin.version }];
         }),
       )
     ).flat();
@@ -388,7 +408,7 @@ export class HostProviders {
     if (!entry || !tool) throw missing();
     const server = await this.#options.servers.generation(
       caller.userId,
-      entry.pluginId,
+      entry.installationId,
       entry.version,
     );
     if (!server) throw missing();
@@ -408,6 +428,8 @@ export class HostProviders {
       );
       if (
         !permission.allowed ||
+        pluginDecision(permission, input.plugin, { name: input.tool, readOnly: !!tool.readOnly })
+          .answer !== "allow" ||
         permission.grants?.[input.plugin] === "off" ||
         (permission.grants?.[input.plugin] === "read-only" && !tool.readOnly)
       )

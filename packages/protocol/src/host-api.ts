@@ -2877,6 +2877,8 @@ export const hostFeatureCapabilities: Readonly<
   // (0.1.913 and later) serves all of them.
   "command tab.registerLocal": "plugin-account-access-v1",
   "command tab.syncLocal": "plugin-account-access-v1",
+  "command plugins.server.install": "plugin-installations-v1",
+  "command plugins.server.uninstall": "plugin-installations-v1",
   "command plugins.hosted.exec": "plugin-account-access-v1",
   "command plugins.hosted.inspect": "plugin-account-access-v1",
   "command plugins.account.update": "plugin-account-access-v1",

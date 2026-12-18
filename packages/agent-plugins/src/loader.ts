@@ -126,6 +126,10 @@ export const LocalServerPackageRegistrationSchema = z
   .strictObject({
     name: PluginNameSchema,
     description: z.string().optional(),
+    platforms: z
+      .array(z.enum(["macos", "windows", "linux"]))
+      .min(1)
+      .optional(),
     launch: StdioServerSchema.omit({ type: true })
       .extend({ secrets: secrets.optional() })
       .optional(),

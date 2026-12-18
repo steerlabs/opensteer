@@ -35,11 +35,16 @@ export class ServerSecrets {
   }
 
   async list(owner: UserId, pluginId: string) {
-    const placement = await this.#store.get(owner, pluginId);
+    const [placement] = await this.#store.installations(owner, pluginId);
     if (!placement?.descriptor) throw refused("not_found", commandNotFoundMessage);
     if (placement.descriptor.kind !== "launch") return [];
     const id = placement.descriptor.transportId ?? pluginId;
-    const sealed = await this.#store.readSecrets(owner, pluginId, placement.computerId, id);
+    const sealed = await this.#store.readSecrets(
+      owner,
+      placement.installationId,
+      placement.computerId,
+      id,
+    );
     const values = sealed ? await this.#open(id, sealed) : {};
     return localMcpLaunchSecrets(placement.descriptor.launch).map((field) => ({
       ...field,
@@ -54,8 +59,9 @@ export class ServerSecrets {
     },
   ): Promise<void> {
     const { owner, pluginId, secrets } = input;
-    const placement = await this.#store.get(owner, pluginId);
-    if (!placement?.descriptor) throw refused("not_found", commandNotFoundMessage);
+    const placement = await this.#store.get(owner, input.installationId ?? pluginId);
+    if (!placement?.descriptor || placement.retired || placement.pluginId !== pluginId)
+      throw refused("not_found", commandNotFoundMessage);
     const transportId = placement.descriptor.transportId ?? pluginId;
     const fields =
       placement.descriptor.kind === "launch"
@@ -74,6 +80,7 @@ export class ServerSecrets {
     await this.#store.writeSecrets({
       ownerId: owner,
       pluginId,
+      installationId: placement.installationId,
       transportId,
       computerId: placement.computerId,
       generation: placement.generation,
@@ -104,7 +111,7 @@ export class ServerSecrets {
     const id = server.descriptor.transportId ?? server.pluginId;
     const sealed = await this.#store.readSecrets(
       server.owner,
-      server.pluginId,
+      server.installationId,
       server.runnerId,
       id,
     );

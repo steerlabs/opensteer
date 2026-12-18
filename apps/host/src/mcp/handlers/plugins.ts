@@ -130,8 +130,16 @@ export class PluginToolHandlers {
         .owner()
         .agentInventory(caller.userId, (id) => !grant || grantHolds(grant, id, false), filter),
     ]);
-    const aliases = inventory.flatMap(({ id, provider }) =>
-      provider ? [{ id, alias: provider }] : [],
+    const aliases: {
+      id: string;
+      alias: string;
+      installation?: import("@opensteer/database").PluginInstallation;
+    }[] = inventory.flatMap(({ id, provider, providers }) =>
+      providers?.length
+        ? providers.map((p) => ({ id, ...p }))
+        : provider
+          ? [{ id, alias: provider }]
+          : [],
     );
     if (grant)
       for (const { pluginId, transportId } of coveredPluginServers(grant))
@@ -172,13 +180,18 @@ export class PluginToolHandlers {
           : "off";
     };
     const rows = new Map(inventory.map((row) => [row.id, row]));
-    const visible = inventory.filter(
-      (row) =>
-        (caller.kind !== "connection" && !row.sandbox) ||
-        (access(row.id) !== "off" &&
-          (row.sandbox || !row.provider || access(row.provider) !== "off")),
+    const visible = inventory.filter((row) => {
+      if (row.sandbox || !row.provider) return access(row.id) !== "off";
+      if (!grant && caller.kind !== "connection") return true;
+      return row.providers?.length
+        ? row.providers.some((p) => access(p.alias) !== "off")
+        : access(row.provider) !== "off";
+    });
+    const providers = new Set(
+      visible.flatMap(({ provider, providers }) =>
+        providers?.length ? providers.map((p) => p.alias) : provider ? [provider] : [],
+      ),
     );
-    const providers = new Set(visible.flatMap(({ provider }) => (provider ? [provider] : [])));
     const query = c.input.query?.toLocaleLowerCase();
     const entries = [
       ...visible.map(({ id }) => ({ kind: "plugin" as const, id })),
@@ -240,18 +253,36 @@ export class PluginToolHandlers {
     };
     const registryView = (id: string) => {
       const row = rows.get(id);
+      const installations = row?.server?.installations?.filter(
+        (i) => i.providerId && access(i.providerId) !== "off",
+      );
       return {
         version: row?.version ?? null,
         hasPage: row?.hasPage ?? false,
-        server:
-          grant && row?.server
-            ? { state: row.server.state, computerId: null }
-            : (row?.server ?? null),
+        server: row?.server
+          ? grant
+            ? {
+                state:
+                  installations?.[0]?.state ??
+                  (row.server.installations?.length ? "stopped" : row.server.state),
+                computerId: null,
+                ...(installations
+                  ? { installations: installations.map((i) => ({ ...i, lastError: null })) }
+                  : {}),
+              }
+            : { ...row.server, ...(installations ? { installations } : {}) }
+          : null,
       };
     };
     const items = pagePlugins.map((id) => {
       const row = rows.get(id)!;
-      const provider = row.provider ? local.find((entry) => entry.id === row.provider) : undefined;
+      const provider = row.providers?.length
+        ? local.find((entry) =>
+            row.providers.some((p) => p.alias === entry.id && access(entry.id) !== "off"),
+          )
+        : row.provider
+          ? local.find((entry) => entry.id === row.provider)
+          : undefined;
       const versions = versionsOf(id);
       const allowed = accountAccess?.[id];
       const detailRequested =
@@ -269,7 +300,11 @@ export class PluginToolHandlers {
         ...registryView(id),
         versions: versions.items,
         versionCount: versions.count,
-        access: access(id) as "all" | "read-only",
+        access: (access(id) === "off" && row.providers?.length
+          ? row.providers.some((p) => access(p.alias) === "all")
+            ? "all"
+            : "read-only"
+          : access(id)) as "all" | "read-only",
       };
       const detail = installed.find(({ plugin }) => plugin.id === id);
       if (!detail) {
@@ -686,13 +721,19 @@ export class PluginToolHandlers {
       const [pinned] = receipt.target.serverId
         ? (
             await new PluginStore(o.store.database).inventoryPage(caller.userId, {
-              pluginIds: [receipt.target.serverId],
+              pluginIds:
+                receiptTarget.target.kind === "installed" ? [receiptTarget.target.pluginId] : [],
               limit: 1,
             })
           ).items
         : [];
       const pinnedServerId =
-        pinned?.server && pinned.placement ? (pinned.transportId ?? pinned.id) : undefined;
+        pinned?.server &&
+        pinned.installations.some((i) => i.installationId === receipt.target.serverId)
+          ? receipt.target.serverId === pinned.id
+            ? (pinned.transportId ?? pinned.id)
+            : receipt.target.serverId
+          : undefined;
       const provider = (
         await providers(!!receipt.target.serverId || receiptTarget.target.kind === "device-account")
       ).find((item) =>
@@ -715,15 +756,23 @@ export class PluginToolHandlers {
     const serverId = target.plugin.startsWith("app_server_")
       ? target.plugin.slice("app_server_".length)
       : undefined;
-    const pluginId = serverId
+    const matchedServer = serverId
       ? (
           await new PluginStore(o.store.database).inventoryPage(caller.userId, {
             serverProviderId: serverId,
             limit: 1,
           })
-        ).items[0]?.id
-      : target.plugin;
+        ).items[0]
+      : undefined;
+    const pluginId = serverId ? matchedServer?.id : target.plugin;
     if (!pluginId) throw unavailable();
+    const installationId = matchedServer?.installations.find(
+      (i) =>
+        (i.installationId === pluginId
+          ? (matchedServer.transportId ?? pluginId)
+          : i.installationId) === serverId,
+    )?.installationId;
+    if (serverId && !installationId) throw unavailable();
     const grant = { kind: "plugin", target: pluginGrantTarget(pluginId) } as const;
     if (continuation) {
       let row = continuation;
@@ -766,7 +815,7 @@ export class PluginToolHandlers {
       input: call.input,
       target: {
         grant,
-        ...(serverId ? { serverId: pluginId } : {}),
+        ...(installationId ? { serverId: installationId } : {}),
         name: target.name.slice(0, 255),
         device: null,
       },
