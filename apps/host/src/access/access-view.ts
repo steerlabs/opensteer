@@ -148,9 +148,9 @@ export async function accessView(
             decision: thingDecision(ruled, platform, def.id, own),
             tools: toolScopeOf(row?.computerAccess ?? "read-write", row?.computerTools),
             needs: !capable
-              ? { title: builtinPluginUpdate(platform), detail: null }
+              ? { kind: "update", title: builtinPluginUpdate(platform), detail: null }
               : permission && permission !== "granted"
-                ? { title: `Allow ${def.name} on ${name}`, detail: null }
+                ? { kind: "permission", title: `Allow ${def.name} on ${name}`, detail: null }
                 : null,
             agents: also(target),
           });

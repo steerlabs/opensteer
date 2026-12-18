@@ -150,7 +150,7 @@ export const PluginAccountReadinessSchema = z.enum([
  * its computer is not connected.
  */
 export const PluginServerSummaryViewSchema = z.object({
-  // Kept for 0.1.998: mobile validates both computerId and state in every server view.
+  // Kept for 0.1.998: mobile requires computerId and state, plus desiredState and lastError on detail.
   computerId: RunnerIdSchema.nullable(),
   state: AppStateSchema,
   /** Whether the server can run on several computers at once. */

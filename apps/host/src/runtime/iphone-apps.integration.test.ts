@@ -1335,7 +1335,7 @@ integration.sequential("iPhone integrations Host contract", () => {
     const title = "Update Opensteer on this iPhone";
     expect(plugins.find((p) => p.pluginId === "iphone-photos")).toMatchObject({
       tools: [],
-      sources: [{ needs: { title, detail: null } }],
+      sources: [{ needs: { kind: "update", title, detail: null } }],
     });
     const device = (await machines(host)).find((m) => m.selfRunnerId === phone.runnerId);
     expect(device?.capabilities?.find((c) => c.id === "apple-calendar")).toMatchObject({
@@ -1543,6 +1543,7 @@ integration.sequential("iPhone integrations Host contract", () => {
       const oldMint = await mint(host, `old-${platform}`, null);
       const oldDescriptor = RunnerDescriptorSchema.parse({
         ...iphoneDescriptor(),
+        capabilities: [],
         device: {
           form: platform === "android" ? "phone" : "laptop",
           platform: platform === "android" ? "android" : "macos",

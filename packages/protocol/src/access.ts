@@ -157,7 +157,13 @@ const decisionView = z.object({
 });
 
 /** Allowed, but the device or the account still needs something from the person. */
-const needsView = z.object({ title: z.string(), detail: z.string().nullable() }).nullable();
+const needsView = z
+  .object({
+    title: z.string(),
+    detail: z.string().nullable(),
+    kind: z.enum(["permission", "update"]).optional(),
+  })
+  .nullable();
 
 export const AccessDeviceViewSchema = z.object({
   deviceId: DeviceIdSchema,
