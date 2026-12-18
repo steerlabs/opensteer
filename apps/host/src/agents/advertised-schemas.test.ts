@@ -7,6 +7,7 @@ import {
   schemaMapKeywords,
   schemaValueKeywords,
 } from "@opensteer/shared/advertisedJsonSchema";
+import { isRecord } from "@opensteer/shared/isRecord";
 import { expect, it } from "vitest";
 import type { z } from "zod";
 import {
@@ -42,10 +43,6 @@ const portableKeywords = new Set([
 ]);
 const portableFormats = new Set(["date-time"]);
 const jsonTypes = new Set(["string", "number", "integer", "boolean", "array", "object", "null"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
 
 /** Every place `schema` leaves the portable subset, as JSON-Pointer-like paths. */
 function unportable(schema: unknown, at = "#"): string[] {
