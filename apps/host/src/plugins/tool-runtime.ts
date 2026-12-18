@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { z } from "zod";
-import { invocationAccounts } from "@opensteer/plugin-engine-sdk/core";
+import { AppId, invocationAccounts } from "@opensteer/plugin-engine-sdk/core";
 import { ElicitationResponse } from "apps/contracts";
 import {
   makeExecutions,
@@ -14,12 +14,21 @@ import {
   InteractionId,
   type McpExecutionResult,
 } from "@opensteer/plugin-engine-mcp";
+import { isLocalProviderId } from "./provider-names.js";
 import { pluginAskMessage } from "./plugin-permission.js";
 import { CurrentPluginRequest } from "./engine-authority.js";
 import { directOutcomeUnknown, projectDirectPluginTools } from "./local-tool-results.js";
-import type { WriteReviews, compositeBackend, EngineHostCallbacks } from "./engine-backend.js";
+import {
+  type WriteReviews,
+  compositeBackend,
+  accountSelectionDigest,
+  type EngineHostCallbacks,
+  type Sandbox,
+} from "./engine-backend.js";
 import {
   operations,
+  pluginComputerStoppedReason,
+  pluginComputerStoppedMessage,
   PluginServiceError,
   PluginExecutionRefused,
   executionResultBytes,
@@ -36,6 +45,22 @@ import {
   type PluginAuthorization,
 } from "./engine-protocol.js";
 
+export const requirePermission = Effect.flatMap((result: PluginAuthorizationResult) =>
+  result.allowed
+    ? Effect.succeed(result)
+    : Effect.fail(
+        result.reason === pluginComputerStoppedReason
+          ? new PluginExecutionRefused("unavailable", pluginComputerStoppedMessage, result.reason)
+          : new PluginExecutionRefused(
+              "forbidden",
+              result.reason === "plugin-ask"
+                ? pluginAskMessage
+                : "Plugin operation is not authorized",
+              result.reason,
+            ),
+      ),
+);
+
 export type ToolOperation =
   | "call"
   | "execute"
@@ -45,6 +70,7 @@ export type ToolOperation =
   | "describe"
   | "resolveTools"
   | "search"
+  | "resultAccess"
   | "executions";
 
 /** One execution lifecycle for a direct batch in Home and work that needs the sandbox. */
@@ -54,17 +80,48 @@ export const toolRuntime = (
   run: <A, E>(work: Effect.Effect<A, E>, signal?: AbortSignal) => Promise<A>,
   authorize: (input: PluginAuthorization) => Effect.Effect<PluginAuthorizationResult, Error>,
   providersFor: (context: PluginCaller) => Effect.Effect<PluginHostProvider[], Error>,
-  backend: (
-    context: PluginCaller,
-    execution?: string,
-    direct?: boolean,
-    providers?: EngineHostCallbacks["providers"],
-    publishedOnly?: boolean,
-    targets?: Map<string, PluginExecutionTarget>,
-    reviews?: WriteReviews,
-  ) => ReturnType<typeof compositeBackend>,
+  call: (
+    input: PluginCaller & Parameters<EngineHostCallbacks["call"]>[0],
+    elicit: Parameters<EngineHostCallbacks["call"]>[1],
+  ) => ReturnType<EngineHostCallbacks["call"]>,
+  sandbox?: Sandbox,
 ) =>
   Effect.gen(function* () {
+    const backend = (
+      context: PluginCaller,
+      execution?: string,
+      direct = false,
+      providers: EngineHostCallbacks["providers"] = () => providersFor(context),
+      publishedOnly = false,
+      targets?: Map<string, PluginExecutionTarget>,
+      reviews?: WriteReviews,
+    ) =>
+      compositeBackend(
+        sandbox,
+        context,
+        {
+          authorize: (input) =>
+            authorize({
+              ...context,
+              ...input,
+              ...(execution === undefined ? {} : { execution }),
+            }),
+          providers,
+          call: (input, elicitation) =>
+            call(
+              {
+                ...context,
+                ...input,
+                ...(execution === undefined ? {} : { execution }),
+              },
+              elicitation,
+            ),
+        },
+        direct,
+        publishedOnly,
+        targets && ((target) => targets.set(JSON.stringify(target), target)),
+        reviews,
+      );
     const executions = new Map<
       string,
       {
@@ -289,7 +346,7 @@ export const toolRuntime = (
             report(record.view);
             const abort = () => controller.abort();
             signal.addEventListener("abort", abort, { once: true });
-            try {
+            return yield* Effect.gen(function* () {
               const program =
                 operation === "call"
                   ? callTools(operations.call.input.parse(raw))
@@ -354,12 +411,67 @@ export const toolRuntime = (
                 ),
               );
               return yield* completed(record, result, catalog);
-            } finally {
-              if (!managerStarted) drain?.resolve();
-              record.driving = false;
-              record.driverDone.resolve();
-              signal.removeEventListener("abort", abort);
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (!managerStarted) drain?.resolve();
+                  record.driving = false;
+                  record.driverDone.resolve();
+                  signal.removeEventListener("abort", abort);
+                }),
+              ),
+            );
+          }
+          case "resultAccess": {
+            const { targets } = operations.resultAccess.input.parse(raw);
+            for (const target of targets) {
+              const permission = yield* authorize({
+                ...context,
+                operation: "resultAccess",
+                plugin: target.plugin,
+                version: target.version,
+                tool: target.tool,
+                userAccounts: target.userAccounts,
+                write: target.write,
+              });
+              if (!permission.allowed) return false;
+              if (isLocalProviderId(target.plugin)) {
+                const providers = yield* providersFor(context);
+                if (
+                  !providers.some(
+                    ({ id, version, blocked, tools }) =>
+                      id === target.plugin &&
+                      version === target.version &&
+                      !blocked &&
+                      (!target.tool ||
+                        tools.some(
+                          (tool) =>
+                            tool.name === target.tool && (tool.readOnly !== true) === target.write,
+                        )),
+                  )
+                )
+                  return false;
+              } else {
+                if (!sandbox) return false;
+                const { engine, owner, accounts: accountAdapter } = sandbox;
+                const app = AppId.make(target.plugin);
+                if ((yield* engine.apps.get({ app, owner })).activeVersion !== target.version)
+                  return false;
+                if (
+                  accountSelectionDigest(
+                    yield* accountAdapter.accounts(
+                      app,
+                      undefined,
+                      permission.accountAccess?.[app],
+                      target.write,
+                      target.tool,
+                    ),
+                  ) !== target.accountSelection
+                )
+                  return false;
+              }
             }
+            return true;
           }
           case "executions":
             return [...executions.values()]
@@ -489,7 +601,7 @@ export const toolRuntime = (
             record.driverDone = Promise.withResolvers<void>();
             const abort = () => record.controller.abort();
             signal.addEventListener("abort", abort, { once: true });
-            try {
+            return yield* Effect.gen(function* () {
               const catalog = backend(
                 context,
                 record.view.id,
@@ -524,15 +636,19 @@ export const toolRuntime = (
                 }),
                 catalog,
               );
-            } finally {
-              record.driving = false;
-              record.driverDone.resolve();
-              signal.removeEventListener("abort", abort);
-            }
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  record.driving = false;
+                  record.driverDone.resolve();
+                  signal.removeEventListener("abort", abort);
+                }),
+              ),
+            );
           }
         }
       });
-    return { request, executions, stoppedExecutions };
+    return { request, executions, stoppedExecutions, backend };
   });
 /** A local provider as a call to one of its tools reads it: every tool with its own reason. */
 function eachToolSaysWhy(provider: PluginHostProvider): PluginHostProvider {

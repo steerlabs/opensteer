@@ -23,7 +23,7 @@ import {
   homeInvocation,
   type EngineHomeOptions,
 } from "./engine-home-calls.js";
-import { toolRuntime } from "./tool-runtime.js";
+import { toolRuntime, requirePermission } from "./tool-runtime.js";
 import {
   agentDefinitions,
   sharedWebhook,
@@ -42,7 +42,7 @@ import {
   workflowRunPage,
   engineAppAddresses,
 } from "./engine-storage.js";
-import { isLocalProviderId, pluginNamespace, slugify } from "./provider-names.js";
+import { pluginNamespace, slugify } from "./provider-names.js";
 import { holdEngineDirectory } from "./engine-ownership.js";
 import { folderSkills } from "apps/skills";
 import { oauthReviewDigest } from "./oauth-review.js";
@@ -146,30 +146,20 @@ import {
   SandboxPage,
   migrateEngineProduct,
 } from "./engine-accounts.js";
-import {
-  accountSelectionDigest,
-  type WriteReviews,
-  compositeBackend,
-  type EngineHostCallbacks,
-} from "./engine-backend.js";
 import { catalogPage } from "./catalog-page.js";
 import { pluginIconReader, readPluginIcons } from "./plugin-icon-reader.js";
 import { pluginIconSources } from "./plugin-icons.js";
 import { enginePages } from "./engine-pages.js";
 import {
-  pluginComputerStoppedMessage,
-  pluginComputerStoppedReason,
   operations,
   scheduleSubject,
   callbackOperations,
   PluginServiceError,
-  PluginExecutionRefused,
   PluginBrokerError,
   pluginCallerSubject,
   type EngineInit,
   type PluginCaller,
   type PluginExecution,
-  type PluginExecutionTarget,
   type PluginOperation,
   type PluginCallback,
 } from "./engine-protocol.js";
@@ -916,76 +906,6 @@ export async function startEngine(
         : engine.apps
             .versions({ app: plugin.id, owner })
             .pipe(Effect.map((versions) => versions[0]?.id ?? null));
-    const authorize = (
-      context: PluginCaller,
-      operation: string,
-      plugin?: string,
-      execution?: string,
-    ) =>
-      callback("authorize", {
-        ...context,
-        operation,
-        ...(plugin === undefined ? {} : { plugin }),
-        ...(execution === undefined ? {} : { execution }),
-      }).pipe(
-        Effect.flatMap((result) =>
-          result.allowed
-            ? Effect.succeed(result)
-            : Effect.fail(
-                result.reason === pluginComputerStoppedReason
-                  ? new PluginExecutionRefused(
-                      "unavailable",
-                      pluginComputerStoppedMessage,
-                      result.reason,
-                    )
-                  : new PluginExecutionRefused(
-                      "forbidden",
-                      result.reason === "plugin-ask"
-                        ? pluginAskMessage
-                        : "Plugin operation is not authorized",
-                      result.reason,
-                    ),
-              ),
-        ),
-      );
-    const backend = (
-      context: PluginCaller,
-      execution?: string,
-      direct = false,
-      providers: EngineHostCallbacks["providers"] = () => callback("providers", context),
-      publishedOnly = false,
-      targets?: Map<string, PluginExecutionTarget>,
-      reviews?: WriteReviews,
-    ) =>
-      compositeBackend(
-        engine,
-        accountAdapter,
-        owner,
-        context,
-        {
-          authorize: (input) =>
-            callback("authorize", {
-              ...context,
-              ...input,
-              ...(execution === undefined ? {} : { execution }),
-            }),
-          providers,
-          call: (input, elicitation) =>
-            callback(
-              "providerCall",
-              {
-                ...context,
-                ...input,
-                ...(execution === undefined ? {} : { execution }),
-              },
-              elicitation,
-            ),
-        },
-        direct,
-        publishedOnly,
-        targets && ((target) => targets.set(JSON.stringify(target), target)),
-        reviews,
-      );
     const tools = await run(
       toolRuntime(
         config.limits,
@@ -993,7 +913,8 @@ export async function startEngine(
         run,
         (input) => callback("authorize", input),
         (context) => callback("providers", context),
-        backend,
+        (input, elicit) => callback("providerCall", input, elicit),
+        { engine, accounts: accountAdapter, owner },
       ),
     );
     const reconcileEnginePage = (app: AppId, version: VersionId) =>
@@ -1075,12 +996,13 @@ export async function startEngine(
           return yield* composed.setAgentWorkStopped(operations.agentWork.input.parse(raw).stopped);
         }
         const id = fields.executionId;
-        const permission = yield* authorize(
-          context,
-          authorityOperation,
-          plugin,
-          fields.execution ?? (id?.startsWith("owner:") ? id : undefined),
-        );
+        const execution = fields.execution ?? (id?.startsWith("owner:") ? id : undefined);
+        const permission = yield* callback("authorize", {
+          ...context,
+          operation: authorityOperation,
+          ...(plugin === undefined ? {} : { plugin }),
+          ...(execution === undefined ? {} : { execution }),
+        }).pipe(requirePermission);
         switch (operation) {
           case "health":
             return { pid: process.pid, rss: process.memoryUsage().rss, startupMs };
@@ -1743,6 +1665,7 @@ export async function startEngine(
           case "resolveTools":
           case "search":
           case "describe":
+          case "resultAccess":
           case "executions":
           case "answer":
           case "resume":
@@ -1752,7 +1675,7 @@ export async function startEngine(
           case "skills":
             return yield* skills(
               Schema.decodeUnknownSync(SkillsInput)(raw),
-              backend(context, undefined, false, undefined, permission.connected),
+              tools.backend(context, undefined, false, undefined, permission.connected),
             );
           case "skillFiles": {
             const app = AppId.make(operations.skillFiles.input.parse(raw).plugin);
@@ -1781,59 +1704,9 @@ export async function startEngine(
               files,
             };
           }
-          case "resultAccess": {
-            const { targets } = operations.resultAccess.input.parse(raw);
-            for (const target of targets) {
-              const permission = yield* callback("authorize", {
-                ...context,
-                operation: "resultAccess",
-                plugin: target.plugin,
-                version: target.version,
-                tool: target.tool,
-                userAccounts: target.userAccounts,
-                write: target.write,
-              });
-              if (!permission.allowed) return false;
-              if (isLocalProviderId(target.plugin)) {
-                const providers = yield* callback("providers", context);
-                if (
-                  !providers.some(
-                    ({ id, version, blocked, tools }) =>
-                      id === target.plugin &&
-                      version === target.version &&
-                      !blocked &&
-                      (!target.tool ||
-                        tools.some(
-                          (tool) =>
-                            tool.name === target.tool && (tool.readOnly !== true) === target.write,
-                        )),
-                  )
-                )
-                  return false;
-              } else {
-                const app = AppId.make(target.plugin);
-                if ((yield* engine.apps.get({ app, owner })).activeVersion !== target.version)
-                  return false;
-                if (
-                  accountSelectionDigest(
-                    yield* accountAdapter.accounts(
-                      app,
-                      undefined,
-                      permission.accountAccess?.[app],
-                      target.write,
-                      target.tool,
-                    ),
-                  ) !== target.accountSelection
-                )
-                  return false;
-              }
-            }
-            return true;
-          }
           case "cancel": {
             const input = operations.cancel.input.parse(raw);
             if (
-              operation === "cancel" &&
               input.execution.startsWith("schedule:") &&
               (context.caller === config.owner || context.caller === input.execution)
             ) {

@@ -6,6 +6,8 @@ import type { AgentCaller } from "../mcp/agent-caller.js";
 import { PluginStore } from "@opensteer/database";
 import {
   allTools,
+  toolScopeOf,
+  type PluginAccountAccess,
   decideAccess,
   readOnlyTools,
   type AccessRule,
@@ -133,4 +135,39 @@ export async function pluginAccessTarget(
   // None can serve. The remaining app-bound target follows the plugin itself.
   // An unnamed, refused link must never appear in a caller's error.
   return whole;
+}
+
+/** Apply the current account ceiling before a plugin can evaluate its tools or see a label.
+ * Resolve many() with every readable link for queries and only writable links for mutations.
+ * App links belong to the plugin and are separately checked against the reviewed requirement. */
+export function scopedAccountLinks<T extends { id: string }>(
+  links: Readonly<Record<string, { cardinality: "one" | "many"; accounts: readonly T[] }>>,
+  access: PluginAccountAccess | undefined,
+  write = false,
+  tool?: string,
+) {
+  if (!access) return links;
+  const allowed = new Set(
+    access
+      .filter((row) => {
+        if (!tool) return (!write || row.access === "read-write") && row.tools?.length !== 0;
+        return (
+          decideAccess({
+            given: toolScopeOf(row.access),
+            rule: {
+              decision: "allow",
+              tools: row.tools ? { kind: "selected", names: row.tools } : allTools,
+            },
+            tool: { name: tool, readOnly: !write },
+          }).answer === "allow"
+        );
+      })
+      .map((row) => row.accountId),
+  );
+  return Object.fromEntries(
+    Object.entries(links).map(([name, slot]) => {
+      const accounts = slot.cardinality === "one" ? slot.accounts.slice(-1) : slot.accounts;
+      return [name, { ...slot, accounts: accounts.filter((row) => allowed.has(row.id)) }];
+    }),
+  );
 }
