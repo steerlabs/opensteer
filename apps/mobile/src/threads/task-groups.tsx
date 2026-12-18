@@ -10,12 +10,6 @@ import {
   type TaskList,
   type TaskRow,
 } from "@opensteer/client/host";
-import {
-  normalizeTaskGroupName,
-  TaskGroupNameSchema,
-  taskGroupNameKey,
-  taskGroupNameMaxLength,
-} from "@opensteer/core";
 import * as Haptics from "expo-haptics";
 import {
   memo,
@@ -43,9 +37,10 @@ import {
 import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { actOnce, outcomeLine } from "../ui/client-feedback.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
-import { AppText, Field, PrimaryButton } from "../ui/primitives.js";
+import { AppText } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
 import { Symbol } from "../ui/symbol.js";
+import { GroupNameForm } from "./group-name.js";
 import { placeGroup, placeTask, reportMenuAction } from "./task-place.js";
 import {
   AskingDot,
@@ -456,56 +451,21 @@ function GroupSheet({
   const task = threadId
     ? [...list.pinned, ...list.open].find((row) => row.threadId === threadId && !row.done)
     : undefined;
-  const [value, setValue] = useState(group?.name ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (("id" in panel && !group) || (threadId && !task)) return null;
-  const finish = (message?: string) => {
-    if (message) {
-      setError(message);
-      setBusy(false);
-    } else {
-      void Haptics.selectionAsync();
-      close();
-    }
-  };
   const put = async (groupId: string | null) => {
-    if (!task) return finish();
+    if (!task) return close();
     setBusy(true);
     // Into a group, it goes atop it; out of one, directly below the group it leaves.
     const after = groupId === null ? task.groupId : null;
     const result = await placeTask(host, task.threadId, { pinned: false, groupId, after });
-    finish(
-      result.kind === "confirmed"
-        ? undefined
-        : (outcomeLine(result)?.text ?? "Couldn’t move this task."),
-    );
-  };
-  const name = normalizeTaskGroupName(value);
-  const valid = TaskGroupNameSchema.safeParse(name).success;
-  const save = async () => {
-    if (busy || !valid) return;
-    const existing = list.groups.find(
-      (item) => taskGroupNameKey(item.name) === taskGroupNameKey(name),
-    );
-    if (group && existing && existing.id !== group.id)
-      return setError(`You already have a group called ${existing.name}.`);
-    setBusy(true);
-    // Made from a task, the group stands where the task stood and holds it, in one step; a name
-    // the person already has is that group, and the task goes atop it.
-    const result = await actOnce(
-      host,
-      { label: "save this group", done: "saved", happened: "this group was saved" },
-      async () => {
-        if (!group) return host.createTaskGroup(name, task?.threadId);
-        if (name !== group.name) await host.renameTaskGroup(group.id, name);
-        return group.id;
-      },
-    );
-    if (result.kind !== "confirmed")
-      return finish(outcomeLine(result)?.text ?? "Couldn’t save this group.");
-    finish();
-    if (!group) onCreated(result.value);
+    if (result.kind === "confirmed") {
+      void Haptics.selectionAsync();
+      return close();
+    }
+    setError(outcomeLine(result)?.text ?? "Couldn’t move this task.");
+    setBusy(false);
   };
   const item = (key: string, title: string, press: () => void, checked?: boolean) => (
     <Pressable
@@ -526,31 +486,13 @@ function GroupSheet({
   return (
     <Sheet open title={title} onClose={close}>
       {panel.kind !== "move" ? (
-        <View style={styles.form}>
-          <Field
-            label="Group name"
-            input={{
-              autoFocus: true,
-              // Android selects again after a first letter typed in an empty field, and the next
-              // letter takes its place: only a name already there is selected.
-              selectTextOnFocus: group !== undefined,
-              maxLength: taskGroupNameMaxLength,
-              value,
-              editable: !busy,
-              onChangeText: (text) => {
-                setError(null);
-                setValue(text);
-              },
-              returnKeyType: "done",
-              onSubmitEditing: () => void save(),
-            }}
-          />
-          <PrimaryButton
-            label={group ? "Save" : "Create"}
-            disabled={busy || !valid}
-            onPress={() => void save()}
-          />
-        </View>
+        <GroupNameForm
+          host={host}
+          renaming={group && { group, groups: list.groups }}
+          threadId={task?.threadId}
+          onClose={close}
+          onCreated={onCreated}
+        />
       ) : (
         <>
           {task && list.groups.length
@@ -567,13 +509,14 @@ function GroupSheet({
           {item("create", "New group…", () =>
             show(task ? { kind: "create", threadId: task.threadId } : { kind: "create" }),
           )}
+          {/* A move's own: the name form says its own. */}
+          {error ? (
+            <AppText role="secondary" tone="danger">
+              {error}
+            </AppText>
+          ) : null}
         </>
       )}
-      {error ? (
-        <AppText role="secondary" tone="danger">
-          {error}
-        </AppText>
-      ) : null}
     </Sheet>
   );
 }
@@ -618,5 +561,4 @@ const styles = StyleSheet.create({
     paddingVertical: space[10],
     borderRadius: radius.md,
   },
-  form: { gap: space[16], padding: space[16] },
 });

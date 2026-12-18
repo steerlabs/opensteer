@@ -816,11 +816,9 @@ export function FirstMessageComposer(props: {
   // context into the dock must never change the decision. A paired page already resizes its pane.
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
   const viewport = paneHeight - topInset;
+  const aboveKeyboard = viewport - (props.avoidKeyboard ? keyboardHeight : 0);
   const invitation = props.started || props.list ? undefined : props.invitation;
-  const short =
-    invitation?.context != null &&
-    paneHeight > 0 &&
-    viewport - (props.avoidKeyboard ? keyboardHeight : 0) < shortDraftHeight;
+  const short = invitation?.context != null && paneHeight > 0 && aboveKeyboard < shortDraftHeight;
   // Restore the question on blur so it can follow the keyboard down. The reported height
   // stays at its full value until the last frame, even for a keyboard belonging to Search.
   const hiding = useAndroidKeyboardHiding();
@@ -955,7 +953,18 @@ export function FirstMessageComposer(props: {
           />
           <VoiceDock />
           {stacked ? null : starterList}
-          {dockContext ? <View style={styles.dockContext}>{invitation.context}</View> : null}
+          {dockContext ? (
+            // Never more than half the room above the keyboard, which the field keeps the rest of:
+            // a context taller than that scrolls in its share. A tap in it never lets the field go.
+            <ScrollView
+              alwaysBounceVertical={false}
+              contentContainerStyle={styles.dockContext}
+              keyboardShouldPersistTaps="always"
+              style={{ maxHeight: aboveKeyboard / 2 }}
+            >
+              {invitation.context}
+            </ScrollView>
+          ) : null}
           <ComposerDockRow>
             <ComposerBar
               restActionCount={Number(micSlot) + Number(shownCircle !== null || waitingForVoice)}

@@ -300,6 +300,8 @@ async function tasks(
           >
             <View style={{ flex: 1, paddingTop: verticalBar ? 0 : phone.header }}>
               <NewTaskPane
+                groupId={null}
+                onGroup={() => undefined}
                 avoidKeyboard
                 autoFocus={false}
                 hostClient={host}

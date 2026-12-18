@@ -123,6 +123,28 @@ vi.mock("../thread/composer-menu.js", () => ({
   },
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/primitives.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ui/primitives.js")>()),
+  Field: ({
+    input,
+  }: {
+    readonly input: { readonly value: string; readonly onChangeText: (text: string) => void };
+  }) => (
+    <input onInput={(event) => input.onChangeText(event.currentTarget.value)} value={input.value} />
+  ),
+}));
+vi.mock("../ui/sheet.js", () => ({
+  Sheet: (props: {
+    readonly children: ReactNode;
+    readonly onClose: () => void;
+    readonly title: string;
+  }) => (
+    <section aria-label={props.title}>
+      <button aria-label="Close" onClick={props.onClose} type="button" />
+      {props.children}
+    </section>
+  ),
+}));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => false }));
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null, VoiceMic: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({
@@ -182,6 +204,7 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Light: "light" },
   impactAsync: async () => undefined,
+  selectionAsync: async () => undefined,
 }));
 vi.mock("../ui/ai-sharing.js", () => ({
   authorizeAiSharing: async () => true,
@@ -289,8 +312,12 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
   const render = (
     homeRoot?: HomeRoot,
     shellUserId: UserId | null = null,
-    groupId?: string,
-    onClearGroup = vi.fn(),
+    place: {
+      readonly folder?: string;
+      readonly groupId?: string | null;
+      readonly onClearFolder?: () => void;
+      readonly onGroup?: (groupId: string | null) => void;
+    } = {},
   ) =>
     act(async () => {
       if (shellUserId && !offlineClient) {
@@ -315,8 +342,10 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
       }
       view.render(
         <NewTaskPane
-          groupId={groupId}
-          onClearGroup={onClearGroup}
+          folder={place.folder}
+          groupId={place.groupId ?? null}
+          onClearFolder={place.onClearFolder}
+          onGroup={place.onGroup ?? (() => undefined)}
           autoFocus={false}
           avoidKeyboard={false}
           deploymentId={deploymentId}
@@ -361,26 +390,148 @@ function runOnMenu(): readonly MenuOption[] {
   return harness.menus.get(trigger)!.flat();
 }
 
-it("shows the chosen group, lets the person remove it and saves it with the creation", async () => {
-  const { host, container, render, drafts } = await loadHome();
-  attachOutbox(host, drafts);
-  const groupId = await host.createTaskGroup("Sales");
-  const clear = vi.fn();
-  const create = vi.spyOn(host, "createThread");
-  await render(undefined, null, groupId, clear);
-  const pill = container.querySelector<HTMLElement>('[aria-label="Remove group Sales"]')!;
-  expect(pill.textContent).toContain("Sales");
-  act(() => pill.click());
-  expect(clear).toHaveBeenCalledOnce();
-  await render();
-  expect(container.textContent).not.toContain("Sales");
-  await render(undefined, null, groupId, clear);
-  await act(async () => harness.composerProps!.onChangeText("Check leads"));
-  await act(async () => harness.composerProps!.onSend(null, "Check leads"));
-  await vi.waitFor(() =>
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ groupId }), expect.anything()),
-  );
-  await vi.waitFor(() => expect(clear).toHaveBeenCalledTimes(2));
+describe("where a new task goes", () => {
+  /** The line's words, its names as the menus they are. */
+  const line = () => document.querySelector('[data-testid="task-place"]')?.textContent ?? null;
+  const menu = (label: string) => {
+    const options = harness.menus.get(label);
+    if (!options) throw new Error(`No menu called ${label}`);
+    return options.flat();
+  };
+  const choose = (label: string, option: string) =>
+    act(async () =>
+      menu(label)
+        .find((item) => item.label === option)!
+        .onPress(),
+    );
+  const typeName = async (name: string) => {
+    const field = document.querySelector<HTMLInputElement>('[aria-label="New group"] input')!;
+    await act(async () => {
+      Reflect.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, name);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const create = () =>
+    act(async () =>
+      document
+        .querySelector<HTMLElement>('[aria-label="New group"] [aria-label="Create"]')!
+        .click(),
+    );
+
+  it("says only the computer until there are groups, then offers every group and none", async () => {
+    const { host, render } = await loadHome();
+    const onGroup = vi.fn();
+    await render(undefined, null, { onGroup });
+    expect(line()).toMatch(/^Run on /u);
+    let sales!: string;
+    let hiring!: string;
+    await act(async () => {
+      sales = await host.createTaskGroup("Sales");
+      hiring = await host.createTaskGroup("Hiring");
+    });
+    expect(line()).toMatch(/^In no group.*on /u);
+    expect(menu("Group: no group").map(({ label, selected }) => [label, selected])).toEqual([
+      ["Hiring", false],
+      ["Sales", false],
+      ["No group", true],
+      ["New group…", undefined],
+    ]);
+    await choose("Group: no group", "No group");
+    expect(onGroup).not.toHaveBeenCalled();
+    await choose("Group: no group", "Hiring");
+    expect(onGroup).toHaveBeenLastCalledWith(hiring);
+
+    await render(undefined, null, { groupId: sales, onGroup });
+    expect(line()).toMatch(/^In Sales.*on /u);
+    await choose("Group: Sales", "No group");
+    expect(onGroup).toHaveBeenLastCalledWith(null);
+    // Deleted while the task is written, it holds nothing any more.
+    await act(async () => host.deleteTaskGroup(sales));
+    expect(line()).toMatch(/^In no group/u);
+  });
+
+  it("starts the task in its group and folder on Send, then lets go of both", async () => {
+    const { host, render, drafts } = await loadHome();
+    attachOutbox(host, drafts);
+    const sales = await host.createTaskGroup("Sales");
+    const start = vi.spyOn(host, "createThread");
+    const folder = "/Users/person/Clients/acme";
+    const onClearFolder = vi.fn();
+    const onGroup = vi.fn();
+    await render(undefined, null, { folder, groupId: sales, onClearFolder, onGroup });
+    // "in", then the folder's icon and its own name.
+    expect(line()).toMatch(/^In Sales.*on .*inacme$/u);
+    // Its menu names the folder over its path, which the line leaves out.
+    expect(menu(`Folder: ${folder}`)[0]).toMatchObject({ detail: folder, label: "acme" });
+    expect(document.body.textContent).not.toMatch(/confirm|outside agent home/iu);
+    await act(async () => harness.composerProps!.onChangeText("Check leads"));
+    await act(async () => harness.composerProps!.onSend(null, "Check leads"));
+    await vi.waitFor(() =>
+      expect(start).toHaveBeenCalledWith(
+        expect.objectContaining({ folder, groupId: sales }),
+        expect.anything(),
+      ),
+    );
+    await vi.waitFor(() => expect(onGroup).toHaveBeenCalledExactlyOnceWith(null));
+    expect(onClearFolder).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the folder for Agent home from the folder's own menu", async () => {
+    const { render } = await loadHome();
+    const onClearFolder = vi.fn();
+    await render(undefined, null, { folder: "notes", onClearFolder });
+    expect(line()).toMatch(/^Run on .*innotes$/u);
+    await choose("Folder: notes", "notes");
+    expect(onClearFolder).not.toHaveBeenCalled();
+    await choose("Folder: notes", "Agent home");
+    expect(onClearFolder).toHaveBeenCalledOnce();
+  });
+
+  it("names a new group and chooses it", async () => {
+    const { host, render } = await loadHome();
+    await host.createTaskGroup("Sales");
+    const onGroup = vi.fn();
+    await render(undefined, null, { onGroup });
+    await choose("Group: no group", "New group…");
+    await typeName("Finance");
+    await create();
+    expect(document.querySelector('[aria-label="New group"]')).toBeNull();
+    const finance = host.getSnapshot().taskGroups!.find(({ name }) => name === "Finance")!.id;
+    expect(onGroup).toHaveBeenCalledExactlyOnceWith(finance);
+  });
+
+  it("puts the task in a group made late only while its own sheet still asks for it", async () => {
+    const { host, render } = await loadHome();
+    const sales = await host.createTaskGroup("Sales");
+    const hiring = await host.createTaskGroup("Hiring");
+    const onGroup = vi.fn();
+    const made: ((id: string) => void)[] = [];
+    vi.spyOn(host, "createTaskGroup").mockImplementation(
+      () => new Promise<string>((resolve) => made.push(resolve)),
+    );
+    const sheet = () => document.querySelector('[aria-label="New group"]');
+    await render(undefined, null, { groupId: sales, onGroup });
+
+    // Dismissed while its group is made, then asked for again: the first group, once made,
+    // moves nobody and leaves the later sheet and its words alone.
+    await choose("Group: Sales", "New group…");
+    await typeName("Ops");
+    await create();
+    await act(async () => sheet()!.querySelector<HTMLElement>('[aria-label="Close"]')!.click());
+    await choose("Group: Sales", "New group…");
+    await typeName("Legal");
+    await act(async () => made[0]!("group_ops"));
+    expect(onGroup).not.toHaveBeenCalled();
+    expect(sheet()!.querySelector("input")!.value).toBe("Legal");
+
+    // Put in another group and back while the next is made: that last choice stands.
+    await create();
+    await render(undefined, null, { groupId: hiring, onGroup });
+    await render(undefined, null, { groupId: sales, onGroup });
+    await act(async () => made[1]!("group_legal"));
+    expect(onGroup).not.toHaveBeenCalled();
+    expect(sheet()).toBeNull();
+  });
 });
 
 describe("NewTaskPane computer selection", () => {

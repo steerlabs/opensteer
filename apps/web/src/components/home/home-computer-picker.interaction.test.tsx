@@ -124,16 +124,40 @@ it("keeps the first-run account prompt when there are no accounts", async () => 
   );
 });
 
-it("keeps an explicit task folder and its confirmation separate from Agent home", async () => {
+it("names a drafted folder by its name, and starts there on Send with nothing more to answer", async () => {
+  await mount("/?folder=/Users/person/Clients/acme");
+  const create = vi.spyOn(client, "createThread");
+  const folder = element<HTMLButtonElement>(
+    'button[aria-label="Folder: /Users/person/Clients/acme"]',
+  );
+  expect(folder.textContent).toBe("acme");
+  // Its path, which the line leaves out, is a hover away and in its menu.
+  expect(folder.title).toBe("/Users/person/Clients/acme");
+  await click(folder);
+  expect(element('[role="menuitemradio"][aria-checked="true"]').textContent).toBe(
+    "acme/Users/person/Clients/acme",
+  );
+  await click(folder);
+  await write(composerField(document.body), "Tidy the proposals");
+  const send = element<HTMLButtonElement>('button[aria-label="Start task"]');
+  expect(send.disabled).toBe(false);
+  await click(send);
+  await until("createThread was never called", () => expect(create).toHaveBeenCalledOnce());
+  expect(create.mock.calls[0]![0]).toMatchObject({ folder: "/Users/person/Clients/acme" });
+});
+
+it("goes back to Agent home from the folder's own menu", async () => {
   await mount("/?folder=/Users/person/Desktop");
   const picker = element('button[aria-label^="Computer:"]');
-  expect(element(".task-folder-pill__path").textContent).toBe("/Users/person/Desktop");
-  expect(element<HTMLInputElement>(".task-folder-bar__confirm input").checked).toBe(false);
   await click(picker);
   expect(document.querySelector(".picker__info")).toBeNull();
   await click(element('[role="menuitemradio"][aria-checked="true"]'));
-  await click(element('button[aria-label="Clear folder and use Agent home"]'));
-  expect(document.querySelector(".task-folder-bar")).toBeNull();
+  const folder = 'button[aria-label="Folder: /Users/person/Desktop"]';
+  await click(element(folder));
+  await click(element('[role="menuitemradio"][aria-checked="false"]'));
+  expect(document.querySelector(folder)).toBeNull();
+  // The menu and the name it hung from are gone: the person is back at their words.
+  expect(document.activeElement).toBe(composerField(document.body));
   await click(picker);
   expect(element(".picker__info").textContent).toContain(
     client.getSnapshot().personalSettings!.agentHome.path,
@@ -272,7 +296,7 @@ it("wakes and sends one new task from the same draft only when its original AI i
   expect(wake).toHaveBeenCalledTimes(1);
 });
 
-it.each(["edited", "cancelled", "account changed", "manual stop", "unmounted"])(
+it.each(["edited", "cancelled", "account changed", "group changed", "manual stop", "unmounted"])(
   "keeps a waking draft unsent when %s",
   async (reason) => {
     const { wake, create, send, field, connect } = await wakeableDraft();
@@ -293,6 +317,11 @@ it.each(["edited", "cancelled", "account changed", "manual stop", "unmounted"])(
       await click(
         [...document.querySelectorAll("button")].find((b) => b.textContent === "Cancel send")!,
       );
+    if (reason === "group changed") {
+      await act(async () => void (await client.createTaskGroup("Sales")));
+      await click(element('[aria-label="Group: no group"]'));
+      await click(element('[role="menuitemradio"][aria-checked="false"]'));
+    }
     if (reason === "account changed") {
       const snapshot = client.getSnapshot();
       const id = snapshot.executionPreferences.history[0]!.harnessInstanceId;
