@@ -16,10 +16,7 @@ let package = Package(
       name: "OpensteerAppleData",
       dependencies: ["OpensteerHelperWire"],
       path: "Sources/OpensteerAppleData",
-      resources: [
-        .embedInCode("Resources/contracts.json"),
-        .embedInCode("Resources/tools.json"),
-      ]
+      resources: [.embedInCode("Resources/tools.json")]
     ),
     .testTarget(name: "OpensteerAppleDataTests", dependencies: ["OpensteerAppleData"]),
   ]

@@ -187,33 +187,32 @@ final class HelperSocket {
     throw last ?? JourneyFailure.failed("no helper socket")
   }
 
-  private struct Operation: Decodable { let contract: String, effect: String }
-  /// The table Opensteer Apple Data embeds, read from the checkout the journey runs in
-  /// (`apps/desktop`): the core this compiles links none of the providers.
-  private static func reminderOperations() throws -> [String: Operation] {
-    struct Table: Decodable { let operations: [String: [String: Operation]] }
-    let file = URL(fileURLWithPath: "../../packages/apple-data/Sources/OpensteerAppleData/Resources/contracts.json")
-    let table = try JSONDecoder().decode(Table.self, from: Data(contentsOf: file))
-    return try table.operations["apple-reminders"].unwrap("apple-reminders")
+  /// One MCP request to Reminders, sent as the Home sends it through `plugins.mcp`; what it
+  /// answered, as the MCP result.
+  private static func mcp(_ socket: HelperSocket, _ method: String, _ params: [String: Any]) async throws -> Any {
+    let reply = try await socket.request("plugins.mcp", [
+      "pluginId": "apple-reminders",
+      "message": ["jsonrpc": "2.0", "id": method, "method": method, "params": params] as [String: Any],
+    ])
+    guard let result = reply["result"] as? [String: Any] else { return reply["error"] ?? NSNull() }
+    let message = result["message"] as? [String: Any]
+    return message?["result"] ?? message?["error"] ?? NSNull()
   }
 
   /// An agent's read of reminder lists, and a reminder created and deleted.
   static func agent(_ socket: HelperSocket) async throws -> [String: Any] {
-    let operations = try reminderOperations()
-    func invoke(_ operation: String, _ arguments: [String: Any]) async throws -> Any {
-      let contract = try operations[operation].unwrap(operation)
-      let reply = try await socket.request("data.invoke", [
-        "definitionId": "apple-reminders", "operation": operation, "access": "read-write",
-        "contract": contract.contract, "effect": contract.effect, "arguments": arguments,
-      ])
-      return reply["result"] ?? reply["error"] ?? NSNull()
+    func call(_ tool: String, _ arguments: [String: Any]) async throws -> Any {
+      let result = try await mcp(socket, "tools/call", ["name": tool, "arguments": arguments])
+      return (result as? [String: Any])?["structuredContent"] ?? result
     }
-    var row: [String: Any] = ["operations": operations.keys.sorted()]
-    row["listReminderLists"] = try await invoke("list_reminder_lists", [:])
-    let created = try await invoke("create_reminder", ["title": "Opensteer proof \(wallMs())"])
+    let listed = try await mcp(socket, "tools/list", [:])
+    let tools = ((listed as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
+    var row: [String: Any] = ["operations": tools.compactMap { $0["name"] as? String }.sorted()]
+    row["listReminderLists"] = try await call("list_reminder_lists", [:])
+    let created = try await call("create_reminder", ["title": "Opensteer proof \(wallMs())"])
     row["createReminder"] = created
-    if let value = (created as? [String: Any])?["value"] as? [String: Any], let id = value["id"] as? String {
-      row["deleteReminder"] = try await invoke("delete_reminder", ["id": id])
+    if let reminder = (created as? [String: Any])?["reminder"] as? [String: Any], let id = reminder["id"] as? String {
+      row["deleteReminder"] = try await call("delete_reminder", ["id": id])
     }
     return row
   }

@@ -281,6 +281,41 @@
     },
     "id" : 7
   },
+  "grants" : {
+    "apple-calendar" : {
+      "read" : [
+        "calendars"
+      ],
+      "write" : [
+        "calendars"
+      ]
+    },
+    "apple-contacts" : {
+      "read" : [
+        "contacts"
+      ],
+      "write" : [
+        "contacts"
+      ]
+    },
+    "apple-messages" : {
+      "read" : [
+        "full-disk-access",
+        "contacts"
+      ],
+      "write" : [
+        "automation"
+      ]
+    },
+    "apple-reminders" : {
+      "read" : [
+        "reminders"
+      ],
+      "write" : [
+        "reminders"
+      ]
+    }
+  },
   "requests" : {
     "data.request" : {
       "id" : 9,

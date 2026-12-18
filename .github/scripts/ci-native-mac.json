@@ -63,12 +63,12 @@
         "apps/mobile/modules/notification-preview/ios"
       ],
       "scripts": [
-        "scripts/generate-apple-data-contracts.ts",
+        "scripts/generate-apple-data-tools.ts",
         "apps/desktop/src/computer-use/lifecycle-lock-holder.fixture.ts",
         "apps/runner/scripts/build-native-fs.ts"
       ],
       "vitest": [
-        "tests/helper-data-contracts.test.ts",
+        "tests/apple-data-plugin-tools.test.ts",
         "packages/protocol/src/computer-use-helper-wire.test.ts",
         "packages/protocol/src/apple-data-helper-wire.test.ts",
         "packages/protocol/src/passwords-broker-wire.test.ts",
@@ -110,7 +110,7 @@
         "packages/macos-signing"
       ],
       "tests": ["apps/desktop/native/computer-use"],
-      "scripts": ["scripts/generate-apple-data-contracts.ts"],
+      "scripts": ["scripts/generate-apple-data-tools.ts"],
       "extra": ["packages/protocol/fixtures/login-envelope-v1.json"]
     },
     {

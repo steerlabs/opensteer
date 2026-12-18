@@ -1,10 +1,15 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { getDeviceDefinition } from "../packages/integration-catalog/src/devices.js";
-import { isComputerAppDefinition } from "../packages/integration-core/src/computer-app.js";
+import {
+  isComputerAppDefinition,
+  parseComputerAppConfig,
+} from "../packages/integration-core/src/computer-app.js";
 import { computerAppTools } from "../packages/integration-core/src/computer-app-tools.js";
 import { createIntegrationId } from "../packages/integration-core/src/ids.js";
-import { generateAppleDataContracts } from "../scripts/generate-apple-data-contracts.js";
+import { computerUseDataApps } from "../packages/protocol/src/computer-use.js";
+import { validateJsonSchema } from "../packages/shared/src/jsonSchemaValidation.js";
+import { generateAppleDataTools } from "../scripts/generate-apple-data-tools.js";
 
 interface GeneratedTool {
   readonly name: string;
@@ -28,8 +33,24 @@ const iphoneToolsUrl = new URL(
   import.meta.url,
 );
 
+const wireFixtureUrl = new URL(
+  "../apps/desktop/native/apple-data-helper/Tests/Fixtures/apple-data-wire.json",
+  import.meta.url,
+);
+
 const regenerateHint =
-  "Regenerate Apple data contracts and MCP tool lists with: pnpm exec tsx scripts/generate-apple-data-contracts.ts";
+  "Regenerate the Apple data MCP tool lists with: pnpm exec tsx scripts/generate-apple-data-tools.ts";
+const regenerateFixtureHint =
+  "Regenerate apple-data-wire.json with: " +
+  "(cd apps/desktop && OPENSTEER_WRITE_WIRE_FIXTURE=1 swift test --package-path native/apple-data-helper --filter HelperWireFixtureTests)";
+
+/** What Opensteer Apple Data wrote from its own types: each tool's effect and an answer, and its grants. */
+interface WireFixture {
+  readonly apps: Readonly<
+    Record<string, Readonly<Record<string, { readonly effect: string; readonly output: unknown }>>>
+  >;
+  readonly grants: unknown;
+}
 
 function expectedTools(pluginId: string): readonly GeneratedTool[] {
   const definition = getDeviceDefinition(pluginId);
@@ -61,7 +82,7 @@ describe("generated Apple device plugin MCP tool lists", () => {
     const checkedInShared = await readFile(sharedToolsUrl, "utf8");
     const checkedInMessages = await readFile(macMessagesToolsUrl, "utf8");
 
-    await generateAppleDataContracts();
+    await generateAppleDataTools();
 
     const regeneratedShared = await readFile(sharedToolsUrl, "utf8");
     const regeneratedMessages = await readFile(macMessagesToolsUrl, "utf8");
@@ -90,6 +111,39 @@ describe("generated Apple device plugin MCP tool lists", () => {
     };
     for (const [pluginId, generated] of Object.entries(combined)) {
       expect(generated, `${pluginId} (${regenerateHint})`).toEqual(expectedTools(pluginId));
+    }
+  });
+
+  /**
+   * The helper and the catalog are different languages, so this reads what the helper itself
+   * wrote, `apple-data-wire.json`, and holds it to the catalog and to the protocol.
+   */
+  it("has Opensteer Apple Data serve every Mac tool as listed, in the promised shape, with the protocol's grants", async () => {
+    const fixture = JSON.parse(await readFile(wireFixtureUrl, "utf8")) as WireFixture;
+    expect(fixture.grants, regenerateFixtureHint).toEqual(computerUseDataApps);
+    expect(Object.keys(fixture.apps).sort(), regenerateFixtureHint).toEqual(
+      Object.keys(computerUseDataApps).sort(),
+    );
+    for (const pluginId of Object.keys(computerUseDataApps)) {
+      const definition = getDeviceDefinition(pluginId);
+      expect(definition?.adapter).toBe("computer");
+      expect(parseComputerAppConfig(definition!).platforms).toEqual(
+        pluginId === "apple-messages" ? ["darwin"] : ["darwin", "ios"],
+      );
+      const tools = expectedTools(pluginId);
+      const served = fixture.apps[pluginId] ?? {};
+      expect(Object.keys(served).sort(), `${pluginId} (${regenerateFixtureHint})`).toEqual(
+        tools.map(({ name }) => name).sort(),
+      );
+      for (const tool of tools) {
+        const answer = served[tool.name]!;
+        expect(answer.effect, `${pluginId}.${tool.name}`).toBe(tool.readOnly ? "read" : "write");
+        expect(tool.outputSchema, `${pluginId}.${tool.name}`).toBeDefined();
+        expect(
+          validateJsonSchema(tool.outputSchema!, answer.output),
+          `${pluginId}.${tool.name}`,
+        ).toEqual([]);
+      }
     }
   });
 });

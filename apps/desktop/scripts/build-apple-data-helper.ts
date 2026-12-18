@@ -15,7 +15,7 @@ import { arch } from "node:os";
 import path from "node:path";
 import { appleDataHelperProtocolVersion } from "@opensteer/protocol";
 import { plist } from "@opensteer/shared/plist";
-import { generateAppleDataContracts } from "../../../scripts/generate-apple-data-contracts.js";
+import { generateAppleDataTools } from "../../../scripts/generate-apple-data-tools.js";
 import { signedHelperProtocolVersionKey } from "../src/signed-helpers/metadata.js";
 import { buildSwiftProducts } from "./build-swift-products.js";
 import { writeHelperAppIcon } from "./helper-app-icon.js";
@@ -72,8 +72,8 @@ const entitlements = {
   "com.apple.security.personal-information.calendars": true,
 } as const;
 
-// The contracts and tool lists it serves are compiled in from the catalog.
-await generateAppleDataContracts();
+// The tool lists it serves are compiled in from the catalog.
+await generateAppleDataTools();
 const { version } = JSON.parse(
   await readFile(path.join(repositoryRoot, "package.json"), "utf8"),
 ) as { version: string };

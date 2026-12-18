@@ -4,20 +4,6 @@ public enum DataEffect: String, Codable, Sendable {
   case read, write
 }
 
-public enum DataAccess: String, Codable, Sendable {
-  case read
-  case readWrite = "read-write"
-}
-
-public struct DataOperationContract: Codable, Sendable, Equatable {
-  public let contract: String
-  public let effect: DataEffect
-  public init(contract: String, effect: DataEffect) {
-    self.contract = contract
-    self.effect = effect
-  }
-}
-
 public enum DataGrant: String, Codable, Sendable, CaseIterable {
   case automation, calendars, contacts, reminders
   case fullDiskAccess = "full-disk-access"

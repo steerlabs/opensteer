@@ -97,7 +97,7 @@ const mobileRoot = path.dirname(fileURLToPath(import.meta.url));
 
 // Expo evaluates this configuration before native project generation and during Xcode
 // `expo-updates` resource builds (where Xcode's PATH can omit node/pnpm). Both pods
-// compile the same catalog-derived contracts; generation cannot be optional.
+// compile the same catalog-derived tool lists; generation cannot be optional.
 const toolchainPath = [
   path.dirname(process.execPath),
   "/opt/homebrew/bin",
@@ -106,7 +106,7 @@ const toolchainPath = [
 ]
   .filter(Boolean)
   .join(path.delimiter);
-execFileSync("pnpm", ["exec", "tsx", "../../scripts/generate-apple-data-contracts.ts"], {
+execFileSync("pnpm", ["exec", "tsx", "../../scripts/generate-apple-data-tools.ts"], {
   cwd: mobileRoot,
   env: { ...process.env, PATH: toolchainPath },
   stdio: "inherit",

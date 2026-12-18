@@ -21,6 +21,9 @@ final class HelperWireFixtureTests: XCTestCase {
     /// tool-list test holds to the tool's output schema.
     let apps: [String: [String: AppOperation]]
     let error: AnyEncodable
+    /// The grants each plugin's reads and changes need, in the order the helper
+    /// asks for them; the repo holds this to the protocol's table.
+    let grants: [String: DataAppGrants]
     let requests: [String: JSONValue]
     let results: [String: AnyEncodable]
   }
@@ -192,6 +195,7 @@ final class HelperWireFixtureTests: XCTestCase {
         HelperResponse.failure(
           id: 7,
           error: HelperError(.permissionRequired, DataPlane.permissionSentence(.contacts)))),
+      grants: DataPlane.standardGrants,
       requests: requests(),
       results: dataResults.merging(channelResults) { current, _ in current }
         .merging(otherResults) { current, _ in current }.mapValues { AnyEncodable($0) })
