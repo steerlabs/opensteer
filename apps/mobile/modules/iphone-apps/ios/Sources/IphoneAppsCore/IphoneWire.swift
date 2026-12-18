@@ -6,7 +6,7 @@ import OpensteerAppleData
 
 public enum IphoneWireError: Error { case missing(String), invalid(String), unexpected(String), staleFence }
 
-public struct PrimaryFence: Equatable {
+public struct PrimaryFence: Equatable, Sendable {
   public let runnerId: String
   public let bootId: String
   public let connectionId: String
@@ -28,7 +28,7 @@ public struct PrimaryFence: Equatable {
   }
 }
 
-public struct AuxiliaryFence: Equatable {
+public struct AuxiliaryFence: Equatable, Sendable {
   public let primary: PrimaryFence
   public let streamId: String
   public let module: String
@@ -59,6 +59,10 @@ public struct AuxiliaryWelcome {
   public let leaseExpiresAt: Date
   public let heartbeatIntervalMs: Int
 }
+/// Kept for 0.1.998: older Homes invoke built-in iPhone providers with `host.integrations.invoke`
+/// instead of MCP. Removal order: Homes stop sending `host.integrations.invoke` to iPhones
+/// advertising `builtin-plugins-v1` first; the iPhone removes this invoke frame path once no
+/// supported Home is 0.1.998 or older.
 public struct IphoneInvoke {
   public let fence: AuxiliaryFence
   public let requestId: String
@@ -71,10 +75,50 @@ public struct IphoneInvoke {
   public let timeoutMs: Int
 }
 
+public enum IphoneMcpCloseCode: String, Equatable, Sendable {
+  case unapproved
+  case failed
+  case tooLarge = "too-large"
+}
+
+public struct IphoneMcpOpen: Equatable, Sendable {
+  public let fence: AuxiliaryFence
+  public let sessionId: String
+  public let serverId: String
+  /// Non-nil only when `launch` is strictly `{"type": "builtin", "pluginId": <non-empty>}`
+  /// and no `packageSource` is carried.
+  public let builtinPluginId: String?
+}
+
+public struct IphoneMcpMessage: Equatable, Sendable {
+  public let fence: AuxiliaryFence
+  public let sessionId: String
+  public let message: JSONValue
+}
+
+public struct IphoneMcpClose: Equatable, Sendable {
+  public let fence: AuxiliaryFence
+  public let sessionId: String
+}
+
 public enum WireField {
   public static func string(_ frame: [String: Any], _ name: String) throws -> String {
     guard let value = frame[name] as? String, !value.isEmpty else { throw IphoneWireError.missing(name) }
     return value
+  }
+  public static func uuid(_ frame: [String: Any], _ name: String) throws -> String {
+    let value = try string(frame, name)
+    guard UUID(uuidString: value) != nil else { throw IphoneWireError.invalid(name) }
+    return value
+  }
+  public static func jsonValue(_ frame: [String: Any], _ name: String) throws -> JSONValue {
+    guard let raw = frame[name] else { throw IphoneWireError.missing(name) }
+    let wrapper = [raw]
+    guard JSONSerialization.isValidJSONObject(wrapper) else { throw IphoneWireError.invalid(name) }
+    let data = try JSONSerialization.data(withJSONObject: wrapper)
+    let decoded = try JSONCoding.decoder.decode([JSONValue].self, from: data)
+    guard let first = decoded.first else { throw IphoneWireError.invalid(name) }
+    return first
   }
   public static func int(_ frame: [String: Any], _ name: String, range: ClosedRange<Int>) throws -> Int {
     guard let value = frame[name] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
@@ -200,6 +244,9 @@ public enum IphoneWire {
     return fence.fields.merging(["type": "runner.integrations.status", "apps": apps]) { _, new in new }
   }
 
+  /// Kept for 0.1.998: older Homes invoke built-in iPhone providers with `host.integrations.invoke`.
+  /// Removal order: Homes stop sending invoke to iPhones with `builtin-plugins-v1` first; the
+  /// iPhone drops `invoke`, `result`, and `error` once no supported Home is 0.1.998 or older.
   public static func invoke(_ frame: [String: Any], expected: AuxiliaryFence) throws -> IphoneInvoke {
     try WireField.type(frame, "host.integrations.invoke")
     let fence = try AuxiliaryFence(frame)
@@ -218,14 +265,88 @@ public enum IphoneWire {
       timeoutMs: try WireField.int(frame, "timeoutMs", range: 1...60_000))
   }
 
+  /// Kept for 0.1.998: see `invoke(_:expected:)`.
   public static func result(_ fence: AuxiliaryFence, requestId: String, value: JSONValue) -> [String: Any] {
     let valueAny = (try? JSONSerialization.jsonObject(with: JSONCoding.encoder.encode(value), options: .fragmentsAllowed)) ?? NSNull()
     return fence.fields.merging(["type": "runner.integrations.result", "requestId": requestId,
       "result": ["kind": "ok", "value": valueAny]]) { _, new in new }
   }
 
+  /// Kept for 0.1.998: see `invoke(_:expected:)`.
   public static func error(_ fence: AuxiliaryFence, requestId: String, code: String, message: String) -> [String: Any] {
     fence.fields.merging(["type": "runner.integrations.result", "requestId": requestId,
       "result": ["kind": "error", "code": code, "message": message]]) { _, new in new }
+  }
+
+  public static func mcpOpen(_ frame: [String: Any], expected: AuxiliaryFence) throws -> IphoneMcpOpen {
+    try WireField.type(frame, "host.integrations.mcp.open")
+    let fence = try AuxiliaryFence(frame)
+    guard fence == expected else { throw IphoneWireError.staleFence }
+    let sessionId = try WireField.uuid(frame, "sessionId")
+    let serverId = try WireField.string(frame, "serverId")
+    let launch = try WireField.object(frame, "launch")
+    let builtinPluginId: String?
+    if frame["packageSource"] == nil,
+      launch.count == 2,
+      let launchType = launch["type"] as? String, launchType == "builtin",
+      let pluginId = launch["pluginId"] as? String, !pluginId.isEmpty {
+      builtinPluginId = pluginId
+    } else {
+      builtinPluginId = nil
+    }
+    return IphoneMcpOpen(fence: fence, sessionId: sessionId, serverId: serverId,
+      builtinPluginId: builtinPluginId)
+  }
+
+  public static func mcpMessage(_ frame: [String: Any], expected: AuxiliaryFence) throws -> IphoneMcpMessage {
+    try WireField.type(frame, "host.integrations.mcp.message")
+    let fence = try AuxiliaryFence(frame)
+    guard fence == expected else { throw IphoneWireError.staleFence }
+    let sessionId = try WireField.uuid(frame, "sessionId")
+    let message = try WireField.jsonValue(frame, "message")
+    return IphoneMcpMessage(fence: fence, sessionId: sessionId, message: message)
+  }
+
+  public static func mcpClose(_ frame: [String: Any], expected: AuxiliaryFence) throws -> IphoneMcpClose {
+    try WireField.type(frame, "host.integrations.mcp.close")
+    let fence = try AuxiliaryFence(frame)
+    guard fence == expected else { throw IphoneWireError.staleFence }
+    let sessionId = try WireField.uuid(frame, "sessionId")
+    return IphoneMcpClose(fence: fence, sessionId: sessionId)
+  }
+
+  public static func mcpOpened(_ fence: AuxiliaryFence, sessionId: String) -> [String: Any] {
+    fence.fields.merging(["type": "runner.integrations.mcp.opened", "sessionId": sessionId]) { _, new in new }
+  }
+
+  public static func mcpMessage(_ fence: AuxiliaryFence, sessionId: String, message: JSONValue) -> [String: Any] {
+    let messageAny = (try? JSONSerialization.jsonObject(with: JSONCoding.encoder.encode(message), options: .fragmentsAllowed)) ?? NSNull()
+    return fence.fields.merging([
+      "type": "runner.integrations.mcp.message",
+      "sessionId": sessionId,
+      "message": messageAny,
+    ]) { _, new in new }
+  }
+
+  public static func mcpClosed(
+    _ fence: AuxiliaryFence,
+    sessionId: String,
+    code: IphoneMcpCloseCode? = nil,
+    message: String? = nil,
+    confirmed: Bool = true
+  ) -> [String: Any] {
+    let errorField: Any
+    if let code {
+      let text = (message?.isEmpty == false ? message! : "The MCP session ended.")
+      errorField = ["code": code.rawValue, "message": String(text.prefix(4_096))]
+    } else {
+      errorField = NSNull()
+    }
+    return fence.fields.merging([
+      "type": "runner.integrations.mcp.closed",
+      "sessionId": sessionId,
+      "confirmed": confirmed,
+      "error": errorField,
+    ]) { _, new in new }
   }
 }
