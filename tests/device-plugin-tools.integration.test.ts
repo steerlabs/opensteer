@@ -404,7 +404,7 @@ integration("device data apps as plugin tools", () => {
       expect(seen.messages).toMatchObject({ status: "declined", requestId: expect.any(String) });
       // Reminders is granted: what keeps its read is the Mac's missing permission.
       expect(JSON.stringify(seen.reminders), text).toContain(
-        "Reminders needs macOS full access to reminders for Opensteer Computer Use on Studio Mac.",
+        "Reminders needs macOS full access to reminders for Opensteer Apple Data on Studio Mac.",
       );
     };
     // At Full access, and the same for a Run of the task once it is supervised or accepts edits

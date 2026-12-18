@@ -171,15 +171,29 @@ it("uses the device's tools across access edits, calls, reconnect and downgrade"
   ).rejects.toThrow("revoked");
   expect(sent.filter((m) => m === "tools/call")).toHaveLength(3);
   expect(opens).toHaveBeenCalledTimes(count);
+  // Turning a device's access off ends its sessions. Every call made once it is on again is
+  // answered, the ones that arrive while the plugin's session is still opening too.
+  code = undefined;
+  for (const [{ launch, onclose }] of opens.mock.calls.slice())
+    if (launch.type === "builtin" && launch.pluginId === pluginId) onclose(null);
+  const together = await Promise.all([
+    service.callTool(tool, {}, caller),
+    service.callTool(tool, {}, caller),
+  ]);
+  expect(together).toMatchObject([
+    { structuredContent: { success: true } },
+    { structuredContent: { success: true } },
+  ]);
+  expect(opens).toHaveBeenCalledTimes(count + 1);
   expect(invoke).not.toHaveBeenCalled();
   peer.build = "2";
   peer.connection = RunnerAuxiliaryStreamIdSchema.parse("rax_" + randomUUID());
   await builtins.refresh(runnerId);
   expect((await calendar()).map((t) => t.tool.name)).toEqual(["from_device_2"]);
-  expect(sent.filter((m) => m === "tools/list")).toHaveLength(count * 2);
+  expect(sent.filter((m) => m === "tools/list")).toHaveLength(count * 2 + 1);
   peer.capable = false;
   await builtins.refresh(runnerId);
-  expect(opens).toHaveBeenCalledTimes(count * 2);
+  expect(opens).toHaveBeenCalledTimes(count * 2 + 1);
   expect((await calendar()).map((t) => t.tool.name)).toContain(previous.tool.name);
   const legacy = (await calendar()).find((t) => t.tool.name === "list_calendars")!;
   expect(await service.callTool(legacy, {}, caller)).toMatchObject({

@@ -70,7 +70,7 @@ private struct IphonePluginHost: PluginHost, Sendable {
       dropFlag.markDropped()
       throw CancellationError()
     case .failure(.invalidArguments(let message)):
-      throw HelperError(.failed, message)
+      throw PluginArgumentsError(message)
     case .failure(.helper(let error)):
       throw error
     }

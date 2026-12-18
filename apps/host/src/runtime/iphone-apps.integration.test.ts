@@ -682,7 +682,7 @@ integration.sequential("iPhone integrations Host contract", () => {
 
   /** macOS has not yet let the Mac's helper read calendars: the person allows it on the Mac. */
   const calendarPermission =
-    "Calendar needs macOS full access to calendars for Opensteer Computer Use.";
+    "Calendar needs macOS full access to calendars for Opensteer Apple Data.";
   const macPermissionMissing = async (world: Awaited<ReturnType<typeof calendarsTurnedOn>>) => {
     world.macStatus.operations = world.macStatus.operations.map((operation) => ({
       ...operation,
@@ -709,7 +709,7 @@ integration.sequential("iPhone integrations Host contract", () => {
     error: {
       code: "unavailable",
       message:
-        "Calendar needs macOS full access to calendars for Opensteer Computer Use on Studio Mac.",
+        "Calendar needs macOS full access to calendars for Opensteer Apple Data on Studio Mac.",
       next: "The person finishes this on Studio Mac. Tell them what the message says, and continue without Calendar on Studio Mac until then.",
     },
   };

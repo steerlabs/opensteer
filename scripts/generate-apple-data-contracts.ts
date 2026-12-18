@@ -220,7 +220,7 @@ Verify afterwards:
   swift test --package-path packages/apple-data
   swift test --package-path apps/mobile/modules/iphone-apps/ios
   swift build --package-path apps/mobile/modules/iphone-apps/ios --product IphoneAppsVectors
-  OPENSTEER_IPHONE_APPS_NATIVE_TESTS=1 pnpm exec vitest run tests/iphone-apps-wire.test.ts tests/helper-data-contracts.test.ts tests/iphone-provider-contracts.test.ts
+  OPENSTEER_IPHONE_APPS_NATIVE_TESTS=1 pnpm exec vitest run tests/iphone-apps-wire.test.ts apps/host/src/plugins/parts/builtin-mcp-wire.test.ts tests/helper-data-contracts.test.ts tests/iphone-provider-contracts.test.ts
 `;
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

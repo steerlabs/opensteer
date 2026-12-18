@@ -476,7 +476,8 @@ jobs:
           CI_SHARDS: 1
           CI_DISCOVERY_PATH: ${{ runner.temp }}/evidence/darwin-1.discovered.json
           CI_INVENTORY_PATH: ${{ runner.temp }}/evidence/darwin-1.inventory.json
-          # tests/iphone-apps-wire.test.ts, a Darwin-only file, runs the Swift wire core built above.
+          # tests/iphone-apps-wire.test.ts and the Host's builtin-mcp-wire.test.ts, Darwin-only
+          # files, run the Swift wire core built above.
           OPENSTEER_IPHONE_APPS_NATIVE_TESTS: "1"
           # This task runs only when its inputs change; the trace proves its tests
           # read and launch nothing else.

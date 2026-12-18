@@ -31,6 +31,18 @@ func challenge(_ frame: [String: Any]) throws -> ProofChallenge {
     expiresAt: try string(frame["expiresAt"], "expiresAt"))
 }
 
+// `mcp`: the Home's `integrations` frames in, one a line, and this iPhone's out, until the input
+// ends. Only the apps behind the sessions are stand-ins.
+if CommandLine.arguments.dropFirst().first == "mcp" {
+  do {
+    try await McpConversation.run()
+    exit(0)
+  } catch {
+    FileHandle.standardError.write(Data("iPhone MCP failure: \(error)\n".utf8))
+    exit(1)
+  }
+}
+
 do {
   let source = FileHandle.standardInput.readDataToEndOfFile()
   let input = try object(JSONSerialization.jsonObject(with: source), "input")
