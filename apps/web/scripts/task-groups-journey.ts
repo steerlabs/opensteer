@@ -342,7 +342,16 @@ try {
           const order = await drawn(page);
           expectThat({ order }, order[0] === first, "could not pin into empty Pinned");
           const content = row(page, sales[0]!).locator(".side-task__main");
+          // A swipe can keep coasting after touchend. Wait for the list to stop
+          // before returning to the top, or the next tap can just stop the fling.
+          const scroll = await list.evaluateHandle((el) => {
+            const state = { ended: false };
+            el.addEventListener("scrollend", () => (state.ended = true), { once: true });
+            return state;
+          });
           await swipe(content, (await middle(page, sales[0]!)) - 130, "scroll");
+          await page.waitForFunction((state) => state.ended, scroll);
+          await scroll.dispose();
           const scrolled = await list.evaluate((el) => el.scrollTop);
           expectThat(
             { scrolled },
@@ -356,11 +365,9 @@ try {
           await session.detach();
         }
         await page.locator(".side-arrange-done").tap();
-        expectThat(
-          { errors },
-          (await handles.count()) === 0 && !errors.length,
-          "finishing did not restore normal browsing",
-        );
+        await firstHandle.waitFor({ state: "detached" });
+        expectThat({}, (await handles.count()) === 0, "finishing left drag handles visible");
+        expectThat({ errors }, !errors.length, `touch arrangement threw: ${errors.join(", ")}`);
         await heading(page, "Sales").getByRole("button", { name: "Sales actions" }).tap();
         await page.getByRole("menuitem", { name: "Arrange tasks…" }).tap();
         const taskHandle = row(page, sales[0]!).locator(".side-move-handle");
