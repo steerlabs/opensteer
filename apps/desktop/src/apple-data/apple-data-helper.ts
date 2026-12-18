@@ -1,6 +1,7 @@
 import type { Socket } from "node:net";
 import {
   AppleDataHelperReplySchema,
+  AppleDataPluginsCancelResultSchema,
   ComputerUseDataStatusResultSchema,
   appleDataHelperMaxFrameBytes,
   appleDataHelperProtocolVersion,
@@ -22,6 +23,7 @@ import {
   computerUseHelperAnswerGraceMs,
   untilComputerUseDeadline,
 } from "../computer-use/helper-client.js";
+import type { AppleDataPluginCall } from "../computer-use/computer-use-bridge-server.js";
 import { SignedHelperReplaced, connectSignedHelper } from "../signed-helpers/connect.js";
 import {
   defaultSignedHelperRun,
@@ -46,6 +48,9 @@ const connectTimeoutMs = 15_000;
 const defaultRequestTimeoutMs = 30_000;
 const defaultIdleDisconnectMs = 60_000;
 const defaultExitTimeoutMs = 1_000;
+/** How long stopping a plugin call waits for the helper to say whether it stopped. */
+const pluginStopTimeoutMs = 3_000;
+const cancelledSentence = "The request was cancelled.";
 
 /**
  * A Mac with no helper installed: it has never been asked, so each grant is
@@ -85,6 +90,17 @@ interface PendingRequest {
   readonly reject: (error: Error) => void;
   readonly resolve: (result: unknown) => void;
   readonly socket: Socket;
+  readonly replied: (() => void) | undefined;
+}
+
+/** What a request may be told of as it goes. */
+interface SendHooks {
+  /** Read in the same turn the frame would be written; false and it never is. */
+  readonly proceed?: () => boolean;
+  /** The frame was written on `socket` as `id`. */
+  readonly written?: (socket: Socket, id: number) => void;
+  /** The helper's own answer was read, before the request settles with it. */
+  readonly replied?: () => void;
 }
 
 /**
@@ -184,20 +200,86 @@ export class AppleDataHelper {
     params: unknown,
     options: { readonly deadline?: number } = {},
   ): Promise<unknown> {
+    return await this.#request(
+      method,
+      params,
+      options.deadline ?? this.#now() + defaultRequestTimeoutMs,
+    );
+  }
+
+  async #request(
+    method: AppleDataBridgeMethod,
+    params: unknown,
+    deadline: number,
+    hooks: SendHooks = {},
+  ): Promise<unknown> {
     this.#assertEnabled();
-    const deadline = options.deadline ?? this.#now() + defaultRequestTimeoutMs;
     // Nothing is installed or launched for a request that can no longer use it.
     if (deadline <= this.#now())
       throw new ComputerUseHelperFailure("failed", computerUseOutOfTimeSentence);
     this.#active += 1;
     this.#cancelIdleDisconnect();
     try {
+      if (hooks.proceed?.() === false)
+        throw new ComputerUseHelperFailure("failed", cancelledSentence);
       const socket = await untilComputerUseDeadline(this.#connect(), deadline, this.#now);
-      return await this.#send(socket, method, params, deadline);
+      return await this.#send(socket, method, params, deadline, hooks);
     } finally {
       this.#active -= 1;
       this.#scheduleIdleDisconnect();
     }
+  }
+
+  /**
+   * One `plugins.mcp` call that can be stopped: `signal`, when it aborts, stops it too. The
+   * helper fences the call's changes, so a stopped call that had not started one never does.
+   */
+  pluginCall(
+    params: unknown,
+    options: { readonly deadline: number; readonly signal?: AbortSignal },
+  ): AppleDataPluginCall {
+    let stopping = false;
+    let sent: { readonly socket: Socket; readonly id: number } | undefined;
+    let replied = false;
+    let stopped: Promise<boolean> | undefined;
+    const answer = this.#request("plugins.mcp", params, options.deadline, {
+      proceed: () => !stopping,
+      written: (socket, id) => {
+        sent = { socket, id };
+      },
+      replied: () => {
+        replied = true;
+      },
+    });
+    const stop = async (): Promise<boolean> => {
+      // Never written, and now never will be.
+      if (!sent) {
+        stopping = true;
+        return true;
+      }
+      const { socket, id } = sent;
+      stopped ??= (async () => {
+        if (replied) return true;
+        // The helper stops what that connection sent once it sees it go, but a change already
+        // under way goes on.
+        if (socket.destroyed) return false;
+        try {
+          const result = await this.#send(
+            socket,
+            "plugins.cancel",
+            { requestId: id },
+            this.#now() + pluginStopTimeoutMs,
+          );
+          return AppleDataPluginsCancelResultSchema.parse(result).stopped || replied;
+        } catch {
+          return replied;
+        }
+      })();
+      return await stopped;
+    };
+    if (options.signal?.aborted) void stop();
+    else options.signal?.addEventListener("abort", () => void stop(), { once: true });
+    return { answer, stop };
   }
 
   /**
@@ -322,6 +404,7 @@ export class AppleDataHelper {
           // An answer past its deadline: whoever asked has been told.
           if (!pending) continue;
           this.#pending.delete(reply.id);
+          pending.replied?.();
           if ("error" in reply)
             pending.reject(new ComputerUseHelperFailure(reply.error.code, reply.error.message));
           else pending.resolve(reply.result);
@@ -354,6 +437,7 @@ export class AppleDataHelper {
     method: AppleDataHelperMethod,
     params: unknown,
     deadline: number,
+    hooks: SendHooks = {},
   ): Promise<unknown> {
     const left = deadline - this.#now();
     if (left <= 0) throw new ComputerUseHelperFailure("failed", computerUseOutOfTimeSentence);
@@ -370,8 +454,11 @@ export class AppleDataHelper {
     }
     const mayHaveEffect = computerUseRequestMayHaveEffect(method, params);
     const answer = new Promise<unknown>((resolve, reject) => {
-      this.#pending.set(id, { mayHaveEffect, reject, resolve, socket });
-      if (socket.destroyed) {
+      this.#pending.set(id, { mayHaveEffect, reject, resolve, socket, replied: hooks.replied });
+      if (hooks.proceed?.() === false) {
+        this.#pending.delete(id);
+        reject(new ComputerUseHelperFailure("failed", cancelledSentence));
+      } else if (socket.destroyed) {
         this.#pending.delete(id);
         reject(
           new ComputerUseHelperFailure(
@@ -379,7 +466,10 @@ export class AppleDataHelper {
             "Opensteer lost its connection to Opensteer Apple Data.",
           ),
         );
-      } else socket.write(frame);
+      } else {
+        socket.write(frame);
+        hooks.written?.(socket, id);
+      }
     });
     try {
       // The helper answers by its deadline; only one that is wedged, or whose

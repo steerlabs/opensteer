@@ -138,12 +138,28 @@ export interface ComputerUseBridgeHelperPort {
   ): Promise<ComputerUseHelperResult<Method>>;
 }
 
+/** One `plugins.mcp` call, which can be stopped before it starts a change. */
+export interface AppleDataPluginCall {
+  readonly answer: Promise<unknown>;
+  /**
+   * Makes sure the call starts no change from now on. True when nothing of it can still change
+   * anything: it never reached the helper, the helper stopped it before a change, or it ended.
+   * False when a change is under way, or when that cannot be known.
+   */
+  stop(): Promise<boolean>;
+}
+
 /** The Mac's app data, held by `Opensteer Apple Data` and reached beside computer use. */
 export interface AppleDataBridgePort {
   /** The grants, read the same way as `readinessPermissions`. */
   readinessDataGrants(options: { readonly deadline: number }): Promise<ComputerUseDataGrants>;
   /** Whether `plugins.mcp` has a helper here to answer it; absent where there is none. */
   servesPlugins?(): Promise<boolean>;
+  /** One `plugins.mcp` call that can be stopped; absent where there is no helper to stop it. */
+  pluginCall?(
+    params: unknown,
+    options: { readonly deadline: number; readonly signal?: AbortSignal },
+  ): AppleDataPluginCall;
   request(
     method: AppleDataBridgeMethod,
     params: unknown,
@@ -742,6 +758,8 @@ interface BridgeOwner {
   sessionEpoch: number;
   readonly pendingActs: Map<ComputerUseSessionId, Set<Promise<unknown>>>;
   readonly passwords: Set<string>;
+  /** This connection's `plugins.mcp` calls under way, by request id: what `plugins.cancel` stops. */
+  readonly pluginCalls: Map<number, AppleDataPluginCall>;
   iphone?: DesktopIphoneRunnerConnection | undefined;
 }
 
@@ -1331,6 +1349,7 @@ export class ComputerUseBridgeServer {
       sessionEpoch: 0,
       pendingActs: new Map(),
       passwords: new Set(),
+      pluginCalls: new Map(),
     };
     if (iphoneScreen)
       owner.iphone = this.#iphone?.connect((event) => {
@@ -1760,7 +1779,15 @@ export class ComputerUseBridgeServer {
     }
     const appleDataMethod = AppleDataBridgeMethodSchema.safeParse(method);
     if (appleDataMethod.success) {
-      await this.#handleAppleData(owner, appleDataMethod.data, params, deadline, answer, refuse);
+      await this.#handleAppleData(
+        owner,
+        id,
+        appleDataMethod.data,
+        params,
+        deadline,
+        answer,
+        refuse,
+      );
       return;
     }
     if (this.#secureCleanupFences(method) && this.#ownership.hasSecureCleanup()) {
@@ -2358,6 +2385,7 @@ export class ComputerUseBridgeServer {
   /** One request of `Opensteer Apple Data`, which no computer use session or epoch concerns. */
   async #handleAppleData(
     owner: BridgeOwner,
+    id: number,
     method: AppleDataBridgeMethod,
     params: unknown,
     deadline: number,
@@ -2369,8 +2397,32 @@ export class ComputerUseBridgeServer {
       refuse("failed", "Opensteer could not read that request.");
       return;
     }
+    if (request.data.method === "plugins.cancel") {
+      // The id is this connection's, never the helper's: only a call this connection sent is
+      // stopped, and one no longer held here can no longer be vouched for.
+      const call = owner.pluginCalls.get(request.data.params.requestId);
+      answer({ stopped: call ? await call.stop() : false });
+      return;
+    }
     const work = async (): Promise<unknown> => {
       this.#assertAdmitted(owner, method);
+      if (method === "plugins.mcp") {
+        // Held from the frame's arrival, so a `plugins.cancel` read after it always finds it.
+        // The connection going stops it too.
+        const call = this.#appleData.pluginCall?.(request.data.params, {
+          deadline,
+          signal: owner.lifetime.signal,
+        }) ?? {
+          answer: this.#appleData.request(method, request.data.params, { deadline }),
+          stop: async () => false,
+        };
+        owner.pluginCalls.set(id, call);
+        try {
+          return await call.answer;
+        } finally {
+          if (owner.pluginCalls.get(id) === call) owner.pluginCalls.delete(id);
+        }
+      }
       if (method !== "data.status")
         return await this.#appleData.request(method, request.data.params, { deadline });
       const [grants, plugins] = await Promise.all([
