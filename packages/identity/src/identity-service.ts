@@ -1078,14 +1078,13 @@ export class IdentityService {
    */
   async authenticateCookieSession(
     headers: Headers,
-    options: { readonly allowRemote?: boolean; readonly mutation?: boolean } = {},
+    options: { readonly mutation?: boolean } = {},
   ): Promise<CookieSessionAuthentication | null> {
     const signedValue = readSignedCookieValue(headers.get("cookie"), this.#sessionCookieName());
     if (!signedValue) return null;
     const resolved = await this.#readSignedTokenSession(signedValue, headers);
     if (!resolved) return null;
     if (resolved.remote) {
-      if (!options.allowRemote) return null;
       if (!resolved.access || !personalRemoteRouteIntact(resolved.remote, resolved.access)) {
         await this.#database
           .deleteFrom("authSessions")

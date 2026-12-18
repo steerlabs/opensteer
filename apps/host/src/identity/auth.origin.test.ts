@@ -32,11 +32,11 @@ function home(publicOrigin = loopbackHome) {
       // apart, as it does here.
       authenticateCookieSession: async (
         headers: Headers,
-        options: { readonly allowRemote?: boolean; readonly mutation?: boolean } = {},
+        options: { readonly mutation?: boolean } = {},
       ) => {
         const cookie = headers.get("cookie") ?? "";
         if (cookie.includes("__Host-opensteer.session=r"))
-          return options.allowRemote && (!options.mutation || headers.get("origin") === route)
+          return !options.mutation || headers.get("origin") === route
             ? { kind: "personal-remote-cookie", session }
             : null;
         return cookie.includes("opensteer.session=") ? { kind: "browser-cookie", session } : null;

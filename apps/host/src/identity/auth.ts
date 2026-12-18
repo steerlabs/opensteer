@@ -191,15 +191,15 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
     )
       throw new OpensteerError({ code: "forbidden", message: "Request origin is not allowed" });
     const mutation = (options.mutation ?? false) || originSent;
-    // Over HTTPS the Home's own session and a route's share the `__Host-opensteer.session` cookie,
-    // so one lookup reads it and says which it is.
-    const cookie = this.#httpsPublicOrigin
-      ? await this.#identity.authenticateCookieSession(toWebHeaders(headers), {
-          allowRemote: this.#personalRemote !== undefined,
-          mutation,
-        })
-      : undefined;
-    const remote = this.#httpsPublicOrigin
+    // An HTTPS Home with a route: its own session and the route's share the
+    // `__Host-opensteer.session` cookie, so one lookup reads it and says which it is. It is made
+    // where the route's session has always been asked for, ahead of the Origin rules below. Any
+    // other Home asks as before, its own session only after those rules.
+    const shared = this.#httpsPublicOrigin && this.#personalRemote !== undefined;
+    const cookie = shared
+      ? await this.#identity.authenticateCookieSession(toWebHeaders(headers), { mutation })
+      : null;
+    const remote = shared
       ? cookie?.kind === "personal-remote-cookie"
         ? cookie.session
         : null
@@ -221,7 +221,7 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
       throw this.#homeOrigins
         ? new OpensteerError({ code: "unauthorized", message: "Authentication required" })
         : new OpensteerError({ code: "forbidden", message: "Request origin is not allowed" });
-    const session = this.#httpsPublicOrigin
+    const session = shared
       ? cookie?.kind === "browser-cookie"
         ? cookie.session
         : null
