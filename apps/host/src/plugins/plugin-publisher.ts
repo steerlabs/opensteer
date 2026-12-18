@@ -84,7 +84,7 @@ export interface PluginPublisherOptions {
     ServerPart,
     "stage" | "halt" | "start" | "stop" | "place" | "remove" | "deliverDataRemovals"
   > &
-    Partial<Pick<ServerPart, "assertServerSupported" | "converge">>;
+    Partial<Pick<ServerPart, "assertServerSupported" | "converge" | "online">>;
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
   readonly connections?: Pick<AgentConnectionStore, "preparePluginBinding">;
   /** The plugins this Home ships, which install by their catalog ID once removed. */
@@ -434,7 +434,9 @@ export class PluginPublisher {
           throw error instanceof Error ? raisedBeforeEffect(error) : error;
         }
       }
-    const running = current.installations.filter((i) => i.desiredState === "running");
+    const running = current.installations.filter(
+      (i) => i.desiredState === "running" && this.#options.server.online?.(i.computerId) !== false,
+    );
     const sameServer = isDeepStrictEqual(current.version!.server, target.server);
     // The running program is not the target version's: it stops, with evidence, before the switch.
     const stopped: string[] = [];

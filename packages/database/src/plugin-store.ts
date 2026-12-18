@@ -952,12 +952,16 @@ export class PluginStore {
         if (!version.server) {
           retiredServer ??= await this.#retire(tx, plugin.id, prior);
         } else if (prior && !sameServer) {
-          await new PluginServerStore(tx).activatePlacement(
-            tx,
-            prior,
-            version.version,
-            version.server,
-          );
+          // Online servers were stopped before activation. A running MCP installation
+          // that was offline keeps its generation and intent until reconnect reconciles it.
+          if (
+            !prior.retired &&
+            prior.desiredState === "running" &&
+            prior.descriptor?.kind !== "start" &&
+            version.server.kind !== "start"
+          )
+            continue;
+          await servers.activatePlacement(tx, prior, version.version, version.server);
         } else if (prior) {
           await tx
             .updateTable("pluginServers")

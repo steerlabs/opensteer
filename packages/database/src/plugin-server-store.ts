@@ -595,7 +595,7 @@ export class PluginServerStore {
         generation,
         generationFloor: generation,
         port,
-        desiredState: "stopped",
+        desiredState: current.desiredState,
         lastError: null,
         launchPending: false,
         launchDigest: serverSnapshotDigest(descriptor),

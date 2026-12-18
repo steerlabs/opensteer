@@ -1207,6 +1207,44 @@ it("asks before widening a saved installation rule while the plugin is off", asy
   ).toEqual({ decision: "ask" });
 });
 
+it("activates an earlier version while one running installation is offline", async (test) => {
+  const { f, owner, server, pluginId, online, otherRunnerId, summary } =
+    await twoInstallations(test);
+  const publisher = publisherOver(f, server);
+  await publisher.publish(
+    { owner },
+    {
+      type: "plugins.publish",
+      pluginId,
+      idempotencyKey: "update",
+      name: "Versioned",
+      parts: {
+        server: { kind: "attach", url: "http://127.0.0.1:9876", targetDeviceId: f.deviceId },
+      },
+    },
+  );
+  await server.reconcile(otherRunnerId);
+  expect((await summary()).installations).toMatchObject([
+    { version: 2, state: "running" },
+    { version: 2, state: "running" },
+  ]);
+  online.delete(otherRunnerId);
+  await publisher.activate(
+    { owner },
+    { type: "plugins.version.activate", pluginId, version: 1, idempotencyKey: "back" },
+  );
+  expect((await summary()).installations).toMatchObject([
+    { version: 1, state: "running" },
+    { version: 2, state: "offline", desiredState: "running" },
+  ]);
+  online.add(otherRunnerId);
+  await server.reconcile(otherRunnerId);
+  expect((await summary()).installations).toMatchObject([
+    { version: 1, state: "running" },
+    { version: 1, state: "running" },
+  ]);
+});
+
 it("installs one server twice, preserves device rules and updates an offline copy on reconnect", async (test) => {
   const {
     f,
