@@ -2017,6 +2017,7 @@ export interface MockHostClientOptions {
   /** false: a Home from before one phone was one device. */
   unifiedPhonesAvailable?: boolean;
   pluginAccountAccessAvailable?: boolean;
+  pluginInstallationsAvailable?: boolean;
   modelAccessAvailable?: boolean;
   places?: "seeded" | "absent";
 
@@ -4548,6 +4549,7 @@ export class MockHostClient implements HostClient {
   readonly setAccess = setAccess.bind(this);
   readonly accessRulesAvailable = () => this.#state.access !== null;
   readonly pluginAccountAccessAvailable: () => boolean;
+  readonly pluginInstallationsAvailable: () => boolean;
   readonly modelAccessAvailable: () => boolean;
   readonly browserPasskeys = new BrowserPasskeys();
   readonly browserHistory: BrowserHistoryClient;
@@ -4622,6 +4624,7 @@ export class MockHostClient implements HostClient {
     this.#state = new MockHostState(options);
     this.automaticModelsAvailable = () => options.automaticModelsAvailable !== false;
     this.pluginAccountAccessAvailable = () => options.pluginAccountAccessAvailable !== false;
+    this.pluginInstallationsAvailable = () => options.pluginInstallationsAvailable !== false;
     this.modelAccessAvailable = () => options.modelAccessAvailable !== false;
     this.browserPreferences = new BrowserPreferences(options.browserPreferencesStorage);
     this.browserHistory = new BrowserHistoryClient({
@@ -8234,6 +8237,7 @@ class MockHostState {
         );
       },
       ...(options.plugins ? { scenario: options.plugins } : {}),
+      installationsAvailable: options.pluginInstallationsAvailable !== false,
       suggestions: options.suggestions,
       elsewhere: options.phoneLayout === "elsewhere",
     });
