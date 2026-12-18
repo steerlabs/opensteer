@@ -211,6 +211,7 @@ interface TargetClaim {
   creatorAttachmentId?: string;
   exclusiveOwner?: ConnectionState;
   channelReferences?: number;
+  onEnd?: () => void;
 }
 
 interface ClaimOptions {
@@ -687,14 +688,16 @@ export class SessionCdpRouter {
   /**
    * Makes a popup its opener's session's as it is created, before its page arrives: whatever is
    * confined to the opener, an agent or a script, reaches it too. It does not end with its opener.
+   * `onEnd` is told when the claim ends, as it does if the popup closes before its page arrives.
    */
-  claimPopup(sessionId: string, targetId: string, openerId: string): void {
+  claimPopup(sessionId: string, targetId: string, openerId: string, onEnd?: () => void): void {
     this.#assertOpen();
     assertIdentifier(targetId, "CDP target ID");
-    this.#claimTarget(this.#requireSession(sessionId), targetId, {
+    const claim = this.#claimTarget(this.#requireSession(sessionId), targetId, {
       openerId,
       scriptParentId: openerId,
     });
+    if (onEnd) claim.onEnd = onEnd;
   }
 
   /**
@@ -2530,6 +2533,7 @@ export class SessionCdpRouter {
     const claim = this.#ownerByTargetId.get(targetId);
     if (!claim) return;
     this.#ownerByTargetId.delete(targetId);
+    claim.onEnd?.();
     const state = this.#sessions.get(claim.sessionId);
     state?.session.ownedTargetIds.delete(targetId);
     if (!state) return;

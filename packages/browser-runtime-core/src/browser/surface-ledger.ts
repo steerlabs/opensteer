@@ -111,8 +111,8 @@ interface SurfaceLedgerOptions {
      */
     woke?: { readonly from: string; readonly itself: boolean },
   ) => string | undefined | void;
-  /** Makes a popup of one of the session's pages reachable as it is created. */
-  claimPopup?: (targetId: string, openerId: string) => void;
+  /** Makes a popup of one of the session's pages reachable as it is created, until `onEnd`. */
+  claimPopup?: (targetId: string, openerId: string, onEnd: () => void) => void;
   /** `asleep`: the ledger put the tab to sleep; its target ends, the tab does not. */
   releaseTarget?: (targetId: string, asleep?: boolean) => void;
   /** The size the session starts at, until the person's view gives it one. */
@@ -469,7 +469,7 @@ export class SurfaceLedger {
     if (!ours) return;
     this.popupTargetIds.add(targetId);
     try {
-      this.claimPopup?.(targetId, openerId);
+      this.claimPopup?.(targetId, openerId, () => this.popupTargetIds.delete(targetId));
     } catch {
       // Registering its page claims it again, and refuses a page that may not be claimed.
     }

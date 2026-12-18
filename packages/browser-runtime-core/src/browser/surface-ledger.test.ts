@@ -1248,9 +1248,10 @@ describe("SurfaceLedger", () => {
     // Its page has not arrived, and may not for a while: its own popup is the session's too.
     context.openPopup("popup-of-popup", "popup");
     context.openPopup("stranger", "a-page-nobody-has");
+    const ended = expect.any(Function);
     expect(claimA.mock.calls).toEqual([
-      ["popup", await pageA.targetId()],
-      ["popup-of-popup", "popup"],
+      ["popup", await pageA.targetId(), ended],
+      ["popup-of-popup", "popup", ended],
     ]);
     expect(claimB).not.toHaveBeenCalled();
 
@@ -1258,7 +1259,7 @@ describe("SurfaceLedger", () => {
     context.openPopup("late", await pageA.targetId());
     expect(claimA).toHaveBeenCalledTimes(2);
     context.openPopup("other", await pageB.targetId());
-    expect(claimB).toHaveBeenCalledExactlyOnceWith("other", await pageB.targetId());
+    expect(claimB).toHaveBeenCalledExactlyOnceWith("other", await pageB.targetId(), ended);
     await ledgerB.close();
   });
 
@@ -1272,9 +1273,26 @@ describe("SurfaceLedger", () => {
     // An agent's new page, created at an address that opens another as it loads.
     const adopting = ledger.adoptTarget("created");
     context.openPopup("popup", "created");
-    expect(claimPopup).toHaveBeenCalledExactlyOnceWith("popup", "created");
+    expect(claimPopup).toHaveBeenCalledExactlyOnceWith("popup", "created", expect.any(Function));
     context.addPage(new FakePage({ targetId: "created", title: "Created" }));
     expect(await adopting).toBe(true);
+    await ledger.close();
+  });
+
+  it("forgets a popup that ended before its page arrived", async () => {
+    const root = new FakePage({ title: "Root" });
+    const context = new FakeContext([root]);
+    const claimPopup = vi.fn<(targetId: string, openerId: string, onEnd: () => void) => void>();
+    const ledger = new SurfaceLedger(context, { rootPages: [root], claimPopup });
+    await ledger.start();
+
+    context.openPopup("popup", await root.targetId());
+    claimPopup.mock.calls[0]![2]();
+    context.openPopup("of-the-ended", "popup");
+    expect(claimPopup).toHaveBeenCalledOnce();
+    context.addPage(new FakePage({ targetId: "popup", title: "Ended" }));
+    await flushMicrotasks();
+    expect(ledger.snapshot()).toEqual([expect.objectContaining({ title: "Root" })]);
     await ledger.close();
   });
 

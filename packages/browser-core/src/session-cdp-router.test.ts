@@ -820,6 +820,22 @@ describe("SessionCdpRouter", () => {
     await router.close();
   });
 
+  it("tells who claimed a popup when it ends, and not when its opener does", async () => {
+    const backend = new FakeBackend();
+    const router = new SessionCdpRouter(backend);
+    router.registerSession("a", "root-a", async () => true, "/files/a");
+    router.claimTarget("a", "opener");
+    const onEnd = vi.fn();
+    router.claimPopup("a", "popup", "opener", onEnd);
+    backend.emit("Target.targetDestroyed", { targetId: "opener" });
+    expect(router.listOwnedTargets("a")).toEqual(["root-a", "popup"]);
+    expect(onEnd).not.toHaveBeenCalled();
+    backend.emit("Target.targetDestroyed", { targetId: "popup" });
+    expect(router.listOwnedTargets("a")).toEqual(["root-a"]);
+    expect(onEnd).toHaveBeenCalledOnce();
+    await router.close();
+  });
+
   it("replays owned discovery targets without replaying a racing live announcement", async () => {
     const backend = new FakeBackend();
     const root = { targetId: "root-a", type: "page" };
