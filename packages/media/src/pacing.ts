@@ -75,6 +75,7 @@ export class ViewerStreamPacer {
   #keyframeRequestedAtMs = -Infinity;
   #keyframePending = false;
   #lastSentConfigEpoch: number | null = null;
+  #lastAdmittedKeyEpoch: number | null = null;
 
   constructor(
     stream: number,
@@ -107,6 +108,10 @@ export class ViewerStreamPacer {
     return this.#lastSentConfigEpoch;
   }
 
+  get lastAdmittedKeyEpoch(): number | null {
+    return this.#lastAdmittedKeyEpoch;
+  }
+
   markConfigSent(epoch: number): void {
     this.#lastSentConfigEpoch = epoch;
   }
@@ -115,26 +120,30 @@ export class ViewerStreamPacer {
     this.#waitingForKey = true;
   }
 
-  /**
-   * Clears credit and discard entries from strictly older epochs when a producer
-   * advances epoch (e.g., resize or encoder restart where sequence restarts at 1).
-   */
+  /** Resubscribing an existing alias resets client decoder config while keeping wire credit. */
+  invalidateConfigAndKey(): void {
+    this.#waitingForKey = true;
+    this.#lastSentConfigEpoch = null;
+    this.#lastAdmittedKeyEpoch = null;
+  }
+
+  /** A new decode chain still shares the wire with unacknowledged older pictures. */
   onEpochChanged(epoch: number): void {
-    let removed = false;
-    for (const [key, entry] of this.#outstanding) {
-      if (entry.epoch < epoch) {
-        this.#outstanding.delete(key);
-        this.#release(entry);
-        removed = true;
-      }
-    }
+    this.#waitingForKey = true;
     if (this.#discarded.length > 0) {
       this.#discarded = this.#discarded.filter((d) => d.epoch >= epoch);
     }
-    if (removed) {
-      this.#keyWireFreeAtMs = -Infinity;
-      this.#link.forgetStream(this.#stream);
-    }
+  }
+
+  /** The stream was cleared or restarted and its old ACKs may never arrive. */
+  resetInFlight(): void {
+    this.#clearOutstanding();
+    this.#discarded.length = 0;
+    this.#stuckSinceMs = null;
+    this.#keyframePending = false;
+    this.#keyframeRequestedAtMs = -Infinity;
+    this.#lastSentConfigEpoch = null;
+    this.#lastAdmittedKeyEpoch = null;
   }
 
   /** True once the viewer has made no delivery progress for `stuckMs`. */
@@ -192,7 +201,10 @@ export class ViewerStreamPacer {
       departAtMs,
     });
     this.#bytesInFlight += frame.bytes;
-    if (frame.key) this.#keyBytesInFlight += frame.bytes;
+    if (frame.key) {
+      this.#keyBytesInFlight += frame.bytes;
+      this.#lastAdmittedKeyEpoch = frame.epoch;
+    }
     this.#link.sent(this.#stream, frame.sequence, frame.bytes, nowMs, frame.epoch);
     return true;
   }
@@ -215,13 +227,17 @@ export class ViewerStreamPacer {
     for (const entry of this.#outstanding.values()) {
       this.#discarded.push({ epoch: entry.epoch, sequence: entry.sequence });
     }
+    this.#clearOutstanding();
+    return { accepted: true, overflowed: false };
+  }
+
+  #clearOutstanding(): void {
     this.#outstanding.clear();
     this.#link.forgetStream(this.#stream);
     this.#bytesInFlight = 0;
     this.#keyBytesInFlight = 0;
     this.#keyWireFreeAtMs = -Infinity;
     this.#waitingForKey = true;
-    return { accepted: true, overflowed: false };
   }
 
   /** Handles a cumulative `ACK(epoch, sequence)`. Returns whether it freed anything. */
@@ -244,7 +260,11 @@ export class ViewerStreamPacer {
         progressed = true;
       }
     }
-    if (progressed) this.#stuckSinceMs = null;
+    if (progressed) {
+      // Partial ACK progress while still waiting for a key with older frames in flight
+      // must re-arm the stuck timer instead of clearing it permanently.
+      this.#stuckSinceMs = this.#outstanding.size > 0 && this.#waitingForKey ? nowMs : null;
+    }
     return progressed;
   }
 
@@ -256,7 +276,10 @@ export class ViewerStreamPacer {
     }
     if (this.#waitingForKey && !this.withinCreditAge(nowMs)) {
       const oldest = this.#outstanding.values().next().value;
-      if (oldest) this.#link.stalled(nowMs, oldest.sentAtMs);
+      if (oldest) {
+        this.#link.stalled(nowMs, oldest.sentAtMs);
+        this.#stuckSinceMs ??= nowMs;
+      }
     }
   }
 

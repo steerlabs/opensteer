@@ -841,6 +841,46 @@ describe("TabStream picture ladder", () => {
     await stream.close();
   });
 
+  it("sends the first resize of a burst at once and only the settled one a frame later", async () => {
+    vi.useFakeTimers();
+    const { stream, starts, sessions, resize } = native();
+    stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    starts[0]!.onPicture(false);
+    const { updateConfig } = sessions[0]!;
+    const sent = () =>
+      updateConfig.mock.calls.map(([seq, config]) => [
+        seq,
+        (config as PageMediaConfig).viewportWidth,
+      ]);
+    const burst = async (...widths: number[]) => {
+      for (const width of widths) {
+        resize(width, 700);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+    };
+
+    await burst(1000, 1010, 1020, 1030);
+    expect(sent()).toEqual([[1, 1000]]);
+    await vi.advanceTimersByTimeAsync(12);
+    expect(sent()).toEqual([
+      [1, 1000],
+      [2, 1030],
+    ]);
+
+    // Idle again: the next change goes at once, and one that comes back sends nothing more.
+    await vi.advanceTimersByTimeAsync(16);
+    await burst(900, 910, 900);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sent().slice(2)).toEqual([[3, 900]]);
+
+    // Closing drops what is still held: there is no producer left to take it.
+    await burst(800, 810);
+    await stream.close();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(sent().slice(3)).toEqual([[4, 800]]);
+  });
+
   it("holds its escalation while a dialog is open on the page, and starts it afresh once it closes", async () => {
     vi.useFakeTimers();
     // Under a dialog Chromium holds the page's geometry, so it has no capture region to show.

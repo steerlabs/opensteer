@@ -7345,6 +7345,41 @@ it("runs the next control socket command after a passkey authorization deadline"
   }
 });
 
+it("attributes browser input to the login that opened each control socket", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
+  const ownerId = createId("user");
+  const service = freshService({ keys, runtime, repository: new MemoryBrowserRepository(ownerId) });
+  const { session } = await service.start({ ownerId, fresh: true });
+  const mark = vi.spyOn(service.media, "markViewerInput");
+  const first = consumerOptions();
+  const second = consumerOptions();
+  const local = await service.attach(ownerId, session.id, new RecordingPeer("local"), first);
+  const remote = await service.attach(ownerId, session.id, new RecordingPeer("remote"), second);
+  const input = Buffer.from(
+    JSON.stringify({
+      type: "input.key",
+      surfaceId: "page-1",
+      action: "down",
+      key: "a",
+      code: "KeyA",
+      modifiers: [],
+    }),
+  );
+  try {
+    await local.handle(input, false);
+    await remote.handle(input, false);
+    expect(mark.mock.calls).toEqual([
+      [ownerId, session.id, "page-1", first.authSessionId],
+      [ownerId, session.id, "page-1", second.authSessionId],
+    ]);
+  } finally {
+    local.close();
+    remote.close();
+    mark.mockRestore();
+  }
+});
+
 it("coalesces only adjacent compatible viewer input while the runtime socket is writing", async () => {
   const keys = generateKeyPairSync("ed25519");
   const runtime = await startFakeRuntime(keys.publicKey, "host-primary");

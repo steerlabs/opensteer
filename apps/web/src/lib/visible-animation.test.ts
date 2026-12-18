@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { observeVisibleAnimation } from "./visible-animation.js";
+import { observeOffscreenCssAnimation, observeVisibleAnimation } from "./visible-animation.js";
 import {
   installPageVisibilityAttribute,
   pageVisible,
@@ -81,6 +81,54 @@ describe("observeVisibleAnimation and page visibility GPU gating", () => {
     expect(el.style.getPropertyValue("--visible-animation-state")).toBe("paused");
 
     stop?.();
+    expect(disconnectCount).toBe(1);
+  });
+
+  it("pauses and resumes offscreen CSS pseudo-element animations via Web Animations API without mutating DOM style", () => {
+    const el = document.createElement("span");
+    let playState: AnimationPlayState = "running";
+    const anim = {
+      get playState() {
+        return playState;
+      },
+      pause: vi.fn(() => {
+        playState = "paused";
+      }),
+      play: vi.fn(() => {
+        playState = "running";
+      }),
+    } as unknown as Animation;
+    el.getAnimations = vi.fn(() => [anim]);
+
+    const stop = observeOffscreenCssAnimation(el);
+    expect(typeof stop).toBe("function");
+    expect(el.getAttribute("style")).toBeNull();
+
+    // Off-screen -> pauses running animation without writing inline styles.
+    activeObserver!.callback(
+      [{ target: el, isIntersecting: false } as unknown as IntersectionObserverEntry],
+      activeObserver!.instance,
+    );
+    expect(anim.pause).toHaveBeenCalledTimes(1);
+    expect(el.getAttribute("style")).toBeNull();
+
+    // Back in view while visible -> resumes animation.
+    activeObserver!.callback(
+      [{ target: el, isIntersecting: true } as unknown as IntersectionObserverEntry],
+      activeObserver!.instance,
+    );
+    expect(anim.play).toHaveBeenCalledTimes(1);
+
+    // Window hides -> pauses again; detach resumes cleanly.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(anim.pause).toHaveBeenCalledTimes(2);
+
+    stop?.();
+    expect(anim.play).toHaveBeenCalledTimes(2);
     expect(disconnectCount).toBe(1);
   });
 

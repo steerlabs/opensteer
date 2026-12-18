@@ -97,6 +97,8 @@ export interface TabStreamOptions {
 
 const defaultRetryBaseMs = 250;
 const defaultRetryMaxMs = 5_000;
+/** One 60 Hz frame: the geometry notifications of one resize land within it. */
+const configCoalesceMs = 16;
 const cdpAckTimeoutMs = 1_000;
 const cdpSettleMs = 350;
 const cdpSettleIntervalMs = 2_000;
@@ -213,6 +215,8 @@ export class TabStream {
 
   #boundPage: BrowserPage | null = null;
   #lastConfig: PageMediaConfig | null = null;
+  /** Runs for `configCoalesceMs` after a config update, and then sends what has changed since. */
+  #configTimer: ReturnType<typeof setTimeout> | null = null;
   #nativeSession: PageMediaSession | null = null;
   #cdpDriver: CdpJpegMediaDriver | null = null;
   /** The producer's last report; a session starts owing its first picture. */
@@ -348,20 +352,9 @@ export class TabStream {
     // During a transient navigation/layout fence (`capturePort.read() === null`), hold the last
     // CONFIG instead of stripping `crop`/`captureRevision`; once `#reconcile()` publishes the
     // settled capture, the capture listener fires `reconcile()` and emits one clean update.
-    if (this.#nativeSession) {
-      if (captureSettled && !sameMediaConfig(this.#lastConfig, config)) {
-        this.#configSeq += 1;
-        this.#lastConfig = config;
-        this.#nativeSession.updateConfig(this.#configSeq, config);
-      }
-      return;
-    }
-    if (this.#cdpDriver) {
-      if (captureSettled && !sameMediaConfig(this.#lastConfig, config)) {
-        this.#configSeq += 1;
-        this.#lastConfig = config;
-        this.#cdpDriver.updateConfig(this.#configSeq, config);
-      }
+    const producer = this.#nativeSession ?? this.#cdpDriver;
+    if (producer) {
+      if (captureSettled) this.#updateConfig(producer, config);
       return;
     }
 
@@ -438,12 +431,7 @@ export class TabStream {
           latest.page === binding.page &&
           (!latest.page.capture || latest.page.capture.read() !== null)
         ) {
-          const freshConfig = readPageMediaConfig(latest, this.#readViewport());
-          if (!sameMediaConfig(this.#lastConfig, freshConfig)) {
-            this.#configSeq += 1;
-            this.#lastConfig = freshConfig;
-            session.updateConfig(this.#configSeq, freshConfig);
-          }
+          this.#updateConfig(session, readPageMediaConfig(latest, this.#readViewport()));
         }
         return;
       }
@@ -517,7 +505,26 @@ export class TabStream {
     }
   }
 
+  /**
+   * Sends changed geometry at once, and then at most once per frame: each update costs viewers
+   * an epoch and a keyframe. The timer reconciles again, so it reads the geometry as it is by
+   * then and sends nothing if that came back to what the producer holds.
+   */
+  #updateConfig(producer: PageMediaSession, config: PageMediaConfig): void {
+    if (this.#configTimer !== null || sameMediaConfig(this.#lastConfig, config)) return;
+    this.#configSeq += 1;
+    this.#lastConfig = config;
+    this.#configTimer = setTimeout(() => {
+      this.#configTimer = null;
+      this.reconcile();
+    }, configCoalesceMs);
+    this.#configTimer.unref?.();
+    producer.updateConfig(this.#configSeq, config);
+  }
+
   async #stopActiveDriver(): Promise<void> {
+    if (this.#configTimer !== null) clearTimeout(this.#configTimer);
+    this.#configTimer = null;
     const native = this.#nativeSession;
     const cdp = this.#cdpDriver;
     this.#nativeSession = null;

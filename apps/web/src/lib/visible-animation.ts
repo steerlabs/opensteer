@@ -2,7 +2,9 @@ import { observePageVisibility, pageVisible } from "../page-visibility.js";
 
 interface ObservedAnimation {
   readonly element: HTMLElement | SVGElement;
+  readonly mode: "css-var" | "web-animations";
   intersecting: boolean;
+  readonly pausedAnimations: WeakSet<Animation>;
 }
 
 const animations = new Map<Element, ObservedAnimation>();
@@ -10,8 +12,27 @@ let observer: IntersectionObserver | null = null;
 let reducedMotion: MediaQueryList | null = null;
 let stopVisibility: (() => void) | null = null;
 
+function syncWebAnimations(animation: ObservedAnimation, running: boolean): void {
+  if (typeof animation.element.getAnimations !== "function") return;
+  for (const anim of animation.element.getAnimations({ subtree: true })) {
+    if (running) {
+      if (animation.pausedAnimations.has(anim)) {
+        animation.pausedAnimations.delete(anim);
+        anim.play();
+      }
+    } else if (anim.playState === "running") {
+      animation.pausedAnimations.add(anim);
+      anim.pause();
+    }
+  }
+}
+
 function updateAnimation(animation: ObservedAnimation) {
   const running = animation.intersecting && pageVisible() && !reducedMotion?.matches;
+  if (animation.mode === "web-animations") {
+    syncWebAnimations(animation, running);
+    return;
+  }
   animation.element.style.setProperty("--visible-animation-state", running ? "running" : "paused");
   animation.element.style.setProperty(
     "--visible-animation-will-change",
@@ -21,6 +42,35 @@ function updateAnimation(animation: ObservedAnimation) {
 
 function updateAnimations() {
   for (const animation of animations.values()) updateAnimation(animation);
+}
+
+function ensureObserver(): void {
+  if (observer !== null) return;
+  reducedMotion =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+  reducedMotion?.addEventListener("change", updateAnimations);
+  stopVisibility = observePageVisibility(updateAnimations);
+  observer = new IntersectionObserver((entries, source) => {
+    if (source !== observer) return;
+    for (const entry of entries) {
+      const animation = animations.get(entry.target);
+      if (!animation) continue;
+      animation.intersecting = entry.isIntersecting;
+      updateAnimation(animation);
+    }
+  });
+}
+
+function releaseObserverIfIdle(): void {
+  if (animations.size !== 0) return;
+  if (observer && typeof observer.disconnect === "function") observer.disconnect();
+  observer = null;
+  reducedMotion?.removeEventListener("change", updateAnimations);
+  reducedMotion = null;
+  stopVisibility?.();
+  stopVisibility = null;
 }
 
 /**
@@ -40,27 +90,15 @@ export function observeVisibleAnimation(
     return;
   }
 
-  if (observer === null) {
-    reducedMotion =
-      typeof window !== "undefined" && typeof window.matchMedia === "function"
-        ? window.matchMedia("(prefers-reduced-motion: reduce)")
-        : null;
-    reducedMotion?.addEventListener("change", updateAnimations);
-    stopVisibility = observePageVisibility(updateAnimations);
-    observer = new IntersectionObserver((entries, source) => {
-      if (source !== observer) return;
-      for (const entry of entries) {
-        const animation = animations.get(entry.target);
-        if (!animation) continue;
-        animation.intersecting = entry.isIntersecting;
-        updateAnimation(animation);
-      }
-    });
-  }
-
-  const animation: ObservedAnimation = { element, intersecting: false };
+  ensureObserver();
+  const animation: ObservedAnimation = {
+    element,
+    mode: "css-var",
+    intersecting: false,
+    pausedAnimations: new WeakSet(),
+  };
   animations.set(element, animation);
-  if (typeof observer.observe === "function") observer.observe(element);
+  if (typeof observer?.observe === "function") observer.observe(element);
 
   return () => {
     if (animations.get(element) !== animation) return;
@@ -68,13 +106,42 @@ export function observeVisibleAnimation(
     if (observer && typeof observer.unobserve === "function") observer.unobserve(element);
     element.style.setProperty("--visible-animation-state", "paused");
     element.style.setProperty("--visible-animation-will-change", "auto");
-    if (animations.size === 0) {
-      if (observer && typeof observer.disconnect === "function") observer.disconnect();
-      observer = null;
-      reducedMotion?.removeEventListener("change", updateAnimations);
-      reducedMotion = null;
-      stopVisibility?.();
-      stopVisibility = null;
-    }
+    releaseObserverIfIdle();
+  };
+}
+
+/**
+ * Pauses off-screen and hidden CSS/pseudo-element animations through the Web Animations API
+ * without mutating DOM attributes or inline styles.
+ *
+ * Designed as a React 19 ref callback (returns a cleanup function).
+ */
+export function observeOffscreenCssAnimation(
+  element: HTMLElement | SVGElement | null,
+): (() => void) | void {
+  if (
+    element === null ||
+    typeof IntersectionObserver === "undefined" ||
+    typeof element.getAnimations !== "function"
+  ) {
+    return;
+  }
+
+  ensureObserver();
+  const animation: ObservedAnimation = {
+    element,
+    mode: "web-animations",
+    intersecting: true,
+    pausedAnimations: new WeakSet(),
+  };
+  animations.set(element, animation);
+  if (typeof observer?.observe === "function") observer.observe(element);
+
+  return () => {
+    if (animations.get(element) !== animation) return;
+    animations.delete(element);
+    if (observer && typeof observer.unobserve === "function") observer.unobserve(element);
+    syncWebAnimations(animation, true);
+    releaseObserverIfIdle();
   };
 }

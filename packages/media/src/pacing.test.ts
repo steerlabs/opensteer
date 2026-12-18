@@ -316,7 +316,7 @@ describe("ViewerStreamPacer", () => {
     expect(pacer.admit(frame(1, 4, true, 100_000), 133, false)).toBe(true);
   });
 
-  it("stops exempting a keyframe once it is acknowledged or from an older epoch", () => {
+  it("exempts deliverable keys until their ACK, including across epochs", () => {
     const acked = measuredLink(107, 1_000, 200);
     const pacer = new ViewerStreamPacer(1, acked);
     expect(pacer.admit(frame(1, 1, true, 151_942), 400, false)).toBe(true);
@@ -330,7 +330,88 @@ describe("ViewerStreamPacer", () => {
     restarted.onEpochChanged(2);
     expect(restarted.admit(frame(2, 1, true, 10_000), 410, false)).toBe(true);
     expect(restarted.admit(frame(2, 2, false, 100_000), 420, false)).toBe(true);
-    // 100,000 + 30,000 of deltas exceed the 125,600 of credit; the old epoch's key is gone.
+    expect(restarted.bytesInFlight).toBe(261_942);
+    // Both keys fit the serialization budget, but the deltas exceed the 125,600 of credit.
     expect(restarted.admit(frame(2, 3, false, 30_000), 430, false)).toBe(false);
+  });
+
+  it("carries startup bytes through sequence restarts and samples all of them on one ACK", () => {
+    const link = new MediaLinkEstimator();
+    const pacer = new ViewerStreamPacer(1, link);
+    expect(pacer.admit(frame(1, 99, true, 100_000), 0, false)).toBe(true);
+    pacer.onEpochChanged(2);
+    expect(pacer.admit(frame(2, 1, false), 10, false)).toBe(false);
+    expect(pacer.admit(frame(2, 2, true, 100_000), 20, false)).toBe(true);
+    for (let epoch = 3; epoch <= 6; epoch++) {
+      pacer.onEpochChanged(epoch);
+      expect(pacer.admit(frame(epoch, 1, true, 100_000), epoch * 10, false)).toBe(false);
+      expect(pacer.bytesInFlight).toBe(200_000);
+      expect(pacer.outstandingCount).toBe(2);
+      expect(pacer.readyForKey).toBe(false);
+    }
+    expect(pacer.onAck(2, 2, 100)).toBe(true);
+    expect(link.bandwidthBytesPerMs()).toBe(2_000);
+    expect(pacer.bytesInFlight).toBe(0);
+    expect(pacer.readyForKey).toBe(true);
+    expect(pacer.admit(frame(6, 2, true), 101, false)).toBe(true);
+    expect(pacer.onAck(1, 99, 110)).toBe(false);
+    expect(pacer.outstandingCount).toBe(1);
+  });
+
+  it("keeps measured key serialization and age limits across a burst of resizes", () => {
+    const pacer = new ViewerStreamPacer(1, measuredLink(107, 1_000, 200));
+    // Each IDR fits the 357 ms age budget alone. Together they overdraw credit once.
+    expect(pacer.admit(frame(1, 1, true, 200_000), 400, false)).toBe(true);
+    pacer.onEpochChanged(2);
+    expect(pacer.admit(frame(2, 1, true, 200_000), 410, false)).toBe(true);
+    pacer.onEpochChanged(3);
+    expect(pacer.admit(frame(3, 1, true, 200_000), 420, false)).toBe(false);
+    expect(pacer.withinCreditAge(957)).toBe(true);
+    expect(pacer.withinCreditAge(958)).toBe(false);
+    expect(pacer.onAck(1, 1, 960)).toBe(true);
+    expect(pacer.bytesInFlight).toBe(200_000);
+    expect(pacer.admit(frame(3, 2, true), 961, false)).toBe(false);
+    expect(pacer.onAck(2, 1, 970)).toBe(true);
+    expect(pacer.admit(frame(3, 3, true), 971, false)).toBe(true);
+  });
+
+  it("requires an explicit reset to release aged credit without an ACK", () => {
+    const link = new MediaLinkEstimator();
+    const pacer = new ViewerStreamPacer(1, link);
+    pacer.markConfigSent(1);
+    expect(pacer.admit(frame(1, 1, true), 0, false)).toBe(true);
+    pacer.onEpochChanged(2);
+    expect(pacer.withinCreditAge(651)).toBe(false);
+    expect(pacer.admit(frame(2, 1, true), 651, false)).toBe(false);
+    pacer.resetInFlight();
+    expect(pacer.isStuck(16_000)).toBe(false);
+    expect(pacer.lastSentConfigEpoch).toBeNull();
+    expect(pacer.bytesInFlight).toBe(0);
+    expect(pacer.readyForKey).toBe(true);
+    expect(pacer.onAck(1, 1, 16_010)).toBe(false);
+    expect(pacer.admit(frame(3, 1, true), 16_020, false)).toBe(true);
+    expect(pacer.onAck(3, 1, 16_030)).toBe(true);
+    expect(link.bandwidthBytesPerMs()).toBe(1_000);
+  });
+
+  it("keeps the stuck timer armed after a partial cross-epoch ACK when older frames remain unacknowledged", () => {
+    const link = new MediaLinkEstimator();
+    const pacer = new ViewerStreamPacer(1, link);
+    expect(pacer.admit(frame(1, 1, true, 100_000), 0, false)).toBe(true);
+    pacer.onEpochChanged(2);
+    expect(pacer.admit(frame(2, 1, true, 100_000), 20, false)).toBe(true);
+    pacer.onEpochChanged(3);
+    // Epoch 3 IDR exceeds remaining startup credit -> denied, waitingForKey = true, stuckSinceMs = 40.
+    expect(pacer.admit(frame(3, 1, true, 100_000), 40, false)).toBe(false);
+    // Partial ACK frees epoch 1 only; epoch 2 remains outstanding while waiting for key.
+    expect(pacer.onAck(1, 1, 100)).toBe(true);
+    expect(pacer.outstandingCount).toBe(1);
+    expect(pacer.waitingForKey).toBe(true);
+    // Subsequent deltas are skipped; periodic sweeps must eventually declare the viewer stuck.
+    expect(pacer.admit(frame(3, 2, false, 4_000), 120, false)).toBe(false);
+    pacer.sweep(5_000, false);
+    expect(pacer.isStuck(5_000)).toBe(false);
+    pacer.sweep(16_000, false);
+    expect(pacer.isStuck(16_000)).toBe(true);
   });
 });

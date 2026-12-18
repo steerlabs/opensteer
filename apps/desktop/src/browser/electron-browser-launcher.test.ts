@@ -3616,6 +3616,43 @@ describe("native placement", () => {
     });
   });
 
+  it("holds an overflow-parked viewport until it fits the stage with room to spare", () => {
+    const overflowParked = (
+      width: number,
+      options: { wasOverflowParked?: boolean; focused?: boolean; sizeHolder?: string | null } = {},
+    ) =>
+      nativePlacement(
+        { stage, focused: options.focused ?? true },
+        { person: { width, height: 400 }, agent: null },
+        {
+          sizeHolder: options.sizeHolder === undefined ? "remote" : options.sizeHolder,
+          ...(options.wasOverflowParked !== undefined && {
+            wasOverflowParked: options.wasOverflowParked,
+          }),
+        },
+      ).overflowParked;
+    // A native page parks only past the stage; a parked one returns only well inside it.
+    expect([700, 701].map((width) => overflowParked(width))).toEqual([false, true]);
+    const parked = { wasOverflowParked: true };
+    expect([701, 700, 693, 692].map((width) => overflowParked(width, parked))).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+    // Replaying a jitter across the edge moves the page once, not at every step.
+    let state = false;
+    const states = [699, 702, 698, 701, 697, 703].map(
+      (width) => (state = overflowParked(width, { wasOverflowParked: state })!),
+    );
+    expect(states).toEqual([false, true, true, true, true, true]);
+    // The person here takes the size back: the page returns at once, even overflowing.
+    expect(overflowParked(702, { ...parked, sizeHolder: null })).toBe(false);
+    expect(overflowParked(702, { ...parked, sizeHolder: null, focused: false })).toBe(true);
+    // An unfocused local window whose panel closed returns to exact stage fit without staying parked.
+    expect(overflowParked(700, { ...parked, sizeHolder: null, focused: false })).toBe(false);
+  });
+
   it("keeps an agent-oversized page native when the local viewer holds its size", () => {
     const agent = { width: 400, height: 900, deviceScaleFactor: 0, mobile: false, scale: 1.5 };
     const geometry = { person, agent };
@@ -4066,6 +4103,20 @@ describe("Electron geometry lifecycle", () => {
         height: 900,
         revision: before + 1,
       });
+
+      // Wavering at the stage's edge leaves the page in its host.
+      host.contentView.addChildView.mockClear();
+      window.contentView.addChildView.mockClear();
+      for (const width of [798, 801, 797])
+        await ledger.claimViewport(id, "remote", { width, height: 590 });
+      expect(window.contentView.addChildView).not.toHaveBeenCalled();
+      expect(host.contentView.addChildView).not.toHaveBeenCalled();
+      // The local viewer claims the size: the page is back in the window at the full stage.
+      await ledger.claimViewport(id, "local", { width: 800, height: 600 });
+      expect(window.contentView.addChildView).toHaveBeenCalledExactlyOnceWith(view);
+      expect(placed).toHaveBeenLastCalledWith(
+        expect.objectContaining({ parked: false, overflowParked: false, bounds: stage }),
+      );
     } finally {
       native.unmount();
       await ledger.close();
