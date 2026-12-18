@@ -1259,6 +1259,25 @@ async function twoInstallations(test: TestContext) {
   };
 }
 
+it("reads secret status only for the chosen installation", async (test) => {
+  const { f, server, owner, pluginId, id, otherRunnerId, otherDeviceId } =
+    await twoInstallations(test);
+  const descriptor = {
+    ...launchWithData,
+    launch: { ...launchWithData.launch, secrets: [{ name: "TOKEN", title: "Token" }] },
+  };
+  await sql`update plugin_versions set server=${JSON.stringify(descriptor)}::jsonb where plugin_id=${pluginId}`.execute(
+    f.database,
+  );
+  const read = vi.spyOn(f.store, "readSecrets");
+  await expect(server.secrets.list(owner, pluginId)).rejects.toThrow("Choose a device");
+  expect(read).not.toHaveBeenCalled();
+  expect(await server.secrets.list(owner, pluginId, otherDeviceId)).toEqual([
+    { name: "TOKEN", title: "Token", stored: false },
+  ]);
+  expect(read).toHaveBeenCalledWith(owner, id, otherRunnerId, pluginId);
+});
+
 it("keeps the server called by a sandbox on one device", async (test) => {
   const { f, owner, server, install, catalogue, summary } = await twoInstallations(test);
   expect((await summary()).multiple).toBe(true);

@@ -76,6 +76,7 @@ import {
   type PluginTunnel,
 } from "../plugin-tunnel.js";
 import { ServerMcp, type ServerAttempt, type ServerToolCall } from "./server-mcp.js";
+import { serverInstallation } from "../server-provider.js";
 import { ServerSecrets } from "./server-secrets.js";
 import { serverSourceFolder, type ServerSources, type SnapshotClaims } from "./server-source.js";
 
@@ -276,11 +277,11 @@ export class ServerPart {
 
   async selectInstallation(owner: UserId, pluginId: string, deviceId?: DeviceId) {
     const rows = await this.#options.store.installations(owner, pluginId);
-    if (!deviceId && rows.length > 1)
-      throw raisedBeforeEffect(refused("bad_request", "Choose a device for this plugin server."));
-    const row = deviceId ? rows.find((row) => row.deviceId === deviceId) : rows[0];
-    if (!row) throw raisedBeforeEffect(notFound());
-    return row.installationId;
+    try {
+      return serverInstallation(rows, deviceId).installationId;
+    } catch (error) {
+      throw raisedBeforeEffect(asFailure(error));
+    }
   }
 
   async install(input: ServerCommand & { deviceId: DeviceId }): Promise<{ version: number }> {

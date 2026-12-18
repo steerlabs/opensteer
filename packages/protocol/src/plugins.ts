@@ -666,7 +666,7 @@ export const pluginReads = {
   },
   /** What the plugin's server part declares as secrets, and which have values; never a value. */
   "plugins.server.secrets.list": {
-    input: z.strictObject({ pluginId: PluginIdSchema }),
+    input: z.strictObject({ pluginId: PluginIdSchema, deviceId: DeviceIdSchema.optional() }),
     output: z.object({
       secrets: z.array(PluginServerSecretViewSchema).max(localMcpMaxSecrets),
     }),

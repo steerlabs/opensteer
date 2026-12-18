@@ -1,4 +1,20 @@
-import type { PluginInventoryItem } from "@opensteer/database";
+import { refused, type DeviceId } from "@opensteer/core";
+import {
+  commandNotFoundMessage,
+  type PluginInventoryItem,
+  type PluginServerStore,
+} from "@opensteer/database";
+
+export function serverInstallation(
+  rows: Awaited<ReturnType<PluginServerStore["installations"]>>,
+  deviceId?: DeviceId,
+) {
+  if (!deviceId && rows.length > 1)
+    throw refused("bad_request", "Choose a device for this plugin server.");
+  const row = deviceId ? rows.find((row) => row.deviceId === deviceId) : rows[0];
+  if (!row) throw refused("not_found", commandNotFoundMessage);
+  return row;
+}
 
 /** A sole server always keeps the plugin's original tool names, even after a move. */
 export function serverProvider(

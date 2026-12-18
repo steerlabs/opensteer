@@ -333,6 +333,7 @@ interface MockPluginServer {
   desiredState: "running" | "stopped";
   lastError: string | null;
   secrets: PluginServerSecretView[];
+  deviceSecrets?: Record<string, PluginServerSecretView[]>;
 }
 type MockPluginReadKey =
   | "devices.data-tools.get"
@@ -1967,12 +1968,20 @@ export class MockPlugins {
           truncated: false,
         });
       },
-      "plugins.server.secrets.list": async ({ pluginId }) => {
+      "plugins.server.secrets.list": async ({ pluginId, deviceId }) => {
         const plugin = this.find(pluginId);
         if (!plugin || plugin.sandbox !== false) await this.#ready();
         const found = this.#plugin(pluginId);
         if (!found.server) throw refusal("not_found", "This plugin has no server.");
-        return rpcSuccess({ secrets: found.server.secrets.map((secret) => ({ ...secret })) });
+        const rows = this.#installations(found);
+        const selected = deviceId
+          ? rows.find((row) => row.deviceId === deviceId)
+          : rows.length === 1
+            ? rows[0]
+            : undefined;
+        if (!selected) throw refusal("bad_request", "Choose a device for this plugin server.");
+        const secrets = found.server.deviceSecrets?.[selected.deviceId] ?? found.server.secrets;
+        return rpcSuccess({ secrets: secrets.map((secret) => ({ ...secret })) });
       },
       "plugins.get": async ({ pluginId }) => {
         const plugin = this.find(pluginId);
@@ -2205,6 +2214,9 @@ export class MockPlugins {
               lastError: null,
             },
           );
+        if (server.deviceSecrets)
+          for (const row of rows)
+            if (!installations.includes(row)) delete server.deviceSecrets[row.deviceId];
         const first = installations[0];
         plugin.server = {
           ...server,
@@ -2262,12 +2274,12 @@ export class MockPlugins {
         )
           throw refusal("bad_request", "Choose a device for this plugin server.");
         const names = new Set(Object.keys(command.secrets));
-        plugin.server = {
-          ...plugin.server,
-          secrets: plugin.server.secrets.map((secret) =>
-            names.has(secret.name) ? { ...secret, stored: true } : secret,
-          ),
-        };
+        const id = command.deviceId ?? installations[0]!.deviceId;
+        const deviceSecrets = plugin.server.deviceSecrets ?? {};
+        deviceSecrets[id] = (deviceSecrets[id] ?? plugin.server.secrets).map((secret) =>
+          names.has(secret.name) ? { ...secret, stored: true } : secret,
+        );
+        plugin.server = { ...plugin.server, deviceSecrets };
         plugin.updatedAt = nowIso;
         this.#changed({ pluginIds: [plugin.id], viewPluginIds: [] });
         return { type: command.type };
