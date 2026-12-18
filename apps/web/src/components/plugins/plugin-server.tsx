@@ -50,6 +50,8 @@ export function PluginServer({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [target, setTarget] = useState("");
+  // Removing deletes what the plugin stored on that computer, so the row asks first.
+  const [removing, setRemoving] = useState<DeviceId | null>(null);
   const view = pluginServerView({
     server,
     machines: snapshot.machines,
@@ -97,6 +99,37 @@ export function PluginServer({
         ) : (
           view.rows.map((row) => {
             const name = row.computerName ?? "this computer";
+            if (removing === row.deviceId)
+              return (
+                <SettingsRow
+                  key={row.key}
+                  title={`Remove from ${name}?`}
+                  detail="Its stored data on that computer goes with it."
+                  action={
+                    <span className="form-actions">
+                      <button
+                        className="btn btn--danger btn--small"
+                        disabled={pending}
+                        onClick={() => {
+                          setRemoving(null);
+                          removeFrom(row.deviceId);
+                        }}
+                        type="button"
+                      >
+                        Remove
+                      </button>
+                      <button
+                        className="btn btn--ghost btn--small"
+                        disabled={pending}
+                        onClick={() => setRemoving(null)}
+                        type="button"
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  }
+                />
+              );
             return (
               <SettingsRow
                 key={row.key}
@@ -150,7 +183,7 @@ export function PluginServer({
                         aria-label={multiple ? `Remove from ${name}` : undefined}
                         className="btn btn--small btn--ghost"
                         disabled={pending}
-                        onClick={() => removeFrom(row.deviceId)}
+                        onClick={() => setRemoving(row.deviceId)}
                         type="button"
                       >
                         Remove

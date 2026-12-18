@@ -2,7 +2,11 @@ import { z } from "zod";
 import type { HostToIntegrationsModuleMessage } from "@opensteer/protocol";
 import type { openAuxiliaryStream } from "./computer-apps.test-support.js";
 import { readFileSync } from "node:fs";
-import type { AppleDataPluginsMcpParams } from "@opensteer/protocol";
+import { iphoneDataAppIds, type AppleDataPluginsMcpParams } from "@opensteer/protocol";
+import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
+import { isComputerAppDefinition } from "@opensteer/integration-core/computer-app";
+import { computerAppTools } from "@opensteer/integration-core/computer-app-tools";
+import { createIntegrationId } from "@opensteer/integration-core/ids";
 
 /** One entry of the tool tables the Mac's and the iPhone's Swift packages embed. */
 export interface SwiftPluginTool {
@@ -40,18 +44,33 @@ export const macPluginTools: SwiftPluginTools = {
   ),
 };
 
+/**
+ * The iPhone's table: the shared Apple one and its own two. The phone's build generates its own
+ * from the catalog (`scripts/generate-apple-data-tools.ts`), into a file a checkout may not have,
+ * so this makes the same list the same way; `tests/apple-data-plugin-tools.test.ts` holds the two
+ * equal.
+ */
 const iphonePluginTools: SwiftPluginTools = {
   ...table("packages/apple-data/Sources/OpensteerAppleData/Resources/tools.json"),
-  ...JSON.parse(
-    readFileSync(
-      new URL(
-        "../../../../apps/mobile/modules/iphone-apps/ios/Sources/IphoneAppsCore/IphonePluginTools.generated.swift",
-        import.meta.url,
-      ),
-      "utf8",
-    )
-      .split('#"""')[1]!
-      .split('"""#')[0]!,
+  ...Object.fromEntries(
+    iphoneDataAppIds.map((id) => {
+      const definition = getDeviceDefinition(id);
+      if (!definition || !isComputerAppDefinition(definition))
+        throw new Error(`The catalog has no app for ${id}`);
+      return [
+        id,
+        computerAppTools(definition, "read-write", createIntegrationId("connection")).map(
+          (tool) => ({
+            name: tool.name,
+            title: tool.title,
+            description: tool.description,
+            inputSchema: tool.inputSchema as Json,
+            ...(tool.outputSchema !== null ? { outputSchema: tool.outputSchema as Json } : {}),
+            readOnly: tool.annotations.readOnlyHint === true,
+          }),
+        ),
+      ];
+    }),
   ),
 };
 

@@ -97,7 +97,9 @@
         "scripts/plugin-engine",
         "apps/host/tsup.config.ts",
         "apps/runner/native-fs-helper",
-        "apps/desktop/electron-builder.base.yml"
+        "apps/desktop/electron-builder.base.yml",
+        "apps/desktop/package.json",
+        ".prettierrc.json"
       ],
       "lane": true
     },

@@ -237,7 +237,17 @@ it("renders two installations with independent state, errors, start/stop, secret
     }),
   );
 
+  // Removing asks first: its stored data on that computer goes with it.
   await ui.click("Remove from Alex's MacBook Pro");
+  expect(ui.dispatch).not.toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "plugins.server.uninstall" }),
+  );
+  expect(document.body.textContent).toContain("Remove from Alex's MacBook Pro?");
+  await ui.click("Cancel");
+  expect(document.body.textContent).not.toContain("Remove from Alex's MacBook Pro?");
+  await ui.click("Remove from Alex's MacBook Pro");
+  // The other computer's own Remove reads the same; the confirming one is the row's red button.
+  await act(async () => document.querySelector<HTMLButtonElement>("button.btn--danger")!.click());
   expect(ui.dispatch).toHaveBeenLastCalledWith(
     expect.objectContaining({
       type: "plugins.server.uninstall",
