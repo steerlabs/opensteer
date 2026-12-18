@@ -88,6 +88,111 @@ final class IphoneMcpSessionsTests: XCTestCase {
     }
   }
 
+  /// A fake write provider with explicit pause points before and after `budget.startWrite()`,
+  /// so tests can deterministically trigger close, stream drop, or cancel in each window.
+  private final class FencedWriteProvider: DataProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    private var invokeCountValue = 0
+    private var writeStartedCountValue = 0
+    private var writeCompletedCountValue = 0
+    private var writeStartErrorCountValue = 0
+    private var cancelCountValue = 0
+    private var beforeFenceGate: CheckedContinuation<Void, Never>?
+    private var afterFenceGate: CheckedContinuation<Void, Never>?
+    private var beforeFenceReleased = false
+    private var afterFenceReleased = false
+
+    let enteredProvider: XCTestExpectation?
+    let writeFenceCrossed: XCTestExpectation?
+    let cancelled: XCTestExpectation?
+    let pauseBeforeFence: Bool
+    let pauseAfterFence: Bool
+
+    var invokeCount: Int { lock.lock(); defer { lock.unlock() }; return invokeCountValue }
+    var writeStartedCount: Int { lock.lock(); defer { lock.unlock() }; return writeStartedCountValue }
+    var writeCompletedCount: Int { lock.lock(); defer { lock.unlock() }; return writeCompletedCountValue }
+    var writeStartErrorCount: Int { lock.lock(); defer { lock.unlock() }; return writeStartErrorCountValue }
+    var cancelCount: Int { lock.lock(); defer { lock.unlock() }; return cancelCountValue }
+
+    init(
+      enteredProvider: XCTestExpectation? = nil,
+      writeFenceCrossed: XCTestExpectation? = nil,
+      cancelled: XCTestExpectation? = nil,
+      pauseBeforeFence: Bool = false,
+      pauseAfterFence: Bool = false
+    ) {
+      self.enteredProvider = enteredProvider
+      self.writeFenceCrossed = writeFenceCrossed
+      self.cancelled = cancelled
+      self.pauseBeforeFence = pauseBeforeFence
+      self.pauseAfterFence = pauseAfterFence
+    }
+
+    func releaseBeforeFence() {
+      lock.lock()
+      beforeFenceReleased = true
+      let continuation = beforeFenceGate
+      beforeFenceGate = nil
+      lock.unlock()
+      continuation?.resume()
+    }
+
+    func releaseAfterFence() {
+      lock.lock()
+      afterFenceReleased = true
+      let continuation = afterFenceGate
+      afterFenceGate = nil
+      lock.unlock()
+      continuation?.resume()
+    }
+
+    func invoke(
+      operation: String,
+      arguments: [String: JSONValue],
+      budget: WorkBudget
+    ) async throws -> JSONValue {
+      lock.withLock { invokeCountValue += 1 }
+      enteredProvider?.fulfill()
+
+      return try await withTaskCancellationHandler {
+        if pauseBeforeFence {
+          await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock { () -> Bool in
+              if beforeFenceReleased { return true }
+              beforeFenceGate = continuation
+              return false
+            }
+            if resumeNow { continuation.resume() }
+          }
+        }
+        do {
+          try budget.startWrite()
+        } catch {
+          lock.withLock { writeStartErrorCountValue += 1 }
+          throw error
+        }
+        lock.withLock { writeStartedCountValue += 1 }
+        writeFenceCrossed?.fulfill()
+
+        if pauseAfterFence {
+          await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock { () -> Bool in
+              if afterFenceReleased { return true }
+              afterFenceGate = continuation
+              return false
+            }
+            if resumeNow { continuation.resume() }
+          }
+        }
+        lock.withLock { writeCompletedCountValue += 1 }
+        return .object(["saved": .bool(true), "operation": .string(operation)])
+      } onCancel: {
+        self.lock.withLock { self.cancelCountValue += 1 }
+        self.cancelled?.fulfill()
+      }
+    }
+  }
+
   private func makeFence(streamId: String = "rax_11111111-1111-4111-8111-111111111111") throws -> AuxiliaryFence {
     try AuxiliaryFence([
       "runnerId": "rnr_11111111-1111-4111-8111-111111111111",
@@ -891,5 +996,605 @@ final class IphoneMcpSessionsTests: XCTestCase {
     let badArgs = try XCTUnwrap(badArgsRaw)
     XCTAssertEqual((badArgs["result"] as? [String: Any])?["code"] as? String, "invalid-arguments")
     XCTAssertEqual((badArgs["result"] as? [String: Any])?["message"] as? String, "Bad event argument.")
+  }
+
+  func testCloseDuringPermissionResolutionPreventsWriteAndConfirmsClose() async throws {
+    let provider = FencedWriteProvider()
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let sessionId = UUID().uuidString.lowercased()
+    _ = try harness.sessions.open(
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: harness.fence,
+      gateGeneration: harness.gate.generation
+    )
+
+    let permissionEntered = expectation(description: "permission lookup entered")
+    let releasePermission = DispatchSemaphore(value: 0)
+    defer { releasePermission.signal() }
+
+    let inFlight = Task {
+      try? await harness.sessions.message(
+        messageFrame(harness.fence, sessionId: sessionId, message: [
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": ["name": "create_event", "arguments": ["title": "Should Not Write"]],
+        ]),
+        fence: harness.fence,
+        receivedAt: harness.clock.now(),
+        permission: { _ in
+          permissionEntered.fulfill()
+          releasePermission.wait()
+          return .granted
+        },
+        deviceName: "Test iPhone"
+      )
+    }
+
+    await fulfillment(of: [permissionEntered], timeout: 2)
+    let closed = try harness.sessions.close(closeFrame(harness.fence, sessionId: sessionId), fence: harness.fence)
+    XCTAssertEqual(closed["type"] as? String, "runner.integrations.mcp.closed")
+    XCTAssertEqual(closed["confirmed"] as? Bool, true)
+    XCTAssertTrue(closed["error"] is NSNull)
+    XCTAssertEqual(harness.sessions.activeSessionCount, 0)
+
+    releasePermission.signal()
+    let reply = await inFlight.value
+    XCTAssertNil(reply)
+    XCTAssertEqual(provider.invokeCount, 0, "Confirmed close during permission lookup must prevent admission")
+    XCTAssertEqual(provider.writeStartedCount, 0, "No write may cross the write fence after confirmed close")
+    XCTAssertEqual(harness.gate.inFlight, 0)
+  }
+
+  func testCloseAfterRegistrationBeforeWriteFenceStopsWriteAndConfirmsClose() async throws {
+    let entered = expectation(description: "provider entered before write fence")
+    let cancelled = expectation(description: "write task cancelled before fence")
+    let provider = FencedWriteProvider(
+      enteredProvider: entered,
+      cancelled: cancelled,
+      pauseBeforeFence: true
+    )
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let sessionId = UUID().uuidString.lowercased()
+    _ = try harness.sessions.open(
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: harness.fence,
+      gateGeneration: harness.gate.generation
+    )
+
+    let inFlight = Task {
+      try? await harness.sessions.message(
+        messageFrame(harness.fence, sessionId: sessionId, message: [
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/call",
+          "params": ["name": "create_event", "arguments": ["title": "Before Fence"]],
+        ]),
+        fence: harness.fence,
+        receivedAt: harness.clock.now(),
+        permission: { _ in .granted },
+        deviceName: "Test iPhone"
+      )
+    }
+
+    await fulfillment(of: [entered], timeout: 2)
+    XCTAssertEqual(harness.gate.inFlight, 1)
+
+    let closed = try harness.sessions.close(closeFrame(harness.fence, sessionId: sessionId), fence: harness.fence)
+    XCTAssertEqual(closed["confirmed"] as? Bool, true)
+    XCTAssertTrue(closed["error"] is NSNull)
+    XCTAssertEqual(harness.sessions.activeSessionCount, 0)
+
+    await fulfillment(of: [cancelled], timeout: 2)
+    // Even if the same sessionId is reopened on the same stream, the old request's
+    // session token is dead and cannot cross its write fence.
+    _ = try harness.sessions.open(
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: harness.fence,
+      gateGeneration: harness.gate.generation
+    )
+    provider.releaseBeforeFence()
+
+    let reply = await inFlight.value
+    XCTAssertNil(reply)
+    XCTAssertEqual(provider.writeStartErrorCount, 1, "Write fence must reject closed session token")
+    XCTAssertEqual(provider.writeStartedCount, 0)
+    XCTAssertEqual(provider.writeCompletedCount, 0)
+    XCTAssertEqual(harness.gate.inFlight, 0)
+  }
+
+  func testCloseAfterWriteFenceReportsUnconfirmedLetsWriteCompleteAndDropsReply() async throws {
+    let fenceCrossed = expectation(description: "write crossed fence")
+    let provider = FencedWriteProvider(
+      writeFenceCrossed: fenceCrossed,
+      pauseAfterFence: true
+    )
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let sessionId = UUID().uuidString.lowercased()
+    _ = try harness.sessions.open(
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: harness.fence,
+      gateGeneration: harness.gate.generation
+    )
+
+    let inFlight = Task {
+      try? await harness.sessions.message(
+        messageFrame(harness.fence, sessionId: sessionId, message: [
+          "jsonrpc": "2.0",
+          "id": 3,
+          "method": "tools/call",
+          "params": ["name": "create_event", "arguments": ["title": "Already Writing"]],
+        ]),
+        fence: harness.fence,
+        receivedAt: harness.clock.now(),
+        permission: { _ in .granted },
+        deviceName: "Test iPhone"
+      )
+    }
+
+    await fulfillment(of: [fenceCrossed], timeout: 2)
+    XCTAssertEqual(provider.writeStartedCount, 1)
+    XCTAssertEqual(harness.gate.inFlight, 1)
+
+    let closed = try harness.sessions.close(closeFrame(harness.fence, sessionId: sessionId), fence: harness.fence)
+    XCTAssertEqual(closed["type"] as? String, "runner.integrations.mcp.closed")
+    XCTAssertEqual(closed["sessionId"] as? String, sessionId)
+    XCTAssertEqual(closed["confirmed"] as? Bool, false, "Close after write fence must report unconfirmed")
+    XCTAssertTrue(closed["error"] is NSNull)
+    XCTAssertEqual(harness.sessions.activeSessionCount, 0)
+    XCTAssertEqual(provider.cancelCount, 0, "Already-started write must not be cancelled mid-flight")
+
+    provider.releaseAfterFence()
+    let reply = await inFlight.value
+    XCTAssertNil(reply, "Reply for a closed session must be dropped")
+    XCTAssertEqual(provider.writeCompletedCount, 1, "Write that crossed the fence must complete")
+    XCTAssertEqual(provider.cancelCount, 0)
+    XCTAssertEqual(harness.gate.inFlight, 0)
+  }
+
+  func testStreamDropDuringPermissionResolutionPreventsWrite() async throws {
+    let provider = FencedWriteProvider()
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let sessionId = UUID().uuidString.lowercased()
+    _ = try harness.sessions.open(
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: harness.fence,
+      gateGeneration: harness.gate.generation
+    )
+
+    let permissionEntered = expectation(description: "permission lookup entered")
+    let releasePermission = DispatchSemaphore(value: 0)
+    defer { releasePermission.signal() }
+
+    let inFlight = Task {
+      try? await harness.sessions.message(
+        messageFrame(harness.fence, sessionId: sessionId, message: [
+          "jsonrpc": "2.0",
+          "id": 10,
+          "method": "tools/call",
+          "params": ["name": "create_event", "arguments": ["title": "Dropped Before Admit"]],
+        ]),
+        fence: harness.fence,
+        receivedAt: harness.clock.now(),
+        permission: { _ in
+          permissionEntered.fulfill()
+          releasePermission.wait()
+          return .granted
+        },
+        deviceName: "Test iPhone"
+      )
+    }
+
+    await fulfillment(of: [permissionEntered], timeout: 2)
+    let generation = harness.gate.generation
+    harness.sessions.detach(generation: generation)
+    harness.gate.detach(generation: generation)
+    harness.dispatch.cancelAll(generation: generation)
+    XCTAssertEqual(harness.sessions.activeSessionCount, 0)
+
+    releasePermission.signal()
+    let reply = await inFlight.value
+    XCTAssertNil(reply)
+    XCTAssertEqual(provider.invokeCount, 0)
+    XCTAssertEqual(provider.writeStartedCount, 0)
+    XCTAssertEqual(harness.gate.inFlight, 0)
+  }
+
+  func testStreamDropAfterRegistrationBeforeWriteFenceStopsWrite() async throws {
+    let entered = expectation(description: "provider entered before write fence")
+    let cancelled = expectation(description: "write task cancelled on stream drop")
+    let provider = FencedWriteProvider(
+      enteredProvider: entered,
+      cancelled: cancelled,
+      pauseBeforeFence: true
+    )
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let sessionId = UUID().uuidString.lowercased()
+    _ = try harness.sessions.open(
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: harness.fence,
+      gateGeneration: harness.gate.generation
+    )
+
+    let inFlight = Task {
+      try? await harness.sessions.message(
+        messageFrame(harness.fence, sessionId: sessionId, message: [
+          "jsonrpc": "2.0",
+          "id": 11,
+          "method": "tools/call",
+          "params": ["name": "create_event", "arguments": ["title": "Dropped Before Fence"]],
+        ]),
+        fence: harness.fence,
+        receivedAt: harness.clock.now(),
+        permission: { _ in .granted },
+        deviceName: "Test iPhone"
+      )
+    }
+
+    await fulfillment(of: [entered], timeout: 2)
+    let generation = harness.gate.generation
+    harness.gate.detach(generation: generation)
+    harness.sessions.detach(generation: generation)
+    harness.dispatch.cancelAll(generation: generation)
+    XCTAssertEqual(harness.sessions.activeSessionCount, 0)
+
+    await fulfillment(of: [cancelled], timeout: 2)
+    provider.releaseBeforeFence()
+
+    let reply = await inFlight.value
+    XCTAssertNil(reply)
+    XCTAssertEqual(provider.writeStartErrorCount, 1)
+    XCTAssertEqual(provider.writeStartedCount, 0)
+    XCTAssertEqual(provider.writeCompletedCount, 0)
+    XCTAssertEqual(harness.gate.inFlight, 0)
+  }
+
+  func testStreamDropAfterWriteFenceLetsWriteCompleteAndDropsReply() async throws {
+    let fenceCrossed = expectation(description: "write crossed fence before stream drop")
+    let provider = FencedWriteProvider(
+      writeFenceCrossed: fenceCrossed,
+      pauseAfterFence: true
+    )
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let sessionId = UUID().uuidString.lowercased()
+    _ = try harness.sessions.open(
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: harness.fence,
+      gateGeneration: harness.gate.generation
+    )
+
+    let inFlight = Task {
+      try? await harness.sessions.message(
+        messageFrame(harness.fence, sessionId: sessionId, message: [
+          "jsonrpc": "2.0",
+          "id": 12,
+          "method": "tools/call",
+          "params": ["name": "create_event", "arguments": ["title": "Dropped After Fence"]],
+        ]),
+        fence: harness.fence,
+        receivedAt: harness.clock.now(),
+        permission: { _ in .granted },
+        deviceName: "Test iPhone"
+      )
+    }
+
+    await fulfillment(of: [fenceCrossed], timeout: 2)
+    let generation = harness.gate.generation
+    harness.gate.detach(generation: generation)
+    harness.sessions.detach(generation: generation)
+    harness.dispatch.cancelAll(generation: generation)
+    XCTAssertEqual(harness.sessions.activeSessionCount, 0)
+    XCTAssertEqual(provider.cancelCount, 0, "Stream drop must not cancel a write that already crossed its fence")
+
+    provider.releaseAfterFence()
+    let reply = await inFlight.value
+    XCTAssertNil(reply, "Reply after stream drop must be dropped")
+    XCTAssertEqual(provider.writeCompletedCount, 1)
+    XCTAssertEqual(provider.cancelCount, 0)
+    XCTAssertEqual(harness.gate.inFlight, 0)
+  }
+
+  func testCancelNotificationBeforeWriteFenceStopsWriteAndYieldsNoReply() async throws {
+    // 1. Cancel after registration, before budget.startWrite()
+    let entered = expectation(description: "provider entered before fence")
+    let cancelled = expectation(description: "cancelled before write fence")
+    let provider = FencedWriteProvider(
+      enteredProvider: entered,
+      cancelled: cancelled,
+      pauseBeforeFence: true
+    )
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let sessionId = UUID().uuidString.lowercased()
+    _ = try harness.sessions.open(
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: harness.fence,
+      gateGeneration: harness.gate.generation
+    )
+
+    let inFlight = Task {
+      try? await harness.sessions.message(
+        messageFrame(harness.fence, sessionId: sessionId, message: [
+          "jsonrpc": "2.0",
+          "id": 42,
+          "method": "tools/call",
+          "params": ["name": "create_event", "arguments": ["title": "Cancel Me"]],
+        ]),
+        fence: harness.fence,
+        receivedAt: harness.clock.now(),
+        permission: { _ in .granted },
+        deviceName: "Test iPhone"
+      )
+    }
+
+    await fulfillment(of: [entered], timeout: 2)
+    let cancelReply = try await harness.sessions.message(
+      messageFrame(harness.fence, sessionId: sessionId, message: [
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": ["requestId": 42, "reason": "Request aborted"],
+      ]),
+      fence: harness.fence,
+      receivedAt: harness.clock.now(),
+      permission: { _ in .granted },
+      deviceName: "Test iPhone"
+    )
+    XCTAssertNil(cancelReply)
+    await fulfillment(of: [cancelled], timeout: 2)
+
+    provider.releaseBeforeFence()
+    let reply = await inFlight.value
+    XCTAssertNil(reply, "Cancelled request must yield no MCP response")
+    XCTAssertEqual(provider.writeStartErrorCount, 1)
+    XCTAssertEqual(provider.writeStartedCount, 0)
+    XCTAssertEqual(provider.writeCompletedCount, 0)
+    XCTAssertEqual(harness.gate.inFlight, 0)
+    XCTAssertEqual(harness.sessions.activeSessionCount, 1, "Cancelling one request leaves the session open")
+
+    // 2. Cancel during permission resolution (before admission)
+    let permProvider = FencedWriteProvider()
+    let permHarness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": permProvider]))
+    let permSession = UUID().uuidString.lowercased()
+    _ = try permHarness.sessions.open(
+      openFrame(permHarness.fence, sessionId: permSession, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: permHarness.fence,
+      gateGeneration: permHarness.gate.generation
+    )
+    let permEntered = expectation(description: "permission lookup entered before cancel")
+    let releasePerm = DispatchSemaphore(value: 0)
+    defer { releasePerm.signal() }
+
+    let permCall = Task {
+      try? await permHarness.sessions.message(
+        messageFrame(permHarness.fence, sessionId: permSession, message: [
+          "jsonrpc": "2.0",
+          "id": "str-req-1",
+          "method": "tools/call",
+          "params": ["name": "create_event", "arguments": ["title": "Cancel During Permission"]],
+        ]),
+        fence: permHarness.fence,
+        receivedAt: permHarness.clock.now(),
+        permission: { _ in
+          permEntered.fulfill()
+          releasePerm.wait()
+          return .granted
+        },
+        deviceName: "Test iPhone"
+      )
+    }
+
+    await fulfillment(of: [permEntered], timeout: 2)
+    let permCancelReply = try await permHarness.sessions.message(
+      messageFrame(permHarness.fence, sessionId: permSession, message: [
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": ["requestId": "str-req-1"],
+      ]),
+      fence: permHarness.fence,
+      receivedAt: permHarness.clock.now(),
+      permission: { _ in .granted },
+      deviceName: "Test iPhone"
+    )
+    XCTAssertNil(permCancelReply)
+    releasePerm.signal()
+    let permReply = await permCall.value
+    XCTAssertNil(permReply)
+    XCTAssertEqual(permProvider.invokeCount, 0)
+    XCTAssertEqual(permProvider.writeStartedCount, 0)
+
+    // 3. Prepared message cancelled before async execute starts (stream-loop FIFO order)
+    let preparedMsg = try IphoneWire.mcpMessage(
+      messageFrame(permHarness.fence, sessionId: permSession, message: [
+        "jsonrpc": "2.0",
+        "id": "queued-req",
+        "method": "tools/call",
+        "params": ["name": "create_event", "arguments": ["title": "Cancel Before Execute"]],
+      ]),
+      expected: permHarness.fence
+    )
+    let prepared = try XCTUnwrap(permHarness.sessions.prepareMessage(preparedMsg))
+    let queuedCancelReply = try await permHarness.sessions.message(
+      messageFrame(permHarness.fence, sessionId: permSession, message: [
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": ["requestId": "queued-req"],
+      ]),
+      fence: permHarness.fence,
+      receivedAt: permHarness.clock.now(),
+      permission: { _ in .granted },
+      deviceName: "Test iPhone"
+    )
+    XCTAssertNil(queuedCancelReply)
+    let queuedReply = await permHarness.sessions.execute(
+      prepared,
+      receivedAt: permHarness.clock.now(),
+      permission: { _ in .granted },
+      deviceName: "Test iPhone"
+    )
+    XCTAssertNil(queuedReply)
+    XCTAssertEqual(permProvider.invokeCount, 0)
+    XCTAssertEqual(permHarness.gate.inFlight, 0)
+  }
+
+  func testCancelNotificationAfterWriteFenceDoesNotPretendWriteWasStopped() async throws {
+    let fenceCrossed = expectation(description: "write crossed fence")
+    let provider = FencedWriteProvider(
+      writeFenceCrossed: fenceCrossed,
+      pauseAfterFence: true
+    )
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let sessionId = UUID().uuidString.lowercased()
+    _ = try harness.sessions.open(
+      openFrame(harness.fence, sessionId: sessionId, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: harness.fence,
+      gateGeneration: harness.gate.generation
+    )
+
+    let inFlight = Task {
+      try? await harness.sessions.message(
+        messageFrame(harness.fence, sessionId: sessionId, message: [
+          "jsonrpc": "2.0",
+          "id": "after-fence",
+          "method": "tools/call",
+          "params": ["name": "create_event", "arguments": ["title": "Committed"]],
+        ]),
+        fence: harness.fence,
+        receivedAt: harness.clock.now(),
+        permission: { _ in .granted },
+        deviceName: "Test iPhone"
+      )
+    }
+
+    await fulfillment(of: [fenceCrossed], timeout: 2)
+    let cancelReply = try await harness.sessions.message(
+      messageFrame(harness.fence, sessionId: sessionId, message: [
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": ["requestId": "after-fence"],
+      ]),
+      fence: harness.fence,
+      receivedAt: harness.clock.now(),
+      permission: { _ in .granted },
+      deviceName: "Test iPhone"
+    )
+    XCTAssertNil(cancelReply)
+    XCTAssertEqual(provider.cancelCount, 0, "Cancel after write fence must not cancel provider task")
+    XCTAssertEqual(harness.gate.inFlight, 1, "Write past its fence remains in flight until completion")
+
+    provider.releaseAfterFence()
+    let replyRaw = await inFlight.value
+    let reply = try XCTUnwrap(replyRaw)
+    let payload = try XCTUnwrap(reply["message"] as? [String: Any])
+    XCTAssertEqual(payload["id"] as? String, "after-fence")
+    let result = try XCTUnwrap(payload["result"] as? [String: Any])
+    XCTAssertNil(result["isError"], "Completed write must report its actual outcome, not pretend it was stopped")
+    let structured = try XCTUnwrap(result["structuredContent"] as? [String: Any])
+    XCTAssertEqual(structured["saved"] as? Bool, true)
+    XCTAssertEqual(provider.writeCompletedCount, 1)
+    XCTAssertEqual(provider.cancelCount, 0)
+    XCTAssertEqual(harness.gate.inFlight, 0)
+  }
+
+  func testCancelNotificationForUnknownRequestIdOrOtherSessionIsIgnored() async throws {
+    let entered = expectation(description: "provider entered")
+    let provider = FencedWriteProvider(
+      enteredProvider: entered,
+      pauseBeforeFence: true
+    )
+    let harness = try makeHarness(providers: makeAllProviders(overrides: ["apple-calendar": provider]))
+    let sessionA = UUID().uuidString.lowercased()
+    let sessionB = UUID().uuidString.lowercased()
+    _ = try harness.sessions.open(
+      openFrame(harness.fence, sessionId: sessionA, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: harness.fence,
+      gateGeneration: harness.gate.generation
+    )
+    _ = try harness.sessions.open(
+      openFrame(harness.fence, sessionId: sessionB, launch: ["type": "builtin", "pluginId": "apple-calendar"]),
+      fence: harness.fence,
+      gateGeneration: harness.gate.generation
+    )
+
+    let inFlight = Task {
+      try? await harness.sessions.message(
+        messageFrame(harness.fence, sessionId: sessionA, message: [
+          "jsonrpc": "2.0",
+          "id": 7,
+          "method": "tools/call",
+          "params": ["name": "create_event", "arguments": ["title": "Keep Me"]],
+        ]),
+        fence: harness.fence,
+        receivedAt: harness.clock.now(),
+        permission: { _ in .granted },
+        deviceName: "Test iPhone"
+      )
+    }
+
+    await fulfillment(of: [entered], timeout: 2)
+
+    // Unknown numeric requestId on same session
+    let unknownReply = try await harness.sessions.message(
+      messageFrame(harness.fence, sessionId: sessionA, message: [
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": ["requestId": 999],
+      ]),
+      fence: harness.fence,
+      receivedAt: harness.clock.now(),
+      permission: { _ in .granted },
+      deviceName: "Test iPhone"
+    )
+    XCTAssertNil(unknownReply)
+
+    // String "7" does not match numeric 7
+    let wrongTypeReply = try await harness.sessions.message(
+      messageFrame(harness.fence, sessionId: sessionA, message: [
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": ["requestId": "7"],
+      ]),
+      fence: harness.fence,
+      receivedAt: harness.clock.now(),
+      permission: { _ in .granted },
+      deviceName: "Test iPhone"
+    )
+    XCTAssertNil(wrongTypeReply)
+
+    // Same requestId 7 on a different session does not cancel session A
+    let otherSessionReply = try await harness.sessions.message(
+      messageFrame(harness.fence, sessionId: sessionB, message: [
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": ["requestId": 7],
+      ]),
+      fence: harness.fence,
+      receivedAt: harness.clock.now(),
+      permission: { _ in .granted },
+      deviceName: "Test iPhone"
+    )
+    XCTAssertNil(otherSessionReply)
+
+    // Missing params on notifications/cancelled is ignored silently
+    let malformedReply = try await harness.sessions.message(
+      messageFrame(harness.fence, sessionId: sessionA, message: [
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+      ]),
+      fence: harness.fence,
+      receivedAt: harness.clock.now(),
+      permission: { _ in .granted },
+      deviceName: "Test iPhone"
+    )
+    XCTAssertNil(malformedReply)
+
+    XCTAssertEqual(provider.cancelCount, 0)
+    provider.releaseBeforeFence()
+    let replyRaw = await inFlight.value
+    let reply = try XCTUnwrap(replyRaw)
+    let structured = try XCTUnwrap(
+      (((reply["message"] as? [String: Any])?["result"] as? [String: Any])?["structuredContent"] as? [String: Any])
+    )
+    XCTAssertEqual(structured["saved"] as? Bool, true)
+    XCTAssertEqual(provider.writeCompletedCount, 1)
+    XCTAssertEqual(harness.gate.inFlight, 0)
   }
 }
